@@ -1,4 +1,5 @@
-// Stage1-owned Linux build/run backend. Unsupported programs fail closed.
+// Stage1-owned build/run backend for x86_64/aarch64 Linux and arm64 macOS.
+// Unsupported programs fail closed.
 import std.env;
 import std.error;
 import std.fmt;
@@ -1271,9 +1272,13 @@ void native_append_run_args(Vec<String>* arguments, Command* command) {
 }
 
 /// Returns true when the native backend emits code for `triple`: x86_64 or
-/// aarch64 Linux.
+/// aarch64 Linux, or arm64 macOS.
 bool native_triple_supported(str triple) {
-    return llvm_target_arch(triple) != LlvmTargetArch.Unsupported && llvm_target_is_linux(triple);
+    LlvmTargetArch arch = llvm_target_arch(triple);
+    if (llvm_target_is_linux(triple)) {
+        return arch != LlvmTargetArch.Unsupported;
+    }
+    return arch == LlvmTargetArch.Aarch64 && llvm_target_is_apple(triple);
 }
 
 /// The triple a native build targets: `--target`, else the LLVM host triple.
@@ -1297,12 +1302,17 @@ bool native_validate_target(CliMatches* cli) {
     String host_triple = llvm_host_triple();
     bool supported_host = native_triple_supported(host_triple.to_str());
     String target = native_target_triple(cli);
-    bool supported_target = native_triple_supported(target.to_str());
+    // macOS builds link with the host's toolchain, so they neither cross
+    // from Linux nor to it.
+    bool supported_target = native_triple_supported(target.to_str())
+        && llvm_target_is_apple(target.to_str()) == llvm_target_is_apple(host_triple.to_str());
 
     if (!supported_host) {
-        STDERR.write_str("agc: error: stage1 native backend requires an x86_64 or aarch64 Linux host\n");
+        STDERR.write_str("agc: error: stage1 native backend requires an x86_64 or aarch64 Linux host, or an arm64 macOS host, not ");
+        STDERR.write_str(host_triple.to_str());
+        STDERR.write_str("\n");
     } else if (!supported_target) {
-        STDERR.write_str("agc: error: stage1 native backend supports only x86_64 and aarch64 Linux targets, not ");
+        STDERR.write_str("agc: error: stage1 native backend supports x86_64 and aarch64 Linux targets from a Linux host, and arm64 macOS from a macOS host, not ");
         STDERR.write_str(target.to_str());
         STDERR.write_str("\n");
     }
@@ -1838,7 +1848,7 @@ void native_append_expanded_item(SyntaxNode* root, SyntaxNode* item, CfgSet* cfg
     if (item == (SyntaxNode*)0) { return; }
     if (item.kind == NodeKind.CfgBlock) {
         native_append_expanded_cfg(root, item.first_child, cfg, pool);
-    } else {
+    } else if (cfg_item_enabled(item, cfg, (DiagnosticBag*)0)) {
         append_child(root, item);
     }
 }
@@ -2991,7 +3001,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
     }
     profiler_end_phase("serialize");
 
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     if (optimization != LlvmOptimization.Unspecified
         && optimization != LlvmOptimization.O0) { cfg.set_release(); }
     String target_triple = native_target_triple(cli);
@@ -3422,7 +3432,12 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
 
     String linker = String.new();
     bool direct_linker = false;
-    Optional<String> linker_override = var("SILVER_LINKER");
+    // macOS: `cc` drives ld64 and the SDK; std's `_start` is the LC_MAIN
+    // entry, and every program links libSystem (no static executables).
+    bool darwin = false;
+    if (@cfg(os.macos)) { darwin = true; }
+    Optional<String> linker_override = Optional<String>.none();
+    if (!darwin) { linker_override = var("SILVER_LINKER"); }
     if (linker_override.is_some()) {
         String configured = linker_override.unwrap();
         if (configured.len() > 0) {
@@ -3431,7 +3446,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         }
         configured.drop();
     }
-    if (!direct_linker) {
+    if (!direct_linker && !darwin) {
         Optional<String> mold = var("SILVER_USE_MOLD");
         bool prefer_mold = false;
         if (mold.is_some()) {
@@ -3482,6 +3497,14 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
     if (direct_linker) {
         cc_command.arg("-o");
         cc_command.arg(output.to_str());
+    } else if (darwin) {
+        cc_command.arg("-o");
+        cc_command.arg(output.to_str());
+        cc_command.arg("-Wl,-e,__start");
+        String min_version = String.from_str("-mmacosx-version-min=");
+        min_version.push_str(LLVM_MACOS_DEPLOYMENT_TARGET);
+        cc_command.arg(min_version.to_str());
+        min_version.drop();
     } else {
         cc_command.arg("-o");
         cc_command.arg(output.to_str());
@@ -3505,7 +3528,9 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         object_index += 1;
     }
     link_objects.drop();
-    if (static_link) {
+    if (darwin) {
+        // ld64 has no static executables or undefined-shlib switch.
+    } else if (static_link) {
         cc_command.arg("-static");
     } else if (direct_linker) {
         cc_command.arg("--allow-shlib-undefined");
@@ -3513,7 +3538,8 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         cc_command.arg("-Wl,--allow-shlib-undefined");
     }
 
-    Optional<String> dynamic_linker = var("SILVER_DYNAMIC_LINKER");
+    Optional<String> dynamic_linker = Optional<String>.none();
+    if (!darwin) { dynamic_linker = var("SILVER_DYNAMIC_LINKER"); }
     if (!static_link && has_dynamic_link_inputs && (direct_linker || dynamic_linker.is_some())) {
         String dl = String.new();
         if (dynamic_linker.is_some()) {
@@ -3659,6 +3685,10 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         String* lib = link_libs.get_ptr(li);
         if (lib.starts_with("/")) {
             cc_command.arg(lib.to_str());
+        } else if (darwin && (lib.equals("c") || lib.equals("m") || lib.equals("pthread")
+            || lib.equals("dl") || lib.equals("rt"))) {
+            // libSystem holds libc, libm, libpthread, libdl, and librt.
+            cc_command.arg("-lSystem");
         } else {
             String larg = String.from_str("-l");
             larg.push_str(lib.to_str());
