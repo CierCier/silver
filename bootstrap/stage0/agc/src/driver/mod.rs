@@ -147,6 +147,8 @@ fn module_binary_output_path(manifest_path: &Path, shared: bool, target: Option<
             "wasm"
         } else if crate::codegen::abi::target_is_windows(target) {
             "dll"
+        } else if crate::codegen::abi::target_is_macos(target) {
+            "dylib"
         } else {
             "so"
         }
