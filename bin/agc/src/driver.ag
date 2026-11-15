@@ -561,7 +561,7 @@ i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches*
         return 2;
     }
     san_err.drop();
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     collect_workspace_check_options(arguments, &cfg, &include_dirs, plan, &lint_config);
@@ -1147,7 +1147,7 @@ i32 run_frontend() {
         STDERR.write_str("usage: agc <lex|parse|check> <source.ag> [--cfg key=value,...] [-I dir] [-O2]\n");
         return 2;
     }
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     SanitizerConfig sanitizer = sanitizer_config_none();
     String san_err = String.new();
     if (!sanitizer_parse_cli("", &cli, &sanitizer, &san_err)) {
