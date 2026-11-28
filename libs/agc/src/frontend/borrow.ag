@@ -3011,10 +3011,12 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                 if (strlen(view_holder) > 0) {
                     Place viewed = borrow_place(analyzer, &leaves, i, i + 1);
                     u32 view_holder_id = analyzer.names.intern(view_holder);
-                    i64 view_release = last_use(&leaves, i + 1, view_holder);
+                    Binding* view_binding = visible_binding(&bindings, view_holder, node);
+                    i64 view_release = view_binding != (Binding*)0
+                        ? last_binding_use(&bindings, &leaves, i + 1, view_binding)
+                        : last_use(&leaves, i + 1, view_holder);
                     analyzer.add(move viewed, node.text, node.span, LoanKind.Shared, true,
                         view_holder_id, view_release >= 0 ? view_release : i);
-                    Binding* view_binding = visible_binding(&bindings, view_holder, node);
                     Binding* view_owner = visible_binding(&bindings, node.text, node);
                     i64 added = analyzer.loans.len() - 1;
                     if (view_binding != (Binding*)0) {

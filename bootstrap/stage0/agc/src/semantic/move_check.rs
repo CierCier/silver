@@ -372,14 +372,19 @@ impl VarState {
             return;
         }
         self.zero_filled |= other.zero_filled;
-        let took_other = other.level > self.level
-            || (other.level == self.level && self.move_span.is_none() && other.move_span.is_some());
         // Empty on only some paths, or for different reasons on two paths.
         let maybe = self.unassigned_maybe
             || other.unassigned_maybe
             || (self.level >= 2) != (other.level >= 2)
             || self.unassigned != other.unassigned;
-        let unassigned = if took_other { other.unassigned } else { self.unassigned };
+        // Declared without a value only if no empty path was a move, so the
+        // join does not depend on the order of its paths.
+        let unassigned = match (self.level >= 2, other.level >= 2) {
+            (true, true) => self.unassigned && other.unassigned,
+            (true, false) => self.unassigned,
+            (false, true) => other.unassigned,
+            (false, false) => false,
+        };
         if other.level > self.level {
             self.level = other.level;
             self.move_span = other.move_span;
@@ -4163,6 +4168,14 @@ mod tests {
             ("Text t; eat(t);", &uninit),
             ("Text t; i64 n = t.inspect();", &uninit),
             ("Text t; fill_after(t.len, &t);", &uninit),
+            (
+                "Text t; bool f = true; if (f) {} else { t = fresh(); eat(t); } t.len = 3; eat(t);",
+                &crate::diagnostics::messages::use_of_moved_value("t"),
+            ),
+            (
+                "Text t; bool f = true; if (f) { t = fresh(); eat(t); } else {} t.len = 3; eat(t);",
+                &crate::diagnostics::messages::use_of_moved_value("t"),
+            ),
             ("Text t; bool f = true; if (f) { t = fresh(); } eat(t);", &maybe),
             ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(t);", &maybe),
         ] {

@@ -1289,6 +1289,7 @@ impl<'a> BorrowChecker<'a> {
                             init.kind.as_ref()
                             && let ast::ExpressionKind::Identifier(source) = object.kind.as_ref()
                             && self.var_types.contains_key(&source.name)
+                            && !self.raw_ptr_vars.contains(&source.name)
                         {
                             // `[T] s = v[a:b]` views storage that `v` owns, so
                             // `v` stays borrowed while `s` is used.
@@ -2029,6 +2030,7 @@ impl<'a> BorrowChecker<'a> {
             && let ast::ExpressionKind::Slice { object, .. } = field_expr.kind.as_ref()
             && let ast::ExpressionKind::Identifier(source) = object.kind.as_ref()
             && self.var_types.contains_key(&source.name)
+            && !self.raw_ptr_vars.contains(&source.name)
         {
             // `s = v[a:b]` keeps `v` borrowed like `[T] s = v[a:b]` does.
             self.register_aggregate_borrow(
@@ -2720,6 +2722,17 @@ mod tests {
         assert!(
             escape.iter().any(|error| error.message.contains("does not outlive")),
             "a returned borrow of a temporary was accepted: {escape:?} {borrow:?}"
+        );
+        let (escape, borrow) = integrated_safety_errors(
+            &format!(
+                "{items}&Tok ident(&Tok t) {{ return t; }}\n\
+                 &Tok reborrowed() {{ Tok x = mk(1); return &ident(&x); }}"
+            ),
+            31,
+        );
+        assert!(
+            escape.iter().any(|error| error.message.contains("does not outlive")),
+            "a reborrowed local returned through a call was accepted: {escape:?} {borrow:?}"
         );
         let (escape, borrow) = integrated_safety_errors(
             &format!("{items}i64 main() {{ &Tok r = &mk(6); return peek(&mk(5)) + r.id; }}"),

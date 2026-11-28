@@ -1072,6 +1072,17 @@ impl Checker<'_> {
                 if self.is_value_call(expression) {
                     return Some(Source::Local { depth: scopes.len().saturating_sub(1) });
                 }
+                // `&f()` on a reference-returning call reborrows the returned
+                // reference, so it keeps that reference's origin.
+                if matches!(
+                    expression.kind.as_ref(),
+                    ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+                ) {
+                    return Some(
+                        self.reference_source(expression, scopes, ref_sources, ptr_locals, ref_params)
+                            .unwrap_or(Source::Opaque),
+                    );
+                }
                 Some(self.classify(expression, scopes, ref_sources, ptr_locals, ref_params))
             }
             ast::ExpressionKind::Cast {
