@@ -3137,6 +3137,15 @@ impl MoveChecker {
                     } else {
                         self.check_expr(left, state, scopes, var_types);
                     }
+                } else if matches!(
+                    operator,
+                    ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr
+                ) {
+                    // The right operand runs only on some paths.
+                    self.check_expr(left, state, scopes, var_types);
+                    let mut taken = state.clone();
+                    self.check_expr(right, &mut taken, scopes, var_types);
+                    join_changed(state, &taken);
                 } else {
                     self.check_expr(left, state, scopes, var_types);
                     self.check_expr(right, state, scopes, var_types);
@@ -3157,8 +3166,10 @@ impl MoveChecker {
                 else_expr,
             } => {
                 self.check_expr(condition, state, scopes, var_types);
+                let mut other = state.clone();
                 self.check_expr(then_expr, state, scopes, var_types);
-                self.check_expr(else_expr, state, scopes, var_types);
+                self.check_expr(else_expr, &mut other, scopes, var_types);
+                join_changed(state, &other);
             }
             // `value ? fallback` consumes an owned value; codegen releases it.
             // The fallback runs, and moves into the result, only when the
@@ -3235,6 +3246,12 @@ impl MoveChecker {
                     scopes,
                     var_types,
                 );
+                if init.initializer.is_none()
+                    && let ast::PatternKind::Identifier(name) = &init.pattern.kind
+                    && let Some(var) = state.get_mut(&name.name)
+                {
+                    var.mark_unassigned(name.span);
+                }
                 self.check_loop(
                     Some(condition),
                     body,
@@ -4163,7 +4180,8 @@ mod tests {
         let uninit = crate::diagnostics::messages::use_of_uninitialized_value("t");
         let maybe = crate::diagnostics::messages::use_of_possibly_uninitialized_value("t");
         let items = "void fill(Text* out) {}\nvoid refill(&mut Text out) {}\n\
-                     void fill_after(i64 n, Text* out) {}\n";
+                     void fill_after(i64 n, Text* out) {}\n\
+                     bool init(Text* out) { return true; }\n";
         for (body, expected) in [
             ("Text t; eat(t);", &uninit),
             ("Text t; i64 n = t.inspect();", &uninit),
@@ -4178,6 +4196,10 @@ mod tests {
             ),
             ("Text t; bool f = true; if (f) { t = fresh(); } eat(t);", &maybe),
             ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f ? init(&t) : false; eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f && init(&t); eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f || init(&t); eat(t);", &maybe),
+            ("bool f = true; for (Text t; f; ) { eat(t); break; }", &uninit),
         ] {
             let errors = errors_with_items(items, body);
             assert!(errors.moves.contains(expected), "{body}: {errors:?}");
@@ -4192,6 +4214,8 @@ mod tests {
             "Text t; fill(&t); eat(t);",
             "Text t; refill(&mut t); eat(t);",
             "Text t; fill_after(0, &t); eat(t);",
+            "Text t; bool f = true; bool ok = f ? init(&t) : init(&t); eat(t);",
+            "Text t; bool ok = init(&t) && true; eat(t);",
             "Text t = fresh(); eat(t); bool f = true; \
              if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
         ] {
