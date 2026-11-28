@@ -107,6 +107,29 @@ enum Source {
     Opaque,
 }
 
+/// Joins the field-store history of two control-flow paths: a store either
+/// path may have left is kept.
+fn join_place_stores(
+    into: &mut FxHashMap<(String, usize), PlaceStores>,
+    other: &FxHashMap<(String, usize), PlaceStores>,
+) {
+    for (key, entry) in other {
+        match into.get_mut(key) {
+            Some(existing) => {
+                existing.base = merge_sources(existing.base.take(), entry.base.clone());
+                for store in &entry.stores {
+                    if !existing.stores.contains(store) {
+                        existing.stores.push(store.clone());
+                    }
+                }
+            }
+            None => {
+                into.insert(key.clone(), entry.clone());
+            }
+        }
+    }
+}
+
 fn merge_sources(left: Option<Source>, right: Option<Source>) -> Option<Source> {
     match (left, right) {
         (None, source) | (source, None) => source,
@@ -711,6 +734,36 @@ impl Checker<'_> {
             // An opaque dereference expression cannot be safely assigned a
             // caller-origin identity.
             _ => Source::Opaque,
+        }
+    }
+
+    /// After a join, makes each visible local's reference source include
+    /// the frame-local stores that any path may have left in its fields.
+    fn sync_place_sources(
+        &self,
+        scopes: &[Vec<ScopeEntry>],
+        ref_sources: &mut FxHashMap<String, Source>,
+        ptr_locals: &FxHashSet<String>,
+    ) {
+        for ((name, depth), entry) in &self.place_stores {
+            if entry.stores.is_empty() || ptr_locals.contains(name) {
+                continue;
+            }
+            let visible = scopes
+                .iter()
+                .rposition(|scope| scope.iter().any(|(local, _)| local == name));
+            if visible != Some(*depth) {
+                continue;
+            }
+            let merged = entry
+                .stores
+                .iter()
+                .fold(ref_sources.get(name).cloned(), |merged, (_, stored)| {
+                    merge_sources(merged, Some(stored.clone()))
+                });
+            if let Some(merged) = merged {
+                ref_sources.insert(name.clone(), merged);
+            }
         }
     }
 
@@ -1519,9 +1572,8 @@ impl Checker<'_> {
                 else_branch,
             } => {
                 self.check_expr(condition, scopes, ref_sources, ptr_locals, ref_params);
-                // Branches see a copy of the outer state and their changes
-                // are dropped afterwards; field-store history follows the
-                // same rule so it stays consistent with `ref_sources`.
+                // Each branch starts from the outer field-store history; the
+                // join afterwards keeps every store either path may leave.
                 let saved_stores = self.place_stores.clone();
                 let mut then_scopes = scopes.clone();
                 let mut then_sources = ref_sources.clone();
@@ -1533,7 +1585,7 @@ impl Checker<'_> {
                     &mut then_ptrs,
                     ref_params,
                 );
-                self.place_stores = saved_stores.clone();
+                let then_stores = std::mem::replace(&mut self.place_stores, saved_stores);
                 let mut else_scopes = scopes.clone();
                 let mut else_sources = ref_sources.clone();
                 let mut else_ptrs = ptr_locals.clone();
@@ -1546,7 +1598,8 @@ impl Checker<'_> {
                         ref_params,
                     );
                 }
-                self.place_stores = saved_stores;
+                join_place_stores(&mut self.place_stores, &then_stores);
+                self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
             ast::ExpressionKind::While { condition, body }
             | ast::ExpressionKind::ForIn {
@@ -1564,8 +1617,11 @@ impl Checker<'_> {
                 if matches!(expr.kind.as_ref(), ast::ExpressionKind::ForIn { .. }) {
                     self.check_expr(condition, scopes, ref_sources, ptr_locals, ref_params);
                 }
-                let saved_stores = self.place_stores.clone();
+                // The body may run any number of times, so each pass starts
+                // from every history seen so far, including none at all.
+                let mut joined_stores = self.place_stores.clone();
                 for _ in 0..4 {
+                    self.place_stores = joined_stores.clone();
                     let mut body_scopes = scopes.clone();
                     let mut body_sources = ref_sources.clone();
                     let mut body_ptrs = ptr_locals.clone();
@@ -1585,18 +1641,25 @@ impl Checker<'_> {
                             ref_params,
                         );
                     }
-                    self.place_stores = saved_stores.clone();
+                    let body_stores = std::mem::take(&mut self.place_stores);
+                    join_place_stores(&mut joined_stores, &body_stores);
                 }
+                self.place_stores = joined_stores;
+                self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 self.check_expr(expression, scopes, ref_sources, ptr_locals, ref_params);
+                // Reaching an arm runs the earlier guards (or skips them when
+                // their pattern fails), so the state before each arm joins
+                // both. The match leaves whatever any arm body leaves.
+                let mut reaching = self.place_stores.clone();
+                let mut joined_stores: Option<FxHashMap<(String, usize), PlaceStores>> = None;
                 for arm in arms {
-                    // A guard runs against the outer state, so its stores
-                    // stay; only the arm body's are dropped.
+                    self.place_stores = reaching.clone();
                     if let Some(guard) = &arm.guard {
                         self.check_expr(guard, scopes, ref_sources, ptr_locals, ref_params);
+                        join_place_stores(&mut reaching, &self.place_stores);
                     }
-                    let saved_stores = self.place_stores.clone();
                     let mut arm_scopes = scopes.clone();
                     let mut arm_sources = ref_sources.clone();
                     let mut arm_ptrs = ptr_locals.clone();
@@ -1607,8 +1670,14 @@ impl Checker<'_> {
                         &mut arm_ptrs,
                         ref_params,
                     );
-                    self.place_stores = saved_stores;
+                    let arm_stores = std::mem::take(&mut self.place_stores);
+                    match &mut joined_stores {
+                        Some(joined) => join_place_stores(joined, &arm_stores),
+                        None => joined_stores = Some(arm_stores),
+                    }
                 }
+                self.place_stores = joined_stores.unwrap_or(reaching);
+                self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
             ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => {
                 self.check_block(block, scopes, ref_sources, ptr_locals, ref_params);

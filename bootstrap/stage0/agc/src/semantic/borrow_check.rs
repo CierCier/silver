@@ -2765,10 +2765,17 @@ mod tests {
              View rebound(&Tok p) { Tok t; View w = { .r = p, .s = p }; w = { .r = p, .s = p }; w.s = &t; return w; }\n\
              View branched(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; if (flag) { w = { .r = p, .s = p }; } w.r = p; return w; }\n\
              bool keep(&Tok x) { return true; }\n\
-             View guarded(&Tok p) { Tok t; View w = { .r = p, .s = p }; i64 n = match 1 { 1, keep(w.r = &t): 0, _: 1, }; w.r = p; return w; }",
+             View guarded(&Tok p) { Tok t; View w = { .r = p, .s = p }; i64 n = match 1 { 1, keep(w.r = &t): 0, _: 1, }; w.r = p; return w; }\n\
+             View skipped(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; i64 n = match flag { true, keep(w.r = p): 0, _: 1, }; w.s = p; return w; }\n\
+             View maybe(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } return w; }\n\
+             View looped(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { w.r = &t; } return w; }",
             43,
         );
-        assert_eq!(escape.len(), 2, "only `bad` and `rebound` return a local reference: {escape:?}");
+        assert_eq!(
+            escape.len(),
+            5,
+            "only `bad`, `rebound`, `skipped`, `maybe` and `looped` return a local reference: {escape:?}"
+        );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()
         }));
