@@ -1054,6 +1054,22 @@ class NativeLsp(unittest.TestCase):
         # A callback parameter named `abort` returns, so it ends no path.
         self.assertEqual([item["range"]["start"]["line"] for item in diagnostics], [13, 18])
 
+    def test_a_non_callable_local_shadows_a_global_function(self):
+        # A local or parameter hides a global function of the same name, so
+        # calling an integer or a struct value is rejected. A generic
+        # parameter's value may still be called.
+        text = ("i64 f(i64 x) { return x; }\n"
+                "struct Record { i64 n; }\n"
+                "i64 by_int(i64 f) { return f(1); }\n"
+                "i64 by_struct(Record f) { return f(1); }\n"
+                "i64 by_generic<F>(F f) { return f(1); }\n"
+                "i32 main() { Record r = { .n = 1 }; return (i32)(by_int(2) + by_struct(r) + by_generic(f)); }\n")
+        uri = self.open(text)
+        diagnostics = self.session.published(uri, 1)["diagnostics"]
+        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics
+                          if item["severity"] == 1],
+                         [(2, "'f' is not callable"), (3, "'f' is not callable")])
+
     def test_a_local_callable_is_checked_against_its_own_signature(self):
         # The parameter `f` shadows the function `f`, so its signature rules.
         text = ("void f(i64 a, i64 b) { }\n"
