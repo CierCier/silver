@@ -1540,9 +1540,17 @@ impl Checker<'_> {
                         // A value that carries a reference starts a history
                         // even for a local that had none, so a join after a
                         // branch that assigned it still sees the origin.
+                        // Only an aggregate value starts one: a raw local
+                        // such as `str s = (str)&x` stays unchecked.
+                        let aggregate = matches!(
+                            right.kind.as_ref(),
+                            ast::ExpressionKind::Initializer { .. }
+                                | ast::ExpressionKind::StructLiteral { .. }
+                        );
                         if !ptr_locals.contains(&target.name)
                             && let Some(depth) = self.local_scope(target, scopes)
                             && source.is_some()
+                            && aggregate
                         {
                             let base = ref_sources.get(&target.name).cloned();
                             self.place_stores
@@ -1577,7 +1585,7 @@ impl Checker<'_> {
                             self.error(msg::reference_stored_into_global(&target.name), right.span);
                         }
                         if (ref_sources.contains_key(&target.name)
-                            || self.local_scope(target, scopes).is_some())
+                            || (aggregate && self.local_scope(target, scopes).is_some()))
                             && !ptr_locals.contains(&target.name)
                         {
                             if let Some(target_depth) = self.local_scope(target, scopes)
