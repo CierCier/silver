@@ -2811,8 +2811,8 @@ impl MoveChecker {
                     }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
-                self.assign_through_arguments(expr.span, 1, arguments, state);
                 for (i, arg) in arguments.iter().enumerate() {
+                    self.assign_through_argument(expr.span, i + 1, arg, state);
                     if self.method_has_value_argument(receiver, &method.name, i, var_types) {
                         self.move_value_argument(
                             arg,
@@ -2845,8 +2845,8 @@ impl MoveChecker {
                     ast::ExpressionKind::Identifier(ident) => Some(ident.name.clone()),
                     _ => None,
                 };
-                self.assign_through_arguments(expr.span, 0, arguments, state);
                 for (i, arg) in arguments.iter().enumerate() {
+                    self.assign_through_argument(expr.span, i, arg, state);
                     if self.is_value_call_argument(function, fn_name.as_deref(), i, var_types) {
                         self.move_value_argument(
                             arg,
@@ -3712,23 +3712,21 @@ impl MoveChecker {
         })
     }
 
-    /// Marks the places passed as `&place` to parameters the callee can
-    /// write through, such as `T*` or `&mut T`, as assigned. `first` is the
-    /// parameter index of `arguments[0]`.
-    fn assign_through_arguments(
+    /// Marks a place passed as `&place` to a parameter the callee can write
+    /// through, such as `T*` or `&mut T`, as assigned. It runs as that
+    /// argument is reached, so an earlier argument's read is still checked.
+    fn assign_through_argument(
         &self,
         call: Span,
-        first: usize,
-        arguments: &[ast::Expression],
+        index: usize,
+        argument: &ast::Expression,
         state: &mut State,
     ) {
-        for (offset, argument) in arguments.iter().enumerate() {
-            if let ast::ExpressionKind::Reference { expression, is_mutable: false } =
-                argument.kind.as_ref()
-                && !self.binds_shared_reference(call, first + offset)
-            {
-                Self::assign_through(expression, state);
-            }
+        if let ast::ExpressionKind::Reference { expression, is_mutable: false } =
+            argument.kind.as_ref()
+            && !self.binds_shared_reference(call, index)
+        {
+            Self::assign_through(expression, state);
         }
     }
 
@@ -4159,13 +4157,16 @@ mod tests {
     fn a_value_declared_without_one_must_be_assigned_on_every_path() {
         let uninit = crate::diagnostics::messages::use_of_uninitialized_value("t");
         let maybe = crate::diagnostics::messages::use_of_possibly_uninitialized_value("t");
+        let items = "void fill(Text* out) {}\nvoid refill(&mut Text out) {}\n\
+                     void fill_after(i64 n, Text* out) {}\n";
         for (body, expected) in [
             ("Text t; eat(t);", &uninit),
             ("Text t; i64 n = t.inspect();", &uninit),
+            ("Text t; fill_after(t.len, &t);", &uninit),
             ("Text t; bool f = true; if (f) { t = fresh(); } eat(t);", &maybe),
             ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(t);", &maybe),
         ] {
-            let errors = errors_in(body);
+            let errors = errors_with_items(items, body);
             assert!(errors.moves.contains(expected), "{body}: {errors:?}");
         }
         // Writing a field zero-fills the rest, on whichever path it runs; a
@@ -4177,13 +4178,11 @@ mod tests {
             "Text t; bool f = true; if (f) { t.len = 3; } eat(t);",
             "Text t; fill(&t); eat(t);",
             "Text t; refill(&mut t); eat(t);",
+            "Text t; fill_after(0, &t); eat(t);",
             "Text t = fresh(); eat(t); bool f = true; \
              if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
         ] {
-            let errors = errors_with_items(
-                "void fill(Text* out) {}\nvoid refill(&mut Text out) {}\n",
-                body,
-            );
+            let errors = errors_with_items(items, body);
             assert!(errors.moves.is_empty(), "{body}: {errors:?}");
         }
     }

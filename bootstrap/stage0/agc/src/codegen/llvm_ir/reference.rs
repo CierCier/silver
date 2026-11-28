@@ -208,7 +208,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.store_value(temp, value).map_err(|e| CodegenError::new(e.to_string()))?;
         let name = format!("argument.owner.{}", self.temp_counter);
         self.temp_counter += 1;
-        self.register_owner_state(&ast::Identifier { name, span: expression.span }, &ty, temp, true)?;
+        if self.register_owner_state(&ast::Identifier { name: name.clone(), span: expression.span }, &ty, temp, true)? {
+            // The temporary may be built on only some paths, as in the right
+            // operand of `&&`, so its block-exit cleanup is guarded by a flag
+            // set here. Cleanup clears the owner state, so a loop that later
+            // skips the temporary does not drop it again.
+            let flag = self.create_entry_drop_flag(function, &format!("{name}.built"))?;
+            self.builder
+                .build_store(flag, self.context.bool_type().const_int(1, false))
+                .map_err(|e| CodegenError::new(e.to_string()))?;
+            if let Some(entry) = self.defers.last_mut().and_then(|scope| scope.last_mut()) {
+                entry.flag = Some(flag);
+            }
+        }
         Ok(ResolvedPlace { ptr: temp, ty, state: self.owner_node_for_storage(temp), raw: false })
     }
 

@@ -2025,6 +2025,19 @@ impl<'a> BorrowChecker<'a> {
                 kind,
                 field_expr.span,
             );
+        } else if field_name_opt.is_none()
+            && let ast::ExpressionKind::Slice { object, .. } = field_expr.kind.as_ref()
+            && let ast::ExpressionKind::Identifier(source) = object.kind.as_ref()
+            && self.var_types.contains_key(&source.name)
+        {
+            // `s = v[a:b]` keeps `v` borrowed like `[T] s = v[a:b]` does.
+            self.register_aggregate_borrow(
+                owner_name,
+                None,
+                object,
+                BorrowKind::Shared,
+                field_expr.span,
+            );
         } else if let ast::ExpressionKind::Identifier(ident) = field_expr.kind.as_ref() {
             if let Some(existing) = self.ref_bindings.get(&ident.name).cloned() {
                 let loan = ActiveBorrow {
@@ -2743,6 +2756,19 @@ mod tests {
             27,
         );
         assert!(borrow.is_empty(), "a slice used before the push was rejected: {borrow:?}");
+        let (_, borrow) = integrated_safety_errors(
+            &format!(
+                "{items}i64 main() {{ Buf v; v.len = 0; [i64] s; s = v[:];\n\
+                 v.push(1); return s.len; }}"
+            ),
+            30,
+        );
+        assert!(
+            borrow.iter().any(|error| {
+                error.message == crate::diagnostics::messages::cannot_borrow_as_mutable_while_shared("v")
+            }),
+            "an assigned slice kept across a push was accepted: {borrow:?}"
+        );
     }
 
     #[test]

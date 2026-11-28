@@ -523,6 +523,9 @@ void stress_conditional_and_borrowed_transfers() {
             total = total + leaf_size(&OwnedLeaf.new(i, 2));
         }
         assert_eq_i64(total, 6, "borrowed temporaries stay valid for the call");
+        // A skipped right operand builds no temporary, so none drops.
+        bool skip = total < 0;
+        if (skip && leaf_size(&OwnedLeaf.new(7, 2)) > 0) { total = 0; }
     }
     assert_eq_i32(leaf_drop_count, 3, "borrowed temporaries drop once each");
     assert_eq_i64(leaf_bytes_freed, 6, "borrowed temporaries free once each");
