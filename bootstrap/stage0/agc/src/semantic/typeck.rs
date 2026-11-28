@@ -2545,10 +2545,10 @@ impl TypeChecker {
                     {
                         return result;
                     }
-                    // A callable local or parameter shadows a top-level
-                    // function of the same name; otherwise functions win.
+                    // A local or parameter shadows a global function of the
+                    // same name for its whole scope.
                     if self.functions.contains_key(&ident.name)
-                        && !self.is_callable_local(&ident.name)
+                        && !self.is_local_binding(&ident.name)
                     {
                         self.resolve_overload(ident, arguments, expr.span)
                     } else {
@@ -8624,6 +8624,10 @@ impl TypeChecker {
         }
     }
 
+    fn is_local_binding(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.contains_key(name))
+    }
+
     fn lookup(&self, name: &str) -> Option<(Type, bool)> {
         for scope in self.scopes.iter().rev() {
             if let Some((ty, is_mut)) = scope.get(name) {
@@ -8637,15 +8641,6 @@ impl TypeChecker {
             return Some((ty.clone(), true));
         }
         None
-    }
-
-    /// True when `name` is bound in a local scope to a function-typed value.
-    fn is_callable_local(&self, name: &str) -> bool {
-        self.scopes
-            .iter()
-            .rev()
-            .find_map(|scope| scope.get(name))
-            .is_some_and(|(ty, _)| matches!(ty, Type::Function { .. }))
     }
 
     fn lookup_type(&self, name: &str) -> Option<Type> {
