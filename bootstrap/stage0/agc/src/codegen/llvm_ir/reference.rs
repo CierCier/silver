@@ -188,19 +188,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let place = match self.resolve_lvalue_place(argument) {
             Ok(place) => place,
-            Err(_) => {
-                let value = self.emit_expression_value(argument)?;
-                let function = self.current_fn.ok_or_else(|| CodegenError::new("reference argument outside a function"))?;
-                let temp = self.create_entry_alloca(function, "argument.owner", value.get_type())?;
-                self.store_value(temp, value).map_err(|e| CodegenError::new(e.to_string()))?;
-                let name = format!("argument.owner.{}", self.temp_counter);
-                self.temp_counter += 1;
-                self.register_owner_state(&ast::Identifier { name, span: argument.span }, &ty, temp, true)?;
-                ResolvedPlace { ptr: temp, ty, state: self.owner_node_for_storage(temp), raw: false }
-            }
+            Err(_) => self.spill_owned_temporary(argument, ty)?,
         };
         let volatile = self.lvalue_is_volatile(argument);
         self.reference_to_place(place, argument.span, volatile)
+    }
+
+    /// Evaluates `expression` into an owned temporary that drops when the
+    /// enclosing block exits, so a borrow of a call result stays valid for
+    /// the rest of the statement.
+    pub(crate) fn spill_owned_temporary(
+        &mut self,
+        expression: &ast::Expression,
+        ty: ast::Type,
+    ) -> CodegenResult<ResolvedPlace<'ctx>> {
+        let value = self.emit_expression_value(expression)?;
+        let function = self.current_fn.ok_or_else(|| CodegenError::new("reference argument outside a function"))?;
+        let temp = self.create_entry_alloca(function, "argument.owner", value.get_type())?;
+        self.store_value(temp, value).map_err(|e| CodegenError::new(e.to_string()))?;
+        let name = format!("argument.owner.{}", self.temp_counter);
+        self.temp_counter += 1;
+        self.register_owner_state(&ast::Identifier { name, span: expression.span }, &ty, temp, true)?;
+        Ok(ResolvedPlace { ptr: temp, ty, state: self.owner_node_for_storage(temp), raw: false })
     }
 
     pub(crate) fn reference_state(

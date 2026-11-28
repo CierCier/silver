@@ -1780,7 +1780,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 result.ok_or_else(|| CodegenError::with_span("__slice_get returned void", expr.span))
             }
             ast::ExpressionKind::Reference { expression, .. } => {
-                let place = self.resolve_lvalue_place(expression)?;
+                let place = if matches!(
+                    expression.kind.as_ref(),
+                    ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+                ) {
+                    let ty = self.resolve_argument_type(expression).ok_or_else(|| {
+                        CodegenError::with_span(
+                            crate::diagnostics::messages::reference_state_unavailable(),
+                            expression.span,
+                        )
+                    })?;
+                    self.spill_owned_temporary(expression, ty)?
+                } else {
+                    self.resolve_lvalue_place(expression)?
+                };
                 // Taking the reference slot's address would change the
                 // referent. Reborrows preserve the stored address and node.
                 let volatile = self.lvalue_is_volatile(expression);

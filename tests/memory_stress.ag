@@ -509,8 +509,24 @@ i32 first_of(OwnedLeaf leaf) {
     return leaf.first();
 }
 
+i64 leaf_size(&OwnedLeaf leaf) {
+    return leaf.len;
+}
+
 void stress_conditional_and_borrowed_transfers() {
     STDOUT.write_str("\n--- Conditional and borrowed transfers ---\n");
+    // A borrowed call result lives until its block ends, then drops once.
+    reset_owner_counters();
+    {
+        i64 total = 0;
+        for (i32 i = 0; i < 3; i = i + 1) {
+            total = total + leaf_size(&OwnedLeaf.new(i, 2));
+        }
+        assert_eq_i64(total, 6, "borrowed temporaries stay valid for the call");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "borrowed temporaries drop once each");
+    assert_eq_i64(leaf_bytes_freed, 6, "borrowed temporaries free once each");
+
     reset_owner_counters();
     {
         OwnedLeaf a = OwnedLeaf.new(20, 4);

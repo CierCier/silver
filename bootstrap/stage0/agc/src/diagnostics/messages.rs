@@ -271,6 +271,18 @@ pub fn use_of_moved_value(name: &str) -> String {
     format!("use of moved value '{name}'")
 }
 
+pub fn use_of_uninitialized_value(name: &str) -> String {
+    format!("use of uninitialized value '{name}'")
+}
+
+pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
+    format!("use of possibly uninitialized value '{name}'")
+}
+
+pub fn note_declared_without_value() -> &'static str {
+    "declared here without a value"
+}
+
 pub fn cannot_assign_to_moved_value(name: &str) -> String {
     format!("cannot assign to moved value '{name}'")
 }

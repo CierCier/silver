@@ -2037,6 +2037,7 @@ pub fn run(cli: Cli) {
                     checker.indexed_elements(),
                     checker.field_rvalue_types(),
                     checker.scrutinee_types(),
+                    resolved_callables,
                 );
                 if !move_report.errors.is_empty() {
                     for error in &move_report.errors {

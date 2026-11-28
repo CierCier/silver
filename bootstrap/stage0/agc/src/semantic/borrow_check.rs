@@ -1285,6 +1285,17 @@ impl<'a> BorrowChecker<'a> {
                                 };
                                 self.check_aggregate_field_borrow(name, field_name, val);
                             }
+                        } else if let ast::ExpressionKind::Slice { object, start, end, step } =
+                            init.kind.as_ref()
+                            && let ast::ExpressionKind::Identifier(source) = object.kind.as_ref()
+                            && self.var_types.contains_key(&source.name)
+                        {
+                            // `[T] s = v[a:b]` views storage that `v` owns, so
+                            // `v` stays borrowed while `s` is used.
+                            for bound in [start, end, step].into_iter().flatten() {
+                                self.check_expr(bound);
+                            }
+                            self.register_named_borrow(name, object, BorrowKind::Shared, init.span);
                         } else {
                             if !self.register_call_result_borrow(name, None, false, init) {
                                 self.check_expr(init);
@@ -2682,6 +2693,56 @@ mod tests {
             &resolved_callables,
         );
         (escape.errors, borrow)
+    }
+
+    #[test]
+    fn a_borrow_of_a_call_result_lives_in_the_enclosing_block() {
+        let items = "struct Tok { i64 id; }\n\
+             Tok mk(i64 id) { Tok t; t.id = id; return t; }\n\
+             i64 peek(&Tok t) { return t.id; }\n";
+        let (escape, borrow) = integrated_safety_errors(
+            &format!("{items}&Tok bad() {{ return &mk(6); }}"),
+            28,
+        );
+        assert!(
+            escape.iter().any(|error| error.message.contains("does not outlive")),
+            "a returned borrow of a temporary was accepted: {escape:?} {borrow:?}"
+        );
+        let (escape, borrow) = integrated_safety_errors(
+            &format!("{items}i64 main() {{ &Tok r = &mk(6); return peek(&mk(5)) + r.id; }}"),
+            29,
+        );
+        assert!(escape.is_empty() && borrow.is_empty(), "{escape:?} {borrow:?}");
+    }
+
+    #[test]
+    fn a_slice_keeps_its_container_borrowed_while_it_is_used() {
+        let items = "struct Buf { i64* data; i64 len; }\n\
+             impl Buf {\n\
+               [i64] __slice_get(&self, i64 start, i64 end) { [i64] s; return s; }\n\
+               void push(&mut self, i64 value) { self.len += 1; }\n\
+             }\n";
+        let (_, borrow) = integrated_safety_errors(
+            &format!(
+                "{items}i64 main() {{ Buf v; v.len = 0; [i64] s = v[:];\n\
+                 v.push(1); return s.len; }}"
+            ),
+            26,
+        );
+        assert!(
+            borrow.iter().any(|error| {
+                error.message == crate::diagnostics::messages::cannot_borrow_as_mutable_while_shared("v")
+            }),
+            "a slice kept across a push was accepted: {borrow:?}"
+        );
+        let (_, borrow) = integrated_safety_errors(
+            &format!(
+                "{items}i64 main() {{ Buf v; v.len = 0; [i64] s = v[0:1];\n\
+                 i64 n = s.len; v.push(1); return n; }}"
+            ),
+            27,
+        );
+        assert!(borrow.is_empty(), "a slice used before the push was rejected: {borrow:?}");
     }
 
     #[test]

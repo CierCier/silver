@@ -908,6 +908,20 @@ impl Checker<'_> {
         })
     }
 
+    /// A resolved call whose result is a value, not a reference.
+    fn is_value_call(&self, expr: &ast::Expression) -> bool {
+        if !matches!(
+            expr.kind.as_ref(),
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+        ) {
+            return false;
+        }
+        let site = (expr.span.file, expr.span.start, expr.span.end, expr.span.expansion);
+        self.resolved_callables
+            .get(&site)
+            .is_some_and(|resolved| !resolved.returns_reference)
+    }
+
     fn call_return_source(
         &self,
         key: &CallKey,
@@ -1053,6 +1067,11 @@ impl Checker<'_> {
                 })
             }
             ast::ExpressionKind::Reference { expression, .. } => {
+                // `&mk()` borrows the call's spilled temporary, which drops
+                // with the enclosing block.
+                if self.is_value_call(expression) {
+                    return Some(Source::Local { depth: scopes.len().saturating_sub(1) });
+                }
                 Some(self.classify(expression, scopes, ref_sources, ptr_locals, ref_params))
             }
             ast::ExpressionKind::Cast {
