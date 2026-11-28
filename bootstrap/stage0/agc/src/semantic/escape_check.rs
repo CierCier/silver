@@ -111,7 +111,41 @@ enum Source {
 /// calls a function that never returns. A `break` or `continue` still
 /// reaches code after its loop, so it does not count.
 fn block_returns(block: &ast::Block) -> bool {
-    block.statements.iter().any(statement_returns)
+    // A `break` or `continue` before the return can still leave the branch
+    // for the code after its loop.
+    block.statements.iter().any(statement_returns) && !block_may_leave_loop(block)
+}
+
+/// True when `block` holds a `break` or `continue` outside any loop of its
+/// own, which could reach code after the enclosing loop.
+fn block_may_leave_loop(block: &ast::Block) -> bool {
+    block.statements.iter().any(statement_may_leave_loop)
+}
+
+fn statement_may_leave_loop(stmt: &ast::Statement) -> bool {
+    match &stmt.kind {
+        ast::StatementKind::Break(_) | ast::StatementKind::Continue => true,
+        ast::StatementKind::Block(block) => block_may_leave_loop(block),
+        ast::StatementKind::Expression(expr) => expression_may_leave_loop(expr),
+        _ => false,
+    }
+}
+
+fn expression_may_leave_loop(expr: &ast::Expression) -> bool {
+    match expr.kind.as_ref() {
+        ast::ExpressionKind::Block(block) => block_may_leave_loop(block),
+        ast::ExpressionKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => block_may_leave_loop(then_branch)
+            || else_branch.as_ref().is_some_and(block_may_leave_loop),
+        ast::ExpressionKind::Match { arms, .. } => {
+            arms.iter().any(|arm| expression_may_leave_loop(&arm.body))
+        }
+        // A loop's own break and continue stay inside it.
+        _ => false,
+    }
 }
 
 fn statement_returns(stmt: &ast::Statement) -> bool {
@@ -124,6 +158,9 @@ fn statement_returns(stmt: &ast::Statement) -> bool {
 }
 
 fn expression_returns(expr: &ast::Expression) -> bool {
+    if expression_may_leave_loop(expr) {
+        return false;
+    }
     match expr.kind.as_ref() {
         ast::ExpressionKind::Block(block) => block_returns(block),
         ast::ExpressionKind::If {

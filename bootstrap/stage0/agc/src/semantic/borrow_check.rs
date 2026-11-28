@@ -2774,13 +2774,16 @@ mod tests {
              View early(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; return { .r = p, .s = p }; } return w; }\n\
              View early_else(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = p; } else { w.r = &t; return { .r = p, .s = p }; } return w; }\n\
              View early_arm(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; match flag { true: { w.r = &t; return { .r = p, .s = p }; }, _: {}, }; return w; }\n\
-             View broken(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; break; } } return w; }",
+             View broken(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; break; } } return w; }\n\
+             View bypassed(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; if (stop) { break; } return { .r = p, .s = p }; } } return w; }\n\
+             View bypassed_arm(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { match flag { true: { w.r = &t; if (stop) { continue; } return { .r = p, .s = p }; }, _: {}, }; } return w; }\n\
+             View inner_loop(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; while (flag) { break; } return { .r = p, .s = p }; } return w; }",
             43,
         );
         assert_eq!(
             escape.len(),
-            7,
-            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined` and `broken` return a local reference: {escape:?}"
+            9,
+            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `broken`, `bypassed` and `bypassed_arm` return a local reference: {escape:?}"
         );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()
