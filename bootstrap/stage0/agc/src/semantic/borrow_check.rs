@@ -2763,7 +2763,9 @@ mod tests {
              View shadowed(&Tok p) { View w; w.r = p; { View w; Tok t; w.r = &t; } w.r = p; return w; }\n\
              View whole(&Tok p) { Tok t; View w; w.r = &t; w = { .r = p, .s = p }; w.s = p; return w; }\n\
              View rebound(&Tok p) { Tok t; View w = { .r = p, .s = p }; w = { .r = p, .s = p }; w.s = &t; return w; }\n\
-             View branched(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; if (flag) { w = { .r = p, .s = p }; } w.r = p; return w; }",
+             View branched(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; if (flag) { w = { .r = p, .s = p }; } w.r = p; return w; }\n\
+             bool keep(&Tok x) { return true; }\n\
+             View guarded(&Tok p) { Tok t; View w = { .r = p, .s = p }; i64 n = match 1 { 1, keep(w.r = &t): 0, _: 1, }; w.r = p; return w; }",
             43,
         );
         assert_eq!(escape.len(), 2, "only `bad` and `rebound` return a local reference: {escape:?}");

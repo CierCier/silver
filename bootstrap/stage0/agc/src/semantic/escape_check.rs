@@ -1590,11 +1590,13 @@ impl Checker<'_> {
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 self.check_expr(expression, scopes, ref_sources, ptr_locals, ref_params);
-                let saved_stores = self.place_stores.clone();
                 for arm in arms {
+                    // A guard runs against the outer state, so its stores
+                    // stay; only the arm body's are dropped.
                     if let Some(guard) = &arm.guard {
                         self.check_expr(guard, scopes, ref_sources, ptr_locals, ref_params);
                     }
+                    let saved_stores = self.place_stores.clone();
                     let mut arm_scopes = scopes.clone();
                     let mut arm_sources = ref_sources.clone();
                     let mut arm_ptrs = ptr_locals.clone();
@@ -1605,7 +1607,7 @@ impl Checker<'_> {
                         &mut arm_ptrs,
                         ref_params,
                     );
-                    self.place_stores = saved_stores.clone();
+                    self.place_stores = saved_stores;
                 }
             }
             ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => {
