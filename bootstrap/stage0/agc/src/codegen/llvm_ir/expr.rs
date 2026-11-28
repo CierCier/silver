@@ -14,6 +14,7 @@ use crate::codegen::SilverGenerator;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -37,10 +38,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             matches!(&arm.pattern.kind, ast::PatternKind::Enum { data: Some(data), .. }
                 if Self::match_payload_bindings(data, 0).1)
         });
-        if moves
-            && Self::is_named_place(expression)
-            && let Ok(place) = self.resolve_lvalue_place(expression)
-        {
+        // A field of a call result is read through a spilled, owned
+        // temporary, exactly as a plain read would: resolving its place
+        // evaluates the call once, and keeping that place lets the arm
+        // release the field so the temporary does not drop it again.
+        let rvalue_field = moves && Self::is_rvalue_field_place(expression);
+        let place = if rvalue_field {
+            Some(self.resolve_lvalue_place(expression)?)
+        } else if moves && Self::is_named_place(expression) {
+            self.resolve_lvalue_place(expression).ok()
+        } else {
+            None
+        };
+        if let Some(place) = place {
             let llvm_ty = self.lower_basic_type(&place.ty)?;
             let value = if self.lvalue_is_volatile(expression) {
                 self.emit_volatile_load(llvm_ty, place.ptr, "match.scrutinee")?
@@ -52,6 +62,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok((value, Some((place.ptr, place.ty, place.state))));
         }
         Ok((self.emit_expression_value(expression)?, None))
+    }
+
+    /// A field path whose root is a call result, such as
+    /// `make_holder().twin`.
+    fn is_rvalue_field_place(expression: &ast::Expression) -> bool {
+        match expression.kind.as_ref() {
+            ast::ExpressionKind::FieldAccess { object, .. } => match object.kind.as_ref() {
+                ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. } => true,
+                _ => Self::is_rvalue_field_place(object),
+            },
+            _ => false,
+        }
     }
 
     /// A place rooted at a named variable, so resolving its address
@@ -539,6 +561,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         target_type: &ast::Type,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let target = self.lower_basic_type(target_type)?;
+        // Integer unary operators and casts fold in their operand's own type
+        // (`~A` on a u8 `A` complements eight bits) before the conversion to
+        // the declared type; other operands keep the paths below.
+        if target.is_int_type()
+            && matches!(
+                expr.kind.as_ref(),
+                ast::ExpressionKind::Unary { .. } | ast::ExpressionKind::Cast { .. }
+            )
+            && let Some(shape) = self.const_int_shape(target_type)
+            && let Some(value) = fold_const_int(self, expr, shape)
+        {
+            return Ok(Self::const_int_with_shape(
+                target.into_int_type(),
+                value,
+                shape,
+            ));
+        }
         let value = match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 // Emit at the target width; const_int_from_string preserves the
@@ -618,6 +657,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);
             }
+            ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
+                if target.is_int_type() =>
+            {
+                let value = self
+                    .const_int_shape(target_type)
+                    .and_then(|shape| Some((fold_const_int(self, expr, shape)?, shape)));
+                let (value, shape) = value.ok_or_else(|| {
+                    CodegenError::with_span(
+                        "global initializer must be a compile-time constant expression",
+                        expr.span,
+                    )
+                })?;
+                Self::const_int_with_shape(target.into_int_type(), value, shape)
+            }
             _ => {
                 return Err(CodegenError::with_span(
                     "global initializer must be a compile-time constant expression",
@@ -627,6 +680,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         self.const_cast_value_to_basic_type(value, target, &expr.span)
+    }
+
+    /// Shape of integer or bool type `ty`, resolving aliases through the
+    /// lowered type (signed unless the type is an unsigned primitive).
+    fn const_int_shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
+        ConstIntShape::primitive(ty).or_else(|| match self.lower_basic_type(ty) {
+            Ok(BasicTypeEnum::IntType(int_ty)) => Some(ConstIntShape {
+                bits: int_ty.get_bit_width(),
+                unsigned: false,
+            }),
+            _ => None,
+        })
+    }
+
+    fn const_int_with_shape(
+        int_ty: inkwell::types::IntType<'ctx>,
+        value: i128,
+        shape: ConstIntShape,
+    ) -> BasicValueEnum<'ctx> {
+        // Emit the bit pattern so negative values need no sign handling.
+        let bits = (shape.wrap(value) as u128) & shape.mask();
+        int_ty
+            .const_int_from_string(&bits.to_string(), StringRadix::Decimal)
+            .unwrap_or_else(|| int_ty.const_zero())
+            .as_basic_value_enum()
     }
 
     pub(crate) fn generate_global_variable_item(
@@ -2930,6 +3008,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Lowers `expr` where the surrounding construct supplies `target`, such
+    /// as a return type or a parameter type. A brace initializer has no type
+    /// of its own, so it takes `target`; every other expression lowers as
+    /// usual and is left for the caller to cast.
+    pub(crate) fn emit_value_with_target(
+        &mut self,
+        expr: &ast::Expression,
+        target: Option<&ast::Type>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        match (expr.kind.as_ref(), target) {
+            (ast::ExpressionKind::Initializer { items }, Some(target)) => {
+                self.emit_typed_initializer_value(items, target, &expr.span)
+            }
+            _ => self.emit_expression_value(expr),
+        }
+    }
+
     pub(crate) fn emit_expression_value_for_expected(
         &mut self,
         expr: &ast::Expression,
@@ -3049,8 +3144,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// recorded as moved there already left when the aggregate was built,
     /// so a later element that reinitializes it keeps its new value.
     fn clear_yielded_element(&mut self, element: &ast::Expression) -> CodegenResult<()> {
-        if matches!(element.kind.as_ref(), ast::ExpressionKind::Identifier(_))
-            && self.records_move(element)
+        // A place whose move was already recorded while the aggregate was
+        // built has left its owner; a later element may have refilled it,
+        // and clearing it again would leak the replacement.
+        if matches!(
+            element.kind.as_ref(),
+            ast::ExpressionKind::Identifier(_)
+                | ast::ExpressionKind::FieldAccess { .. }
+                | ast::ExpressionKind::Index { .. }
+        ) && self.records_move(element)
         {
             return Ok(());
         }
@@ -4331,5 +4433,40 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             )),
         }
+    }
+}
+
+impl ConstEnv for LlvmIrGenerator<'_> {
+    fn shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
+        self.const_int_shape(ty)
+    }
+
+    /// A constant of this program, folded once, or an imported constant
+    /// whose module recorded its value. A local of the same name shadows it.
+    fn reference(&mut self, name: &str) -> Option<ConstOperand> {
+        if self.variables.iter().any(|scope| scope.contains_key(name)) {
+            return None;
+        }
+        let Some((ty, init)) = self.const_global_initializers.get(name).cloned() else {
+            let value = *self.global_const_values.get(name)?;
+            let shape = self
+                .extern_globals
+                .get(name)
+                .and_then(ConstIntShape::primitive);
+            return Some(ConstOperand { value, shape });
+        };
+        let shape = self.const_int_shape(&ty)?;
+        if let Some(value) = self.const_int_cache.get(name) {
+            return Some(ConstOperand::typed(*value, shape));
+        }
+        if self.const_eval_stack.iter().any(|active| active == name) {
+            return None;
+        }
+        self.const_eval_stack.push(name.to_string());
+        let value = fold_const_int(self, &init, shape);
+        self.const_eval_stack.pop();
+        let value = value?;
+        self.const_int_cache.insert(name.to_string(), value);
+        Some(ConstOperand::typed(value, shape))
     }
 }
