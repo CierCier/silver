@@ -177,6 +177,21 @@ fn expression_returns(expr: &ast::Expression) -> bool {
         ast::ExpressionKind::Match { arms, .. } => {
             !arms.is_empty() && arms.iter().all(|arm| expression_returns(&arm.body))
         }
+        // A call that never returns leaves the function too.
+        ast::ExpressionKind::Call { function, .. } => matches!(
+            function.kind.as_ref(),
+            ast::ExpressionKind::Identifier(id) if matches!(
+                id.name.as_str(),
+                "abort"
+                    | "silver_rt_abort"
+                    | "exit"
+                    | "sys_exit"
+                    | "sys_exit_group"
+                    | "__optional_abort"
+                    | "__result_abort"
+                    | "__silver_assert_failed"
+            )
+        ),
         _ => false,
     }
 }

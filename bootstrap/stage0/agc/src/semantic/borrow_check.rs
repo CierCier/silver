@@ -2789,16 +2789,20 @@ mod tests {
              View chosen(bool flag, &Tok p) { Tok t; View w; if (flag) { w = { .r = &t, .s = p }; } else { w = { .r = p, .s = p }; } return w; }\n\
              View lapped(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { return w; } w.r = &t; n = n - 1; } return { .r = p, .s = p }; }\n\
              View fallen(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; w.r = &t; match flag { true, keep(w.r = p): {}, _: { return w; }, }; return { .r = p, .s = p }; }\n\
-             View settled(bool flag, &Tok p) { Tok t; View w; if (flag) { w = { .r = &t, .s = p }; } w = { .r = p, .s = p }; return w; }",
+             View settled(bool flag, &Tok p) { Tok t; View w; if (flag) { w = { .r = &t, .s = p }; } w = { .r = p, .s = p }; return w; }\n\
+             View bypassed_arm(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { match flag { true: { w.r = &t; if (stop) { continue; } return { .r = p, .s = p }; }, _: {}, }; } return w; }\n\
+             View early_else(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = p; } else { w.r = &t; return { .r = p, .s = p }; } return w; }\n\
+             View inner_loop(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; while (flag) { break; } return { .r = p, .s = p }; } return w; }",
             43,
         );
         // A branch or arm that returns does not reach the final return; one
         // that breaks out of a loop still does.
         assert_eq!(
             escape_lines(&escape),
-            [3, 8, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25],
+            [3, 8, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27],
             "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed`, `broke`, \
-             `stopped`, `assigned`, `chosen`, `lapped` and `fallen` return a local reference: {escape:?}"
+             `stopped`, `assigned`, `chosen`, `lapped`, `fallen` and `bypassed_arm` return a local \
+             reference: {escape:?}"
         );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()
