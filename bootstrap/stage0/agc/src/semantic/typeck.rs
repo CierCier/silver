@@ -21,6 +21,9 @@ mod lambda;
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
 
 pub type CallSiteKey = (u32, usize, usize, u32);
+/// A match scrutinee's span within one function body. A monomorph keeps its
+/// generic body's spans, so the function tells instances apart.
+pub type ScrutineeKey = (CallSiteKey, crate::semantic::init_plan::FunctionId);
 
 /// True when `ty` is a Mutex<T>, directly or behind a reference: the type a
 /// `shared T` is spelled as.
@@ -229,6 +232,12 @@ pub struct TypeChecker {
     /// the rvalue's span, so the move checker can reject moving a field out
     /// of a temporary whose type implements Drop.
     field_rvalue_types: HashMap<CallSiteKey, ast::Type>,
+    /// The type of each match scrutinee, keyed by its span, so the move
+    /// checker can type payload bindings of a returned value such as
+    /// `match make_twin() { ... }`.
+    scrutinee_types: HashMap<ScrutineeKey, ast::Type>,
+    /// The function whose body is being checked, for `scrutinee_types`.
+    current_function: Option<crate::semantic::init_plan::FunctionId>,
     /// Resolved iterator types for ForIn expressions, populated during typeck.
     /// Maps (expr start, expr end) → AST type of the IntoIter associated type.
     /// Used to populate the ForIn AST node after typeck for codegen.
@@ -559,6 +568,10 @@ impl TypeChecker {
 
     pub fn field_rvalue_types(&self) -> &HashMap<CallSiteKey, ast::Type> {
         &self.field_rvalue_types
+    }
+
+    pub fn scrutinee_types(&self) -> &HashMap<ScrutineeKey, ast::Type> {
+        &self.scrutinee_types
     }
 
     fn ingest_module(&mut self, module: &ModuleArtifact) {
@@ -1145,6 +1158,11 @@ impl TypeChecker {
     }
 
     fn check_function(&mut self, func: &ast::FunctionItem) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &func.parameters,
+            func.return_type.as_ref(),
+            &func.body,
+        ));
         self.current_type_params = Self::type_param_names(func.generics.as_ref());
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
@@ -1180,6 +1198,11 @@ impl TypeChecker {
     }
     fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &func.parameters,
+            func.return_type.as_ref(),
+            &func.body,
+        ));
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
         self.current_implicit_reqs = Vec::new();
@@ -1218,6 +1241,11 @@ impl TypeChecker {
 
     fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
                        impl_type_params: &HashSet<String>) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &cast.parameters,
+            Some(&cast.target_type),
+            &cast.body,
+        ));
         self.current_type_params = impl_type_params.clone();
         let return_type = self.substitute_self_type(&Type::from_ast(&cast.target_type), self_ty);
         self.reject_wasm_extended_float(&return_type, cast.target_type.span);
@@ -3309,6 +3337,12 @@ impl TypeChecker {
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.check_expr(expression, None);
+                if let Some(function) = &self.current_function {
+                    let span = expression.span;
+                    self.scrutinee_types
+                        .entry(((span.file, span.start, span.end, span.expansion), function.clone()))
+                        .or_insert_with(|| scrutinee_ty.to_ast());
+                }
                 // The shared value keeps owning a locked scrutinee's payload.
                 let locked = reads_locked_value(expression);
 
@@ -3388,24 +3422,33 @@ impl TypeChecker {
                                                 }
                                             }
                                             ast::PatternKind::Tuple(bindings) => {
+                                                // One `move` element gives the arm
+                                                // every payload, so each named
+                                                // element binds owned and mutable,
+                                                // like a single `move` payload.
+                                                let any_move = bindings.iter().any(|sub| {
+                                                    matches!(sub.kind, ast::PatternKind::Move(_))
+                                                });
                                                 for (i, sub) in bindings.iter().enumerate() {
-                                                    if let ast::PatternKind::Identifier(b) =
-                                                        &sub.kind
-                                                        && let Some(pt) = payload_types.get(i)
-                                                    {
-                                                        let bound = self.substitute_type_params(
-                                                            &Type::from_ast(pt),
-                                                            &enum_type_map,
-                                                        );
-                                                        if self.type_has_drop_impl(&bound.to_ast()) {
-                                                            owned_bindings.push(&b.name);
-                                                        }
-                                                        self.bind(&b.name, bound, false, b.span);
-                                                    } else if locked
-                                                        && let ast::PatternKind::Move(b) = &sub.kind
-                                                    {
+                                                    let (b, is_move) = match &sub.kind {
+                                                        ast::PatternKind::Identifier(b) => (b, any_move),
+                                                        ast::PatternKind::Move(b) => (b, true),
+                                                        _ => continue,
+                                                    };
+                                                    if locked && matches!(sub.kind, ast::PatternKind::Move(_)) {
                                                         self.error(msg::move_out_of_lock(&b.name), sub.span);
                                                     }
+                                                    let Some(pt) = payload_types.get(i) else {
+                                                        continue;
+                                                    };
+                                                    let bound = self.substitute_type_params(
+                                                        &Type::from_ast(pt),
+                                                        &enum_type_map,
+                                                    );
+                                                    if !is_move && self.type_has_drop_impl(&bound.to_ast()) {
+                                                        owned_bindings.push(&b.name);
+                                                    }
+                                                    self.bind(&b.name, bound, is_move, b.span);
                                                 }
                                             }
                                             _ => {

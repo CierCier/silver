@@ -5163,6 +5163,18 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         LLVMOpaqueType* scrut_ty = llvm_lower_type(ctx.ctx, ctx.types, scrut_ty_id);
         LLVMOpaqueValue* scrut_slot = LLVMBuildAlloca(ctx.builder, scrut_ty, "match_scrut");
         LLVMBuildStore(ctx.builder, scrut_val, scrut_slot);
+        // A guard that runs may write a local scrutinee, so a later arm
+        // re-reads the copy from the local instead of testing and binding
+        // payloads the write already replaced.
+        LLVMOpaqueValue* live_scrut = (LLVMOpaqueValue*)0;
+        if (scrut_expr.kind == ExprKind.Var) {
+            LlvmLocal* scrut_local = ctx.find_local(scrut_expr.aux);
+            if (scrut_local != (LlvmLocal*)0 && scrut_local.ptr != (LLVMOpaqueValue*)0
+                && llvm_lower_type(ctx.ctx, ctx.types, scrut_local.type_id) == scrut_ty) {
+                live_scrut = scrut_local.ptr;
+            }
+        }
+        bool guard_ran = false;
         LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_merge");
         LLVMOpaqueBasicBlock* next_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_next");
         LLVMBuildBr(ctx.builder, next_bb);
@@ -5174,6 +5186,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             next_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_next");
             LLVMOpaqueBasicBlock* arm_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_arm");
             LLVMPositionBuilderAtEnd(ctx.builder, check_bb);
+            if (guard_ran && live_scrut != (LLVMOpaqueValue*)0) {
+                LLVMOpaqueValue* current = LLVMBuildLoad2(ctx.builder, scrut_ty, live_scrut, "match_scrut_reload");
+                LLVMBuildStore(ctx.builder, current, scrut_slot);
+            }
             bool always_matches = false;
             if (arm.pattern == MatchPatternKind.Wildcard || arm.pattern == MatchPatternKind.Binding) {
                 always_matches = true;
@@ -5346,6 +5362,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 payload_types.drop();
             }
             if (arm.guard_id != 0) {
+                guard_ran = true;
                 LLVMOpaqueValue* guard_val = llvm_emit_expr(ctx, arm.guard_id);
                 if (guard_val == (LLVMOpaqueValue*)0) {
                     ctx.pop_scope();

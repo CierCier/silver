@@ -1555,6 +1555,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             checker.consuming_method_calls(),
             checker.indexed_elements(),
             checker.field_rvalue_types(),
+            checker.scrutinee_types(),
         );
         if let Some(error) = ownership.errors.first() {
             return Err(error.message.clone());

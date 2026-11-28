@@ -1163,6 +1163,97 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual({item["range"]["start"]["line"] for item in diagnostics}, {13, 15, 18, 22, 26})
         self.assertTrue(all("does not outlive" in item["message"] for item in diagnostics))
 
+    def test_references_do_not_escape_through_generics_containers_or_fields(self):
+        # A `T` parameter carries a reference when `T` is one, a `Vec<&T>`
+        # keeps what it is given, and a struct field keeps its referent.
+        # A method with a shared receiver cannot keep its argument.
+        text = ("struct Tok { i64 id; }\n"
+                "struct View { &Tok r; }\n"
+                "struct Bag<T> { T item; }\n"
+                "impl<T> Bag<T> { void put(&mut self, T item) { self.item = item; } "
+                "bool inspect(&self, T candidate) { return true; } }\n"
+                "T same<T>(T x) { return x; }\n"
+                "T left<T>(T a, T b) { return a; }\n"
+                "&Tok through() {\n Tok t;\n return same(&t);\n}\n"
+                "&Tok kept(&Tok p) {\n Tok t;\n return left(p, &t);\n}\n"
+                "View field() {\n Tok t;\n View w;\n w.r = &t;\n return w;\n}\n"
+                "i64 stored() {\n Bag<&Tok> refs;\n {\n Tok t;\n refs.put(&t);\n }\n return refs.item.id;\n}\n"
+                "i64 aliased() {\n Bag<&Tok> refs;\n {\n Tok t;\n let r = &t;\n refs.put(r);\n }\n return refs.item.id;\n}\n"
+                "i64 local() {\n Tok t;\n Bag<&Tok> refs;\n refs.put(&t);\n let r = same(&t);\n return refs.item.id + r.id + same(5);\n}\n"
+                "bool inspected() {\n Bag<&Tok> refs;\n {\n Tok t;\n bool seen = refs.inspect(&t);\n }\n return true;\n}\n")
+        uri = self.open(text)
+        diagnostics = self.session.published(uri, 1)["diagnostics"]
+        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
+                         [(8, "returned reference does not outlive the function (it borrows a local "
+                              "value; return a reference to a global or a reference parameter instead)"),
+                          (18, "returned reference does not outlive the function (it borrows a local "
+                               "value; return a reference to a global or a reference parameter instead)"),
+                          (24, "reference to a block-local value escapes its scope"),
+                          (33, "reference to a block-local value escapes its scope")])
+
+    def test_explicit_generic_calls_raw_pointees_and_overwrites(self):
+        # An explicit `same<&T>(...)` call keeps its argument's loan like an
+        # inferred one, and a generic callee that only returns one argument
+        # does not taint the others. A raw pointee's field is not bounded by
+        # the pointer slot, but the slot itself is. A reference reassigned
+        # before a container stores it no longer holds its first referent.
+        text = (
+                "struct Tok { i64 id; }\n"
+                "struct Owner { Tok field; }\n"
+                "struct Bag<T> { T item; }\n"
+                "impl<T> Bag<T> { void put(&mut self, T item) { self.item = item; } }\n"
+                "T same<T>(T x) { return x; }\n"
+                "Owner global_owner;\n"
+                "&Tok explicit_through() {\n"
+                " Tok t;\n"
+                " return same<&Tok>(&t);\n"
+                "}\n"
+                "i64 explicit_loan() {\n"
+                " i64 n = 1;\n"
+                " &i64 view = same<&i64>(&n);\n"
+                " n = 2;\n"
+                " return *view;\n"
+                "}\n"
+                "&Tok choose(&Tok good, &Tok ignored) { return same(good); }\n"
+                "&Tok chosen(&Tok p) {\n"
+                " Tok t;\n"
+                " return choose(p, &t);\n"
+                "}\n"
+                "i64 pointee() {\n"
+                " Bag<&Tok> bag;\n"
+                " {\n"
+                " Owner* raw = &global_owner;\n"
+                " bag.put(&raw.field);\n"
+                " }\n"
+                " return 0;\n"
+                "}\n"
+                "i64 slot() {\n"
+                " Bag<&Owner*> bag;\n"
+                " {\n"
+                " Owner* raw = &global_owner;\n"
+                " bag.put(&raw);\n"
+                " }\n"
+                " return 0;\n"
+                "}\n"
+                "i64 overwritten() {\n"
+                " Tok outer;\n"
+                " Bag<&Tok> bag;\n"
+                " {\n"
+                " Tok t;\n"
+                " &Tok r = &t;\n"
+                " r = &outer;\n"
+                " bag.put(r);\n"
+                " }\n"
+                " return 0;\n"
+                "}\n")
+        uri = self.open(text)
+        diagnostics = self.session.published(uri, 1)["diagnostics"]
+        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
+                         [(8, "returned reference does not outlive the function (it borrows a local "
+                              "value; return a reference to a global or a reference parameter instead)"),
+                          (13, "cannot assign to 'n' because it is borrowed"),
+                          (33, "reference to a block-local value escapes its scope")])
+
     def test_shared_values_and_lock_blocks_resolve_to_user_declarations(self):
         repo = Path(__file__).resolve().parent.parent
         text = ("import std.sync;\n"
