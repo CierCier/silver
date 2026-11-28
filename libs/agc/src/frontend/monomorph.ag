@@ -17,6 +17,9 @@ struct MonoMethodTemplate {
     SyntaxNode* params_node;
     SyntaxNode* body_node;
     u32 receiver_depth;
+    /// How well the call's arguments fit, scored as the typechecker scores
+    /// overloads. Zero when no call was matched.
+    i64 argument_score;
 }
 
 /// Returns true when `name_id` is one of `params`.
@@ -354,6 +357,7 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
                                     candidate.params_node = current_params;
                                     candidate.body_node = current_body;
                                     candidate.receiver_depth = receiver_depth;
+                                    candidate.argument_score = 0;
                                     bool generic_method = item_method_is_generic(current_name);
                                     i64 specificity = 0;
                                     if (call_pool != (AstPool*)0) {
@@ -412,6 +416,7 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
         out.params_node = generic_template.params_node;
         out.body_node = generic_template.body_node;
         out.receiver_depth = generic_template.receiver_depth;
+        out.argument_score = generic_template.argument_score;
         i64 cp = 0;
         while (cp < generic_params.len()) {
             param_ids.push(generic_params.get(cp));
@@ -525,6 +530,12 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
         receiver = types.get(receiver_type);
     }
     if (receiver.kind != TypeKind.Named && !type_is_primitive(receiver_type)) { return false; }
+    // While a generic body is checked, its own type parameter names no impl,
+    // even when a struct or enum of the same name exists.
+    if (receiver.kind == TypeKind.Named && receiver.count == 0
+        && mono_contains_type_param(&types.scope_type_params, receiver.name_id)) {
+        return false;
+    }
     str base = types.names.get(receiver.name_id);
     i64 count = receiver.count;
     u32 start = receiver.inner;
@@ -536,10 +547,27 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
     bool found = mono_find_method_template(root, types, base, method, depth,
         arg_ids, template, param_ids, (i64)pool.args.get((i64)args_start), static_method,
         pool, args_start, (SyntaxNode*)0);
-    if (!found && depth > 0) {
-        found = mono_find_method_template(root, types, base, method, 0,
-            arg_ids, template, param_ids, (i64)pool.args.get((i64)args_start), static_method,
-            pool, args_start, (SyntaxNode*)0);
+    if (depth > 0) {
+        // A value impl's overload also applies through a pointer receiver.
+        // Rank it against the pointer impl's by argument fit, as the
+        // typechecker does, so `(&c).read(true)` keeps a `read(bool)` over
+        // a pointer impl's `read(i64)`. A tie keeps the pointer impl.
+        MonoMethodTemplate value_template;
+        Vec<u32> value_params = Vec<u32>.new();
+        bool value_found = mono_find_method_template(root, types, base, method, 0,
+            arg_ids, &value_template, &value_params, (i64)pool.args.get((i64)args_start),
+            static_method, pool, args_start, (SyntaxNode*)0);
+        if (value_found && (!found || value_template.argument_score > template.argument_score)) {
+            *template = value_template;
+            param_ids.clear();
+            i64 vp = 0;
+            while (vp < value_params.len()) {
+                param_ids.push(value_params.get(vp));
+                vp += 1;
+            }
+            found = true;
+        }
+        value_params.drop();
     }
     if (!found || (generic_only && !item_method_is_generic(template.name_node))) { return false; }
     mono_match_method_call(pool, root, types, receiver_type, args_start,
@@ -610,6 +638,7 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
                             u32 receiver_type, u32 args_start, bool static_method,
                             MonoMethodTemplate* template, Vec<u32>* param_ids,
                             Vec<u32>* arg_ids, String* failure) {
+    template.argument_score = 0;
     i64 count = arg_ids.len();
     i64 i = 0;
     while (param_ids.len() < count) { param_ids.push(0); }
@@ -662,6 +691,7 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
             i64 argument_score = 0;
             matched = typecheck_method_argument_score(pool, types, root, receiver_type,
                 actual_id, formal, &argument_score);
+            template.argument_score += argument_score;
         } else {
             AstExpr* actual = pool.get_expr(actual_id);
             bool literal = actual.kind == ExprKind.Literal && type_is_numeric(actual.aux);
@@ -687,6 +717,8 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
     params.drop();
     inferred.drop();
     method_params.drop();
+    // A failed match must not outrank one that succeeded.
+    if (!matched || failure.len() != 0) { template.argument_score = -1; }
     return matched && failure.len() == 0 ? specificity : -1;
 }
 
@@ -778,7 +810,10 @@ void mono_check_bound_list(SyntaxNode* root, TypeTable* types, SyntaxNode* curso
                     String trait_text = mono_bound_trait_text(&cursor, end, &outer_closed);
                     bool implemented = mono_type_implements_trait(root, types, parameter,
                         trait_text.to_str(), depth + 1);
-                    if (!implemented) {
+                    if (!implemented && strcmp(trait_text.to_str(), "Copy") == 0) {
+                        failure.push_str(bound_requires_copy(
+                            types.type_name(types.resolve_subst(parameter))).to_str());
+                    } else if (!implemented) {
                         failure.push_str(generic_method_bound_failed(types.type_name(parameter), trait_text.to_str()).to_str());
                     }
                     if (!implemented || outer_closed) { return; }
@@ -910,25 +945,99 @@ bool mono_bind_owner_arguments(TypeTable* types, SyntaxNode* target, u32 owner_t
     return matched;
 }
 
-/// The implementation's own parameter bounds must hold for the bound types.
-bool mono_impl_bounds_hold(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
-                           SyntaxNode* target, u32 depth) {
+/// Writes why the implementation's own parameter bounds fail for the bound
+/// types; writes nothing when they hold.
+void mono_impl_bound_failure(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
+                             SyntaxNode* target, u32 depth, String* failure) {
     SyntaxNode* generics = mono_impl_generics(item);
-    String failure = String.new();
     if (generics != (SyntaxNode*)0 && generics.token_kind == TokenKind.Less) {
-        mono_check_bound_list(root, types, generics.next_sibling, target, &failure, depth);
+        mono_check_bound_list(root, types, generics.next_sibling, target, failure, depth);
     }
     SyntaxNode* scan = target.next_sibling;
-    while (scan != (SyntaxNode*)0 && scan.kind != NodeKind.Block) {
+    while (failure.len() == 0 && scan != (SyntaxNode*)0 && scan.kind != NodeKind.Block) {
         if (strcmp(scan.text, "where") == 0) {
-            mono_check_bound_list(root, types, scan.next_sibling, (SyntaxNode*)0, &failure, depth);
+            mono_check_bound_list(root, types, scan.next_sibling, (SyntaxNode*)0, failure, depth);
             break;
         }
         scan = scan.next_sibling;
     }
+}
+
+/// The implementation's own parameter bounds must hold for the bound types.
+bool mono_impl_bounds_hold(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
+                           SyntaxNode* target, u32 depth) {
+    String failure = String.new();
+    mono_impl_bound_failure(root, types, item, target, depth, &failure);
     bool holds = failure.len() == 0;
     failure.drop();
     return holds;
+}
+
+/// Returns true when some type in `type_ids` still contains a type
+/// parameter: a generic body's bounds are judged where it is instantiated.
+bool mono_any_open(SyntaxNode* root, TypeTable* types, Vec<u32>* type_ids) {
+    i64 i = 0;
+    while (i < type_ids.len()) {
+        if (mono_type_is_open(root, types, type_ids.get(i), 0)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// Returns true when `type_id` contains a type parameter. Inside a generic
+/// body a parameter is a bare name that no struct or enum declares, in
+/// source or in an imported artifact.
+bool mono_type_is_open(SyntaxNode* root, TypeTable* types, u32 type_id, i64 depth) {
+    u32 resolved = types.resolve_subst(type_id);
+    if (depth > 16 || (i64)resolved >= types.types.len()) { return false; }
+    TypeEntry* entry = types.get(resolved);
+    if (entry.kind == TypeKind.TypeParam) { return true; }
+    if (entry.kind == TypeKind.Named && entry.count == 0) {
+        str name = types.names.get(entry.name_id);
+        return find_item_by_name(root, NodeKind.Struct, name) == (SyntaxNode*)0
+            && find_enum_item(root, name) == (SyntaxNode*)0
+            && !types.has_definition(entry.name_id);
+    }
+    if (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference
+        || entry.kind == TypeKind.Array || entry.kind == TypeKind.Slice) {
+        return mono_type_is_open(root, types, entry.inner, depth + 1);
+    }
+    i64 count = entry.kind == TypeKind.Named || entry.kind == TypeKind.Tuple ? entry.count : 0;
+    i64 i = 0;
+    while (i < count) {
+        if (mono_type_is_open(root, types, types.type_args.get(entry.inner + (u32)i), depth + 1)) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Writes why implementation `item`'s parameter bounds fail once its
+/// parameters are bound from `owner_type`'s type arguments. Writes nothing
+/// when they hold or when the arguments do not bind the parameters.
+void mono_owner_bound_failure(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
+                              u32 owner_type, String* failure) {
+    SyntaxNode* target = impl_target_identifier(item);
+    if (target == (SyntaxNode*)0) { return; }
+    Vec<u32> declared = Vec<u32>.new();
+    mono_impl_type_parameters(item, types, &declared);
+    Vec<u32> names = Vec<u32>.new();
+    Vec<u32> values = Vec<u32>.new();
+    if (declared.len() > 0
+        && mono_bind_owner_arguments(types, target, owner_type, &declared, &names, &values)
+        && !mono_any_open(root, types, &values)) {
+        i64 pushed = 0;
+        while (pushed < names.len()) {
+            types.push_subst(names.get(pushed), values.get(pushed));
+            pushed += 1;
+        }
+        mono_impl_bound_failure(root, types, item, target, 0, failure);
+        types.pop_subst(pushed);
+    }
+    names.drop();
+    values.drop();
+    declared.drop();
 }
 
 /// Decide whether one implementation satisfies the requested trait for the
@@ -984,6 +1093,10 @@ bool mono_impl_matches(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
 /// Recursion through impl bounds stops at depth 64.
 bool mono_type_implements_trait(SyntaxNode* root, TypeTable* types, u32 type_id, str trait_name, u32 depth) {
     if (depth > 64) { return false; }
+    // `Copy` is built in: it holds exactly for implicitly copied types.
+    if (strcmp(trait_name, "Copy") == 0) {
+        return typecheck_type_is_copy(root, types, type_id);
+    }
     u32 owner_type = types.resolve_subst(type_id);
     u32 required_trait = types.parse_type_name(trait_name);
     u32 required_name = types.get(required_trait).name_id;

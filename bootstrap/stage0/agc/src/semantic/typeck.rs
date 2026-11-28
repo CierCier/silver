@@ -220,6 +220,11 @@ pub struct TypeChecker {
     /// Whether the overload selected at each instance method call takes its
     /// receiver by value.
     consuming_method_calls: HashMap<MethodCallKey, bool>,
+    /// The container and element type of each index through `__index_get`,
+    /// keyed by the index expression's span. An impl's `Item` need not be its
+    /// type argument; a monomorph shares its generic body's span, so the move
+    /// checker maps the recorded container onto the one it sees.
+    indexed_elements: HashMap<CallSiteKey, (ast::Type, ast::Type)>,
     /// Resolved iterator types for ForIn expressions, populated during typeck.
     /// Maps (expr start, expr end) → AST type of the IntoIter associated type.
     /// Used to populate the ForIn AST node after typeck for codegen.
@@ -354,6 +359,13 @@ impl TypeChecker {
     pub fn new() -> Self {
         Self::default()
     }
+    /// Records the element type `container[i]` resolves to through
+    /// `__index_get`, with the container type it was resolved for.
+    fn record_indexed_element(&mut self, span: Span, container: &Type, element: &Type) {
+        let key = (span.file, span.start, span.end, span.expansion);
+        self.indexed_elements.entry(key).or_insert_with(|| (container.to_ast(), element.to_ast()));
+    }
+
     fn type_from_ast(&mut self, source: &ast::Type) -> Type {
         let mut normalized = source.clone();
         let defaults = self
@@ -398,7 +410,11 @@ impl TypeChecker {
             });
         }
         table.record_program_symbols(program, CompilerPhase::TypeCheck);
-        for trait_error in validate_traits_with_imports(program, &self.imported_traits) {
+        for trait_error in validate_traits_with_imports(
+            program,
+            &self.imported_traits,
+            &self.imported_modules,
+        ) {
             self.errors.push(TypeError {
                 message: trait_error.message,
                 span: trait_error.span,
@@ -414,6 +430,7 @@ impl TypeChecker {
         self.check_c_callback_contracts(program);
         self.collect_impl_methods(program, table);
         self.collect_struct_layouts(program);
+        self.check_recursive_value_types(program);
         self.check_global_attributes(&program.attributes);
         self.lambdas.symbols = std::mem::take(table);
         for item in &program.items {
@@ -530,6 +547,10 @@ impl TypeChecker {
 
     pub fn consuming_method_calls(&self) -> &HashMap<MethodCallKey, bool> {
         &self.consuming_method_calls
+    }
+
+    pub fn indexed_elements(&self) -> &HashMap<CallSiteKey, (ast::Type, ast::Type)> {
+        &self.indexed_elements
     }
 
     fn ingest_module(&mut self, module: &ModuleArtifact) {
@@ -1281,7 +1302,7 @@ impl TypeChecker {
 
                     if let Some(init) = &let_stmt.initializer {
                         let init_type = self.check_expr(init, Some(&declared));
-                        if !self.lambdas.frames.is_empty() && !self.lambda_copy_type(&init_type) {
+                        if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
                             self.consume_capture(init);
                         }
                         if !self.is_assignable(&declared, &init_type)
@@ -1298,7 +1319,7 @@ impl TypeChecker {
                         return;
                     };
                     let inferred = self.check_expr(init, None);
-                    if !self.lambdas.frames.is_empty() && !self.lambda_copy_type(&inferred) {
+                    if !self.lambdas.frames.is_empty() && !self.type_is_copy(&inferred) {
                         self.consume_capture(init);
                     }
                     if Self::is_void_like(&inferred) {
@@ -1323,7 +1344,7 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
-                        if !self.lambda_copy_type(&found) {
+                        if !self.type_is_copy(&found) {
                             self.consume_capture(value);
                         }
                         found
@@ -1902,7 +1923,7 @@ impl TypeChecker {
                 ast::BinaryOperator::Assign => {
                     let left_ty = self.check_expr(left, None);
                     let right_ty = self.check_expr(right, None);
-                    if !self.lambdas.frames.is_empty() && !self.lambda_copy_type(&right_ty) {
+                    if !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
                         self.consume_capture(right);
                     }
                     if is_mutex_type(&left_ty) && !is_mutex_type(&right_ty) && right_ty != Type::Unknown {
@@ -2697,8 +2718,10 @@ impl TypeChecker {
                     return Type::Unknown;
                 }
                 // Check if this is an enum variant construction first
+                // A type parameter named like an enum is not that enum.
                 if let Type::Named { path: ty_path, .. } = &receiver_ty
                     && ty_path.len() == 1
+                    && !self.is_current_type_param(&receiver_ty)
                 {
                     let enum_name = &ty_path[0];
                     if let Some(enum_def) = self.enum_defs.get(enum_name)
@@ -2945,6 +2968,7 @@ impl TypeChecker {
                                 None,
                                 object.span,
                             ) {
+                                self.record_indexed_element(expr.span, &object_ty, &result_ty);
                                 result_ty
                             } else {
                                 self.error(
@@ -3016,6 +3040,7 @@ impl TypeChecker {
                             None,
                             object.span,
                         ) {
+                            self.record_indexed_element(expr.span, &object_ty, &result_ty);
                             result_ty
                         } else {
                             self.error(
@@ -4021,6 +4046,7 @@ impl TypeChecker {
         };
 
         let mut matches: Vec<(usize, Type, HashMap<String, Type>, FunctionSig)> = Vec::new();
+        let mut unmet_bounds = None;
 
         for candidate_id in &candidate_ids {
             let Some(candidate) = self.function_symbols.get(candidate_id).cloned() else {
@@ -4221,7 +4247,8 @@ impl TypeChecker {
             }
 
             if ok {
-                if !self.bounds_satisfied(&candidate.bounds, &mapping, span) {
+                if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
+                    unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
                     continue;
                 }
                 let return_type = self.substitute_type(&candidate.return_type, &mapping);
@@ -4229,6 +4256,12 @@ impl TypeChecker {
             }
         }
 
+        if matches.is_empty()
+            && let Some((bounds, mapping)) = unmet_bounds
+        {
+            self.bounds_satisfied(&bounds, &mapping, span);
+            return (Type::Unknown, arg_types);
+        }
         if matches.is_empty() {
             let arg_desc: String = if arg_types.len() == 1 {
                 format!("{}", arg_types[0])
@@ -4339,15 +4372,23 @@ impl TypeChecker {
             .map(|arg| self.check_expr_with_literal_naturals(arg))
             .collect::<Vec<_>>();
 
-        match self.resolve_method_overload_types(
-            receiver_ty,
-            &method.name,
-            &arg_types,
-            Some(arguments),
-            style,
-            expected,
-            span,
-        ) {
+        // A type parameter can share its name with a concrete type in scope
+        // (`ChainIter<A, ..>` beside a user `struct A`); its methods are only
+        // known at instantiation, so never resolve against the concrete type.
+        let resolved = if self.is_current_type_param(receiver_ty) {
+            None
+        } else {
+            self.resolve_method_overload_types(
+                receiver_ty,
+                &method.name,
+                &arg_types,
+                Some(arguments),
+                style,
+                expected,
+                span,
+            )
+        };
+        match resolved {
             Some(ty) => ty,
             None => {
                 if self.is_bare_type_param(receiver_ty) {
@@ -4416,6 +4457,7 @@ impl TypeChecker {
         let candidate_ids = self.methods.get(&key).cloned()?;
 
         let mut matches: Vec<(usize, Type, HashMap<String, Type>, MethodSig)> = Vec::new();
+        let mut unmet_bounds = None;
         let owner_ty = Self::method_owner_type(receiver_ty);
 
         for candidate_id in candidate_ids {
@@ -4781,8 +4823,8 @@ impl TypeChecker {
             }
 
             if ok {
-                let sat = self.bounds_satisfied(&candidate.bounds, &mapping, span);
-                if !sat {
+                if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
+                    unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
                     continue;
                 }
                 let return_type = self.substitute_type(&candidate.return_type, &mapping);
@@ -4791,6 +4833,9 @@ impl TypeChecker {
         }
 
         if matches.is_empty() {
+            if let Some((bounds, mapping)) = unmet_bounds {
+                self.bounds_satisfied(&bounds, &mapping, span);
+            }
             return None;
         }
 
@@ -5319,6 +5364,20 @@ impl TypeChecker {
         bounds
     }
 
+    /// Whether `bounds` hold, reporting nothing. An overload whose bounds
+    /// fail is skipped; its failure is reported only when no overload fits.
+    fn bounds_hold_quietly(
+        &mut self,
+        bounds: &[TypeBoundPredicate],
+        mapping: &HashMap<String, Type>,
+        span: Span,
+    ) -> bool {
+        let reported = self.errors.len();
+        let holds = self.bounds_satisfied(bounds, mapping, span);
+        self.errors.truncate(reported);
+        holds
+    }
+
     fn bounds_satisfied(
         &mut self,
         bounds: &[TypeBoundPredicate],
@@ -5350,7 +5409,10 @@ impl TypeChecker {
                     .map(|arg| Type::from_ast(arg).substitute(mapping))
                     .collect::<Vec<_>>();
                 let has_impl = self.has_trait_impl(&trait_name, &bounded, &args, 0);
-                if !has_impl {
+                if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
+                    self.error(msg::bound_requires_copy(&bounded), span);
+                    ok = false;
+                } else if !has_impl {
                     self.error(
                         format!("missing impl for bound '{}' on {:?}", trait_name, bounded),
                         span,
@@ -6213,6 +6275,9 @@ impl TypeChecker {
     fn has_trait_impl(&self, trait_name: &str, ty: &Type, args: &[Type], depth: usize) -> bool {
         if depth >= MAX_TYPE_CHECK_DEPTH {
             return false;
+        }
+        if trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
+            return self.type_is_copy(ty);
         }
         self.source_trait_impls
             .get(trait_name)
@@ -7095,13 +7160,32 @@ impl TypeChecker {
         result
     }
 
+    /// True when `ty` (through pointers and references) names a type
+    /// parameter of the item being checked.
+    fn is_current_type_param(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Named { path, generics } => {
+                path.len() == 1
+                    && generics.is_empty()
+                    && self.current_type_params.contains(&path[0])
+            }
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
+                self.is_current_type_param(inner)
+            }
+            _ => false,
+        }
+    }
+
     /// True for a bare type-parameter reference (`T`, not `Vec<T>` and not a
     /// known concrete type) — the operands whose operators become implicit
     /// guards on generic functions.
     fn is_bare_type_param(&self, ty: &Type) -> bool {
         match ty {
             Type::Named { path, generics } => {
-                path.len() == 1 && generics.is_empty() && !self.known_types.contains_key(&path[0])
+                path.len() == 1
+                    && generics.is_empty()
+                    && (self.current_type_params.contains(&path[0])
+                        || !self.known_types.contains_key(&path[0]))
             }
             Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
                 self.is_bare_type_param(inner)
@@ -7783,6 +7867,88 @@ impl TypeChecker {
         }
     }
 
+    /// Reports each local struct or enum that holds itself by value, directly
+    /// or through other fields, arrays, tuples, optionals, or generic
+    /// arguments. Such a type has no finite size, and later passes would
+    /// recurse through it forever.
+    fn check_recursive_value_types(&mut self, program: &ast::Program) {
+        // Bounds the search through generic instantiations that keep growing,
+        // such as `G<G<T>>`; the type that grows is itself reported.
+        const MAX_VISITED: usize = 4096;
+        for item in &program.items {
+            let (kind, name) = match &item.kind {
+                ast::ItemKind::Struct(item) => ("struct", &item.name),
+                ast::ItemKind::Enum(item) => ("enum", &item.name),
+                _ => continue,
+            };
+            let mut pending = self.value_field_types(&name.name, &[]);
+            let mut visited = HashSet::default();
+            while let Some(ty) = pending.pop() {
+                if visited.len() >= MAX_VISITED {
+                    break;
+                }
+                match ty {
+                    Type::Named { path, generics } => {
+                        let Some(last) = path.last() else { continue };
+                        if *last == name.name {
+                            self.error(msg::type_contains_itself(kind, &name.name), name.span);
+                            break;
+                        }
+                        let key = Type::Named {
+                            path: path.clone(),
+                            generics: generics.clone(),
+                        }
+                        .to_string();
+                        if visited.insert(key) {
+                            pending.extend(self.value_field_types(last, &generics));
+                        }
+                    }
+                    Type::Array { element, .. } | Type::Optional { inner: element } => {
+                        pending.push(*element);
+                    }
+                    Type::Tuple(items) => pending.extend(items),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Returns the field or payload types that struct or enum `name`
+    /// instantiated with `arguments` stores inline. Unknown names have none.
+    /// Parameters without an argument become `Type::Unknown`, so a parameter
+    /// never names an unrelated type that it shadows.
+    fn value_field_types(&self, name: &str, arguments: &[Type]) -> Vec<Type> {
+        let (params, fields) = if let Some(def) = self.struct_defs.get(name) {
+            (
+                &def.type_params,
+                def.fields.values().cloned().collect::<Vec<_>>(),
+            )
+        } else if let Some(def) = self.enum_defs.get(name) {
+            let payloads = def
+                .variants
+                .values()
+                .flat_map(|variant| variant.payload.iter().map(Type::from_ast))
+                .collect();
+            (&def.type_params, payloads)
+        } else {
+            return Vec::new();
+        };
+        let mapping = params
+            .iter()
+            .cloned()
+            .zip(
+                arguments
+                    .iter()
+                    .cloned()
+                    .chain(std::iter::repeat(Type::Unknown)),
+            )
+            .collect();
+        fields
+            .iter()
+            .map(|field| field.substitute(&mapping))
+            .collect()
+    }
+
     pub fn resolve_type_aliases_in_program(program: &mut ast::Program) {
         let aliases = Self::local_type_aliases(program);
         Self::resolve_type_aliases_in_program_with_aliases(program, &aliases);
@@ -8434,6 +8600,7 @@ impl TypeChecker {
         }
         None
     }
+
     fn lookup_type(&self, name: &str) -> Option<Type> {
         self.lookup(name).map(|(ty, _)| ty)
     }
@@ -9237,5 +9404,133 @@ fn populate_expression_for_in_types(
             }
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TypeChecker, msg};
+    use crate::{lexer, parser::Parser, symbol_table::CompilerSymbolTable};
+
+    /// `Tok` has a destructor, so it is not Copy. Stage0 converts between
+    /// `bool` and `i64` arguments, so `read` and `pick` fit both overloads
+    /// and `look` and `keep` fit only the bounded one.
+    const OVERLOADS: &str = "trait Drop { void drop(*self); }\n\
+         struct Tok { i64 n; }\n\
+         impl Drop for Tok { void drop(*self) {} }\n\
+         trait Peek { i64 read(self, i64 i); i64 look(self, i64 i); }\n\
+         struct Cell<T> { T value; i64 tag; }\n\
+         impl<T> Cell<T> {\n\
+             i64 read(&self, bool more) { return self.tag; }\n\
+             i64 look(&self, &Tok other) { return self.tag; }\n\
+         }\n\
+         impl<T: Copy> Peek for Cell<T>* {\n\
+             i64 read(self, i64 i) { return i; }\n\
+             i64 look(self, i64 i) { return i; }\n\
+         }\n\
+         i64 pick<T: Copy>(T value, i64 i) { return i; }\n\
+         i64 pick(Tok value, bool more) { return 0; }\n\
+         i64 keep<T: Copy>(T value, i64 i) { return i; }\n\
+         i64 keep(Tok value, &Tok other) { return 0; }\n";
+
+    fn type_errors(body: &str) -> Vec<String> {
+        type_errors_in(&format!("{OVERLOADS}i32 main() {{\nCell<Tok> c;\nTok t;\n{body}\nreturn 0;\n}}\n"))
+    }
+
+    fn type_errors_in(source: &str) -> Vec<String> {
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, _) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        errors.into_iter().map(|error| error.message).collect()
+    }
+
+    /// An overload whose bound fails is skipped for one that fits; the bound
+    /// is reported only when no overload fits.
+    #[test]
+    fn an_unmet_bound_skips_an_overload_without_reporting_it() {
+        for accepted in ["(&c).read(true);", "pick(t, true);"] {
+            let errors = type_errors(accepted);
+            assert!(errors.is_empty(), "{accepted} {errors:?}");
+        }
+        let copy = crate::diagnostics::messages::bound_requires_copy(&"Tok");
+        for rejected in ["(&c).look(5);", "keep(t, 5);"] {
+            let errors = type_errors(rejected);
+            assert!(errors.iter().any(|message| message.contains(&copy)), "{rejected} {errors:?}");
+        }
+    }
+
+    /// A named variant field of a precompiled enum owns its value, and a task
+    /// handle is never Copy, whatever its payload.
+    #[test]
+    fn a_copy_bound_rejects_imported_named_variants_and_tasks() {
+        let dir = std::env::temp_dir().join(format!("agc-enum-import-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join("msgs.ag");
+        std::fs::write(
+            &path,
+            "trait Drop { void drop(*self); }\n\
+             struct Text { u8* bytes; }\n\
+             impl Drop for Text { void drop(*self) {} }\n\
+             enum Msg { Note { Text body; }; Empty; }\n\
+             enum Mode { On; Off; }\n",
+        )
+        .expect("write module");
+        let module = crate::module_artifact::ModuleArtifact::from_source(&path).expect("module");
+        std::fs::remove_dir_all(&dir).ok();
+        let check = |target: &str| {
+            let source = format!(
+                "i64 pick<T: Copy>(T value) {{ return 0; }}\ni64 run({target} value) {{ return pick(value); }}\n"
+            );
+            let tokens = lexer::lex(&source).expect("probe should lex");
+            let (mut program, errors) = Parser::new(tokens).parse_program();
+            assert!(errors.is_empty(), "probe should parse: {errors:?}");
+            TypeChecker::resolve_type_aliases_in_program(&mut program);
+            let (errors, _) = TypeChecker::new()
+                .with_imported_modules(&[module.clone()])
+                .check_program_with_table(&program, &mut CompilerSymbolTable::new());
+            errors.into_iter().map(|error| error.message).collect::<Vec<_>>()
+        };
+        for owner in ["Msg", "Task<i64>"] {
+            let copy = crate::diagnostics::messages::bound_requires_copy(&owner);
+            let errors = check(owner);
+            assert!(errors.iter().any(|message| message.contains(&copy)), "{owner} {errors:?}");
+        }
+        assert!(check("Mode").is_empty(), "{:?}", check("Mode"));
+    }
+
+    #[test]
+    fn rejects_types_that_contain_themselves_by_value() {
+        let cases = [
+            ("struct R { i64 n; R inner; }", "struct", "R"),
+            ("struct R { R items[2]; }", "struct", "R"),
+            ("struct R { [i64, R] pair; }", "struct", "R"),
+            ("struct Pair<T> { T a; T b; }\nstruct R { Pair<R> pair; }", "struct", "R"),
+            ("struct G<T> { G<G<T>> next; }", "struct", "G"),
+            ("enum E { Leaf(i64); Node(E); }", "enum", "E"),
+        ];
+        let contains = |kind: &str, name: &str| msg::type_contains_itself(kind, name);
+        for (source, kind, name) in cases {
+            assert_eq!(type_errors_in(source), [contains(kind, name)], "{source}");
+        }
+        let mut mutual = type_errors_in("struct A { B b; }\nstruct B { A a; }");
+        mutual.sort();
+        assert_eq!(mutual, [contains("struct", "A"), contains("struct", "B")]);
+    }
+
+    #[test]
+    fn accepts_types_that_reach_themselves_through_pointers() {
+        let source = "struct Vec<T> { T* data; i64 len; }\n\
+                      struct Pair<T> { T a; T b; }\n\
+                      struct Node { Node* next; Vec<Node> children; Pair<Pair<i64>> span; }\n\
+                      enum List { Nil; Cons(i64, List*); }\n\
+                      struct Holder<T> { T* data; }\n\
+                      struct Outer<T> { Holder<Holder<T>> value; }\n\
+                      struct T { Wrap<i64> value; }\n\
+                      struct Wrap<T> { T value; }\n\
+                      struct Ref<T> { Wrap<T*> field; }";
+        assert!(type_errors_in(source).is_empty(), "{:?}", type_errors_in(source));
     }
 }

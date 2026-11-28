@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/svg/lockup-dark.svg">
+    <img src="assets/svg/lockup-light.svg" alt="Silver" width="360">
+  </picture>
+</p>
+
 # Silver
 
 A small, C-shaped systems language. It has scope-based cleanup, compile-time
@@ -175,8 +182,8 @@ What this means in practice:
 - **Weaker guarantees than Rust.** Borrow checking is limited to the borrow-origin
   rules. Raw pointers are unchecked and not marked `unsafe`. Taking two locks in
   different orders can deadlock, and the compiler does not check it.
-- **Narrow platform support.** Stage1 builds native programs for x86_64 Linux
-  only. aarch64 Linux and WebAssembly (`wasm32-wasip1`) are stage0-only, and
+- **Narrow platform support.** Stage1 builds native programs for x86_64 and
+  aarch64 Linux only. WebAssembly (`wasm32-wasip1`) is stage0-only, and
   WebAssembly has no threads. The Windows port is a design and partial
   implementation, not a supported target.
 - **Small ecosystem.** The package manifest takes local-path and Git
@@ -285,12 +292,13 @@ agc path/to/file.ag --emit=module --shared -o path/to/file.agm
 
 ### Native targets
 
-Stage1 builds native programs for the host target on x86_64 Linux. An explicit
-`--target TRIPLE` must match it exactly, and unsupported targets fail before any
-output is created. `check` accepts another target's `cfg` values, which does not
-make that target supported. Stage0 also cross-compiles for aarch64 Linux
-(`--target aarch64-unknown-linux-gnu`); `agc run` and the test runner execute
-those binaries under `qemu-aarch64` on an x86_64 host. See the
+Stage1 builds native programs for x86_64 and aarch64 Linux, from either host.
+Omitting `--target` builds for the host; `--target aarch64-unknown-linux-gnu`
+or `--target x86_64-unknown-linux-gnu` cross-compiles, and other targets fail
+before any output is created. `check` accepts another target's `cfg` values,
+which does not make that target supported. Stage0 also targets WebAssembly.
+`agc run` and the test runner execute a binary for the other architecture under
+`qemu-aarch64` or `qemu-x86_64`. See the
 [compiler target contract](docs/compiler-guide.md#native-target-contract).
 
 ## Testing
@@ -337,6 +345,7 @@ features; separate compiler unit, parity, and self-host test suites are retired.
 - `examples/`: Sample programs
 - `tests/`: Stdlib behavior tests and their runner
 - `docs/`: Language specifications and standard protocol designs
+- `assets/`: The logo, wordmark, and icons as SVG and PNG; see the [logo guide](assets/README.md)
 - `silver.toml`: Silver workspace manifest for the self-host root
 
 ## Documentation

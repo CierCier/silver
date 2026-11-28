@@ -15,6 +15,12 @@ String init_plan_unrepresentable(str type_name) {
     return @format("cannot represent owner initialization plan for '{}': unresolved inline layout or more than 65536 nodes / 256 projection levels", type_name);
 }
 
+/// Diagnostic text: "{} '{}' contains itself by value; use a pointer", where
+/// the kind is `struct` or `enum`. Returns an owned string.
+String type_contains_itself(str kind, str name) {
+    return @format("{} '{}' contains itself by value; use a pointer", kind, name);
+}
+
 /// Diagnostic text: "owner initialization update has no resolved inline
 /// place". Returns an owned string.
 String init_plan_unknown_place() {
@@ -135,6 +141,29 @@ String llvm_optimization_failed(str detail) {
     return move message;
 }
 
+/// Diagnostic text for more than one output-kind flag. Returns an owned string.
+String conflicting_output_kind_flags() {
+    return String.from_str(
+        "conflicting flags: choose only one of --emit-llvm, -S, or -c (or use --emit=...)");
+}
+
+/// Diagnostic text: "native builds cannot emit '{}'; ...". Returns an owned string.
+String unsupported_native_output_kind(str kind) {
+    String message = String.from_str("native builds cannot emit '");
+    message.push_str(kind);
+    message.push_str("'; expected exe, obj, asm, llvm-ir, or module (use the lex, parse, ast, or check commands for frontend output)");
+    return move message;
+}
+
+/// Diagnostic text: "run needs an executable; '{}' output cannot be run".
+/// Returns an owned string.
+String run_needs_executable(str kind) {
+    String message = String.from_str("run needs an executable; '");
+    message.push_str(kind);
+    message.push_str("' output cannot be run");
+    return move message;
+}
+
 /// Returns the suffix ", did you mean '{}'?" for appending to a message.
 String did_you_mean(str suggestion) {
     String s = String.from_str(", did you mean '");
@@ -223,6 +252,20 @@ String argument_type_mismatch(i64 number, str expected, str found) {
     return @format("type mismatch in argument {}: expected {}, found {}", number, expected, found);
 }
 
+/// Diagnostic text: "type mismatch in argument {} once type parameters are
+/// known: expected {}, found {}", for a callback argument that names a type
+/// parameter of the generic function being instantiated. Returns an owned
+/// string.
+String instantiated_argument_type_mismatch(i64 number, str expected, str found) {
+    return @format("type mismatch in argument {} once type parameters are known: expected {}, found {}",
+                   number, expected, found);
+}
+
+/// Diagnostic text: "argument count mismatch: expected {}, found {}".
+String argument_count_mismatch(i64 expected, i64 found) {
+    return @format("argument count mismatch: expected {}, found {}", expected, found);
+}
+
 /// Diagnostic text: "pointer argument type mismatch: expected {}, found {}".
 /// Returns an owned string.
 String pointer_argument_type_mismatch(str expected, str found) {
@@ -250,6 +293,17 @@ String generic_method_bound_failed(str type_name, str trait_name) {
     message.push_str(trait_name);
     message.push_str("'");
     return move message;
+}
+
+/// Diagnostic text: "'{}' is not Copy, so a copy of a borrowed one would
+/// be dropped twice; borrow it with a reference method such as get_ref".
+String bound_requires_copy(str type_name) {
+    return @format("'{}' is not Copy, so a copy of a borrowed one would be dropped twice; borrow it with a reference method such as get_ref", type_name);
+}
+
+/// Diagnostic text: "'{}' is not available on '{}': {}".
+String method_bound_not_met(str method_name, str owner, str reason) {
+    return @format("'{}' is not available on '{}': {}", method_name, owner, reason);
 }
 
 /// Diagnostic text: "cannot move '{}' out of '{}' because it implements
@@ -296,6 +350,18 @@ str global_initializer_not_constant() {
 /// declaration". Returns an owned string.
 String designated_array_initializer_unsupported() {
     return String.from_str("stage1 supports designated array initializers (`[index] = value`) only in a global or non-static local array declaration");
+}
+
+/// Diagnostic text: "a brace initializer cannot initialize {}: it needs a
+/// struct type". Returns an owned string.
+String initializer_target_not_struct(str type_name) {
+    return @format("a brace initializer cannot initialize {}: it needs a struct type", type_name);
+}
+
+/// Diagnostic text: "too many initializer entries for {}". Returns an owned
+/// string.
+String initializer_too_many_entries(str type_name) {
+    return @format("too many initializer entries for {}", type_name);
 }
 
 /// Diagnostic text: "array initializer index must be a constant integer".
@@ -346,6 +412,56 @@ String use_of_moved_value(str name) {
     s.push_str(name);
     s.push_str("'");
     return move s;
+}
+
+/// Diagnostic text: "use of possibly moved value '{}'": moved on some path
+/// reaching the use. Returns an owned string.
+String use_of_possibly_moved_value(str name) {
+    return @format("use of possibly moved value '{}'", name);
+}
+
+/// Diagnostic text: "use of partially moved value '{}': '{}' was moved", or
+/// "may have been moved" when only some paths moved it. Returns an owned string.
+String use_of_partially_moved_value(str name, str part, bool maybe) {
+    return @format("use of partially moved value '{}': '{}' {}", name, part,
+                   maybe ? "may have been moved" : "was moved");
+}
+
+/// Diagnostic text: "use of uninitialized value '{}'", or "use of '{}' before
+/// '{}' is initialized" for a missing part. Returns an owned string.
+String use_of_uninitialized_value(str name, str part) {
+    if (strcmp(name, part) == 0) {
+        return @format("use of uninitialized value '{}'", name);
+    }
+    return @format("use of '{}' before '{}' is initialized", name, part);
+}
+
+/// Diagnostic text: "use of possibly uninitialized value '{}'", or "use of
+/// '{}' while '{}' may be uninitialized". Returns an owned string.
+String use_of_possibly_uninitialized_value(str name, str part) {
+    if (strcmp(name, part) == 0) {
+        return @format("use of possibly uninitialized value '{}'", name);
+    }
+    return @format("use of '{}' while '{}' may be uninitialized", name, part);
+}
+
+/// Diagnostic text: "cannot move an element out of '{}' by indexing: the
+/// container still owns it; use take, pop, swap_remove, or a reference".
+/// Returns an owned string.
+String cannot_move_out_of_indexed_element(str container) {
+    return @format("cannot move an element out of '{}' by indexing: the container still owns it; use take, pop, swap_remove, or a reference", container);
+}
+
+/// Diagnostic text: "payload of type '{}' must be moved into the enum (it
+/// owns a resource)". Returns an owned string.
+String payload_must_be_moved(str type_name) {
+    return @format("payload of type '{}' must be moved into the enum (it owns a resource)", type_name);
+}
+
+/// Diagnostic text: "cannot move out of payload in a match arm with a guard".
+/// Returns static text.
+str move_in_guarded_match_arm() {
+    return "cannot move out of payload in a match arm with a guard";
 }
 
 /// Diagnostic text: "cannot assign to moved value '{}'". Returns an owned
@@ -640,6 +756,11 @@ str note_task_handle_consumed() {
 /// Diagnostic text: "value moved here". Returns static text.
 str note_value_moved_here() {
     return "value moved here";
+}
+
+/// Diagnostic text: "declared here without a value". Returns static text.
+str note_declared_without_value() {
+    return "declared here without a value";
 }
 
 /// Diagnostic text: "cannot move '{}' out of its lock block: the shared value

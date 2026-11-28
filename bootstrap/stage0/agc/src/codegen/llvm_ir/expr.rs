@@ -14,6 +14,7 @@ use crate::codegen::SilverGenerator;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -38,6 +39,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         builder
             .build_alloca(ty, name)
             .map_err(|e| CodegenError::new(format!("failed to allocate local `{name}`: {e}")))
+    }
+
+    /// An entry-block drop flag that starts false on every path. A temporary
+    /// built on only some paths, such as in the right operand of `&&`, sets it
+    /// where it is built; block-exit cleanup then reads a defined value.
+    pub(crate) fn create_entry_drop_flag(
+        &self,
+        function: FunctionValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
+        let bool_type = self.context.bool_type();
+        let flag = self.create_entry_alloca(function, name, bool_type.as_basic_type_enum())?;
+        let builder = self.context.create_builder();
+        match flag
+            .as_instruction_value()
+            .and_then(|alloca| alloca.get_next_instruction())
+        {
+            Some(next) => builder.position_before(&next),
+            None => builder.position_at_end(
+                flag.as_instruction_value()
+                    .and_then(|alloca| alloca.get_parent())
+                    .ok_or_else(|| CodegenError::new("drop flag has no entry block"))?,
+            ),
+        }
+        builder
+            .build_store(flag, bool_type.const_zero())
+            .map_err(|e| CodegenError::new(format!("failed to clear drop flag `{name}`: {e}")))?;
+        Ok(flag)
     }
 
     pub(crate) fn intern_string_literal(
@@ -424,6 +453,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         target_type: &ast::Type,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let target = self.lower_basic_type(target_type)?;
+        // Integer unary operators and casts fold in their operand's own type
+        // (`~A` on a u8 `A` complements eight bits) before the conversion to
+        // the declared type; other operands keep the paths below.
+        if target.is_int_type()
+            && matches!(
+                expr.kind.as_ref(),
+                ast::ExpressionKind::Unary { .. } | ast::ExpressionKind::Cast { .. }
+            )
+            && let Some(shape) = self.const_int_shape(target_type)
+            && let Some(value) = fold_const_int(self, expr, shape)
+        {
+            return Ok(Self::const_int_with_shape(
+                target.into_int_type(),
+                value,
+                shape,
+            ));
+        }
         let value = match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
                 // Emit at the target width; const_int_from_string preserves the
@@ -503,6 +549,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Initializer { items } => {
                 return self.emit_const_initializer_value(items, target_type, &expr.span);
             }
+            ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
+                if target.is_int_type() =>
+            {
+                let value = self
+                    .const_int_shape(target_type)
+                    .and_then(|shape| Some((fold_const_int(self, expr, shape)?, shape)));
+                let (value, shape) = value.ok_or_else(|| {
+                    CodegenError::with_span(
+                        "global initializer must be a compile-time constant expression",
+                        expr.span,
+                    )
+                })?;
+                Self::const_int_with_shape(target.into_int_type(), value, shape)
+            }
             _ => {
                 return Err(CodegenError::with_span(
                     "global initializer must be a compile-time constant expression",
@@ -512,6 +572,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         self.const_cast_value_to_basic_type(value, target, &expr.span)
+    }
+
+    /// Shape of integer or bool type `ty`, resolving aliases through the
+    /// lowered type (signed unless the type is an unsigned primitive).
+    fn const_int_shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
+        ConstIntShape::primitive(ty).or_else(|| match self.lower_basic_type(ty) {
+            Ok(BasicTypeEnum::IntType(int_ty)) => Some(ConstIntShape {
+                bits: int_ty.get_bit_width(),
+                unsigned: false,
+            }),
+            _ => None,
+        })
+    }
+
+    fn const_int_with_shape(
+        int_ty: inkwell::types::IntType<'ctx>,
+        value: i128,
+        shape: ConstIntShape,
+    ) -> BasicValueEnum<'ctx> {
+        // Emit the bit pattern so negative values need no sign handling.
+        let bits = (shape.wrap(value) as u128) & shape.mask();
+        int_ty
+            .const_int_from_string(&bits.to_string(), StringRadix::Decimal)
+            .unwrap_or_else(|| int_ty.const_zero())
+            .as_basic_value_enum()
     }
 
     pub(crate) fn generate_global_variable_item(
@@ -2251,6 +2336,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ));
             };
             let field_value = self.emit_expression_value(&field_init.value)?;
+            self.transfer_owner_value(&field_init.value)?;
             let llvm_field_ty =
                 struct_ty
                     .get_field_type_at_index(index as u32)
@@ -2298,10 +2384,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let first = self.emit_expression_value(&items[0])?;
+        self.transfer_owner_value(&items[0])?;
         let element_ty = first.get_type();
         let mut values = vec![first];
         for item in &items[1..] {
             let value = self.emit_expression_value(item)?;
+            self.transfer_owner_value(item)?;
             if value.get_type() != element_ty {
                 return Err(CodegenError::with_span(
                     "array literal elements must have the same type",
@@ -2388,6 +2476,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut field_types = Vec::with_capacity(items.len());
         for item in items {
             let value = self.emit_expression_value(item)?;
+            self.transfer_owner_value(item)?;
             field_types.push(value.get_type());
             values.push(value);
         }
@@ -2410,6 +2499,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(aggregate.as_basic_value_enum())
     }
 
+    /// Emits one initializer element. An element taken from an owned place
+    /// moves out of it before the next element runs, matching the order in
+    /// which the move checker records the transfer.
+    fn emit_initializer_element(
+        &mut self,
+        element: &ast::Expression,
+        element_type: &ast::Type,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let value = self.emit_expression_value_for_expected(element, element_type)?;
+        self.transfer_owner_value(element)?;
+        Ok(value)
+    }
+
+    /// Builds `{ ... }` for `target_type`.
     pub(crate) fn emit_typed_initializer_value(
         &mut self,
         items: &[ast::InitializerItem],
@@ -2472,7 +2575,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             ));
                         };
                         let value =
-                            self.emit_expression_value_for_expected(value_expr, field_ty)?;
+                            self.emit_initializer_element(value_expr, field_ty)?;
                         let llvm_field_ty = struct_ty
                             .get_field_type_at_index(index as u32)
                             .ok_or_else(|| {
@@ -2523,7 +2626,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 expr.span,
                             )
                         })?;
-                        let value = self.emit_expression_value_for_expected(expr, field_ty)?;
+                        let value = self.emit_initializer_element(expr, field_ty)?;
                         let llvm_field_ty = struct_ty
                             .get_field_type_at_index(index as u32)
                             .ok_or_else(|| {
@@ -2579,7 +2682,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             *span,
                         ));
                     };
-                    let value = self.emit_expression_value_for_expected(expr, &types[index])?;
+                    let value = self.emit_initializer_element(expr, &types[index])?;
                     let value =
                         self.cast_value_to_basic_type(value, field_types[index], &expr.span)?;
                     aggregate = self
@@ -2642,7 +2745,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 unreachable!()
                             };
                             let value =
-                                self.emit_expression_value_for_expected(expr, &base_elem)?;
+                                self.emit_initializer_element(expr, &base_elem)?;
                             let value =
                                 self.cast_value_to_basic_type(value, base_llvm_ty, &expr.span)?;
                             let mut indices = vec![self.context.i32_type().const_zero()];
@@ -2687,7 +2790,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 unreachable!()
                             };
                             let value =
-                                self.emit_expression_value_for_expected(expr, &array.element_type)?;
+                                self.emit_initializer_element(expr, &array.element_type)?;
                             let value =
                                 self.cast_value_to_basic_type(value, element_llvm_ty, &expr.span)?;
                             let indices = [
@@ -2727,7 +2830,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                         index.span,
                                     ));
                                 };
-                                let elem_val = self.emit_expression_value_for_expected(
+                                let elem_val = self.emit_initializer_element(
                                     value,
                                     &array.element_type,
                                 )?;
@@ -2797,6 +2900,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Lowers `expr` where the surrounding construct supplies `target`, such
+    /// as a return type or a parameter type. A brace initializer has no type
+    /// of its own, so it takes `target`; every other expression lowers as
+    /// usual and is left for the caller to cast.
+    pub(crate) fn emit_value_with_target(
+        &mut self,
+        expr: &ast::Expression,
+        target: Option<&ast::Type>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        match (expr.kind.as_ref(), target) {
+            (ast::ExpressionKind::Initializer { items }, Some(target)) => {
+                self.emit_typed_initializer_value(items, target, &expr.span)
+            }
+            _ => self.emit_expression_value(expr),
+        }
+    }
+
     pub(crate) fn emit_expression_value_for_expected(
         &mut self,
         expr: &ast::Expression,
@@ -2820,7 +2940,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let tuple_ty = self.context.struct_type(&field_types, false);
             let mut aggregate = tuple_ty.get_undef();
             for (index, item) in items.iter().enumerate() {
-                let value = self.emit_expression_value_for_expected(item, &types[index])?;
+                let value = self.emit_initializer_element(item, &types[index])?;
                 let value = self.cast_value_to_basic_type(value, field_types[index], &item.span)?;
                 aggregate = self
                     .builder
@@ -2887,6 +3007,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::StatementKind::Expression(expr) => {
                 let value = self.emit_expression_value(expr)?;
                 self.clear_yielded_value_flags(expr)?;
+                // Locals and temporaries of this block drop here, except the
+                // yielded value; popping the scope alone would leak them.
+                self.emit_defers(1)?;
                 value
             }
             _ => {
@@ -2909,6 +3032,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(value)
     }
 
+    /// Releases one element of a yielded aggregate. A name the checker
+    /// recorded as moved there already left when the aggregate was built,
+    /// so a later element that reinitializes it keeps its new value.
+    fn clear_yielded_element(&mut self, element: &ast::Expression) -> CodegenResult<()> {
+        // A place whose move was already recorded while the aggregate was
+        // built has left its owner; a later element may have refilled it,
+        // and clearing it again would leak the replacement.
+        if matches!(
+            element.kind.as_ref(),
+            ast::ExpressionKind::Identifier(_)
+                | ast::ExpressionKind::FieldAccess { .. }
+                | ast::ExpressionKind::Index { .. }
+        ) && self.records_move(element)
+        {
+            return Ok(());
+        }
+        self.clear_yielded_value_flags(element)
+    }
+
     fn clear_yielded_value_flags(&mut self, expression: &ast::Expression) -> CodegenResult<()> {
         if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
             if let Some(flag) = self
@@ -2925,12 +3067,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ast::ExpressionKind::Tuple(items)
                 | ast::ExpressionKind::EnumVariant { fields: items, .. } => {
                     for item in items {
-                        self.clear_yielded_value_flags(item)?;
+                        self.clear_yielded_element(item)?;
                     }
                 }
                 ast::ExpressionKind::StructLiteral { fields, .. } => {
                     for field in fields {
-                        self.clear_yielded_value_flags(&field.value)?;
+                        self.clear_yielded_element(&field.value)?;
                     }
                 }
                 ast::ExpressionKind::Initializer { items } => {
@@ -2938,7 +3080,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let (ast::InitializerItem::Positional(value)
                         | ast::InitializerItem::Field { value, .. }
                         | ast::InitializerItem::Index { value, .. }) = item;
-                        self.clear_yielded_value_flags(value)?;
+                        self.clear_yielded_element(value)?;
+                    }
+                }
+                // A yielded field or element leaves its owner before the
+                // block's cleanup runs, so the owner does not drop it. A
+                // Copy value is only read: its owner stays whole and still
+                // runs its own Drop.
+                ast::ExpressionKind::FieldAccess { .. } | ast::ExpressionKind::Index { .. } => {
+                    let yielded_ty = self
+                        .lvalue_root_and_path(expression)
+                        .and_then(|(root, path)| {
+                            let var = self.lookup_variable(&root)?;
+                            self.field_type_at_path(&var.ty, &path).ok()
+                        });
+                    let owned = match yielded_ty {
+                        Some(ty) => self.type_needs_drop_glue(&ty, &mut Vec::new())?,
+                        None => true,
+                    };
+                    if owned {
+                        self.transition_owner_expr(expression, false)?;
+                        self.clear_drop_flag_of(expression)?;
                     }
                 }
                 _ => {}
@@ -3018,7 +3180,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if phi_ty.is_int_type() && value.get_type().is_int_type() {
                     let target_ty = phi_ty.into_int_type();
                     let int_val = value.into_int_value();
-                    self.builder.position_at_end(*bb);
+                    // The arm already branched to the join; cast before it.
+                    let branch = bb.get_terminator().ok_or_else(|| {
+                        CodegenError::new("if expression arm has no branch")
+                    })?;
+                    self.builder.position_before(&branch);
                     let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
                         self.builder
                             .build_int_truncate(int_val, target_ty, "if.trunc")
@@ -3425,6 +3591,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                                 expression.kind.as_ref()
                                             {
                                                 self.clear_field_flags(&ident.name)?;
+                                            } else if let Some((root, path)) =
+                                                self.lvalue_root_and_path(expression)
+                                            {
+                                                // A field scrutinee's owner must not
+                                                // drop the zeroed payload again.
+                                                self.clear_field_flags_for_path(&root, &path)?;
                                             }
                                             let orig_data = self
                                                 .builder
@@ -3761,9 +3933,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         })?;
                         let name = format!("field.rvalue.tmp.{}", self.temp_counter);
                         self.temp_counter += 1;
-                        self.register_owner_state(
+                        if self.register_owner_state(
                             &ast::Identifier { name, span: object.span }, &ty, temp, true,
-                        )?;
+                        )? {
+                            self.rvalue_temporaries.insert(object.span.into(), temp);
+                        }
                         let state = self.owner_node_for_storage(temp);
                         (temp, ty, state, false)
                     }
@@ -4154,5 +4328,40 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             )),
         }
+    }
+}
+
+impl ConstEnv for LlvmIrGenerator<'_> {
+    fn shape(&mut self, ty: &ast::Type) -> Option<ConstIntShape> {
+        self.const_int_shape(ty)
+    }
+
+    /// A constant of this program, folded once, or an imported constant
+    /// whose module recorded its value. A local of the same name shadows it.
+    fn reference(&mut self, name: &str) -> Option<ConstOperand> {
+        if self.variables.iter().any(|scope| scope.contains_key(name)) {
+            return None;
+        }
+        let Some((ty, init)) = self.const_global_initializers.get(name).cloned() else {
+            let value = *self.global_const_values.get(name)?;
+            let shape = self
+                .extern_globals
+                .get(name)
+                .and_then(ConstIntShape::primitive);
+            return Some(ConstOperand { value, shape });
+        };
+        let shape = self.const_int_shape(&ty)?;
+        if let Some(value) = self.const_int_cache.get(name) {
+            return Some(ConstOperand::typed(*value, shape));
+        }
+        if self.const_eval_stack.iter().any(|active| active == name) {
+            return None;
+        }
+        self.const_eval_stack.push(name.to_string());
+        let value = fold_const_int(self, &init, shape);
+        self.const_eval_stack.pop();
+        let value = value?;
+        self.const_int_cache.insert(name.to_string(), value);
+        Some(ConstOperand::typed(value, shape))
     }
 }

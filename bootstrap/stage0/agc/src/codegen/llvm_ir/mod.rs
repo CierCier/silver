@@ -146,6 +146,14 @@ pub struct LlvmIrGenerator<'ctx> {
     /// constant (e.g. `seq_cst`) into a literal, since LLVM atomic instructions
     /// require a compile-time ordering.
     pub(crate) global_const_values: HashMap<String, i128>,
+    /// Type and initializer of every immutable global in the program, so a
+    /// constant initializer can fold a reference to another constant
+    /// regardless of declaration order.
+    pub(crate) const_global_initializers: HashMap<String, (ast::Type, ast::Expression)>,
+    /// Constants being folded, to reject a cycle instead of recursing forever.
+    pub(crate) const_eval_stack: Vec<String>,
+    /// Folded values of integer and bool constants, by name.
+    pub(crate) const_int_cache: HashMap<String, i128>,
     pub(crate) struct_types: HashMap<String, StructType<'ctx>>,
     pub(crate) struct_fields: HashMap<String, Vec<(String, ast::Type)>>,
     pub(crate) union_types: HashSet<String>,
@@ -155,6 +163,9 @@ pub struct LlvmIrGenerator<'ctx> {
     pub(crate) enum_payload_layouts: HashMap<String, StructType<'ctx>>,
     pub(crate) enum_variant_payload_types: HashMap<String, HashMap<String, Vec<ast::Type>>>,
     pub(crate) defers: Vec<Vec<DeferredEntry<'ctx>>>,
+    /// Variable scopes `[start, end)` that name lookup skips while a defer
+    /// runs: scopes opened after the defer was registered.
+    pub(crate) hidden_scopes: Vec<(usize, usize)>,
     pub(crate) volatile_globals: HashSet<String>,
     /// Names declared as `type X = ...` aliases; consulted by the generic-
     /// placeholder classifier so an alias may share a generic-param name.
@@ -202,6 +213,10 @@ pub struct LlvmIrGenerator<'ctx> {
     /// By-value C struct classification; `None` on a target without one.
     pub(crate) abi_handler: Option<Box<dyn AbiHandler>>,
     pub(crate) temp_counter: u64,
+    /// The spilled temporary that holds each rvalue whose field was read, so
+    /// moving that field out releases it in the temporary.
+    pub(crate) rvalue_temporaries:
+        rustc_hash::FxHashMap<crate::semantic::init_plan::SpanId, PointerValue<'ctx>>,
     /// Monotonic counter for per-launch-site trampoline function names.
     pub(crate) task_trampoline_counter: u64,
     pub(crate) leak_check: bool,
