@@ -3352,6 +3352,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Enum arms read the scrutinee from one scratch copy, spilled in the
         // first enum arm's test block, which dominates every later test.
         let mut scrutinee_place: Option<(inkwell::types::StructType<'ctx>, PointerValue<'ctx>)> = None;
+        // A guard that runs may write the scrutinee's storage, so a later
+        // arm re-reads the copy from that storage instead of binding stale
+        // payloads the write already replaced.
+        let mut guard_ran = false;
         let mut catch_all = false;
 
         for (arm_index, arm) in arms.iter().enumerate() {
@@ -3455,7 +3459,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if let Some(struct_ty) = self.enum_payload_layouts.get(&concrete_name).cloned()
                     {
                         let scrut_ptr = match scrutinee_place {
-                            Some((ty, ptr)) if ty == struct_ty => ptr,
+                            Some((ty, ptr)) if ty == struct_ty => {
+                                if guard_ran && let Some((live, _, _)) = &scrutinee_addr {
+                                    let current = self
+                                        .load_value(scrutinee.get_type(), *live, "match.scrut.reload")
+                                        .map_err(|e| {
+                                            CodegenError::new(format!("reload match scrutinee: {e}"))
+                                        })?;
+                                    self.store_value(ptr, current).map_err(|e| {
+                                        CodegenError::new(format!("store match scrutinee: {e}"))
+                                    })?;
+                                }
+                                ptr
+                            }
                             _ => {
                                 let function = self.insertion_function()?;
                                 let ptr = self.create_entry_alloca(
@@ -3836,6 +3852,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
 
             if let Some(guard) = &arm.guard {
+                guard_ran = true;
                 let guard_val = self.emit_expression_value(guard)?;
                 let guard_cond = match guard_val {
                     BasicValueEnum::IntValue(v) => v,

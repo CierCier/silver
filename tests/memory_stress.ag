@@ -457,6 +457,12 @@ struct TwinHolder {
     LeafTwin twin;
 }
 
+/// Writes a fresh twin into `twin`, which holds no payloads, and fails.
+bool refill_twin(LeafTwin* twin, i32 left, i32 right) {
+    *twin = LeafTwin.Both(OwnedLeaf.new(left, 1), OwnedLeaf.new(right, 2));
+    return false;
+}
+
 /// A twin of two fresh leaves.
 LeafTwin make_leaf_twin(i32 left, i32 right) {
     return LeafTwin.Both(OwnedLeaf.new(left, 1), OwnedLeaf.new(right, 2));
@@ -771,6 +777,22 @@ void stress_conditional_and_borrowed_transfers() {
     }
     assert_eq_i32(leaf_drop_count, 4, "a passed-on payload of a returned enum drops once");
     assert_eq_i64(leaf_bytes_freed, 6, "a passed-on payload of a returned enum frees once");
+
+    // A guard that writes the scrutinee falls through with the new value:
+    // the next arm matches and owns the payloads that are there now.
+    reset_owner_counters();
+    i32 taken_arm = 0;
+    {
+        LeafTwin swapped = LeafTwin.Neither;
+        taken_arm = match swapped {
+            Neither, refill_twin(&swapped, 81, 82): leaf_id_of(OwnedLeaf.new(0, 0)),
+            Both(move left, right): leaf_id_of(move left),
+            Neither: leaf_id_of(OwnedLeaf.new(-1, 0)),
+        };
+    }
+    assert_eq_i32(taken_arm, 81, "the arm after a writing guard sees the written value");
+    assert_eq_i32(leaf_drop_count, 2, "payloads written by a guard drop once");
+    assert_eq_i64(leaf_bytes_freed, 3, "payloads written by a guard free once");
 
     // A payload binding that reuses the scrutinee's name must not hide the
     // enum's own storage from the move-out, in a statement or a value match.
