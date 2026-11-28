@@ -109,6 +109,33 @@ enum Source {
 
 /// Joins the field-store history of two control-flow paths: a store either
 /// path may have left is kept.
+/// True if every path through `block` leaves the function: a `return`, or a
+/// branch or match whose every path returns. A `break` or `continue` still
+/// reaches code after its loop, so it does not count.
+fn block_returns(block: &ast::Block) -> bool {
+    block.statements.iter().any(|stmt| match &stmt.kind {
+        ast::StatementKind::Return(_) => true,
+        ast::StatementKind::Block(block) => block_returns(block),
+        ast::StatementKind::Expression(expr) => expression_returns(expr),
+        _ => false,
+    })
+}
+
+fn expression_returns(expr: &ast::Expression) -> bool {
+    match expr.kind.as_ref() {
+        ast::ExpressionKind::Block(block) => block_returns(block),
+        ast::ExpressionKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => block_returns(then_branch) && else_branch.as_ref().is_some_and(block_returns),
+        ast::ExpressionKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|arm| expression_returns(&arm.body))
+        }
+        _ => false,
+    }
+}
+
 fn join_place_stores(
     into: &mut FxHashMap<(String, usize), PlaceStores>,
     other: &FxHashMap<(String, usize), PlaceStores>,
@@ -1608,7 +1635,15 @@ impl Checker<'_> {
                         ref_params,
                     );
                 }
-                join_place_stores(&mut self.place_stores, &then_stores);
+                // A branch that returns leaves nothing for the code after the
+                // `if`: its stores were already checked at its own return.
+                let then_returns = block_returns(then_branch);
+                let else_returns = else_branch.as_ref().is_some_and(block_returns);
+                if else_returns && !then_returns {
+                    self.place_stores = then_stores;
+                } else if !then_returns {
+                    join_place_stores(&mut self.place_stores, &then_stores);
+                }
                 self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
             ast::ExpressionKind::While { condition, body }
@@ -1681,6 +1716,10 @@ impl Checker<'_> {
                         ref_params,
                     );
                     let arm_stores = std::mem::take(&mut self.place_stores);
+                    // An arm that returns does not reach the code after the match.
+                    if expression_returns(&arm.body) {
+                        continue;
+                    }
                     match &mut joined_stores {
                         Some(joined) => join_place_stores(joined, &arm_stores),
                         None => joined_stores = Some(arm_stores),

@@ -2770,13 +2770,19 @@ mod tests {
              View maybe(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } return w; }\n\
              View looped(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { w.r = &t; } return w; }\n\
              View cleared(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } if (flag) { w.r = p; } else { w.r = p; } return w; }\n\
-             View rejoined(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; w.r = &t; if (flag) { w.r = p; } else { w = { .r = &t, .s = p }; } return w; }",
+             View rejoined(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; w.r = &t; if (flag) { w.r = p; } else { w = { .r = &t, .s = p }; } return w; }\n\
+             View returned(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; return { .r = p, .s = p }; } return w; }\n\
+             View armed(i64 k, &Tok p) { Tok t; View w = { .r = p, .s = p }; match k { 0: { w.r = &t; return { .r = p, .s = p }; }, _: {}, }; return w; }\n\
+             View elsed(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } else { return { .r = p, .s = p }; } return w; }\n\
+             View broke(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { w.r = &t; break; } n = n - 1; } return w; }",
             43,
         );
+        // A branch or arm that returns does not reach the final return; one
+        // that breaks out of a loop still does.
         assert_eq!(
             escape.len(),
-            6,
-            "only `bad`, `rebound`, `skipped`, `maybe`, `looped` and `rejoined` return a local reference: {escape:?}"
+            8,
+            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed` and `broke` return a local reference: {escape:?}"
         );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()
