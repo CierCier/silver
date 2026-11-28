@@ -165,7 +165,7 @@ struct Checker<'a> {
     place_stores: FxHashMap<(String, usize), PlaceStores>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct PlaceStores {
     base: Option<Source>,
     stores: Vec<(Option<String>, Source)>,
@@ -1519,6 +1519,10 @@ impl Checker<'_> {
                 else_branch,
             } => {
                 self.check_expr(condition, scopes, ref_sources, ptr_locals, ref_params);
+                // Branches see a copy of the outer state and their changes
+                // are dropped afterwards; field-store history follows the
+                // same rule so it stays consistent with `ref_sources`.
+                let saved_stores = self.place_stores.clone();
                 let mut then_scopes = scopes.clone();
                 let mut then_sources = ref_sources.clone();
                 let mut then_ptrs = ptr_locals.clone();
@@ -1529,6 +1533,7 @@ impl Checker<'_> {
                     &mut then_ptrs,
                     ref_params,
                 );
+                self.place_stores = saved_stores.clone();
                 let mut else_scopes = scopes.clone();
                 let mut else_sources = ref_sources.clone();
                 let mut else_ptrs = ptr_locals.clone();
@@ -1541,6 +1546,7 @@ impl Checker<'_> {
                         ref_params,
                     );
                 }
+                self.place_stores = saved_stores;
             }
             ast::ExpressionKind::While { condition, body }
             | ast::ExpressionKind::ForIn {
@@ -1558,6 +1564,7 @@ impl Checker<'_> {
                 if matches!(expr.kind.as_ref(), ast::ExpressionKind::ForIn { .. }) {
                     self.check_expr(condition, scopes, ref_sources, ptr_locals, ref_params);
                 }
+                let saved_stores = self.place_stores.clone();
                 for _ in 0..4 {
                     let mut body_scopes = scopes.clone();
                     let mut body_sources = ref_sources.clone();
@@ -1578,10 +1585,12 @@ impl Checker<'_> {
                             ref_params,
                         );
                     }
+                    self.place_stores = saved_stores.clone();
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 self.check_expr(expression, scopes, ref_sources, ptr_locals, ref_params);
+                let saved_stores = self.place_stores.clone();
                 for arm in arms {
                     if let Some(guard) = &arm.guard {
                         self.check_expr(guard, scopes, ref_sources, ptr_locals, ref_params);
@@ -1596,6 +1605,7 @@ impl Checker<'_> {
                         &mut arm_ptrs,
                         ref_params,
                     );
+                    self.place_stores = saved_stores.clone();
                 }
             }
             ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => {
