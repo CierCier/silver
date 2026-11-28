@@ -113,12 +113,57 @@ enum Source {
 /// branch or match whose every path returns. A `break` or `continue` still
 /// reaches code after its loop, so it does not count.
 fn block_returns(block: &ast::Block) -> bool {
-    block.statements.iter().any(|stmt| match &stmt.kind {
-        ast::StatementKind::Return(_) => true,
-        ast::StatementKind::Block(block) => block_returns(block),
-        ast::StatementKind::Expression(expr) => expression_returns(expr),
+    // A `break` or `continue` that runs before the return can leave the
+    // block, so it counts as returning only when it reaches a return first.
+    for stmt in &block.statements {
+        let returns = match &stmt.kind {
+            ast::StatementKind::Return(_) => true,
+            ast::StatementKind::Block(block) => block_returns(block),
+            ast::StatementKind::Expression(expr) => expression_returns(expr),
+            _ => false,
+        };
+        if returns {
+            return true;
+        }
+        if statement_exits_loop(stmt) {
+            return false;
+        }
+    }
+    false
+}
+
+/// Whether a `break` or `continue` in this statement can leave an
+/// enclosing loop. A loop nested inside the statement owns its own exits.
+fn statement_exits_loop(stmt: &ast::Statement) -> bool {
+    match &stmt.kind {
+        ast::StatementKind::Break(_) | ast::StatementKind::Continue => true,
+        ast::StatementKind::Block(block) => block.statements.iter().any(statement_exits_loop),
+        ast::StatementKind::Expression(expr) => expression_exits_loop(expr),
+        ast::StatementKind::Let(let_stmt) => {
+            let_stmt.initializer.as_ref().is_some_and(expression_exits_loop)
+        }
+        ast::StatementKind::Return(_) | ast::StatementKind::Defer(_) => false,
+    }
+}
+
+fn expression_exits_loop(expr: &ast::Expression) -> bool {
+    match expr.kind.as_ref() {
+        ast::ExpressionKind::Block(block) => block.statements.iter().any(statement_exits_loop),
+        ast::ExpressionKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => {
+            then_branch.statements.iter().any(statement_exits_loop)
+                || else_branch
+                    .as_ref()
+                    .is_some_and(|block| block.statements.iter().any(statement_exits_loop))
+        }
+        ast::ExpressionKind::Match { arms, .. } => arms.iter().any(|arm| {
+            arm.guard.as_ref().is_some_and(expression_exits_loop) || expression_exits_loop(&arm.body)
+        }),
         _ => false,
-    })
+    }
 }
 
 fn expression_returns(expr: &ast::Expression) -> bool {
