@@ -2756,15 +2756,19 @@ mod tests {
     fn struct_holding_a_local_reference_cannot_be_returned() {
         let (escape, _) = integrated_safety_errors(
             "struct Tok { i64 id; }\n\
-             struct View { &Tok r; }\n\
+             struct View { &Tok r; &Tok s; }\n\
              View bad() { Tok t; View w; w.r = &t; return w; }\n\
              View good(&Tok p) { View w; w.r = p; return w; }\n\
              View replaced(&Tok p) { Tok t; View w; w.r = &t; w.r = p; return w; }\n\
-             View shadowed(&Tok p) { View w; w.r = p; { View w; Tok t; w.r = &t; } w.r = p; return w; }",
+             View shadowed(&Tok p) { View w; w.r = p; { View w; Tok t; w.r = &t; } w.r = p; return w; }\n\
+             View whole(&Tok p) { Tok t; View w; w.r = &t; w = { .r = p, .s = p }; w.s = p; return w; }\n\
+             View rebound(&Tok p) { Tok t; View w = { .r = p, .s = p }; w = { .r = p, .s = p }; w.s = &t; return w; }",
             43,
         );
-        assert_eq!(escape.len(), 1, "only `bad` returns a local reference: {escape:?}");
-        assert_eq!(escape[0].message, crate::diagnostics::messages::returned_reference_escapes());
+        assert_eq!(escape.len(), 2, "only `bad` and `rebound` return a local reference: {escape:?}");
+        assert!(escape.iter().all(|error| {
+            error.message == crate::diagnostics::messages::returned_reference_escapes()
+        }));
     }
 
     #[test]

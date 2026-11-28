@@ -1341,15 +1341,35 @@ impl Checker<'_> {
                 right,
             } => {
                 if *operator == ast::BinaryOperator::Assign {
-                    if let ast::ExpressionKind::Identifier(target) = left.kind.as_ref()
-                        && let Some(source) = self.reference_source(
+                    if let ast::ExpressionKind::Identifier(target) = left.kind.as_ref() {
+                        let source = self.reference_source(
                             right,
                             scopes,
                             ref_sources,
                             ptr_locals,
                             ref_params,
-                        )
-                    {
+                        );
+                        // Replacing the whole value drops what its fields
+                        // held before.
+                        if !ptr_locals.contains(&target.name)
+                            && let Some(depth) = self.local_scope(target, scopes)
+                            && let Some(stores) =
+                                self.place_stores.remove(&(target.name.clone(), depth))
+                            && source.is_none()
+                        {
+                            match stores.base {
+                                Some(base) => {
+                                    ref_sources.insert(target.name.clone(), base);
+                                }
+                                None => {
+                                    ref_sources.remove(&target.name);
+                                }
+                            }
+                        }
+                        let Some(source) = source else {
+                            self.check_expr(right, scopes, ref_sources, ptr_locals, ref_params);
+                            return;
+                        };
                         if self.local_scope(target, scopes).is_none()
                             && matches!(source, Source::Local { .. })
                         {
@@ -1365,8 +1385,7 @@ impl Checker<'_> {
                             }
                             ref_sources.insert(target.name.clone(), source);
                         }
-                    } else if !matches!(left.kind.as_ref(), ast::ExpressionKind::Identifier(_))
-                        && let Some(root) = Self::place_root(left)
+                    } else if let Some(root) = Self::place_root(left)
                         && let Some(source) = self.reference_source(
                             right,
                             scopes,
