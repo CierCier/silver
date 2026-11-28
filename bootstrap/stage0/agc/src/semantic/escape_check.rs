@@ -1409,14 +1409,18 @@ impl Checker<'_> {
                             ref_params,
                         );
                         // Replacing the whole value drops what its fields
-                        // held before.
+                        // held before. The history stays, rebased on the new
+                        // value's source, so a later join still sees it.
                         if !ptr_locals.contains(&target.name)
                             && let Some(depth) = self.local_scope(target, scopes)
                             && let Some(stores) =
-                                self.place_stores.remove(&(target.name.clone(), depth))
-                            && source.is_none()
+                                self.place_stores.get_mut(&(target.name.clone(), depth))
                         {
-                            match stores.base {
+                            stores.stores.clear();
+                            if let Some(source) = &source {
+                                stores.base = Some(source.clone());
+                            }
+                            match stores.base.clone() {
                                 Some(base) => {
                                     ref_sources.insert(target.name.clone(), base);
                                 }
