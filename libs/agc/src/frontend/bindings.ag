@@ -508,6 +508,14 @@ bool binding_parameters_accept_arity(Vec<Binding>* bindings, i64 count) {
     return binding_is_variadic_parameter(bindings.get_ptr(parameter_count - 1));
 }
 
+/// Returns true when `child` starts the value of an assignment, as `&y` in
+/// `x = &y;`: that is an expression, not a declaration of `y`.
+bool binding_is_assigned_value(SyntaxNode* child) {
+    SyntaxNode* before = binding_previous_sibling(child);
+    return before != (SyntaxNode*)0 && before.kind == NodeKind.Token
+        && before.token_kind == TokenKind.Assign;
+}
+
 /// Returns true when an identifier starting with a lowercase letter begins
 /// a declaration type (a user type name).
 bool binding_lowercase_type_start(SyntaxNode* child) {
@@ -676,8 +684,9 @@ void collect_block_bindings(SyntaxNode* block, Vec<Binding>* bindings) {
                 }
                 add_binding(bindings, name, BindingKind.For);
             }
-        } else if ((child.kind == NodeKind.Token && binding_token_is_decl_type(child))
-            || child.kind == NodeKind.Bracket || binding_lowercase_type_start(child)) {
+        } else if (((child.kind == NodeKind.Token && binding_token_is_decl_type(child))
+                || child.kind == NodeKind.Bracket || binding_lowercase_type_start(child))
+            && !binding_is_assigned_value(child)) {
             SyntaxNode* cursor = child;
             SyntaxNode* candidate = (SyntaxNode*)0;
             bool array = false;
