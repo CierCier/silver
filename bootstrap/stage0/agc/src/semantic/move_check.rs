@@ -1434,6 +1434,23 @@ impl MoveChecker {
         true
     }
 
+    /// `reject_rvalue_drop_field_move` for a value that may be a conditional:
+    /// each arm that can run is checked, so `b ? seal().leaf : fresh()` is
+    /// rejected as `seal().leaf` is.
+    fn reject_rvalue_drop_field_move_in(&mut self, value: &ast::Expression) -> bool {
+        if let ast::ExpressionKind::Ternary {
+            then_expr,
+            else_expr,
+            ..
+        } = value.kind.as_ref()
+        {
+            let then_rejected = self.reject_rvalue_drop_field_move_in(then_expr);
+            let else_rejected = self.reject_rvalue_drop_field_move_in(else_expr);
+            return then_rejected || else_rejected;
+        }
+        self.reject_rvalue_drop_field_move(value)
+    }
+
     /// A borrow passed to a call lives until the call returns, so it must
     /// still be valid after every argument has been evaluated:
     /// `f(&t, move t)` and `f(&v[next()], move v)` are rejected. A computed
@@ -2314,6 +2331,11 @@ impl MoveChecker {
             self.check_expr(expr, state, scopes, var_types);
             return;
         }
+        // A conditional returns the arm that ran; its temporaries' fields are
+        // checked here, and its locals by the handling below.
+        if matches!(expr.kind.as_ref(), ast::ExpressionKind::Ternary { .. }) {
+            self.reject_rvalue_drop_field_move_in(expr);
+        }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
                 self.check_expr(expr, state, scopes, var_types);
@@ -2716,6 +2738,10 @@ impl MoveChecker {
                     } => {
                         for arg in arguments {
                             self.reject_locked_move(arg, var_types);
+                            if self.reject_rvalue_drop_field_move_in(arg) {
+                                self.check_expr(arg, state, scopes, var_types);
+                                continue;
+                            }
                             if let Some((root_name, path)) = expr_root_and_path(arg)
                                 && state.contains_key(&root_name)
                             {
@@ -3841,8 +3867,7 @@ mod tests {
             struct Holder { Seal seal; }\n\
             Seal seal() { Seal s; return s; }\n\
             Plain plain() { Plain p; return p; }\n\
-            Holder holder() { Holder h; return h; }\n\
-            Text leaf_of_seal() { return seal().leaf; }\n";
+            Holder holder() { Holder h; return h; }\n";
         for (place, owner, misuse) in [
             ("leaf", "Seal", "eat(seal().leaf);"),
             ("leaf", "Seal", "Text t = seal().leaf;"),
@@ -3854,14 +3879,26 @@ mod tests {
             ("leaf", "Seal", "bool f = true; eat(f ? seal().leaf : fresh());"),
             ("leaf", "Seal", "bool f = true; Seal a; Seal b; eat((f ? a : b).leaf);"),
             ("leaf", "Seal", "Plain p = plain(); p.leaf = seal().leaf;"),
+            ("leaf", "Seal", "launch eat(seal().leaf);"),
+            ("leaf", "Seal", "bool f = true; launch eat(f ? fresh() : seal().leaf);"),
         ] {
+            // The items alone are accepted, so each error comes from the
+            // misuse under test.
             let rejected = super::msg::cannot_move_field_out_of_drop_type(place, owner);
             let errors = errors_with_items(items, misuse);
             assert!(errors.moves.contains(&rejected), "{misuse}: {errors:?}");
         }
         let errors = errors_with_items(items, "");
+        assert!(errors.types.is_empty() && errors.moves.is_empty(), "items: {errors:?}");
         let rejected = super::msg::cannot_move_field_out_of_drop_type("leaf", "Seal");
-        assert!(errors.moves.contains(&rejected), "return: {errors:?}");
+        for returned in [
+            "Text leaf_of_seal() { return seal().leaf; }\n",
+            "Text leaf_of_seal(bool b) { return b ? seal().leaf : fresh(); }\n",
+            "Text leaf_of_seal(bool b) { return b ? fresh() : seal().leaf; }\n",
+        ] {
+            let errors = errors_with_items(&format!("{items}{returned}"), "");
+            assert!(errors.moves.contains(&rejected), "{returned}: {errors:?}");
+        }
         for control in [
             "i64 n = seal().n;",
             "i64 n = seal().leaf.inspect();",
@@ -3869,6 +3906,8 @@ mod tests {
             "eat(plain().leaf);",
             "Text t = plain().leaf;",
             "eat(fresh());",
+            "launch eat(plain().leaf);",
+            "bool f = true; eat(f ? plain().leaf : fresh());",
         ] {
             let errors = errors_with_items(
                 "struct Seal { Text leaf; i64 n; Plain plain; }\n\
