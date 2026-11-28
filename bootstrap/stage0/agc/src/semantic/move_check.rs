@@ -477,6 +477,9 @@ struct Facts {
     /// The container and element type of each `container[i]` that typeck
     /// resolved through `__index_get`, keyed by the index's span.
     indexed_elements: FxHashMap<CallSiteKey, (ast::Type, ast::Type)>,
+    /// The type typeck gave each match scrutinee, keyed by its span. It
+    /// types a scrutinee with no root local, such as a call's result.
+    scrutinee_types: FxHashMap<CallSiteKey, ast::Type>,
     /// (function/method name, param index) pairs with a value (non-view) param.
     value_args: FxHashSet<(String, usize)>,
     /// (owner, method, explicit argument index) pairs with value parameters.
@@ -886,16 +889,19 @@ pub struct MoveReport {
 
 /// `consuming_calls` is typeck's receiver mode per method call; a call typeck
 /// did not record falls back to the declared methods' arities.
-/// `indexed_elements` is typeck's element type for each user-defined index.
+/// `indexed_elements` is typeck's element type for each user-defined index,
+/// and `scrutinee_types` its type for each match scrutinee.
 pub fn analyze_program_with_imports(
     program: &ast::Program,
     imported_modules: &[ModuleArtifact],
     consuming_calls: &FxHashMap<MethodCallKey, bool>,
     indexed_elements: &FxHashMap<CallSiteKey, (ast::Type, ast::Type)>,
+    scrutinee_types: &FxHashMap<CallSiteKey, ast::Type>,
 ) -> MoveReport {
     let mut facts = Facts::build(program, imported_modules);
     facts.consuming_calls = consuming_calls.clone();
     facts.indexed_elements = indexed_elements.clone();
+    facts.scrutinee_types = scrutinee_types.clone();
     let mut checker = MoveChecker {
         layouts: OwnerLayouts(facts.clone()),
         facts,
@@ -3043,7 +3049,14 @@ impl MoveChecker {
             ast::ExpressionKind::Match { expression, arms } => {
                 self.check_expr(expression, state, scopes, var_types);
                 let locked = self.locked_place(expression, var_types).map(|(_, ty)| ty);
-                let scrutinee = self.receiver_type(expression, var_types);
+                let scrutinee = self.receiver_type(expression, var_types).or_else(|| {
+                    // A returned value, or a field of one, has no root local.
+                    let span = expression.span;
+                    self.facts
+                        .scrutinee_types
+                        .get(&(span.file, span.start, span.end, span.expansion))
+                        .cloned()
+                });
                 // Each arm is an independent path from the pre-match state;
                 // arms that never fall through do not contribute. The
                 // pre-match state joins only when no arm may match.
@@ -3720,6 +3733,7 @@ mod tests {
                 &[],
                 checker.consuming_method_calls(),
                 checker.indexed_elements(),
+                checker.scrutinee_types(),
             )
                 .errors;
         Errors {
@@ -3849,6 +3863,27 @@ mod tests {
         );
         let moved = crate::diagnostics::messages::move_out_of_lock("text");
         assert!(errors.moves.contains(&moved), "{errors:?}");
+    }
+
+    #[test]
+    fn a_returned_enum_types_its_payload_bindings() {
+        // A scrutinee with no root local, a call or a field of one, still
+        // gives its arm's bindings owners, so passing one on moves it.
+        let items = "enum Twin { Both(Text, Text); Neither; }\n\
+                     struct Holder { Twin twin; }\n\
+                     Twin make_twin() { return Twin.Both(fresh(), fresh()); }\n\
+                     Holder make_holder() { Holder h; h.twin = make_twin(); return move h; }\n";
+        for scrutinee in ["make_twin()", "make_holder().twin"] {
+            let twice = format!(
+                "match {scrutinee} {{ Both(move a, b): {{ Text kept = b; Text again = b; }}, Neither: {{}} }};"
+            );
+            let errors = errors_with_items(items, &twice);
+            assert!(errors.types.is_empty(), "{twice}: {errors:?}");
+            assert!(
+                errors.moves.contains(&crate::diagnostics::messages::use_of_moved_value("b")),
+                "{twice}: {errors:?}"
+            );
+        }
     }
 
     #[test]

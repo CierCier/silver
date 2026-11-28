@@ -225,6 +225,10 @@ pub struct TypeChecker {
     /// type argument; a monomorph shares its generic body's span, so the move
     /// checker maps the recorded container onto the one it sees.
     indexed_elements: HashMap<CallSiteKey, (ast::Type, ast::Type)>,
+    /// The type of each match scrutinee, keyed by its span, so the move
+    /// checker can type payload bindings of a returned value such as
+    /// `match make_twin() { ... }`.
+    scrutinee_types: HashMap<CallSiteKey, ast::Type>,
     /// Resolved iterator types for ForIn expressions, populated during typeck.
     /// Maps (expr start, expr end) → AST type of the IntoIter associated type.
     /// Used to populate the ForIn AST node after typeck for codegen.
@@ -551,6 +555,10 @@ impl TypeChecker {
 
     pub fn indexed_elements(&self) -> &HashMap<CallSiteKey, (ast::Type, ast::Type)> {
         &self.indexed_elements
+    }
+
+    pub fn scrutinee_types(&self) -> &HashMap<CallSiteKey, ast::Type> {
+        &self.scrutinee_types
     }
 
     fn ingest_module(&mut self, module: &ModuleArtifact) {
@@ -3288,6 +3296,10 @@ impl TypeChecker {
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.check_expr(expression, None);
+                let span = expression.span;
+                self.scrutinee_types
+                    .entry((span.file, span.start, span.end, span.expansion))
+                    .or_insert_with(|| scrutinee_ty.to_ast());
                 // The shared value keeps owning a locked scrutinee's payload.
                 let locked = reads_locked_value(expression);
 

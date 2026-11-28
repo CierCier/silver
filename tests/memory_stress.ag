@@ -457,6 +457,11 @@ struct TwinHolder {
     LeafTwin twin;
 }
 
+/// A twin of two fresh leaves.
+LeafTwin make_leaf_twin(i32 left, i32 right) {
+    return LeafTwin.Both(OwnedLeaf.new(left, 1), OwnedLeaf.new(right, 2));
+}
+
 /// A holder whose twin owns two fresh leaves.
 TwinHolder make_twin_holder(i32 left, i32 right) {
     TwinHolder holder;
@@ -745,6 +750,22 @@ void stress_conditional_and_borrowed_transfers() {
     }
     assert_eq_i32(leaf_drop_count, 2, "a partly moved call-result field drops each payload once");
     assert_eq_i64(leaf_bytes_freed, 3, "a partly moved call-result field frees each payload once");
+
+    // A returned enum, or a field of one, types its arm's payload bindings,
+    // so passing a binding on moves it and it drops only where it ends up.
+    reset_owner_counters();
+    {
+        match make_leaf_twin(77, 78) {
+            Both(move left, right): { OwnedLeaf kept = right; keep_leaf_id(move left); },
+            Neither: {},
+        };
+        match make_twin_holder(79, 80).twin {
+            Both(move left, right): { OwnedLeaf kept = right; },
+            Neither: {},
+        };
+    }
+    assert_eq_i32(leaf_drop_count, 4, "a passed-on payload of a returned enum drops once");
+    assert_eq_i64(leaf_bytes_freed, 6, "a passed-on payload of a returned enum frees once");
 
     // A payload binding that reuses the scrutinee's name must not hide the
     // enum's own storage from the move-out, in a statement or a value match.
