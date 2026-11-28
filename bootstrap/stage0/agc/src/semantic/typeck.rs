@@ -21,6 +21,9 @@ mod lambda;
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
 
 pub type CallSiteKey = (u32, usize, usize, u32);
+/// A match scrutinee's span within one function body. A monomorph keeps its
+/// generic body's spans, so the function tells instances apart.
+pub type ScrutineeKey = (CallSiteKey, crate::semantic::init_plan::FunctionId);
 
 /// True when `ty` is a Mutex<T>, directly or behind a reference: the type a
 /// `shared T` is spelled as.
@@ -232,7 +235,9 @@ pub struct TypeChecker {
     /// The type of each match scrutinee, keyed by its span, so the move
     /// checker can type payload bindings of a returned value such as
     /// `match make_twin() { ... }`.
-    scrutinee_types: HashMap<CallSiteKey, ast::Type>,
+    scrutinee_types: HashMap<ScrutineeKey, ast::Type>,
+    /// The function whose body is being checked, for `scrutinee_types`.
+    current_function: Option<crate::semantic::init_plan::FunctionId>,
     /// Resolved iterator types for ForIn expressions, populated during typeck.
     /// Maps (expr start, expr end) → AST type of the IntoIter associated type.
     /// Used to populate the ForIn AST node after typeck for codegen.
@@ -565,7 +570,7 @@ impl TypeChecker {
         &self.field_rvalue_types
     }
 
-    pub fn scrutinee_types(&self) -> &HashMap<CallSiteKey, ast::Type> {
+    pub fn scrutinee_types(&self) -> &HashMap<ScrutineeKey, ast::Type> {
         &self.scrutinee_types
     }
 
@@ -1153,6 +1158,11 @@ impl TypeChecker {
     }
 
     fn check_function(&mut self, func: &ast::FunctionItem) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &func.parameters,
+            func.return_type.as_ref(),
+            &func.body,
+        ));
         self.current_type_params = Self::type_param_names(func.generics.as_ref());
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
@@ -1188,6 +1198,11 @@ impl TypeChecker {
     }
     fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &func.parameters,
+            func.return_type.as_ref(),
+            &func.body,
+        ));
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
         self.current_implicit_reqs = Vec::new();
@@ -1226,6 +1241,11 @@ impl TypeChecker {
 
     fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
                        impl_type_params: &HashSet<String>) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            &cast.parameters,
+            Some(&cast.target_type),
+            &cast.body,
+        ));
         self.current_type_params = impl_type_params.clone();
         let return_type = self.substitute_self_type(&Type::from_ast(&cast.target_type), self_ty);
         self.reject_wasm_extended_float(&return_type, cast.target_type.span);
@@ -3317,10 +3337,12 @@ impl TypeChecker {
             }
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.check_expr(expression, None);
-                let span = expression.span;
-                self.scrutinee_types
-                    .entry((span.file, span.start, span.end, span.expansion))
-                    .or_insert_with(|| scrutinee_ty.to_ast());
+                if let Some(function) = &self.current_function {
+                    let span = expression.span;
+                    self.scrutinee_types
+                        .entry(((span.file, span.start, span.end, span.expansion), function.clone()))
+                        .or_insert_with(|| scrutinee_ty.to_ast());
+                }
                 // The shared value keeps owning a locked scrutinee's payload.
                 let locked = reads_locked_value(expression);
 

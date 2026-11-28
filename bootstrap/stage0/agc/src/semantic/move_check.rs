@@ -482,7 +482,7 @@ struct Facts {
     field_rvalue_types: FxHashMap<CallSiteKey, ast::Type>,
     /// The type typeck gave each match scrutinee, keyed by its span. It
     /// types a scrutinee with no root local, such as a call's result.
-    scrutinee_types: FxHashMap<CallSiteKey, ast::Type>,
+    scrutinee_types: FxHashMap<super::typeck::ScrutineeKey, ast::Type>,
     /// (function/method name, param index) pairs with a value (non-view) param.
     value_args: FxHashSet<(String, usize)>,
     /// (owner, method, explicit argument index) pairs with value parameters.
@@ -901,7 +901,7 @@ pub fn analyze_program_with_imports(
     consuming_calls: &FxHashMap<MethodCallKey, bool>,
     indexed_elements: &FxHashMap<CallSiteKey, (ast::Type, ast::Type)>,
     field_rvalue_types: &FxHashMap<CallSiteKey, ast::Type>,
-    scrutinee_types: &FxHashMap<CallSiteKey, ast::Type>,
+    scrutinee_types: &FxHashMap<super::typeck::ScrutineeKey, ast::Type>,
 ) -> MoveReport {
     let mut facts = Facts::build(program, imported_modules);
     facts.consuming_calls = consuming_calls.clone();
@@ -914,6 +914,7 @@ pub fn analyze_program_with_imports(
         errors: Vec::new(),
         functions: FxHashMap::default(),
         current_plan: super::init_plan::FunctionInitPlan::default(),
+        current_function: None,
         owner_bindings: FxHashMap::default(),
         locked_bindings: FxHashMap::default(),
         borrowed_payloads: FxHashSet::default(),
@@ -964,6 +965,8 @@ struct MoveChecker {
     layouts: OwnerLayouts,
     functions: FxHashMap<super::init_plan::FunctionId, super::init_plan::FunctionInitPlan>,
     current_plan: super::init_plan::FunctionInitPlan,
+    /// The function being checked, to read its own `scrutinee_types`.
+    current_function: Option<super::init_plan::FunctionId>,
     owner_bindings: FxHashMap<String, super::init_plan::OwnerLocalId>,
     /// Owning payload bindings of a match on a lock block's value, with their
     /// types: the Mutex still owns what they name.
@@ -1009,6 +1012,7 @@ impl OwnerLayouts {
             borrowed_payloads: FxHashSet::default(),
             loops: Vec::new(),
             defers: Vec::new(),
+            current_function: None,
         };
         checker.check_function(parameters, return_type, body);
         if let Some(error) = checker.errors.first() {
@@ -1620,6 +1624,7 @@ impl MoveChecker {
         body: &ast::Block,
     ) {
         let id = super::init_plan::FunctionId::for_body(parameters, return_type, body);
+        self.current_function = Some(id.clone());
         self.current_plan = super::init_plan::FunctionInitPlan::default();
         let mut state = State::default();
         let mut scopes: Vec<Vec<ScopeEntry>> = Vec::new();
@@ -3152,9 +3157,10 @@ impl MoveChecker {
                 let scrutinee = self.receiver_type(expression, var_types).or_else(|| {
                     // A returned value, or a field of one, has no root local.
                     let span = expression.span;
+                    let function = self.current_function.clone()?;
                     self.facts
                         .scrutinee_types
-                        .get(&(span.file, span.start, span.end, span.expansion))
+                        .get(&((span.file, span.start, span.end, span.expansion), function))
                         .cloned()
                 });
                 // Each arm is an independent path from the pre-match state;
@@ -3985,6 +3991,24 @@ mod tests {
                 "{twice}: {errors:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_generic_instance_types_its_scrutinee_bindings() {
+        // Each instance of a generic function sees its own concrete
+        // scrutinee type, so an owning payload binding moves on first use.
+        let items = "enum Twin<T> { Both(T, T); Neither; }\n\
+                     void eat<T>(T x) {}\n\
+                     Twin<T> pair<T>(T a, T b) { return Twin<T>.Both(move a, move b); }\n\
+                     void run<T>(T a, T b) {\n\
+                         match pair<T>(move a, move b) { Both(move x, y): { eat<T>(y); eat<T>(y); }, Neither: {} };\n\
+                     }\n";
+        let errors = errors_with_items(items, "run<Text>(fresh(), fresh());");
+        assert!(errors.types.is_empty(), "{errors:?}");
+        assert!(
+            errors.moves.contains(&crate::diagnostics::messages::use_of_moved_value("y")),
+            "{errors:?}"
+        );
     }
 
     #[test]
