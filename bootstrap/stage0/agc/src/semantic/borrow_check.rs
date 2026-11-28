@@ -2714,6 +2714,76 @@ mod tests {
     }
 
     #[test]
+    fn reference_cannot_escape_through_a_type_parameter() {
+        let (escape, _) = integrated_safety_errors(
+            "struct Tok { i64 id; }\n\
+             T same<T>(T x) { return x; }\n\
+             T left<T>(T a, T b) { return a; }\n\
+             &T addr<T>(T x) { return &x; }\n\
+             &Tok through() { Tok t; return same(&t); }\n\
+             &Tok kept(&Tok p) { Tok t; return left(p, &t); }\n\
+             &Tok forwarded(&Tok p) { return same(p); }\n\
+             i64 value() { return same(5); }",
+            41,
+        );
+        let lines: Vec<_> = escape.iter().map(|error| error.span.start).collect();
+        assert_eq!(escape.len(), 2, "expected `addr` and `through` only: {escape:?} at {lines:?}");
+        assert!(escape.iter().all(|error| {
+            error.message == crate::diagnostics::messages::returned_reference_escapes()
+        }));
+    }
+
+    #[test]
+    fn reference_stored_by_a_container_cannot_outlive_its_referent() {
+        let (escape, _) = integrated_safety_errors(
+            "struct Tok { i64 id; }\n\
+             struct Bag<T> { T item; }\n\
+             impl<T> Bag<T> { void put(&mut self, T item) { self.item = item; } \
+             bool holds(&self, &T item) { return true; } }\n\
+             i64 bad() { Bag<&Tok> bag; { Tok t; bag.put(&t); } return 0; }\n\
+             i64 good() { Tok outer; Bag<&Tok> bag; bag.put(&outer); \
+             { Tok t; bool seen = bag.holds(&t); Bag<&Tok> inner; inner.put(&t); } return 0; }",
+            42,
+        );
+        assert_eq!(escape.len(), 1, "only the store in `bad` escapes: {escape:?}");
+        assert_eq!(
+            escape[0].message,
+            crate::diagnostics::messages::reference_escapes_scope()
+        );
+    }
+
+    #[test]
+    fn struct_holding_a_local_reference_cannot_be_returned() {
+        let (escape, _) = integrated_safety_errors(
+            "struct Tok { i64 id; }\n\
+             struct View { &Tok r; &Tok s; }\n\
+             View bad() { Tok t; View w; w.r = &t; return w; }\n\
+             View good(&Tok p) { View w; w.r = p; return w; }\n\
+             View replaced(&Tok p) { Tok t; View w; w.r = &t; w.r = p; return w; }\n\
+             View shadowed(&Tok p) { View w; w.r = p; { View w; Tok t; w.r = &t; } w.r = p; return w; }\n\
+             View whole(&Tok p) { Tok t; View w; w.r = &t; w = { .r = p, .s = p }; w.s = p; return w; }\n\
+             View rebound(&Tok p) { Tok t; View w = { .r = p, .s = p }; w = { .r = p, .s = p }; w.s = &t; return w; }\n\
+             View branched(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; if (flag) { w = { .r = p, .s = p }; } w.r = p; return w; }\n\
+             bool keep(&Tok x) { return true; }\n\
+             View guarded(&Tok p) { Tok t; View w = { .r = p, .s = p }; i64 n = match 1 { 1, keep(w.r = &t): 0, _: 1, }; w.r = p; return w; }\n\
+             View skipped(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; i64 n = match flag { true, keep(w.r = p): 0, _: 1, }; w.s = p; return w; }\n\
+             View maybe(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } return w; }\n\
+             View looped(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { w.r = &t; } return w; }\n\
+             View cleared(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } if (flag) { w.r = p; } else { w.r = p; } return w; }\n\
+             View rejoined(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; w.r = &t; if (flag) { w.r = p; } else { w = { .r = &t, .s = p }; } return w; }",
+            43,
+        );
+        assert_eq!(
+            escape.len(),
+            6,
+            "only `bad`, `rebound`, `skipped`, `maybe`, `looped` and `rejoined` return a local reference: {escape:?}"
+        );
+        assert!(escape.iter().all(|error| {
+            error.message == crate::diagnostics::messages::returned_reference_escapes()
+        }));
+    }
+
+    #[test]
     fn raw_pointer_slot_reference_cannot_escape_function() {
         let (escape, _) = integrated_safety_errors(
             "i32 global_value = 7;\n\
