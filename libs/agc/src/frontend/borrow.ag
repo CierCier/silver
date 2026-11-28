@@ -2405,6 +2405,17 @@ str borrow_stored_argument_holder(SyntaxTree* tree, SymbolTable* symbols,
     if (borrow_argument_is_borrowed(tree.root, symbols, receiver_type, last, &writes)) {
         return "";
     }
+    // A method with a shared receiver cannot change the holder, so it
+    // cannot keep the argument there.
+    MethodReceiverTable table = MethodReceiverTable.new();
+    SyntaxNode* item = tree.root.first_child;
+    while (item != (SyntaxNode*)0) {
+        if (item.kind == NodeKind.Impl) { collect_impl_methods_into_table(&table, item); }
+        item = item.next_sibling;
+    }
+    i64 mode = strlen(receiver_type) > 0 ? table.get_for_type(receiver_type, callee.text) : -1;
+    if (mode < 0) { mode = table.get(callee.text); }
+    if (mode == 1) { return ""; }
     return holder.name;
 }
 
