@@ -191,8 +191,10 @@ referent must live as long as the receiver.
 ```silver
 T same<T>(T x) { return x; }
 &Tok bad() { Tok t; return same(&t); }      // error: t dies with bad
-Vec<&Tok> refs = Vec<&Tok>.new();
-{ Tok t; refs.push(&t); }                   // error: refs outlives t
+void keep() {
+    Vec<&Tok> refs = Vec<&Tok>.new();
+    { Tok t; refs.push(&t); }               // error: refs outlives t
+}
 ```
 
 A semantic reference to a raw-pointer variable, such as `&slot` or `&mut slot`,
