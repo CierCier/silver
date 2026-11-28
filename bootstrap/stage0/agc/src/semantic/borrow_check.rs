@@ -2784,15 +2784,21 @@ mod tests {
              View armed(i64 k, &Tok p) { Tok t; View w = { .r = p, .s = p }; match k { 0: { w.r = &t; return { .r = p, .s = p }; }, _: {}, }; return w; }\n\
              View elsed(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } else { return { .r = p, .s = p }; } return w; }\n\
              View broke(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { w.r = &t; break; } n = n - 1; } return w; }\n\
-             View stopped(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; if (stop) { break; } return { .r = p, .s = p }; } } return w; }",
+             View stopped(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; if (stop) { break; } return { .r = p, .s = p }; } } return w; }\n\
+             View assigned(&Tok p) { Tok t; View w; w = { .r = &t, .s = p }; return w; }\n\
+             View chosen(bool flag, &Tok p) { Tok t; View w; if (flag) { w = { .r = &t, .s = p }; } else { w = { .r = p, .s = p }; } return w; }\n\
+             View lapped(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { return w; } w.r = &t; n = n - 1; } return { .r = p, .s = p }; }\n\
+             View fallen(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; w.r = &t; match flag { true, keep(w.r = p): {}, _: { return w; }, }; return { .r = p, .s = p }; }\n\
+             View settled(bool flag, &Tok p) { Tok t; View w; if (flag) { w = { .r = &t, .s = p }; } w = { .r = p, .s = p }; return w; }",
             43,
         );
         // A branch or arm that returns does not reach the final return; one
         // that breaks out of a loop still does.
         assert_eq!(
             escape_lines(&escape),
-            [3, 8, 12, 13, 14, 16, 19, 20, 21],
-            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed`, `broke` and `stopped` return a local reference: {escape:?}"
+            [3, 8, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25],
+            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed`, `broke`, \
+             `stopped`, `assigned`, `chosen`, `lapped` and `fallen` return a local reference: {escape:?}"
         );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()

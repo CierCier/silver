@@ -664,10 +664,19 @@ impl Checker<'_> {
     }
 
     fn error(&mut self, message: impl Into<String>, span: Span) {
-        self.errors.push(EscapeError {
+        // A loop body is checked once per pass, so the same site can report
+        // more than once.
+        let error = EscapeError {
             message: message.into(),
             span,
-        });
+        };
+        if !self
+            .errors
+            .iter()
+            .any(|seen| seen.span == error.span && seen.message == error.message)
+        {
+            self.errors.push(error);
+        }
     }
 
     fn pop_scope(
@@ -842,6 +851,36 @@ impl Checker<'_> {
                     ref_sources.remove(name);
                 }
             }
+        }
+    }
+
+    /// Before joining `into` with `self.place_stores`, gives `into` an entry
+    /// for each visible local that only the other path recorded a history
+    /// for. A path that never touched the local still holds its source from
+    /// before the branch, which the join must keep.
+    fn seed_untouched(
+        &self,
+        into: &mut FxHashMap<(String, usize), PlaceStores>,
+        scopes: &[Vec<ScopeEntry>],
+        ref_sources: &FxHashMap<String, Source>,
+    ) {
+        for (name, depth) in self.place_stores.keys() {
+            if into.contains_key(&(name.clone(), *depth)) {
+                continue;
+            }
+            let visible = scopes
+                .iter()
+                .rposition(|scope| scope.iter().any(|(local, _)| local == name));
+            if visible != Some(*depth) {
+                continue;
+            }
+            into.insert(
+                (name.clone(), *depth),
+                PlaceStores {
+                    base: ref_sources.get(name).cloned(),
+                    stores: Vec::new(),
+                },
+            );
         }
     }
 
@@ -1483,6 +1522,18 @@ impl Checker<'_> {
                         // Replacing the whole value drops what its fields
                         // held before. The history stays, rebased on the new
                         // value's source, so a later join still sees it.
+                        // A value that carries a reference starts a history
+                        // even for a local that had none, so a join after a
+                        // branch that assigned it still sees the origin.
+                        if !ptr_locals.contains(&target.name)
+                            && let Some(depth) = self.local_scope(target, scopes)
+                            && source.is_some()
+                        {
+                            let base = ref_sources.get(&target.name).cloned();
+                            self.place_stores
+                                .entry((target.name.clone(), depth))
+                                .or_insert(PlaceStores { base, stores: Vec::new() });
+                        }
                         if !ptr_locals.contains(&target.name)
                             && let Some(depth) = self.local_scope(target, scopes)
                             && let Some(stores) =
@@ -1510,7 +1561,8 @@ impl Checker<'_> {
                         {
                             self.error(msg::reference_stored_into_global(&target.name), right.span);
                         }
-                        if ref_sources.contains_key(&target.name)
+                        if (ref_sources.contains_key(&target.name)
+                            || self.local_scope(target, scopes).is_some())
                             && !ptr_locals.contains(&target.name)
                         {
                             if let Some(target_depth) = self.local_scope(target, scopes)
@@ -1687,7 +1739,13 @@ impl Checker<'_> {
                 if else_returns && !then_returns {
                     self.place_stores = then_stores;
                 } else if !then_returns {
-                    join_place_stores(&mut self.place_stores, &then_stores);
+                    let mut then_stores = then_stores;
+                    self.seed_untouched(&mut then_stores, scopes, ref_sources);
+                    let mut else_stores = std::mem::take(&mut self.place_stores);
+                    self.place_stores = then_stores.clone();
+                    self.seed_untouched(&mut else_stores, scopes, ref_sources);
+                    join_place_stores(&mut else_stores, &then_stores);
+                    self.place_stores = else_stores;
                 }
                 self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
@@ -1715,6 +1773,8 @@ impl Checker<'_> {
                     let mut body_scopes = scopes.clone();
                     let mut body_sources = ref_sources.clone();
                     let mut body_ptrs = ptr_locals.clone();
+                    // A later pass starts from what an earlier one left.
+                    self.sync_place_sources(&body_scopes, &mut body_sources, &body_ptrs);
                     self.check_block(
                         body,
                         &mut body_scopes,
@@ -1732,6 +1792,8 @@ impl Checker<'_> {
                         );
                     }
                     let body_stores = std::mem::take(&mut self.place_stores);
+                    self.place_stores = body_stores.clone();
+                    self.seed_untouched(&mut joined_stores, scopes, ref_sources);
                     join_place_stores(&mut joined_stores, &body_stores);
                 }
                 self.place_stores = joined_stores;
@@ -1746,13 +1808,25 @@ impl Checker<'_> {
                 let mut joined_stores: Option<FxHashMap<(String, usize), PlaceStores>> = None;
                 for arm in arms {
                     self.place_stores = reaching.clone();
-                    if let Some(guard) = &arm.guard {
-                        self.check_expr(guard, scopes, ref_sources, ptr_locals, ref_params);
-                        join_place_stores(&mut reaching, &self.place_stores);
-                    }
+                    // The guard and body see the history that reaches this
+                    // arm, not what an earlier guard left in the outer state.
                     let mut arm_scopes = scopes.clone();
                     let mut arm_sources = ref_sources.clone();
                     let mut arm_ptrs = ptr_locals.clone();
+                    self.sync_place_sources(&arm_scopes, &mut arm_sources, &arm_ptrs);
+                    if let Some(guard) = &arm.guard {
+                        self.check_expr(
+                            guard,
+                            &mut arm_scopes,
+                            &mut arm_sources,
+                            &mut arm_ptrs,
+                            ref_params,
+                        );
+                        let guarded = self.place_stores.clone();
+                        self.seed_untouched(&mut reaching, scopes, ref_sources);
+                        join_place_stores(&mut reaching, &guarded);
+                        self.place_stores = guarded;
+                    }
                     self.check_expr(
                         &arm.body,
                         &mut arm_scopes,
@@ -1766,7 +1840,14 @@ impl Checker<'_> {
                         continue;
                     }
                     match &mut joined_stores {
-                        Some(joined) => join_place_stores(joined, &arm_stores),
+                        Some(joined) => {
+                            let mut arm_stores = arm_stores;
+                            self.place_stores = joined.clone();
+                            self.seed_untouched(&mut arm_stores, scopes, ref_sources);
+                            self.place_stores = arm_stores.clone();
+                            self.seed_untouched(joined, scopes, ref_sources);
+                            join_place_stores(joined, &arm_stores);
+                        }
                         None => joined_stores = Some(arm_stores),
                     }
                 }
