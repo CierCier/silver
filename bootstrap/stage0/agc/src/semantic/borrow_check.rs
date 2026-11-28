@@ -2713,6 +2713,14 @@ mod tests {
         }), "expired B argument was accepted: {escape:?}");
     }
 
+    /// The source lines of the reported escapes, in order; each probe
+    /// function sits on its own line.
+    fn escape_lines(escape: &[escape_check::EscapeError]) -> Vec<usize> {
+        let mut lines: Vec<usize> = escape.iter().map(|error| error.span.start_line as usize).collect();
+        lines.sort_unstable();
+        lines
+    }
+
     #[test]
     fn reference_cannot_escape_through_a_type_parameter() {
         let (escape, _) = integrated_safety_errors(
@@ -2726,8 +2734,8 @@ mod tests {
              i64 value() { return same(5); }",
             41,
         );
-        let lines: Vec<_> = escape.iter().map(|error| error.span.start).collect();
-        assert_eq!(escape.len(), 2, "expected `addr` and `through` only: {escape:?} at {lines:?}");
+        // `addr` is on line 4 and `through` on line 5.
+        assert_eq!(escape_lines(&escape), [4, 5], "expected `addr` and `through` only: {escape:?}");
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()
         }));
@@ -2745,7 +2753,8 @@ mod tests {
              { Tok t; bool seen = bag.holds(&t); Bag<&Tok> inner; inner.put(&t); } return 0; }",
             42,
         );
-        assert_eq!(escape.len(), 1, "only the store in `bad` escapes: {escape:?}");
+        assert_eq!(escape_lines(&escape), [4], "only the store in `bad` escapes: {escape:?}");
+        assert_eq!(escape[0].span.start_col, 45, "the diagnostic points at `&t` in `bad`: {escape:?}");
         assert_eq!(
             escape[0].message,
             crate::diagnostics::messages::reference_escapes_scope()
@@ -2774,15 +2783,16 @@ mod tests {
              View returned(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; return { .r = p, .s = p }; } return w; }\n\
              View armed(i64 k, &Tok p) { Tok t; View w = { .r = p, .s = p }; match k { 0: { w.r = &t; return { .r = p, .s = p }; }, _: {}, }; return w; }\n\
              View elsed(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } else { return { .r = p, .s = p }; } return w; }\n\
-             View broke(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { w.r = &t; break; } n = n - 1; } return w; }",
+             View broke(i64 n, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (n > 0) { if (n == 1) { w.r = &t; break; } n = n - 1; } return w; }\n\
+             View stopped(bool flag, bool stop, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { if (flag) { w.r = &t; if (stop) { break; } return { .r = p, .s = p }; } } return w; }",
             43,
         );
         // A branch or arm that returns does not reach the final return; one
         // that breaks out of a loop still does.
         assert_eq!(
-            escape.len(),
-            8,
-            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed` and `broke` return a local reference: {escape:?}"
+            escape_lines(&escape),
+            [3, 8, 12, 13, 14, 16, 19, 20, 21],
+            "only `bad`, `rebound`, `skipped`, `maybe`, `looped`, `rejoined`, `elsed`, `broke` and `stopped` return a local reference: {escape:?}"
         );
         assert!(escape.iter().all(|error| {
             error.message == crate::diagnostics::messages::returned_reference_escapes()

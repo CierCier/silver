@@ -4118,7 +4118,11 @@ mod tests {
                       match h.twin { Both(move a, b): { eat(a); eat(b); }, \
                       Neither: { eat(h.other); } }; eat(h.other);";
         let errors = errors_with_items(items, joined);
-        assert!(!errors.moves.is_empty(), "{joined}: {errors:?}");
+        assert!(errors.types.is_empty(), "{joined}: {errors:?}");
+        assert!(
+            errors.moves.contains(&"use of moved field 'h.other'".to_string()),
+            "{joined}: {errors:?}"
+        );
         let items = "enum Mixed { Both(i64, Text); Neither; }\n";
         let shadow = "Mixed w = Mixed.Both(4, fresh()); \
                       match w { Both(w, move leaf): { i64 n = w; eat(leaf); }, Neither: {} };";
@@ -4147,30 +4151,37 @@ mod tests {
                 "{control}: {errors:?}"
             );
         }
-        for misuse in [
+        for (misuse, expected) in [
             // A match without a catch-all may match no arm.
-            "Mixed w = Mixed.Both(4, fresh()); \
+            ("Mixed w = Mixed.Both(4, fresh()); \
              match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
              Mixed m = Mixed.Neither; \
              match m { Both(n, leaf): { w = Mixed.Neither; } }; \
              match w { Both(n, leaf): {}, Neither: {} };",
+             crate::diagnostics::messages::use_of_moved_value("w")),
             // A payload move from an array element moves the element.
-            "Mixed items[2]; items[0] = Mixed.Both(4, fresh()); \
+            ("Mixed items[2]; items[0] = Mixed.Both(4, fresh()); \
              match items[0] { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
              match items[0] { Both(n, leaf): {}, Neither: {} };",
+             "use of moved field 'items[index]'".to_string()),
         ] {
             let errors = errors_with_items(items, misuse);
-            assert!(!errors.moves.is_empty(), "{misuse}: {errors:?}");
+            assert!(errors.types.is_empty(), "{misuse}: {errors:?}");
+            assert!(errors.moves.contains(&expected), "{misuse}: {errors:?}");
         }
         // One arm moving a whole field outweighs another moving part of it.
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
-                     struct Inner { i64 id; Twin twin; }\n\
-                     struct Holder { Inner inner; }\n";
+                     struct Nest { i64 id; Twin twin; }\n\
+                     struct Holder { Nest inner; }\n";
         let partial = "Holder h; h.inner.twin = Twin.Both(fresh(), fresh()); bool f = true; \
                        if (f) { match h.inner.twin { Both(move a, b): { eat(a); eat(b); }, \
-                       Neither: {} }; } else { Inner gone = h.inner; } i64 n = h.inner.id;";
+                       Neither: {} }; } else { Nest gone = h.inner; } i64 n = h.inner.id;";
         let errors = errors_with_items(items, partial);
-        assert!(!errors.moves.is_empty(), "{partial}: {errors:?}");
+        assert!(errors.types.is_empty(), "{partial}: {errors:?}");
+        assert!(
+            errors.moves.contains(&"use of moved field 'h.inner.id'".to_string()),
+            "{partial}: {errors:?}"
+        );
         // A borrowed payload stays owned by the matched enum, so a nested arm
         // cannot move its payloads; one bound with `move` can.
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
