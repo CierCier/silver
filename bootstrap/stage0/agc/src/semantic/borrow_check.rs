@@ -2768,7 +2768,8 @@ mod tests {
              View guarded(&Tok p) { Tok t; View w = { .r = p, .s = p }; i64 n = match 1 { 1, keep(w.r = &t): 0, _: 1, }; w.r = p; return w; }\n\
              View skipped(bool flag, &Tok p) { Tok t; View w; w.r = &t; w.s = p; i64 n = match flag { true, keep(w.r = p): 0, _: 1, }; w.s = p; return w; }\n\
              View maybe(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } return w; }\n\
-             View looped(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { w.r = &t; } return w; }",
+             View looped(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; while (flag) { w.r = &t; } return w; }\n\
+             View cleared(bool flag, &Tok p) { Tok t; View w = { .r = p, .s = p }; if (flag) { w.r = &t; } if (flag) { w.r = p; } else { w.r = p; } return w; }",
             43,
         );
         assert_eq!(

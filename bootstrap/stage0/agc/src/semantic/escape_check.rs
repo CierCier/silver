@@ -737,8 +737,9 @@ impl Checker<'_> {
         }
     }
 
-    /// After a join, makes each visible local's reference source include
-    /// the frame-local stores that any path may have left in its fields.
+    /// After a join, rebuilds each visible local's reference source from its
+    /// base and the frame-local stores that any path may have left in its
+    /// fields, the same way `store_into_place` does.
     fn sync_place_sources(
         &self,
         scopes: &[Vec<ScopeEntry>],
@@ -746,7 +747,7 @@ impl Checker<'_> {
         ptr_locals: &FxHashSet<String>,
     ) {
         for ((name, depth), entry) in &self.place_stores {
-            if entry.stores.is_empty() || ptr_locals.contains(name) {
+            if ptr_locals.contains(name) {
                 continue;
             }
             let visible = scopes
@@ -758,11 +759,16 @@ impl Checker<'_> {
             let merged = entry
                 .stores
                 .iter()
-                .fold(ref_sources.get(name).cloned(), |merged, (_, stored)| {
+                .fold(entry.base.clone(), |merged, (_, stored)| {
                     merge_sources(merged, Some(stored.clone()))
                 });
-            if let Some(merged) = merged {
-                ref_sources.insert(name.clone(), merged);
+            match merged {
+                Some(merged) => {
+                    ref_sources.insert(name.clone(), merged);
+                }
+                None => {
+                    ref_sources.remove(name);
+                }
             }
         }
     }
