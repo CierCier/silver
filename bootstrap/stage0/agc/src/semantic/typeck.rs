@@ -225,6 +225,10 @@ pub struct TypeChecker {
     /// type argument; a monomorph shares its generic body's span, so the move
     /// checker maps the recorded container onto the one it sees.
     indexed_elements: HashMap<CallSiteKey, (ast::Type, ast::Type)>,
+    /// The type of each rvalue whose field is read (`make().leaf`), keyed by
+    /// the rvalue's span, so the move checker can reject moving a field out
+    /// of a temporary whose type implements Drop.
+    field_rvalue_types: HashMap<CallSiteKey, ast::Type>,
     /// The type of each match scrutinee, keyed by its span, so the move
     /// checker can type payload bindings of a returned value such as
     /// `match make_twin() { ... }`.
@@ -555,6 +559,10 @@ impl TypeChecker {
 
     pub fn indexed_elements(&self) -> &HashMap<CallSiteKey, (ast::Type, ast::Type)> {
         &self.indexed_elements
+    }
+
+    pub fn field_rvalue_types(&self) -> &HashMap<CallSiteKey, ast::Type> {
+        &self.field_rvalue_types
     }
 
     pub fn scrutinee_types(&self) -> &HashMap<CallSiteKey, ast::Type> {
@@ -3253,6 +3261,19 @@ impl TypeChecker {
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let object_ty = self.check_expr(object, None);
+                if !matches!(
+                    object.kind.as_ref(),
+                    ast::ExpressionKind::Identifier(_)
+                        | ast::ExpressionKind::FieldAccess { .. }
+                        | ast::ExpressionKind::Index { .. }
+                        | ast::ExpressionKind::TypeName(_)
+                ) && !matches!(object_ty, Type::Unknown)
+                {
+                    let span = object.span;
+                    self.field_rvalue_types
+                        .entry((span.file, span.start, span.end, span.expansion))
+                        .or_insert_with(|| object_ty.to_ast());
+                }
                 if let Type::Named { path, .. } = &object_ty
                     && path.len() == 1
                     && self.enum_defs.contains_key(&path[0])
