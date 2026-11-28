@@ -107,6 +107,51 @@ enum Source {
     Opaque,
 }
 
+/// True when every path through `block` leaves the function: it returns or
+/// calls a function that never returns. A `break` or `continue` still
+/// reaches code after its loop, so it does not count.
+fn block_returns(block: &ast::Block) -> bool {
+    block.statements.iter().any(statement_returns)
+}
+
+fn statement_returns(stmt: &ast::Statement) -> bool {
+    match &stmt.kind {
+        ast::StatementKind::Return(_) => true,
+        ast::StatementKind::Block(block) => block_returns(block),
+        ast::StatementKind::Expression(expr) => expression_returns(expr),
+        _ => false,
+    }
+}
+
+fn expression_returns(expr: &ast::Expression) -> bool {
+    match expr.kind.as_ref() {
+        ast::ExpressionKind::Block(block) => block_returns(block),
+        ast::ExpressionKind::If {
+            then_branch,
+            else_branch,
+            ..
+        } => block_returns(then_branch) && else_branch.as_ref().is_some_and(block_returns),
+        ast::ExpressionKind::Match { arms, .. } => {
+            !arms.is_empty() && arms.iter().all(|arm| expression_returns(&arm.body))
+        }
+        ast::ExpressionKind::Call { function, .. } => matches!(
+            function.kind.as_ref(),
+            ast::ExpressionKind::Identifier(id) if matches!(
+                id.name.as_str(),
+                "abort"
+                    | "silver_rt_abort"
+                    | "exit"
+                    | "sys_exit"
+                    | "sys_exit_group"
+                    | "__optional_abort"
+                    | "__result_abort"
+                    | "__silver_assert_failed"
+            )
+        ),
+        _ => false,
+    }
+}
+
 /// Joins the field-store history of two control-flow paths: a store either
 /// path may have left is kept.
 fn join_place_stores(
@@ -1608,7 +1653,17 @@ impl Checker<'_> {
                         ref_params,
                     );
                 }
-                join_place_stores(&mut self.place_stores, &then_stores);
+                // A branch that returns leaves no history for the code after
+                // the `if`, so only the branches that fall through join.
+                let then_returns = block_returns(then_branch);
+                let else_returns = else_branch.as_ref().is_some_and(block_returns);
+                if then_returns && !else_returns {
+                    // The else history (or the outer one) is already current.
+                } else if else_returns && !then_returns {
+                    self.place_stores = then_stores;
+                } else {
+                    join_place_stores(&mut self.place_stores, &then_stores);
+                }
                 self.sync_place_sources(scopes, ref_sources, ptr_locals);
             }
             ast::ExpressionKind::While { condition, body }
@@ -1681,6 +1736,10 @@ impl Checker<'_> {
                         ref_params,
                     );
                     let arm_stores = std::mem::take(&mut self.place_stores);
+                    // An arm that returns leaves no history after the match.
+                    if expression_returns(&arm.body) {
+                        continue;
+                    }
                     match &mut joined_stores {
                         Some(joined) => join_place_stores(joined, &arm_stores),
                         None => joined_stores = Some(arm_stores),
