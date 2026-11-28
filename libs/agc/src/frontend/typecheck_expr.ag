@@ -5185,17 +5185,25 @@ bool typecheck_is_shared_value_error(str message) {
 /// whose name is `name_id`.
 bool typecheck_type_mentions_name(TypeTable* types, u32 type_id, u32 name_id, i64 depth) {
     // Too deep to tell: report a mention, so the caller skips the binding.
-    if (depth > 32) { return true; }
+    // Only nesting through type arguments counts toward this limit.
+    if (depth > 256) { return true; }
     if ((i64)type_id >= types.types.len()) { return false; }
     TypeEntry* entry = types.get(type_id);
+    // Pointer, reference and array layers are walked in a loop, so a deep
+    // chain of them over a plain type is still scanned to its leaf.
+    i64 layers = 0;
+    while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference
+           || entry.kind == TypeKind.Array) {
+        if (layers > 65536) { return true; }
+        if ((i64)entry.inner >= types.types.len()) { return false; }
+        entry = types.get(entry.inner);
+        layers += 1;
+    }
     TypeKind kind = entry.kind;
     u32 inner = entry.inner;
     i64 count = entry.count;
     if ((kind == TypeKind.TypeParam || kind == TypeKind.Named) && entry.name_id == name_id) {
         return true;
-    }
-    if (kind == TypeKind.Pointer || kind == TypeKind.Reference || kind == TypeKind.Array) {
-        return typecheck_type_mentions_name(types, inner, name_id, depth + 1);
     }
     if (kind == TypeKind.Tuple || (kind == TypeKind.Named && count > 0)) {
         i64 i = 0;

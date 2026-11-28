@@ -1017,6 +1017,22 @@ class NativeLsp(unittest.TestCase):
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([item["message"] for item in diagnostics if item["severity"] == 1], [])
 
+    def test_a_deep_pointer_type_argument_is_still_move_checked(self):
+        # The name scan walks pointer layers to their leaf, so a bound with
+        # many of them is still bound and its instance still checked.
+        stars = "*" * 40
+        text = ("trait Drop { void drop(*self); }\n"
+                "struct Tok { i64 id; }\nimpl Drop for Tok { void drop(*self) { } }\n"
+                "struct GW<X> { X inner; Tok tok; }\n"
+                "void dup<T>(T a) { T b = a; T c = a; }\n"
+                "i32 main() {\n GW<i64" + stars + "> w = { .inner = (i64" + stars + ")0, .tok = { .id = 1 } };\n"
+                " dup(move w);\n return 0;\n}\n")
+        uri = self.open(text)
+        diagnostics = self.session.published(uri, 1)["diagnostics"]
+        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics
+                          if item["severity"] == 1],
+                         [(4, "use of moved value 'a'")])
+
     def test_a_call_that_never_returns_ends_its_path(self):
         # The branch that moves `t` aborts, so the read after the `if` only
         # sees `t` intact. Without the abort the read is still rejected.
