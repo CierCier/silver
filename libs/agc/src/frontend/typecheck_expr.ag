@@ -4083,9 +4083,13 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             }
             inferred = types.type_args.get(callable_inner);
         } else if (local_callee && callable_kind != TypeKind.Function
-                   && callable_kind != TypeKind.Named
                    && callable_kind != TypeKind.TypeParam
-                   && callable_kind != TypeKind.Unknown) {
+                   && callable_kind != TypeKind.Unknown
+                   // Stage1 spells the item's own type parameters as plain
+                   // named types; a struct or enum value is not callable.
+                   && !(callable_kind == TypeKind.Named
+                        && mono_mentions_type_param(types, callable_type,
+                                                    &types.scope_type_params, 0))) {
             diagnostics.error(expr.span, not_callable(symbols.names.get(callee.aux)));
             *ok = false;
         }
