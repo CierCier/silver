@@ -8,7 +8,7 @@ use crate::parser::ast;
 use crate::semantic::init;
 use crate::semantic::move_path::{InitState, MovePathTree};
 use crate::semantic::place::{Place, Projection};
-use crate::semantic::typeck::{CallSiteKey, MethodCallKey};
+use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 // Phase 4 scaffolding (parallel, not yet hot): `Place`/`MovePathTree`/`InitOp`
@@ -71,6 +71,16 @@ pub struct VarState {
     pub moved_fields: FxHashMap<String, (Span, &'static str)>,
     pub tree: MovePathTree,
     pub place_spans: FxHashMap<Place, (Span, &'static str)>,
+    /// Empty because it was declared without a value, not moved. Its storage
+    /// is zeroed, so a write to any part of it, or a `&mut` borrow, makes
+    /// the whole value usable.
+    pub unassigned: bool,
+    /// Some path assigned it, so a use reports it as possibly uninitialized.
+    pub unassigned_maybe: bool,
+    /// A part of it was written after it was declared without a value. Its
+    /// other parts keep the zero value of declared storage, so it counts as
+    /// assigned even where another path left it untouched.
+    pub zero_filled: bool,
 }
 
 fn place_from_root_and_path(root: &str, path: &str) -> Place {
@@ -117,10 +127,36 @@ impl VarState {
             moved_fields: FxHashMap::default(),
             tree: MovePathTree::new(),
             place_spans: FxHashMap::default(),
+            unassigned: false,
+            unassigned_maybe: false,
+            zero_filled: false,
         }
     }
 
+    /// Marks a local declared without a value: empty until it is written.
+    pub fn mark_unassigned(&mut self, span: Span) {
+        self.mark_moved(span, msg::note_declared_without_value());
+        self.unassigned = true;
+    }
+
+    /// A write through a borrow of the value, or into a part of it when
+    /// `part`. Storage declared without a value is zeroed, so this makes it
+    /// usable.
+    pub fn assign_part(&mut self, part: bool) {
+        if self.is_unassigned() {
+            *self = VarState::new_live();
+            self.zero_filled = part;
+        }
+    }
+
+    /// Whether the value is empty only because it was declared without one.
+    pub fn is_unassigned(&self) -> bool {
+        self.level >= 2 && self.unassigned
+    }
+
     pub fn mark_moved(&mut self, span: Span, reason: &'static str) {
+        self.unassigned = false;
+        self.unassigned_maybe = false;
         self.level = 2;
         self.move_span = Some(span);
         self.move_reason = Some(reason);
@@ -326,6 +362,29 @@ impl VarState {
     }
 
     pub fn merge_with(&mut self, other: &VarState) {
+        // A path that wrote part of a value declared without one leaves its
+        // other parts zeroed, and so does a path that never touched it.
+        if self.is_unassigned() && other.level < 2 && other.zero_filled {
+            *self = other.clone();
+            return;
+        }
+        if other.is_unassigned() && self.level < 2 && self.zero_filled {
+            return;
+        }
+        self.zero_filled |= other.zero_filled;
+        // Empty on only some paths, or for different reasons on two paths.
+        let maybe = self.unassigned_maybe
+            || other.unassigned_maybe
+            || (self.level >= 2) != (other.level >= 2)
+            || self.unassigned != other.unassigned;
+        // Declared without a value only if no empty path was a move, so the
+        // join does not depend on the order of its paths.
+        let unassigned = match (self.level >= 2, other.level >= 2) {
+            (true, true) => self.unassigned && other.unassigned,
+            (true, false) => self.unassigned,
+            (false, true) => other.unassigned,
+            (false, false) => false,
+        };
         if other.level > self.level {
             self.level = other.level;
             self.move_span = other.move_span;
@@ -362,6 +421,20 @@ impl VarState {
             }
         }
         // If other has no field moves but self does, keep self. No downgrade.
+        self.unassigned = unassigned && self.level >= 2;
+        self.unassigned_maybe = self.unassigned && maybe;
+    }
+}
+
+/// The diagnostic for a use of `var` while it is empty: moved, or never
+/// assigned on some path.
+fn use_of_empty_value(var: &VarState, name: &str) -> String {
+    if !var.unassigned {
+        msg::use_of_moved_value(name)
+    } else if var.unassigned_maybe {
+        msg::use_of_possibly_uninitialized_value(name)
+    } else {
+        msg::use_of_uninitialized_value(name)
     }
 }
 
@@ -438,9 +511,11 @@ fn join_changed(into: &mut State, other: &State) -> bool {
     let mut changed = false;
     for (name, var) in into.iter_mut() {
         if let Some(theirs) = other.get(name) {
-            let before = (var.level, var.place_spans.len(), var.moved_fields.len());
+            let before =
+                (var.level, var.place_spans.len(), var.moved_fields.len(), var.unassigned_maybe);
             var.merge_with(theirs);
-            changed |= before != (var.level, var.place_spans.len(), var.moved_fields.len());
+            changed |= before
+                != (var.level, var.place_spans.len(), var.moved_fields.len(), var.unassigned_maybe);
         }
     }
     changed
@@ -474,6 +549,9 @@ struct Facts {
     /// Whether the overload typeck selected at a method call takes its
     /// receiver by value; it overrides `value_receivers` for that call.
     consuming_calls: FxHashMap<MethodCallKey, bool>,
+    /// The callee typeck resolved at each call site, keyed by the call's
+    /// span; it tells which arguments bind shared reference parameters.
+    resolved_callables: FxHashMap<CallSiteKey, ResolvedCallable>,
     /// The container and element type of each `container[i]` that typeck
     /// resolved through `__index_get`, keyed by the index's span.
     indexed_elements: FxHashMap<CallSiteKey, (ast::Type, ast::Type)>,
@@ -902,9 +980,11 @@ pub fn analyze_program_with_imports(
     indexed_elements: &FxHashMap<CallSiteKey, (ast::Type, ast::Type)>,
     field_rvalue_types: &FxHashMap<CallSiteKey, ast::Type>,
     scrutinee_types: &FxHashMap<super::typeck::ScrutineeKey, ast::Type>,
+    resolved_callables: &FxHashMap<CallSiteKey, ResolvedCallable>,
 ) -> MoveReport {
     let mut facts = Facts::build(program, imported_modules);
     facts.consuming_calls = consuming_calls.clone();
+    facts.resolved_callables = resolved_callables.clone();
     facts.indexed_elements = indexed_elements.clone();
     facts.field_rvalue_types = field_rvalue_types.clone();
     facts.scrutinee_types = scrutinee_types.clone();
@@ -1564,7 +1644,7 @@ impl MoveChecker {
         if var.is_fully_moved() {
             let reason = var.move_reason.unwrap_or(msg::note_value_explicitly_moved());
             let move_span = var.move_span;
-            self.error_with_note(msg::use_of_moved_value(&place.local), span, move_span, reason);
+            self.error_with_note(use_of_empty_value(var, &place.local), span, move_span, reason);
         } else if let Some((move_span, reason)) = var.is_place_moved(place) {
             self.error_with_note(
                 format!("use of moved field '{}[index]'", place.local),
@@ -2332,6 +2412,12 @@ impl MoveChecker {
                     scopes,
                     var_types,
                 );
+                if let_stmt.initializer.is_none()
+                    && let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
+                    && let Some(var) = state.get_mut(&name.name)
+                {
+                    var.mark_unassigned(name.span);
+                }
             }
             ast::StatementKind::Expression(expr) => {
                 self.check_expr(expr, state, scopes, var_types);
@@ -2549,7 +2635,7 @@ impl MoveChecker {
                             .move_reason
                             .unwrap_or(msg::note_value_explicitly_moved());
                         self.error_with_note(
-                            msg::use_of_moved_value(&ident.name),
+                            use_of_empty_value(var, &ident.name),
                             ident.span,
                             var.move_span,
                             reason,
@@ -2591,7 +2677,7 @@ impl MoveChecker {
                                         .move_reason
                                         .unwrap_or(msg::note_value_explicitly_moved());
                                     self.error_with_note(
-                                        msg::use_of_moved_value(&root_name),
+                                        use_of_empty_value(var, &root_name),
                                         inner.span,
                                         var.move_span,
                                         reason,
@@ -2645,7 +2731,7 @@ impl MoveChecker {
                                     .move_reason
                                     .unwrap_or(msg::note_value_explicitly_moved());
                                 self.error_with_note(
-                                    msg::use_of_moved_value(&root_name),
+                                    use_of_empty_value(var, &root_name),
                                     inner.span,
                                     var.move_span,
                                     reason,
@@ -2681,7 +2767,7 @@ impl MoveChecker {
                                     .move_reason
                                     .unwrap_or(msg::note_value_explicitly_moved());
                                 self.error_with_note(
-                                    msg::use_of_moved_value(&root_name),
+                                    use_of_empty_value(var, &root_name),
                                     inner.span,
                                     var.move_span,
                                     reason,
@@ -2725,9 +2811,13 @@ impl MoveChecker {
                         var_types,
                     );
                 } else {
+                    if !self.binds_shared_reference(expr.span, 0) {
+                        Self::assign_through(receiver, state);
+                    }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
                 for (i, arg) in arguments.iter().enumerate() {
+                    self.assign_through_argument(expr.span, i + 1, arg, state);
                     if self.method_has_value_argument(receiver, &method.name, i, var_types) {
                         self.move_value_argument(
                             arg,
@@ -2761,6 +2851,7 @@ impl MoveChecker {
                     _ => None,
                 };
                 for (i, arg) in arguments.iter().enumerate() {
+                    self.assign_through_argument(expr.span, i, arg, state);
                     if self.is_value_call_argument(function, fn_name.as_deref(), i, var_types) {
                         self.move_value_argument(
                             arg,
@@ -2800,7 +2891,7 @@ impl MoveChecker {
                                             .move_reason
                                             .unwrap_or(msg::note_value_explicitly_moved());
                                         self.error_with_note(
-                                            msg::use_of_moved_value(&root_name),
+                                            use_of_empty_value(var, &root_name),
                                             arg.span,
                                             var.move_span,
                                             reason,
@@ -2862,7 +2953,7 @@ impl MoveChecker {
                                 .move_reason
                                 .unwrap_or(msg::note_value_explicitly_moved());
                             self.error_with_note(
-                                msg::use_of_moved_value(&ident.name),
+                                use_of_empty_value(var, &ident.name),
                                 ident.span,
                                 var.move_span,
                                 reason,
@@ -2884,7 +2975,7 @@ impl MoveChecker {
                                 .move_reason
                                 .unwrap_or(msg::note_value_explicitly_moved());
                             self.error_with_note(
-                                msg::use_of_moved_value(&place.local),
+                                use_of_empty_value(var, &place.local),
                                 expr.span,
                                 var.move_span,
                                 reason,
@@ -2910,7 +3001,7 @@ impl MoveChecker {
                                 .move_reason
                                 .unwrap_or(msg::note_value_explicitly_moved());
                             self.error_with_note(
-                                msg::use_of_moved_value(&root_name),
+                                use_of_empty_value(var, &root_name),
                                 expr.span,
                                 var.move_span,
                                 reason,
@@ -2960,7 +3051,10 @@ impl MoveChecker {
                     self.check_expr(st, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::Reference { expression, .. } => {
+            ast::ExpressionKind::Reference { expression, is_mutable } => {
+                if *is_mutable {
+                    Self::assign_through(expression, state);
+                }
                 self.check_expr(expression, state, scopes, var_types);
             }
             ast::ExpressionKind::Binary {
@@ -2978,12 +3072,13 @@ impl MoveChecker {
                     if let Some(place) = place_from_expr(left) {
                         if place.projections.contains(&Projection::Index) {
                             if let Some(var) = state.get_mut(&place.local.clone()) {
+                                var.assign_part(true);
                                 if var.is_fully_moved() {
                                     let reason = var
                                         .move_reason
                                         .unwrap_or(msg::note_value_explicitly_moved());
                                     self.error_with_note(
-                                        msg::use_of_moved_value(&place.local),
+                                        use_of_empty_value(var, &place.local),
                                         left.span,
                                         var.move_span,
                                         reason,
@@ -2998,12 +3093,13 @@ impl MoveChecker {
                                     state.insert(root_name.clone(), VarState::new_live());
                                 }
                             } else if let Some(var) = state.get_mut(&root_name) {
+                                var.assign_part(true);
                                 if var.is_fully_moved() {
                                     let reason = var
                                         .move_reason
                                         .unwrap_or(msg::note_value_explicitly_moved());
                                     self.error_with_note(
-                                        msg::use_of_moved_value(&root_name),
+                                        use_of_empty_value(var, &root_name),
                                         left.span,
                                         var.move_span,
                                         reason,
@@ -3022,12 +3118,13 @@ impl MoveChecker {
                                 state.insert(root_name.clone(), VarState::new_live());
                             }
                         } else if let Some(var) = state.get_mut(&root_name) {
+                            var.assign_part(true);
                             if var.is_fully_moved() {
                                 let reason = var
                                     .move_reason
                                     .unwrap_or(msg::note_value_explicitly_moved());
                                 self.error_with_note(
-                                    msg::use_of_moved_value(&root_name),
+                                    use_of_empty_value(var, &root_name),
                                     left.span,
                                     var.move_span,
                                     reason,
@@ -3040,6 +3137,15 @@ impl MoveChecker {
                     } else {
                         self.check_expr(left, state, scopes, var_types);
                     }
+                } else if matches!(
+                    operator,
+                    ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr
+                ) {
+                    // The right operand runs only on some paths.
+                    self.check_expr(left, state, scopes, var_types);
+                    let mut taken = state.clone();
+                    self.check_expr(right, &mut taken, scopes, var_types);
+                    join_changed(state, &taken);
                 } else {
                     self.check_expr(left, state, scopes, var_types);
                     self.check_expr(right, state, scopes, var_types);
@@ -3060,8 +3166,10 @@ impl MoveChecker {
                 else_expr,
             } => {
                 self.check_expr(condition, state, scopes, var_types);
+                let mut other = state.clone();
                 self.check_expr(then_expr, state, scopes, var_types);
-                self.check_expr(else_expr, state, scopes, var_types);
+                self.check_expr(else_expr, &mut other, scopes, var_types);
+                join_changed(state, &other);
             }
             // `value ? fallback` consumes an owned value; codegen releases it.
             // The fallback runs, and moves into the result, only when the
@@ -3090,21 +3198,18 @@ impl MoveChecker {
                 if let Some(else_branch) = else_branch {
                     self.check_block(else_branch, &mut else_state, &mut else_scopes, var_types);
                 }
-                // Merge: a variable moved on any *fall-through* path is
-                // unusable afterwards.
-                for (name, var) in state.iter_mut() {
-                    let then_var = if then_terminates {
-                        VarState::default()
-                    } else {
-                        then_state.get(name).cloned().unwrap_or_default()
-                    };
-                    let else_var = if else_terminates {
-                        VarState::default()
-                    } else {
-                        else_state.get(name).cloned().unwrap_or_default()
-                    };
-                    var.merge_with(&then_var);
-                    var.merge_with(&else_var);
+                // Join the fall-through paths only, as a match does: a
+                // variable moved on any of them is unusable afterwards, and
+                // one both branches assign is usable.
+                let mut merged = None;
+                if !then_terminates {
+                    Self::join_exit(&mut merged, state, &then_state);
+                }
+                if !else_terminates {
+                    Self::join_exit(&mut merged, state, &else_state);
+                }
+                if let Some(merged) = merged {
+                    *state = merged;
                 }
             }
             ast::ExpressionKind::While { condition, body } => {
@@ -3141,6 +3246,12 @@ impl MoveChecker {
                     scopes,
                     var_types,
                 );
+                if init.initializer.is_none()
+                    && let ast::PatternKind::Identifier(name) = &init.pattern.kind
+                    && let Some(var) = state.get_mut(&name.name)
+                {
+                    var.mark_unassigned(name.span);
+                }
                 self.check_loop(
                     Some(condition),
                     body,
@@ -3612,6 +3723,45 @@ impl MoveChecker {
         }
     }
 
+    /// Whether argument `index` of the call at `call` binds a `&T`
+    /// parameter. A method's receiver is argument 0. An unresolved call
+    /// counts as writing through every borrow.
+    fn binds_shared_reference(&self, call: Span, index: usize) -> bool {
+        let site = (call.file, call.start, call.end, call.expansion);
+        self.facts.resolved_callables.get(&site).is_some_and(|resolved| {
+            resolved.reference_parameters.contains(&index)
+                && !resolved.mutable_parameters.contains(&index)
+        })
+    }
+
+    /// Marks a place passed as `&place` to a parameter the callee can write
+    /// through, such as `T*` or `&mut T`, as assigned. It runs as that
+    /// argument is reached, so an earlier argument's read is still checked.
+    fn assign_through_argument(
+        &self,
+        call: Span,
+        index: usize,
+        argument: &ast::Expression,
+        state: &mut State,
+    ) {
+        if let ast::ExpressionKind::Reference { expression, is_mutable: false } =
+            argument.kind.as_ref()
+            && !self.binds_shared_reference(call, index)
+        {
+            Self::assign_through(expression, state);
+        }
+    }
+
+    /// Makes the local under the place `expr` usable when it was declared
+    /// without a value, because `expr` is written through a borrow.
+    fn assign_through(expr: &ast::Expression, state: &mut State) {
+        if let Some(place) = place_from_expr(expr)
+            && let Some(var) = state.get_mut(&place.local)
+        {
+            var.assign_part(!place.projections.is_empty());
+        }
+    }
+
     fn pattern_has_move(pattern: &ast::Pattern) -> bool {
         match &pattern.kind {
             ast::PatternKind::Move(_) => true,
@@ -3750,7 +3900,7 @@ mod tests {
         }\n\
         void eat(Text text) {}\n\
         void mixed(&Text seen, Text text) {}\n\
-        Text fresh() { Text text; return text; }\n\
+        Text fresh() { Text text; text.len = 0; return text; }\n\
         struct Mutex<T> { T value; }\n\
         impl<T> Mutex<T> {\n\
           Mutex<T> new(T value) { Mutex<T> m; m.value = move value; return m; }\n\
@@ -3764,6 +3914,7 @@ mod tests {
         struct Slot<T> { T value; }\n\
         impl<T: Copy> Slot<T> { T get(&self) { return self.value; } }\n\
         struct Shelf { Text items[2]; }\n\
+        Shelf shelf() { Shelf s; s.items[0] = fresh(); s.items[1] = fresh(); return s; }\n\
         i64 pick() { return 0; }\n\
         void keep(&Text seen, Shelf shelf) {}\n\
         trait IndexedAccess { type Item; Item __index_get(*self, i64 index); \
@@ -3841,6 +3992,7 @@ mod tests {
                 checker.indexed_elements(),
                 checker.field_rvalue_types(),
                 checker.scrutinee_types(),
+                checker.resolved_callables(),
             )
                 .errors;
         Errors {
@@ -3852,7 +4004,7 @@ mod tests {
     /// Errors for `arms`, the arms of a match on a locked `Bin`.
     fn locked_match_errors(arms: &str) -> Errors {
         errors_in(&format!(
-            "Text text; Bin initial = Bin.Full(move text);\n\
+            "Text text = fresh(); Bin initial = Bin.Full(move text);\n\
              shared Bin state = move initial;\n\
              lock state as value {{ match value {{ {arms} }}; }}"
         ))
@@ -4024,19 +4176,68 @@ mod tests {
     }
 
     #[test]
+    fn a_value_declared_without_one_must_be_assigned_on_every_path() {
+        let uninit = crate::diagnostics::messages::use_of_uninitialized_value("t");
+        let maybe = crate::diagnostics::messages::use_of_possibly_uninitialized_value("t");
+        let items = "void fill(Text* out) {}\nvoid refill(&mut Text out) {}\n\
+                     void fill_after(i64 n, Text* out) {}\n\
+                     bool init(Text* out) { return true; }\n";
+        for (body, expected) in [
+            ("Text t; eat(t);", &uninit),
+            ("Text t; i64 n = t.inspect();", &uninit),
+            ("Text t; fill_after(t.len, &t);", &uninit),
+            (
+                "Text t; bool f = true; if (f) {} else { t = fresh(); eat(t); } t.len = 3; eat(t);",
+                &crate::diagnostics::messages::use_of_moved_value("t"),
+            ),
+            (
+                "Text t; bool f = true; if (f) { t = fresh(); eat(t); } else {} t.len = 3; eat(t);",
+                &crate::diagnostics::messages::use_of_moved_value("t"),
+            ),
+            ("Text t; bool f = true; if (f) { t = fresh(); } eat(t);", &maybe),
+            ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f ? init(&t) : false; eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f && init(&t); eat(t);", &maybe),
+            ("Text t; bool f = true; bool ok = f || init(&t); eat(t);", &maybe),
+            ("bool f = true; for (Text t; f; ) { eat(t); break; }", &uninit),
+        ] {
+            let errors = errors_with_items(items, body);
+            assert!(errors.moves.contains(expected), "{body}: {errors:?}");
+        }
+        // Writing a field zero-fills the rest, on whichever path it runs; a
+        // pointer or `&mut` argument may initialize the value.
+        for body in [
+            "Text t; bool f = true; if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
+            "Text t; bool f = true; if (f) { t = fresh(); } else { return 0; } eat(t);",
+            "Text t; t.len = 3; eat(t);",
+            "Text t; bool f = true; if (f) { t.len = 3; } eat(t);",
+            "Text t; fill(&t); eat(t);",
+            "Text t; refill(&mut t); eat(t);",
+            "Text t; fill_after(0, &t); eat(t);",
+            "Text t; bool f = true; bool ok = f ? init(&t) : init(&t); eat(t);",
+            "Text t; bool ok = init(&t) && true; eat(t);",
+            "Text t = fresh(); eat(t); bool f = true; \
+             if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
+        ] {
+            let errors = errors_with_items(items, body);
+            assert!(errors.moves.is_empty(), "{body}: {errors:?}");
+        }
+    }
+
+    #[test]
     fn a_borrowing_overload_keeps_its_receiver() {
-        let errors = errors_in("Text text; i64 a = text.inspect(); i64 b = text.inspect();");
+        let errors = errors_in("Text text = fresh(); i64 a = text.inspect(); i64 b = text.inspect();");
         assert!(errors.types.is_empty() && errors.moves.is_empty(), "{errors:?}");
         // A bare `...` adds no parameter, so `peek()` fits only the borrow.
-        let errors = errors_in("Text text; i64 a = text.peek(); i64 b = text.peek();");
+        let errors = errors_in("Text text = fresh(); i64 a = text.peek(); i64 b = text.peek();");
         assert!(errors.types.is_empty() && errors.moves.is_empty(), "{errors:?}");
         // Typeck's choice decides between overloads of one arity.
         let errors =
-            errors_in("Text text; Sink k; i64 a = text.inspect(k); i64 b = text.inspect(k);");
+            errors_in("Text text = fresh(); Sink k; i64 a = text.inspect(k); i64 b = text.inspect(k);");
         assert!(errors.types.is_empty() && errors.moves.is_empty(), "{errors:?}");
         for consumed in ["text.inspect(1);", "text.peek(1);", "text.absorb();", "text.absorb(1, 2);"]
         {
-            let errors = errors_in(&format!("Text text; {consumed} i64 b = text.inspect();"));
+            let errors = errors_in(&format!("Text text = fresh(); {consumed} i64 b = text.inspect();"));
             assert!(errors.types.is_empty(), "{consumed}: {errors:?}");
             assert!(
                 errors.moves.iter().any(|message| message.contains("moved value 'text'")),
@@ -4048,16 +4249,16 @@ mod tests {
     #[test]
     fn moves_follow_transfers_and_every_loop_exit() {
         for misuse in [
-            "Text t; Text u = t; i64 n = t.inspect();",
-            "Text t; Text u; u = t; i64 n = t.inspect();",
-            "Text t; Mutex<Text> m = { .value = t }; i64 n = t.inspect();",
-            "Text t; while (true) { eat(t); }",
-            "Text t; while (true) { eat(t); break; } i64 n = t.inspect();",
-            "Text t; i64 i = 0; while (i < 2) { i += 1; if (i == 1) { eat(t); continue; } } \
+            "Text t = fresh(); Text u = t; i64 n = t.inspect();",
+            "Text t = fresh(); Text u = fresh(); u = t; i64 n = t.inspect();",
+            "Text t = fresh(); Mutex<Text> m = { .value = t }; i64 n = t.inspect();",
+            "Text t = fresh(); while (true) { eat(t); }",
+            "Text t = fresh(); while (true) { eat(t); break; } i64 n = t.inspect();",
+            "Text t = fresh(); i64 i = 0; while (i < 2) { i += 1; if (i == 1) { eat(t); continue; } } \
              i64 n = t.inspect();",
-            "Text t; { defer eat(t); } i64 n = t.inspect();",
-            "Text t; defer t.inspect(); eat(t);",
-            "Text t; mixed(&t, move t);",
+            "Text t = fresh(); { defer eat(t); } i64 n = t.inspect();",
+            "Text t = fresh(); defer t.inspect(); eat(t);",
+            "Text t = fresh(); mixed(&t, move t);",
         ] {
             let errors = errors_in(misuse);
             assert!(
@@ -4066,12 +4267,12 @@ mod tests {
             );
         }
         for control in [
-            "Text t; Text u = move t; t = fresh(); i64 n = t.inspect();",
-            "Text t; i64 i = 0; while (i < 2) { eat(t); t = fresh(); i += 1; } \
+            "Text t = fresh(); Text u = move t; t = fresh(); i64 n = t.inspect();",
+            "Text t = fresh(); i64 i = 0; while (i < 2) { eat(t); t = fresh(); i += 1; } \
              i64 n = t.inspect();",
-            "Text t; while (true) { eat(t); break; }",
-            "Text t; { defer t.inspect(); } eat(t);",
-            "Text t; Text u; mixed(&t, move u); eat(t);",
+            "Text t = fresh(); while (true) { eat(t); break; }",
+            "Text t = fresh(); { defer t.inspect(); } eat(t);",
+            "Text t = fresh(); Text u = fresh(); mixed(&t, move u); eat(t);",
         ] {
             let errors = errors_in(control);
             assert!(
@@ -4306,10 +4507,10 @@ mod tests {
     #[test]
     fn moves_follow_conditionals_headers_defers_and_payload_bindings() {
         for (misuse, name) in [
-            ("Text t; bool f = true; Text u = f ? t : fresh(); i64 n = t.inspect();", "t"),
-            ("Text t; for (Text u = t; false; ) {} i64 n = t.inspect();", "t"),
-            ("Text t; while (true) { eat(t); { Text t = fresh(); break; } } i64 n = t.inspect();", "t"),
-            ("Text t; defer t.inspect(); eat(t); { Text t = fresh(); return 0; }", "t"),
+            ("Text t = fresh(); bool f = true; Text u = f ? t : fresh(); i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); for (Text u = t; false; ) {} i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); while (true) { eat(t); { Text t = fresh(); break; } } i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); defer t.inspect(); eat(t); { Text t = fresh(); return 0; }", "t"),
             (
                 "Bin b = Bin.Full(fresh()); \
                  match b { Full(move p): { eat(p); i64 n = p.inspect(); }, Empty: {} };",
@@ -4323,24 +4524,24 @@ mod tests {
                 "leaf",
             ),
             (
-                "Text t; Bin b = Bin.Empty; \
+                "Text t = fresh(); Bin b = Bin.Empty; \
                  Text out = match b { Full(x): { t; }, Empty: fresh() }; i64 n = t.inspect();",
                 "t",
             ),
             // A match arm and a conditional argument pass the taken value on.
             (
-                "Text t; Bin b = Bin.Empty; \
+                "Text t = fresh(); Bin b = Bin.Empty; \
                  Text out = match b { Full(x): t, Empty: fresh() }; i64 n = t.inspect();",
                 "t",
             ),
-            ("Text t; bool f = true; eat(f ? t : fresh()); i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); bool f = true; eat(f ? t : fresh()); i64 n = t.inspect();", "t"),
             (
-                "Text t; Optional<Text> none = Optional<Text>.None; Text u = none ? t; \
+                "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? t; \
                  i64 n = t.inspect();",
                 "t",
             ),
             (
-                "Text t; Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() }); \
+                "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() }); \
                  i64 n = t.inspect();",
                 "t",
             ),
@@ -4352,19 +4553,19 @@ mod tests {
             );
         }
         // The computed index is not evaluated twice, but its owner is checked.
-        let errors = errors_in("Shelf s; keep(&s.items[pick()], move s);");
+        let errors = errors_in("Shelf s = shelf(); keep(&s.items[pick()], move s);");
         assert!(
             errors.moves.iter().any(|message| message.contains("moved value 's")),
             "{errors:?}"
         );
         for control in [
-            "Shelf s; Shelf other; keep(&s.items[pick()], move other);",
-            "Text t; while (false) { eat(t); } i64 n = t.inspect();",
-            "Text t; { eat(t); return 0; } i64 n = t.inspect();",
-            "Text t; bool f = true; Text u = f ? fresh() : fresh(); i64 n = t.inspect();",
-            "Text t; bool f = true; eat(f ? t : fresh());",
-            "Text t; Optional<Text> none = Optional<Text>.None; Text u = none ? t;",
-            "Text t; Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() });",
+            "Shelf s = shelf(); Shelf other = shelf(); keep(&s.items[pick()], move other);",
+            "Text t = fresh(); while (false) { eat(t); } i64 n = t.inspect();",
+            "Text t = fresh(); { eat(t); return 0; } i64 n = t.inspect();",
+            "Text t = fresh(); bool f = true; Text u = f ? fresh() : fresh(); i64 n = t.inspect();",
+            "Text t = fresh(); bool f = true; eat(f ? t : fresh());",
+            "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? t;",
+            "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() });",
             "Bin b = Bin.Empty; \
              Text out = match b { Full(x): { Text leaf = fresh(); defer leaf.inspect(); fresh(); }, \
              Empty: fresh() };",
@@ -4395,14 +4596,14 @@ mod tests {
             impl Drop for Seal { void drop(*self) {} }\n\
             struct Plain { Text leaf; i64 n; }\n\
             struct Holder { Seal seal; }\n\
-            Seal seal() { Seal s; return s; }\n\
-            Plain plain() { Plain p; return p; }\n\
-            Holder holder() { Holder h; return h; }\n";
+            Seal seal() { Seal s; s.n = 0; return s; }\n\
+            Plain plain() { Plain p; p.n = 0; return p; }\n\
+            Holder holder() { Holder h; h.seal = seal(); return h; }\n";
         for (place, owner, misuse) in [
             ("leaf", "Seal", "eat(seal().leaf);"),
             ("leaf", "Seal", "Text t = seal().leaf;"),
             ("leaf", "Seal", "Text t = move seal().leaf;"),
-            ("leaf", "Seal", "Text t; t = seal().leaf;"),
+            ("leaf", "Seal", "Text t = fresh(); t = seal().leaf;"),
             ("leaf", "Seal", "seal().leaf.consume();"),
             ("plain.leaf", "Seal", "eat(seal().plain.leaf);"),
             ("seal.leaf", "Seal", "eat(holder().seal.leaf);"),
@@ -4443,8 +4644,8 @@ mod tests {
                 "struct Seal { Text leaf; i64 n; Plain plain; }\n\
                  impl Drop for Seal { void drop(*self) {} }\n\
                  struct Plain { Text leaf; i64 n; }\n\
-                 Seal seal() { Seal s; return s; }\n\
-                 Plain plain() { Plain p; return p; }\n",
+                 Seal seal() { Seal s; s.n = 0; return s; }\n\
+                 Plain plain() { Plain p; p.n = 0; return p; }\n",
                 control,
             );
             assert!(errors.types.is_empty() && errors.moves.is_empty(), "{control}: {errors:?}");

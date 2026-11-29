@@ -1191,6 +1191,20 @@ class NativeLsp(unittest.TestCase):
                           (24, "reference to a block-local value escapes its scope"),
                           (33, "reference to a block-local value escapes its scope")])
 
+    def test_a_slice_keeps_its_vec_borrowed_while_it_is_used(self):
+        # `[T] s = v[a:b]` views the container's buffer, which a push may move.
+        text = ("struct Buf { i64* data; i64 len; }\n"
+                "impl Buf {\n [i64] __slice_get(&self, i64 start, i64 end) { [i64] s; return s; }\n"
+                " void push(&mut self, i64 value) { self.len += 1; }\n}\n"
+                "i64 kept() {\n Buf v;\n v.len = 0;\n [i64] s = v[:];\n"
+                " v.push(2);\n return s[0];\n}\n"
+                "i64 done() {\n Buf v;\n v.len = 0;\n [i64] s = v[0:1];\n"
+                " i64 first = s[0];\n v.push(2);\n return first;\n}\n")
+        uri = self.open(text)
+        diagnostics = self.session.published(uri, 1)["diagnostics"]
+        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
+                         [(9, "cannot borrow 'v' as mutable because it is already borrowed as shared")])
+
     def test_explicit_generic_calls_raw_pointees_and_overwrites(self):
         # An explicit `same<&T>(...)` call keeps its argument's loan like an
         # inferred one, and a generic callee that only returns one argument

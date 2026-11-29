@@ -653,6 +653,35 @@ str persistent_holder(Vec<SyntaxNode*>* leaves, i64 borrow_index) {
     return "";
 }
 
+/// The local that the slice `leaves[index][a:b]` is stored into, as in
+/// `[T] s = v[a:b];`, when `v` is a local of a named type such as a `Vec`
+/// or `String`; otherwise "". The view points into storage `v` owns, so it
+/// dangles once `v` grows or drops.
+str borrow_slice_view_holder(Vec<Binding>* bindings, Vec<u32>* binding_types,
+                             TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
+    if (index < 2 || leaves.get(index - 1).token_kind != TokenKind.Assign) { return ""; }
+    SyntaxNode* node = leaves.get(index);
+    SyntaxNode* bracket = node.next_sibling;
+    if (bracket == (SyntaxNode*)0 || bracket.kind != NodeKind.Bracket) { return ""; }
+    SyntaxNode* after = bracket.next_sibling;
+    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return ""; }
+    // A top-level `:` makes `v[...]` a slice; a `?` makes it a conditional index.
+    bool slice = false;
+    SyntaxNode* child = bracket.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Question) { return ""; }
+        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Colon) { slice = true; }
+        child = child.next_sibling;
+    }
+    if (!slice) { return ""; }
+    Binding* source = visible_binding(bindings, node.text, node);
+    if (source == (Binding*)0) { return ""; }
+    u32 type_id = typecheck_resolved_binding_type(bindings, binding_types, source);
+    if (type_id == TYPE_UNKNOWN
+        || types.get(types.resolve_subst(type_id)).kind != TypeKind.Named) { return ""; }
+    return persistent_holder(leaves, index);
+}
+
 /// Returns the type of the slot an assignment stores into.
 u32 borrow_assignment_slot_type(
     Vec<Binding>* bindings, Vec<u32>* binding_types, TypeTable* types,
@@ -2975,6 +3004,26 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                             analyzer.loans.push(inherited);
                         }
                         loan_index += 1;
+                    }
+                }
+                str view_holder = borrow_slice_view_holder(&bindings, &binding_types,
+                    &symbols.types, &leaves, i);
+                if (strlen(view_holder) > 0) {
+                    Place viewed = borrow_place(analyzer, &leaves, i, i + 1);
+                    u32 view_holder_id = analyzer.names.intern(view_holder);
+                    Binding* view_binding = visible_binding(&bindings, view_holder, node);
+                    i64 view_release = view_binding != (Binding*)0
+                        ? last_binding_use(&bindings, &leaves, i + 1, view_binding)
+                        : last_use(&leaves, i + 1, view_holder);
+                    analyzer.add(move viewed, node.text, node.span, LoanKind.Shared, true,
+                        view_holder_id, view_release >= 0 ? view_release : i);
+                    Binding* view_owner = visible_binding(&bindings, node.text, node);
+                    i64 added = analyzer.loans.len() - 1;
+                    if (view_binding != (Binding*)0) {
+                        analyzer.loans.get_ptr(added).holder_binding_start = view_binding.span.start;
+                    }
+                    if (view_owner != (Binding*)0 && view_owner.kind != BindingKind.Parameter) {
+                        analyzer.loans.get_ptr(added).owner_scope = binding_visibility_scope(view_owner);
                     }
                 }
                 str next = leaves.get(i + 1).text;
