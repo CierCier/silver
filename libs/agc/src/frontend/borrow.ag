@@ -1894,6 +1894,7 @@ void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
     if (target.token_kind != TokenKind.Identifier || !borrow_starts_statement(target)) { return; }
     Binding* holder = visible_binding(bindings, target.text, target);
     if (holder == (Binding*)0) { return; }
+    u32 holder_id = analyzer.names.intern(target.text);
     i64 v = assign + 1;
     while (v < leaves.len() && !borrow_text_equals(leaves.get(v).text, ";")) {
         SyntaxNode* value = leaves.get(v);
@@ -1913,6 +1914,7 @@ void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
         Loan* loan = analyzer.loans.get_ptr(i);
         if (loan.active && loan.persistent && !loan.task && !loan.lock_guard
             && loan.path_start < 0 && loan.holder_binding_start == holder.span.start
+            && loan.holder_id == holder_id
             && loan.held_from >= 0 && loan.held_from < assign - 1
             && borrow_node_within(leaves.get(loan.held_from), block)) {
             loan.active = false;
@@ -3562,6 +3564,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     u32 source_id = analyzer.names.intern(source.text);
                     u32 destination_id = analyzer.names.intern(destination);
                     i64 release = last_use(&leaves, source_index + 1, destination);
+                    // The copy belongs to the destination's binding, so a later
+                    // reassignment of the source leaves it alone (#155).
+                    Binding* destination_binding = visible_binding(&bindings, destination,
+                        leaves.get(i - 1));
                     i64 count = analyzer.loans.len();
                     i64 loan_index = 0;
                     while (loan_index < count) {
@@ -3569,6 +3575,8 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                         if (inherited.active && inherited.persistent && inherited.holder_id == source_id
                             && source_id != destination_id) {
                             inherited.holder_id = destination_id;
+                            inherited.holder_binding_start = destination_binding != (Binding*)0
+                                ? (i64)destination_binding.span.start : (i64)0;
                             inherited.release_index = release >= 0 ? release : source_index;
                             analyzer.loans.push(inherited);
                         }
@@ -3587,6 +3595,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     u32 source_id = analyzer.names.intern(node.text);
                     u32 holder_id = analyzer.names.intern(aggregate);
                     i64 release = last_use(&leaves, i + 1, aggregate);
+                    Binding* aggregate_binding = visible_binding(&bindings, aggregate, node);
                     i64 count = analyzer.loans.len();
                     i64 loan_index = 0;
                     while (loan_index < count) {
@@ -3594,6 +3603,8 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                         if (inherited.active && inherited.persistent
                             && inherited.holder_id == source_id && source_id != holder_id) {
                             inherited.holder_id = holder_id;
+                            inherited.holder_binding_start = aggregate_binding != (Binding*)0
+                                ? (i64)aggregate_binding.span.start : (i64)0;
                             inherited.release_index = release >= 0 ? release : i;
                             analyzer.loans.push(inherited);
                         }
