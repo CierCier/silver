@@ -2,7 +2,8 @@ use crate::codegen::llvm_ir::HashMap;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
-    BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue,
+    BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
+    InstructionOpcode,
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
@@ -71,7 +72,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !terminated
-            && let Some(ty) = self.resolve_argument_type(expr)
+            && let Some(ty) = self
+                .selected_callee_return_type(expr)
+                .or_else(|| self.resolve_argument_type(expr))
             && self.type_needs_drop_glue(&ty, &mut Vec::new())?
         {
             let function = self.insertion_function()?;
@@ -81,6 +84,39 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.emit_drop_glue_at_pointer(&ty, slot)?;
         }
         Ok(())
+    }
+
+    /// The declared return type of the function the most recent direct call
+    /// in this block targets. Overloads share a name, so the callee that
+    /// overload resolution chose is the only reliable source of the type.
+    fn selected_callee_return_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
+        if !matches!(
+            expr.kind.as_ref(),
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+        ) {
+            return None;
+        }
+        let mut instruction = self.builder.get_insert_block()?.get_last_instruction();
+        // The call is followed only by the ABI adaptation of its result.
+        for _ in 0..16 {
+            let current = instruction?;
+            if current.get_opcode() == InstructionOpcode::Call
+                && let Ok(call) = CallSiteValue::try_from(current)
+                && let Some(callee) = call.get_called_fn_value()
+            {
+                // Intrinsics such as a memcpy of the result have no signature.
+                if let Some(sig) = callee
+                    .get_name()
+                    .to_str()
+                    .ok()
+                    .and_then(|name| self.signature_for_name(name))
+                {
+                    return sig.return_type;
+                }
+            }
+            instruction = current.get_previous_instruction();
+        }
+        None
     }
 
     pub(crate) fn emit_indirect_call_expression(

@@ -4426,18 +4426,21 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         }
         // Moving a Copy field copies it and leaves its root, such as a
         // match binding whose `i64` field an arm yields, owned.
+        bool copied = false;
+        if (expr.inner0 != 0) {
+            u32 moved_type = llvm_expr_type(ctx, expr.inner0);
+            copied = ctx.pool.get_expr(expr.inner0).kind == ExprKind.Field
+                && moved_type != TYPE_UNKNOWN && moved_type != 0
+                && typecheck_type_is_copy(ctx.root, ctx.types, moved_type);
+        }
         // A place read through a computed index records its owner node as it
         // loads, so release it after the load.
-        if (expr.inner0 != 0 && llvm_place_has_computed_array_index(ctx, expr.inner0)) {
+        if (!copied && expr.inner0 != 0 && llvm_place_has_computed_array_index(ctx, expr.inner0)) {
             LLVMOpaqueValue* element = llvm_emit_expr(ctx, expr.inner0);
             if (element != (LLVMOpaqueValue*)0) { llvm_clear_place_drops(ctx, expr.inner0); }
             return element;
         }
         if (expr.inner0 != 0) {
-            u32 moved_type = llvm_expr_type(ctx, expr.inner0);
-            bool copied = ctx.pool.get_expr(expr.inner0).kind == ExprKind.Field
-                && moved_type != TYPE_UNKNOWN && moved_type != 0
-                && typecheck_type_is_copy(ctx.root, ctx.types, moved_type);
             if (!copied) {
                 llvm_clear_place_drops(ctx, expr.inner0);
             }
