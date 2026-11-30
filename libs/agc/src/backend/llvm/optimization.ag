@@ -28,7 +28,11 @@ Optional<LlvmOptimization> llvm_parse_optimization(str level) {
 
 /// Returns the LLVM code generation level for an optimization level.
 LLVMCodeGenOptLevel llvm_codegen_optimization(LlvmOptimization level) {
-    if (level == LlvmOptimization.O0) { return LLVMCodeGenOptLevel.LLVMCodeGenLevelNone; }
+    // No `-O` means -O0, as in stage0: the fast instruction selector and
+    // register allocator, not SelectionDAG with the greedy allocator.
+    if (level == LlvmOptimization.Unspecified || level == LlvmOptimization.O0) {
+        return LLVMCodeGenOptLevel.LLVMCodeGenLevelNone;
+    }
     if (level == LlvmOptimization.O1) { return LLVMCodeGenOptLevel.LLVMCodeGenLevelLess; }
     if (level == LlvmOptimization.O3) { return LLVMCodeGenOptLevel.LLVMCodeGenLevelAggressive; }
     return LLVMCodeGenOptLevel.LLVMCodeGenLevelDefault;

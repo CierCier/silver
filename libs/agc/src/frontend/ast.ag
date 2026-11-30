@@ -67,6 +67,10 @@ struct SyntaxNode {
     // for a `Program` root. Owned; every code path that rewires `first_child`
     // or `next_sibling` links must call `drop_root_index` on the node.
     RootIndex* index;
+    // For an `impl` item: its target name token, filled when its root's index
+    // is built (`impl_target_identifier` reads it), and whether it is set.
+    SyntaxNode* impl_target;
+    bool impl_target_known;
 }
 
 /// Name and kind lookups over the direct children of one `Program` root, so
@@ -146,6 +150,8 @@ impl NodePool {
         node.last_child = (SyntaxNode*)0;
         node.next_sibling = (SyntaxNode*)0;
         node.index = (RootIndex*)0;
+        node.impl_target = (SyntaxNode*)0;
+        node.impl_target_known = false;
         node.pool_next = self.head;
         self.head = node;
         return node;

@@ -198,11 +198,14 @@ bool mono_match_target_args(SyntaxNode* target, TypeTable* types, Vec<u32>* decl
 
 /// Collects the type parameters of struct or enum `base`.
 void mono_collect_struct_parameters(SyntaxNode* root, str base, TypeTable* types, Vec<u32>* out) {
-    SyntaxNode* item = root.first_child;
-    while (item != (SyntaxNode*)0) {
+    RootIndex* index = root_index(root);
+    i64 entry = index.find(base);
+    while (entry >= 0) {
+        SyntaxNode* item = index.item(entry);
+        entry = index.after(entry);
         if (item.kind == NodeKind.Struct || item.kind == NodeKind.Enum) {
             SyntaxNode* name_node = item_identifier(item);
-            if (name_node != (SyntaxNode*)0 && strcmp(name_node.text, base) == 0) {
+            if (name_node != (SyntaxNode*)0) {
                 SyntaxNode* cursor = name_node.next_sibling;
                 while (cursor != (SyntaxNode*)0 && cursor.kind != NodeKind.Block) {
                     if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Less) {
@@ -214,7 +217,6 @@ void mono_collect_struct_parameters(SyntaxNode* root, str base, TypeTable* types
                 return;
             }
         }
-        item = item.next_sibling;
     }
 }
 

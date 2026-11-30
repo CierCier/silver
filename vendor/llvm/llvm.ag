@@ -295,6 +295,10 @@ extern "C" {
     void LLVMPositionBuilderBefore(LLVMOpaqueBuilder* builder, LLVMOpaqueValue* instruction);
     /// Returns a function's entry block.
     LLVMOpaqueBasicBlock* LLVMGetEntryBasicBlock(LLVMOpaqueValue* function);
+    /// Returns the function that contains block `p0`.
+    LLVMOpaqueValue* LLVMGetBasicBlockParent(LLVMOpaqueBasicBlock* p0);
+    /// Returns the context that owns type `p0`.
+    LLVMOpaqueContext* LLVMGetTypeContext(LLVMOpaqueType* p0);
     /// Returns a block's first instruction, or null.
     LLVMOpaqueValue* LLVMGetFirstInstruction(LLVMOpaqueBasicBlock* block);
     /// Returns the next instruction in the block, or null.
