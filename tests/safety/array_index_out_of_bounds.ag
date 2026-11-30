@@ -1,0 +1,13 @@
+// safety: run-trap
+// exit: 134
+//
+// A run-time index past the end of a fixed array aborts instead of reading
+// the neighboring stack slot.
+i32 pick(i64 index) {
+    i32 array[3] = {10, 20, 30};
+    return array[index];
+}
+
+i32 main() {
+    return pick(3);
+}
