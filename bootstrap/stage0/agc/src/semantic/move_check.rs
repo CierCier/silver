@@ -1407,6 +1407,7 @@ impl MoveChecker {
             return;
         }
         self.reject_locked_move(value, var_types);
+        self.reject_borrowed_payload_consume(value, var_types);
         if self.reject_container_element_move(value, var_types)
             || self.reject_rvalue_drop_field_move(value)
         {
@@ -1598,6 +1599,7 @@ impl MoveChecker {
             return;
         }
         self.reject_locked_move(argument, var_types);
+        self.reject_borrowed_payload_consume(argument, var_types);
         if self.reject_container_element_move(argument, var_types)
             || self.reject_rvalue_drop_field_move(argument)
         {
@@ -2457,6 +2459,7 @@ impl MoveChecker {
         // Returning a tracked local or field moves it out; the source is
         // dead afterwards. A heap container keeps its elements.
         self.reject_locked_move(expr, var_types);
+        self.reject_borrowed_payload_consume(expr, var_types);
         if self.reject_container_element_move(expr, var_types) {
             return;
         }
@@ -2655,6 +2658,7 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Move(inner) => {
                 self.reject_locked_move(inner, var_types);
+                self.reject_borrowed_payload_consume(inner, var_types);
                 if self.reject_container_element_move(inner, var_types)
                     || self.reject_rvalue_drop_field_move(inner)
                 {
@@ -2876,6 +2880,7 @@ impl MoveChecker {
                     } => {
                         for arg in arguments {
                             self.reject_locked_move(arg, var_types);
+                            self.reject_borrowed_payload_consume(arg, var_types);
                             if self.reject_rvalue_drop_field_move_in(arg) {
                                 self.check_expr(arg, state, scopes, var_types);
                                 continue;
@@ -2944,6 +2949,7 @@ impl MoveChecker {
                 // `wait t` consumes the Task handle: a second `wait t` is a
                 // use of a moved value. Non-identifier tasks (e.g. `wait
                 // tasks[0]`) cannot be tracked per-element in v1.
+                self.reject_borrowed_payload_consume(inner, var_types);
                 match inner.kind.as_ref() {
                     ast::ExpressionKind::Identifier(ident) => {
                         if let Some(var) = state.get(&ident.name)
@@ -3386,6 +3392,27 @@ impl MoveChecker {
                         self.record_owner(binding, ty, true);
                         self.declare(binding, Some(ty), &mut arm_state, &mut arm_scopes, var_types);
                     }
+                    if let ast::PatternKind::Identifier(binding) = &arm.pattern.kind {
+                        let name = binding.name.clone();
+                        let old_state = arm_state.remove(&name);
+                        let old_type = var_types.remove(&name);
+                        let old_owner = self.owner_bindings.remove(&name);
+                        let old_borrowed = self.borrowed_payloads.remove(&name);
+                        if let Some(ty) = scrutinee.as_ref() {
+                            var_types.insert(name.clone(), ty.clone());
+                            if self.facts.is_tracked(ty) {
+                                self.borrowed_payloads.insert(name.clone());
+                            }
+                        }
+                        arm_scopes.last_mut().expect("arm scope is pushed").push((
+                            name,
+                            old_state,
+                            old_type,
+                            old_owner,
+                            None,
+                            old_borrowed,
+                        ));
+                    }
                     // A borrowed payload binding owns nothing, but it still
                     // hides an outer local of its name until the arm ends,
                     // and keeps its payload type for nested matches.
@@ -3646,6 +3673,65 @@ impl MoveChecker {
             && self.borrowed_payloads.contains(&place.local)
         {
             self.error(msg::cannot_move_out_of_borrowed_payload(&place.local), expression.span);
+        }
+    }
+
+    /// Rejects moving a non-Copy value out of an enclosing arm's borrowed
+    /// payload binding (either implicitly or with `move`).
+    fn reject_borrowed_payload_consume(
+        &mut self,
+        expression: &ast::Expression,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        match expression.kind.as_ref() {
+            ast::ExpressionKind::EnumVariant { fields, .. } => {
+                for field in fields {
+                    self.reject_borrowed_payload_consume(field, var_types);
+                }
+                return;
+            }
+            // Either result of a conditional is the value taken.
+            ast::ExpressionKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.reject_borrowed_payload_consume(then_expr, var_types);
+                self.reject_borrowed_payload_consume(else_expr, var_types);
+                return;
+            }
+            _ => {}
+        }
+        // An element reached through an index, such as `w.items[0]`, has no
+        // root path, so find its root binding through the projections.
+        let mut base = expression;
+        let mut indexed = false;
+        loop {
+            match base.kind.as_ref() {
+                ast::ExpressionKind::FieldAccess { object, .. } => base = object,
+                ast::ExpressionKind::Index { object, .. } => {
+                    indexed = true;
+                    base = object;
+                }
+                _ => break,
+            }
+        }
+        if indexed
+            && let ast::ExpressionKind::Identifier(root) = base.kind.as_ref()
+            && self.borrowed_payloads.contains(&root.name)
+            && self
+                .receiver_type(expression, var_types)
+                .is_some_and(|ty| self.facts.is_tracked(&ty))
+        {
+            self.error(msg::cannot_move_out_of_borrowed_payload(&root.name), expression.span);
+            return;
+        }
+        if let Some((root, path)) = expr_root_and_path(expression)
+            && self.borrowed_payloads.contains(&root)
+            && var_types.get(&root).is_some_and(|ty| self.facts.is_tracked(ty))
+            && self.is_path_tracked(&root, &path, var_types)
+        {
+            self.error(msg::cannot_move_out_of_borrowed_payload(&root), expression.span);
         }
     }
 
@@ -4502,6 +4588,62 @@ mod tests {
             errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
             "{shadowed}: {errors:?}"
         );
+        // Implicit and explicit non-Copy moves out of a borrowed payload fail.
+        for misuse in [
+            "Parcel c = Parcel.Held(Twin.Neither); \
+             match c { Held(w): { Twin taken = w; }, Empty: {} };",
+            "Parcel c = Parcel.Held(Twin.Neither); \
+             match c { Held(w): { Twin taken = move w; }, Empty: {} };",
+            "Parcel c = Parcel.Held(Twin.Neither); \
+             Twin out = match c { Held(w): w, Empty: Twin.Neither };",
+            "Parcel c = Parcel.Held(Twin.Neither); \
+             match c { Held(w): { match w { Both(move w, b): { eat(w); eat(b); }, Neither: {} }; }, Empty: {} };",
+            "Parcel c = Parcel.Held(Twin.Neither); \
+             match c { Held(w): { eat(w); }, Empty: {} };",
+        ] {
+            let errors = errors_with_items(items, misuse);
+            assert!(
+                errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+                "{misuse}: {errors:?}"
+            );
+        }
+        // Returning either result of a conditional takes it.
+        let returning = format!(
+            "{items}Twin give(Parcel c, bool f) {{ \
+             match c {{ Held(w): {{ return f ? w : Twin.Neither; }}, Empty: {{}} }}; \
+             return Twin.Neither; }}\n"
+        );
+        let errors = errors_with_items(&returning, "");
+        assert!(
+            errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+            "{returning}: {errors:?}"
+        );
+        // An element reached through an index stays owned by the payload,
+        // unless the arm takes the payload or the element is Copy.
+        let shelf = "struct Rack { Text items[2]; i64 counts[2]; }\n\
+                     enum Stock { Held(Rack); Empty; }\n";
+        let stocked = "Rack s; s.items[0] = fresh(); s.items[1] = fresh(); \
+                       s.counts[0] = 1; s.counts[1] = 2; Stock c = Stock.Held(move s); ";
+        for misuse in [
+            "match c { Held(w): { eat(move w.items[0]); }, Empty: {} };",
+            "match c { Held(w): { Text x = w.items[1]; }, Empty: {} };",
+        ] {
+            let body = format!("{stocked}{misuse}");
+            let errors = errors_with_items(shelf, &body);
+            assert!(errors.types.is_empty(), "{body}: {errors:?}");
+            assert!(
+                errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+                "{body}: {errors:?}"
+            );
+        }
+        for accepted in [
+            "match c { Held(move w): { eat(move w.items[0]); }, Empty: {} };",
+            "match c { Held(w): { i64 n = w.counts[1]; }, Empty: {} };",
+        ] {
+            let body = format!("{stocked}{accepted}");
+            let errors = errors_with_items(shelf, &body);
+            assert!(errors.types.is_empty() && errors.moves.is_empty(), "{body}: {errors:?}");
+        }
     }
 
     #[test]

@@ -218,6 +218,10 @@ LlvmPlace llvm_emit_reference_place(LlvmContext* ctx, u32 expr_id) {
             place.data = local.ptr;
             place.type_id = ctx.types.resolve_subst(local.type_id);
             place.node = llvm_init_tree_node_ptr(ctx, local, 0);
+            if (place.node == (LLVMOpaqueValue*)0 && local.is_borrowed_binding) {
+                place.node = llvm_reference_initialized(ctx.ctx);
+                place.borrowed = true;
+            }
         } else {
             place.data = LLVMGetNamedGlobal(ctx.module, ctx.names.get(expression.aux));
             if (place.data != (LLVMOpaqueValue*)0) {

@@ -170,6 +170,11 @@ impl OwnedLeaf {
     i32 into_first(self) {
         return self.first();
     }
+
+    /// A fresh leaf with the next id and the same size.
+    OwnedLeaf successor(&self) {
+        return OwnedLeaf.new(self.id + 1, self.len);
+    }
 }
 
 impl Drop for OwnedLeaf {
@@ -444,6 +449,30 @@ LeafEvent event_of(i32 id) {
 /// Takes a leaf and drops it at its end.
 void keep_leaf_id(OwnedLeaf leaf) {}
 
+OwnedLeaf make_factory_leaf(i32 id) {
+    return OwnedLeaf.new(id, 2);
+}
+
+/// Overloads that differ in return type, so a discarded result's cleanup
+/// must follow the overload the arguments select.
+struct Mint { i64 unused; }
+
+impl Mint {
+    OwnedLeaf make(&self, i64 id) {
+        return OwnedLeaf.new((i32)id, 2);
+    }
+
+    LeafPair make(&self, bool flag) {
+        return leaf_pair(flag ? 150 : 151);
+    }
+}
+
+/// Replaces `event` with a fresh held leaf, dropping the old one, and fails.
+bool swap_event(&mut LeafEvent event, i32 id) {
+    *event = LeafEvent.Held(OwnedLeaf.new(id, 2));
+    return false;
+}
+
 i32 leaf_id_of(OwnedLeaf leaf) {
     return leaf.id;
 }
@@ -502,6 +531,14 @@ OwnedLeaf left_of_new_pair(i32 id) {
 
 /// An index the checkers cannot read as a constant.
 i64 picked_index(i64 index) {
+    return index;
+}
+
+i64 counted_index_calls = 0;
+
+/// A computed index that counts how often it is evaluated.
+i64 counted_index(i64 index) {
+    counted_index_calls += 1;
     return index;
 }
 
@@ -1098,6 +1135,482 @@ void stress_large_raw_memory() {
     free(big);
 }
 
+enum PairEvent { Pair(LeafPair); Empty; }
+
+struct LeafHolder {
+    OwnedLeaf guard;
+    Optional<OwnedLeaf> slot;
+}
+
+#[packed]
+struct PackedLeafHolder {
+    u8 pad;
+    Optional<OwnedLeaf> slot;
+}
+
+LeafHolder make_leaf_holder(i32 guard_id, i64 guard_size, i32 slot_id, i64 slot_size) {
+    LeafHolder holder;
+    holder.guard = OwnedLeaf.new(guard_id, guard_size);
+    holder.slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(slot_id, slot_size));
+    return move holder;
+}
+
+Optional<OwnedLeaf> some_owned_leaf(i32 id, i64 size) {
+    return Optional<OwnedLeaf>.Some(OwnedLeaf.new(id, size));
+}
+
+&Optional<OwnedLeaf> same_leaf_slot(&Optional<OwnedLeaf> slot) {
+    return slot;
+}
+
+void match_move_through_mut(&mut Optional<OwnedLeaf> slot) {
+    match *slot {
+        Some(move leaf): { keep_leaf_id(move leaf); },
+        None: {},
+    };
+}
+
+void stress_match_move_ownership() {
+    STDOUT.write_str("--- match move payload ownership ---\n");
+
+    // 1. Temporary enum scrutinees unmoved inside statement and value matches.
+    reset_owner_counters();
+    {
+        match make_leaf_twin(80, 81) {
+            Both(move left, right): { keep_leaf_id(move left); },
+            Neither: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "temp Both arm drops moved and sibling payloads");
+        assert_eq_i64(leaf_bytes_freed, 3, "temp Both arm frees moved and sibling payloads");
+    }
+    reset_owner_counters();
+    {
+        i32 seen_id = match some_owned_leaf(82, 4) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(seen_id, 82, "value match on temp scrutinee reads moved payload");
+        assert_eq_i32(leaf_drop_count, 1, "unmoved payload in temp value match drops at arm end");
+        assert_eq_i64(leaf_bytes_freed, 4, "unmoved payload in temp value match frees once");
+    }
+
+    // 2. Local scrutinee payload drops at arm end before the outer scope exits.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> local_opt = Optional<OwnedLeaf>.Some(OwnedLeaf.new(83, 5));
+        match local_opt {
+            Some(move leaf): { i32 _id = leaf.id; },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "local move payload drops at arm end before scope exit");
+        assert_eq_i64(leaf_bytes_freed, 5, "local move payload frees at arm end before scope exit");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "consumed local scrutinee does not double-drop at scope exit");
+
+    // 3. Partial move out of a struct payload leaves sibling fields tracked for cleanup.
+    reset_owner_counters();
+    {
+        LeafPair p = { .left = OwnedLeaf.new(84, 2), .right = OwnedLeaf.new(85, 4) };
+        PairEvent ev = PairEvent.Pair(move p);
+        match ev {
+            Pair(move pair): { OwnedLeaf _kept = move pair.left; },
+            Empty: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "partial move out of struct payload drops both fields at arm end");
+        assert_eq_i64(leaf_bytes_freed, 6, "partial move out of struct payload frees both fields once");
+    }
+
+    // 4. Reassigning a move binding drops both the original payload and replacement.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(86, 3));
+        match slot {
+            Some(move leaf): { leaf = OwnedLeaf.new(87, 6); i32 _ok = leaf.id; },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "reassigned move binding drops original and replacement");
+        assert_eq_i64(leaf_bytes_freed, 9, "reassigned move binding frees original and replacement");
+    }
+
+    // 5. Conditional yield transfers only the taken branch without leaking or double-dropping.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(88, 7));
+        bool take = leaf_drop_count == 0;
+        OwnedLeaf fallback = OwnedLeaf.new(89, 11);
+        OwnedLeaf res = match slot {
+            Some(move leaf): take ? leaf : fallback,
+            None: OwnedLeaf.new(90, 13),
+        };
+        assert_eq_i32(leaf_drop_count, 0, "yielding move binding via true ternary keeps it live");
+        assert_eq_i32(res.id, 88, "true ternary yield returned moved payload");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "yielding move binding drops result and unconsumed fallback once");
+    assert_eq_i64(leaf_bytes_freed, 18, "yielding move binding frees both once");
+
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(91, 5));
+        bool take = leaf_drop_count != 0;
+        OwnedLeaf res = match slot {
+            Some(move leaf): take ? move leaf : OwnedLeaf.new(92, 8),
+            None: OwnedLeaf.new(93, 13),
+        };
+        assert_eq_i32(leaf_drop_count, 1, "false ternary yield drops untaken move binding at arm end");
+        assert_eq_i32(res.id, 92, "false ternary yield returned fallback");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "false ternary yield drops both branches once");
+    assert_eq_i64(leaf_bytes_freed, 13, "false ternary yield frees both branches once");
+
+    // 6. Nested non-generic enum without its own Drop still drops when unmoved.
+    reset_owner_counters();
+    {
+        TwinParcel parcel = TwinParcel.Held(make_leaf_twin(94, 95));
+        match parcel {
+            Held(move twin): { i32 _tag = 1; },
+            Empty: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "unmoved nested enum move binding drops inner payloads at arm end");
+        assert_eq_i64(leaf_bytes_freed, 3, "unmoved nested enum move binding frees inner payloads once");
+    }
+
+    // 7. Moving a payload via a dynamic array index preserves sibling elements.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = Optional<OwnedLeaf>.Some(OwnedLeaf.new(96, 4));
+        items[1] = Optional<OwnedLeaf>.Some(OwnedLeaf.new(97, 9));
+        match items[picked_index(0)] {
+            Some(move leaf): { keep_leaf_id(move leaf); },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "dynamic array move binding drops selected element at arm end");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "dynamic array move leaves sibling element owned until scope exit");
+    assert_eq_i64(leaf_bytes_freed, 13, "dynamic array move frees both elements once");
+
+    // 8. Moving through &mut T releases the caller's slot without double-drop.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(98, 6));
+        match_move_through_mut(&mut slot);
+        assert_eq_i32(leaf_drop_count, 1, "mut ref match move drops payload in callee arm");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "mut ref match caller does not double-drop moved slot");
+    assert_eq_i64(leaf_bytes_freed, 6, "mut ref match frees payload once");
+
+    // 9. Statement-position match arms that yield an owned identifier or `move`
+    // and wildcard `move _` drop at the arm/statement end.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> s1 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(99, 2));
+        Optional<OwnedLeaf> s2 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(100, 3));
+        Optional<OwnedLeaf> s3 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(101, 5));
+        OwnedLeaf fb1 = OwnedLeaf.new(102, 10);
+        OwnedLeaf fb2 = OwnedLeaf.new(103, 20);
+        match s1 { Some(move leaf): leaf, None: fb1 };
+        match s2 { Some(move leaf): move leaf, None: fb2 };
+        match s3 { Some(move _): {}, None: {} };
+        assert_eq_i32(leaf_drop_count, 3, "statement match ident, move, and wildcard drop once immediately");
+    }
+    assert_eq_i32(leaf_drop_count, 5, "untaken fallback locals drop cleanly at scope exit");
+    assert_eq_i64(leaf_bytes_freed, 40, "statement match move variations free every leaf once");
+
+    // 10. Temporary struct field scrutinee moves only the matched field.
+    reset_owner_counters();
+    {
+        i32 taken_id = match make_leaf_holder(104, 7, 105, 8).slot {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(taken_id, 105, "temp struct field match moved payload");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "temp struct field match drops moved field and sibling guard once");
+    assert_eq_i64(leaf_bytes_freed, 15, "temp struct field match frees moved field and sibling guard once");
+
+    // 11. Transferring a `move` binding into a local drops before enclosing code continues.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(106, 6));
+        match slot {
+            Some(move leaf): { OwnedLeaf taken = leaf; assert_eq_i32(taken.id, 106, "arm local sees moved payload"); },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "moved arm local drops before enclosing scope exits");
+        assert_eq_i64(leaf_bytes_freed, 6, "moved arm local frees payload before enclosing scope exits");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "moved-from slot does not drop again on scope exit");
+
+    // 12. Non-moving arm over a temporary scrutinee still cleans up temporary payloads.
+    reset_owner_counters();
+    {
+        i32 borrowed_id = match make_leaf_twin(107, 108) {
+            Both(left, right): left.id,
+            Neither: 0,
+        };
+        assert_eq_i32(borrowed_id, 107, "non-moving temporary match reads payload before drop");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "non-moving temporary match drops both temporary payloads");
+    assert_eq_i64(leaf_bytes_freed, 3, "non-moving temporary match frees both temporary payloads");
+
+    // 13. Ternary scrutinees release only the runtime-selected branch without double drop.
+    reset_owner_counters();
+    {
+        bool take_left = true;
+        Optional<OwnedLeaf> slot_a = Optional<OwnedLeaf>.Some(OwnedLeaf.new(109, 4));
+        Optional<OwnedLeaf> slot_b = Optional<OwnedLeaf>.Some(OwnedLeaf.new(110, 5));
+        i32 picked = match (take_left ? slot_a : slot_b) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 109, "ternary move match reads selected branch");
+        assert_eq_i32(leaf_drop_count, 1, "ternary move arm drops moved branch before scope exit");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary move match drops unselected branch once on exit");
+    assert_eq_i64(leaf_bytes_freed, 9, "ternary move match frees both branches once");
+
+    reset_owner_counters();
+    {
+        bool take_temp = leaf_drop_count == 0;
+        Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(111, 8));
+        i32 borrowed_true = match (take_temp ? some_owned_leaf(112, 7) : fallback_slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(borrowed_true, 112, "mixed ternary match reads temporary branch");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "mixed ternary true path drops temp and untaken slot once");
+    assert_eq_i64(leaf_bytes_freed, 15, "mixed ternary true path frees both once");
+
+    reset_owner_counters();
+    {
+        bool take_temp = leaf_drop_count != 0;
+        Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(113, 8));
+        i32 borrowed_false = match (take_temp ? some_owned_leaf(114, 7) : fallback_slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(borrowed_false, 113, "mixed ternary match reads place branch");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "mixed ternary false path drops selected slot once");
+    assert_eq_i64(leaf_bytes_freed, 8, "mixed ternary false path frees selected slot once");
+
+    // 14. Packed struct field scrutinee safely moves out of unaligned storage.
+    reset_owner_counters();
+    {
+        PackedLeafHolder holder;
+        holder.pad = (u8)1;
+        holder.slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(115, 9));
+        i32 packed_id = match holder.slot {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(packed_id, 115, "packed field move match reads payload");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "packed field move match drops payload once");
+    assert_eq_i64(leaf_bytes_freed, 9, "packed field move match frees payload once");
+
+    // 15. A dereferenced scrutinee reads storage its referent still owns.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = some_owned_leaf(116, 6);
+        i32 seen = match *same_leaf_slot(&slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(seen, 116, "dereferenced scrutinee reads payload");
+        assert_eq_i32(leaf_drop_count, 0, "dereferenced scrutinee does not drop the referent's payload");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "dereferenced scrutinee payload drops once with its owner");
+    assert_eq_i64(leaf_bytes_freed, 6, "dereferenced scrutinee payload frees once");
+
+    // 16. Reading an element at a computed index moves only that element.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(117, 3);
+        items[1] = some_owned_leaf(118, 5);
+        Optional<OwnedLeaf> taken = items[picked_index(0)];
+        assert_eq_i32(leaf_drop_count, 0, "computed index copy keeps both payloads live");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "computed index copy drops each element once");
+    assert_eq_i64(leaf_bytes_freed, 8, "computed index copy frees each element once");
+
+    reset_owner_counters();
+    {
+        bool take_first = leaf_drop_count == 0;
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(119, 3);
+        items[1] = some_owned_leaf(120, 5);
+        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 119, "ternary computed index move match reads selected element");
+        assert_eq_i32(leaf_drop_count, 1, "ternary computed index move arm drops selected element");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary computed index move keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "ternary computed index move frees each element once");
+
+    reset_owner_counters();
+    {
+        bool take_first = leaf_drop_count != 0;
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(121, 3);
+        items[1] = some_owned_leaf(122, 5);
+        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 122, "ternary computed index move match reads else element");
+        assert_eq_i32(leaf_drop_count, 1, "ternary computed index else arm drops selected element");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary computed index else keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "ternary computed index else frees each element once");
+
+    // A computed index is evaluated once, whether or not its element owns.
+    counted_index_calls = 0;
+    i32 plain_values[2];
+    plain_values[0] = 10;
+    plain_values[1] = 20;
+    assert_eq_i32(plain_values[counted_index(0)], 10, "computed index reads the selected Copy element");
+    assert_eq_i64(counted_index_calls, 1, "computed index into a Copy array runs once");
+    counted_index_calls = 0;
+    Optional<i64> numbers[2];
+    numbers[0] = Optional<i64>.Some(7);
+    numbers[1] = Optional<i64>.Some(8);
+    i64 picked_number = match numbers[counted_index(1)] {
+        Some(move number): number,
+        None: 0,
+    };
+    assert_eq_i64(picked_number, 8, "move match over a Copy-payload element reads the selected payload");
+    assert_eq_i64(counted_index_calls, 1, "move match over a Copy-payload element runs its index once");
+    reset_owner_counters();
+    counted_index_calls = 0;
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(123, 3);
+        items[1] = some_owned_leaf(124, 5);
+        Optional<OwnedLeaf> taken = items[counted_index(0)];
+        assert_eq_i64(counted_index_calls, 1, "computed index into an owning array runs once");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "counted computed index copy drops each element once");
+
+    // 17. A field read through a computed index moves only that field.
+    reset_owner_counters();
+    {
+        bool take = leaf_drop_count == 0;
+        EventHolder holders[2];
+        holders[0].event = LeafEvent.Held(OwnedLeaf.new(125, 3));
+        holders[0].serial = 0;
+        holders[1].event = LeafEvent.Held(OwnedLeaf.new(126, 5));
+        holders[1].serial = 1;
+        LeafEvent fallback = LeafEvent.Held(OwnedLeaf.new(127, 7));
+        i32 picked = match (take ? holders[picked_index(1)].event : fallback) {
+            Held(move leaf): leaf.id,
+            Idle: 0,
+        };
+        assert_eq_i32(picked, 126, "computed index field move match reads the selected field");
+        assert_eq_i32(leaf_drop_count, 1, "computed index field move arm drops the selected payload");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "computed index field move keeps the other payloads owned");
+    assert_eq_i64(leaf_bytes_freed, 15, "computed index field move frees each payload once");
+
+    // Moving a Copy field through a computed index leaves every owner intact.
+    reset_owner_counters();
+    {
+        EventHolder holders[2];
+        holders[0].event = LeafEvent.Held(OwnedLeaf.new(140, 3));
+        holders[0].serial = 4;
+        holders[1].event = LeafEvent.Held(OwnedLeaf.new(141, 5));
+        holders[1].serial = 6;
+        i64 serial = move holders[picked_index(1)].serial;
+        assert_eq_i64(serial, 6, "moving a Copy field at a computed index reads that field");
+        assert_eq_i32(leaf_drop_count, 0, "moving a Copy field at a computed index drops nothing");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "moving a Copy field at a computed index keeps every element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "moving a Copy field at a computed index frees each element once");
+
+    reset_owner_counters();
+    {
+        LeafSlot slots[2];
+        slots[0].pair = [OwnedLeaf.new(142, 3), (i64)4];
+        slots[1].pair = [OwnedLeaf.new(143, 5), (i64)6];
+        i64 tag = move slots[picked_index(1)].pair[1];
+        assert_eq_i64(tag, 6, "moving a Copy tuple element at a computed index reads that element");
+        assert_eq_i32(leaf_drop_count, 0, "moving a Copy tuple element drops nothing");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "moving a Copy tuple element keeps every leaf owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "moving a Copy tuple element frees each leaf once");
+
+    reset_owner_counters();
+    {
+        LeafSlot slots[2];
+        slots[0].pair = [OwnedLeaf.new(144, 3), (i64)4];
+        slots[1].pair = [OwnedLeaf.new(145, 5), (i64)6];
+        OwnedLeaf taken = slots[picked_index(1)].pair[0];
+        assert_eq_i32(leaf_drop_count, 0, "copying a tuple element at a computed index drops nothing");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "copying a tuple element at a computed index drops each leaf once");
+    assert_eq_i64(leaf_bytes_freed, 8, "copying a tuple element at a computed index frees each leaf once");
+
+    // 18. A guard that rewrites a field scrutinee is seen by later arms.
+    reset_owner_counters();
+    {
+        EventHolder holder;
+        holder.event = LeafEvent.Held(OwnedLeaf.new(128, 3));
+        holder.serial = 0;
+        i32 seen = match holder.event {
+            Held(leaf), swap_event(&mut holder.event, 129): 0,
+            Held(move leaf): leaf.id,
+            Idle: 0,
+        };
+        assert_eq_i32(seen, 129, "a later arm binds the payload a guard wrote");
+        assert_eq_i32(leaf_drop_count, 2, "the guard's write and the move arm each drop once");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "a rewritten field scrutinee drops each payload once");
+    assert_eq_i64(leaf_bytes_freed, 5, "a rewritten field scrutinee frees each payload once");
+
+    // 19. A statement discards owned call and match results by dropping them.
+    reset_owner_counters();
+    {
+        OwnedLeaf.new(130, 1);
+        OwnedLeaf base = OwnedLeaf.new(131, 2);
+        base.successor();
+        assert_eq_i32(leaf_drop_count, 2, "discarded call and method results drop at their statements");
+        i32(OwnedLeaf) indirect = leaf_id_of;
+        indirect(OwnedLeaf.new(139, 1));
+        assert_eq_i32(leaf_drop_count, 3, "a discarded indirect call result of a plain type drops nothing more");
+        OwnedLeaf(i32) leaf_factory = make_factory_leaf;
+        i32 factory_id = 153;
+        leaf_factory(factory_id);
+        assert_eq_i32(leaf_drop_count, 4, "a discarded indirect call result drops its owned value");
+        Mint mint;
+        mint.unused = 0;
+        i64 mint_id = 152;
+        mint.make(true);
+        mint.make(mint_id);
+        assert_eq_i32(leaf_drop_count, 7, "a discarded overloaded result drops with the selected return type");
+        LeafEvent event = LeafEvent.Held(OwnedLeaf.new(133, 3));
+        match event {
+            Held(move leaf): match event_of(134) {
+                Held(move inner): inner,
+                Idle: OwnedLeaf.new(135, 4),
+            },
+            Idle: OwnedLeaf.new(136, 4),
+        };
+        assert_eq_i32(leaf_drop_count, 9, "a statement match drops its bindings and the nested result");
+        LeafEvent other = LeafEvent.Idle;
+        match other {
+            Held(leaf): OwnedLeaf.new(137, 5),
+            Idle: OwnedLeaf.new(138, 6),
+        };
+        assert_eq_i32(leaf_drop_count, 10, "a statement match arm drops its discarded call result");
+    }
+    assert_eq_i32(leaf_drop_count, 11, "discarded statement results drop once");
+    assert_eq_i64(leaf_bytes_freed, 26, "discarded statement results free once");
+}
+
 i32 main() {
     STDOUT.write_str("=== Memory Stress Torture Test ===\n");
 
@@ -1107,6 +1620,7 @@ i32 main() {
     stress_conditional_and_borrowed_transfers();
     stress_defer_and_break_continue();
     stress_large_raw_memory();
+    stress_match_move_ownership();
 
     return done();
 }

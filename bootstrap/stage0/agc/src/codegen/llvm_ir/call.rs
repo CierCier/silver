@@ -2,7 +2,8 @@ use crate::codegen::llvm_ir::HashMap;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
-    BasicMetadataValueEnum, BasicValue, BasicValueEnum, FunctionValue,
+    BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
+    InstructionOpcode, InstructionValue,
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
@@ -22,29 +23,122 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expr: &ast::Expression,
     ) -> CodegenResult<()> {
+        // Instructions after this one belong to the discarded expression.
+        let marker = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_last_instruction());
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call {
                 function,
                 arguments,
             } => {
-                let _ = self.emit_call_expression(function, arguments, true, &expr.span)?;
-                Ok(())
+                let value = self.emit_call_expression(function, arguments, true, &expr.span)?;
+                self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::MethodCall {
                 receiver,
                 method,
                 arguments,
             } => {
-                let _ = self
+                let value = self
                     .emit_method_call_expression(receiver, method, arguments, true, &expr.span)?;
-                Ok(())
+                self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
+            ast::ExpressionKind::Match { expression, arms } => {
+                self.emit_match_statement(expression, arms)
+            }
+            ast::ExpressionKind::Move(_)
+            | ast::ExpressionKind::Ternary { .. }
+            | ast::ExpressionKind::UnwrapOr { .. } => {
+                let value = self.emit_expression_value(expr)?;
+                self.drop_discarded_value(expr, marker, Some(value))
+            }
             _ => {
                 let _ = self.emit_expression_value(expr)?;
                 Ok(())
             }
         }
+    }
+
+    /// Drops an owned rvalue that an expression statement discards.
+    fn drop_discarded_value(
+        &mut self,
+        expr: &ast::Expression,
+        marker: Option<InstructionValue<'ctx>>,
+        value: Option<BasicValueEnum<'ctx>>,
+    ) -> CodegenResult<()> {
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_terminator())
+            .is_some();
+        if !terminated
+            && let Some(ty) = self
+                .selected_callee_return_type(expr, marker)
+                .or_else(|| self.indirect_callee_return_type(expr))
+                .or_else(|| self.resolve_argument_type(expr))
+            && self.type_needs_drop_glue(&ty, &mut Vec::new())?
+        {
+            let function = self.insertion_function()?;
+            let slot = self.create_entry_alloca(function, "discarded.owned", value.get_type())?;
+            self.store_value(slot, value)
+                .map_err(|e| CodegenError::new(format!("store discarded owned value: {e}")))?;
+            self.emit_drop_glue_at_pointer(&ty, slot)?;
+        }
+        Ok(())
+    }
+
+    /// The return type of a discarded call through a function-typed value,
+    /// such as a local callback.
+    fn indirect_callee_return_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref() else {
+            return None;
+        };
+        match self.resolve_argument_type(function)?.kind.as_ref() {
+            ast::TypeKind::Function(function_type) => Some((*function_type.return_type).clone()),
+            _ => None,
+        }
+    }
+
+    /// The declared return type of the function a discarded call targets: the
+    /// last call emitted after `marker`. Overloads share a name, so the callee
+    /// that overload resolution chose is the only reliable source of the type.
+    /// Returns `None` when that call is indirect or the expression emitted no
+    /// call at all, such as an atomic load, so the caller falls back.
+    fn selected_callee_return_type(
+        &self,
+        expr: &ast::Expression,
+        marker: Option<InstructionValue<'ctx>>,
+    ) -> Option<ast::Type> {
+        if !matches!(
+            expr.kind.as_ref(),
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+        ) {
+            return None;
+        }
+        let mut instruction = self.builder.get_insert_block()?.get_last_instruction();
+        while let Some(current) = instruction {
+            if Some(current) == marker {
+                return None;
+            }
+            if current.get_opcode() == InstructionOpcode::Call {
+                let callee = CallSiteValue::try_from(current)
+                    .ok()
+                    .and_then(|call| call.get_called_fn_value())?;
+                let name = callee.get_name().to_str().ok()?;
+                // Intrinsics such as a memcpy of the result are not the call.
+                if !name.starts_with("llvm.") {
+                    return self.signature_for_name(name).and_then(|sig| sig.return_type);
+                }
+            }
+            instruction = current.get_previous_instruction();
+        }
+        None
     }
 
     pub(crate) fn emit_indirect_call_expression(
@@ -551,6 +645,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn clear_drop_flag_of(&mut self, expr: &ast::Expression) -> CodegenResult<()> {
+        if self.release_indexed_owner(expr)? {
+            return Ok(());
+        }
         if let ast::ExpressionKind::Identifier(ident) = expr.kind.as_ref() {
             if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag) {
                 self.builder

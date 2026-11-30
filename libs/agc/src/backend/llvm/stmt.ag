@@ -175,7 +175,6 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         if (ctx.current_return_type == TYPE_VOID) {
             llvm_emit_defers_above(ctx, 0);
             if (ctx.is_terminated()) { return; }
-            llvm_drop_active_unmoved_payloads(ctx);
             llvm_emit_drops_above(ctx, (i64)0);
             LLVMBuildRetVoid(ctx.builder);
             return;
@@ -249,7 +248,6 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         }
         llvm_emit_defers_above(ctx, 0);
         if (ctx.is_terminated()) { return; }
-        llvm_drop_active_unmoved_payloads(ctx);
         llvm_emit_drops_above(ctx, (i64)0);
         LLVMBuildRet(ctx.builder, val);
         return;
@@ -531,18 +529,42 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     }
 
     if (stmt.kind == StmtKind.Expr) {
+        // Lowering the expression can grow the pool, so read everything
+        // from the node before it.
         AstExpr* discarded = ctx.pool.get_expr(stmt.inner0);
-        bool literal = discarded.kind == ExprKind.ArrayLit || discarded.kind == ExprKind.StructLit;
+        ExprKind discarded_kind = discarded.kind;
+        bool literal = discarded_kind == ExprKind.ArrayLit || discarded_kind == ExprKind.StructLit;
+        bool owned_expr = discarded_kind == ExprKind.Match
+            || discarded_kind == ExprKind.Move
+            || discarded_kind == ExprKind.Ternary
+            || discarded_kind == ExprKind.UnwrapOr
+            || discarded_kind == ExprKind.Block
+            || discarded_kind == ExprKind.Call
+            || discarded_kind == ExprKind.MethodCall;
         u32 discarded_type = llvm_expr_type(ctx, stmt.inner0);
         Span discarded_span = discarded.span;
         LLVMOpaqueValue* value = llvm_emit_literal_value(ctx, stmt.inner0);
+        if (owned_expr && !ctx.is_terminated()
+            && discarded_kind == ExprKind.Ternary
+            && llvm_value_transfers_ownership(ctx, discarded_type)) {
+            llvm_clear_copy_source(ctx, stmt.inner0);
+        }
         // A literal took ownership of its elements' sources as it built
         // them, so a discarded one drops them as a temporary at block exit.
-        if (literal && value != (LLVMOpaqueValue*)0 && !ctx.is_terminated()
+        // Statement-position match/move/ternary/block expressions release
+        // their arm/branch sources into an rvalue that drops at the statement,
+        // as does a discarded owned call result.
+        if (value != (LLVMOpaqueValue*)0 && !ctx.is_terminated()
             && llvm_value_transfers_ownership(ctx, discarded_type)) {
-            LLVMOpaqueValue* slot = llvm_entry_alloca(ctx, LLVMTypeOf(value), "discarded_literal");
-            LLVMBuildStore(ctx.builder, value, slot);
-            llvm_add_temporary_local(ctx, slot, discarded_type, stmt.inner0, discarded_span);
+            if (literal) {
+                LLVMOpaqueValue* slot = llvm_entry_alloca(ctx, LLVMTypeOf(value), "discarded_literal");
+                LLVMBuildStore(ctx.builder, value, slot);
+                llvm_add_temporary_local(ctx, slot, discarded_type, stmt.inner0, discarded_span);
+            } else if (owned_expr) {
+                LLVMOpaqueValue* slot = llvm_entry_alloca(ctx, LLVMTypeOf(value), "discarded_owned");
+                LLVMBuildStore(ctx.builder, value, slot);
+                llvm_emit_value_drop_at_ptr(ctx, slot, discarded_type);
+            }
         }
         return;
     }
@@ -689,7 +711,6 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
             }
             if (ctx.loop_drop_marks.len() > 0) {
                 i64 drop_mark = ctx.loop_drop_marks.get(ctx.loop_drop_marks.len() - 1);
-                llvm_drop_active_unmoved_payloads_above(ctx, drop_mark);
                 llvm_emit_drops_above(ctx, drop_mark);
             }
             LLVMOpaqueValue* stack_save = ctx.current_loop_stack_save();
@@ -716,7 +737,6 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
             }
             if (ctx.loop_drop_marks.len() > 0) {
                 i64 drop_mark = ctx.loop_drop_marks.get(ctx.loop_drop_marks.len() - 1);
-                llvm_drop_active_unmoved_payloads_above(ctx, drop_mark);
                 llvm_emit_drops_above(ctx, drop_mark);
             }
             LLVMOpaqueValue* stack_save = ctx.current_loop_stack_save();

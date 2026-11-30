@@ -357,6 +357,8 @@ void llvm_emit_enum_payload_drop(LlvmContext* ctx, LLVMOpaqueValue* ptr, u32 typ
     LLVMOpaqueValue* tag_ptr = LLVMBuildStructGEP2(ctx.builder, enum_ty, ptr, 0, "drop_tag");
     LLVMOpaqueValue* tag_val = LLVMBuildLoad2(ctx.builder, LLVMInt16TypeInContext(ctx.ctx),
                                                tag_ptr, "drop_tag_ld");
+    // The enum can sit at any offset inside a packed struct.
+    LLVMSetAlignment(tag_val, 1);
     Vec<SyntaxNode*> variant_names = Vec<SyntaxNode*>.new();
     Vec<i64> variant_tags = Vec<i64>.new();
     Vec<i64> variant_arities = Vec<i64>.new();
@@ -378,7 +380,7 @@ void llvm_emit_enum_payload_drop(LlvmContext* ctx, LLVMOpaqueValue* ptr, u32 typ
         i64 di = 0;
         while (di < payload_types.len()) {
             u32 payload_ty = payload_types.get(di);
-            if (llvm_type_needs_tracking(ctx, payload_ty)) {
+            if (llvm_value_transfers_ownership(ctx, payload_ty)) {
                 LLVMOpaqueValue* expected = LLVMConstInt(LLVMInt16TypeInContext(ctx.ctx), (u64)tag, 0);
                 LLVMOpaqueValue* same = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ,
                                                       tag_val, expected, "drop_tag_eq");
@@ -408,6 +410,36 @@ void llvm_emit_enum_payload_drop(LlvmContext* ctx, LLVMOpaqueValue* ptr, u32 typ
     variant_arities.drop();
     LLVMBuildBr(ctx.builder, merge_bb);
     LLVMPositionBuilderAtEnd(ctx.builder, merge_bb);
+}
+
+/// Returns the internal function that drops the live payload of a concrete
+/// enum at its pointer argument. It is emitted once per enum type, so a
+/// nested enum's cleanup is called from each variant instead of inlined there.
+LLVMOpaqueValue* llvm_enum_payload_drop_fn(LlvmContext* ctx, u32 type_id, str enum_name) {
+    String symbol = String.from_str("__silver_enum_payload_drop.");
+    symbol.push_str(llvm_concrete_type_name(ctx.types, type_id));
+    LLVMOpaqueValue* glue = LLVMGetNamedFunction(ctx.module, symbol.to_str());
+    if (glue != (LLVMOpaqueValue*)0) {
+        symbol.drop();
+        return glue;
+    }
+    LLVMOpaqueType* ptr_ty = LLVMPointerTypeInContext(ctx.ctx, (u32)0);
+    LLVMOpaqueType* signature = LLVMFunctionType(LLVMVoidTypeInContext(ctx.ctx), &ptr_ty, 1, 0);
+    // Registered before its body so a recursive payload finds it.
+    glue = LLVMAddFunction(ctx.module, symbol.to_str(), signature);
+    symbol.drop();
+    LLVMSetLinkage(glue, LLVMLinkage.LLVMInternalLinkage);
+    LLVMOpaqueBuilder* saved_builder = ctx.builder;
+    LLVMOpaqueValue* saved_function = ctx.current_fn;
+    ctx.builder = LLVMCreateBuilderInContext(ctx.ctx);
+    ctx.current_fn = glue;
+    LLVMPositionBuilderAtEnd(ctx.builder, LLVMAppendBasicBlockInContext(ctx.ctx, glue, "entry"));
+    llvm_emit_enum_payload_drop(ctx, LLVMGetParam(glue, 0), type_id, enum_name);
+    LLVMBuildRetVoid(ctx.builder);
+    LLVMDisposeBuilder(ctx.builder);
+    ctx.builder = saved_builder;
+    ctx.current_fn = saved_function;
+    return glue;
 }
 
 /// Emits the drop of a value of `type_id` stored at `ptr` (its `Drop` impl,
@@ -456,7 +488,8 @@ void llvm_emit_value_drop_at_ptr(LlvmContext* ctx, LLVMOpaqueValue* ptr, u32 typ
     }
     if (enum_item != (SyntaxNode*)0) {
         if (!own_drop && llvm_enum_needs_payload_drop(ctx, resolved, name)) {
-            llvm_emit_enum_payload_drop(ctx, ptr, resolved, name);
+            LLVMOpaqueValue* glue = llvm_enum_payload_drop_fn(ctx, resolved, name);
+            LLVMBuildCall2(ctx.builder, LLVMGlobalGetValueType(glue), glue, &ptr, 1, "");
         }
         return;
     }
@@ -555,8 +588,23 @@ LLVMOpaqueValue* llvm_emit_tracked_drop_in_place(LlvmContext* ctx, u32 elem_type
     return LLVMConstInt(i64_ty, 0, 0);
 }
 
-/// Does any enum payload contain a value that needs drop tracking?
-bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) {
+bool llvm_type_list_contains(&Vec<u32> types, u32 type_id) {
+    i64 i = 0;
+    while (i < types.len()) {
+        if (types.get(i) == type_id) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+bool llvm_enum_needs_payload_drop_inner(LlvmContext* ctx, u32 type_id, str enum_name,
+                                        &mut Vec<u32> active, &mut Vec<u32> visited_false) {
+    u32 resolved = ctx.types.resolve_subst(type_id);
+    if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
+    if (llvm_type_list_contains(visited_false, resolved)
+        || llvm_type_list_contains(active, resolved)) {
+        return false;
+    }
     Vec<SyntaxNode*> variant_names = Vec<SyntaxNode*>.new();
     Vec<i64> variant_tags = Vec<i64>.new();
     Vec<i64> variant_arities = Vec<i64>.new();
@@ -565,19 +613,21 @@ bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) 
         variant_names.drop();
         variant_tags.drop();
         variant_arities.drop();
+        visited_false.push(resolved);
         return false;
     }
     enum_each_variant(enum_item, &variant_names, &variant_tags, &variant_arities);
+    active.push(resolved);
     bool needed = false;
     i64 vi = 0;
     while (vi < variant_names.len() && !needed) {
         Vec<u32> payload_types = Vec<u32>.new();
-        mono_enum_payload_types(ctx, type_id, variant_names.get(vi).text, &payload_types);
+        mono_enum_payload_types(ctx, resolved, variant_names.get(vi).text, &payload_types);
         i64 pi = 0;
         while (pi < payload_types.len() && !needed) {
             u32 payload_ty = payload_types.get(pi);
             if (payload_ty != TYPE_UNKNOWN && payload_ty != 0
-                && llvm_type_needs_tracking(ctx, payload_ty)) {
+                && llvm_value_transfers_ownership_inner(ctx, payload_ty, active, visited_false)) {
                 needed = true;
             }
             pi += 1;
@@ -585,9 +635,21 @@ bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) 
         payload_types.drop();
         vi += 1;
     }
+    active.pop();
     variant_names.drop();
     variant_tags.drop();
     variant_arities.drop();
+    if (!needed) { visited_false.push(resolved); }
+    return needed;
+}
+
+/// Does any enum payload contain a value that needs drop tracking?
+bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) {
+    Vec<u32> active = Vec<u32>.new();
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool needed = llvm_enum_needs_payload_drop_inner(ctx, type_id, enum_name, &mut active, &mut visited_false);
+    visited_false.drop();
+    active.drop();
     return needed;
 }
 
@@ -1118,253 +1180,32 @@ u32 llvm_place_root_name(LlvmContext* ctx, u32 expr_id) {
     return 0;
 }
 
-/// Record that an arm binding was extracted from a scrutinee expression:
-/// moving the binding out releases the scrutinee side as well.
-void llvm_push_scrutinee_move(LlvmContext* ctx, u32 binding_name, u32 scrutinee_expr) {
-    ScrutineeMove entry;
-    entry.binding_name = binding_name;
-    entry.scrutinee_expr = scrutinee_expr;
-    entry.local_index = ctx.locals.len() - 1;
-    entry.scrutinee_local_index = -1;
-    bool source_recorded = false;
-    i64 move_index = ctx.scrutinee_moves.len() - 1;
-    while (move_index >= 0) {
-        ScrutineeMove* previous = ctx.scrutinee_moves.get_ptr(move_index);
-        if (previous.scrutinee_expr == scrutinee_expr) {
-            entry.scrutinee_local_index = previous.scrutinee_local_index;
-            source_recorded = true;
-            break;
-        }
-        move_index -= 1;
-    }
-    if (!source_recorded) {
-        u32 root_name = llvm_place_root_name(ctx, scrutinee_expr);
-        i64 source_index = entry.local_index - 1;
-        while (root_name != 0 && source_index >= 0) {
-            LlvmLocal* source = ctx.locals.get_ptr(source_index);
-            if (source.name_id == root_name) {
-                entry.scrutinee_local_index = source_index;
-                break;
-            }
-            source_index -= 1;
-        }
-    }
-    entry.moved = false;
-    entry.clearing = false;
-    ctx.scrutinee_moves.push(move entry);
-}
-
-/// Marks the match-arm binding at `local_index` live or moved.
-void llvm_set_scrutinee_binding_live(LlvmContext* ctx, i64 local_index, bool live) {
-    if (local_index < 0 || local_index >= ctx.locals.len()) { return; }
-    LlvmLocal* local = ctx.locals.get_ptr(local_index);
-    llvm_store_init_tree(ctx, local, LLVMConstInt(LLVMInt8TypeInContext(ctx.ctx),
-        live ? LLVM_INIT_FULL : LLVM_INIT_UNINIT, 0));
-}
-
-/// Payload bindings own their copies only after the source has been consumed.
-void llvm_init_scrutinee_binding_drops(LlvmContext* ctx) {
-    i64 move_index = ctx.scrutinee_moves.len() - 1;
-    if (move_index < 0) { return; }
-    ScrutineeMove* entry = ctx.scrutinee_moves.get_ptr(move_index);
-    i64 source_index = entry.scrutinee_local_index;
-    if (source_index < 0 || source_index >= ctx.locals.len()) { return; }
-    LlvmLocal* source = ctx.locals.get_ptr(source_index);
-    if (source.drop_flag == (LLVMOpaqueValue*)0) { return; }
-    LLVMOpaqueType* i1_ty = LLVMInt1TypeInContext(ctx.ctx);
-    LLVMOpaqueValue* source_live = llvm_state_is_init(ctx, source.drop_flag,
-        "match_source_live_state");
-    LLVMOpaqueValue* binding_live = LLVMBuildXor(ctx.builder, source_live,
-        LLVMConstInt(i1_ty, 1, 0), "match_binding_live");
-    LLVMOpaqueType* state_ty = LLVMInt8TypeInContext(ctx.ctx);
-    LLVMOpaqueValue* binding_state = LLVMBuildSelect(ctx.builder, binding_live,
-        LLVMConstInt(state_ty, LLVM_INIT_FULL, 0), LLVMConstInt(state_ty, LLVM_INIT_UNINIT, 0),
-        "match_binding_state");
-    LlvmLocal* binding = ctx.locals.get_ptr(entry.local_index);
-    llvm_store_init_tree(ctx, binding, binding_state);
-}
-
-/// When a binding is moved from a still-owned source, the arm bindings become
-/// the owners of its remaining payloads. A consumed source stays consumed.
-void llvm_promote_scrutinee_bindings(LlvmContext* ctx, i64 move_index) {
-    if (move_index < 0 || move_index >= ctx.scrutinee_moves.len()) { return; }
-    ScrutineeMove* entry = ctx.scrutinee_moves.get_ptr(move_index);
-    i64 source_index = entry.scrutinee_local_index;
-    if (source_index < 0 || source_index >= ctx.locals.len()) { return; }
-    LlvmLocal* source = ctx.locals.get_ptr(source_index);
-    if (source.drop_flag == (LLVMOpaqueValue*)0) { return; }
-    LLVMOpaqueValue* source_live = llvm_state_is_init(ctx, source.drop_flag,
-        "match_source_live_state");
-    LLVMOpaqueBasicBlock* promote_bb = LLVMAppendBasicBlockInContext(ctx.ctx,
-        ctx.current_fn, "match_promote_bindings");
-    LLVMOpaqueBasicBlock* after_bb = LLVMAppendBasicBlockInContext(ctx.ctx,
-        ctx.current_fn, "match_bindings_promoted");
-    LLVMBuildCondBr(ctx.builder, source_live, promote_bb, after_bb);
-    LLVMPositionBuilderAtEnd(ctx.builder, promote_bb);
-    i64 i = 0;
-    while (i < ctx.scrutinee_moves.len()) {
-        ScrutineeMove* sibling = ctx.scrutinee_moves.get_ptr(i);
-        if (sibling.scrutinee_expr == entry.scrutinee_expr
-            && sibling.scrutinee_local_index == source_index) {
-            llvm_set_scrutinee_binding_live(ctx, sibling.local_index, true);
-        }
-        i += 1;
-    }
-    LLVMBuildBr(ctx.builder, after_bb);
-    LLVMPositionBuilderAtEnd(ctx.builder, after_bb);
-}
-
-/// Pops `count` scrutinee move records.
-void llvm_pop_scrutinee_moves(LlvmContext* ctx, i64 count) {
-    while (count > 0 && ctx.scrutinee_moves.len() > 0) {
-        ctx.scrutinee_moves.pop();
-        count -= 1;
-    }
-}
-
-/// After moving a place out, release any match scrutinee it was bound from.
-/// Newest entries win so nested matches resolve to the innermost scrutinee.
-/// Stale entries only survive on paths where compilation already failed
-/// closed, so they can never affect an emitted binary.
-void llvm_clear_scrutinee_source(LlvmContext* ctx, u32 moved_expr_id) {
-    u32 root_name = llvm_place_root_name(ctx, moved_expr_id);
-    if (root_name == 0) { return; }
-    i64 i = ctx.scrutinee_moves.len() - 1;
-    while (i >= 0) {
-        ScrutineeMove* entry = ctx.scrutinee_moves.get_ptr(i);
-        if (entry.binding_name == root_name) {
-            // `moved` is sticky across paths, but every path needs its own
-            // flag store; `clearing` only stops recursion when the binding
-            // shadows its own scrutinee.
-            if (entry.clearing) { return; }
-            entry.moved = true;
-            entry.clearing = true;
-            llvm_promote_scrutinee_bindings(ctx, i);
-            llvm_clear_place_drops_at_local(ctx, entry.scrutinee_expr,
-                                            entry.scrutinee_local_index);
-            ctx.scrutinee_moves.get_ptr(i).clearing = false;
-            return;
-        }
-        i -= 1;
-    }
-}
-
-/// A moved payload clears the whole enum's drop flag, which would also leak
-/// the payloads the arm did not move. At the end of the arm, release those
-/// bindings when the move actually cleared the scrutinee local's flag.
-void llvm_drop_unmoved_payloads_at(LlvmContext* ctx, u32 scrutinee_expr,
-                                   i64 base, i64 count) {
-    if (count < 2 || scrutinee_expr == 0) { return; }
-    if (base < 0 || base + count > ctx.scrutinee_moves.len()) { return; }
-    i64 source_index = ctx.scrutinee_moves.get_ptr(base).scrutinee_local_index;
-    bool temporary_scrutinee = source_index < 0
-        && llvm_place_root_name(ctx, scrutinee_expr) == 0;
-    if (!temporary_scrutinee && (source_index < 0 || source_index >= ctx.locals.len())) { return; }
-    LlvmLocal* source = temporary_scrutinee
-        ? (LlvmLocal*)0 : ctx.locals.get_ptr(source_index);
-    if (!temporary_scrutinee
-        && (source == (LlvmLocal*)0 || source.drop_flag == (LLVMOpaqueValue*)0)) { return; }
-    LLVMOpaqueType* i1_ty = LLVMInt1TypeInContext(ctx.ctx);
-    LLVMOpaqueValue* any_moved = LLVMConstInt(i1_ty, 0, 0);
-    i64 i = 0;
-    while (i < count) {
-        ScrutineeMove* entry = ctx.scrutinee_moves.get_ptr(base + i);
-        if (entry.local_index >= 0 && entry.local_index < ctx.locals.len()) {
-            LlvmLocal* binding = ctx.locals.get_ptr(entry.local_index);
-            if (binding.drop_flag != (LLVMOpaqueValue*)0) {
-                LLVMOpaqueValue* live = llvm_state_is_init(ctx, binding.drop_flag,
-                    "payload_live_state");
-                LLVMOpaqueValue* moved = LLVMBuildXor(ctx.builder, live,
-                    LLVMConstInt(i1_ty, 1, 0), "payload_moved");
-                any_moved = LLVMBuildOr(ctx.builder, any_moved, moved,
-                    "any_payload_moved");
-            }
-            i64 field_index = 0;
-            while (field_index < binding.field_flags.len()) {
-                LLVMOpaqueValue* live = llvm_state_is_init(ctx,
-                    binding.field_flags.get_ptr(field_index).flag,
-                    "payload_field_live_state");
-                LLVMOpaqueValue* moved = LLVMBuildXor(ctx.builder, live,
-                    LLVMConstInt(i1_ty, 1, 0), "payload_field_moved");
-                any_moved = LLVMBuildOr(ctx.builder, any_moved, moved,
-                    "any_payload_moved");
-                field_index += 1;
-            }
-        }
-        i += 1;
-    }
-    LLVMOpaqueBasicBlock* drop_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "payload_release");
-    LLVMOpaqueBasicBlock* after_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "payload_after");
-    LLVMBuildCondBr(ctx.builder, any_moved, drop_bb, after_bb);
-    LLVMPositionBuilderAtEnd(ctx.builder, drop_bb);
-    i = 0;
-    while (i < count) {
-        ScrutineeMove* entry = ctx.scrutinee_moves.get_ptr(base + i);
-        if (entry.local_index >= 0
-            && entry.local_index < ctx.locals.len()) {
-            LlvmLocal* binding = ctx.locals.get_ptr(entry.local_index);
-            if (llvm_type_needs_tracking(ctx, binding.type_id)) {
-                llvm_emit_init_node_cleanup(ctx, binding, 0);
-            }
-        }
-        i += 1;
-    }
-    LLVMBuildBr(ctx.builder, after_bb);
-    LLVMPositionBuilderAtEnd(ctx.builder, after_bb);
-}
-
-/// Drops the payloads not moved out of a scrutinee, over the last `count`
-/// scrutinee move records.
-void llvm_drop_unmoved_payloads(LlvmContext* ctx, u32 scrutinee_expr, i64 count) {
-    llvm_drop_unmoved_payloads_at(ctx, scrutinee_expr,
-                                  ctx.scrutinee_moves.len() - count, count);
-}
-
-/// Return bypasses match-arm fallthrough, so release active match bindings
-/// before the normal scope cleanup drops the now-partially-moved scrutinee.
-void llvm_drop_active_unmoved_payloads_above(LlvmContext* ctx, i64 local_mark) {
-    i64 end = ctx.scrutinee_moves.len();
-    while (end > 0) {
-        i64 start = end - 1;
-        u32 scrutinee_expr = ctx.scrutinee_moves.get_ptr(start).scrutinee_expr;
-        while (start > 0
-               && ctx.scrutinee_moves.get_ptr(start - 1).scrutinee_expr == scrutinee_expr) {
-            start -= 1;
-        }
-        bool exits_scope = false;
-        i64 i = start;
-        while (i < end) {
-            if (ctx.scrutinee_moves.get_ptr(i).local_index >= local_mark) {
-                exits_scope = true;
-                break;
-            }
-            i += 1;
-        }
-        if (exits_scope) {
-            llvm_drop_unmoved_payloads_at(ctx, scrutinee_expr, start, end - start);
-        }
-        end = start;
-    }
-}
-
-/// Drops every scrutinee's unmoved payloads.
-void llvm_drop_active_unmoved_payloads(LlvmContext* ctx) {
-    llvm_drop_active_unmoved_payloads_above(ctx, 0);
-}
-
-/// Is `type_id` a non-generic enum whose payloads need a drop? Cleanup
-/// drops such a value through its payloads, which the tracking predicate
-/// does not look into for enums. A generic instance such as `Optional<Buf>`
-/// is tracked by its local's drop flag instead.
-bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
+/// Is `type_id` an enum whose payloads need a drop? Cleanup drops such a
+/// value through its payloads, which the tracking predicate does not look into
+/// for enums.
+bool llvm_enum_type_owns_payloads_inner(LlvmContext* ctx, u32 type_id,
+                                        &mut Vec<u32> active, &mut Vec<u32> visited_false) {
     u32 resolved = ctx.types.resolve_subst(type_id);
     if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
     TypeEntry* entry = ctx.types.get(resolved);
-    if (entry.kind != TypeKind.Named || entry.count > 0) { return false; }
+    if (entry.kind != TypeKind.Named) { return false; }
     str enum_name = ctx.types.names.get(entry.name_id);
     SyntaxNode* enum_item = find_enum_item(ctx.root, enum_name);
-    return enum_item != (SyntaxNode*)0 && !llvm_item_is_generic_enum(enum_item)
-        && llvm_enum_needs_payload_drop(ctx, resolved, enum_name);
+    if (enum_item == (SyntaxNode*)0) { return false; }
+    if (entry.count == 0 && llvm_item_is_generic_enum(enum_item)) {
+        if (!llvm_type_list_contains(visited_false, resolved)) { visited_false.push(resolved); }
+        return false;
+    }
+    return llvm_enum_needs_payload_drop_inner(ctx, resolved, enum_name, active, visited_false);
+}
+
+bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
+    Vec<u32> active = Vec<u32>.new();
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool owns = llvm_enum_type_owns_payloads_inner(ctx, type_id, &mut active, &mut visited_false);
+    visited_false.drop();
+    active.drop();
+    return owns;
 }
 
 /// Does moving a value of `type_id` move a drop with it? Either drop
@@ -1372,55 +1213,66 @@ bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
 /// it is an array, tuple, or struct that holds such an enum inline.
 bool llvm_value_transfers_ownership(LlvmContext* ctx, u32 type_id) {
     Vec<u32> active = Vec<u32>.new();
-    bool owns = llvm_value_transfers_ownership_inner(ctx, type_id, &active);
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool owns = llvm_value_transfers_ownership_inner(ctx, type_id, &mut active, &mut visited_false);
+    visited_false.drop();
     active.drop();
     return owns;
 }
 
-bool llvm_value_transfers_ownership_inner(LlvmContext* ctx, u32 type_id, Vec<u32>* active) {
-    if (llvm_type_needs_tracking(ctx, type_id) || llvm_enum_type_owns_payloads(ctx, type_id)) {
-        return true;
-    }
+bool llvm_value_transfers_ownership_inner(LlvmContext* ctx, u32 type_id,
+                                          &mut Vec<u32> active, &mut Vec<u32> visited_false) {
     u32 resolved = ctx.types.resolve_subst(type_id);
     if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
+    if (llvm_type_list_contains(visited_false, resolved)) { return false; }
+    if (llvm_type_needs_tracking(ctx, resolved)) { return true; }
+    if (llvm_type_list_contains(active, resolved)) { return false; }
     TypeEntry* entry = ctx.types.get(resolved);
     if (entry.kind == TypeKind.Array) {
-        return entry.count > 0 && llvm_value_transfers_ownership_inner(ctx, entry.inner, active);
+        bool owns = entry.count > 0
+            && llvm_value_transfers_ownership_inner(ctx, entry.inner, active, visited_false);
+        if (!owns) { visited_false.push(resolved); }
+        return owns;
     }
     if (entry.kind == TypeKind.Tuple) {
         i64 i = 0;
         while (i < entry.count) {
             if (llvm_value_transfers_ownership_inner(ctx,
-                    ctx.types.type_args.get(entry.inner + (u32)i), active)) {
+                    ctx.types.type_args.get(entry.inner + (u32)i), active, visited_false)) {
                 return true;
             }
             i += 1;
         }
+        visited_false.push(resolved);
         return false;
     }
-    if (entry.kind != TypeKind.Named) { return false; }
+    if (entry.kind != TypeKind.Named) {
+        visited_false.push(resolved);
+        return false;
+    }
     str type_name = ctx.types.names.get(entry.name_id);
-    if (find_enum_item(ctx.root, type_name) != (SyntaxNode*)0) { return false; }
-    i64 ai = 0;
-    while (ai < active.len()) {
-        if (active.get(ai) == resolved) { return false; }
-        ai += 1;
+    if (find_enum_item(ctx.root, type_name) != (SyntaxNode*)0) {
+        return llvm_enum_type_owns_payloads_inner(ctx, resolved, active, visited_false);
     }
     LlvmStructDef* def = ctx.find_struct_by_str(type_name);
-    if (def == (LlvmStructDef*)0) { return false; }
+    if (def == (LlvmStructDef*)0) {
+        visited_false.push(resolved);
+        return false;
+    }
     active.push(resolved);
     i64 i = 0;
     while (i < def.fields.len()) {
         LlvmFieldInfo* field = def.fields.get_ptr(i);
         u32 field_ty = mono_resolve_struct_field_type(ctx, resolved, field.type_id);
         if (field_ty != TYPE_UNKNOWN && field_ty != 0
-            && llvm_value_transfers_ownership_inner(ctx, field_ty, active)) {
+            && llvm_value_transfers_ownership_inner(ctx, field_ty, active, visited_false)) {
             active.pop();
             return true;
         }
         i += 1;
     }
     active.pop();
+    visited_false.push(resolved);
     return false;
 }
 
@@ -1569,13 +1421,15 @@ bool llvm_validate_drop_field_transfer(LlvmContext* ctx, LlvmLocal* local,
 void llvm_clear_place_drops_at_local(LlvmContext* ctx, u32 expr_id,
                                      i64 local_index) {
     if (expr_id == 0) { return; }
-    // Any ownership transfer of a match payload binding (explicit move or
-    // implicit by-value use) releases the scrutinee side exactly once.
-    llvm_clear_scrutinee_source(ctx, expr_id);
     AstExpr* expr = ctx.pool.get_expr(expr_id);
+    u32 place_id = expr_id;
     while (expr.kind == ExprKind.Move && expr.inner0 != 0) {
-        expr = ctx.pool.get_expr(expr.inner0);
+        place_id = expr.inner0;
+        expr = ctx.pool.get_expr(place_id);
     }
+    // A place read through a computed index releases only its own node.
+    if ((expr.kind == ExprKind.Index || expr.kind == ExprKind.Field)
+        && llvm_release_indexed_owner(ctx, place_id)) { return; }
     Vec<Projection> path = Vec<Projection>.new();
     u32 root_name = llvm_collect_drop_field_path(ctx, expr_id, &path);
     if (root_name != 0 && path.len() > 0) {

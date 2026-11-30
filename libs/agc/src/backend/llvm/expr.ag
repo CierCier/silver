@@ -1147,7 +1147,7 @@ bool llvm_place_reached_through_borrow(LlvmContext* ctx, u32 expr_id) {
         if (base_type == TYPE_UNKNOWN || base_type == 0) { return true; }
         TypeEntry* base = ctx.types.get(base_type);
         if (base.kind == TypeKind.Pointer || base.kind == TypeKind.Reference) { return true; }
-        if (expr.kind == ExprKind.Index && base.kind != TypeKind.Array) { return true; }
+        if (expr.kind == ExprKind.Index && base.kind != TypeKind.Array && base.kind != TypeKind.Tuple) { return true; }
         expr_id = expr.inner0;
     }
     return false;
@@ -1163,6 +1163,141 @@ bool llvm_place_indexes_array(LlvmContext* ctx, u32 expr_id) {
         expr_id = expr.inner0;
     }
     return false;
+}
+
+/// True when a field/index place chain selects an inline array element at a
+/// computed index, so only a runtime owner node can name the element.
+bool llvm_place_has_computed_array_index(LlvmContext* ctx, u32 expr_id) {
+    while (expr_id != 0) {
+        AstExpr* expr = ctx.pool.get_expr(expr_id);
+        if (expr.kind == ExprKind.Index) {
+            u32 base_type = ctx.types.resolve_subst(llvm_expr_type(ctx, expr.inner0));
+            if (base_type == TYPE_UNKNOWN || base_type == 0) { return false; }
+            u32 base_kind = ctx.types.get(base_type).kind;
+            if (base_kind == TypeKind.Array) {
+                if (ctx.pool.get_expr(expr.inner1).kind != ExprKind.Literal) { return true; }
+            } else if (base_kind != TypeKind.Tuple) {
+                // A custom or pointer index lowers through its own path.
+                return false;
+            }
+        } else if (expr.kind != ExprKind.Field) {
+            return false;
+        }
+        expr_id = expr.inner0;
+    }
+    return false;
+}
+
+/// Loads an owning value reached through an inline array element at a
+/// computed index (`items[i]` or `items[i].slot`) through its reference place
+/// and records the place's owner node, so a later release of this source marks
+/// only that place moved. Returns null when the read takes the plain lvalue path.
+LLVMOpaqueValue* llvm_emit_indexed_owner_load(LlvmContext* ctx, u32 expr_id) {
+    if (!llvm_place_has_computed_array_index(ctx, expr_id)) { return (LLVMOpaqueValue*)0; }
+    // A tuple element carries no inferred type of its own.
+    u32 value_type = llvm_expr_type(ctx, expr_id);
+    if (value_type == TYPE_UNKNOWN || value_type == 0) { value_type = llvm_lvalue_type(ctx, expr_id); }
+    if (!llvm_value_transfers_ownership(ctx, value_type)
+        || llvm_place_reached_through_borrow(ctx, expr_id)) {
+        return (LLVMOpaqueValue*)0;
+    }
+    LlvmPlace place = llvm_emit_reference_place(ctx, expr_id);
+    if (place.data == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
+    LLVMOpaqueType* element_type = llvm_lower_type(ctx.ctx, ctx.types, place.type_id);
+    LLVMOpaqueValue* load = LLVMBuildLoad2(ctx.builder, element_type, place.data, "load_owned_elem");
+    if (llvm_expr_may_be_unaligned(ctx, expr_id)) { LLVMSetAlignment(load, 1); }
+    if (place.node != (LLVMOpaqueValue*)0 && !place.borrowed && !place.raw
+        && place.node != llvm_reference_initialized(ctx.ctx)) {
+        LLVMOpaqueType* ptr_type = LLVMPointerTypeInContext(ctx.ctx, 0);
+        LlvmIndexedOwner owner;
+        owner.expr_id = expr_id;
+        owner.function = ctx.current_fn;
+        owner.node_slot = llvm_entry_alloca(ctx, ptr_type, "indexed_owner_node");
+        owner.data_slot = llvm_entry_alloca(ctx, ptr_type, "indexed_owner_data");
+        owner.type_id = place.type_id;
+        LLVMBuildStore(ctx.builder, place.node, owner.node_slot);
+        LLVMBuildStore(ctx.builder, place.data, owner.data_slot);
+        ctx.indexed_owners.push(owner);
+    }
+    return load;
+}
+
+/// Marks the place that `expr_id` last read through a computed array index
+/// as moved. Returns false when no owner node was recorded for it.
+bool llvm_release_indexed_owner(LlvmContext* ctx, u32 expr_id) {
+    i64 i = ctx.indexed_owners.len() - 1;
+    while (i >= 0) {
+        LlvmIndexedOwner owner = ctx.indexed_owners.get(i);
+        if (owner.expr_id == expr_id && owner.function == ctx.current_fn) {
+            if (ctx.is_terminated()) { return true; }
+            LLVMOpaqueType* ptr_type = LLVMPointerTypeInContext(ctx.ctx, 0);
+            LlvmPlace place;
+            place.node = LLVMBuildLoad2(ctx.builder, ptr_type, owner.node_slot, "indexed_owner_node");
+            place.data = LLVMBuildLoad2(ctx.builder, ptr_type, owner.data_slot, "indexed_owner_data");
+            place.type_id = owner.type_id;
+            place.raw = false;
+            place.borrowed = false;
+            llvm_reference_update(ctx, place, ctx.pool.get_expr(expr_id).span, BorrowedTransition.Move);
+            return true;
+        }
+        i -= 1;
+    }
+    return false;
+}
+
+/// Returns true when evaluating `expr_id` as a match scrutinee can produce
+/// an rvalue whose ownership is not already held by another local or temp.
+bool llvm_match_scrutinee_may_produce_temp(LlvmContext* ctx, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Ternary) {
+        return llvm_match_scrutinee_may_produce_temp(ctx, expr.inner1)
+            || llvm_match_scrutinee_may_produce_temp(ctx, expr.aux);
+    }
+    // A cast to the operand's own type reads the operand, so it is fresh only
+    // when the operand is. Any other cast, such as a user `cast` block,
+    // produces a new value.
+    if (expr.kind == ExprKind.Cast) {
+        u32 from = ctx.types.resolve_subst(llvm_expr_type(ctx, expr.inner0));
+        if (from == ctx.types.resolve_subst(expr.aux)) {
+            return llvm_match_scrutinee_may_produce_temp(ctx, expr.inner0);
+        }
+        return true;
+    }
+    return expr.kind == ExprKind.Call || expr.kind == ExprKind.MethodCall
+        || expr.kind == ExprKind.StructLit || expr.kind == ExprKind.ArrayLit
+        || expr.kind == ExprKind.Block || expr.kind == ExprKind.Match
+        || expr.kind == ExprKind.UnwrapOr || expr.kind == ExprKind.Move
+        || expr.kind == ExprKind.Wait || expr.kind == ExprKind.Slice;
+}
+
+/// Arms `temp_name_id` on paths where a match scrutinee produced a fresh
+/// temporary value, leaving place-backed ternary branches owned by their place.
+void llvm_mark_match_scrutinee_temp_live(LlvmContext* ctx, u32 expr_id, u32 temp_name_id) {
+    if (expr_id == 0 || temp_name_id == 0 || ctx.is_terminated()) { return; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Ternary) {
+        i64 i = ctx.ternary_conditions.len() - 1;
+        while (i >= 0 && ctx.ternary_conditions.get(i).expr_id != expr_id) { i -= 1; }
+        if (i < 0) { return; }
+        LLVMOpaqueValue* condition = LLVMBuildLoad2(ctx.builder, LLVMInt1TypeInContext(ctx.ctx),
+            ctx.ternary_conditions.get(i).slot, "match_temp_cond");
+        LLVMOpaqueBasicBlock* then_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_then");
+        LLVMOpaqueBasicBlock* else_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_else");
+        LLVMOpaqueBasicBlock* done_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_done");
+        LLVMBuildCondBr(ctx.builder, condition, then_bb, else_bb);
+        LLVMPositionBuilderAtEnd(ctx.builder, then_bb);
+        llvm_mark_match_scrutinee_temp_live(ctx, expr.inner1, temp_name_id);
+        if (!ctx.is_terminated()) { LLVMBuildBr(ctx.builder, done_bb); }
+        LLVMPositionBuilderAtEnd(ctx.builder, else_bb);
+        llvm_mark_match_scrutinee_temp_live(ctx, expr.aux, temp_name_id);
+        if (!ctx.is_terminated()) { LLVMBuildBr(ctx.builder, done_bb); }
+        LLVMPositionBuilderAtEnd(ctx.builder, done_bb);
+        return;
+    }
+    if (llvm_match_scrutinee_may_produce_temp(ctx, expr_id)) {
+        llvm_set_local_drop_live(ctx, temp_name_id, true);
+    }
 }
 
 /// Returns true when a field access may be unaligned (through a packed
@@ -4101,7 +4236,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     "result aliases block-local storage");
             } else {
                 if (llvm_value_transfers_ownership(ctx, result_type)) {
-                    llvm_clear_place_drops(ctx, result_expr);
+                    llvm_clear_copy_source(ctx, result_expr);
                 }
                 llvm_emit_defers_above(ctx, defer_mark);
                 if (!ctx.is_terminated()) {
@@ -4297,14 +4432,24 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         }
         // Moving a Copy field copies it and leaves its root, such as a
         // match binding whose `i64` field an arm yields, owned.
+        bool copied = false;
         if (expr.inner0 != 0) {
             u32 moved_type = llvm_expr_type(ctx, expr.inner0);
-            bool copied = ctx.pool.get_expr(expr.inner0).kind == ExprKind.Field
+            ExprKind moved_kind = ctx.pool.get_expr(expr.inner0).kind;
+            copied = (moved_kind == ExprKind.Field || moved_kind == ExprKind.Index)
                 && moved_type != TYPE_UNKNOWN && moved_type != 0
                 && typecheck_type_is_copy(ctx.root, ctx.types, moved_type);
+        }
+        // A place read through a computed index records its owner node as it
+        // loads, so release it after the load.
+        if (!copied && expr.inner0 != 0 && llvm_place_has_computed_array_index(ctx, expr.inner0)) {
+            LLVMOpaqueValue* element = llvm_emit_expr(ctx, expr.inner0);
+            if (element != (LLVMOpaqueValue*)0) { llvm_clear_place_drops(ctx, expr.inner0); }
+            return element;
+        }
+        if (expr.inner0 != 0) {
             if (!copied) {
                 llvm_clear_place_drops(ctx, expr.inner0);
-                llvm_clear_scrutinee_source(ctx, expr.inner0);
             }
         } else if (expr.aux != 0) {
             llvm_clear_local_drops(ctx, expr.aux);
@@ -5082,9 +5227,49 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     if (expr.kind == ExprKind.Match) {
-        LLVMOpaqueValue* scrut_val = llvm_emit_expr(ctx, expr.inner0);
-        if (scrut_val == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
         AstExpr* scrut_expr = ctx.pool.get_expr(expr.inner0);
+        bool any_move_arm = false;
+        i64 move_probe = 0;
+        while (move_probe < (i64)expr.aux) {
+            if (ctx.pool.get_arm(expr.inner1 + (u32)move_probe).moves_payload) {
+                any_move_arm = true;
+                break;
+            }
+            move_probe += 1;
+        }
+        bool scrut_is_place = scrut_expr.kind == ExprKind.Var
+            || scrut_expr.kind == ExprKind.Field
+            || scrut_expr.kind == ExprKind.Index
+            || (scrut_expr.kind == ExprKind.Unary && scrut_expr.aux == (u32)TokenKind.Star);
+        LlvmPlace scrut_place;
+        scrut_place.data = (LLVMOpaqueValue*)0;
+        scrut_place.node = (LLVMOpaqueValue*)0;
+        scrut_place.type_id = TYPE_UNKNOWN;
+        scrut_place.raw = false;
+        scrut_place.borrowed = false;
+        LLVMOpaqueValue* scrut_val = (LLVMOpaqueValue*)0;
+        if (any_move_arm && scrut_is_place) {
+            scrut_place = llvm_emit_reference_place(ctx, expr.inner0);
+            if (scrut_place.data != (LLVMOpaqueValue*)0) {
+                u32 place_ty_id = scrut_place.type_id;
+                if (place_ty_id == TYPE_UNKNOWN || place_ty_id == 0) {
+                    place_ty_id = llvm_expr_type(ctx, expr.inner0);
+                }
+                if (place_ty_id != TYPE_UNKNOWN && place_ty_id != 0) {
+                    mono_ensure_child_layouts(ctx, place_ty_id, &ctx.generic_layout_ids);
+                    LLVMOpaqueType* place_ty = llvm_lower_type(ctx.ctx, ctx.types, place_ty_id);
+                    scrut_val = LLVMBuildLoad2(ctx.builder, place_ty, scrut_place.data, "match_scrut_place");
+                    if (llvm_expr_may_be_unaligned(ctx, expr.inner0)) {
+                        LLVMSetAlignment(scrut_val, 1);
+                    }
+                }
+            }
+        }
+        if (scrut_val == (LLVMOpaqueValue*)0) {
+            scrut_val = llvm_emit_expr(ctx, expr.inner0);
+        }
+        if (scrut_val == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
+        scrut_expr = ctx.pool.get_expr(expr.inner0);
         u32 scrut_ty_id = scrut_expr.inferred_type;
         if (scrut_ty_id == TYPE_UNKNOWN || scrut_ty_id == 0) {
             // Frontend Field inference validates but does not propagate
@@ -5162,16 +5347,30 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         LLVMOpaqueType* scrut_ty = llvm_lower_type(ctx.ctx, ctx.types, scrut_ty_id);
         LLVMOpaqueValue* scrut_slot = llvm_build_entry_alloca(ctx.builder, scrut_ty, "match_scrut");
         LLVMBuildStore(ctx.builder, scrut_val, scrut_slot);
-        // A guard that runs may write a local scrutinee, so a later arm
-        // re-reads the copy from the local instead of testing and binding
+        u32 scrut_temp_name = 0;
+        if (llvm_match_scrutinee_may_produce_temp(ctx, expr.inner0)
+            && llvm_value_transfers_ownership(ctx, scrut_ty_id)) {
+            // An unowned temporary scrutinee drops at enclosing block exit
+            // unless a `move` arm claims its payloads.
+            scrut_temp_name = llvm_add_unlive_temporary_local(
+                ctx, scrut_slot, scrut_ty_id, 0, expr.span);
+            llvm_mark_match_scrutinee_temp_live(ctx, expr.inner0, scrut_temp_name);
+        }
+        // A guard that runs may write a place scrutinee, so a later arm
+        // re-reads the copy from the place instead of testing and binding
         // payloads the write already replaced.
         LLVMOpaqueValue* live_scrut = (LLVMOpaqueValue*)0;
+        bool live_scrut_unaligned = false;
         if (scrut_expr.kind == ExprKind.Var) {
             LlvmLocal* scrut_local = ctx.find_local(scrut_expr.aux);
             if (scrut_local != (LlvmLocal*)0 && scrut_local.ptr != (LLVMOpaqueValue*)0
                 && llvm_lower_type(ctx.ctx, ctx.types, scrut_local.type_id) == scrut_ty) {
                 live_scrut = scrut_local.ptr;
             }
+        } else if (scrut_place.data != (LLVMOpaqueValue*)0 && scrut_val != (LLVMOpaqueValue*)0
+            && LLVMTypeOf(scrut_val) == scrut_ty) {
+            live_scrut = scrut_place.data;
+            live_scrut_unaligned = llvm_expr_may_be_unaligned(ctx, expr.inner0);
         }
         bool guard_ran = false;
         LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_merge");
@@ -5187,6 +5386,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             LLVMPositionBuilderAtEnd(ctx.builder, check_bb);
             if (guard_ran && live_scrut != (LLVMOpaqueValue*)0) {
                 LLVMOpaqueValue* current = LLVMBuildLoad2(ctx.builder, scrut_ty, live_scrut, "match_scrut_reload");
+                if (live_scrut_unaligned) {
+                    LLVMSetAlignment(current, 1);
+                }
                 LLVMBuildStore(ctx.builder, current, scrut_slot);
             }
             bool always_matches = false;
@@ -5303,15 +5505,15 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             }
             LLVMPositionBuilderAtEnd(ctx.builder, arm_bb);
             ctx.push_scope();
+            i64 arm_drop_mark = llvm_current_drop_mark(ctx);
+            i64 arm_defer_mark = ctx.deferred_statements.len();
             if (arm.pattern == MatchPatternKind.Binding) {
                 u32 binding_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start);
                 LLVMOpaqueValue* bind_slot = llvm_build_entry_alloca(ctx.builder, scrut_ty, "match_bind");
                 LLVMOpaqueValue* scrut_loaded = LLVMBuildLoad2(ctx.builder, scrut_ty, scrut_slot, "match_scrut_ld");
                 LLVMBuildStore(ctx.builder, scrut_loaded, bind_slot);
-                ctx.add_local(binding_name, bind_slot, scrut_ty_id, true);
-                llvm_register_local_drops(ctx, binding_name, bind_slot, scrut_ty_id, true, expr.span);
-                llvm_push_scrutinee_move(ctx, binding_name, expr.inner0);
-                llvm_init_scrutinee_binding_drops(ctx);
+                ctx.add_local(binding_name, bind_slot, scrut_ty_id, false);
+                ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
             } else if (arm.pattern == MatchPatternKind.Variant) {
                 str variant = ctx.names.get(arm.variant_name_id);
                 str arm_enum = scrut_enum;
@@ -5336,6 +5538,31 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 if (payload_types.len() > 0) {
                     payload_base_offset = llvm_target_struct_field_offset(ctx, scrut_ty, 1);
                 }
+                bool arm_owns_payloads = arm.moves_payload
+                    && (i64)arm.bindings_count > 0
+                    && payload_types.len() > 0;
+                bool scrut_transfers = arm_owns_payloads
+                    && llvm_value_transfers_ownership(ctx, scrut_ty_id);
+                if (arm_owns_payloads) {
+                    if (scrut_temp_name != 0) {
+                        llvm_set_local_drop_live(ctx, scrut_temp_name, false);
+                    }
+                    // Release the scrutinee before pushing arm bindings, which
+                    // may shadow the scrutinee variable name. Array elements use
+                    // `scrut_place.node` below because `llvm_clear_place_drops`
+                    // clears the whole array when an index is non-constant;
+                    // ternaries clear whichever branch produced the value.
+                    if (ctx.pool.get_expr(expr.inner0).kind == ExprKind.Ternary) {
+                        llvm_clear_copy_source(ctx, expr.inner0);
+                    } else if (!llvm_place_has_borrow(ctx, expr.inner0)
+                               && !llvm_place_indexes_array(ctx, expr.inner0)) {
+                        llvm_clear_place_drops(ctx, expr.inner0);
+                    }
+                    if (scrut_transfers && scrut_place.node != (LLVMOpaqueValue*)0) {
+                        llvm_reference_update(ctx, scrut_place, expr.span,
+                                              BorrowedTransition.Move);
+                    }
+                }
                 i64 binding_index = 0;
                 while (binding_index < (i64)arm.bindings_count && binding_index < payload_types.len()) {
                     u32 binding_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start + binding_index);
@@ -5352,10 +5579,20 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMSetAlignment(field_val, 1);
                     LLVMOpaqueValue* bind_slot = llvm_build_entry_alloca(ctx.builder, field_ty, "match_bind");
                     LLVMBuildStore(ctx.builder, field_val, bind_slot);
-                    ctx.add_local(binding_name, bind_slot, field_type, true);
-                    llvm_register_local_drops(ctx, binding_name, bind_slot, field_type, true, expr.span);
-                    llvm_push_scrutinee_move(ctx, binding_name, expr.inner0);
-                    llvm_init_scrutinee_binding_drops(ctx);
+                    if (scrut_transfers && scrut_place.data != (LLVMOpaqueValue*)0) {
+                        LLVMOpaqueValue* orig_bytes = LLVMBuildBitCast(ctx.builder, scrut_place.data, ptr_ty, "match_orig_bytes");
+                        LLVMOpaqueValue* orig_byte_ptr = LLVMBuildGEP2(ctx.builder, LLVMInt8TypeInContext(ctx.ctx),
+                                                                       orig_bytes, &field_index, 1, "match_orig_byte");
+                        LLVMOpaqueValue* orig_field_ptr = LLVMBuildBitCast(ctx.builder, orig_byte_ptr, ptr_ty, "match_orig_field");
+                        LLVMOpaqueValue* zero_store = LLVMBuildStore(ctx.builder, LLVMConstNull(field_ty), orig_field_ptr);
+                        LLVMSetAlignment(zero_store, 1);
+                    }
+                    ctx.add_local(binding_name, bind_slot, field_type, arm_owns_payloads);
+                    if (arm_owns_payloads) {
+                        llvm_register_local_drops(ctx, binding_name, bind_slot, field_type, true, expr.span);
+                    } else {
+                        ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
+                    }
                     binding_index += 1;
                 }
                 payload_types.drop();
@@ -5389,13 +5626,11 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                         if (match_body_diverges(ctx, &body_stmt)) {
                             LLVMBuildUnreachable(ctx.builder);
                         } else if (void_match) {
-                            // As for a value arm: moving one payload cleared
-                            // the scrutinee, so the bindings it left drop here.
-                            if (arm.pattern == MatchPatternKind.Variant) {
-                                llvm_drop_unmoved_payloads(ctx, expr.inner0,
-                                                           (i64)arm.bindings_count);
+                            llvm_emit_defers_above(ctx, arm_defer_mark);
+                            llvm_emit_drops_above(ctx, arm_drop_mark);
+                            if (!ctx.is_terminated()) {
+                                LLVMBuildBr(ctx.builder, merge_bb);
                             }
-                            LLVMBuildBr(ctx.builder, merge_bb);
                         } else {
                             ctx.note_unresolved("match-value", "expression");
                             ctx.pop_scope();
@@ -5430,14 +5665,19 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMBuildStore(ctx.builder, arm_val, result_slot);
                 }
                 if (llvm_value_transfers_ownership(ctx, result_ty_id)) {
-                    llvm_clear_place_drops(ctx, arm.value_id);
+                    llvm_clear_copy_source(ctx, arm.value_id);
                 }
-                if (arm.pattern == MatchPatternKind.Variant) {
-                    llvm_drop_unmoved_payloads(ctx, expr.inner0, (i64)arm.bindings_count);
+                llvm_emit_defers_above(ctx, arm_defer_mark);
+                llvm_emit_drops_above(ctx, arm_drop_mark);
+                if (!ctx.is_terminated()) {
+                    LLVMBuildBr(ctx.builder, merge_bb);
                 }
-                LLVMBuildBr(ctx.builder, merge_bb);
             } else if (void_match) {
-                LLVMBuildBr(ctx.builder, merge_bb);
+                llvm_emit_defers_above(ctx, arm_defer_mark);
+                llvm_emit_drops_above(ctx, arm_drop_mark);
+                if (!ctx.is_terminated()) {
+                    LLVMBuildBr(ctx.builder, merge_bb);
+                }
             } else {
                 ctx.note_unresolved("match-value", "expression");
                 ctx.pop_scope();
@@ -5445,11 +5685,6 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             }
             ctx.pop_scope();
             LLVMPositionBuilderAtEnd(ctx.builder, next_bb);
-            if (arm.pattern == MatchPatternKind.Variant) {
-                llvm_pop_scrutinee_moves(ctx, (i64)arm.bindings_count);
-            } else if (arm.pattern == MatchPatternKind.Binding) {
-                llvm_pop_scrutinee_moves(ctx, 1);
-            }
             arm_index += 1;
         }
         LLVMBuildBr(ctx.builder, merge_bb);
@@ -6061,6 +6296,8 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             base.drop();
         }
 
+        LLVMOpaqueValue* owned_field = llvm_emit_indexed_owner_load(ctx, expr_id);
+        if (owned_field != (LLVMOpaqueValue*)0) { return owned_field; }
         LLVMOpaqueValue* field_ptr = llvm_emit_lvalue(ctx, expr_id);
         if (field_ptr == (LLVMOpaqueValue*)0) {
             return (LLVMOpaqueValue*)0;
@@ -6112,6 +6349,8 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             ctx.pool.exprs.push(move method_call);
             return llvm_emit_expr(ctx, (u32)(ctx.pool.exprs.len() - 1));
         }
+        LLVMOpaqueValue* owned_element = llvm_emit_indexed_owner_load(ctx, expr_id);
+        if (owned_element != (LLVMOpaqueValue*)0) { return owned_element; }
         LLVMOpaqueValue* elem_ptr = llvm_emit_lvalue(ctx, expr_id);
         if (elem_ptr != (LLVMOpaqueValue*)0) {
             if (LLVMGetTypeKind(LLVMTypeOf(elem_ptr)) != (u32)12) {

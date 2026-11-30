@@ -533,6 +533,105 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(Some((owner.clone(), place.node)))
     }
 
+    /// True when a field/index chain selects an inline array element at a
+    /// computed index, which the static owner plan has no node for.
+    fn selects_computed_array_element(&mut self, expression: &ast::Expression) -> bool {
+        let mut current = expression;
+        loop {
+            match current.kind.as_ref() {
+                ast::ExpressionKind::FieldAccess { object, .. } => current = object,
+                ast::ExpressionKind::Index { object, index } => {
+                    match self.resolve_receiver_type(object).map(|ty| *ty.kind) {
+                        Some(ast::TypeKind::Array(_)) => {
+                            if !matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_)) {
+                                return true;
+                            }
+                        }
+                        // A tuple element is a fixed projection of its base.
+                        Some(ast::TypeKind::Tuple(_)) => {}
+                        // A custom or pointer index lowers through its own path.
+                        _ => return false,
+                    }
+                    current = object;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Loads an owning value reached through an inline array element at a
+    /// computed index (`items[i]` or `items[i].slot`) and records its runtime
+    /// owner state, so consuming this read releases only that place.
+    pub(crate) fn load_indexed_owner(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> CodegenResult<Option<inkwell::values::BasicValueEnum<'ctx>>> {
+        if !self.selects_computed_array_element(expression)
+            || self.owner_place(expression)?.is_some()
+        {
+            return Ok(None);
+        }
+        let Some(function) = self.current_fn else {
+            return Ok(None);
+        };
+        // Decide before resolving the place: resolving evaluates the index,
+        // so every path after it must use this load.
+        let Some(value_ty) = self.resolve_argument_type(expression) else {
+            return Ok(None);
+        };
+        if !self.type_needs_drop_glue(&value_ty, &mut Vec::new())? {
+            return Ok(None);
+        }
+        let place = self.resolve_lvalue_place(expression)?;
+        let value_type = self.lower_basic_type(&place.ty)?;
+        let value = if self.lvalue_is_volatile(expression) {
+            self.emit_volatile_load(value_type, place.ptr, "indexed.owner.value")?
+        } else {
+            self.load_value(value_type, place.ptr, "indexed.owner.value")
+                .map_err(|e| CodegenError::with_span(e.to_string(), expression.span))?
+        };
+        let Some(state) = place.state else {
+            return Ok(Some(value));
+        };
+        if place.raw || state == self.initialized_reference_state() {
+            return Ok(Some(value));
+        }
+        let slot = self.create_entry_alloca(
+            function,
+            "indexed.owner.state",
+            self.context.ptr_type(AddressSpace::default()).into(),
+        )?;
+        self.builder.build_store(slot, state).map_err(builder_error)?;
+        self.indexed_owner_states
+            .insert((expression.span.into(), function), (slot, place.ty));
+        Ok(Some(value))
+    }
+
+    /// Releases the place a read recorded with `load_indexed_owner`. Returns
+    /// false when `expression` recorded none.
+    pub(crate) fn release_indexed_owner(
+        &mut self,
+        expression: &ast::Expression,
+    ) -> CodegenResult<bool> {
+        let Some(function) = self.current_fn else {
+            return Ok(false);
+        };
+        let Some((slot, ty)) = self
+            .indexed_owner_states
+            .get(&(expression.span.into(), function))
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let state = self
+            .builder
+            .build_load(self.context.ptr_type(AddressSpace::default()), slot, "indexed.owner.state")
+            .map_err(builder_error)?
+            .into_pointer_value();
+        self.move_borrowed_place(slot, &ty, state, expression.span)?;
+        Ok(true)
+    }
+
     pub(crate) fn transition_owner_expr(
         &mut self,
         expression: &ast::Expression,
@@ -620,6 +719,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expression: &ast::Expression,
     ) -> CodegenResult<()> {
+        if self.release_indexed_owner(expression)? {
+            return Ok(());
+        }
         if !self.records_move(expression) {
             self.release_rvalue_field(expression)?;
             return Ok(());
@@ -683,7 +785,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Sets `node`'s subtree to fully (un)initialized and refreshes the
     /// summaries of its ancestors, including ancestors in a caller's tree.
-    fn emit_owner_transition(
+    pub(crate) fn emit_owner_transition(
         &mut self,
         node: PointerValue<'ctx>,
         initialized: bool,
