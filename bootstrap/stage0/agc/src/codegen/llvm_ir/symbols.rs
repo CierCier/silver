@@ -1964,6 +1964,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 operator: ast::UnaryOperator::Dereference,
                 ..
             } => self.resolve_argument_type(expr),
+            ast::ExpressionKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => self
+                .resolve_receiver_type(then_expr)
+                .or_else(|| self.resolve_receiver_type(else_expr)),
             ast::ExpressionKind::Reference {
                 is_mutable,
                 expression,

@@ -1659,7 +1659,7 @@ class NativeLsp(unittest.TestCase):
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
                  "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
                  " lock state as value { match value {\n  Full(text): { String c = String.from_str(\"c\");"
-                 " Bin other = Bin.Full(move c);\n   String r = match other { Full(text): text, Empty: String.new() };"
+                 " Bin other = Bin.Full(move c);\n   String r = match other { Full(move text): text, Empty: String.new() };"
                  " r.drop(); },\n  Empty: consume(String.new()) }; }\n return 0;\n}\n", []),
                 # An inner integer match's binding shadows the locked payload.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\ni64 main() {\n"

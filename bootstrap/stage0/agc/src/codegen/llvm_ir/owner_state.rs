@@ -683,7 +683,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Sets `node`'s subtree to fully (un)initialized and refreshes the
     /// summaries of its ancestors, including ancestors in a caller's tree.
-    fn emit_owner_transition(
+    pub(crate) fn emit_owner_transition(
         &mut self,
         node: PointerValue<'ctx>,
         initialized: bool,

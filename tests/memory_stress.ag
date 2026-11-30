@@ -1105,6 +1105,12 @@ struct LeafHolder {
     Optional<OwnedLeaf> slot;
 }
 
+#[packed]
+struct PackedLeafHolder {
+    u8 pad;
+    Optional<OwnedLeaf> slot;
+}
+
 LeafHolder make_leaf_holder(i32 guard_id, i64 guard_size, i32 slot_id, i64 slot_size) {
     LeafHolder holder;
     holder.guard = OwnedLeaf.new(guard_id, guard_size);
@@ -1192,7 +1198,7 @@ void stress_match_move_ownership() {
         bool take = leaf_drop_count == 0;
         OwnedLeaf fallback = OwnedLeaf.new(89, 11);
         OwnedLeaf res = match slot {
-            Some(move leaf): take ? move leaf : move fallback,
+            Some(move leaf): take ? leaf : fallback,
             None: OwnedLeaf.new(90, 13),
         };
         assert_eq_i32(leaf_drop_count, 0, "yielding move binding via true ternary keeps it live");
@@ -1280,6 +1286,88 @@ void stress_match_move_ownership() {
     }
     assert_eq_i32(leaf_drop_count, 2, "temp struct field match drops moved field and sibling guard once");
     assert_eq_i64(leaf_bytes_freed, 15, "temp struct field match frees moved field and sibling guard once");
+
+    // 11. Transferring a `move` binding into a local drops before enclosing code continues.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(106, 6));
+        match slot {
+            Some(move leaf): { OwnedLeaf taken = leaf; assert_eq_i32(taken.id, 106, "arm local sees moved payload"); },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "moved arm local drops before enclosing scope exits");
+        assert_eq_i64(leaf_bytes_freed, 6, "moved arm local frees payload before enclosing scope exits");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "moved-from slot does not drop again on scope exit");
+
+    // 12. Non-moving arm over a temporary scrutinee still cleans up temporary payloads.
+    reset_owner_counters();
+    {
+        i32 borrowed_id = match make_leaf_twin(107, 108) {
+            Both(left, right): left.id,
+            Neither: 0,
+        };
+        assert_eq_i32(borrowed_id, 107, "non-moving temporary match reads payload before drop");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "non-moving temporary match drops both temporary payloads");
+    assert_eq_i64(leaf_bytes_freed, 3, "non-moving temporary match frees both temporary payloads");
+
+    // 13. Ternary scrutinees release only the runtime-selected branch without double drop.
+    reset_owner_counters();
+    {
+        bool take_left = true;
+        Optional<OwnedLeaf> slot_a = Optional<OwnedLeaf>.Some(OwnedLeaf.new(109, 4));
+        Optional<OwnedLeaf> slot_b = Optional<OwnedLeaf>.Some(OwnedLeaf.new(110, 5));
+        i32 picked = match (take_left ? slot_a : slot_b) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 109, "ternary move match reads selected branch");
+        assert_eq_i32(leaf_drop_count, 1, "ternary move arm drops moved branch before scope exit");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary move match drops unselected branch once on exit");
+    assert_eq_i64(leaf_bytes_freed, 9, "ternary move match frees both branches once");
+
+    reset_owner_counters();
+    {
+        bool take_temp = leaf_drop_count == 0;
+        Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(111, 8));
+        i32 borrowed_true = match (take_temp ? some_owned_leaf(112, 7) : fallback_slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(borrowed_true, 112, "mixed ternary match reads temporary branch");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "mixed ternary true path drops temp and untaken slot once");
+    assert_eq_i64(leaf_bytes_freed, 15, "mixed ternary true path frees both once");
+
+    reset_owner_counters();
+    {
+        bool take_temp = leaf_drop_count != 0;
+        Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(113, 8));
+        i32 borrowed_false = match (take_temp ? some_owned_leaf(114, 7) : fallback_slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(borrowed_false, 113, "mixed ternary match reads place branch");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "mixed ternary false path drops selected slot once");
+    assert_eq_i64(leaf_bytes_freed, 8, "mixed ternary false path frees selected slot once");
+
+    // 14. Packed struct field scrutinee safely moves out of unaligned storage.
+    reset_owner_counters();
+    {
+        PackedLeafHolder holder;
+        holder.pad = (u8)1;
+        holder.slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(115, 9));
+        i32 packed_id = match holder.slot {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(packed_id, 115, "packed field move match reads payload");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "packed field move match drops payload once");
+    assert_eq_i64(leaf_bytes_freed, 9, "packed field move match frees payload once");
 }
 
 i32 main() {

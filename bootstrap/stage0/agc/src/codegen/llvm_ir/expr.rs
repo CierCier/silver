@@ -25,6 +25,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// place, the value is loaded from that place, which is also returned
     /// (address, type and owner state) so the arm releases the slots it read
     /// instead of evaluating the place, and any index call in it, again.
+    /// Non-place owning scrutinees are spilled into a temporary whose root
+    /// owner node is returned so non-moving paths still drop them cleanly.
     #[allow(clippy::type_complexity)]
     pub(crate) fn emit_match_scrutinee(
         &mut self,
@@ -33,6 +35,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<(
         BasicValueEnum<'ctx>,
         Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        Option<PointerValue<'ctx>>,
     )> {
         let moves = arms.iter().any(|arm| {
             matches!(&arm.pattern.kind, ast::PatternKind::Enum { data: Some(data), .. }
@@ -59,9 +62,56 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     CodegenError::with_span(format!("load match scrutinee: {e}"), expression.span)
                 })?
             };
-            return Ok((value, Some((place.ptr, place.ty, place.state))));
+            return Ok((value, Some((place.ptr, place.ty, place.state)), None));
         }
-        Ok((self.emit_expression_value(expression)?, None))
+        let value = self.emit_expression_value(expression)?;
+        let scrutinee_ty = self
+            .resolve_argument_type(expression)
+            .unwrap_or_else(|| self.infer_ast_type_from_value(&value, &expression.span));
+        let temp_state = if !Self::is_named_place(expression)
+            && !Self::is_rvalue_field_place(expression)
+            && self.type_needs_drop_glue(&scrutinee_ty, &mut Vec::new())?
+        {
+            self.spill_owned_value(value, &scrutinee_ty, expression.span)?.1
+        } else {
+            None
+        };
+        Ok((value, None, temp_state))
+    }
+
+    pub(crate) fn release_match_scrutinee_ownership(
+        &mut self,
+        expression: &ast::Expression,
+        arm_moves_payloads: bool,
+        scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        scrutinee_temp: Option<PointerValue<'ctx>>,
+    ) -> CodegenResult<()> {
+        if !arm_moves_payloads {
+            return Ok(());
+        }
+        if let Some((ptr, ty, state)) = scrutinee_addr {
+            if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref()
+                && let Some(var) = self.lookup_variable(&ident.name)
+                && let Some(flag) = var.drop_flag
+            {
+                self.builder
+                    .build_store(flag, self.context.bool_type().const_int(0, false))
+                    .map_err(|e| CodegenError::new(format!("clear moved-out flag: {e}")))?;
+            }
+            if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
+                self.clear_field_flags(&ident.name)?;
+            } else if let Some((root_name, path)) = self.lvalue_root_and_path(expression) {
+                // A field enum's owner must not drop the payloads the arm now owns.
+                self.clear_field_flags_for_path(&root_name, &path)?;
+            } else if let Some(state) = state {
+                // An element at a computed index releases its owner node,
+                // as `move items[i]` does.
+                self.move_borrowed_place(*ptr, ty, *state, expression.span)?;
+            }
+        } else if let Some(temp_state) = scrutinee_temp {
+            self.emit_owner_transition(temp_state, false)?;
+        }
+        Ok(())
     }
 
     /// A field path whose root is a call result, such as
@@ -3354,7 +3404,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self
             .current_fn
             .ok_or_else(|| CodegenError::new("no active function for match expression"))?;
-        let (scrutinee, scrutinee_addr) = self.emit_match_scrutinee(expression, arms)?;
+        let (scrutinee, scrutinee_addr, scrutinee_temp) =
+            self.emit_match_scrutinee(expression, arms)?;
         let end_bb = self.context.append_basic_block(function, "match.expr.end");
         let mut cond_bb = self
             .builder
@@ -3599,47 +3650,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 } else {
                                     None
                                 };
-                                if orig_ptr.is_some() {
-                                    // The extracted payload is no
-                                    // longer owned by the enum: clear
-                                    // its drop flag so the scope-exit
-                                    // cascade skips it.
-                                    if let ast::ExpressionKind::Identifier(ident) =
-                                        expression.kind.as_ref()
-                                        && let Some(var) = self.lookup_variable(&ident.name)
-                                        && let Some(flag) = var.drop_flag
-                                    {
-                                        self.builder
-                                            .build_store(
-                                                flag,
-                                                self.context
-                                                    .bool_type()
-                                                    .const_int(0, false),
-                                            )
-                                            .map_err(|e| {
-                                                CodegenError::new(format!(
-                                                    "clear moved-out flag: {e}"
-                                                ))
-                                            })?;
-                                    }
-                                    if let ast::ExpressionKind::Identifier(ident) =
-                                        expression.kind.as_ref()
-                                    {
-                                        self.clear_field_flags(&ident.name)?;
-                                    } else if let Some((root_name, path)) =
-                                        self.lvalue_root_and_path(expression)
-                                    {
-                                        // A field enum's owner must not
-                                        // drop the payloads the arm now owns.
-                                        self.clear_field_flags_for_path(&root_name, &path)?;
-                                    } else {
-                                        // An element at a computed index releases its owner node,
-                                        // as `move items[i]` does.
-                                        if let Some((ptr, ty, Some(state))) = &scrutinee_addr {
-                                            self.move_borrowed_place(*ptr, ty, *state, expression.span)?;
-                                        }
-                                    }
-                                }
+                                self.release_match_scrutinee_ownership(
+                                    expression,
+                                    any_move,
+                                    &scrutinee_addr,
+                                    scrutinee_temp,
+                                )?;
                                 for (i, concrete_pt) in concrete_payload.iter().enumerate() {
                                     let llvm_ty = self.lower_basic_type(concrete_pt)?;
                                     let byte_offset = offsets[i];

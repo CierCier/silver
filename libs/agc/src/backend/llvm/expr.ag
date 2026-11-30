@@ -1166,6 +1166,52 @@ bool llvm_place_indexes_array(LlvmContext* ctx, u32 expr_id) {
     return false;
 }
 
+/// Returns true when evaluating `expr_id` as a match scrutinee can produce
+/// an rvalue whose ownership is not already held by another local or temp.
+bool llvm_match_scrutinee_may_produce_temp(LlvmContext* ctx, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Ternary) {
+        return llvm_match_scrutinee_may_produce_temp(ctx, expr.inner1)
+            || llvm_match_scrutinee_may_produce_temp(ctx, expr.aux);
+    }
+    return expr.kind == ExprKind.Call || expr.kind == ExprKind.MethodCall
+        || expr.kind == ExprKind.StructLit || expr.kind == ExprKind.ArrayLit
+        || expr.kind == ExprKind.Block || expr.kind == ExprKind.Match
+        || expr.kind == ExprKind.UnwrapOr || expr.kind == ExprKind.Move
+        || expr.kind == ExprKind.Wait || expr.kind == ExprKind.Slice
+        || expr.kind == ExprKind.Cast;
+}
+
+/// Arms `temp_name_id` on paths where a match scrutinee produced a fresh
+/// temporary value, leaving place-backed ternary branches owned by their place.
+void llvm_mark_match_scrutinee_temp_live(LlvmContext* ctx, u32 expr_id, u32 temp_name_id) {
+    if (expr_id == 0 || temp_name_id == 0 || ctx.is_terminated()) { return; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Ternary) {
+        i64 i = ctx.ternary_conditions.len() - 1;
+        while (i >= 0 && ctx.ternary_conditions.get(i).expr_id != expr_id) { i -= 1; }
+        if (i < 0) { return; }
+        LLVMOpaqueValue* condition = LLVMBuildLoad2(ctx.builder, LLVMInt1TypeInContext(ctx.ctx),
+            ctx.ternary_conditions.get(i).slot, "match_temp_cond");
+        LLVMOpaqueBasicBlock* then_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_then");
+        LLVMOpaqueBasicBlock* else_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_else");
+        LLVMOpaqueBasicBlock* done_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_temp_done");
+        LLVMBuildCondBr(ctx.builder, condition, then_bb, else_bb);
+        LLVMPositionBuilderAtEnd(ctx.builder, then_bb);
+        llvm_mark_match_scrutinee_temp_live(ctx, expr.inner1, temp_name_id);
+        if (!ctx.is_terminated()) { LLVMBuildBr(ctx.builder, done_bb); }
+        LLVMPositionBuilderAtEnd(ctx.builder, else_bb);
+        llvm_mark_match_scrutinee_temp_live(ctx, expr.aux, temp_name_id);
+        if (!ctx.is_terminated()) { LLVMBuildBr(ctx.builder, done_bb); }
+        LLVMPositionBuilderAtEnd(ctx.builder, done_bb);
+        return;
+    }
+    if (llvm_match_scrutinee_may_produce_temp(ctx, expr_id)) {
+        llvm_set_local_drop_live(ctx, temp_name_id, true);
+    }
+}
+
 /// Returns true when a field access may be unaligned (through a packed
 /// struct), so loads and stores must use alignment 1.
 bool llvm_expr_may_be_unaligned(LlvmContext* ctx, u32 expr_id) {
@@ -5114,6 +5160,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     mono_ensure_child_layouts(ctx, place_ty_id, &ctx.generic_layout_ids);
                     LLVMOpaqueType* place_ty = llvm_lower_type(ctx.ctx, ctx.types, place_ty_id);
                     scrut_val = LLVMBuildLoad2(ctx.builder, place_ty, scrut_place.data, "match_scrut_place");
+                    if (llvm_expr_may_be_unaligned(ctx, expr.inner0)) {
+                        LLVMSetAlignment(scrut_val, 1);
+                    }
                 }
             }
         }
@@ -5197,8 +5246,17 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             result_slot = LLVMBuildAlloca(ctx.builder, result_ty, "match_res");
         }
         LLVMOpaqueType* scrut_ty = llvm_lower_type(ctx.ctx, ctx.types, scrut_ty_id);
-        LLVMOpaqueValue* scrut_slot = LLVMBuildAlloca(ctx.builder, scrut_ty, "match_scrut");
+        LLVMOpaqueValue* scrut_slot = llvm_entry_alloca(ctx, scrut_ty, "match_scrut");
         LLVMBuildStore(ctx.builder, scrut_val, scrut_slot);
+        u32 scrut_temp_name = 0;
+        if (llvm_match_scrutinee_may_produce_temp(ctx, expr.inner0)
+            && llvm_value_transfers_ownership(ctx, scrut_ty_id)) {
+            // An unowned temporary scrutinee drops at enclosing block exit
+            // unless a `move` arm claims its payloads.
+            scrut_temp_name = llvm_add_unlive_temporary_local(
+                ctx, scrut_slot, scrut_ty_id, 0, expr.span);
+            llvm_mark_match_scrutinee_temp_live(ctx, expr.inner0, scrut_temp_name);
+        }
         // A guard that runs may write a local scrutinee, so a later arm
         // re-reads the copy from the local instead of testing and binding
         // payloads the write already replaced.
@@ -5379,12 +5437,18 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 bool scrut_transfers = arm_owns_payloads
                     && llvm_value_transfers_ownership(ctx, scrut_ty_id);
                 if (arm_owns_payloads) {
+                    if (scrut_temp_name != 0) {
+                        llvm_set_local_drop_live(ctx, scrut_temp_name, false);
+                    }
                     // Release the scrutinee before pushing arm bindings, which
                     // may shadow the scrutinee variable name. Array elements use
                     // `scrut_place.node` below because `llvm_clear_place_drops`
-                    // clears the whole array when an index is non-constant.
-                    if (!llvm_place_has_borrow(ctx, expr.inner0)
-                        && !llvm_place_indexes_array(ctx, expr.inner0)) {
+                    // clears the whole array when an index is non-constant;
+                    // ternaries clear whichever branch produced the value.
+                    if (ctx.pool.get_expr(expr.inner0).kind == ExprKind.Ternary) {
+                        llvm_clear_copy_source(ctx, expr.inner0);
+                    } else if (!llvm_place_has_borrow(ctx, expr.inner0)
+                               && !llvm_place_indexes_array(ctx, expr.inner0)) {
                         llvm_clear_place_drops(ctx, expr.inner0);
                     }
                     if (scrut_transfers && scrut_place.node != (LLVMOpaqueValue*)0) {

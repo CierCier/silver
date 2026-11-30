@@ -1238,7 +1238,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self
             .current_fn
             .ok_or_else(|| CodegenError::new("no active function for match expression"))?;
-        let (scrutinee, scrutinee_addr) = self.emit_match_scrutinee(expression, arms)?;
+        let (scrutinee, scrutinee_addr, scrutinee_temp) =
+            self.emit_match_scrutinee(expression, arms)?;
         let end_bb = self.context.append_basic_block(function, "match.end");
         let mut cond_bb = self
             .builder
@@ -1466,43 +1467,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 } else {
                                     None
                                 };
-                                if orig_ptr.is_some() {
-                                    if let ast::ExpressionKind::Identifier(ident) =
-                                        expression.kind.as_ref()
-                                        && let Some(var) = self.lookup_variable(&ident.name)
-                                        && let Some(flag) = var.drop_flag
-                                    {
-                                        self.builder
-                                            .build_store(
-                                                flag,
-                                                self.context
-                                                    .bool_type()
-                                                    .const_int(0, false),
-                                            )
-                                            .map_err(|e| {
-                                                CodegenError::new(format!(
-                                                    "clear moved-out flag: {e}"
-                                                ))
-                                            })?;
-                                    }
-                                    if let ast::ExpressionKind::Identifier(ident) =
-                                        expression.kind.as_ref()
-                                    {
-                                        self.clear_field_flags(&ident.name)?;
-                                    } else if let Some((root_name, path)) =
-                                        self.lvalue_root_and_path(expression)
-                                    {
-                                        // A field enum's owner must not
-                                        // drop the payloads the arm now owns.
-                                        self.clear_field_flags_for_path(&root_name, &path)?;
-                                    } else {
-                                        // An element at a computed index releases its owner node,
-                                        // as `move items[i]` does.
-                                        if let Some((ptr, ty, Some(state))) = &scrutinee_addr {
-                                            self.move_borrowed_place(*ptr, ty, *state, expression.span)?;
-                                        }
-                                    }
-                                }
+                                self.release_match_scrutinee_ownership(
+                                    expression,
+                                    any_move,
+                                    &scrutinee_addr,
+                                    scrutinee_temp,
+                                )?;
                                 for (i, concrete_pt) in concrete_payload.iter().enumerate() {
                                     let llvm_ty = self.lower_basic_type(concrete_pt)?;
                                     let byte_offset = offsets[i];

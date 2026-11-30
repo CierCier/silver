@@ -555,8 +555,23 @@ LLVMOpaqueValue* llvm_emit_tracked_drop_in_place(LlvmContext* ctx, u32 elem_type
     return LLVMConstInt(i64_ty, 0, 0);
 }
 
-/// Does any enum payload contain a value that needs drop tracking?
-bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) {
+bool llvm_type_list_contains(Vec<u32>* types, u32 type_id) {
+    i64 i = 0;
+    while (i < types.len()) {
+        if (types.get(i) == type_id) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+bool llvm_enum_needs_payload_drop_inner(LlvmContext* ctx, u32 type_id, str enum_name,
+                                        Vec<u32>* active, Vec<u32>* visited_false) {
+    u32 resolved = ctx.types.resolve_subst(type_id);
+    if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
+    if (llvm_type_list_contains(visited_false, resolved)
+        || llvm_type_list_contains(active, resolved)) {
+        return false;
+    }
     Vec<SyntaxNode*> variant_names = Vec<SyntaxNode*>.new();
     Vec<i64> variant_tags = Vec<i64>.new();
     Vec<i64> variant_arities = Vec<i64>.new();
@@ -565,19 +580,21 @@ bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) 
         variant_names.drop();
         variant_tags.drop();
         variant_arities.drop();
+        visited_false.push(resolved);
         return false;
     }
     enum_each_variant(enum_item, &variant_names, &variant_tags, &variant_arities);
+    active.push(resolved);
     bool needed = false;
     i64 vi = 0;
     while (vi < variant_names.len() && !needed) {
         Vec<u32> payload_types = Vec<u32>.new();
-        mono_enum_payload_types(ctx, type_id, variant_names.get(vi).text, &payload_types);
+        mono_enum_payload_types(ctx, resolved, variant_names.get(vi).text, &payload_types);
         i64 pi = 0;
         while (pi < payload_types.len() && !needed) {
             u32 payload_ty = payload_types.get(pi);
             if (payload_ty != TYPE_UNKNOWN && payload_ty != 0
-                && llvm_value_transfers_ownership(ctx, payload_ty)) {
+                && llvm_value_transfers_ownership_inner(ctx, payload_ty, active, visited_false)) {
                 needed = true;
             }
             pi += 1;
@@ -585,9 +602,21 @@ bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) 
         payload_types.drop();
         vi += 1;
     }
+    active.pop();
     variant_names.drop();
     variant_tags.drop();
     variant_arities.drop();
+    if (!needed) { visited_false.push(resolved); }
+    return needed;
+}
+
+/// Does any enum payload contain a value that needs drop tracking?
+bool llvm_enum_needs_payload_drop(LlvmContext* ctx, u32 type_id, str enum_name) {
+    Vec<u32> active = Vec<u32>.new();
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool needed = llvm_enum_needs_payload_drop_inner(ctx, type_id, enum_name, &active, &visited_false);
+    visited_false.drop();
+    active.drop();
     return needed;
 }
 
@@ -1113,7 +1142,8 @@ u32 llvm_place_root_name(LlvmContext* ctx, u32 expr_id) {
 /// Is `type_id` an enum whose payloads need a drop? Cleanup drops such a
 /// value through its payloads, which the tracking predicate does not look into
 /// for enums.
-bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
+bool llvm_enum_type_owns_payloads_inner(LlvmContext* ctx, u32 type_id,
+                                        Vec<u32>* active, Vec<u32>* visited_false) {
     u32 resolved = ctx.types.resolve_subst(type_id);
     if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
     TypeEntry* entry = ctx.types.get(resolved);
@@ -1121,8 +1151,20 @@ bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
     str enum_name = ctx.types.names.get(entry.name_id);
     SyntaxNode* enum_item = find_enum_item(ctx.root, enum_name);
     if (enum_item == (SyntaxNode*)0) { return false; }
-    if (entry.count == 0 && llvm_item_is_generic_enum(enum_item)) { return false; }
-    return llvm_enum_needs_payload_drop(ctx, resolved, enum_name);
+    if (entry.count == 0 && llvm_item_is_generic_enum(enum_item)) {
+        if (!llvm_type_list_contains(visited_false, resolved)) { visited_false.push(resolved); }
+        return false;
+    }
+    return llvm_enum_needs_payload_drop_inner(ctx, resolved, enum_name, active, visited_false);
+}
+
+bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
+    Vec<u32> active = Vec<u32>.new();
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool owns = llvm_enum_type_owns_payloads_inner(ctx, type_id, &active, &visited_false);
+    visited_false.drop();
+    active.drop();
+    return owns;
 }
 
 /// Does moving a value of `type_id` move a drop with it? Either drop
@@ -1130,55 +1172,66 @@ bool llvm_enum_type_owns_payloads(LlvmContext* ctx, u32 type_id) {
 /// it is an array, tuple, or struct that holds such an enum inline.
 bool llvm_value_transfers_ownership(LlvmContext* ctx, u32 type_id) {
     Vec<u32> active = Vec<u32>.new();
-    bool owns = llvm_value_transfers_ownership_inner(ctx, type_id, &active);
+    Vec<u32> visited_false = Vec<u32>.new();
+    bool owns = llvm_value_transfers_ownership_inner(ctx, type_id, &active, &visited_false);
+    visited_false.drop();
     active.drop();
     return owns;
 }
 
-bool llvm_value_transfers_ownership_inner(LlvmContext* ctx, u32 type_id, Vec<u32>* active) {
-    if (llvm_type_needs_tracking(ctx, type_id) || llvm_enum_type_owns_payloads(ctx, type_id)) {
-        return true;
-    }
+bool llvm_value_transfers_ownership_inner(LlvmContext* ctx, u32 type_id,
+                                          Vec<u32>* active, Vec<u32>* visited_false) {
     u32 resolved = ctx.types.resolve_subst(type_id);
     if (resolved == TYPE_UNKNOWN || resolved == 0) { return false; }
+    if (llvm_type_list_contains(visited_false, resolved)) { return false; }
+    if (llvm_type_needs_tracking(ctx, resolved)) { return true; }
+    if (llvm_type_list_contains(active, resolved)) { return false; }
     TypeEntry* entry = ctx.types.get(resolved);
     if (entry.kind == TypeKind.Array) {
-        return entry.count > 0 && llvm_value_transfers_ownership_inner(ctx, entry.inner, active);
+        bool owns = entry.count > 0
+            && llvm_value_transfers_ownership_inner(ctx, entry.inner, active, visited_false);
+        if (!owns) { visited_false.push(resolved); }
+        return owns;
     }
     if (entry.kind == TypeKind.Tuple) {
         i64 i = 0;
         while (i < entry.count) {
             if (llvm_value_transfers_ownership_inner(ctx,
-                    ctx.types.type_args.get(entry.inner + (u32)i), active)) {
+                    ctx.types.type_args.get(entry.inner + (u32)i), active, visited_false)) {
                 return true;
             }
             i += 1;
         }
+        visited_false.push(resolved);
         return false;
     }
-    if (entry.kind != TypeKind.Named) { return false; }
+    if (entry.kind != TypeKind.Named) {
+        visited_false.push(resolved);
+        return false;
+    }
     str type_name = ctx.types.names.get(entry.name_id);
-    if (find_enum_item(ctx.root, type_name) != (SyntaxNode*)0) { return false; }
-    i64 ai = 0;
-    while (ai < active.len()) {
-        if (active.get(ai) == resolved) { return false; }
-        ai += 1;
+    if (find_enum_item(ctx.root, type_name) != (SyntaxNode*)0) {
+        return llvm_enum_type_owns_payloads_inner(ctx, resolved, active, visited_false);
     }
     LlvmStructDef* def = ctx.find_struct_by_str(type_name);
-    if (def == (LlvmStructDef*)0) { return false; }
+    if (def == (LlvmStructDef*)0) {
+        visited_false.push(resolved);
+        return false;
+    }
     active.push(resolved);
     i64 i = 0;
     while (i < def.fields.len()) {
         LlvmFieldInfo* field = def.fields.get_ptr(i);
         u32 field_ty = mono_resolve_struct_field_type(ctx, resolved, field.type_id);
         if (field_ty != TYPE_UNKNOWN && field_ty != 0
-            && llvm_value_transfers_ownership_inner(ctx, field_ty, active)) {
+            && llvm_value_transfers_ownership_inner(ctx, field_ty, active, visited_false)) {
             active.pop();
             return true;
         }
         i += 1;
     }
     active.pop();
+    visited_false.push(resolved);
     return false;
 }
 

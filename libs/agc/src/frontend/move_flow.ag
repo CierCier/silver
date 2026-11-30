@@ -1019,33 +1019,43 @@ impl MoveFlow {
                                unknown_element, id, expr.span);
                 return;
             }
+            bool borrowed_move = false;
+            if (use == FlowUse.Consume && expr.inferred_type != TYPE_UNKNOWN
+                && !self.is_copy(expr.inferred_type)) {
+                u32 borrowed = self.borrowed_payload_root(id);
+                if (borrowed != 0) {
+                    self.report(expr.span,
+                                cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed)));
+                    borrowed_move = true;
+                }
+            }
             if (expr.kind == ExprKind.Field) {
                 // Moving an owned field out of a container element moves out
                 // of that element, which the Index case below rejects.
                 ExprKind base = self.pool.get_expr(expr.inner0).kind;
-                bool owned_field = use == FlowUse.Consume && expr.inferred_type != TYPE_UNKNOWN
+                bool owned_field = !borrowed_move && use == FlowUse.Consume
+                    && expr.inferred_type != TYPE_UNKNOWN
                     && !self.is_copy(expr.inferred_type)
                     && (base == ExprKind.Field || base == ExprKind.Index);
                 self.walk_expr(state, expr.inner0, owned_field || use == FlowUse.BorrowMut ? use : FlowUse.Read);
             } else if (expr.kind == ExprKind.Index) {
                 self.walk_expr(state, expr.inner0, FlowUse.Read);
                 self.walk_expr(state, expr.inner1, FlowUse.Read);
-                if (use == FlowUse.Consume) { self.check_element_move(expr); }
+                if (use == FlowUse.Consume && !borrowed_move) { self.check_element_move(expr); }
             }
             return;
         }
         if (expr.kind == ExprKind.Move) {
-            u32 borrowed = 0;
             if (expr.inner0 != 0) {
-                u32 moved_type = self.pool.get_expr(expr.inner0).inferred_type;
-                if (moved_type != TYPE_UNKNOWN && !self.is_copy(moved_type)) {
-                    borrowed = self.borrowed_payload_root(expr.inner0);
+                self.walk_expr(state, expr.inner0, FlowUse.Consume);
+            } else if (expr.aux != 0) {
+                i64 index = self.lookup_local_index(expr.aux);
+                if (index >= 0 && self.locals.get(index).borrowed_payload
+                    && (expr.inferred_type == TYPE_UNKNOWN || !self.is_copy(expr.inferred_type))) {
+                    self.report(expr.span,
+                                cannot_move_out_of_borrowed_payload(self.symbols.names.get(expr.aux)));
                 }
             }
-            if (borrowed != 0) {
-                self.report(expr.span, cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed)));
-            }
-            self.walk_expr(state, expr.inner0, FlowUse.Consume);
         } else if (expr.kind == ExprKind.Unary) {
             if (expr.aux == (u32)TokenKind.BitwiseAnd) {
                 TypeEntry* reference = self.types.get(self.types.resolve_subst(expr.inferred_type));
@@ -1215,6 +1225,9 @@ impl MoveFlow {
         self.walk_expr(state, expr.inner0, FlowUse.Read);
         bool unknown_element = false;
         i64 scrutinee = self.resolve(expr.inner0, true, &unknown_element);
+        // Capture the outer scrutinee's borrowed root before any arm bindings
+        // can shadow that local name.
+        u32 borrowed_scrutinee = self.borrowed_payload_root(expr.inner0);
         FlowState merged = FlowState.new();
         i64 i = 0;
         while (i < (i64)expr.aux) {
@@ -1233,7 +1246,9 @@ impl MoveFlow {
                 FlowLocal local;
                 local.name_id = self.pool.arm_bindings.get((i64)slot);
                 local.place = -1;
-                local.borrowed_payload = !arm.moves_payload && arm.pattern == MatchPatternKind.Variant;
+                local.borrowed_payload = !arm.moves_payload
+                    && (arm.pattern == MatchPatternKind.Variant
+                        || arm.pattern == MatchPatternKind.Binding);
                 if (arm.moves_payload) { local.place = self.binding_place(slot, local.name_id); }
                 if (local.place >= 0) {
                     self.set_tree(state, local.place, FlowInit.Init, FlowCause.Declared, arm.span);
@@ -1248,12 +1263,9 @@ impl MoveFlow {
                 if (scrutinee >= 0) {
                     self.use_place(&branch, scrutinee, FlowUse.Consume, unknown_element,
                                    expr.inner0, self.pool.get_expr(expr.inner0).span);
-                } else if (branch.reachable) {
-                    u32 borrowed = self.borrowed_payload_root(expr.inner0);
-                    if (borrowed != 0) {
-                        self.report(self.pool.get_expr(expr.inner0).span,
-                                    cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed)));
-                    }
+                } else if (branch.reachable && borrowed_scrutinee != 0) {
+                    self.report(self.pool.get_expr(expr.inner0).span,
+                                cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed_scrutinee)));
                 }
             }
             if (arm.body_stmt_id != 0) {

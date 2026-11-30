@@ -203,12 +203,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ty: ast::Type,
     ) -> CodegenResult<ResolvedPlace<'ctx>> {
         let value = self.emit_expression_value(expression)?;
-        let function = self.current_fn.ok_or_else(|| CodegenError::new("reference argument outside a function"))?;
+        let (temp, state) = self.spill_owned_value(value, &ty, expression.span)?;
+        Ok(ResolvedPlace { ptr: temp, ty, state, raw: false })
+    }
+
+    /// Stores `value` into an entry alloca and registers block-exit cleanup,
+    /// returning `(slot, root_owner_node)` when `ty` needs drop glue.
+    pub(crate) fn spill_owned_value(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        ty: &ast::Type,
+        span: Span,
+    ) -> CodegenResult<(PointerValue<'ctx>, Option<PointerValue<'ctx>>)> {
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("reference argument outside a function"))?;
         let temp = self.create_entry_alloca(function, "argument.owner", value.get_type())?;
         self.store_value(temp, value).map_err(|e| CodegenError::new(e.to_string()))?;
         let name = format!("argument.owner.{}", self.temp_counter);
         self.temp_counter += 1;
-        if self.register_owner_state(&ast::Identifier { name: name.clone(), span: expression.span }, &ty, temp, true)? {
+        if self.register_owner_state(&ast::Identifier { name: name.clone(), span }, ty, temp, true)? {
             // The temporary may be built on only some paths, as in the right
             // operand of `&&`, so its block-exit cleanup is guarded by a flag
             // set here. Cleanup clears the owner state, so a loop that later
@@ -221,7 +235,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 entry.flag = Some(flag);
             }
         }
-        Ok(ResolvedPlace { ptr: temp, ty, state: self.owner_node_for_storage(temp), raw: false })
+        Ok((temp, self.owner_node_for_storage(temp)))
     }
 
     pub(crate) fn reference_state(
