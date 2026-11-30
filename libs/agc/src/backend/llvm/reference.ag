@@ -158,8 +158,13 @@ LLVMOpaqueValue* llvm_reference_child(LlvmContext* ctx, LLVMOpaqueValue* node,
     LLVMOpaqueValue* children = LLVMBuildLoad2(ctx.builder, ptr_type,
         LLVMBuildStructGEP2(ctx.builder, node_type, node, 1, "reference_children_slot"),
         "reference_children");
-    LLVMOpaqueValue* child = LLVMBuildGEP2(ctx.builder, node_type, children, &index, 1,
-                                          "reference_child");
+    LLVMOpaqueValue* element = LLVMBuildGEP2(ctx.builder, node_type, children, &index, 1,
+                                            "reference_child");
+    // A leaf (such as a collapsed array of Copy elements) has no children;
+    // its parts share its state.
+    LLVMOpaqueValue* leaf = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ,
+        children, LLVMConstNull(ptr_type), "reference_leaf");
+    LLVMOpaqueValue* child = LLVMBuildSelect(ctx.builder, leaf, node, element, "reference_part");
     LLVMBuildBr(ctx.builder, after);
     LLVMPositionBuilderAtEnd(ctx.builder, after);
     LLVMOpaqueValue* result = LLVMBuildPhi(ctx.builder, ptr_type, "reference_projected_node");

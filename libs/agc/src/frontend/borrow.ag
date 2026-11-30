@@ -1280,6 +1280,14 @@ void borrow_collect_return_statuses(SyntaxNode* root, SyntaxTree* tree,
         }
         function = function.next_sibling;
     }
+    // Resolve every function's name once; call candidates are matched by
+    // name before their parameter lists are collected.
+    Vec<SyntaxNode*> function_names = Vec<SyntaxNode*>.with_capacity(statuses.len());
+    i64 name_index = 0;
+    while (name_index < statuses.len()) {
+        function_names.push(function_identifier(statuses.get_ptr(name_index).function));
+        name_index += 1;
+    }
     bool changed = true;
     while (changed) {
         changed = false;
@@ -1307,17 +1315,16 @@ void borrow_collect_return_statuses(SyntaxNode* root, SyntaxTree* tree,
                     if (call != (SyntaxNode*)0) {
                         i64 arity = borrow_call_arity(call);
                         i64 candidate_count = 0;
-                        SyntaxNode* candidate = root.first_child;
-                        while (candidate != (SyntaxNode*)0) {
-                            if (candidate.kind == NodeKind.Function) {
-                                SyntaxNode* name = function_identifier(candidate);
+                        i64 candidate_index = 0;
+                        while (candidate_index < statuses.len()) {
+                            SyntaxNode* candidate = statuses.get_ptr(candidate_index).function;
+                            SyntaxNode* name = function_names.get(candidate_index);
+                            if (name != (SyntaxNode*)0 && borrow_text_equals(name.text, call.text)) {
                                 Vec<Binding> candidate_parameters = Vec<Binding>.new();
                                 collect_parameter_bindings(
                                     borrow_function_parameters(candidate),
                                     &candidate_parameters);
-                                bool applicable = name != (SyntaxNode*)0
-                                    && borrow_text_equals(name.text, call.text)
-                                    && candidate_parameters.len() == arity;
+                                bool applicable = candidate_parameters.len() == arity;
                                 i64 argument = 0;
                                 while (applicable && argument < arity) {
                                     // A `T` parameter takes any argument, as
@@ -1336,7 +1343,7 @@ void borrow_collect_return_statuses(SyntaxNode* root, SyntaxTree* tree,
                                 if (applicable) {
                                     candidate_count += 1;
                                     BorrowReturnStatus* candidate_status =
-                                        borrow_return_status(statuses, candidate);
+                                        statuses.get_ptr(candidate_index);
                                     if (candidate_status != (BorrowReturnStatus*)0
                                         && candidate_status.unknown_internal) {
                                         unknown_internal = true;
@@ -1348,7 +1355,7 @@ void borrow_collect_return_statuses(SyntaxNode* root, SyntaxTree* tree,
                                 }
                                 candidate_parameters.drop();
                             }
-                            candidate = candidate.next_sibling;
+                            candidate_index += 1;
                         }
                         if (candidate_count == 0) {
                             if (item_is_c_extern_function(root, call.text)) {
@@ -1386,6 +1393,7 @@ void borrow_collect_return_statuses(SyntaxNode* root, SyntaxTree* tree,
             state_index += 1;
         }
     }
+    function_names.drop();
 }
 
 /// Records which parameters each function may return, iterating to a fixed

@@ -98,8 +98,11 @@ String mono_mangle_function(str base, Vec<u32>* arg_ids, u32 value_arg_count) {
 bool mono_find_function_template(SyntaxNode* root, TypeTable* types, str base,
                                  u32 value_arg_count, MonoMethodTemplate* out,
                                  Vec<u32>* param_ids) {
-    SyntaxNode* item = root.first_child;
-    while (item != (SyntaxNode*)0) {
+    RootIndex* index = root_index(root);
+    i64 entry = index.find(base);
+    while (entry >= 0) {
+        SyntaxNode* item = index.item(entry);
+        entry = index.after(entry);
         if (item.kind == NodeKind.Function) {
             SyntaxNode* name = function_identifier(item);
             if (name != (SyntaxNode*)0 && strcmp(name.text, base) == 0) {
@@ -111,7 +114,6 @@ bool mono_find_function_template(SyntaxNode* root, TypeTable* types, str base,
                     u32 candidate_arity = (u32)bindings.len();
                     bindings.drop();
                     if (candidate_arity != value_arg_count) {
-                        item = item.next_sibling;
                         continue;
                     }
                     out.ret_start = item.first_child;
@@ -123,7 +125,6 @@ bool mono_find_function_template(SyntaxNode* root, TypeTable* types, str base,
                 }
             }
         }
-        item = item.next_sibling;
     }
     return false;
 }
@@ -131,8 +132,11 @@ bool mono_find_function_template(SyntaxNode* root, TypeTable* types, str base,
 /// Returns the function type of free function `name` used as a value.
 u32 mono_function_value_type(LlvmContext* ctx, str name) {
     SyntaxNode* function = (SyntaxNode*)0;
-    SyntaxNode* item = ctx.root.first_child;
-    while (item != (SyntaxNode*)0) {
+    RootIndex* index = root_index(ctx.root);
+    i64 entry = index.find(name);
+    while (entry >= 0) {
+        SyntaxNode* item = index.item(entry);
+        entry = index.after(entry);
         if (item.kind == NodeKind.Function) {
             SyntaxNode* id = function_identifier(item);
             SyntaxNode* generic = id == (SyntaxNode*)0 ? (SyntaxNode*)0 : id.next_sibling;
@@ -143,7 +147,6 @@ u32 mono_function_value_type(LlvmContext* ctx, str name) {
                 function = item;
             }
         }
-        item = item.next_sibling;
     }
     if (function == (SyntaxNode*)0) { return TYPE_UNKNOWN; }
 
