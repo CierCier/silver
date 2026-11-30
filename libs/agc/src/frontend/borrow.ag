@@ -154,7 +154,9 @@ impl BorrowAnalyzer {
             ? cannot_borrow_as_mutable_while_shared(name)
             : cannot_borrow_as_shared_while_mutable(name);
         self.add_thread_help(&message, previous);
-        String note = String.from_str(incoming_mutable ? note_previous_borrow_here("shared") : note_previous_borrow_here("mutable"));
+        // Build the note directly: passing the temporary `String` where
+        // `from_str` takes a `str` left the note empty in stage2.
+        String note = note_previous_borrow_here(incoming_mutable ? "shared" : "mutable");
         self.diagnostics.error_with_note(span, move message, previous.span, move note);
         self.failed = true;
     }
