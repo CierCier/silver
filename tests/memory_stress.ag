@@ -1098,6 +1098,190 @@ void stress_large_raw_memory() {
     free(big);
 }
 
+enum PairEvent { Pair(LeafPair); Empty; }
+
+struct LeafHolder {
+    OwnedLeaf guard;
+    Optional<OwnedLeaf> slot;
+}
+
+LeafHolder make_leaf_holder(i32 guard_id, i64 guard_size, i32 slot_id, i64 slot_size) {
+    LeafHolder holder;
+    holder.guard = OwnedLeaf.new(guard_id, guard_size);
+    holder.slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(slot_id, slot_size));
+    return move holder;
+}
+
+Optional<OwnedLeaf> some_owned_leaf(i32 id, i64 size) {
+    return Optional<OwnedLeaf>.Some(OwnedLeaf.new(id, size));
+}
+
+void match_move_through_mut(&mut Optional<OwnedLeaf> slot) {
+    match *slot {
+        Some(move leaf): { keep_leaf_id(move leaf); },
+        None: {},
+    };
+}
+
+void stress_match_move_ownership() {
+    STDOUT.write_str("--- match move payload ownership ---\n");
+
+    // 1. Temporary enum scrutinees unmoved inside statement and value matches.
+    reset_owner_counters();
+    {
+        match make_leaf_twin(80, 81) {
+            Both(move left, right): { keep_leaf_id(move left); },
+            Neither: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "temp Both arm drops moved and sibling payloads");
+        assert_eq_i64(leaf_bytes_freed, 3, "temp Both arm frees moved and sibling payloads");
+    }
+    reset_owner_counters();
+    {
+        i32 seen_id = match some_owned_leaf(82, 4) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(seen_id, 82, "value match on temp scrutinee reads moved payload");
+        assert_eq_i32(leaf_drop_count, 1, "unmoved payload in temp value match drops at arm end");
+        assert_eq_i64(leaf_bytes_freed, 4, "unmoved payload in temp value match frees once");
+    }
+
+    // 2. Local scrutinee payload drops at arm end before the outer scope exits.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> local_opt = Optional<OwnedLeaf>.Some(OwnedLeaf.new(83, 5));
+        match local_opt {
+            Some(move leaf): { i32 _id = leaf.id; },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "local move payload drops at arm end before scope exit");
+        assert_eq_i64(leaf_bytes_freed, 5, "local move payload frees at arm end before scope exit");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "consumed local scrutinee does not double-drop at scope exit");
+
+    // 3. Partial move out of a struct payload leaves sibling fields tracked for cleanup.
+    reset_owner_counters();
+    {
+        LeafPair p = { .left = OwnedLeaf.new(84, 2), .right = OwnedLeaf.new(85, 4) };
+        PairEvent ev = PairEvent.Pair(move p);
+        match ev {
+            Pair(move pair): { OwnedLeaf _kept = move pair.left; },
+            Empty: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "partial move out of struct payload drops both fields at arm end");
+        assert_eq_i64(leaf_bytes_freed, 6, "partial move out of struct payload frees both fields once");
+    }
+
+    // 4. Reassigning a move binding drops both the original payload and replacement.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(86, 3));
+        match slot {
+            Some(move leaf): { leaf = OwnedLeaf.new(87, 6); i32 _ok = leaf.id; },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "reassigned move binding drops original and replacement");
+        assert_eq_i64(leaf_bytes_freed, 9, "reassigned move binding frees original and replacement");
+    }
+
+    // 5. Conditional yield transfers only the taken branch without leaking or double-dropping.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(88, 7));
+        bool take = leaf_drop_count == 0;
+        OwnedLeaf fallback = OwnedLeaf.new(89, 11);
+        OwnedLeaf res = match slot {
+            Some(move leaf): take ? move leaf : move fallback,
+            None: OwnedLeaf.new(90, 13),
+        };
+        assert_eq_i32(leaf_drop_count, 0, "yielding move binding via true ternary keeps it live");
+        assert_eq_i32(res.id, 88, "true ternary yield returned moved payload");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "yielding move binding drops result and unconsumed fallback once");
+    assert_eq_i64(leaf_bytes_freed, 18, "yielding move binding frees both once");
+
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(91, 5));
+        bool take = leaf_drop_count != 0;
+        OwnedLeaf res = match slot {
+            Some(move leaf): take ? move leaf : OwnedLeaf.new(92, 8),
+            None: OwnedLeaf.new(93, 13),
+        };
+        assert_eq_i32(leaf_drop_count, 1, "false ternary yield drops untaken move binding at arm end");
+        assert_eq_i32(res.id, 92, "false ternary yield returned fallback");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "false ternary yield drops both branches once");
+    assert_eq_i64(leaf_bytes_freed, 13, "false ternary yield frees both branches once");
+
+    // 6. Nested non-generic enum without its own Drop still drops when unmoved.
+    reset_owner_counters();
+    {
+        TwinParcel parcel = TwinParcel.Held(make_leaf_twin(94, 95));
+        match parcel {
+            Held(move twin): { i32 _tag = 1; },
+            Empty: {},
+        };
+        assert_eq_i32(leaf_drop_count, 2, "unmoved nested enum move binding drops inner payloads at arm end");
+        assert_eq_i64(leaf_bytes_freed, 3, "unmoved nested enum move binding frees inner payloads once");
+    }
+
+    // 7. Moving a payload via a dynamic array index preserves sibling elements.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = Optional<OwnedLeaf>.Some(OwnedLeaf.new(96, 4));
+        items[1] = Optional<OwnedLeaf>.Some(OwnedLeaf.new(97, 9));
+        match items[picked_index(0)] {
+            Some(move leaf): { keep_leaf_id(move leaf); },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "dynamic array move binding drops selected element at arm end");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "dynamic array move leaves sibling element owned until scope exit");
+    assert_eq_i64(leaf_bytes_freed, 13, "dynamic array move frees both elements once");
+
+    // 8. Moving through &mut T releases the caller's slot without double-drop.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(98, 6));
+        match_move_through_mut(&mut slot);
+        assert_eq_i32(leaf_drop_count, 1, "mut ref match move drops payload in callee arm");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "mut ref match caller does not double-drop moved slot");
+    assert_eq_i64(leaf_bytes_freed, 6, "mut ref match frees payload once");
+
+    // 9. Statement-position match arms that yield an owned identifier or `move`
+    // and wildcard `move _` drop at the arm/statement end.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> s1 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(99, 2));
+        Optional<OwnedLeaf> s2 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(100, 3));
+        Optional<OwnedLeaf> s3 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(101, 5));
+        OwnedLeaf fb1 = OwnedLeaf.new(102, 10);
+        OwnedLeaf fb2 = OwnedLeaf.new(103, 20);
+        match s1 { Some(move leaf): leaf, None: fb1 };
+        match s2 { Some(move leaf): move leaf, None: fb2 };
+        match s3 { Some(move _): {}, None: {} };
+        assert_eq_i32(leaf_drop_count, 3, "statement match ident, move, and wildcard drop once immediately");
+    }
+    assert_eq_i32(leaf_drop_count, 5, "untaken fallback locals drop cleanly at scope exit");
+    assert_eq_i64(leaf_bytes_freed, 40, "statement match move variations free every leaf once");
+
+    // 10. Temporary struct field scrutinee moves only the matched field.
+    reset_owner_counters();
+    {
+        i32 taken_id = match make_leaf_holder(104, 7, 105, 8).slot {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(taken_id, 105, "temp struct field match moved payload");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "temp struct field match drops moved field and sibling guard once");
+    assert_eq_i64(leaf_bytes_freed, 15, "temp struct field match frees moved field and sibling guard once");
+}
+
 i32 main() {
     STDOUT.write_str("=== Memory Stress Torture Test ===\n");
 
@@ -1107,6 +1291,7 @@ i32 main() {
     stress_conditional_and_borrowed_transfers();
     stress_defer_and_break_continue();
     stress_large_raw_memory();
+    stress_match_move_ownership();
 
     return done();
 }

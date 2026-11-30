@@ -4102,7 +4102,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     "result aliases block-local storage");
             } else {
                 if (llvm_value_transfers_ownership(ctx, result_type)) {
-                    llvm_clear_place_drops(ctx, result_expr);
+                    llvm_clear_copy_source(ctx, result_expr);
                 }
                 llvm_emit_defers_above(ctx, defer_mark);
                 if (!ctx.is_terminated()) {
@@ -4305,7 +4305,6 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 && typecheck_type_is_copy(ctx.root, ctx.types, moved_type);
             if (!copied) {
                 llvm_clear_place_drops(ctx, expr.inner0);
-                llvm_clear_scrutinee_source(ctx, expr.inner0);
             }
         } else if (expr.aux != 0) {
             llvm_clear_local_drops(ctx, expr.aux);
@@ -5083,9 +5082,46 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     if (expr.kind == ExprKind.Match) {
-        LLVMOpaqueValue* scrut_val = llvm_emit_expr(ctx, expr.inner0);
-        if (scrut_val == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
         AstExpr* scrut_expr = ctx.pool.get_expr(expr.inner0);
+        bool any_move_arm = false;
+        i64 move_probe = 0;
+        while (move_probe < (i64)expr.aux) {
+            if (ctx.pool.get_arm(expr.inner1 + (u32)move_probe).moves_payload) {
+                any_move_arm = true;
+                break;
+            }
+            move_probe += 1;
+        }
+        bool scrut_is_place = scrut_expr.kind == ExprKind.Var
+            || scrut_expr.kind == ExprKind.Field
+            || scrut_expr.kind == ExprKind.Index
+            || (scrut_expr.kind == ExprKind.Unary && scrut_expr.aux == (u32)TokenKind.Star);
+        LlvmPlace scrut_place;
+        scrut_place.data = (LLVMOpaqueValue*)0;
+        scrut_place.node = (LLVMOpaqueValue*)0;
+        scrut_place.type_id = TYPE_UNKNOWN;
+        scrut_place.raw = false;
+        scrut_place.borrowed = false;
+        LLVMOpaqueValue* scrut_val = (LLVMOpaqueValue*)0;
+        if (any_move_arm && scrut_is_place) {
+            scrut_place = llvm_emit_reference_place(ctx, expr.inner0);
+            if (scrut_place.data != (LLVMOpaqueValue*)0) {
+                u32 place_ty_id = scrut_place.type_id;
+                if (place_ty_id == TYPE_UNKNOWN || place_ty_id == 0) {
+                    place_ty_id = llvm_expr_type(ctx, expr.inner0);
+                }
+                if (place_ty_id != TYPE_UNKNOWN && place_ty_id != 0) {
+                    mono_ensure_child_layouts(ctx, place_ty_id, &ctx.generic_layout_ids);
+                    LLVMOpaqueType* place_ty = llvm_lower_type(ctx.ctx, ctx.types, place_ty_id);
+                    scrut_val = LLVMBuildLoad2(ctx.builder, place_ty, scrut_place.data, "match_scrut_place");
+                }
+            }
+        }
+        if (scrut_val == (LLVMOpaqueValue*)0) {
+            scrut_val = llvm_emit_expr(ctx, expr.inner0);
+        }
+        if (scrut_val == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
+        scrut_expr = ctx.pool.get_expr(expr.inner0);
         u32 scrut_ty_id = scrut_expr.inferred_type;
         if (scrut_ty_id == TYPE_UNKNOWN || scrut_ty_id == 0) {
             // Frontend Field inference validates but does not propagate
@@ -5304,15 +5340,15 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             }
             LLVMPositionBuilderAtEnd(ctx.builder, arm_bb);
             ctx.push_scope();
+            i64 arm_drop_mark = llvm_current_drop_mark(ctx);
+            i64 arm_defer_mark = ctx.deferred_statements.len();
             if (arm.pattern == MatchPatternKind.Binding) {
                 u32 binding_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start);
                 LLVMOpaqueValue* bind_slot = LLVMBuildAlloca(ctx.builder, scrut_ty, "match_bind");
                 LLVMOpaqueValue* scrut_loaded = LLVMBuildLoad2(ctx.builder, scrut_ty, scrut_slot, "match_scrut_ld");
                 LLVMBuildStore(ctx.builder, scrut_loaded, bind_slot);
-                ctx.add_local(binding_name, bind_slot, scrut_ty_id, true);
-                llvm_register_local_drops(ctx, binding_name, bind_slot, scrut_ty_id, true, expr.span);
-                llvm_push_scrutinee_move(ctx, binding_name, expr.inner0);
-                llvm_init_scrutinee_binding_drops(ctx);
+                ctx.add_local(binding_name, bind_slot, scrut_ty_id, false);
+                ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
             } else if (arm.pattern == MatchPatternKind.Variant) {
                 str variant = ctx.names.get(arm.variant_name_id);
                 str arm_enum = scrut_enum;
@@ -5337,6 +5373,25 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 if (payload_types.len() > 0) {
                     payload_base_offset = llvm_target_struct_field_offset(ctx, scrut_ty, 1);
                 }
+                bool arm_owns_payloads = arm.moves_payload
+                    && (i64)arm.bindings_count > 0
+                    && payload_types.len() > 0;
+                bool scrut_transfers = arm_owns_payloads
+                    && llvm_value_transfers_ownership(ctx, scrut_ty_id);
+                if (arm_owns_payloads) {
+                    // Release the scrutinee before pushing arm bindings, which
+                    // may shadow the scrutinee variable name. Array elements use
+                    // `scrut_place.node` below because `llvm_clear_place_drops`
+                    // clears the whole array when an index is non-constant.
+                    if (!llvm_place_has_borrow(ctx, expr.inner0)
+                        && !llvm_place_indexes_array(ctx, expr.inner0)) {
+                        llvm_clear_place_drops(ctx, expr.inner0);
+                    }
+                    if (scrut_transfers && scrut_place.node != (LLVMOpaqueValue*)0) {
+                        llvm_reference_update(ctx, scrut_place, expr.span,
+                                              BorrowedTransition.Move);
+                    }
+                }
                 i64 binding_index = 0;
                 while (binding_index < (i64)arm.bindings_count && binding_index < payload_types.len()) {
                     u32 binding_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start + binding_index);
@@ -5353,10 +5408,20 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMSetAlignment(field_val, 1);
                     LLVMOpaqueValue* bind_slot = LLVMBuildAlloca(ctx.builder, field_ty, "match_bind");
                     LLVMBuildStore(ctx.builder, field_val, bind_slot);
-                    ctx.add_local(binding_name, bind_slot, field_type, true);
-                    llvm_register_local_drops(ctx, binding_name, bind_slot, field_type, true, expr.span);
-                    llvm_push_scrutinee_move(ctx, binding_name, expr.inner0);
-                    llvm_init_scrutinee_binding_drops(ctx);
+                    if (scrut_transfers && scrut_place.data != (LLVMOpaqueValue*)0) {
+                        LLVMOpaqueValue* orig_bytes = LLVMBuildBitCast(ctx.builder, scrut_place.data, ptr_ty, "match_orig_bytes");
+                        LLVMOpaqueValue* orig_byte_ptr = LLVMBuildGEP2(ctx.builder, LLVMInt8TypeInContext(ctx.ctx),
+                                                                       orig_bytes, &field_index, 1, "match_orig_byte");
+                        LLVMOpaqueValue* orig_field_ptr = LLVMBuildBitCast(ctx.builder, orig_byte_ptr, ptr_ty, "match_orig_field");
+                        LLVMOpaqueValue* zero_store = LLVMBuildStore(ctx.builder, LLVMConstNull(field_ty), orig_field_ptr);
+                        LLVMSetAlignment(zero_store, 1);
+                    }
+                    ctx.add_local(binding_name, bind_slot, field_type, arm_owns_payloads);
+                    if (arm_owns_payloads) {
+                        llvm_register_local_drops(ctx, binding_name, bind_slot, field_type, true, expr.span);
+                    } else {
+                        ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
+                    }
                     binding_index += 1;
                 }
                 payload_types.drop();
@@ -5390,13 +5455,11 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                         if (match_body_diverges(ctx, &body_stmt)) {
                             LLVMBuildUnreachable(ctx.builder);
                         } else if (void_match) {
-                            // As for a value arm: moving one payload cleared
-                            // the scrutinee, so the bindings it left drop here.
-                            if (arm.pattern == MatchPatternKind.Variant) {
-                                llvm_drop_unmoved_payloads(ctx, expr.inner0,
-                                                           (i64)arm.bindings_count);
+                            llvm_emit_defers_above(ctx, arm_defer_mark);
+                            llvm_emit_drops_above(ctx, arm_drop_mark);
+                            if (!ctx.is_terminated()) {
+                                LLVMBuildBr(ctx.builder, merge_bb);
                             }
-                            LLVMBuildBr(ctx.builder, merge_bb);
                         } else {
                             ctx.note_unresolved("match-value", "expression");
                             ctx.pop_scope();
@@ -5431,14 +5494,19 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMBuildStore(ctx.builder, arm_val, result_slot);
                 }
                 if (llvm_value_transfers_ownership(ctx, result_ty_id)) {
-                    llvm_clear_place_drops(ctx, arm.value_id);
+                    llvm_clear_copy_source(ctx, arm.value_id);
                 }
-                if (arm.pattern == MatchPatternKind.Variant) {
-                    llvm_drop_unmoved_payloads(ctx, expr.inner0, (i64)arm.bindings_count);
+                llvm_emit_defers_above(ctx, arm_defer_mark);
+                llvm_emit_drops_above(ctx, arm_drop_mark);
+                if (!ctx.is_terminated()) {
+                    LLVMBuildBr(ctx.builder, merge_bb);
                 }
-                LLVMBuildBr(ctx.builder, merge_bb);
             } else if (void_match) {
-                LLVMBuildBr(ctx.builder, merge_bb);
+                llvm_emit_defers_above(ctx, arm_defer_mark);
+                llvm_emit_drops_above(ctx, arm_drop_mark);
+                if (!ctx.is_terminated()) {
+                    LLVMBuildBr(ctx.builder, merge_bb);
+                }
             } else {
                 ctx.note_unresolved("match-value", "expression");
                 ctx.pop_scope();
@@ -5446,11 +5514,6 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             }
             ctx.pop_scope();
             LLVMPositionBuilderAtEnd(ctx.builder, next_bb);
-            if (arm.pattern == MatchPatternKind.Variant) {
-                llvm_pop_scrutinee_moves(ctx, (i64)arm.bindings_count);
-            } else if (arm.pattern == MatchPatternKind.Binding) {
-                llvm_pop_scrutinee_moves(ctx, 1);
-            }
             arm_index += 1;
         }
         LLVMBuildBr(ctx.builder, merge_bb);

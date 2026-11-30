@@ -470,6 +470,16 @@ str move_in_guarded_match_arm() {
     return "cannot move out of payload in a match arm with a guard";
 }
 
+/// Diagnostic text: "cannot move payloads out of '{}': it borrows a payload
+/// the matched enum still owns; bind it with 'move {}' to take it". Returns
+/// an owned string.
+String cannot_move_out_of_borrowed_payload(str name) {
+    return @format(
+        "cannot move payloads out of '{}': it borrows a payload the matched enum still owns; bind it with 'move {}' to take it",
+        name,
+        name);
+}
+
 /// Diagnostic text: "cannot assign to moved value '{}'". Returns an owned
 /// string.
 String cannot_assign_to_moved_value(str name) {

@@ -1690,12 +1690,6 @@ impl ExprLowerer {
                 block_stmt_ids.drop();
                 u32 operand_id = self.lower_sequence(block_result, block_result.next_sibling);
                 if (operand_id != 0) {
-                    if (arm_has_move) {
-                        AstExpr* operand = self.pool.get_expr(operand_id);
-                        if (operand.kind != ExprKind.Move) {
-                            operand_id = self.pool.add_move(operand_id, operand.span);
-                        }
-                    }
                     value_id = self.pool.add_expr_block(block_start, block_count,
                                                         operand_id, value_node.span);
                 } else {
@@ -1708,15 +1702,6 @@ impl ExprLowerer {
                 body_stmt_id = self.lower_block_stmt(value_node);
             } else {
                 value_id = self.lower_sequence(colon.next_sibling, value_end);
-                // A move-pattern arm transfers its payload out: wrap the
-                // value so the backend's move machinery releases the
-                // scrutinee side exactly once, on the taken path.
-                if (arm_has_move && value_id != 0) {
-                    AstExpr* value_expr = self.pool.get_expr(value_id);
-                    if (value_expr.kind != ExprKind.Move) {
-                        value_id = self.pool.add_move(value_id, value_expr.span);
-                    }
-                }
             }
             MatchArm* lowered_arm = self.pool.get_arm(arms_start + arms_count);
             lowered_arm.pattern = pattern_kind;

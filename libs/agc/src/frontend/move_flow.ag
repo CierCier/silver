@@ -90,10 +90,12 @@ impl FlowState {
     }
 }
 
-/// A local in scope: its name and root place.
+/// A local in scope: its name, root place, and whether it borrows an
+/// enclosing match arm's enum payload.
 struct FlowLocal {
     u32 name_id;
     i64 place;
+    bool borrowed_payload;
 }
 
 /// A block scope: where its locals and defers start.
@@ -785,14 +787,41 @@ impl MoveFlow {
 
     // ---- Locals and places ------------------------------------------------
 
-    i64 lookup(MoveFlow* self, u32 name_id) {
+    i64 lookup_local_index(MoveFlow* self, u32 name_id) {
         i64 i = self.locals.len() - 1;
         while (i >= 0) {
             FlowLocal local = self.locals.get(i);
-            if (local.name_id == name_id && !self.is_hidden(i)) { return local.place; }
+            if (local.name_id == name_id && !self.is_hidden(i)) { return i; }
             i -= 1;
         }
         return -1;
+    }
+
+    i64 lookup(MoveFlow* self, u32 name_id) {
+        i64 i = self.lookup_local_index(name_id);
+        return i >= 0 ? self.locals.get(i).place : -1;
+    }
+
+    /// When `id` names an enclosing match arm's borrowed payload binding (or a
+    /// field/element within it), returns that binding's `name_id`, or 0.
+    u32 borrowed_payload_root(MoveFlow* self, u32 id) {
+        u32 cur = id;
+        while (cur != 0) {
+            AstExpr expr = *self.pool.get_expr(cur);
+            if (expr.kind == ExprKind.Var) {
+                i64 index = self.lookup_local_index(expr.aux);
+                if (index >= 0 && self.locals.get(index).borrowed_payload) {
+                    return expr.aux;
+                }
+                return 0;
+            }
+            if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index) {
+                cur = expr.inner0;
+            } else {
+                return 0;
+            }
+        }
+        return 0;
     }
 
     /// Whether a visible local or parameter, tracked or not, is named `name_id`.
@@ -852,6 +881,7 @@ impl MoveFlow {
         FlowLocal local;
         local.name_id = name_id;
         local.place = place;
+        local.borrowed_payload = false;
         self.locals.push(local);
         return place;
     }
@@ -1005,6 +1035,16 @@ impl MoveFlow {
             return;
         }
         if (expr.kind == ExprKind.Move) {
+            u32 borrowed = 0;
+            if (expr.inner0 != 0) {
+                u32 moved_type = self.pool.get_expr(expr.inner0).inferred_type;
+                if (moved_type != TYPE_UNKNOWN && !self.is_copy(moved_type)) {
+                    borrowed = self.borrowed_payload_root(expr.inner0);
+                }
+            }
+            if (borrowed != 0) {
+                self.report(expr.span, cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed)));
+            }
             self.walk_expr(state, expr.inner0, FlowUse.Consume);
         } else if (expr.kind == ExprKind.Unary) {
             if (expr.aux == (u32)TokenKind.BitwiseAnd) {
@@ -1193,6 +1233,7 @@ impl MoveFlow {
                 FlowLocal local;
                 local.name_id = self.pool.arm_bindings.get((i64)slot);
                 local.place = -1;
+                local.borrowed_payload = !arm.moves_payload && arm.pattern == MatchPatternKind.Variant;
                 if (arm.moves_payload) { local.place = self.binding_place(slot, local.name_id); }
                 if (local.place >= 0) {
                     self.set_tree(state, local.place, FlowInit.Init, FlowCause.Declared, arm.span);
@@ -1203,9 +1244,17 @@ impl MoveFlow {
             self.walk_expr(state, arm.guard_id, FlowUse.Read);
             FlowState branch = state.clone();
             self.join(state, &missed);
-            if (arm.moves_payload && scrutinee >= 0) {
-                self.use_place(&branch, scrutinee, FlowUse.Consume, unknown_element,
-                               expr.inner0, self.pool.get_expr(expr.inner0).span);
+            if (arm.moves_payload) {
+                if (scrutinee >= 0) {
+                    self.use_place(&branch, scrutinee, FlowUse.Consume, unknown_element,
+                                   expr.inner0, self.pool.get_expr(expr.inner0).span);
+                } else if (branch.reachable) {
+                    u32 borrowed = self.borrowed_payload_root(expr.inner0);
+                    if (borrowed != 0) {
+                        self.report(self.pool.get_expr(expr.inner0).span,
+                                    cannot_move_out_of_borrowed_payload(self.symbols.names.get(borrowed)));
+                    }
+                }
             }
             if (arm.body_stmt_id != 0) {
                 self.walk_stmt(&branch, arm.body_stmt_id);
@@ -1325,6 +1374,7 @@ impl MoveFlow {
                 FlowLocal local;
                 local.name_id = stmt.aux;
                 local.place = -1;
+                local.borrowed_payload = false;
                 self.locals.push(local);
             }
             return;

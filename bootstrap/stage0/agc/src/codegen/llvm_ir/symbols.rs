@@ -617,6 +617,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
                 self.resolve_argument_type(inner)
             }
+            ast::ExpressionKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => self
+                .resolve_argument_type(then_expr)
+                .or_else(|| self.resolve_argument_type(else_expr)),
+            ast::ExpressionKind::UnwrapOr { value: _, fallback } => self
+                .resolve_receiver_type(expr)
+                .or_else(|| self.resolve_argument_type(fallback)),
             _ => None,
         }
     }

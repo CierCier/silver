@@ -40,6 +40,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Ok(())
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
+            ast::ExpressionKind::Move(_)
+            | ast::ExpressionKind::Ternary { .. }
+            | ast::ExpressionKind::UnwrapOr { .. } => {
+                let value = self.emit_expression_value(expr)?;
+                let terminated = self
+                    .builder
+                    .get_insert_block()
+                    .and_then(|bb| bb.get_terminator())
+                    .is_some();
+                if !terminated
+                    && let Some(ty) = self.resolve_argument_type(expr)
+                    && self.type_needs_drop_glue(&ty, &mut Vec::new())?
+                {
+                    let function = self.insertion_function()?;
+                    let slot = self.create_entry_alloca(
+                        function,
+                        "discarded.owned",
+                        value.get_type(),
+                    )?;
+                    self.store_value(slot, value).map_err(|e| {
+                        CodegenError::new(format!("store discarded owned value: {e}"))
+                    })?;
+                    self.emit_drop_glue_at_pointer(&ty, slot)?;
+                }
+                Ok(())
+            }
             _ => {
                 let _ = self.emit_expression_value(expr)?;
                 Ok(())

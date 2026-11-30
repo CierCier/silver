@@ -22,6 +22,7 @@ struct LlvmLocal {
     u32 type_id;
     bool is_mut;
     bool is_string_literal_backed;
+    bool is_borrowed_binding;
     LLVMOpaqueValue* drop_flag;
     LLVMOpaqueValue* init_tree_storage;
     LLVMOpaqueValue* init_node_map;
@@ -75,6 +76,7 @@ impl LlvmLocal {
         local.type_id = type_id;
         local.is_mut = is_mut;
         local.is_string_literal_backed = false;
+        local.is_borrowed_binding = false;
         local.drop_flag = (LLVMOpaqueValue*)0;
         local.init_tree_storage = (LLVMOpaqueValue*)0;
         local.init_node_map = (LLVMOpaqueValue*)0;
@@ -87,18 +89,6 @@ impl LlvmLocal {
         local.init_projections = Vec<Projection>.new();
         return move local;
     }
-}
-
-/// One payload binding of a match arm and the scrutinee expression it was
-/// extracted from. While the arm emits, moving the binding out also releases
-/// the scrutinee side (its payload was moved away).
-struct ScrutineeMove {
-    u32 binding_name;
-    u32 scrutinee_expr;
-    i64 local_index;
-    i64 scrutinee_local_index;
-    bool moved;
-    bool clearing;
 }
 
 /// One struct field's interned name and type id.
@@ -185,7 +175,6 @@ struct LlvmContext {
     Vec<i64> loop_drop_marks;
     Vec<i64> loop_defer_marks;
     Vec<LLVMOpaqueValue*> loop_stack_saves;
-    Vec<ScrutineeMove> scrutinee_moves;
     Vec<LlvmTypeBinding> type_subst;
     Vec<InitOwnerPlan>* init_owner_plans;
     i64 unresolved_calls;
@@ -241,7 +230,6 @@ impl LlvmContext {
         c.loop_drop_marks = Vec<i64>.new();
         c.loop_defer_marks = Vec<i64>.new();
         c.loop_stack_saves = Vec<LLVMOpaqueValue*>.new();
-        c.scrutinee_moves = Vec<ScrutineeMove>.new();
         c.type_subst = Vec<LlvmTypeBinding>.new();
         c.init_owner_plans = init_owner_plans;
         c.unresolved_calls = 0;
