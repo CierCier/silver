@@ -3,7 +3,7 @@ use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
-    InstructionOpcode,
+    InstructionOpcode, InstructionValue,
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
@@ -23,13 +23,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expr: &ast::Expression,
     ) -> CodegenResult<()> {
+        // Instructions after this one belong to the discarded expression.
+        let marker = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_last_instruction());
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call {
                 function,
                 arguments,
             } => {
                 let value = self.emit_call_expression(function, arguments, true, &expr.span)?;
-                self.drop_discarded_value(expr, value)
+                self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::MethodCall {
                 receiver,
@@ -38,7 +43,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } => {
                 let value = self
                     .emit_method_call_expression(receiver, method, arguments, true, &expr.span)?;
-                self.drop_discarded_value(expr, value)
+                self.drop_discarded_value(expr, marker, value)
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
             ast::ExpressionKind::Match { expression, arms } => {
@@ -48,7 +53,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             | ast::ExpressionKind::Ternary { .. }
             | ast::ExpressionKind::UnwrapOr { .. } => {
                 let value = self.emit_expression_value(expr)?;
-                self.drop_discarded_value(expr, Some(value))
+                self.drop_discarded_value(expr, marker, Some(value))
             }
             _ => {
                 let _ = self.emit_expression_value(expr)?;
@@ -61,6 +66,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn drop_discarded_value(
         &mut self,
         expr: &ast::Expression,
+        marker: Option<InstructionValue<'ctx>>,
         value: Option<BasicValueEnum<'ctx>>,
     ) -> CodegenResult<()> {
         let Some(value) = value else {
@@ -73,7 +79,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .is_some();
         if !terminated
             && let Some(ty) = self
-                .selected_callee_return_type(expr)
+                .selected_callee_return_type(expr, marker)
                 .or_else(|| self.resolve_argument_type(expr))
             && self.type_needs_drop_glue(&ty, &mut Vec::new())?
         {
@@ -86,10 +92,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
-    /// The declared return type of the function the most recent direct call
-    /// in this block targets. Overloads share a name, so the callee that
-    /// overload resolution chose is the only reliable source of the type.
-    fn selected_callee_return_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
+    /// The declared return type of the function a discarded call targets: the
+    /// last call emitted after `marker`. Overloads share a name, so the callee
+    /// that overload resolution chose is the only reliable source of the type.
+    /// Returns `None` when that call is indirect or the expression emitted no
+    /// call at all, such as an atomic load, so the caller falls back.
+    fn selected_callee_return_type(
+        &self,
+        expr: &ast::Expression,
+        marker: Option<InstructionValue<'ctx>>,
+    ) -> Option<ast::Type> {
         if !matches!(
             expr.kind.as_ref(),
             ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
@@ -97,21 +109,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return None;
         }
         let mut instruction = self.builder.get_insert_block()?.get_last_instruction();
-        // The call is followed only by the ABI adaptation of its result.
-        for _ in 0..16 {
-            let current = instruction?;
-            if current.get_opcode() == InstructionOpcode::Call
-                && let Ok(call) = CallSiteValue::try_from(current)
-                && let Some(callee) = call.get_called_fn_value()
-            {
-                // Intrinsics such as a memcpy of the result have no signature.
-                if let Some(sig) = callee
-                    .get_name()
-                    .to_str()
+        while let Some(current) = instruction {
+            if Some(current) == marker {
+                return None;
+            }
+            if current.get_opcode() == InstructionOpcode::Call {
+                let callee = CallSiteValue::try_from(current)
                     .ok()
-                    .and_then(|name| self.signature_for_name(name))
-                {
-                    return sig.return_type;
+                    .and_then(|call| call.get_called_fn_value())?;
+                let name = callee.get_name().to_str().ok()?;
+                // Intrinsics such as a memcpy of the result are not the call.
+                if !name.starts_with("llvm.") {
+                    return self.signature_for_name(name).and_then(|sig| sig.return_type);
                 }
             }
             instruction = current.get_previous_instruction();

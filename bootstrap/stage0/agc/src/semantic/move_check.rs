@@ -4619,9 +4619,9 @@ mod tests {
         );
         // An element reached through an index stays owned by the payload,
         // unless the arm takes the payload or the element is Copy.
-        let shelf = "struct Shelf { Text items[2]; i64 counts[2]; }\n\
-                     enum Stock { Held(Shelf); Empty; }\n";
-        let stocked = "Shelf s; s.items[0] = fresh(); s.items[1] = fresh(); \
+        let shelf = "struct Rack { Text items[2]; i64 counts[2]; }\n\
+                     enum Stock { Held(Rack); Empty; }\n";
+        let stocked = "Rack s; s.items[0] = fresh(); s.items[1] = fresh(); \
                        s.counts[0] = 1; s.counts[1] = 2; Stock c = Stock.Held(move s); ";
         for misuse in [
             "match c { Held(w): { eat(move w.items[0]); }, Empty: {} };",
@@ -4629,6 +4629,7 @@ mod tests {
         ] {
             let body = format!("{stocked}{misuse}");
             let errors = errors_with_items(shelf, &body);
+            assert!(errors.types.is_empty(), "{body}: {errors:?}");
             assert!(
                 errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
                 "{body}: {errors:?}"
@@ -4640,10 +4641,7 @@ mod tests {
         ] {
             let body = format!("{stocked}{accepted}");
             let errors = errors_with_items(shelf, &body);
-            assert!(
-                !errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
-                "{body}: {errors:?}"
-            );
+            assert!(errors.types.is_empty() && errors.moves.is_empty(), "{body}: {errors:?}");
         }
     }
 

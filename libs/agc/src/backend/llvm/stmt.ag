@@ -529,20 +529,23 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     }
 
     if (stmt.kind == StmtKind.Expr) {
+        // Lowering the expression can grow the pool, so read everything
+        // from the node before it.
         AstExpr* discarded = ctx.pool.get_expr(stmt.inner0);
-        bool literal = discarded.kind == ExprKind.ArrayLit || discarded.kind == ExprKind.StructLit;
-        bool owned_expr = discarded.kind == ExprKind.Match
-            || discarded.kind == ExprKind.Move
-            || discarded.kind == ExprKind.Ternary
-            || discarded.kind == ExprKind.UnwrapOr
-            || discarded.kind == ExprKind.Block
-            || discarded.kind == ExprKind.Call
-            || discarded.kind == ExprKind.MethodCall;
+        ExprKind discarded_kind = discarded.kind;
+        bool literal = discarded_kind == ExprKind.ArrayLit || discarded_kind == ExprKind.StructLit;
+        bool owned_expr = discarded_kind == ExprKind.Match
+            || discarded_kind == ExprKind.Move
+            || discarded_kind == ExprKind.Ternary
+            || discarded_kind == ExprKind.UnwrapOr
+            || discarded_kind == ExprKind.Block
+            || discarded_kind == ExprKind.Call
+            || discarded_kind == ExprKind.MethodCall;
         u32 discarded_type = llvm_expr_type(ctx, stmt.inner0);
         Span discarded_span = discarded.span;
         LLVMOpaqueValue* value = llvm_emit_literal_value(ctx, stmt.inner0);
         if (owned_expr && !ctx.is_terminated()
-            && discarded.kind == ExprKind.Ternary
+            && discarded_kind == ExprKind.Ternary
             && llvm_value_transfers_ownership(ctx, discarded_type)) {
             llvm_clear_copy_source(ctx, stmt.inner0);
         }

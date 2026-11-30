@@ -1527,6 +1527,18 @@ void stress_match_move_ownership() {
     assert_eq_i32(leaf_drop_count, 2, "moving a Copy field at a computed index keeps every element owned");
     assert_eq_i64(leaf_bytes_freed, 8, "moving a Copy field at a computed index frees each element once");
 
+    reset_owner_counters();
+    {
+        LeafSlot slots[2];
+        slots[0].pair = [OwnedLeaf.new(142, 3), (i64)4];
+        slots[1].pair = [OwnedLeaf.new(143, 5), (i64)6];
+        i64 tag = move slots[picked_index(1)].pair[1];
+        assert_eq_i64(tag, 6, "moving a Copy tuple element at a computed index reads that element");
+        assert_eq_i32(leaf_drop_count, 0, "moving a Copy tuple element drops nothing");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "moving a Copy tuple element keeps every leaf owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "moving a Copy tuple element frees each leaf once");
+
     // 18. A guard that rewrites a field scrutinee is seen by later arms.
     reset_owner_counters();
     {
@@ -1551,12 +1563,15 @@ void stress_match_move_ownership() {
         OwnedLeaf base = OwnedLeaf.new(131, 2);
         base.successor();
         assert_eq_i32(leaf_drop_count, 2, "discarded call and method results drop at their statements");
+        i32(OwnedLeaf) indirect = leaf_id_of;
+        indirect(OwnedLeaf.new(139, 1));
+        assert_eq_i32(leaf_drop_count, 3, "a discarded indirect call result of a plain type drops nothing more");
         Mint mint;
         mint.unused = 0;
         i64 mint_id = 152;
         mint.make(true);
         mint.make(mint_id);
-        assert_eq_i32(leaf_drop_count, 5, "a discarded overloaded result drops with the selected return type");
+        assert_eq_i32(leaf_drop_count, 6, "a discarded overloaded result drops with the selected return type");
         LeafEvent event = LeafEvent.Held(OwnedLeaf.new(133, 3));
         match event {
             Held(move leaf): match event_of(134) {
@@ -1565,16 +1580,16 @@ void stress_match_move_ownership() {
             },
             Idle: OwnedLeaf.new(136, 4),
         };
-        assert_eq_i32(leaf_drop_count, 7, "a statement match drops its bindings and the nested result");
+        assert_eq_i32(leaf_drop_count, 8, "a statement match drops its bindings and the nested result");
         LeafEvent other = LeafEvent.Idle;
         match other {
             Held(leaf): OwnedLeaf.new(137, 5),
             Idle: OwnedLeaf.new(138, 6),
         };
-        assert_eq_i32(leaf_drop_count, 8, "a statement match arm drops its discarded call result");
+        assert_eq_i32(leaf_drop_count, 9, "a statement match arm drops its discarded call result");
     }
-    assert_eq_i32(leaf_drop_count, 9, "discarded statement results drop once");
-    assert_eq_i64(leaf_bytes_freed, 23, "discarded statement results free once");
+    assert_eq_i32(leaf_drop_count, 10, "discarded statement results drop once");
+    assert_eq_i64(leaf_bytes_freed, 24, "discarded statement results free once");
 }
 
 i32 main() {
