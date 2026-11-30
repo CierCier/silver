@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: use of moved value 'a'
+//
+// Reading an owned value after `move` hands it away must be rejected.
+import std.string;
+
+void take(String s) {}
+
+i32 main() {
+    String a = String.from_str("owned");
+    take(move a);
+    take(move a);
+    return 0;
+}

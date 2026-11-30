@@ -176,6 +176,16 @@ CROSS_ARCH_SKIP = {
     'process_test': 're-executes its own foreign-architecture binary',
 }
 
+# Tests that need real outbound networking. Sandboxed hosts (cloud dev
+# containers, some CI runners) refuse or blackhole connects differently, so
+# these fail there on every compiler: a blackholed dial gets ECONNREFUSED
+# instead of ETIMEDOUT, and UDP loopback can be filtered. `--skip-sandbox-net`
+# (or SILVER_SKIP_SANDBOX_NET=1) reports them as SKIP instead of FAIL.
+SANDBOX_NET_SKIP = {
+    'udp_test': 'needs unfiltered UDP loopback (sandboxed network)',
+    'dial_timeout_test': 'needs a blackholed address that times out (sandboxed network)',
+}
+
 
 @dataclasses.dataclass
 class TestResult:
@@ -616,6 +626,9 @@ def main():
     parser.add_argument("--compiler", type=Path, default=None, help="Run the stdlib suite with this compiler instead of building stage0")
     parser.add_argument("--libdir", action="append", default=[], help="Library search dir passed as -L to every compile (repeatable; e.g. generated Windows import libs)")
     parser.add_argument("--compare", type=str, default="", help="Compare run time metrics with a baseline file")
+    parser.add_argument("--skip-sandbox-net", action="store_true",
+                        default=os.environ.get("SILVER_SKIP_SANDBOX_NET", "") not in ("", "0"),
+                        help="Skip tests that need real networking (see SANDBOX_NET_SKIP); also SILVER_SKIP_SANDBOX_NET=1")
     args = parser.parse_args()
 
     root = Path(__file__).resolve().parent.parent
@@ -745,6 +758,8 @@ def main():
                 skip_reason = WASM_SKIP[name]
             elif foreign_arch and name in CROSS_ARCH_SKIP:
                 skip_reason = CROSS_ARCH_SKIP[name]
+            elif args.skip_sandbox_net and name in SANDBOX_NET_SKIP:
+                skip_reason = SANDBOX_NET_SKIP[name]
 
             if skip_reason:
                 res = TestResult(name, "SKIP", skip_reason)
