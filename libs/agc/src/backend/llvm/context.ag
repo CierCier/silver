@@ -52,6 +52,18 @@ struct LlvmTernaryCondition {
     LLVMOpaqueValue* slot;
 }
 
+/// The entry-block slot holding the owner node of an inline array element
+/// read at a computed index, so releasing that source marks only the element
+/// moved instead of the whole array. `function` scopes the record, since
+/// monomorphized bodies share expression ids.
+struct LlvmIndexedOwner {
+    u32 expr_id;
+    LLVMOpaqueValue* function;
+    LLVMOpaqueValue* node_slot;
+    LLVMOpaqueValue* data_slot;
+    u32 type_id;
+}
+
 /// Locals that name lookup skips while a defer is emitted: those declared
 /// after the defer was registered.
 struct LlvmLocalRange {
@@ -169,6 +181,7 @@ struct LlvmContext {
     Vec<LlvmDefer> deferred_statements;
     Vec<LlvmLocalRange> hidden_locals;
     Vec<LlvmTernaryCondition> ternary_conditions;
+    Vec<LlvmIndexedOwner> indexed_owners;
     Vec<i64> defer_scope_markers;
     Vec<LLVMOpaqueBasicBlock*> loop_breaks;
     Vec<LLVMOpaqueBasicBlock*> loop_continues;
@@ -224,6 +237,7 @@ impl LlvmContext {
         c.deferred_statements = Vec<LlvmDefer>.new();
         c.hidden_locals = Vec<LlvmLocalRange>.new();
         c.ternary_conditions = Vec<LlvmTernaryCondition>.new();
+        c.indexed_owners = Vec<LlvmIndexedOwner>.new();
         c.defer_scope_markers = Vec<i64>.new();
         c.loop_breaks = Vec<LLVMOpaqueBasicBlock*>.new();
         c.loop_continues = Vec<LLVMOpaqueBasicBlock*>.new();

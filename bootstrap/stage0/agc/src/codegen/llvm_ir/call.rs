@@ -577,6 +577,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn clear_drop_flag_of(&mut self, expr: &ast::Expression) -> CodegenResult<()> {
+        if self.release_indexed_owner(expr)? {
+            return Ok(());
+        }
         if let ast::ExpressionKind::Identifier(ident) = expr.kind.as_ref() {
             if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag) {
                 self.builder

@@ -117,6 +117,14 @@ pub struct LlvmIrGenerator<'ctx> {
     pub(crate) ownership: crate::semantic::init_plan::ProgramInitPlan,
     pub(crate) owner_function: Option<crate::semantic::init_plan::FunctionId>,
     pub(crate) owner_states: HashMap<PointerValue<'ctx>, owner_state::RuntimeOwner<'ctx>>,
+    /// Entry slots holding the owner state of an inline array element read at
+    /// a computed index, keyed by the read's span and its function, since
+    /// monomorphized bodies share spans. Consuming the read releases only
+    /// that element.
+    pub(crate) indexed_owner_states: HashMap<
+        (crate::semantic::init_plan::SpanId, FunctionValue<'ctx>),
+        (PointerValue<'ctx>, ast::Type),
+    >,
     /// Lowered aliases of initialized atomic payloads; these do not own cleanup.
     pub(crate) borrowed_binding_states: HashMap<PointerValue<'ctx>, PointerValue<'ctx>>,
     pub(crate) context: &'ctx Context,

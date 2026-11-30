@@ -1386,6 +1386,50 @@ void stress_match_move_ownership() {
     }
     assert_eq_i32(leaf_drop_count, 1, "dereferenced scrutinee payload drops once with its owner");
     assert_eq_i64(leaf_bytes_freed, 6, "dereferenced scrutinee payload frees once");
+
+    // 16. Reading an element at a computed index moves only that element.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(117, 3);
+        items[1] = some_owned_leaf(118, 5);
+        Optional<OwnedLeaf> taken = items[picked_index(0)];
+        assert_eq_i32(leaf_drop_count, 0, "computed index copy keeps both payloads live");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "computed index copy drops each element once");
+    assert_eq_i64(leaf_bytes_freed, 8, "computed index copy frees each element once");
+
+    reset_owner_counters();
+    {
+        bool take_first = leaf_drop_count == 0;
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(119, 3);
+        items[1] = some_owned_leaf(120, 5);
+        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 119, "ternary computed index move match reads selected element");
+        assert_eq_i32(leaf_drop_count, 1, "ternary computed index move arm drops selected element");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary computed index move keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "ternary computed index move frees each element once");
+
+    reset_owner_counters();
+    {
+        bool take_first = leaf_drop_count != 0;
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(121, 3);
+        items[1] = some_owned_leaf(122, 5);
+        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+            Some(move leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(picked, 122, "ternary computed index move match reads else element");
+        assert_eq_i32(leaf_drop_count, 1, "ternary computed index else arm drops selected element");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "ternary computed index else keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "ternary computed index else frees each element once");
 }
 
 i32 main() {

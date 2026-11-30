@@ -1381,9 +1381,13 @@ void llvm_clear_place_drops_at_local(LlvmContext* ctx, u32 expr_id,
                                      i64 local_index) {
     if (expr_id == 0) { return; }
     AstExpr* expr = ctx.pool.get_expr(expr_id);
+    u32 place_id = expr_id;
     while (expr.kind == ExprKind.Move && expr.inner0 != 0) {
-        expr = ctx.pool.get_expr(expr.inner0);
+        place_id = expr.inner0;
+        expr = ctx.pool.get_expr(place_id);
     }
+    // An element read at a computed index releases only its own node.
+    if (expr.kind == ExprKind.Index && llvm_release_indexed_owner(ctx, place_id)) { return; }
     Vec<Projection> path = Vec<Projection>.new();
     u32 root_name = llvm_collect_drop_field_path(ctx, expr_id, &path);
     if (root_name != 0 && path.len() > 0) {

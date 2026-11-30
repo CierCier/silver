@@ -1537,6 +1537,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             )),
             ast::ExpressionKind::Index { object, index } => {
+                if let Some(value) = self.load_indexed_owner(expr)? {
+                    return Ok(value);
+                }
                 // For pointer types, use resolve_lvalue_ptr (load the pointer, GEP)
                 let object_ty = self.resolve_receiver_type(object);
                 if let Some(ty) = &object_ty
