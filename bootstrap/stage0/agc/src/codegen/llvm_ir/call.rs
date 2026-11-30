@@ -80,6 +80,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !terminated
             && let Some(ty) = self
                 .selected_callee_return_type(expr, marker)
+                .or_else(|| self.indirect_callee_return_type(expr))
                 .or_else(|| self.resolve_argument_type(expr))
             && self.type_needs_drop_glue(&ty, &mut Vec::new())?
         {
@@ -90,6 +91,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.emit_drop_glue_at_pointer(&ty, slot)?;
         }
         Ok(())
+    }
+
+    /// The return type of a discarded call through a function-typed value,
+    /// such as a local callback.
+    fn indirect_callee_return_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref() else {
+            return None;
+        };
+        match self.resolve_argument_type(function)?.kind.as_ref() {
+            ast::TypeKind::Function(function_type) => Some((*function_type.return_type).clone()),
+            _ => None,
+        }
     }
 
     /// The declared return type of the function a discarded call targets: the

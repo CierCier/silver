@@ -541,15 +541,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             match current.kind.as_ref() {
                 ast::ExpressionKind::FieldAccess { object, .. } => current = object,
                 ast::ExpressionKind::Index { object, index } => {
-                    // A custom or pointer index lowers through its own path.
-                    if !matches!(
-                        self.resolve_receiver_type(object).map(|ty| *ty.kind),
-                        Some(ast::TypeKind::Array(_))
-                    ) {
-                        return false;
-                    }
-                    if !matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_)) {
-                        return true;
+                    match self.resolve_receiver_type(object).map(|ty| *ty.kind) {
+                        Some(ast::TypeKind::Array(_)) => {
+                            if !matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_)) {
+                                return true;
+                            }
+                        }
+                        // A tuple element is a fixed projection of its base.
+                        Some(ast::TypeKind::Tuple(_)) => {}
+                        // A custom or pointer index lowers through its own path.
+                        _ => return false,
                     }
                     current = object;
                 }

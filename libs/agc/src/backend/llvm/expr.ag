@@ -1147,7 +1147,7 @@ bool llvm_place_reached_through_borrow(LlvmContext* ctx, u32 expr_id) {
         if (base_type == TYPE_UNKNOWN || base_type == 0) { return true; }
         TypeEntry* base = ctx.types.get(base_type);
         if (base.kind == TypeKind.Pointer || base.kind == TypeKind.Reference) { return true; }
-        if (expr.kind == ExprKind.Index && base.kind != TypeKind.Array) { return true; }
+        if (expr.kind == ExprKind.Index && base.kind != TypeKind.Array && base.kind != TypeKind.Tuple) { return true; }
         expr_id = expr.inner0;
     }
     return false;
@@ -1172,12 +1172,14 @@ bool llvm_place_has_computed_array_index(LlvmContext* ctx, u32 expr_id) {
         AstExpr* expr = ctx.pool.get_expr(expr_id);
         if (expr.kind == ExprKind.Index) {
             u32 base_type = ctx.types.resolve_subst(llvm_expr_type(ctx, expr.inner0));
-            // A custom or pointer index lowers through its own path.
-            if (base_type == TYPE_UNKNOWN || base_type == 0
-                || ctx.types.get(base_type).kind != TypeKind.Array) {
+            if (base_type == TYPE_UNKNOWN || base_type == 0) { return false; }
+            u32 base_kind = ctx.types.get(base_type).kind;
+            if (base_kind == TypeKind.Array) {
+                if (ctx.pool.get_expr(expr.inner1).kind != ExprKind.Literal) { return true; }
+            } else if (base_kind != TypeKind.Tuple) {
+                // A custom or pointer index lowers through its own path.
                 return false;
             }
-            if (ctx.pool.get_expr(expr.inner1).kind != ExprKind.Literal) { return true; }
         } else if (expr.kind != ExprKind.Field) {
             return false;
         }
@@ -1191,8 +1193,11 @@ bool llvm_place_has_computed_array_index(LlvmContext* ctx, u32 expr_id) {
 /// and records the place's owner node, so a later release of this source marks
 /// only that place moved. Returns null when the read takes the plain lvalue path.
 LLVMOpaqueValue* llvm_emit_indexed_owner_load(LlvmContext* ctx, u32 expr_id) {
-    if (!llvm_place_has_computed_array_index(ctx, expr_id)
-        || !llvm_value_transfers_ownership(ctx, llvm_expr_type(ctx, expr_id))
+    if (!llvm_place_has_computed_array_index(ctx, expr_id)) { return (LLVMOpaqueValue*)0; }
+    // A tuple element carries no inferred type of its own.
+    u32 value_type = llvm_expr_type(ctx, expr_id);
+    if (value_type == TYPE_UNKNOWN || value_type == 0) { value_type = llvm_lvalue_type(ctx, expr_id); }
+    if (!llvm_value_transfers_ownership(ctx, value_type)
         || llvm_place_reached_through_borrow(ctx, expr_id)) {
         return (LLVMOpaqueValue*)0;
     }

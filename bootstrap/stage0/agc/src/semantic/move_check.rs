@@ -2949,6 +2949,7 @@ impl MoveChecker {
                 // `wait t` consumes the Task handle: a second `wait t` is a
                 // use of a moved value. Non-identifier tasks (e.g. `wait
                 // tasks[0]`) cannot be tracked per-element in v1.
+                self.reject_borrowed_payload_consume(inner, var_types);
                 match inner.kind.as_ref() {
                     ast::ExpressionKind::Identifier(ident) => {
                         if let Some(var) = state.get(&ident.name)
