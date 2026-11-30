@@ -1,0 +1,23 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// The `for x in a..b` form of borrow_loop_back_edge_slice: the view taken
+// at the end of one iteration is read after `v.push(n)` in the next (#113).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    Vec<i64> w = Vec<i64>.new();
+    w.push(2);
+    [i64] s = w.as_slice();
+    i64 total = 0;
+    for n in 0..3 {
+        v.push(n);
+        total += s[0];
+        s = v.as_slice();
+    }
+    return total;
+}
+
+i32 main() { return (i32)f(); }

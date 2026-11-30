@@ -1,0 +1,26 @@
+// safety: compile-pass
+//
+// A `&self` method returning a tuple `[A, B]` hands back owned values, not a
+// view like `[T]`, so the result does not keep the receiver borrowed (#113).
+struct Counter {
+    i64 count;
+}
+
+impl Counter {
+    [i64, i64] pair(&self) {
+        return [self.count, self.count + 1];
+    }
+
+    void bump(&mut self) {
+        self.count += 1;
+    }
+}
+
+i32 main() {
+    Counter c;
+    c.count = 1;
+    [i64, i64] p = c.pair();
+    c.bump();
+    let [a, b] = p;
+    return (i32)(a + b - 3);
+}

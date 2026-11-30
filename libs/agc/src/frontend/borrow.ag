@@ -1720,14 +1720,16 @@ i64 last_use(Vec<SyntaxNode*>* leaves, i64 start, str holder) {
     while (i < leaves.len()) {
         SyntaxNode* node = leaves.get(i);
         if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)) {
-            last = i;
+            i64 end = borrow_use_end(leaves, i);
+            if (end > last) { last = end; }
         }
         i += 1;
     }
-    return borrow_use_end(leaves, last);
+    return last;
 }
 
-/// Returns the last leaf index from `start` that uses binding `holder`.
+/// Returns the last leaf index from `start` that uses binding `holder`,
+/// with each use extended by `borrow_use_end`.
 i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
                      i64 start, Binding* holder) {
     if (holder == (Binding*)0) { return -1; }
@@ -1738,11 +1740,14 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
         if (node.token_kind == TokenKind.Identifier
             && borrow_text_equals(node.text, holder.name)
             && visible_binding(bindings, holder.name, node) == holder) {
-            last = i;
+            // An earlier whole-argument use (`g(r, use(r), v.pop())`) can
+            // outlast a later one nested inside the same call.
+            i64 end = borrow_use_end(leaves, i);
+            if (end > last) { last = end; }
         }
         i += 1;
     }
-    return borrow_use_end(leaves, last);
+    return last;
 }
 
 /// Returns true when `node` uses the loan's holder binding.
@@ -2174,6 +2179,19 @@ void collect_impl_methods_into_table(MethodReceiverTable* table, SyntaxNode* imp
     }
 }
 
+/// Returns true when bracket type `[..]` is a slice `[T]`: one element type
+/// with no top-level `,` (a tuple `[A, B]`) or `;` (an array `[T; N]`).
+bool borrow_bracket_is_slice_type(SyntaxNode* bracket) {
+    SyntaxNode* child = bracket.first_child;
+    if (child == (SyntaxNode*)0) { return false; }
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token && (child.token_kind == TokenKind.Comma
+            || child.token_kind == TokenKind.Semicolon)) { return false; }
+        child = child.next_sibling;
+    }
+    return true;
+}
+
 /// Returns true when the method declared from `member` to its `name` token
 /// returns a shared reference (`&T`) or a slice (`Slice<T>`, `[T]`).
 bool borrow_member_returns_view(SyntaxNode* member, SyntaxNode* name) {
@@ -2187,12 +2205,11 @@ bool borrow_member_returns_view(SyntaxNode* member, SyntaxNode* name) {
         node = node.next_sibling;
     }
     if (node == (SyntaxNode*)0 || node == name) { return false; }
-    if (node.kind == NodeKind.Bracket) { return true; }
     if (node.kind == NodeKind.Type) {
         node = node.first_child;
         if (node == (SyntaxNode*)0) { return false; }
-        if (node.kind == NodeKind.Bracket) { return true; }
     }
+    if (node.kind == NodeKind.Bracket) { return borrow_bracket_is_slice_type(node); }
     if (node.kind != NodeKind.Token) { return false; }
     if (node.token_kind == TokenKind.BitwiseAnd) {
         // `&mut T` hands out the receiver mutably, not as a view.
@@ -3089,6 +3106,27 @@ i64 borrow_loop_carried_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves, Lo
     return last;
 }
 
+/// Returns the `while`/`for` keyword when `body` is a loop body, as in
+/// `while (c) {..}`, `for (init; c; step) {..}` and `for x in a..b {..}`;
+/// otherwise null. The header between keyword and body has no block or `;`.
+SyntaxNode* borrow_loop_keyword(SyntaxNode* body) {
+    if (body == (SyntaxNode*)0 || body.kind != NodeKind.Block) { return (SyntaxNode*)0; }
+    SyntaxNode* node = binding_previous_sibling(body);
+    while (node != (SyntaxNode*)0 && node.kind != NodeKind.Block) {
+        if (node.kind == NodeKind.Token) {
+            TokenKind kind = node.token_kind;
+            if (kind == TokenKind.While || kind == TokenKind.For) { return node; }
+            if (kind == TokenKind.Semicolon || kind == TokenKind.If || kind == TokenKind.Else
+                || borrow_text_equals(node.text, "match")
+                || borrow_text_equals(node.text, "=>")) {
+                return (SyntaxNode*)0;
+            }
+        }
+        node = binding_previous_sibling(node);
+    }
+    return (SyntaxNode*)0;
+}
+
 /// Records, for loan `loan_index` taken at leaf `index`, a copy that is live
 /// at the head of each loop around `index` whose next iteration reads the
 /// holder before reaching the loan site again: the back edge carries the
@@ -3103,13 +3141,8 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
     }
     SyntaxNode* cursor = leaves.get(index).parent;
     while (cursor != (SyntaxNode*)0) {
-        SyntaxNode* header = cursor.kind == NodeKind.Block
-            ? binding_previous_sibling(cursor) : (SyntaxNode*)0;
-        SyntaxNode* keyword = header != (SyntaxNode*)0 && header.kind == NodeKind.Parenthesized
-            ? binding_previous_sibling(header) : (SyntaxNode*)0;
-        if (keyword != (SyntaxNode*)0 && keyword.kind == NodeKind.Token
-            && (keyword.token_kind == TokenKind.While || keyword.token_kind == TokenKind.For)
-            && loan.holder_binding_start < keyword.span.start) {
+        SyntaxNode* keyword = borrow_loop_keyword(cursor);
+        if (keyword != (SyntaxNode*)0 && loan.holder_binding_start < keyword.span.start) {
             i64 head = index;
             while (head > 0 && leaves.get(head) != keyword) { head -= 1; }
             if (leaves.get(head) == keyword) {

@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `r` is passed whole to `g` and also read inside `peek(r)`. The whole
+// argument keeps the loan until `g` is called, after `v.pop()`, even though
+// the last mention of `r` sits in the nested call (#113).
+import std.mem.vec;
+
+i64 peek(&i64 a) { return *a; }
+i64 g(&i64 a, i64 b, i64 c) { return *a + b + c; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    v.push(2);
+    &i64 r = &v[0];
+    i64 n = g(r, peek(r), v.pop());
+    return (i32)n;
+}
