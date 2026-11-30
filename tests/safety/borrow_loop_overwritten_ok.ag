@@ -1,0 +1,22 @@
+// safety: compile-pass
+//
+// The loan of `b` taken by `r = &b` is replaced by `r = &a` before the back
+// edge, so the next iteration's write to `b` does not conflict (#113).
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    i64 a = 1;
+    i64 b = 2;
+    &i64 r = &a;
+    i64 n = 0;
+    i64 total = 0;
+    while (n < 3) {
+        b = n;
+        total += use(r);
+        r = &b;
+        total += use(r);
+        r = &a;
+        n += 1;
+    }
+    return (i32)(total - 6);
+}

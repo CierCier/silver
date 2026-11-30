@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `r` borrows `v` before the loop and is read at the top of every
+// iteration, so the loan is live across `v.push(n)` when the back edge
+// returns to `use(r)` (#113).
+import std.mem.vec;
+
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    &i64 r = &v[0];
+    i64 n = 0;
+    while (n < 3) {
+        use(r);
+        v.push(n);
+        n += 1;
+    }
+    return 0;
+}
