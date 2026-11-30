@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Pairs with borrow_field_reassign_ok: the second store only runs when `c`
+// holds, so `w.r` may still point at local `t` when `w` is returned (#113).
+struct W {
+    &i64 r;
+}
+
+W f(&i64 p, bool c) {
+    i64 t = 1;
+    W w;
+    w.r = &t;
+    if (c) {
+        w.r = p;
+    }
+    return w;
+}
+
+i32 main() {
+    i64 x = 3;
+    W w = f(&x, true);
+    return (i32)(*w.r - 3);
+}

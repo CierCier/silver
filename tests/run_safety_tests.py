@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Run the safety suite: programs that must be rejected or must trap.
+"""Run the safety suite: programs that must be rejected or must trap, and
+near misses that must still compile.
 
 Each `tests/safety/*.ag` file declares its expectation in leading `//` header
 comments:
@@ -18,7 +19,12 @@ The program must compile, then exit non-zero when run. `exit:` pins the exact
 status (a signal N counts as 128+N); `stderr:` lines must all appear in the
 program's stderr.
 
-Optional on either kind:
+    // safety: compile-pass
+
+The program must compile. Use it next to a compile-fail case to pin the
+borderline that a check must not cross (a false positive).
+
+Optional on any kind:
 
     // flags: -O2
 
@@ -43,7 +49,7 @@ from typing import List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 SAFETY_DIR = ROOT / "tests" / "safety"
 IS_WINDOWS = os.name == "nt"
-KINDS = ("compile-fail", "run-trap")
+KINDS = ("compile-fail", "run-trap", "compile-pass")
 
 
 @dataclasses.dataclass
@@ -91,7 +97,7 @@ def parse_case(path: Path) -> Case:
         elif key == "flags":
             flags.extend(value.split())
     if kind not in KINDS:
-        raise ValueError(f"{path.name}: header needs '// safety: compile-fail' or '// safety: run-trap'")
+        raise ValueError(f"{path.name}: header needs '// safety: compile-fail', 'run-trap' or 'compile-pass'")
     if kind == "compile-fail" and not errors:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
     return Case(path, kind, errors, stderr, exit_code, flags)
@@ -123,6 +129,11 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
             return Result(name, "FAIL", f"diagnostic missing: {missing}", compile_out)
         return Result(name, "PASS")
 
+    if case.kind == "compile-pass":
+        if cp.returncode != 0:
+            return Result(name, "FAIL", "compile error, expected it to compile", compile_out)
+        return Result(name, "PASS")
+
     if cp.returncode != 0:
         return Result(name, "FAIL", "compile error, expected a run-time trap", compile_out)
     try:
@@ -143,7 +154,7 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail and run-trap cases)")
+    parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail, run-trap and compile-pass cases)")
     parser.add_argument("filters", nargs="*", help="Run only cases whose name contains one of these")
     parser.add_argument("--compiler", type=Path, help="Stage1 (or stage2) compiler under test; required to run cases")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)

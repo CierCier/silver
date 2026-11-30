@@ -1,7 +1,8 @@
 # Safety suite
 
 Programs here must be **rejected by the compiler** or must **trap at run
-time**. They pin the guarantees the safety roadmap (#110) adds, so a check that
+time**. A few are near misses that **must still compile**, so a check that
+starts rejecting sound code fails CI too. They pin the guarantees the safety roadmap (#110) adds, so a check that
 silently stops firing fails CI. They are not part of the stdlib suite and do
 not count toward its program cap.
 
@@ -21,6 +22,7 @@ Each file starts with `//` header lines; the first non-comment line ends them.
 | `// safety: compile-fail` | The compiler must exit non-zero. |
 | `// error: <text>` | Required for compile-fail. Each line is a substring that must appear in the compiler output. |
 | `// safety: run-trap` | The program must compile, then exit non-zero. |
+| `// safety: compile-pass` | The program must compile. Pair it with the compile-fail case it borders. |
 | `// exit: <n>` | Run-trap exit status must be exactly `n` (a signal N counts as 128+N, so an abort is 134). |
 | `// stderr: <text>` | Each line is a substring that must appear in the program's stderr. |
 | `// flags: <flags>` | Extra compiler flags. |

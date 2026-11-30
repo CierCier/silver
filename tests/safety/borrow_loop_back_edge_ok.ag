@@ -1,0 +1,25 @@
+// safety: compile-pass
+//
+// Pairs with borrow_loop_back_edge. Here `s[0]` reads last iteration's view
+// before `v.push(n)`, and nothing reads `s` again until it is reassigned, so
+// no loan is live across the push (#113).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    Vec<i64> w = Vec<i64>.new();
+    w.push(2);
+    [i64] s = w.as_slice();
+    i64 total = 0;
+    i64 n = 0;
+    while (n < 3) {
+        total += s[0];
+        v.push(n);
+        s = v.as_slice();
+        n += 1;
+    }
+    return total;
+}
+
+i32 main() { return (i32)(f() - 4); }

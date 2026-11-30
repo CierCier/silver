@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `as_slice(&self)` returns a view into the vector, so `s` borrows `v` and
+// `v.push(1)` may leave `s[0]` reading freed storage (#113).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    [i64] s = v.as_slice();
+    v.push(1);
+    return s[0];
+}
+
+i32 main() { return (i32)f(); }

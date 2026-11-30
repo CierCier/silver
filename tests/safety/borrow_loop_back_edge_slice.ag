@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// The view `s = v.as_slice()` taken at the end of one iteration is read by
+// `s[0]` in the next, after `v.push(n)` may have moved the vector's storage
+// (#113).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    Vec<i64> w = Vec<i64>.new();
+    w.push(2);
+    [i64] s = w.as_slice();
+    i64 total = 0;
+    i64 n = 0;
+    while (n < 3) {
+        v.push(n);
+        total += s[0];
+        s = v.as_slice();
+        n += 1;
+    }
+    return total;
+}
+
+i32 main() { return (i32)f(); }

@@ -1,0 +1,21 @@
+// safety: compile-pass
+//
+// `w.r = p;` replaces the borrow of local `t` that `w.r = &t;` stored, so the
+// returned `w` only holds `p`, which outlives the function (#113).
+struct W {
+    &i64 r;
+}
+
+W f(&i64 p) {
+    i64 t = 1;
+    W w;
+    w.r = &t;
+    w.r = p;
+    return w;
+}
+
+i32 main() {
+    i64 x = 3;
+    W w = f(&x);
+    return (i32)(*w.r - 3);
+}
