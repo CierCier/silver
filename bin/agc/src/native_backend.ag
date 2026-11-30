@@ -2710,6 +2710,9 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
                          Vec<NativeCompileJob>* jobs,
                          Vec<NativeCompileResult>* results) {
     if (jobs.len() == 0) { return true; }
+    // Workers share the tree and query its item index; build it once here
+    // so no worker builds it lazily while others read it.
+    root_index(tree.root);
 
     NativeCompilePool pool;
     pool.next_job = 0;
@@ -2814,7 +2817,9 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
                     active_index += 1;
                 }
             }
-            if (!observed_completion) { thread_yield(); }
+            // Sleep rather than yield: a yield loop keeps a core busy that
+            // the compile workers need.
+            if (!observed_completion) { sleep_ms(1); }
         }
     }
     i = 0;

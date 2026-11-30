@@ -430,7 +430,7 @@ bool llvm_define_method_instance(LlvmContext* ctx, TypeTable* types, Interner* n
         }
         mono_ensure_child_layouts(ctx, param_type_id, &ctx.generic_layout_ids);
         LLVMOpaqueType* param_llvm_type = llvm_lower_type(ctx.ctx, types, param_type_id);
-        LLVMOpaqueValue* alloca_ptr = LLVMBuildAlloca(ctx.builder, param_llvm_type, param.name);
+        LLVMOpaqueValue* alloca_ptr = llvm_build_entry_alloca(ctx.builder, param_llvm_type, param.name);
         LLVMOpaqueValue* param_val = LLVMGetParam(fn_val, (u32)p);
         LLVMBuildStore(ctx.builder, param_val, alloca_ptr);
         ctx.add_local(param_name_id, alloca_ptr, param_type_id, true);
@@ -527,7 +527,7 @@ bool llvm_define_free_function_instance(LlvmContext* ctx, TypeTable* types,
         }
         mono_ensure_child_layouts(ctx, type_id, &ctx.generic_layout_ids);
         LLVMOpaqueType* llvm_ty = llvm_lower_type(ctx.ctx, types, type_id);
-        LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, llvm_ty, param.name);
+        LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, llvm_ty, param.name);
         LLVMBuildStore(ctx.builder, LLVMGetParam(fn_val, (u32)i), slot);
         ctx.add_local(names.intern(param.name), slot, type_id, true);
         llvm_register_local_drops(ctx, names.intern(param.name), slot,
@@ -2250,7 +2250,7 @@ impl LlvmGenerator {
                             param_type_id = types.get_pointer(param_type_id, true);
                         }
                         LLVMOpaqueType* param_llvm_type = llvm_lower_type(self.ctx, types, param_type_id);
-                        LLVMOpaqueValue* alloca_ptr = LLVMBuildAlloca(self.builder, param_llvm_type, param.name);
+                        LLVMOpaqueValue* alloca_ptr = llvm_build_entry_alloca(self.builder, param_llvm_type, param.name);
                         LLVMOpaqueValue* param_val = LLVMGetParam(fn_val, (u32)p);
                         LLVMBuildStore(self.builder, param_val, alloca_ptr);
                         bt_arg_records.push(llvm_bt_make_arg_record(
@@ -2497,7 +2497,7 @@ impl LlvmGenerator {
                                                     : types.get_pointer(param_type_id, true);
                                             }
                                             LLVMOpaqueType* param_llvm_type = llvm_lower_type(self.ctx, types, param_type_id);
-                                            LLVMOpaqueValue* alloca_ptr = LLVMBuildAlloca(self.builder, param_llvm_type, param.name);
+                                            LLVMOpaqueValue* alloca_ptr = llvm_build_entry_alloca(self.builder, param_llvm_type, param.name);
                                             LLVMOpaqueValue* param_val = LLVMGetParam(fn_val, (u32)p);
                                             LLVMBuildStore(self.builder, param_val, alloca_ptr);
                                             bt_arg_records.push(llvm_bt_make_arg_record(

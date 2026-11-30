@@ -1,0 +1,10 @@
+// safety: run-trap
+// exit: 134
+//
+// Unwrapping an empty Optional aborts instead of returning garbage.
+import std.optional;
+
+i32 main() {
+    Optional<i32> opt = Optional.none();
+    return opt.unwrap();
+}

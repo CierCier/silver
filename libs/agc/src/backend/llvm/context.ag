@@ -301,9 +301,22 @@ impl LlvmContext {
         if (strlen(name) == 0) {
             return info;
         }
+        // The first global named `name`, from the root index; only extern
+        // blocks before it are scanned, so the first declaration still wins.
+        SyntaxNode* first_global = (SyntaxNode*)0;
+        RootIndex* index = root_index(self.root);
+        i64 entry = index.find(name);
+        while (entry >= 0 && first_global == (SyntaxNode*)0) {
+            if (index.item(entry).kind == NodeKind.Global) { first_global = index.item(entry); }
+            entry = index.after(entry);
+        }
         SyntaxNode* item = self.root.first_child;
         while (item != (SyntaxNode*)0) {
             if (item.kind == NodeKind.Global) {
+                if (item != first_global) {
+                    item = item.next_sibling;
+                    continue;
+                }
                 SyntaxNode* id_node = item_identifier(item);
                 if (id_node != (SyntaxNode*)0 && strcmp(id_node.text, name) == 0) {
                     String g_text = String.new();
@@ -530,19 +543,16 @@ impl LlvmContext {
         self.locals.push(LlvmLocal.new(name_id, ptr, type_id, is_mut));
     }
 
-    /// Emits `llvm.stacksave` and returns the saved stack pointer.
+    /// Every alloca is built in the entry block (`llvm_build_entry_alloca`),
+    /// so loops never grow the stack and need no `llvm.stacksave`; returns
+    /// null, which `restore_stack` ignores.
     LLVMOpaqueValue* save_stack(LlvmContext* self) {
-        LLVMOpaqueType* ptr_ty = LLVMPointerTypeInContext(self.ctx, 0);
-        LLVMOpaqueType* fn_ty = LLVMFunctionType(ptr_ty, (LLVMOpaqueType**)0, 0, 0);
-        LLVMOpaqueValue* fn = LLVMGetNamedFunction(self.module, "llvm.stacksave.p0");
-        if (fn == (LLVMOpaqueValue*)0) {
-            fn = LLVMAddFunction(self.module, "llvm.stacksave.p0", fn_ty);
-        }
-        return LLVMBuildCall2(self.builder, fn_ty, fn, (LLVMOpaqueValue**)0, 0, "loop.stack.save");
+        return (LLVMOpaqueValue*)0;
     }
 
-    /// Emits `llvm.stackrestore` of `saved`.
+    /// Emits `llvm.stackrestore` of `saved`; does nothing for null.
     void restore_stack(LlvmContext* self, LLVMOpaqueValue* saved) {
+        if (saved == (LLVMOpaqueValue*)0) { return; }
         LLVMOpaqueType* ptr_ty = LLVMPointerTypeInContext(self.ctx, 0);
         LLVMOpaqueType* fn_ty = LLVMFunctionType(LLVMVoidTypeInContext(self.ctx), &ptr_ty, 1, 0);
         LLVMOpaqueValue* fn = LLVMGetNamedFunction(self.module, "llvm.stackrestore.p0");
@@ -646,4 +656,26 @@ bool str_contains(str s, str sub) {
         i += 1;
     }
     return false;
+}
+
+/// Builds an alloca of `llvm_type` in the entry block of the function that
+/// `builder` is emitting into. Entry-block allocas are static: they get one
+/// frame slot, so a loop body reuses its storage instead of growing the stack,
+/// and LLVM's fast instruction selector handles them at -O0.
+LLVMOpaqueValue* llvm_build_entry_alloca(LLVMOpaqueBuilder* builder,
+                                         LLVMOpaqueType* llvm_type, str name) {
+    LLVMOpaqueBasicBlock* block = LLVMGetInsertBlock(builder);
+    if (block == (LLVMOpaqueBasicBlock*)0) { return LLVMBuildAlloca(builder, llvm_type, name); }
+    LLVMOpaqueBasicBlock* entry = LLVMGetEntryBasicBlock(LLVMGetBasicBlockParent(block));
+    if (entry == block) { return LLVMBuildAlloca(builder, llvm_type, name); }
+    LLVMOpaqueBuilder* entry_builder = LLVMCreateBuilderInContext(LLVMGetTypeContext(llvm_type));
+    LLVMOpaqueValue* first = LLVMGetFirstInstruction(entry);
+    if (first != (LLVMOpaqueValue*)0) {
+        LLVMPositionBuilderBefore(entry_builder, first);
+    } else {
+        LLVMPositionBuilderAtEnd(entry_builder, entry);
+    }
+    LLVMOpaqueValue* storage = LLVMBuildAlloca(entry_builder, llvm_type, name);
+    LLVMDisposeBuilder(entry_builder);
+    return storage;
 }

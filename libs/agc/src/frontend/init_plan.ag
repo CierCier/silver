@@ -38,6 +38,12 @@ InitPathResult init_plan_project(Vec<InitNodePlan>* nodes,
             return result;
         }
         Projection requested = path.get(p);
+        if (entry.kind == TypeKind.Array && parent.child_count == 0) {
+            // A collapsed array of Copy elements is one leaf: its elements
+            // share its node (`node_index` stays the array's).
+            result.kind = InitPathKind.Node;
+            return result;
+        }
         u32 offset = 0;
         bool found = false;
         while (offset < parent.child_count) {
@@ -82,7 +88,11 @@ bool init_plan_build(InitOwnerPlan* plan, TypeTable* types, Interner* names,
         if (entry.kind == TypeKind.Unknown || entry.kind == TypeKind.TypeParam) { return false; }
         u32 count = 0;
         u32 field_names_start = 0;
-        if (entry.kind == TypeKind.Tuple || entry.kind == TypeKind.Array) {
+        if (entry.kind == TypeKind.Array && typecheck_type_is_copy(root, types, entry.inner)) {
+            // Copy elements own nothing, so they need no state of their
+            // own; the array stays one leaf, as in stage0's collapsed arrays.
+            count = 0;
+        } else if (entry.kind == TypeKind.Tuple || entry.kind == TypeKind.Array) {
             if (entry.count < 0 || entry.count > (i64)MAX_INIT_PLAN_NODES) { return false; }
             count = (u32)entry.count;
         } else if (entry.kind == TypeKind.Named) {

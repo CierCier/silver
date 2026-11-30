@@ -22,6 +22,8 @@ status. Name filters select a subset. `--compiler` uses an existing compiler;
 assertions. `--timeout` and `--compile-timeout` bound execution and compilation.
 Compilation and execution times are reported separately.
 
+The [safety suite](safety/README.md) (`run_safety_tests.py`) holds compile-fail and run-trap cases and runs with either compiler.
+
 The [native LSP protocol checks](../scripts/check_lsp.py) run separately over
 stdio with temporary workspaces. See [LSP setup](../docs/language-server.md)
 and the [protocol support ledger](../docs/lsp-protocol.md) for coverage and remaining limits.

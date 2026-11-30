@@ -360,7 +360,7 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         // declaration, including declarations reached on each loop iteration.
         LLVMOpaqueValue* ptr = scalar
             ? llvm_entry_alloca(ctx, llvm_ty, var_name)
-            : LLVMBuildAlloca(ctx.builder, llvm_ty, var_name);
+            : llvm_build_entry_alloca(ctx.builder, llvm_ty, var_name);
         // Zero-initialize every local, mirroring stage0: partially assigned
         // values must read as zero/null so promoted whole-flag drops never
         // free garbage siblings (unassigned fields are never destructed).

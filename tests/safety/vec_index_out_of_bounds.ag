@@ -1,0 +1,12 @@
+// safety: run-trap
+// exit: 134
+//
+// Indexing a Vec past its length aborts instead of reading spare capacity.
+import std.mem.vec;
+
+i32 main() {
+    Vec<i32> vec = Vec<i32>.with_capacity(8);
+    vec.push(1);
+    i64 index = vec.len();
+    return vec[index];
+}

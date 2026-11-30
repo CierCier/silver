@@ -375,7 +375,7 @@ LLVMOpaqueValue* llvm_emit_enum_build(LlvmContext* ctx, str enum_name, str varia
     }
     LLVMOpaqueType* byte_ty = LLVMInt8TypeInContext(ctx.ctx);
     LLVMOpaqueType* ptr_ty = LLVMPointerTypeInContext(ctx.ctx, (u32)0);
-    LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, enum_ty, "enum_tmp");
+    LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, enum_ty, "enum_tmp");
     LLVMBuildStore(ctx.builder, LLVMConstNull(enum_ty), slot);
     LLVMOpaqueValue* bytes = LLVMBuildBitCast(ctx.builder, slot, ptr_ty, "enum_bytes");
     LLVMOpaqueValue* tag_ptr = LLVMBuildStructGEP2(ctx.builder, enum_ty, slot, 0, "enum_tag");
@@ -500,15 +500,14 @@ u32 find_function_return_type_by_name(SyntaxNode* root, TypeTable* types, str fn
         if (str_contains(fn_name, "_i32")) { return TYPE_I32; }
         if (str_contains(fn_name, "_i64")) { return TYPE_I64; }
     }
-    SyntaxNode* item = root.first_child;
-    while (item != (SyntaxNode*)0) {
+    RootIndex* index = root_index(root);
+    i64 entry = index.find(fn_name);
+    while (entry >= 0) {
+        SyntaxNode* item = index.item(entry);
         if (item.kind == NodeKind.Function) {
-            SyntaxNode* id_node = function_identifier(item);
-            if (id_node != (SyntaxNode*)0 && strcmp(id_node.text, fn_name) == 0) {
-                return function_return_type_id(types, item);
-            }
+            return function_return_type_id(types, item);
         }
-        item = item.next_sibling;
+        entry = index.after(entry);
     }
     return TYPE_UNKNOWN;
 }
@@ -1042,7 +1041,7 @@ LLVMOpaqueValue* llvm_emit_lvalue(LlvmContext* ctx, u32 expr_id) {
                         mono_ensure_type_layout(ctx, target_type, &ctx.generic_layout_ids);
                         LLVMOpaqueType* base_ty = llvm_lower_type(ctx.ctx, ctx.types, target_type);
                         if (LLVMTypeOf(base_val) == base_ty) {
-                            LLVMOpaqueValue* tmp = LLVMBuildAlloca(ctx.builder, base_ty, "field_base_tmp");
+                            LLVMOpaqueValue* tmp = llvm_build_entry_alloca(ctx.builder, base_ty, "field_base_tmp");
                             LLVMBuildStore(ctx.builder, base_val, tmp);
                             target_ptr = tmp;
                         }
@@ -1074,7 +1073,7 @@ LLVMOpaqueValue* llvm_emit_lvalue(LlvmContext* ctx, u32 expr_id) {
                 LLVMOpaqueValue* tuple = llvm_emit_expr(ctx, expr.inner0);
                 if (tuple == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
                 LLVMOpaqueType* tuple_ty = llvm_lower_type(ctx.ctx, ctx.types, target_type);
-                tuple_ptr = LLVMBuildAlloca(ctx.builder, tuple_ty, "tuple_tmp");
+                tuple_ptr = llvm_build_entry_alloca(ctx.builder, tuple_ty, "tuple_tmp");
                 LLVMBuildStore(ctx.builder, tuple, tuple_ptr);
             }
             LLVMOpaqueType* tuple_ty = llvm_lower_type(ctx.ctx, ctx.types, target_type);
@@ -1713,7 +1712,7 @@ void llvm_pack_variadic_call_args(LlvmContext* ctx, i64 fixed_count,
     LLVMOpaqueValue* data = LLVMConstNull(LLVMPointerTypeInContext(ctx.ctx, 0));
     if (value_count > 0) {
         LLVMOpaqueType* array_type = LLVMArrayType(element_type, (u32)value_count);
-        LLVMOpaqueValue* array = LLVMBuildAlloca(ctx.builder, array_type, "variadic.items");
+        LLVMOpaqueValue* array = llvm_build_entry_alloca(ctx.builder, array_type, "variadic.items");
         LLVMOpaqueType* void_type = LLVMVoidTypeInContext(ctx.ctx);
         Vec<LLVMOpaqueType*> scalar_params = Vec<LLVMOpaqueType*>.new();
         scalar_params.push(element_type);
@@ -2140,7 +2139,7 @@ bool llvm_emit_display_format_arg(LlvmContext* ctx, u32 arg_id, u32 arg_type,
     if (writer_ty == (LLVMOpaqueType*)0) { return false; }
     LLVMOpaqueValue* writer = output_writer;
     if (writer == (LLVMOpaqueValue*)0) {
-        writer = LLVMBuildAlloca(ctx.builder, writer_ty, "format.display.writer");
+        writer = llvm_build_entry_alloca(ctx.builder, writer_ty, "format.display.writer");
         LLVMBuildStore(ctx.builder, LLVMConstNull(writer_ty), writer);
         LLVMOpaqueValue* writer_fd = LLVMBuildStructGEP2(ctx.builder, writer_ty, writer, 3,
                                                          "format.display.fd");
@@ -2160,7 +2159,7 @@ bool llvm_emit_display_format_arg(LlvmContext* ctx, u32 arg_id, u32 arg_type,
         LLVMOpaqueValue* value = llvm_emit_expr(ctx, arg_id);
         if (value == (LLVMOpaqueValue*)0) { return false; }
         LLVMOpaqueType* value_ty = llvm_lower_type(ctx.ctx, ctx.types, arg_type);
-        value_ptr = LLVMBuildAlloca(ctx.builder, value_ty, "format.display.value");
+        value_ptr = llvm_build_entry_alloca(ctx.builder, value_ty, "format.display.value");
         LLVMBuildStore(ctx.builder, value, value_ptr);
     }
 
@@ -2225,7 +2224,7 @@ bool llvm_emit_format_char(LlvmContext* ctx, LLVMOpaqueValue* value,
         ctx.note_unresolved("format-runtime", "utf8_encode");
         return false;
     }
-    LLVMOpaqueValue* buffer = LLVMBuildAlloca(ctx.builder,
+    LLVMOpaqueValue* buffer = llvm_build_entry_alloca(ctx.builder,
         LLVMArrayType(LLVMInt8TypeInContext(ctx.ctx), 4), "format.char.bytes");
     Vec<LLVMOpaqueValue*> args = Vec<LLVMOpaqueValue*>.with_capacity(2);
     args.push(value);
@@ -2394,7 +2393,7 @@ bool llvm_emit_format_debug_value(LlvmContext* ctx, u32 value_type,
         LLVMOpaqueValue* value = LLVMBuildLoad2(ctx.builder,
             llvm_lower_type(ctx.ctx, ctx.types, value_type), value_ptr, "format.debug.number");
         LLVMOpaqueType* buffer_ty = LLVMArrayType(LLVMInt8TypeInContext(ctx.ctx), 40);
-        LLVMOpaqueValue* buffer_slot = LLVMBuildAlloca(ctx.builder, buffer_ty,
+        LLVMOpaqueValue* buffer_slot = llvm_build_entry_alloca(ctx.builder, buffer_ty,
             "format.debug.number.buffer");
         LLVMOpaqueValue* buffer = LLVMBuildBitCast(ctx.builder, buffer_slot,
             LLVMPointerTypeInContext(ctx.ctx, 0), "format.debug.number.ptr");
@@ -2535,7 +2534,7 @@ bool llvm_emit_format_debug_arg(LlvmContext* ctx, u32 arg_id, u32 arg_type,
     if (value_ptr == (LLVMOpaqueValue*)0) {
         LLVMOpaqueValue* value = llvm_emit_expr(ctx, arg_id);
         if (value == (LLVMOpaqueValue*)0) { return false; }
-        value_ptr = LLVMBuildAlloca(ctx.builder,
+        value_ptr = llvm_build_entry_alloca(ctx.builder,
             llvm_lower_type(ctx.ctx, ctx.types, arg_type), "format.debug.value");
         LLVMBuildStore(ctx.builder, value, value_ptr);
     }
@@ -2599,7 +2598,7 @@ LLVMOpaqueValue* llvm_emit_format_to(LlvmContext* ctx, AstExpr* expr,
             ctx.note_unresolved("format-string-type", "String");
             return (LLVMOpaqueValue*)0;
         }
-        string_slot = LLVMBuildAlloca(ctx.builder, string_ty, "format.string");
+        string_slot = llvm_build_entry_alloca(ctx.builder, string_ty, "format.string");
         LLVMBuildStore(ctx.builder, result, string_slot);
     }
 
@@ -2608,7 +2607,7 @@ LLVMOpaqueValue* llvm_emit_format_to(LlvmContext* ctx, AstExpr* expr,
     while (pos < format.len) {
         if (format.data[pos] == (u8)'{' && pos + 1 < format.len
             && format.data[pos + 1] == (u8)'{') {
-            LLVMOpaqueValue* one_char = LLVMBuildAlloca(ctx.builder, LLVMInt8TypeInContext(ctx.ctx), "format.brace");
+            LLVMOpaqueValue* one_char = llvm_build_entry_alloca(ctx.builder, LLVMInt8TypeInContext(ctx.ctx), "format.brace");
             LLVMBuildStore(ctx.builder, LLVMConstInt(LLVMInt8TypeInContext(ctx.ctx), (u64)'{', 0), one_char);
             LLVMOpaqueValue* brace = LLVMBuildBitCast(ctx.builder, one_char, LLVMPointerTypeInContext(ctx.ctx, 0), "format.brace.ptr");
             LLVMOpaqueValue* len = LLVMConstInt(LLVMInt64TypeInContext(ctx.ctx), 1, 0);
@@ -2621,7 +2620,7 @@ LLVMOpaqueValue* llvm_emit_format_to(LlvmContext* ctx, AstExpr* expr,
         }
         if (format.data[pos] == (u8)'}' && pos + 1 < format.len
             && format.data[pos + 1] == (u8)'}') {
-            LLVMOpaqueValue* byte = LLVMBuildAlloca(ctx.builder, LLVMInt8TypeInContext(ctx.ctx), "format.brace");
+            LLVMOpaqueValue* byte = llvm_build_entry_alloca(ctx.builder, LLVMInt8TypeInContext(ctx.ctx), "format.brace");
             LLVMBuildStore(ctx.builder, LLVMConstInt(LLVMInt8TypeInContext(ctx.ctx), (u64)'}', 0), byte);
             LLVMOpaqueValue* brace = LLVMBuildBitCast(ctx.builder, byte, LLVMPointerTypeInContext(ctx.ctx, 0), "format.brace.ptr");
             LLVMOpaqueValue* len = LLVMConstInt(LLVMInt64TypeInContext(ctx.ctx), 1, 0);
@@ -2683,7 +2682,7 @@ LLVMOpaqueValue* llvm_emit_format_to(LlvmContext* ctx, AstExpr* expr,
             } else if (type_is_integer(arg_type)
                 || arg_type == TYPE_F32 || arg_type == TYPE_F64) {
                 LLVMOpaqueType* buffer_ty = LLVMArrayType(LLVMInt8TypeInContext(ctx.ctx), 40);
-                LLVMOpaqueValue* buffer_slot = LLVMBuildAlloca(ctx.builder, buffer_ty, "format.number");
+                LLVMOpaqueValue* buffer_slot = llvm_build_entry_alloca(ctx.builder, buffer_ty, "format.number");
                 LLVMOpaqueValue* buffer = LLVMBuildBitCast(ctx.builder, buffer_slot,
                     LLVMPointerTypeInContext(ctx.ctx, 0), "format.number.ptr");
                 str formatter = "itoa";
@@ -2729,7 +2728,7 @@ LLVMOpaqueValue* llvm_emit_format_to(LlvmContext* ctx, AstExpr* expr,
                 }
             } else if (strcmp(ctx.types.type_name(arg_type), "String") == 0) {
                 LLVMOpaqueType* string_ty2 = LLVMGetTypeByName2(ctx.ctx, "String");
-                LLVMOpaqueValue* tmp = LLVMBuildAlloca(ctx.builder, string_ty2, "format.str.tmp");
+                LLVMOpaqueValue* tmp = llvm_build_entry_alloca(ctx.builder, string_ty2, "format.str.tmp");
                 LLVMBuildStore(ctx.builder, arg_val, tmp);
                 LLVMOpaqueValue* data_ptr = LLVMBuildStructGEP2(ctx.builder, string_ty2, tmp, 0, "format.str.data");
                 LLVMOpaqueValue* data = LLVMBuildLoad2(ctx.builder, LLVMPointerTypeInContext(ctx.ctx, 0), data_ptr, "format.str.load");
@@ -2873,7 +2872,7 @@ LLVMOpaqueValue* llvm_emit_hash(LlvmContext* ctx, AstExpr* expr) {    // Mirrors
             ctx.note_unresolved("hash-string-type", "String");
             return (LLVMOpaqueValue*)0;
         }
-        LLVMOpaqueValue* tmp = LLVMBuildAlloca(ctx.builder, string_ty, "hash.str.tmp");
+        LLVMOpaqueValue* tmp = llvm_build_entry_alloca(ctx.builder, string_ty, "hash.str.tmp");
         LLVMBuildStore(ctx.builder, arg_val, tmp);
         LLVMOpaqueValue* data_ptr = LLVMBuildStructGEP2(ctx.builder, string_ty, tmp, 0, "hash.str.data");
         LLVMOpaqueValue* data = LLVMBuildLoad2(ctx.builder, LLVMPointerTypeInContext(ctx.ctx, 0), data_ptr, "hash.str.load");
@@ -2899,7 +2898,7 @@ LLVMOpaqueValue* llvm_emit_hash(LlvmContext* ctx, AstExpr* expr) {    // Mirrors
     }
     LLVMOpaqueType* arg_ty = LLVMTypeOf(arg_val);
     u64 size = llvm_target_type_size(ctx, arg_type);
-    LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, arg_ty, "hash.val");
+    LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, arg_ty, "hash.val");
     LLVMBuildStore(ctx.builder, arg_val, slot);
     LLVMOpaqueValue* ptr = LLVMBuildBitCast(ctx.builder, slot, LLVMPointerTypeInContext(ctx.ctx, 0), "hash.ptr");
     LLVMOpaqueValue* len = LLVMConstInt(LLVMInt64TypeInContext(ctx.ctx), size, 0);
@@ -3108,7 +3107,7 @@ LLVMOpaqueValue* llvm_emit_str_as_slice_ptr(LlvmContext* ctx, u32 expr_id) {
     LLVMOpaqueValue* slice = llvm_emit_str_as_slice_value(ctx, expr_id);
     if (slice == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
     LLVMOpaqueType* slice_type = LLVMTypeOf(slice);
-    LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, slice_type, "str.slice.receiver");
+    LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, slice_type, "str.slice.receiver");
     LLVMBuildStore(ctx.builder, slice, slot);
     return slot;
 }
@@ -3179,7 +3178,7 @@ LLVMOpaqueValue* llvm_emit_slice_argument(LlvmContext* ctx, u32 expr_id,
             LLVMOpaqueValue* source_value = llvm_emit_literal_value(ctx, source_expr_id);
             if (source_value == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
             LLVMOpaqueType* source_llvm_type = llvm_lower_type(ctx.ctx, ctx.types, actual_type);
-            source_ptr = LLVMBuildAlloca(ctx.builder, source_llvm_type, "slice.array.tmp");
+            source_ptr = llvm_build_entry_alloca(ctx.builder, source_llvm_type, "slice.array.tmp");
             LLVMBuildStore(ctx.builder, source_value, source_ptr);
             if (temporary_ptr != (LLVMOpaqueValue**)0) { *temporary_ptr = source_ptr; }
             if (temporary_type != (u32*)0) { *temporary_type = actual_type; }
@@ -3231,7 +3230,7 @@ LLVMOpaqueValue* llvm_emit_slice_argument(LlvmContext* ctx, u32 expr_id,
             LLVMOpaqueValue* source_value = llvm_emit_expr(ctx, source_expr_id);
             if (source_value == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
             LLVMOpaqueType* source_llvm_type = llvm_lower_type(ctx.ctx, ctx.types, actual_type);
-            source_ptr = LLVMBuildAlloca(ctx.builder, source_llvm_type, "slice.vec.tmp");
+            source_ptr = llvm_build_entry_alloca(ctx.builder, source_llvm_type, "slice.vec.tmp");
             LLVMBuildStore(ctx.builder, source_value, source_ptr);
             if (temporary_ptr != (LLVMOpaqueValue**)0) { *temporary_ptr = source_ptr; }
             if (temporary_type != (u32*)0) { *temporary_type = actual_type; }
@@ -3393,7 +3392,7 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
         return data_ptr;
     }
     LLVMOpaqueType* slice_llvm_type = llvm_lower_type(ctx.ctx, ctx.types, slice_type);
-    LLVMOpaqueValue* slice_slot = LLVMBuildAlloca(ctx.builder, slice_llvm_type, "slice.result");
+    LLVMOpaqueValue* slice_slot = llvm_build_entry_alloca(ctx.builder, slice_llvm_type, "slice.result");
     LLVMBuildStore(ctx.builder, LLVMConstNull(slice_llvm_type), slice_slot);
     LLVMOpaqueValue* data_field = LLVMBuildStructGEP2(ctx.builder, slice_llvm_type, slice_slot, 0, "slice.data.field");
     LLVMOpaqueValue* len_field = LLVMBuildStructGEP2(ctx.builder, slice_llvm_type, slice_slot, 1, "slice.len.field");
@@ -4672,7 +4671,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 ctx.note_unresolved("logic", "no-function");
                 return (LLVMOpaqueValue*)0;
             }
-            LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, i1_ty, "logic_slot");
+            LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, i1_ty, "logic_slot");
             LLVMOpaqueBasicBlock* rhs_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "logic_rhs");
             LLVMOpaqueBasicBlock* short_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "logic_short");
             LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "logic_merge");
@@ -4785,7 +4784,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             LLVMOpaqueValue* any_null = LLVMBuildOr(ctx.builder, lhs_null, rhs_null, "any_null");
 
             LLVMOpaqueType* i1_ty = LLVMInt1TypeInContext(ctx.ctx);
-            LLVMOpaqueValue* res_slot = LLVMBuildAlloca(ctx.builder, i1_ty, "streq_slot");
+            LLVMOpaqueValue* res_slot = llvm_build_entry_alloca(ctx.builder, i1_ty, "streq_slot");
             LLVMOpaqueBasicBlock* strcmp_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "str_call");
             LLVMOpaqueBasicBlock* null_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "str_null");
             LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "str_merge");
@@ -5016,7 +5015,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         }
         if (result_ty_id == TYPE_UNKNOWN) { return (LLVMOpaqueValue*)0; }
         LLVMOpaqueType* result_ty = llvm_lower_type(ctx.ctx, ctx.types, result_ty_id);
-        LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, result_ty, "ternary");
+        LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, result_ty, "ternary");
         LLVMOpaqueBasicBlock* then_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "tern_then");
         LLVMOpaqueBasicBlock* else_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "tern_else");
         LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "tern_merge");
@@ -5097,7 +5096,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         }
         if (result_ty_id == TYPE_UNKNOWN || result_ty_id == 0) { return (LLVMOpaqueValue*)0; }
         LLVMOpaqueType* result_ty = llvm_lower_type(ctx.ctx, ctx.types, result_ty_id);
-        LLVMOpaqueValue* slot = LLVMBuildAlloca(ctx.builder, result_ty, "unwrap_or");
+        LLVMOpaqueValue* slot = llvm_build_entry_alloca(ctx.builder, result_ty, "unwrap_or");
         LLVMOpaqueBasicBlock* present_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "unwrap_or_some");
         LLVMOpaqueBasicBlock* absent_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "unwrap_or_none");
         LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "unwrap_or_merge");
@@ -5165,7 +5164,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             return (LLVMOpaqueValue*)0;
         }
         if (scrut_owned) { llvm_clear_copy_source(ctx, expr.inner0); }
-        LLVMOpaqueValue* scrut_slot = LLVMBuildAlloca(ctx.builder, scrut_ty, "unwrap_or_scrut");
+        LLVMOpaqueValue* scrut_slot = llvm_build_entry_alloca(ctx.builder, scrut_ty, "unwrap_or_scrut");
         LLVMBuildStore(ctx.builder, scrut_val, scrut_slot);
         LLVMOpaqueValue* tag_ptr = LLVMBuildStructGEP2(ctx.builder, scrut_ty, scrut_slot, 0, "unwrap_or_tag");
         LLVMOpaqueValue* tag_val = LLVMBuildLoad2(ctx.builder, LLVMInt16TypeInContext(ctx.ctx), tag_ptr, "unwrap_or_tag_ld");
@@ -5315,10 +5314,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         LLVMOpaqueValue* result_slot = (LLVMOpaqueValue*)0;
         if (!void_match) {
             result_ty = llvm_lower_type(ctx.ctx, ctx.types, result_ty_id);
-            result_slot = LLVMBuildAlloca(ctx.builder, result_ty, "match_res");
+            result_slot = llvm_build_entry_alloca(ctx.builder, result_ty, "match_res");
         }
         LLVMOpaqueType* scrut_ty = llvm_lower_type(ctx.ctx, ctx.types, scrut_ty_id);
-        LLVMOpaqueValue* scrut_slot = llvm_entry_alloca(ctx, scrut_ty, "match_scrut");
+        LLVMOpaqueValue* scrut_slot = llvm_build_entry_alloca(ctx.builder, scrut_ty, "match_scrut");
         LLVMBuildStore(ctx.builder, scrut_val, scrut_slot);
         u32 scrut_temp_name = 0;
         if (llvm_match_scrutinee_may_produce_temp(ctx, expr.inner0)
@@ -5381,7 +5380,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     cmp = LLVMBuildFCmp(ctx.builder, LLVMRealPredicate.LLVMRealOEQ, loaded, lit_val, "match_float");
                 } else if (lit.inferred_type == TYPE_STR) {
                     LLVMOpaqueType* bool_ty = LLVMInt1TypeInContext(ctx.ctx);
-                    LLVMOpaqueValue* equal_slot = LLVMBuildAlloca(ctx.builder, bool_ty, "match_string_eq");
+                    LLVMOpaqueValue* equal_slot = llvm_build_entry_alloca(ctx.builder, bool_ty, "match_string_eq");
                     LLVMOpaqueBasicBlock* null_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_string_null");
                     LLVMOpaqueBasicBlock* compare_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_string_compare");
                     LLVMOpaqueBasicBlock* merge_bb = LLVMAppendBasicBlockInContext(ctx.ctx, ctx.current_fn, "match_string_merge");
@@ -5474,7 +5473,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             i64 arm_defer_mark = ctx.deferred_statements.len();
             if (arm.pattern == MatchPatternKind.Binding) {
                 u32 binding_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start);
-                LLVMOpaqueValue* bind_slot = LLVMBuildAlloca(ctx.builder, scrut_ty, "match_bind");
+                LLVMOpaqueValue* bind_slot = llvm_build_entry_alloca(ctx.builder, scrut_ty, "match_bind");
                 LLVMOpaqueValue* scrut_loaded = LLVMBuildLoad2(ctx.builder, scrut_ty, scrut_slot, "match_scrut_ld");
                 LLVMBuildStore(ctx.builder, scrut_loaded, bind_slot);
                 ctx.add_local(binding_name, bind_slot, scrut_ty_id, false);
@@ -5542,7 +5541,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMOpaqueValue* field_ptr = LLVMBuildBitCast(ctx.builder, field_byte_ptr, ptr_ty, "match_field");
                     LLVMOpaqueValue* field_val = LLVMBuildLoad2(ctx.builder, field_ty, field_ptr, "match_field_ld");
                     LLVMSetAlignment(field_val, 1);
-                    LLVMOpaqueValue* bind_slot = LLVMBuildAlloca(ctx.builder, field_ty, "match_bind");
+                    LLVMOpaqueValue* bind_slot = llvm_build_entry_alloca(ctx.builder, field_ty, "match_bind");
                     LLVMBuildStore(ctx.builder, field_val, bind_slot);
                     if (scrut_transfers && scrut_place.data != (LLVMOpaqueValue*)0) {
                         LLVMOpaqueValue* orig_bytes = LLVMBuildBitCast(ctx.builder, scrut_place.data, ptr_ty, "match_orig_bytes");
@@ -6893,7 +6892,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     if (value != (LLVMOpaqueValue*)0) {
                         LLVMOpaqueType* value_type = llvm_lower_type(
                             ctx.ctx, ctx.types, borrowed_type);
-                        a_val = LLVMBuildAlloca(ctx.builder, value_type,
+                        a_val = llvm_build_entry_alloca(ctx.builder, value_type,
                                                 "method_arg_tmp");
                         LLVMBuildStore(ctx.builder, value, a_val);
                         borrowed_temp_ptrs.push(a_val);

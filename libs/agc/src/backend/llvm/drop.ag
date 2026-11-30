@@ -1025,14 +1025,22 @@ void llvm_set_path_drop_live(LlvmContext* ctx, LlvmLocal* local,
                              Vec<Projection>* path, bool live) {
     i64 target_index = llvm_init_path_node(ctx, local, path);
     if (target_index < 0) { return; }
+    // A path into a collapsed array of Copy elements resolves to the array's
+    // leaf. Writing an element initializes the leaf; moving a Copy element
+    // out leaves it initialized.
+    u32 compared = (u32)path.len();
+    if (local.init_nodes.get_ptr(target_index).projections_count < compared) {
+        if (!live) { return; }
+        compared = local.init_nodes.get_ptr(target_index).projections_count;
+    }
 
     u32 node_index = 1;
     while (node_index < (u32)local.init_nodes.len()) {
         InitNodePlan* node = local.init_nodes.get_ptr(node_index);
-        if (node.projections_count >= path.len()) {
+        if (node.projections_count >= compared) {
             bool inside = true;
             u32 p = 0;
-            while (p < (u32)path.len()) {
+            while (p < compared) {
                 Projection* stored = local.init_projections.get_ptr(
                     (i64)node.projections_start + p);
                 Projection* requested = path.get_ptr(p);

@@ -8,10 +8,12 @@
 #   2. Rust tests for the workspace
 #   3. stdlib suite with stage0, natively and for the other Linux
 #      architecture under qemu user mode
-#   4. build stage1 with stage0, then the stdlib suite with stage1, natively
-#      and for the other Linux architecture under qemu user mode, and the
-#      language server with stage1
-#   5. build the native language server, then the LSP protocol suite
+#   4. safety suite (tests/safety) with stage0
+#   5. build stage1 with stage0, then the stdlib and safety suites with
+#      stage1, the stdlib suite for the other Linux architecture under qemu
+#      user mode, the language server with stage1, and stage2 (stage1
+#      building itself)
+#   6. build the native language server, then the LSP protocol suite
 #
 # Every step runs even after a failure, except those that need a failed build.
 # The exit status is non-zero when any step failed.
@@ -90,9 +92,14 @@ else
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --target "$cross_target"
 fi
 
+step "safety suite (stage0)" \
+  python3 tests/run_safety_tests.py --jobs "$jobs"
+
 if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$stage1"; then
   step "stdlib suite (stage1)" \
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1"
+  step "safety suite (stage1)" \
+    python3 tests/run_safety_tests.py --jobs "$jobs" --compiler "$stage1"
   if [[ -n "$cross_target" ]] && command -v "$cross_qemu" > /dev/null; then
     step "stdlib suite (stage1, $cross_target)" \
       python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target "$cross_target"
@@ -101,9 +108,13 @@ if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$sta
   fi
   step "build language server (stage1)" \
     "$stage1" build silver.toml --bin aglsp --no-cache -o "$work_dir/aglsp-stage1"
+  step "build stage2 (stage1 builds itself)" \
+    "$stage1" build silver.toml --bin agc --no-cache -o "$work_dir/agc-stage2"
 else
   skip "stdlib suite (stage1)" "stage1 did not build"
+  skip "safety suite (stage1)" "stage1 did not build"
   skip "build language server (stage1)" "stage1 did not build"
+  skip "build stage2" "stage1 did not build"
 fi
 
 if step "build language server" "$stage0" build silver.toml --bin aglsp --no-cache -o "$aglsp"; then

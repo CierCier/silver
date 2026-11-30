@@ -69,6 +69,8 @@ RootIndex* root_index(SyntaxNode* root) {
     while (item != (SyntaxNode*)0) {
         if (item.kind == NodeKind.Impl) {
             index.impls.push(item);
+            item.impl_target = impl_target_scan(item);
+            item.impl_target_known = true;
         } else if (item_extern_uses_c_abi(item)) {
             index.c_externs.push(item);
         } else {
@@ -208,17 +210,17 @@ String item_function_link_name(SyntaxNode* function) {
 
 /// Returns the link name of top-level function `function_name`, or "".
 String item_function_link_name_by_name(SyntaxNode* root, str function_name) {
-    SyntaxNode* item = root == (SyntaxNode*)0 ? (SyntaxNode*)0 : root.first_child;
-    while (item != (SyntaxNode*)0) {
+    if (root == (SyntaxNode*)0) { return String.new(); }
+    RootIndex* index = root_index(root);
+    i64 entry = index.find(function_name);
+    while (entry >= 0) {
+        SyntaxNode* item = index.item(entry);
+        entry = index.after(entry);
         if (item.kind == NodeKind.Function) {
-            SyntaxNode* id_node = function_identifier(item);
-            if (id_node != (SyntaxNode*)0 && strcmp(id_node.text, function_name) == 0) {
-                String link_name = item_function_link_name(item);
-                if (link_name.len() > 0) { return link_name; }
-                link_name.drop();
-            }
+            String link_name = item_function_link_name(item);
+            if (link_name.len() > 0) { return link_name; }
+            link_name.drop();
         }
-        item = item.next_sibling;
     }
     return String.new();
 }
@@ -1115,6 +1117,13 @@ i64 enum_variant_count(SyntaxNode* root, str enum_name) {
 
 /// Returns the target type name token of an `impl` item, or null.
 SyntaxNode* impl_target_identifier(SyntaxNode* impl_item) {
+    if (impl_item.impl_target_known) { return impl_item.impl_target; }
+    return impl_target_scan(impl_item);
+}
+
+/// Scans an impl header for its target name token; `impl_target_identifier`
+/// returns the result cached when the root index was built.
+SyntaxNode* impl_target_scan(SyntaxNode* impl_item) {
     SyntaxNode* child = impl_item.first_child;
     SyntaxNode* first_ident = (SyntaxNode*)0;
     SyntaxNode* after_for_ident = (SyntaxNode*)0;

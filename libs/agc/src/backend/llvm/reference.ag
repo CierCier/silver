@@ -158,8 +158,13 @@ LLVMOpaqueValue* llvm_reference_child(LlvmContext* ctx, LLVMOpaqueValue* node,
     LLVMOpaqueValue* children = LLVMBuildLoad2(ctx.builder, ptr_type,
         LLVMBuildStructGEP2(ctx.builder, node_type, node, 1, "reference_children_slot"),
         "reference_children");
-    LLVMOpaqueValue* child = LLVMBuildGEP2(ctx.builder, node_type, children, &index, 1,
-                                          "reference_child");
+    LLVMOpaqueValue* element = LLVMBuildGEP2(ctx.builder, node_type, children, &index, 1,
+                                            "reference_child");
+    // A leaf (such as a collapsed array of Copy elements) has no children;
+    // its parts share its state.
+    LLVMOpaqueValue* leaf = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ,
+        children, LLVMConstNull(ptr_type), "reference_leaf");
+    LLVMOpaqueValue* child = LLVMBuildSelect(ctx.builder, leaf, node, element, "reference_part");
     LLVMBuildBr(ctx.builder, after);
     LLVMPositionBuilderAtEnd(ctx.builder, after);
     LLVMOpaqueValue* result = LLVMBuildPhi(ctx.builder, ptr_type, "reference_projected_node");
@@ -442,8 +447,14 @@ LlvmLocal llvm_borrowed_local(LlvmContext* ctx, LlvmPlace place, Span span) {
         LLVMOpaqueValue* children = LLVMBuildLoad2(ctx.builder, ptr_type,
             children_slot, "borrowed_children");
         LLVMOpaqueValue* offset = LLVMConstInt(i32_type, (u64)((u32)i - parent.first_child_index), 0);
-        LLVMOpaqueValue* actual = LLVMBuildGEP2(ctx.builder, local.init_node_type,
-            children, &offset, 1, "borrowed_actual_node");
+        LLVMOpaqueValue* element = LLVMBuildGEP2(ctx.builder, local.init_node_type,
+            children, &offset, 1, "borrowed_child_node");
+        // The caller's node may be a leaf (a part of a collapsed array of Copy
+        // elements); its parts then share that leaf's node.
+        LLVMOpaqueValue* leaf = LLVMBuildICmp(ctx.builder, LLVMIntPredicate.LLVMIntEQ,
+            children, LLVMConstNull(ptr_type), "borrowed_leaf");
+        LLVMOpaqueValue* actual = LLVMBuildSelect(ctx.builder, leaf, parent_node, element,
+            "borrowed_actual_node");
         LLVMOpaqueValue* index = LLVMConstInt(i32_type, (u64)i, 0);
         LLVMOpaqueValue* slot = LLVMBuildGEP2(ctx.builder, ptr_type,
             local.init_node_map, &index, 1, "borrowed_node_slot");
