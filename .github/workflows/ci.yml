@@ -70,10 +70,14 @@ jobs:
     timeout-minutes: 60
     env:
       LLVM_SYS_221_PREFIX: /usr/lib/llvm-22
-      STAGE1: ${{ runner.temp }}/agc-stage1
-      STAGE2: ${{ runner.temp }}/agc-stage2
     steps:
       - uses: actions/checkout@v5
+
+      - name: Set stage paths
+        # The runner context is not available in job-level env.
+        run: |
+          echo "STAGE1=$RUNNER_TEMP/agc-stage1" >> "$GITHUB_ENV"
+          echo "STAGE2=$RUNNER_TEMP/agc-stage2" >> "$GITHUB_ENV"
 
       - name: Install LLVM 22
         run: |
