@@ -1901,7 +1901,9 @@ void borrow_store_field_source(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
     i64 i = 0;
     while (i < count) {
         Loan held = analyzer.loans.get(i);
-        if (held.active && held.persistent && !held.task && held.holder_id == source_id) {
+        bool holds = held.holder_binding_start > 0
+            ? borrow_is_holder_use(bindings, &held, source) : held.holder_id == source_id;
+        if (held.active && held.persistent && !held.task && holds) {
             held.holder_id = keeper_id;
             held.holder_binding_start = keeper.span.start;
             held.release_index = release >= 0 ? release : source_index;
@@ -3183,8 +3185,17 @@ SyntaxNode* borrow_loop_keyword(SyntaxNode* body) {
 bool borrow_holder_overwritten_in_body(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
                                        Loan* loan, i64 index, SyntaxNode* body) {
     i64 k = index + 1;
-    while (k + 1 < leaves.len() && borrow_node_within(leaves.get(k), body)) {
+    bool inside = false;
+    while (k + 1 < leaves.len()) {
         SyntaxNode* leaf = leaves.get(k);
+        // `index` may be the loop keyword: skip the header up to the body.
+        bool within = borrow_node_within(leaf, body);
+        if (!within && inside) { break; }
+        if (!within) {
+            k += 1;
+            continue;
+        }
+        inside = true;
         // A `continue` before the overwrite can reach the back edge without
         // it (conservatively, even one that belongs to a nested loop).
         if (leaf.token_kind == TokenKind.Continue) { return false; }
@@ -3202,6 +3213,24 @@ bool borrow_holder_overwritten_in_body(Vec<Binding>* bindings, Vec<SyntaxNode*>*
         k += 1;
     }
     return false;
+}
+
+/// When `node` sits in a loop header (between `while`/`for` and the body),
+/// returns that loop's body; otherwise null.
+SyntaxNode* borrow_header_loop_body(SyntaxNode* node) {
+    if (node == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+    SyntaxNode* next = node.next_sibling;
+    while (next != (SyntaxNode*)0 && next.kind != NodeKind.Block) {
+        if (next.kind == NodeKind.Token && next.token_kind == TokenKind.Semicolon) {
+            return (SyntaxNode*)0;
+        }
+        next = next.next_sibling;
+    }
+    SyntaxNode* keyword = borrow_loop_keyword(next);
+    if (keyword == (SyntaxNode*)0 || keyword.span.start > node.span.start) {
+        return (SyntaxNode*)0;
+    }
+    return next;
 }
 
 /// Records a copy of `loan` live from loop keyword leaf `head` to `until`.
@@ -3272,8 +3301,12 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
                 && site_block != (SyntaxNode*)0 && leaf.parent == site_block) {
                 break;
             }
-            SyntaxNode* body = leaf.parent;
-            while (body != (SyntaxNode*)0 && !borrow_node_within(site, body)) {
+            SyntaxNode* node = leaf.parent;
+            while (node != (SyntaxNode*)0 && !borrow_node_within(site, node)) {
+                // A read in a loop header (`while (use(r) > 0)`) belongs to
+                // the body that follows it.
+                SyntaxNode* body = borrow_loop_keyword(node) != (SyntaxNode*)0
+                    ? node : borrow_header_loop_body(node);
                 SyntaxNode* keyword = borrow_loop_keyword(body);
                 bool seen = false;
                 i64 e = 0;
@@ -3286,10 +3319,12 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
                     i64 head = k;
                     while (head > index && leaves.get(head) != keyword) { head -= 1; }
                     i64 end = k;
-                    while (end + 1 < leaves.len() && borrow_node_within(leaves.get(end + 1), body)) {
+                    while (end + 1 < leaves.len()
+                        && (!borrow_node_within(leaves.get(end), body)
+                            || borrow_node_within(leaves.get(end + 1), body))) {
                         end += 1;
                     }
-                    if (leaves.get(head) == keyword) {
+                    if (leaves.get(head) == keyword && !borrow_node_within(site, body)) {
                         i64 until = borrow_loop_carried_use(bindings, leaves, &loan, head,
                             end + 1, body);
                         // Never reassigned in the loop, the loan goes around
@@ -3304,7 +3339,7 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
                         }
                     }
                 }
-                body = body.parent;
+                node = node.parent;
             }
         }
         k += 1;
