@@ -1,0 +1,13 @@
+// safety: compile-pass
+// A `for x in a..b` range is evaluated once before the loop, so a reference
+// read only in the bound is dead inside the body (#113).
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    i64 a = 1;
+    &i64 r = &a;
+    for i in 0..use(r) {
+        a = 2;
+    }
+    return 0;
+}
