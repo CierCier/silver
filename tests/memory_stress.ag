@@ -505,6 +505,14 @@ i64 picked_index(i64 index) {
     return index;
 }
 
+i64 counted_index_calls = 0;
+
+/// A computed index that counts how often it is evaluated.
+i64 counted_index(i64 index) {
+    counted_index_calls += 1;
+    return index;
+}
+
 i32 first_of(OwnedLeaf leaf) {
     return leaf.first();
 }
@@ -1430,6 +1438,24 @@ void stress_match_move_ownership() {
     }
     assert_eq_i32(leaf_drop_count, 2, "ternary computed index else keeps the other element owned");
     assert_eq_i64(leaf_bytes_freed, 8, "ternary computed index else frees each element once");
+
+    // A computed index is evaluated once, whether or not its element owns.
+    counted_index_calls = 0;
+    i32 plain_values[2];
+    plain_values[0] = 10;
+    plain_values[1] = 20;
+    assert_eq_i32(plain_values[counted_index(0)], 10, "computed index reads the selected Copy element");
+    assert_eq_i64(counted_index_calls, 1, "computed index into a Copy array runs once");
+    reset_owner_counters();
+    counted_index_calls = 0;
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(123, 3);
+        items[1] = some_owned_leaf(124, 5);
+        Optional<OwnedLeaf> taken = items[counted_index(0)];
+        assert_eq_i64(counted_index_calls, 1, "computed index into an owning array runs once");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "counted computed index copy drops each element once");
 }
 
 i32 main() {

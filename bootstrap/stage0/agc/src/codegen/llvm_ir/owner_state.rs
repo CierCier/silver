@@ -544,26 +544,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(None);
         };
         if matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_))
-            || !self
-                .resolve_receiver_type(object)
-                .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
             || self.owner_place(expression)?.is_some()
         {
             return Ok(None);
         }
+        let Some(ast::TypeKind::Array(array)) =
+            self.resolve_receiver_type(object).map(|ty| *ty.kind)
+        else {
+            return Ok(None);
+        };
         let Some(function) = self.current_fn else {
             return Ok(None);
         };
-        let place = self.resolve_lvalue_place(expression)?;
-        let Some(state) = place.state else {
-            return Ok(None);
-        };
-        if place.raw
-            || state == self.initialized_reference_state()
-            || !self.type_needs_drop_glue(&place.ty, &mut Vec::new())?
-        {
+        // Decide before resolving the place: resolving evaluates the index,
+        // so every path after it must use this load.
+        if !self.type_needs_drop_glue(&array.element_type, &mut Vec::new())? {
             return Ok(None);
         }
+        let place = self.resolve_lvalue_place(expression)?;
         let value_type = self.lower_basic_type(&place.ty)?;
         let value = if self.lvalue_is_volatile(expression) {
             self.emit_volatile_load(value_type, place.ptr, "indexed.owner.value")?
@@ -571,6 +569,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.load_value(value_type, place.ptr, "indexed.owner.value")
                 .map_err(|e| CodegenError::with_span(e.to_string(), expression.span))?
         };
+        let Some(state) = place.state else {
+            return Ok(Some(value));
+        };
+        if place.raw || state == self.initialized_reference_state() {
+            return Ok(Some(value));
+        }
         let slot = self.create_entry_alloca(
             function,
             "indexed.owner.state",
