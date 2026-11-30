@@ -1,0 +1,19 @@
+// safety: compile-pass
+// A field store copies only the loans its source still holds: `q` was
+// reassigned to the parameter before the store, so `w.r` does not borrow `t`.
+struct W { &i64 r; }
+
+W f(&i64 p) {
+    i64 t = 1;
+    &i64 q = &t;
+    q = p;
+    W w;
+    w.r = q;
+    return w;
+}
+
+i32 main() {
+    i64 x = 3;
+    W w = f(&x);
+    return 0;
+}

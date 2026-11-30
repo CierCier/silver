@@ -1903,7 +1903,8 @@ void borrow_store_field_source(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
         Loan held = analyzer.loans.get(i);
         bool holds = held.holder_binding_start > 0
             ? borrow_is_holder_use(bindings, &held, source) : held.holder_id == source_id;
-        if (held.active && held.persistent && !held.task && holds) {
+        if (held.active && held.persistent && !held.task && holds
+            && !borrow_holder_overwritten(bindings, leaves, &held, source_index)) {
             held.holder_id = keeper_id;
             held.holder_binding_start = keeper.span.start;
             held.release_index = release >= 0 ? release : source_index;
