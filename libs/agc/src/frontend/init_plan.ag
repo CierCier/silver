@@ -39,8 +39,9 @@ InitPathResult init_plan_project(Vec<InitNodePlan>* nodes,
         }
         Projection requested = path.get(p);
         if (entry.kind == TypeKind.Array && parent.child_count == 0) {
-            // A collapsed array of plain elements tracks no element state.
-            result.kind = InitPathKind.Indirect;
+            // A collapsed array of Copy elements is one leaf: its elements
+            // share its node (`node_index` stays the array's).
+            result.kind = InitPathKind.Node;
             return result;
         }
         u32 offset = 0;
