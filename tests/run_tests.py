@@ -381,6 +381,52 @@ def get_extra_flags(name: str, content: str, services: BackgroundServices) -> Li
     return flags
 
 
+def check_single_test(
+    test_path: Path,
+    agc_bin: Path,
+    services: BackgroundServices,
+    target: Optional[str],
+    timeout_secs: float,
+) -> TestResult:
+    """Runs only the compiler's checker (`agc check`) on one test.
+
+    Stage1 is the strict checker (#112) but has no wasm32 or Windows backend,
+    so `--check-only --target <triple>` checks code for those targets with
+    stage1's frontend while stage0 still builds and runs it.
+    """
+    name = test_path.stem
+    content = test_path.read_text(errors="replace")
+    flags = get_extra_flags(name, content, services)
+    # Link and runtime options mean nothing to the checker.
+    check_flags: List[str] = []
+    i = 0
+    while i < len(flags):
+        if flags[i] == "-L":
+            i += 2
+            continue
+        if flags[i] not in ("--leak-check", "--no-cache"):
+            check_flags.append(flags[i])
+        i += 1
+    cmd = [str(agc_bin), "check", str(test_path), *check_flags]
+    if target:
+        cmd += ["--target", target]
+    t0 = time.perf_counter()
+    try:
+        cp = subprocess.run(cmd, cwd=str(services.root), stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, text=True, errors="replace", timeout=timeout_secs)
+    except subprocess.TimeoutExpired as e:
+        return TestResult(name, "FAIL", f"check timeout ({timeout_secs}s)",
+                          compile_ms=int((time.perf_counter() - t0) * 1000),
+                          compile_output=f"Command: {shlex.join(cmd)}\n" + subprocess_output(e.stdout, e.stderr))
+    except Exception as e:
+        return TestResult(name, "FAIL", f"failed to spawn compiler: {e}")
+    compile_ms = int((time.perf_counter() - t0) * 1000)
+    output = f"Command: {shlex.join(cmd)}\n" + subprocess_output(cp.stdout, cp.stderr)
+    if cp.returncode != 0:
+        return TestResult(name, "FAIL", "check error", compile_ms=compile_ms, compile_output=output)
+    return TestResult(name, "PASS", compile_ms=compile_ms, compile_output=output)
+
+
 def run_single_test(
     test_path: Path,
     agc_bin: Path,
@@ -609,6 +655,25 @@ class TestDashboard:
             sys.stdout.flush()
 
 
+def save_metrics(root: Path, results: List[TestResult]) -> None:
+    bench_dir = root / "bench"
+    bench_dir.mkdir(exist_ok=True)
+    metrics_file = bench_dir / "metrics.tsv"
+    current_file = bench_dir / "current.tsv"
+    try:
+        with open(current_file, "w") as f:
+            f.write(f"# run {time.strftime('%F %T')}\n")
+            for r in results:
+                if r.status == "PASS":
+                    f.write(f"{r.name}\t{r.compile_ms}\t{r.run_ms}\t{r.peak_mem_kb}\n")
+        with open(metrics_file, "a") as f:
+            for r in results:
+                if r.status == "PASS":
+                    f.write(f"{r.name}\t{r.compile_ms}\t{r.run_ms}\t{r.peak_mem_kb}\n")
+    except Exception:
+        pass
+
+
 def main():
     parser = argparse.ArgumentParser(description="Silver standard-library test runner")
     parser.add_argument("filters", nargs="*", default=[], help="Run only tests matching these filters/names")
@@ -625,6 +690,8 @@ def main():
     parser.add_argument("--runner", type=str, default="", help="Prefix command used to execute each test binary (e.g. 'wine' on a posix host)")
     parser.add_argument("--compiler", type=Path, default=None, help="Run the stdlib suite with this compiler instead of building stage0")
     parser.add_argument("--libdir", action="append", default=[], help="Library search dir passed as -L to every compile (repeatable; e.g. generated Windows import libs)")
+    parser.add_argument("--check-only", action="store_true",
+                        help="Only run `agc check` on each test (frontend, any --target); nothing is linked or run")
     parser.add_argument("--compare", type=str, default="", help="Compare run time metrics with a baseline file")
     parser.add_argument("--skip-sandbox-net", action="store_true",
                         default=os.environ.get("SILVER_SKIP_SANDBOX_NET", "") not in ("", "0"),
@@ -693,11 +760,13 @@ def main():
     services = BackgroundServices(root, workdir, target=target)
     atexit.register(services.cleanup)
     atexit.register(lambda: shutil.rmtree(workdir, ignore_errors=True))
-    if not runner and target_is_windows_name(target) and not IS_WINDOWS:
+    if args.check_only:
+        runner = None
+    elif not runner and target_is_windows_name(target) and not IS_WINDOWS:
         env_runner = os.environ.get("SILVER_TEST_RUNNER") or os.environ.get("WINE")
         if env_runner:
             runner = shlex.split(env_runner)
-    if not runner and target_is_wasm(target) and not IS_WINDOWS:
+    if not args.check_only and not runner and target_is_wasm(target) and not IS_WINDOWS:
         # Mirror the driver's runner resolution: SILVER_TEST_RUNNER wins,
         # then node + the WASI shim the driver also writes to the temp dir.
         env_runner = os.environ.get("SILVER_TEST_RUNNER")
@@ -707,7 +776,7 @@ def main():
             prime_wasm_runner_shim(agc_bin)
             runner = ["node", "--no-warnings", wasm_runner_shim_path()]
     foreign_arch = foreign_target_arch(target)
-    if not runner and foreign_arch:
+    if not args.check_only and not runner and foreign_arch:
         # Mirror the driver: SILVER_TEST_RUNNER wins, then qemu user mode.
         env_runner = os.environ.get("SILVER_TEST_RUNNER")
         runner = shlex.split(env_runner) if env_runner else [f"qemu-{foreign_arch}"]
@@ -717,14 +786,16 @@ def main():
     libdirs = [[d] for d in args.libdir]  # each value is one complete path; never resplit ("Program Files" spaces)
 
     selected_stems = {p.stem for p in selected_tests}
-    services.start_service_if_needed(selected_stems)
+    if not args.check_only:
+        services.start_service_if_needed(selected_stems)
 
     if IS_WINDOWS:
         os.system("")  # enable ANSI escape processing in the legacy console
     is_tty = sys.stdout.isatty() and not args.no_tui
     dashboard = TestDashboard(len(selected_tests), args.jobs, is_tty, args.verbose)
 
-    print(f"\n{C_BOLD}Running {len(selected_tests)} stdlib tests with {args.jobs} workers...{C_RESET}\n")
+    verb = "Checking" if args.check_only else "Running"
+    print(f"\n{C_BOLD}{verb} {len(selected_tests)} stdlib tests with {args.jobs} workers...{C_RESET}\n")
 
     results: List[TestResult] = []
     results_lock = threading.Lock()
@@ -741,9 +812,15 @@ def main():
 
             name = test_path.stem
 
-            # Check skip rules
+            # Check skip rules. A check-only run needs no services or runner,
+            # so only the target's own gaps apply to it.
             skip_reason = ""
-            if name in ("tls_test", "http2_tls_test", "https_server_test") and (not services.openssl_lib or not services.has_node):
+            if args.check_only:
+                if target and target_is_windows_name(target) and name in WINDOWS_SKIP:
+                    skip_reason = WINDOWS_SKIP[name]
+                elif target and target_is_wasm(target) and name in WASM_SKIP:
+                    skip_reason = WASM_SKIP[name]
+            elif name in ("tls_test", "http2_tls_test", "https_server_test") and (not services.openssl_lib or not services.has_node):
                 skip_reason = "requires OpenSSL and Node.js"
             elif name in ("http2_test", "websocket_test", "sse_test") and not services.has_node:
                 skip_reason = "requires Node.js"
@@ -763,6 +840,8 @@ def main():
 
             if skip_reason:
                 res = TestResult(name, "SKIP", skip_reason)
+            elif args.check_only:
+                res = check_single_test(test_path, agc_bin, services, target, args.compile_timeout)
             else:
                 res = run_single_test(
                     test_path,
@@ -792,23 +871,9 @@ def main():
 
     dashboard.finish()
 
-    # Save metrics
-    bench_dir = root / "bench"
-    bench_dir.mkdir(exist_ok=True)
-    metrics_file = bench_dir / "metrics.tsv"
-    current_file = bench_dir / "current.tsv"
-    try:
-        with open(current_file, "w") as f:
-            f.write(f"# run {time.strftime('%F %T')}\n")
-            for r in results:
-                if r.status == "PASS":
-                    f.write(f"{r.name}\t{r.compile_ms}\t{r.run_ms}\t{r.peak_mem_kb}\n")
-        with open(metrics_file, "a") as f:
-            for r in results:
-                if r.status == "PASS":
-                    f.write(f"{r.name}\t{r.compile_ms}\t{r.run_ms}\t{r.peak_mem_kb}\n")
-    except Exception:
-        pass
+    # Save metrics. A check-only run has no build or run times to compare.
+    if not args.check_only:
+        save_metrics(root, results)
 
     # Print summary & slowest tests
     passed_tests = [r for r in results if r.status == "PASS"]

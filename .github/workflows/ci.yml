@@ -14,9 +14,10 @@ concurrency:
   cancel-in-progress: true
 
 # The platform jobs run the stage0 (Rust) compiler. `linux-x86_64-stage1`
-# builds stage1 with stage0, runs the stdlib and safety suites with it, runs
-# the language server suite against stage1's aglsp, and has stage1 rebuild
-# itself (stage2). `nix run .#check` locally is still the full gate (Rust
+# builds stage1 with stage0, runs the stdlib and safety suites with it, checks
+# the wasm32 suite with stage1's frontend, runs the language server suite
+# against stage1's aglsp, and has stage1 rebuild itself (stage2). Stage1 is
+# the only strict checker (#112): the safety suite runs on stage1 only. `nix run .#check` locally is still the full gate (Rust
 # tests and the cross-architecture suites under qemu).
 jobs:
   linux-x86_64:
@@ -61,9 +62,6 @@ jobs:
 
       - name: Run stdlib suite with stage0
         run: python3 tests/run_tests.py --release --no-tui --jobs 4
-
-      - name: Run safety suite with stage0
-        run: python3 tests/run_safety_tests.py --release --jobs 4
 
   linux-x86_64-stage1:
     runs-on: ubuntu-24.04
@@ -116,6 +114,11 @@ jobs:
 
       - name: Run safety suite with stage1
         run: python3 tests/run_safety_tests.py --jobs 4 --compiler "$STAGE1"
+
+      - name: Check the wasm32 suite with stage1's checker
+        # Stage1 has no wasm backend; the wasi-wasm32 job builds and runs
+        # these with stage0, and stage1 holds them to its stricter rules.
+        run: python3 tests/run_tests.py --no-tui --jobs 4 --compiler "$STAGE1" --target wasm32-wasip1 --check-only
 
       - name: Build language server with stage1
         run: '"$STAGE1" build silver.toml --bin aglsp --no-cache -o "$RUNNER_TEMP/aglsp-stage1"'

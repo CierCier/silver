@@ -5,9 +5,12 @@ time**. They pin the guarantees the safety roadmap (#110) adds, so a check that
 silently stops firing fails CI. They are not part of the stdlib suite and do
 not count toward its program cap.
 
+The suite runs on stage1 only. Stage1 is the strict checker and stage0 is a
+bootstrap compiler that is not held to these cases (#112, see `AGENTS.md`).
+
 ```sh
-python3 tests/run_safety_tests.py                          # stage0 from target/debug
-python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1   # stage1
+target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1
+python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1
 python3 tests/run_safety_tests.py --list
 ```
 
@@ -20,11 +23,8 @@ Each file starts with `//` header lines; the first non-comment line ends them.
 | `// safety: run-trap` | The program must compile, then exit non-zero. |
 | `// exit: <n>` | Run-trap exit status must be exactly `n` (a signal N counts as 128+N, so an abort is 134). |
 | `// stderr: <text>` | Each line is a substring that must appear in the program's stderr. |
-| `// stage: 0` or `// stage: 1` | Run the case only for that compiler stage. `--stage` names the stage under test; it defaults to 1 with `--compiler`, 0 otherwise. |
 | `// flags: <flags>` | Extra compiler flags. |
 
-Stage1 is the strict checker (#112). A new rejection that stage0 does not
-enforce gets `// stage: 1`; do not add the check to stage0 to make the case
-pass there.
+A new rule goes into stage1 only; do not add it to stage0 as well.
 
 Keep one guarantee per file and say in a comment why the program must fail.

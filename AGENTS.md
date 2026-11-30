@@ -61,6 +61,29 @@ over the historical preferences summarized here.
 - If a compiler limitation forces awkward stdlib code, identify the missing
   capability and propose the proper fix. Implement it when within the task's scope.
 
+## Which compiler checks what
+
+Silver has two compilers: stage0 in Rust (`bootstrap/stage0/agc`) and stage1
+in Silver (`libs/agc`, `bin/agc`). Only stage1 is the strict checker.
+
+- **Stage1 is the reference checker.** A new safety or soundness rule (unsafe
+  boundaries, casts, exhaustiveness, definite initialization, traits,
+  Send/Sync, borrows and ownership) goes into `libs/agc/src/frontend/` only,
+  with a case in `tests/safety/`. The safety suite runs on stage1 only.
+- **Stage0 is a bootstrap compiler.** It must keep building `libs/agc`,
+  `bin/agc` and `std/`, so it parses every syntax form they use, but it need
+  not enforce new rules: a new keyword can parse in stage0 and be ignored
+  there. Its existing checks stay. Fix a stage0-only bug only when it breaks
+  bootstrapping or miscompiles.
+- **Targets without a stage1 backend.** Stage1 builds x86_64 and aarch64
+  Linux. wasm32-wasip1 and Windows still build with stage0, and their code is
+  checked by stage1's frontend: `agc check --target <triple> file.ag` accepts
+  any target, and `tests/run_tests.py --check-only --target <triple>` applies
+  it to the suite. CI does this for wasm32-wasip1.
+
+The stage1 bootstrap job in CI (stage0 builds stage1, stage1 builds stage2)
+is the gate that stage0 still parses everything stage1 and std use.
+
 ## Builds and verification
 
 All commands below run from the repo root. Cargo builds Rust stage0 under
@@ -81,7 +104,8 @@ package dependencies.
 | Stdlib suite | `python3 tests/run_tests.py --no-tui --jobs 4` |
 | Focused stdlib tests | `python3 tests/run_tests.py --no-tui string vec collection_drop_glue` |
 | Stdlib suite with native stage1 | `python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1` |
-| Safety suite (compile-fail, run-trap) | `python3 tests/run_safety_tests.py` (stage0) or `--compiler /tmp/agc-stage1` |
+| Safety suite (compile-fail, run-trap; stage1 only) | `python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1` |
+| Check the wasm32 suite with stage1 | `python3 tests/run_tests.py --no-tui --compiler /tmp/agc-stage1 --target wasm32-wasip1 --check-only` |
 | Every suite (Rust tests, stdlib with stage0 and stage1, language server) | `nix run .#check` |
 
 - Test observable behavior, failure paths, output, and resource cleanup.

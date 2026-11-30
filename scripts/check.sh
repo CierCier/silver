@@ -8,12 +8,12 @@
 #   2. Rust tests for the workspace
 #   3. stdlib suite with stage0, natively and for the other Linux
 #      architecture under qemu user mode
-#   4. safety suite (tests/safety) with stage0
-#   5. build stage1 with stage0, then the stdlib and safety suites with
-#      stage1, the stdlib suite for the other Linux architecture under qemu
-#      user mode, the language server with stage1, and stage2 (stage1
-#      building itself)
-#   6. build the native language server, then the LSP protocol suite
+#   4. build stage1 with stage0, then the stdlib and safety suites with
+#      stage1, stage1's checker over the wasm32 suite, the stdlib suite for
+#      the other Linux architecture under qemu user mode, the language server
+#      with stage1, and stage2 (stage1 building itself). The safety suite runs
+#      on stage1 only, the strict checker (#112).
+#   5. build the native language server, then the LSP protocol suite
 #
 # Every step runs even after a failure, except those that need a failed build.
 # The exit status is non-zero when any step failed.
@@ -92,14 +92,13 @@ else
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --target "$cross_target"
 fi
 
-step "safety suite (stage0)" \
-  python3 tests/run_safety_tests.py --jobs "$jobs"
-
 if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$stage1"; then
   step "stdlib suite (stage1)" \
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1"
   step "safety suite (stage1)" \
     python3 tests/run_safety_tests.py --jobs "$jobs" --compiler "$stage1"
+  step "wasm32 check (stage1)" \
+    python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target wasm32-wasip1 --check-only
   if [[ -n "$cross_target" ]] && command -v "$cross_qemu" > /dev/null; then
     step "stdlib suite (stage1, $cross_target)" \
       python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target "$cross_target"
@@ -113,6 +112,7 @@ if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$sta
 else
   skip "stdlib suite (stage1)" "stage1 did not build"
   skip "safety suite (stage1)" "stage1 did not build"
+  skip "wasm32 check (stage1)" "stage1 did not build"
   skip "build language server (stage1)" "stage1 did not build"
   skip "build stage2" "stage1 did not build"
 fi
