@@ -3178,12 +3178,16 @@ SyntaxNode* borrow_loop_keyword(SyntaxNode* body) {
 
 /// Returns true when the holder of `loan` is overwritten as a whole at the
 /// top of loop body `body` after leaf `index` (`holder = value;` with a
-/// value that does not read it): the loan then does not reach the back edge.
+/// value that does not read it), with no `continue` in between: the loan
+/// then does not reach the back edge.
 bool borrow_holder_overwritten_in_body(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
                                        Loan* loan, i64 index, SyntaxNode* body) {
     i64 k = index + 1;
     while (k + 1 < leaves.len() && borrow_node_within(leaves.get(k), body)) {
         SyntaxNode* leaf = leaves.get(k);
+        // A `continue` before the overwrite can reach the back edge without
+        // it (conservatively, even one that belongs to a nested loop).
+        if (leaf.token_kind == TokenKind.Continue) { return false; }
         if (leaf.parent == body && borrow_starts_statement(leaf)
             && leaves.get(k + 1).token_kind == TokenKind.Assign
             && borrow_is_holder_use(bindings, loan, leaf)) {

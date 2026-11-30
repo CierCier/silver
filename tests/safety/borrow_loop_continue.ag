@@ -1,0 +1,29 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// Pairs with borrow_loop_overwritten_ok: here a `continue` can skip the
+// final `r = &first`, so `r = &v[0]` reaches the back edge and the next
+// iteration's `v.push(1)` runs while `use(r)` still needs it (#113).
+import std.mem.vec;
+
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 first = 0;
+    &i64 r = &first;
+    i64 n = 0;
+    while (n < 3) {
+        v.push(1);
+        use(r);
+        r = &v[0];
+        if (n == 0) {
+            n += 1;
+            continue;
+        }
+        r = &first;
+        n += 1;
+    }
+    return 0;
+}
