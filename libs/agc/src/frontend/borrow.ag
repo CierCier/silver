@@ -1881,6 +1881,46 @@ void borrow_clear_field_loans(BorrowAnalyzer* analyzer, Vec<SyntaxNode*>* leaves
     }
 }
 
+/// Ends the loans a reference local holds when leaf `assign` is the `=` of a
+/// statement `holder = value;` that replaces it on every path (#155): the
+/// statement's block contains the point where the loan reached the holder,
+/// and `value` does not read the holder. The holder then no longer borrows
+/// the old referent, so a later use of it does not keep that loan alive.
+void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
+                               Vec<SyntaxNode*>* leaves, i64 assign) {
+    if (assign < 1 || assign + 1 >= leaves.len()
+        || leaves.get(assign).token_kind != TokenKind.Assign) { return; }
+    SyntaxNode* target = leaves.get(assign - 1);
+    if (target.token_kind != TokenKind.Identifier || !borrow_starts_statement(target)) { return; }
+    Binding* holder = visible_binding(bindings, target.text, target);
+    if (holder == (Binding*)0) { return; }
+    i64 v = assign + 1;
+    while (v < leaves.len() && !borrow_text_equals(leaves.get(v).text, ";")) {
+        SyntaxNode* value = leaves.get(v);
+        if (value.token_kind == TokenKind.Identifier
+            && !(leaves.get(v - 1).token_kind == TokenKind.Dot)) {
+            Binding* read = visible_binding(bindings, value.text, value);
+            if (read != (Binding*)0 && read.span.start == holder.span.start) { return; }
+        }
+        v += 1;
+    }
+    if (v >= leaves.len()) { return; }
+    SyntaxNode* block = target.parent;
+    while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) { block = block.parent; }
+    if (block == (SyntaxNode*)0) { return; }
+    i64 i = 0;
+    while (i < analyzer.loans.len()) {
+        Loan* loan = analyzer.loans.get_ptr(i);
+        if (loan.active && loan.persistent && !loan.task && !loan.lock_guard
+            && loan.path_start < 0 && loan.holder_binding_start == holder.span.start
+            && loan.held_from >= 0 && loan.held_from < assign - 1
+            && borrow_node_within(leaves.get(loan.held_from), block)) {
+            loan.active = false;
+        }
+        i += 1;
+    }
+}
+
 /// For a statement `a.b = source;` at `=` leaf `assign`, hands the loans
 /// that local `source` holds to `a`, stored through path `a.b`, so the
 /// field keeps what it now points at after its old loan is cleared.
@@ -3505,6 +3545,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
         }
         if (node.token_kind == TokenKind.Assign) {
             borrow_clear_field_loans(analyzer, &leaves, i);
+            borrow_clear_holder_loans(analyzer, &bindings, &leaves, i);
             borrow_store_field_source(analyzer, &bindings, &leaves, i);
         }
         if (node.token_kind == TokenKind.Assign && i > 0 && i + 1 < leaves.len()
