@@ -1020,6 +1020,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ))
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
+                if let Some(value) = self.load_indexed_owner(expr)? {
+                    return Ok(value);
+                }
                 let object_ty = self
                     .resolve_receiver_type(object)
                     .or_else(|| self.resolve_argument_type(object));

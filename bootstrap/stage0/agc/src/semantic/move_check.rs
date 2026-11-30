@@ -3701,6 +3701,30 @@ impl MoveChecker {
             }
             _ => {}
         }
+        // An element reached through an index, such as `w.items[0]`, has no
+        // root path, so find its root binding through the projections.
+        let mut base = expression;
+        let mut indexed = false;
+        loop {
+            match base.kind.as_ref() {
+                ast::ExpressionKind::FieldAccess { object, .. } => base = object,
+                ast::ExpressionKind::Index { object, .. } => {
+                    indexed = true;
+                    base = object;
+                }
+                _ => break,
+            }
+        }
+        if indexed
+            && let ast::ExpressionKind::Identifier(root) = base.kind.as_ref()
+            && self.borrowed_payloads.contains(&root.name)
+            && self
+                .receiver_type(expression, var_types)
+                .is_some_and(|ty| self.facts.is_tracked(&ty))
+        {
+            self.error(msg::cannot_move_out_of_borrowed_payload(&root.name), expression.span);
+            return;
+        }
         if let Some((root, path)) = expr_root_and_path(expression)
             && self.borrowed_payloads.contains(&root)
             && var_types.get(&root).is_some_and(|ty| self.facts.is_tracked(ty))
@@ -4593,6 +4617,34 @@ mod tests {
             errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
             "{returning}: {errors:?}"
         );
+        // An element reached through an index stays owned by the payload,
+        // unless the arm takes the payload or the element is Copy.
+        let shelf = "struct Shelf { Text items[2]; i64 counts[2]; }\n\
+                     enum Stock { Held(Shelf); Empty; }\n";
+        let stocked = "Shelf s; s.items[0] = fresh(); s.items[1] = fresh(); \
+                       s.counts[0] = 1; s.counts[1] = 2; Stock c = Stock.Held(move s); ";
+        for misuse in [
+            "match c { Held(w): { eat(move w.items[0]); }, Empty: {} };",
+            "match c { Held(w): { Text x = w.items[1]; }, Empty: {} };",
+        ] {
+            let body = format!("{stocked}{misuse}");
+            let errors = errors_with_items(shelf, &body);
+            assert!(
+                errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+                "{body}: {errors:?}"
+            );
+        }
+        for accepted in [
+            "match c { Held(move w): { eat(move w.items[0]); }, Empty: {} };",
+            "match c { Held(w): { i64 n = w.counts[1]; }, Empty: {} };",
+        ] {
+            let body = format!("{stocked}{accepted}");
+            let errors = errors_with_items(shelf, &body);
+            assert!(
+                !errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+                "{body}: {errors:?}"
+            );
+        }
     }
 
     #[test]

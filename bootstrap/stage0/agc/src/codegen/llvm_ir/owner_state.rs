@@ -533,32 +533,50 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(Some((owner.clone(), place.node)))
     }
 
-    /// Loads an owning element of an inline array at a computed index and
-    /// records its owner state, so consuming this read releases only that
-    /// element. The static owner plan has no node for a computed index.
+    /// True when a field/index chain selects an inline array element at a
+    /// computed index, which the static owner plan has no node for.
+    fn selects_computed_array_element(&mut self, expression: &ast::Expression) -> bool {
+        let mut current = expression;
+        loop {
+            match current.kind.as_ref() {
+                ast::ExpressionKind::FieldAccess { object, .. } => current = object,
+                ast::ExpressionKind::Index { object, index } => {
+                    if !matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_))
+                        && matches!(
+                            self.resolve_receiver_type(object).map(|ty| *ty.kind),
+                            Some(ast::TypeKind::Array(_))
+                        )
+                    {
+                        return true;
+                    }
+                    current = object;
+                }
+                _ => return false,
+            }
+        }
+    }
+
+    /// Loads an owning value reached through an inline array element at a
+    /// computed index (`items[i]` or `items[i].slot`) and records its runtime
+    /// owner state, so consuming this read releases only that place.
     pub(crate) fn load_indexed_owner(
         &mut self,
         expression: &ast::Expression,
     ) -> CodegenResult<Option<inkwell::values::BasicValueEnum<'ctx>>> {
-        let ast::ExpressionKind::Index { object, index } = expression.kind.as_ref() else {
-            return Ok(None);
-        };
-        if matches!(index.kind.as_ref(), ast::ExpressionKind::Literal(_))
+        if !self.selects_computed_array_element(expression)
             || self.owner_place(expression)?.is_some()
         {
             return Ok(None);
         }
-        let Some(ast::TypeKind::Array(array)) =
-            self.resolve_receiver_type(object).map(|ty| *ty.kind)
-        else {
-            return Ok(None);
-        };
         let Some(function) = self.current_fn else {
             return Ok(None);
         };
         // Decide before resolving the place: resolving evaluates the index,
         // so every path after it must use this load.
-        if !self.type_needs_drop_glue(&array.element_type, &mut Vec::new())? {
+        let Some(value_ty) = self.resolve_argument_type(expression) else {
+            return Ok(None);
+        };
+        if !self.type_needs_drop_glue(&value_ty, &mut Vec::new())? {
             return Ok(None);
         }
         let place = self.resolve_lvalue_place(expression)?;
@@ -586,8 +604,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(Some(value))
     }
 
-    /// Releases the element a computed-index read recorded with
-    /// `load_indexed_owner`. Returns false when `expression` recorded none.
+    /// Releases the place a read recorded with `load_indexed_owner`. Returns
+    /// false when `expression` recorded none.
     pub(crate) fn release_indexed_owner(
         &mut self,
         expression: &ast::Expression,
