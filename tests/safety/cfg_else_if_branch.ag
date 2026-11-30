@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: use of moved value 'a'
+//
+// The checker must see the active branch of an `else if (@cfg(..))` chain.
+// Stage1 used to drop every branch after the first, so wasm32 and Windows
+// code (and this Linux branch) went unchecked (#112).
+import std.string;
+
+void take(String s) {}
+
+if (@cfg(os.windows)) {
+    i32 run() { return 0; }
+} else if (@cfg(os.linux)) {
+    i32 run() {
+        String a = String.from_str("owned");
+        take(move a);
+        take(move a);
+        return 0;
+    }
+} else {
+    i32 run() { return 0; }
+}
+
+i32 main() {
+    return run();
+}

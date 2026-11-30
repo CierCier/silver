@@ -20,6 +20,24 @@ Silver is a statically typed, LLVM-backed systems programming language exploring
 - **Zero-Cost Abstractions**: Generics monomorphize at compile-time to concrete struct/enum layout configurations and mangled function symbols.
 - **Packaged Module Resolution**: Packages can be imported as source files (which are inlined) or loaded as binary metadata modules (`.agm` artifacts).
 
+### Which compiler checks what
+
+Stage1 is the only strict checker. New safety and soundness rules land in the
+stage1 frontend (`libs/agc/src/frontend/`) with a `tests/safety/` case, and the
+safety suite runs on stage1 only. Stage0 is a bootstrap compiler: it must
+build `libs/agc`, `bin/agc` and `std/`, so it parses every syntax form they
+use, but it need not enforce new rules, and its stage0-only bugs are fixed only
+when they break bootstrapping or miscompile. Where this guide says stage1 is
+stricter than stage0, that gap is intended and stays.
+
+Stage1 has native backends for x86_64 and aarch64 Linux only. Code for
+wasm32-wasip1 and Windows builds with stage0 and is checked with stage1's
+frontend: `agc check --target <triple>` applies the target's `cfg` keys
+(`os.wasi`, `arch.wasm32`, ...) and runs the full checker without code
+generation. CI runs `tests/run_tests.py --check-only --target wasm32-wasip1`
+with stage1. [AGENTS.md](../AGENTS.md) states the same policy for
+contributors.
+
 ---
 
 ## 2. Repository Structure

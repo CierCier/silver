@@ -709,6 +709,43 @@ bool cfg_is_parser_fragment(SyntaxNode* item) {
     return false;
 }
 
+/// Appends the branch blocks of a top-level `if (@cfg(..)) { } else if
+/// (@cfg(..)) { } else { }` chain that may be active under `cfg`. A true
+/// condition ends the chain; an undecided one keeps its block and the rest.
+void cfg_block_branches(SyntaxNode* cfg_block, CfgSet* cfg, Vec<SyntaxNode*>* branches) {
+    SyntaxNode* cursor = cfg_block.first_child;
+    while (cursor != (SyntaxNode*)0) {
+        SyntaxNode* condition = cursor.next_sibling;
+        SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
+        if (then_block == (SyntaxNode*)0 || then_block.kind != NodeKind.Block) {
+            return;
+        }
+        i64 value = cfg_condition_value(condition, cfg);
+        if (value != 0) {
+            branches.push(then_block);
+        }
+        if (value == 1) {
+            return;
+        }
+        SyntaxNode* else_token = then_block.next_sibling;
+        if (else_token == (SyntaxNode*)0 || !cfg_node_text(else_token, "else")) {
+            return;
+        }
+        SyntaxNode* tail = else_token.next_sibling;
+        if (tail == (SyntaxNode*)0) {
+            return;
+        }
+        if (tail.kind == NodeKind.Block) {
+            branches.push(tail);
+            return;
+        }
+        if (tail.kind != NodeKind.Token || !cfg_node_text(tail, "if")) {
+            return;
+        }
+        cursor = tail;
+    }
+}
+
 /// Appends the cfg-active items under `parent`, descending into active
 /// `if (@cfg)` blocks and skipping disabled `#[cfg]` items.
 void cfg_collect_items_at(SyntaxNode* parent, CfgSet* cfg, DiagnosticBag* diagnostics, Vec<SyntaxNode*>* items, i64 depth) {
@@ -718,19 +755,14 @@ void cfg_collect_items_at(SyntaxNode* parent, CfgSet* cfg, DiagnosticBag* diagno
     SyntaxNode* child = parent.first_child;
     while (child != (SyntaxNode*)0) {
         if (child.kind == NodeKind.CfgBlock) {
-            SyntaxNode* condition = child.first_child == (SyntaxNode*)0 ? (SyntaxNode*)0 : child.first_child.next_sibling;
-            SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
-            i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
-            if (value != 0 && then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                cfg_collect_items_at(then_block, cfg, diagnostics, items, depth + 1);
+            Vec<SyntaxNode*> branches = Vec<SyntaxNode*>.new();
+            cfg_block_branches(child, cfg, &branches);
+            i64 b = 0;
+            while (b < branches.len()) {
+                cfg_collect_items_at(branches.get(b), cfg, diagnostics, items, depth + 1);
+                b += 1;
             }
-            SyntaxNode* else_token = then_block == (SyntaxNode*)0 ? (SyntaxNode*)0 : then_block.next_sibling;
-            if (value != 1 && else_token != (SyntaxNode*)0 && cfg_node_text(else_token, "else")) {
-                SyntaxNode* else_block = else_token.next_sibling;
-                if (else_block != (SyntaxNode*)0 && else_block.kind == NodeKind.Block) {
-                    cfg_collect_items_at(else_block, cfg, diagnostics, items, depth + 1);
-                }
-            }
+            branches.drop();
         } else if (!cfg_is_parser_fragment(child) && cfg_item_enabled(child, cfg, diagnostics)) {
             items.push(child);
         }
@@ -844,19 +876,14 @@ void cfg_collect_import_bindings_at(SyntaxNode* parent, CfgSet* cfg, Vec<CfgImpo
                 }
             }
         } else if (child.kind == NodeKind.CfgBlock) {
-            SyntaxNode* condition = child.first_child == (SyntaxNode*)0 ? (SyntaxNode*)0 : child.first_child.next_sibling;
-            SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
-            i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
-            if (value != 0 && then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                cfg_collect_import_bindings_at(then_block, cfg, bindings, depth + 1);
+            Vec<SyntaxNode*> branches = Vec<SyntaxNode*>.new();
+            cfg_block_branches(child, cfg, &branches);
+            i64 b = 0;
+            while (b < branches.len()) {
+                cfg_collect_import_bindings_at(branches.get(b), cfg, bindings, depth + 1);
+                b += 1;
             }
-            SyntaxNode* else_token = then_block == (SyntaxNode*)0 ? (SyntaxNode*)0 : then_block.next_sibling;
-            if (value != 1 && else_token != (SyntaxNode*)0 && cfg_node_text(else_token, "else")) {
-                SyntaxNode* else_block = else_token.next_sibling;
-                if (else_block != (SyntaxNode*)0 && else_block.kind == NodeKind.Block) {
-                    cfg_collect_import_bindings_at(else_block, cfg, bindings, depth + 1);
-                }
-            }
+            branches.drop();
         }
         child = child.next_sibling;
     }
@@ -882,19 +909,14 @@ void cfg_collect_import_names_at(SyntaxNode* parent, CfgSet* cfg, Vec<String>* n
                 name.drop();
             }
         } else if (child.kind == NodeKind.CfgBlock) {
-            SyntaxNode* condition = child.first_child == (SyntaxNode*)0 ? (SyntaxNode*)0 : child.first_child.next_sibling;
-            SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
-            i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
-            if (value != 0 && then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                cfg_collect_import_names_at(then_block, cfg, names, depth + 1);
+            Vec<SyntaxNode*> branches = Vec<SyntaxNode*>.new();
+            cfg_block_branches(child, cfg, &branches);
+            i64 b = 0;
+            while (b < branches.len()) {
+                cfg_collect_import_names_at(branches.get(b), cfg, names, depth + 1);
+                b += 1;
             }
-            SyntaxNode* else_token = then_block == (SyntaxNode*)0 ? (SyntaxNode*)0 : then_block.next_sibling;
-            if (value != 1 && else_token != (SyntaxNode*)0 && cfg_node_text(else_token, "else")) {
-                SyntaxNode* else_block = else_token.next_sibling;
-                if (else_block != (SyntaxNode*)0 && else_block.kind == NodeKind.Block) {
-                    cfg_collect_import_names_at(else_block, cfg, names, depth + 1);
-                }
-            }
+            branches.drop();
         }
         child = child.next_sibling;
     }

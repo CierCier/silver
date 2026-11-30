@@ -22,7 +22,7 @@ status. Name filters select a subset. `--compiler` uses an existing compiler;
 assertions. `--timeout` and `--compile-timeout` bound execution and compilation.
 Compilation and execution times are reported separately.
 
-The [safety suite](safety/README.md) (`run_safety_tests.py`) holds compile-fail and run-trap cases and runs with either compiler.
+The [safety suite](safety/README.md) (`run_safety_tests.py`) holds compile-fail and run-trap cases and runs with stage1, the strict checker.
 
 The [native LSP protocol checks](../scripts/check_lsp.py) run separately over
 stdio with temporary workspaces. See [LSP setup](../docs/language-server.md)
@@ -72,6 +72,14 @@ diagnostic-fixture mode.
 The same suite runs against stage0 and native stage1. `--target wasm32-wasip1`
 uses the Node WASI runner. Platform skip dictionaries describe unavailable
 stdlib facilities, including Linux sockets, threads, terminals, and DMA.
+
+Stage1 has no wasm32 or Windows backend, so `--check-only` runs only
+`agc check` on each program, which accepts any `--target`. CI holds the wasm32
+suite to stage1's checker this way while stage0 builds and runs it:
+
+```sh
+python3 tests/run_tests.py --compiler /tmp/agc-stage1 --target wasm32-wasip1 --check-only --no-tui
+```
 
 TLS, HTTP/2 TLS, WebSocket, and SSE cases use the Node service helpers and
 certificates in this directory. The optional Rust FFI case needs

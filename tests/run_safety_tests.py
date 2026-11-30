@@ -20,16 +20,13 @@ program's stderr.
 
 Optional on either kind:
 
-    // stage: 1
-
-limits the case to one compiler stage. The stage of the compiler under test is
-`--stage`, which defaults to 1 with `--compiler` and 0 otherwise. The safety
-roadmap makes stage1 the only strict checker (#112), so a new rejection that
-stage0 does not enforce is tagged `// stage: 1`.
-
     // flags: -O2
 
 adds compiler flags.
+
+Stage1 is the only strict checker (#112), so the suite runs with stage1 (or a
+later stage that stage1 built) and `--compiler` is required. Stage0 is a
+bootstrap compiler and is not held to these cases.
 """
 
 import argparse
@@ -56,14 +53,13 @@ class Case:
     errors: List[str]
     stderr: List[str]
     exit: Optional[int]
-    stage: Optional[int]
     flags: List[str]
 
 
 @dataclasses.dataclass
 class Result:
     name: str
-    status: str  # PASS, FAIL, SKIP
+    status: str  # PASS or FAIL
     reason: str = ""
     output: str = ""
 
@@ -73,7 +69,6 @@ def parse_case(path: Path) -> Case:
     errors: List[str] = []
     stderr: List[str] = []
     exit_code: Optional[int] = None
-    stage: Optional[int] = None
     flags: List[str] = []
     for raw in path.read_text(errors="replace").splitlines():
         line = raw.strip()
@@ -93,15 +88,13 @@ def parse_case(path: Path) -> Case:
             stderr.append(value)
         elif key == "exit":
             exit_code = int(value)
-        elif key == "stage":
-            stage = int(value)
         elif key == "flags":
             flags.extend(value.split())
     if kind not in KINDS:
         raise ValueError(f"{path.name}: header needs '// safety: compile-fail' or '// safety: run-trap'")
     if kind == "compile-fail" and not errors:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
-    return Case(path, kind, errors, stderr, exit_code, stage, flags)
+    return Case(path, kind, errors, stderr, exit_code, flags)
 
 
 def decode(value) -> str:
@@ -112,11 +105,8 @@ def decode(value) -> str:
     return value
 
 
-def run_case(case: Case, agc: Path, workdir: Path, stage: int, timeout: int) -> Result:
+def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
     name = case.path.stem
-    if case.stage is not None and case.stage != stage:
-        return Result(name, "SKIP", f"stage {case.stage} only")
-
     exe = workdir / (f"{name}.exe" if IS_WINDOWS else name)
     cmd = [str(agc), str(case.path), "-o", str(exe), "--no-progress", *case.flags]
     try:
@@ -155,9 +145,7 @@ def run_case(case: Case, agc: Path, workdir: Path, stage: int, timeout: int) -> 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail and run-trap cases)")
     parser.add_argument("filters", nargs="*", help="Run only cases whose name contains one of these")
-    parser.add_argument("--compiler", type=Path, help="Compiler under test (default: stage0 from target/)")
-    parser.add_argument("--release", action="store_true", help="Use target/release/agc when --compiler is omitted")
-    parser.add_argument("--stage", type=int, choices=(0, 1), help="Stage of the compiler under test (default: 1 with --compiler, else 0)")
+    parser.add_argument("--compiler", type=Path, help="Stage1 (or stage2) compiler under test; required to run cases")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--timeout", type=int, default=120, help="Per-step timeout in seconds")
     parser.add_argument("--list", action="store_true", help="List cases and exit")
@@ -172,28 +160,26 @@ def main() -> int:
         cases = [c for c in cases if any(f in c.path.stem for f in args.filters)]
     if args.list:
         for c in cases:
-            stage = f" (stage {c.stage})" if c.stage is not None else ""
-            print(f"  {c.kind:<13} {c.path.stem}{stage}")
+            print(f"  {c.kind:<13} {c.path.stem}")
         return 0
     if not cases:
         print("error: no safety cases selected")
         return 1
 
-    if args.compiler is not None:
-        agc = args.compiler.resolve()
-        stage = 1 if args.stage is None else args.stage
-    else:
-        agc = ROOT / "target" / ("release" if args.release else "debug") / ("agc.exe" if IS_WINDOWS else "agc")
-        stage = 0 if args.stage is None else args.stage
+    if args.compiler is None:
+        print("error: --compiler <stage1 agc> is required; stage1 is the only strict checker (#112)")
+        print("  build it with: target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1")
+        return 1
+    agc = args.compiler.resolve()
     if not agc.is_file():
         print(f"error: compiler not found at {agc}")
         return 1
 
-    print(f"== Safety suite: {len(cases)} cases, compiler {agc} (stage {stage}) ==")
+    print(f"== Safety suite: {len(cases)} cases, compiler {agc} ==")
     workdir = Path(tempfile.mkdtemp(prefix="silver-safety-"))
     try:
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(lambda c: run_case(c, agc, workdir, stage, args.timeout), cases))
+            results = list(pool.map(lambda c: run_case(c, agc, workdir, args.timeout), cases))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
@@ -206,8 +192,7 @@ def main() -> int:
         for out_line in r.output.splitlines():
             print("  " + out_line)
     passed = sum(r.status == "PASS" for r in results)
-    skipped = sum(r.status == "SKIP" for r in results)
-    print(f"\n== Summary: {passed} passed, {len(failed)} failed, {skipped} skipped ==")
+    print(f"\n== Summary: {passed} passed, {len(failed)} failed ==")
     return 1 if failed else 0
 
 
