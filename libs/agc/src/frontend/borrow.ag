@@ -81,6 +81,9 @@ struct Loan {
     bool lock_guard;
     i64 path_start;
     i64 path_end;
+    /// Leaf index where the loan reached its current holder, or -1. A loan
+    /// passed on by `holder = f(r);` keeps the span of the original borrow.
+    i64 held_from;
 }
 
 /// A function whose return value may borrow parameter `parameter_index`.
@@ -198,6 +201,7 @@ impl BorrowAnalyzer {
         loan.lock_guard = false;
         loan.path_start = -1;
         loan.path_end = -1;
+        loan.held_from = -1;
         self.loans.push(move loan);
     }
 
@@ -1903,8 +1907,14 @@ void borrow_store_field_source(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
         Loan held = analyzer.loans.get(i);
         bool holds = held.holder_binding_start > 0
             ? borrow_is_holder_use(bindings, &held, source) : held.holder_id == source_id;
+        // Only a reassignment after the loan reached `source` drops it.
+        Loan probe = held;
+        if (held.held_from >= 0 && held.held_from < leaves.len()) {
+            i64 reached = leaves.get(held.held_from).span.end;
+            if (reached > probe.span.end) { probe.span.end = reached; }
+        }
         if (held.active && held.persistent && !held.task && holds
-            && !borrow_holder_overwritten(bindings, leaves, &held, source_index)) {
+            && !borrow_holder_overwritten(bindings, leaves, &probe, source_index)) {
             held.holder_id = keeper_id;
             held.holder_binding_start = keeper.span.start;
             held.release_index = release >= 0 ? release : source_index;
@@ -4000,6 +4010,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
         }
         i64 new_loan = loans_before;
         while (new_loan < analyzer.loans.len()) {
+            analyzer.loans.get_ptr(new_loan).held_from = i;
             borrow_collect_carried_loans(analyzer, &bindings, &leaves, i, new_loan,
                 carried, carried_at);
             new_loan += 1;

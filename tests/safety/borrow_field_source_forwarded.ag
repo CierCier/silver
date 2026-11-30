@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+// `q = id(r);` hands `q` the borrow of local `t`. That assignment is how the
+// loan reached `q`, so it does not count as dropping it: storing `q` into
+// `w.r` must keep the loan, and returning `w` lets `t` escape.
+struct W { &i64 r; }
+
+&i64 id(&i64 x) { return x; }
+
+W f(&i64 p) {
+    i64 t = 1;
+    &i64 r = &t;
+    &i64 q = p;
+    q = id(r);
+    W w;
+    w.r = q;
+    return w;
+}
+
+i32 main() {
+    i64 x = 3;
+    W w = f(&x);
+    return 0;
+}
