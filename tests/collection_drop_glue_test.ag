@@ -549,8 +549,9 @@ i32 main() {
                 i = i + 1;
             }
         }
-        // 10 elements remaining in dq are dropped at scope exit
-        assert_eq_i64(10, g_drops, "Deque dropped all 10 elements including wrapped slots");
+        // The 2 discarded pops drop at their statements, and the 10
+        // elements remaining in dq drop at scope exit.
+        assert_eq_i64(12, g_drops, "Deque dropped all 12 elements including wrapped slots");
     }
 
     // 3. HashMap<i64, DropSpy>

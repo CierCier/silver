@@ -27,50 +27,60 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function,
                 arguments,
             } => {
-                let _ = self.emit_call_expression(function, arguments, true, &expr.span)?;
-                Ok(())
+                let value = self.emit_call_expression(function, arguments, true, &expr.span)?;
+                self.drop_discarded_value(expr, value)
             }
             ast::ExpressionKind::MethodCall {
                 receiver,
                 method,
                 arguments,
             } => {
-                let _ = self
+                let value = self
                     .emit_method_call_expression(receiver, method, arguments, true, &expr.span)?;
-                Ok(())
+                self.drop_discarded_value(expr, value)
             }
             ast::ExpressionKind::Block(block) => self.generate_block(block),
+            ast::ExpressionKind::Match { expression, arms } => {
+                self.emit_match_statement(expression, arms)
+            }
             ast::ExpressionKind::Move(_)
             | ast::ExpressionKind::Ternary { .. }
             | ast::ExpressionKind::UnwrapOr { .. } => {
                 let value = self.emit_expression_value(expr)?;
-                let terminated = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|bb| bb.get_terminator())
-                    .is_some();
-                if !terminated
-                    && let Some(ty) = self.resolve_argument_type(expr)
-                    && self.type_needs_drop_glue(&ty, &mut Vec::new())?
-                {
-                    let function = self.insertion_function()?;
-                    let slot = self.create_entry_alloca(
-                        function,
-                        "discarded.owned",
-                        value.get_type(),
-                    )?;
-                    self.store_value(slot, value).map_err(|e| {
-                        CodegenError::new(format!("store discarded owned value: {e}"))
-                    })?;
-                    self.emit_drop_glue_at_pointer(&ty, slot)?;
-                }
-                Ok(())
+                self.drop_discarded_value(expr, Some(value))
             }
             _ => {
                 let _ = self.emit_expression_value(expr)?;
                 Ok(())
             }
         }
+    }
+
+    /// Drops an owned rvalue that an expression statement discards.
+    fn drop_discarded_value(
+        &mut self,
+        expr: &ast::Expression,
+        value: Option<BasicValueEnum<'ctx>>,
+    ) -> CodegenResult<()> {
+        let Some(value) = value else {
+            return Ok(());
+        };
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_terminator())
+            .is_some();
+        if !terminated
+            && let Some(ty) = self.resolve_argument_type(expr)
+            && self.type_needs_drop_glue(&ty, &mut Vec::new())?
+        {
+            let function = self.insertion_function()?;
+            let slot = self.create_entry_alloca(function, "discarded.owned", value.get_type())?;
+            self.store_value(slot, value)
+                .map_err(|e| CodegenError::new(format!("store discarded owned value: {e}")))?;
+            self.emit_drop_glue_at_pointer(&ty, slot)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn emit_indirect_call_expression(

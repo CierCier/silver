@@ -535,7 +535,9 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
             || discarded.kind == ExprKind.Move
             || discarded.kind == ExprKind.Ternary
             || discarded.kind == ExprKind.UnwrapOr
-            || discarded.kind == ExprKind.Block;
+            || discarded.kind == ExprKind.Block
+            || discarded.kind == ExprKind.Call
+            || discarded.kind == ExprKind.MethodCall;
         u32 discarded_type = llvm_expr_type(ctx, stmt.inner0);
         Span discarded_span = discarded.span;
         LLVMOpaqueValue* value = llvm_emit_literal_value(ctx, stmt.inner0);
@@ -547,7 +549,8 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         // A literal took ownership of its elements' sources as it built
         // them, so a discarded one drops them as a temporary at block exit.
         // Statement-position match/move/ternary/block expressions release
-        // their arm/branch sources into an rvalue that drops at the statement.
+        // their arm/branch sources into an rvalue that drops at the statement,
+        // as does a discarded owned call result.
         if (value != (LLVMOpaqueValue*)0 && !ctx.is_terminated()
             && llvm_value_transfers_ownership(ctx, discarded_type)) {
             if (literal) {

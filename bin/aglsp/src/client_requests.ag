@@ -202,8 +202,8 @@ impl ClientRequests {
         i64 i = 0;
         while (i < self.commands.len()) {
             if (self.commands.get_ptr(i).server_id.equals(server_id)) {
-                String id = move self.commands.get_ptr(i).command_id;
-                self.commands.swap_remove(i);
+                PendingCommand entry = self.commands.swap_remove(i);
+                String id = move entry.command_id;
                 if (failed) { send_error(id.to_str(), -32802, "Client did not apply the requested edit"); }
                 else if (strlen(result_json) > 0) { send_response(id.to_str(), result_json); }
                 else { send_response(id.to_str(), "null"); }
