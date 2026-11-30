@@ -1175,12 +1175,15 @@ bool llvm_match_scrutinee_may_produce_temp(LlvmContext* ctx, u32 expr_id) {
         return llvm_match_scrutinee_may_produce_temp(ctx, expr.inner1)
             || llvm_match_scrutinee_may_produce_temp(ctx, expr.aux);
     }
+    // A cast reads its operand, so only a cast of a fresh value is fresh.
+    if (expr.kind == ExprKind.Cast) {
+        return llvm_match_scrutinee_may_produce_temp(ctx, expr.inner0);
+    }
     return expr.kind == ExprKind.Call || expr.kind == ExprKind.MethodCall
         || expr.kind == ExprKind.StructLit || expr.kind == ExprKind.ArrayLit
         || expr.kind == ExprKind.Block || expr.kind == ExprKind.Match
         || expr.kind == ExprKind.UnwrapOr || expr.kind == ExprKind.Move
-        || expr.kind == ExprKind.Wait || expr.kind == ExprKind.Slice
-        || expr.kind == ExprKind.Cast;
+        || expr.kind == ExprKind.Wait || expr.kind == ExprKind.Slice;
 }
 
 /// Arms `temp_name_id` on paths where a match scrutinee produced a fresh

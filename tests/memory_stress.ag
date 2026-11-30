@@ -1122,6 +1122,10 @@ Optional<OwnedLeaf> some_owned_leaf(i32 id, i64 size) {
     return Optional<OwnedLeaf>.Some(OwnedLeaf.new(id, size));
 }
 
+&Optional<OwnedLeaf> same_leaf_slot(&Optional<OwnedLeaf> slot) {
+    return slot;
+}
+
 void match_move_through_mut(&mut Optional<OwnedLeaf> slot) {
     match *slot {
         Some(move leaf): { keep_leaf_id(move leaf); },
@@ -1368,6 +1372,20 @@ void stress_match_move_ownership() {
     }
     assert_eq_i32(leaf_drop_count, 1, "packed field move match drops payload once");
     assert_eq_i64(leaf_bytes_freed, 9, "packed field move match frees payload once");
+
+    // 15. A dereferenced scrutinee reads storage its referent still owns.
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> slot = some_owned_leaf(116, 6);
+        i32 seen = match *same_leaf_slot(&slot) {
+            Some(leaf): leaf.id,
+            None: 0,
+        };
+        assert_eq_i32(seen, 116, "dereferenced scrutinee reads payload");
+        assert_eq_i32(leaf_drop_count, 0, "dereferenced scrutinee does not drop the referent's payload");
+    }
+    assert_eq_i32(leaf_drop_count, 1, "dereferenced scrutinee payload drops once with its owner");
+    assert_eq_i64(leaf_bytes_freed, 6, "dereferenced scrutinee payload frees once");
 }
 
 i32 main() {

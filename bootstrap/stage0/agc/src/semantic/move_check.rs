@@ -3682,11 +3682,24 @@ impl MoveChecker {
         expression: &ast::Expression,
         var_types: &FxHashMap<String, ast::Type>,
     ) {
-        if let ast::ExpressionKind::EnumVariant { fields, .. } = expression.kind.as_ref() {
-            for field in fields {
-                self.reject_borrowed_payload_consume(field, var_types);
+        match expression.kind.as_ref() {
+            ast::ExpressionKind::EnumVariant { fields, .. } => {
+                for field in fields {
+                    self.reject_borrowed_payload_consume(field, var_types);
+                }
+                return;
             }
-            return;
+            // Either result of a conditional is the value taken.
+            ast::ExpressionKind::Ternary {
+                then_expr,
+                else_expr,
+                ..
+            } => {
+                self.reject_borrowed_payload_consume(then_expr, var_types);
+                self.reject_borrowed_payload_consume(else_expr, var_types);
+                return;
+            }
+            _ => {}
         }
         if let Some((root, path)) = expr_root_and_path(expression)
             && self.borrowed_payloads.contains(&root)
@@ -4569,6 +4582,17 @@ mod tests {
                 "{misuse}: {errors:?}"
             );
         }
+        // Returning either result of a conditional takes it.
+        let returning = format!(
+            "{items}Twin give(Parcel c, bool f) {{ \
+             match c {{ Held(w): {{ return f ? w : Twin.Neither; }}, Empty: {{}} }}; \
+             return Twin.Neither; }}\n"
+        );
+        let errors = errors_with_items(&returning, "");
+        assert!(
+            errors.moves.contains(&crate::diagnostics::messages::cannot_move_out_of_borrowed_payload("w")),
+            "{returning}: {errors:?}"
+        );
     }
 
     #[test]

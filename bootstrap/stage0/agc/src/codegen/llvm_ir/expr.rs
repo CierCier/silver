@@ -68,7 +68,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let scrutinee_ty = self
             .resolve_argument_type(expression)
             .unwrap_or_else(|| self.infer_ast_type_from_value(&value, &expression.span));
-        let temp_state = if !Self::is_named_place(expression)
+        // A dereference reads storage its referent still owns.
+        let dereference = matches!(
+            expression.kind.as_ref(),
+            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
+        );
+        let temp_state = if !dereference
+            && !Self::is_named_place(expression)
             && !Self::is_rvalue_field_place(expression)
             && self.type_needs_drop_glue(&scrutinee_ty, &mut Vec::new())?
         {
