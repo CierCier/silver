@@ -1609,6 +1609,97 @@ void stress_match_move_ownership() {
     }
     assert_eq_i32(leaf_drop_count, 11, "discarded statement results drop once");
     assert_eq_i64(leaf_bytes_freed, 26, "discarded statement results free once");
+
+    // 20. A computed-index move or store touches only the selected element (#115).
+    reset_owner_counters();
+    {
+        OwnedLeaf items[2];
+        items[0] = OwnedLeaf.new(160, 3);
+        items[1] = OwnedLeaf.new(161, 5);
+        keep_leaf_id(move items[picked_index(1)]);
+        assert_eq_i32(leaf_drop_count, 1, "a computed-index move into a call drops only the moved element");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "a computed-index move into a call keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "a computed-index move into a call frees each element once");
+
+    reset_owner_counters();
+    {
+        Optional<OwnedLeaf> items[2];
+        items[0] = some_owned_leaf(162, 3);
+        items[1] = some_owned_leaf(163, 5);
+        match items[picked_index(1)] {
+            Some(move leaf): { keep_leaf_id(move leaf); },
+            None: {},
+        };
+        assert_eq_i32(leaf_drop_count, 1, "a computed-index move match drops only the selected payload");
+    }
+    assert_eq_i32(leaf_drop_count, 2, "a computed-index move match keeps the other element owned");
+    assert_eq_i64(leaf_bytes_freed, 8, "a computed-index move match frees each element once");
+
+    reset_owner_counters();
+    {
+        OwnedLeaf items[2];
+        items[0] = OwnedLeaf.new(164, 3);
+        items[1] = OwnedLeaf.new(165, 5);
+        items[picked_index(1)] = OwnedLeaf.new(166, 7);
+        assert_eq_i32(leaf_drop_count, 1, "a computed-index store drops the element it overwrites");
+        assert_eq_i32(items[1].id, 166, "a computed-index store writes the selected element");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "a computed-index store keeps the new element owned");
+    assert_eq_i64(leaf_bytes_freed, 15, "a computed-index store frees each element once");
+
+    reset_owner_counters();
+    {
+        OwnedLeaf items[3];
+        items[0] = OwnedLeaf.new(167, 1);
+        items[1] = OwnedLeaf.new(168, 2);
+        items[2] = OwnedLeaf.new(169, 4);
+        keep_leaf_id(move items[picked_index(1)]);
+        items[picked_index(1)] = OwnedLeaf.new(170, 8);
+        assert_eq_i32(leaf_drop_count, 1, "refilling a moved element drops nothing more");
+    }
+    assert_eq_i32(leaf_drop_count, 4, "a refilled computed-index element drops at scope end");
+    assert_eq_i64(leaf_bytes_freed, 15, "a refilled computed-index element frees each leaf once");
+
+    reset_owner_counters();
+    {
+        OwnedLeaf items[3];
+        i64 fill = 0;
+        while (fill < 3) {
+            items[fill] = OwnedLeaf.new(171 + (i32)fill, 1 + fill);
+            fill += 1;
+        }
+        assert_eq_i32(leaf_drop_count, 0, "filling an array in a loop drops nothing");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "an array filled in a loop drops each element");
+    assert_eq_i64(leaf_bytes_freed, 6, "an array filled in a loop frees each element once");
+
+    reset_owner_counters();
+    {
+        EventHolder holders[2];
+        holders[0].event = LeafEvent.Held(OwnedLeaf.new(174, 3));
+        holders[0].serial = 0;
+        holders[1].event = LeafEvent.Held(OwnedLeaf.new(175, 5));
+        holders[1].serial = 1;
+        holders[picked_index(1)].event = LeafEvent.Held(OwnedLeaf.new(176, 7));
+        assert_eq_i32(leaf_drop_count, 1, "a computed-index field store drops the payload it overwrites");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "a computed-index field store keeps the new payload owned");
+    assert_eq_i64(leaf_bytes_freed, 15, "a computed-index field store frees each payload once");
+
+    // 21. Reassigning one `move` binding of a two-payload arm drops its old
+    // value; the sibling still drops at the arm's end (#115).
+    reset_owner_counters();
+    {
+        LeafTwin twin = LeafTwin.Both(OwnedLeaf.new(177, 1), OwnedLeaf.new(178, 2));
+        match twin {
+            Both(move left, right): { left = OwnedLeaf.new(179, 4); i32 _seen = left.id; },
+            Neither: {},
+        };
+        assert_eq_i32(leaf_drop_count, 3, "a reassigned move binding drops the old, new, and sibling payloads");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "a reassigned move binding drops each payload once");
+    assert_eq_i64(leaf_bytes_freed, 7, "a reassigned move binding frees each payload once");
 }
 
 i32 main() {
