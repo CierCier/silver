@@ -1838,14 +1838,16 @@ bool borrow_starts_statement(SyntaxNode* node) {
         || before.token_kind == TokenKind.Semicolon;
 }
 
-/// Returns true when a `break`, `continue` or `return` sits between leaves
-/// `from` and `to`: a path can then leave before the later statement runs.
+/// Returns true when a `break` or `continue` sits between leaves `from` and
+/// `to`: a path can then leave the loop before the later statement runs and
+/// still reach a use. A `return` leaves the function, so it cannot. A jump
+/// out of a nested loop that ends before `to` still counts (conservative).
 bool borrow_jump_between(Vec<SyntaxNode*>* leaves, i64 from, i64 to) {
     i64 k = from + 1;
     if (k < 0) { k = 0; }
     while (k < to && k < leaves.len()) {
         TokenKind kind = leaves.get(k).token_kind;
-        if (kind == TokenKind.Break || kind == TokenKind.Continue || kind == TokenKind.Return) {
+        if (kind == TokenKind.Break || kind == TokenKind.Continue) {
             return true;
         }
         k += 1;
