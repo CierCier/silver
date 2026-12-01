@@ -185,6 +185,9 @@ pub struct LlvmIrGenerator<'ctx> {
     /// FNV-1a-64 hash of its full signature, so distinct methods always get
     /// distinct symbols (see crate::mangling).
     pub(crate) method_overload_signatures: HashMap<(String, String), Vec<FreeFunctionSig>>,
+    /// Method names that some owner declares with more than one signature,
+    /// so type resolution resolves a receiver only for calls that need it.
+    pub(crate) overloaded_method_names: HashSet<String>,
     pub(crate) string_constants: HashMap<String, PointerValue<'ctx>>,
     pub(crate) struct_generics: HashMap<String, Vec<String>>,
     /// Shared so per-call scans (every drop-glue lookup walks them) copy

@@ -615,6 +615,18 @@ void stress_conditional_and_borrowed_transfers() {
     assert_eq_i32(leaf_drop_count, 16, "loop condition temporaries drop once each");
     assert_eq_i64(leaf_bytes_freed, 26, "loop condition temporaries free once each");
 
+    // A borrowed temporary in a for-loop increment drops after each step.
+    reset_owner_counters();
+    {
+        i64 steps = 0;
+        for (i64 n = 0; n < 6; n = n + leaf_size(&OwnedLeaf.new(1, 2))) {
+            steps = steps + 1;
+        }
+        assert_eq_i64(steps, 3, "for-increment temporaries advance the loop");
+        assert_eq_i32(leaf_drop_count, 3, "for-increment temporaries drop every iteration");
+        assert_eq_i64(leaf_bytes_freed, 6, "for-increment temporaries free every iteration");
+    }
+
     // A borrowed result of an overloaded call is spilled as the overload's
     // return type, so it drops as that type.
     reset_owner_counters();

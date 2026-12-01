@@ -431,6 +431,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.signature_for_name(&symbol).map(|sig| sig.return_type)
             }
             ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                // Checked before resolving the receiver: resolving it here and
+                // again in the caller's fallback would double the work at
+                // every level of a method chain.
+                if !self.overloaded_method_names.contains(&method.name) {
+                    return None;
+                }
                 let owners = self.receiver_owner_candidates(receiver);
                 let overloads: usize = owners
                     .iter()
