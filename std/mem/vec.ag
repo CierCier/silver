@@ -168,7 +168,8 @@ impl Vec<T> {
     /// Stable sort by a key computed from each element, ascending by `<`.
     /// Elements whose keys are equal keep their input order. O(n log n)
     /// bottom-up merge sort with one temporary buffer of `len` elements.
-    /// Negate a numeric key to sort it descending.
+    /// Negate a signed key to sort it descending (not unsigned keys, and
+    /// not a key that can be the type's minimum value).
     ///
     ///     pairs.sort_by_key((&p) => -p[1]);
     void sort_by_key<K>(&mut self, K(&T) key) {
@@ -220,7 +221,8 @@ impl Vec<T> {
 
     /// Stable sort by a primary key, breaking ties with a secondary key.
     /// Both keys sort ascending by `<`; elements equal on both keep their
-    /// input order. Negate a numeric key to sort it descending.
+    /// input order. Negate a signed key to sort it descending (not unsigned
+    /// keys, and not a key that can be the type's minimum value).
     ///
     ///     pairs.sort_by_keys((&p) => -p[1], (&p) => p[0]);
     void sort_by_keys<K, K2>(&mut self, K(&T) primary, K2(&T) secondary) {
