@@ -9623,4 +9623,14 @@ mod tests {
             assert!(!check(from, to).is_empty(), "{from} -> {to} should be rejected");
         }
     }
+
+    /// A local's leading `const` qualifies a pointer's pointee, as it does for
+    /// parameters and fields (#161).
+    #[test]
+    fn a_local_const_pointer_points_to_const() {
+        let accepted = "void f(const u8* c, u8* m) { const u8* p = c; const u8* q = m; }\n";
+        assert!(type_errors_in(accepted).is_empty(), "{:?}", type_errors_in(accepted));
+        let rejected = "void sink(u8* p) {}\nvoid f(u8* m) { const u8* p = m; sink(p); }\n";
+        assert!(!type_errors_in(rejected).is_empty(), "sink(p) should be rejected");
+    }
 }
