@@ -134,10 +134,10 @@ struct UnsafeSite {
 }
 
 /// A function or method whose body the unsafety pass scanned: its name
-/// token, and the offset where the LSP draws its `unsafe` hint.
+/// token and its body block, inside which each site's scope is found.
 struct UnsafeOwner {
     SyntaxNode* name;
-    i64 hint_offset;
+    SyntaxNode* body;
 }
 
 /// Decodes the escapes of a string literal's source text into an owned string.

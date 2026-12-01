@@ -265,11 +265,25 @@ i64 first(i64* items) {
 }
 ```
 
-A function, method or lambda that contains at least one unsafe operation is
-an **inferred unsafe boundary**. Each warning carries a note naming it, and
-the language server draws an `unsafe` inlay hint in front of it, where a
-keyword would sit. Unsafety does not yet propagate to callers: calling a
-boundary function is safe (#166 tracks inferring "unsafe to call").
+The **inferred unsafe scope** of an operation is the innermost block around
+it: a loop body, an `if` or `else` branch, a bare `{ }` block, or else the
+function body. Only that block is unsafe. Each warning carries a note
+pointing at the block's `{`, and the language server draws an `unsafe` inlay
+hint right before it, so the editor reads `unsafe { ... }` where a keyword
+block would sit:
+
+```silver
+i64 sum(i64* items, i64 n) {
+    i64 total = 0;
+    for (i64 i = 0; i < n; i += 1) unsafe {   // hint; only the loop body
+        total += items[i];
+    }
+    return total;
+}
+```
+
+Unsafety does not yet propagate to callers: calling a function that contains
+an unsafe scope is safe (#166 tracks inferring "unsafe to call").
 
 Like the other lints, the warnings cover the file being built or checked
 (and the file open in the editor), not its imports. For `agc build` and

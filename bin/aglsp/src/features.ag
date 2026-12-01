@@ -325,7 +325,7 @@ i64 call_end_token(Document* doc, i64 open, Vec<i64>* opens) {
     return doc.analysis.tokens.len() - 1;
 }
 
-/// Appends an `unsafe` hint for each inferred unsafe boundary (#118) in
+/// Appends an `unsafe` hint before the `{` of each inferred unsafe scope (#118) in
 /// `[start, end]`: Silver has no `unsafe` keyword, so the server shows where
 /// one would sit. Entries are `offset,count,name;` (see `encode_unsafe_hints`).
 /// Boundaries belong to the text that was checked, so none is drawn while an
@@ -346,10 +346,10 @@ void append_unsafe_hints(Document* doc, i64 start, i64 end, String* out, bool* f
         if (start <= offset && offset <= end && offset <= doc.text.len()) {
             if (!*first) { out.push(','); } *first = false;
             out.push_str("{\"position\":"); append_position(out, doc.position(offset));
-            out.push_str(",\"label\":\"unsafe\",\"paddingRight\":true,\"tooltip\":\"Inferred unsafe boundary: ");
+            out.push_str(",\"label\":\"unsafe\",\"paddingRight\":true,\"tooltip\":\"Inferred unsafe scope in ");
             if (name.starts_with("__silver_lambda")) { out.push_str("this lambda"); }
             else { out.push('`'); json_escape(name.to_str(), out); out.push('`'); }
-            out.push_str(" has "); out.push_display(&count);
+            out.push_str(": this block has "); out.push_display(&count);
             out.push_str(count == 1 ? " unsafe operation" : " unsafe operations");
             out.push_str(" (see its warnings). Silver infers unsafety; there is no unsafe keyword.\"}");
         }

@@ -757,13 +757,18 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(session.result("textDocument/definition", {**document,
             "position": position(text, at)}), before)
 
-    def test_inferred_unsafe_boundary_warns_and_shows_inlay_hint(self):
+    def test_inferred_unsafe_scope_warns_and_shows_inlay_hint(self):
         # Silver has no unsafe keyword (#117): stage1 infers unsafe operations,
-        # warns at each, and the server draws `unsafe` before the function.
+        # warns at each, and the server draws `unsafe` before the `{` of the
+        # innermost block holding one: a function body, a loop body or a bare
+        # block, never the enclosing `if` around that bare block.
         text = ("struct Node { i64 value; }\n"
                 "i64 read(Node* node) {\n    return node.value;\n}\n"
                 "#[inline]\ni64 first(i64* items) {\n    return *items;\n}\n"
                 "i64 safe(i64 x) {\n    i64 y = x;\n    i64* p = &y;\n    return y;\n}\n"
+                "i64 sum(i64* items, i64 n) {\n    i64 total = 0;\n"
+                "    for (i64 i = 0; i < n; i += 1) {\n        total += items[i];\n    }\n"
+                "    if (n > 0) {\n        { total += *items; }\n    }\n    return total;\n}\n"
                 "i32 main() {\n    Node n = { .value = 1 };\n    return (i32)read(&n);\n}\n")
         session = Session(self.binary, self.root, env=self.clean_env())
         self.addCleanup(session.close)
@@ -779,15 +784,19 @@ class NativeLsp(unittest.TestCase):
                           if item["message"].startswith("unsafe operation:"))
         self.assertEqual(warnings, [
             (2, "unsafe operation: accesses field `value` through raw pointer `Node*`"),
-            (6, "unsafe operation: dereferences raw pointer `i64*`")], report["items"])
+            (6, "unsafe operation: dereferences raw pointer `i64*`"),
+            (16, "unsafe operation: indexes raw pointer `i64*` without a bounds check"),
+            (19, "unsafe operation: dereferences raw pointer `i64*`")], report["items"])
         self.assertTrue(all(item["severity"] == 2 for item in report["items"]), report["items"])
         hints = session.result("textDocument/inlayHint", {**document, "range": {
             "start": position(text, 0), "end": position(text, len(text))}})
         unsafe = [hint for hint in hints if hint["label"] == "unsafe"]
-        self.assertEqual([hint["position"] for hint in unsafe],
-                         [position(text, text.index("i64 read")), position(text, text.index("i64 first"))], hints)
+        braces = [text.index("{", text.index("i64 read")), text.index("{", text.index("i64 first")),
+                  text.index("{", text.index("i += 1)")), text.index("{ total += *items")]
+        self.assertEqual(sorted((hint["position"]["line"], hint["position"]["character"]) for hint in unsafe),
+                         sorted((position(text, at)["line"], position(text, at)["character"]) for at in braces), hints)
         self.assertTrue(all(hint["paddingRight"] for hint in unsafe))
-        self.assertIn("`read` has 1 unsafe operation", unsafe[0]["tooltip"])
+        self.assertTrue(any("`read`: this block has 1 unsafe operation" in hint["tooltip"] for hint in unsafe), unsafe)
 
     def test_json_macros_check_against_implicit_std_json_and_synthesized_impls(self):
         repo = Path(__file__).resolve().parent.parent

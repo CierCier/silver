@@ -1,6 +1,6 @@
 // safety: compile-pass
 // warning: unsafe operation: dereferences raw pointer `i64*`
-// warning: inferred unsafe boundary: `first`
+// warning: inferred unsafe scope: this block in `first`
 //
 // Silver has no unsafe keyword (#117): reading through a raw pointer is
 // inferred unsafe and warned about, and the program still compiles.

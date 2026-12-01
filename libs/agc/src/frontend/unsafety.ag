@@ -32,8 +32,9 @@ enum UnsafeOp {
     ExternCall;        // call to an `extern "C"` function; name_id = callee
 }
 
-/// One inferred unsafe boundary: a function or method (or lowered lambda)
-/// with at least one unsafe operation in the reported file.
+/// One inferred unsafe scope: the innermost block (function body, loop
+/// body, `if` branch or bare `{ }`) holding at least one unsafe operation in
+/// the reported file. `hint_offset` is its `{`; `name` its function.
 struct UnsafeBoundary {
     Span name_span;
     i64 hint_offset;
@@ -41,26 +42,13 @@ struct UnsafeBoundary {
     String name;
 }
 
-/// Starts recording sites for the body of the function named `name`. `first`
-/// is the item's first node (its attributes, modifiers or return type); the
-/// boundary hint goes in front of the first one that is not an attribute.
-void unsafety_begin_owner(AstPool* pool, SyntaxNode* first, SyntaxNode* name) {
+/// Starts recording sites for the body of the function named `name`.
+void unsafety_begin_owner(AstPool* pool, SyntaxNode* name) {
     pool.unsafe_owner = -1;
     if (name == (SyntaxNode*)0 || name.span.is_synthetic()) { return; }
     UnsafeOwner owner;
     owner.name = name;
-    owner.hint_offset = name.span.start;
-    SyntaxNode* cursor = first;
-    while (cursor != (SyntaxNode*)0 && cursor != name) {
-        bool attribute = cursor.kind == NodeKind.Token && strcmp(cursor.text, "#") == 0
-            && cursor.next_sibling != (SyntaxNode*)0 && cursor.next_sibling.kind == NodeKind.Bracket;
-        if (attribute) {
-            cursor = cursor.next_sibling.next_sibling;
-        } else {
-            if (!cursor.span.is_synthetic() || cursor.span.start > 0) { owner.hint_offset = cursor.span.start; }
-            break;
-        }
-    }
+    owner.body = (SyntaxNode*)0;
     pool.unsafe_owners.push(owner);
     pool.unsafe_owner = pool.unsafe_owners.len() - 1;
 }
@@ -357,8 +345,9 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
 
 /// Records the unsafe operations of a checked body's statements.
 void unsafety_scan_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode* root,
-                        Vec<u32>* stmt_ids) {
+                        SyntaxNode* body, Vec<u32>* stmt_ids) {
     if (pool.unsafe_owner < 0) { return; }
+    pool.unsafe_owners.get_ptr(pool.unsafe_owner).body = body;
     i64 i = 0;
     while (i < stmt_ids.len()) {
         unsafety_scan_stmt(pool, types, symbols, root, stmt_ids.get(i));
@@ -425,8 +414,32 @@ bool unsafety_seen_before(AstPool* pool, i64 index) {
     return false;
 }
 
+/// True when `node` has a real span covering `offset`.
+bool unsafety_covers(SyntaxNode* node, i64 offset) {
+    return !node.span.is_synthetic() && node.span.start <= offset && offset < node.span.end;
+}
+
+/// The innermost `{ }` block under `node` (or `node` itself) that covers
+/// `offset`, or null when there is none.
+SyntaxNode* unsafety_innermost_block(SyntaxNode* node, i64 offset) {
+    if (node == (SyntaxNode*)0 || node.kind == NodeKind.Token || !unsafety_covers(node, offset)) {
+        return (SyntaxNode*)0;
+    }
+    SyntaxNode* child = node.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind != NodeKind.Token && unsafety_covers(child, offset)) {
+            SyntaxNode* inner = unsafety_innermost_block(child, offset);
+            if (inner != (SyntaxNode*)0) { return inner; }
+        }
+        child = child.next_sibling;
+    }
+    return node.kind == NodeKind.Block ? node : (SyntaxNode*)0;
+}
+
 /// Reports the sites in file `file_id` as warnings when `warn` is set, and
-/// collects their functions into `boundaries`.
+/// collects their scopes into `boundaries`. A site's scope is the innermost
+/// block around it (#117: an unsafe expression in a loop body, an `if`
+/// branch or a bare `{ }` marks only that block), else its function body.
 void unsafety_report(AstPool* pool, TypeTable* types, SymbolTable* symbols, i64 file_id, bool warn,
                      DiagnosticBag* diagnostics, Vec<UnsafeBoundary>* boundaries) {
     i64 i = 0;
@@ -434,25 +447,30 @@ void unsafety_report(AstPool* pool, TypeTable* types, SymbolTable* symbols, i64 
         UnsafeSite* site = pool.unsafe_sites.get_ptr(i);
         if (site.span.file == file_id && !unsafety_seen_before(pool, i)) {
             UnsafeOwner* owner = pool.unsafe_owners.get_ptr(site.owner);
+            SyntaxNode* scope = unsafety_innermost_block(owner.body, site.span.start);
+            if (scope == (SyntaxNode*)0) { scope = owner.body; }
+            Span scope_span = scope == (SyntaxNode*)0 ? owner.name.span : scope.span;
+            // Point at the opening `{` only.
+            scope_span.end = scope_span.start + 1;
+            scope_span.end_line = scope_span.start_line;
+            scope_span.end_col = scope_span.start_col + 1;
             if (warn) {
-                String note = String.from_str("inferred unsafe boundary: `");
+                String note = String.from_str("inferred unsafe scope: this block in `");
                 note.push_str(owner.name.text); note.push('`');
                 diagnostics.warning_with_note(site.span, unsafety_message(site, types, symbols),
-                                              owner.name.span, move note);
+                                              scope_span, move note);
             }
-            {
-                i64 b = 0;
-                while (b < boundaries.len() && boundaries.get_ptr(b).hint_offset != owner.hint_offset) { b += 1; }
-                if (b == boundaries.len()) {
-                    UnsafeBoundary boundary;
-                    boundary.name_span = owner.name.span;
-                    boundary.hint_offset = owner.hint_offset;
-                    boundary.count = 0;
-                    boundary.name = String.from_str(owner.name.text);
-                    boundaries.push(move boundary);
-                }
-                boundaries.get_ptr(b).count += 1;
+            i64 b = 0;
+            while (b < boundaries.len() && boundaries.get_ptr(b).hint_offset != scope_span.start) { b += 1; }
+            if (b == boundaries.len()) {
+                UnsafeBoundary boundary;
+                boundary.name_span = owner.name.span;
+                boundary.hint_offset = scope_span.start;
+                boundary.count = 0;
+                boundary.name = String.from_str(owner.name.text);
+                boundaries.push(move boundary);
             }
+            boundaries.get_ptr(b).count += 1;
         }
         i += 1;
     }

@@ -5624,7 +5624,7 @@ void typecheck_function_statements_scoped(AstPool* pool, TypeTable* types, Symbo
     if (name != (SyntaxNode*)0) {
         mono_collect_generic_parameters(name.next_sibling, types, &types.scope_type_params);
     }
-    unsafety_begin_owner(pool, function.first_child, name);
+    unsafety_begin_owner(pool, name);
     typecheck_body(pool, types, symbols, root, binding_function_parameters(function), body,
                    function_return_type_id(types, function), TYPE_UNKNOWN, cfg, diagnostics, ok,
                    unsupported_out);
@@ -5700,7 +5700,7 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
         *ok = false;
     } else {
         // Inferred unsafety reads the settled types (#118).
-        unsafety_scan_body(pool, types, symbols, root, &stmt_ids);
+        unsafety_scan_body(pool, types, symbols, root, body, &stmt_ids);
         if (!move_flow_check(pool, types, symbols, root, &parameter_locals, &stmt_ids,
                              diagnostics)) {
             *ok = false;
@@ -5824,7 +5824,7 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                     mono_collect_generic_parameters(name.next_sibling, types,
                                                     &types.scope_type_params);
                 }
-                unsafety_begin_owner(pool, start, name);
+                unsafety_begin_owner(pool, name);
                 typecheck_body(pool, types, symbols, root, cursor, next, expected_return,
                                owner, cfg, diagnostics, &function_ok, &unsupported);
                 unsafety_end_owner(pool);
