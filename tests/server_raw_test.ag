@@ -5,6 +5,7 @@
 // - sendfile(2) zero-copy kernel page-cache to socket transfer
 // - TCP socket tuning: TCP_NODELAY, TCP_QUICKACK, TCP_CORK, SO_KEEPALIVE, SO_REUSEPORT
 
+import std.cpu;
 import std.error;
 import std.io;
 import std.io.file;
@@ -291,6 +292,85 @@ void test_eventfd_concurrent_dup_close() {
     after.close();
 }
 
+/// Set to stop `churn_eventfd`.
+i64 g_stop_churn;
+/// Set once `churn_eventfd` is running.
+i64 g_churn_started;
+
+/// Duplicates and closes `fd` until `g_stop_churn` is set, keeping the
+/// eventfd table lock busy.
+void churn_eventfd(i64 fd) {
+    __atomic_store_i64(&g_churn_started, 1, ATOMIC_RELEASE);
+    while (__atomic_load_i64(&g_stop_churn, ATOMIC_ACQUIRE) == 0) {
+        i64 d = sys_dup(fd);
+        @assert(d >= 0);
+        sys_close(d);
+    }
+}
+
+/// A child forked while another thread is changing the eventfd table can
+/// still create, duplicate, and close eventfds.
+void test_eventfd_fork_during_table_change() {
+    EventFd efd = EventFd.new(0, true).unwrap();
+    __atomic_store_i64(&g_stop_churn, 0, ATOMIC_RELEASE);
+    Task<void> churn = launch churn_eventfd((i64)efd.fd);
+    while (__atomic_load_i64(&g_churn_started, ATOMIC_ACQUIRE) == 0) {
+        cpu_relax();
+    }
+    for (i64 round = 0; round < 100; round = round + 1) {
+        i64 pid = sys_fork();
+        @assert(pid >= 0);
+        if (pid == 0) {
+            EventFd mine = EventFd.new(0, true).unwrap();
+            i64 d = sys_dup((i64)mine.fd);
+            sys_close(d);
+            mine.close();
+            sys_close((i64)efd.fd);
+            sys_exit_group(d >= 0 ? (i64)0 : (i64)1);
+        }
+        Child child;
+        child.pid = pid;
+        child.handle = 0;
+        @assert(child.wait_status().success());
+    }
+    __atomic_store_i64(&g_stop_churn, 1, ATOMIC_RELEASE);
+    wait churn;
+    efd.close();
+}
+
+/// Result of `dup2_descriptor`.
+i64 g_dup2_result;
+
+/// Makes descriptor 200 a copy of `fd`; a task body for the dup2 check.
+void dup2_descriptor(i64 fd) {
+    __atomic_store_i64(&g_dup2_result, sys_dup2(fd, 200), ATOMIC_RELEASE);
+}
+
+/// A dup2 racing the close of the only other descriptor either fails or
+/// yields a working eventfd.
+void test_eventfd_dup2_during_close() {
+    for (i64 round = 0; round < 5000; round = round + 1) {
+        EventFd efd = EventFd.new(0, true).unwrap();
+        i64 fd = (i64)efd.fd;
+        efd.is_open = false; // closed by `closer` below, not by drop
+        Task<void> copier = launch dup2_descriptor(fd);
+        Task<void> closer = launch close_descriptor(fd);
+        wait copier;
+        wait closer;
+        i64 r = __atomic_load_i64(&g_dup2_result, ATOMIC_ACQUIRE);
+        if (r == 200) {
+            u64 one = 1;
+            @assert(sys_write(200, (i64)&one, 8) == 8);
+            u64 got = 0;
+            @assert(sys_read(200, (i64)&got, 8) == 8);
+            @assert(got == 1);
+            @assert(sys_close(200) == 0);
+        } else {
+            @assert(r == -EBADF);
+        }
+    }
+}
+
 /// A write that would pass the counter's maximum fails with EAGAIN on a
 /// non-blocking eventfd instead of wrapping.
 void test_eventfd_counter_limit() {
@@ -332,6 +412,8 @@ i32 main() {
     test_eventfd_dup_and_fork();
     test_eventfd_counter_limit();
     test_eventfd_concurrent_dup_close();
+    test_eventfd_fork_during_table_change();
+    test_eventfd_dup2_during_close();
     test_eventfd_on_descriptor_zero();
     return 0;
 }

@@ -505,9 +505,9 @@ i64 sys_open(i64 path, i64 flags, i64 mode) {
 
 /// Seam: closes `fd`. Returns 0 or -errno.
 i64 sys_close(i64 fd) {
-    MacEventFd* e = mac_eventfd_find(fd);
-    if (e != (MacEventFd*)0) {
-        return mac_eventfd_close(e);
+    i64 eventfd_result = 0;
+    if (mac_eventfd_close_fd(fd, &eventfd_result)) {
+        return eventfd_result;
     }
     mac_pty_release(fd);
     MacUring* ring = mac_uring_find(fd);
@@ -537,11 +537,12 @@ i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
         if ((arg & O_NONBLOCK) != 0) { mflags = mflags | MAC_O_NONBLOCK; }
         return mac_ret((i64)mac_fcntl((i32)fd, (i32)cmd, mflags));
     }
-    if (cmd == LINUX_F_DUPFD_CLOEXEC) {
-        return mac_eventfd_dup(fd, mac_ret((i64)mac_fcntl((i32)fd, MAC_F_DUPFD_CLOEXEC, (i32)arg)));
-    }
-    if (cmd == 0) { // F_DUPFD
-        return mac_eventfd_dup(fd, mac_ret((i64)mac_fcntl((i32)fd, 0, (i32)arg)));
+    if (cmd == LINUX_F_DUPFD_CLOEXEC || cmd == 0) { // F_DUPFD(_CLOEXEC)
+        i32 mcmd = cmd == 0 ? (i32)0 : MAC_F_DUPFD_CLOEXEC;
+        mac_eventfd_lock();
+        i64 r = mac_eventfd_dup_locked(fd, mac_ret((i64)mac_fcntl((i32)fd, mcmd, (i32)arg)));
+        mac_eventfd_unlock();
+        return r;
     }
     if (cmd >= 1 && cmd <= 2) {
         // F_GETFD, F_SETFD.
@@ -735,19 +736,29 @@ i64 sys_pipe(i64 fds) {
 /// Seam: dup(2). Returns the new fd or -errno. A duplicate of an eventfd
 /// is the same eventfd.
 i64 sys_dup(i64 fd) {
-    return mac_eventfd_dup(fd, mac_ret((i64)mac_dup((i32)fd)));
+    // Under the eventfd lock, so `fd`'s eventfd state cannot be freed
+    // between the dup and recording the duplicate.
+    mac_eventfd_lock();
+    i64 r = mac_eventfd_dup_locked(fd, mac_ret((i64)mac_dup((i32)fd)));
+    mac_eventfd_unlock();
+    return r;
 }
 
 /// Seam: dup2(2): makes `new_fd` a copy of `old_fd`. Returns `new_fd` or
 /// -errno. Replacing an eventfd descriptor drops its eventfd entry first.
 i64 sys_dup2(i64 old_fd, i64 new_fd) {
+    // One step under the eventfd lock: dropping the replaced entry, the
+    // dup2, and recording the duplicate.
+    mac_eventfd_lock();
     if (old_fd != new_fd && mac_fd_is_open(old_fd)) {
         MacEventFd* replaced = mac_eventfd_find(new_fd);
         if (replaced != (MacEventFd*)0) {
-            mac_eventfd_forget(replaced);
+            mac_eventfd_forget_locked(replaced);
         }
     }
-    return mac_eventfd_dup(old_fd, mac_ret((i64)mac_dup2((i32)old_fd, (i32)new_fd)));
+    i64 r = mac_eventfd_dup_locked(old_fd, mac_ret((i64)mac_dup2((i32)old_fd, (i32)new_fd)));
+    mac_eventfd_unlock();
+    return r;
 }
 
 /// Seam: dup3(2). Equal fds are EINVAL as on Linux; O_CLOEXEC is the only
@@ -988,7 +999,11 @@ u64 mac_sigset_to_linux(u32 set) {
 /// Seam: fork(2): the child pid in the parent, 0 in the child, or -errno.
 /// The child has only the forking thread.
 i64 sys_fork() {
+    // Holding the eventfd lock across fork gives the child a consistent
+    // table and a lock no vanished thread holds; both sides release it.
+    mac_eventfd_lock();
     i64 r = mac_ret((i64)mac_fork());
+    mac_eventfd_unlock();
     if (r == 0) {
         __atomic_store_i64(&g_mac_spawned_threads, 0, ATOMIC_RELEASE);
     }
@@ -2076,7 +2091,10 @@ i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
 // disables itself after one event) and disables the other filter when one
 // fires, so the whole registration stays off until EPOLL_CTL_MOD re-enables
 // it. Limits: EPOLL_CTL_ADD on a registered fd updates it instead of failing
-// with EEXIST, and EPOLLEXCLUSIVE / EPOLLWAKEUP are ignored.
+// with EEXIST, and EPOLLEXCLUSIVE / EPOLLWAKEUP are ignored. With several
+// threads in epoll_wait on one epoll fd, EPOLLONESHOT can deliver one event
+// to each: one thread can get the READ event and another the WRITE event
+// before the first disables the WRITE filter.
 // ---------------------------------------------------------------------------
 
 /// Darwin kevent filters and flags.
@@ -2307,7 +2325,11 @@ bool mac_fd_is_socket(i64 fd) {
 // memory, so a forked child and its parent share it as they share the pipe,
 // and every duplicate of the descriptor (dup, dup2, dup3, F_DUPFD) maps to
 // the same state. An exec'd program sees a plain pipe: the table does not
-// survive exec.
+// survive exec. Adding, duplicating, and removing descriptors happen under
+// g_mac_eventfd_lock. Reads and writes do not take it (a blocked read must
+// not hold a spinlock), so, unlike Linux, closing an eventfd while another
+// thread is reading or writing it can free the state under that thread.
+// Closing a descriptor another thread is using is already a caller bug.
 // ---------------------------------------------------------------------------
 
 /// Linux eventfd flags.
@@ -2373,9 +2395,8 @@ MacEventFd* mac_eventfd_find(i64 fd) {
 }
 
 /// Records `fd` as a descriptor of the eventfd with `state`. Returns false
-/// when the table is full.
-bool mac_eventfd_add(i64 fd, MacEventState* state) {
-    mac_eventfd_lock();
+/// when the table is full. The caller holds the eventfd lock.
+bool mac_eventfd_add_locked(i64 fd, MacEventState* state) {
     i64 i = 0;
     while (i < MAC_EVENTFD_MAX) {
         if (__atomic_load_i64(&g_mac_eventfds[i].key, ATOMIC_ACQUIRE) == 0) {
@@ -2384,13 +2405,19 @@ bool mac_eventfd_add(i64 fd, MacEventState* state) {
             e.state = state;
             __atomic_fetch_add_i64(&g_mac_eventfd_live, 1, ATOMIC_ACQ_REL);
             __atomic_store_i64(&e.key, fd + 1, ATOMIC_RELEASE);
-            mac_eventfd_unlock();
             return true;
         }
         i += 1;
     }
-    mac_eventfd_unlock();
     return false;
+}
+
+/// `mac_eventfd_add_locked` under the eventfd lock.
+bool mac_eventfd_add(i64 fd, MacEventState* state) {
+    mac_eventfd_lock();
+    bool added = mac_eventfd_add_locked(fd, state);
+    mac_eventfd_unlock();
+    return added;
 }
 
 /// Seam: eventfd2(2). EFD_CLOEXEC, EFD_NONBLOCK, and EFD_SEMAPHORE match
@@ -2509,43 +2536,49 @@ i64 mac_eventfd_write(MacEventFd* e, i64 buf, i64 len) {
 
 /// Frees `e`'s slot; when it was this process's last descriptor of the
 /// eventfd, also closes the write end and unmaps the shared state. The
-/// descriptor itself stays open.
-void mac_eventfd_forget(MacEventFd* e) {
-    // Removing the entry and checking for other users is one step under the
-    // lock: two threads closing duplicates cannot both decide they are last
-    // and free the state twice.
-    mac_eventfd_lock();
+/// descriptor itself stays open. The caller holds the eventfd lock, so
+/// exactly one of several closing duplicates sees itself as the last.
+void mac_eventfd_forget_locked(MacEventFd* e) {
     MacEventState* state = e.state;
     __atomic_store_i64(&e.key, 0, ATOMIC_RELEASE);
     __atomic_fetch_sub_i64(&g_mac_eventfd_live, 1, ATOMIC_ACQ_REL);
-    bool last = true;
     i64 i = 0;
     while (i < MAC_EVENTFD_MAX) {
         if (__atomic_load_i64(&g_mac_eventfds[i].key, ATOMIC_ACQUIRE) > 0
             && g_mac_eventfds[i].state == state) {
-            last = false; // another descriptor still uses the state
-            break;
+            return; // another descriptor still uses the state
         }
         i += 1;
     }
-    mac_eventfd_unlock();
-    if (last) {
-        mac_close((i32)state.write_fd);
-        sys_munmap((i64)state, @size(MacEventState));
-    }
+    mac_close((i32)state.write_fd);
+    sys_munmap((i64)state, @size(MacEventState));
 }
 
-/// Closes an eventfd descriptor.
-i64 mac_eventfd_close(MacEventFd* e) {
-    i64 fd = e.fd;
-    mac_eventfd_forget(e);
-    return mac_ret((i64)mac_close((i32)fd));
+/// When `fd` is an eventfd, closes it, stores close's result (0 or
+/// -errno) in `result`, and returns true. The close happens under the
+/// eventfd lock, so a concurrent dup of `fd` sees it either still an
+/// eventfd or already closed, never an open plain pipe.
+bool mac_eventfd_close_fd(i64 fd, i64* result) {
+    if (__atomic_load_i64(&g_mac_eventfd_live, ATOMIC_ACQUIRE) == 0) {
+        return false;
+    }
+    mac_eventfd_lock();
+    MacEventFd* e = mac_eventfd_find(fd);
+    if (e == (MacEventFd*)0) {
+        mac_eventfd_unlock();
+        return false;
+    }
+    mac_eventfd_forget_locked(e);
+    *result = mac_ret((i64)mac_close((i32)fd));
+    mac_eventfd_unlock();
+    return true;
 }
 
 /// After `new_fd` became a duplicate of `old_fd`, makes it the same eventfd
 /// when `old_fd` is one. Returns `new_fd`, or -EMFILE (closing `new_fd`)
-/// when the table is full.
-i64 mac_eventfd_dup(i64 old_fd, i64 new_fd) {
+/// when the table is full. The caller holds the eventfd lock across the
+/// dup and this call.
+i64 mac_eventfd_dup_locked(i64 old_fd, i64 new_fd) {
     if (new_fd < 0 || old_fd == new_fd) {
         return new_fd;
     }
@@ -2553,7 +2586,7 @@ i64 mac_eventfd_dup(i64 old_fd, i64 new_fd) {
     if (e == (MacEventFd*)0) {
         return new_fd;
     }
-    if (!mac_eventfd_add(new_fd, e.state)) {
+    if (!mac_eventfd_add_locked(new_fd, e.state)) {
         mac_close((i32)new_fd);
         return -24;
     }
