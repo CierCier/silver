@@ -661,6 +661,10 @@ i32 main() {
                 state.checks.refresh_due = false;
                 if (state.client.diagnostic_refresh) { state.requests.want(ClientRequestKind.DiagnosticRefresh); }
             }
+            if (state.checks.inlay_due) {
+                state.checks.inlay_due = false;
+                if (state.client.inlay_refresh) { state.requests.want(ClientRequestKind.InlayHintRefresh); }
+            }
             if (!state.shutdown) { state.requests.flush_refreshes(); }
         }
         if (!next.is_some() && !state.shutdown

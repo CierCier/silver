@@ -16,6 +16,7 @@ import workspace;
 import frontend.ownership;
 import frontend.send;
 import frontend.serialize;
+import frontend.unsafety;
 import agsm;
 import cli;
 
@@ -389,6 +390,7 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
         if (diagnostics.is_empty()) {
             profiler_begin_phase("symbol_table");
             SymbolTable symbols = SymbolTable.new();
+            AstPool check_pool = AstPool.new();
             ImportedDeclarations imported = ImportedDeclarations.new();
             collect_symbols(&symbols, &diagnostics, &tree, cfg);
             profiler_end_phase("symbol_table");
@@ -423,7 +425,6 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
                 // Expression checking chooses each launch's overload, which
                 // the borrow and Send checks then judge.
                 if (diagnostics.is_empty()) {
-                    AstPool check_pool = AstPool.new();
                     typecheck_expressions_scoped(&check_pool, &symbols, &tree, cfg, &diagnostics, 0);
                 }
                 if (diagnostics.is_empty()) {
@@ -442,6 +443,9 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
             if (diagnostics.is_empty()) {
                 profiler_begin_phase("safety");
                 check_lints(&tree, &diagnostics, lint_config);
+                Vec<UnsafeBoundary> boundaries = Vec<UnsafeBoundary>.new();
+                unsafety_report(&check_pool, &symbols.types, &symbols, 1, lint_config.unsafe_operations,
+                                &diagnostics, &boundaries);
                 lint_config_apply_errors(lint_config, &diagnostics);
                 profiler_end_phase("safety");
             }

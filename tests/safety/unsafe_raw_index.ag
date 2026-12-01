@@ -1,0 +1,12 @@
+// safety: compile-pass
+// warning: unsafe operation: indexes raw pointer `i64*` without a bounds check
+//
+// A raw pointer carries no length, so `p[i]` cannot be bounds-checked (#117).
+i64 second(i64* items) {
+    return items[1];
+}
+
+i32 main() {
+    i64[2] values = [1, 2];
+    return (i32)(second(&values[0]) - 2);
+}

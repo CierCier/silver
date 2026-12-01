@@ -1,0 +1,13 @@
+// safety: compile-pass
+// warning: unsafe operation: casts an integer to pointer `i64*`
+//
+// An integer cast to a pointer forges an address (#117). `(T*)0` is a null
+// pointer and stays safe (see unsafe_near_misses_ok).
+i64* forge(i64 address) {
+    return (i64*)address;
+}
+
+i32 main() {
+    i64* p = forge(4096);
+    return p == (i64*)0 ? 1 : 0;
+}

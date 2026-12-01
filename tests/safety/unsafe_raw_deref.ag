@@ -1,0 +1,14 @@
+// safety: compile-pass
+// warning: unsafe operation: dereferences raw pointer `i64*`
+// warning: inferred unsafe boundary: `first`
+//
+// Silver has no unsafe keyword (#117): reading through a raw pointer is
+// inferred unsafe and warned about, and the program still compiles.
+i64 first(i64* items) {
+    return *items;
+}
+
+i32 main() {
+    i64 value = 7;
+    return (i32)(first(&value) - 7);
+}

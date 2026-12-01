@@ -2,6 +2,7 @@ import tooling.diagnostics;
 import tooling.index;
 import frontend.ast;
 import frontend.cfg;
+import frontend.unsafety;
 import transport;
 import std.channel;
 import std.env;
@@ -32,7 +33,7 @@ struct CheckJob {
 }
 
 /// A finished check, identified by the job's document and fingerprint.
-struct CheckResult { i64 doc_id; String key; i64 fingerprint; DiagnosticBag diagnostics; }
+struct CheckResult { i64 doc_id; String key; i64 fingerprint; DiagnosticBag diagnostics; Vec<UnsafeBoundary> boundaries; }
 
 /// Channels between the dispatcher and the workers. Workers block on `jobs`
 /// while idle; closing it ends them.
@@ -159,8 +160,10 @@ CheckResult run_check(&mut SignatureCache cache, &CfgSet cfg, &CheckJob job) {
         dependencies.push(&dependency.tree); i += 1;
     }
     CheckResult result; result.doc_id = job.doc_id; result.key = job.key.clone(); result.fingerprint = job.fingerprint;
-    result.diagnostics = check_snapshot_diagnostics(&source.tree, &dependencies, cfg,
-                                                    job.files.get_ptr(0).path.to_str(), &job.include_dirs);
+    result.boundaries = Vec<UnsafeBoundary>.new();
+    result.diagnostics = check_snapshot_with_unsafety(&source.tree, &dependencies, cfg,
+                                                      job.files.get_ptr(0).path.to_str(), &job.include_dirs,
+                                                      &result.boundaries);
     return move result;
 }
 

@@ -1,5 +1,6 @@
 import capabilities;
 import check_service;
+import frontend.unsafety;
 import diagnostics;
 import document;
 import json_rpc;
@@ -42,6 +43,9 @@ struct CheckScheduler {
     // Documents whose report changed with no pull to carry it to the client.
     Vec<Document*> changed;
     bool refresh_due;
+    // A check changed some document's inferred unsafe boundaries (#118),
+    // so the client's inlay hints are stale.
+    bool inlay_due;
     // True once the client has sent a workspace pull; only then can an
     // unchecked closed file leave it with an old report.
     bool workspace_pulled;
@@ -65,7 +69,7 @@ impl CheckScheduler {
         CheckScheduler scheduler; scheduler.store = store; scheduler.client = client; scheduler.index = index;
         scheduler.service = service; scheduler.transport = transport; scheduler.workers = workers;
         scheduler.in_flight = Vec<i64>.new(); scheduler.done = 0; scheduler.outstanding = 0;
-        scheduler.parked = Vec<ParkedPull>.new(); scheduler.changed = Vec<Document*>.new(); scheduler.refresh_due = false;
+        scheduler.parked = Vec<ParkedPull>.new(); scheduler.changed = Vec<Document*>.new(); scheduler.refresh_due = false; scheduler.inlay_due = false;
         scheduler.workspace_pulled = false;
         return move scheduler;
     }
@@ -152,11 +156,15 @@ impl CheckScheduler {
         if (!doc.diagnostics_dirty) { return true; }
         *key = diagnostic_cache_key(doc, self.client.related_diagnostics);
         bool changed = false;
+        String hints_before = doc.unsafe_hints.clone();
+        Vec<UnsafeBoundary> no_boundaries = Vec<UnsafeBoundary>.new();
         if (!reuse_file_diagnostics(doc, key.to_str(), &changed)) {
             // Parse diagnostics were computed with the text; no worker needed.
             if (doc.analysis.diagnostics.is_empty()) { return false; }
-            changed = finish_file_diagnostics(doc, self.store, self.client, (DiagnosticBag*)0, key.to_str());
+            changed = finish_file_diagnostics(doc, self.store, self.client, (DiagnosticBag*)0,
+                                              &no_boundaries, key.to_str());
         }
+        if (!doc.unsafe_hints.equals(hints_before.to_str())) { self.inlay_due = true; }
         if (record) { self.record_clean(doc, changed); }
         return true;
     }
@@ -202,7 +210,10 @@ impl CheckScheduler {
             if (!doc.diagnostics_dirty) { continue; }
             Vec<Document*> closure = Vec<Document*>.new(); collect_import_closure(doc, &closure);
             if (closure_fingerprint(&closure) != result.fingerprint) { continue; }
-            bool changed = finish_file_diagnostics(doc, self.store, self.client, &result.diagnostics, result.key.to_str());
+            String hints_before = doc.unsafe_hints.clone();
+            bool changed = finish_file_diagnostics(doc, self.store, self.client, &result.diagnostics,
+                                                   &result.boundaries, result.key.to_str());
+            if (!doc.unsafe_hints.equals(hints_before.to_str())) { self.inlay_due = true; }
             self.done += 1; self.record_clean(doc, changed);
         }
     }

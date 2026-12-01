@@ -24,6 +24,13 @@ program's stderr.
 The program must compile. Use it next to a compile-fail case to pin the
 borderline that a check must not cross (a false positive).
 
+    // warning: unsafe operation: dereferences raw pointer
+    // no-warning: unsafe operation
+
+On a compile-pass case, each `warning:` substring must appear in the compiler
+output and no `no-warning:` substring may. Inferred unsafety (#117) is a
+warning, so its cases are compile-pass cases with these lines.
+
 Optional on any kind:
 
     // flags: -O2
@@ -60,6 +67,8 @@ class Case:
     stderr: List[str]
     exit: Optional[int]
     flags: List[str]
+    warnings: List[str] = dataclasses.field(default_factory=list)
+    no_warnings: List[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -76,6 +85,8 @@ def parse_case(path: Path) -> Case:
     stderr: List[str] = []
     exit_code: Optional[int] = None
     flags: List[str] = []
+    warnings: List[str] = []
+    no_warnings: List[str] = []
     for raw in path.read_text(errors="replace").splitlines():
         line = raw.strip()
         if not line:
@@ -96,11 +107,17 @@ def parse_case(path: Path) -> Case:
             exit_code = int(value)
         elif key == "flags":
             flags.extend(value.split())
+        elif key == "warning":
+            warnings.append(value)
+        elif key == "no-warning":
+            no_warnings.append(value)
     if kind not in KINDS:
         raise ValueError(f"{path.name}: header needs '// safety: compile-fail', 'run-trap' or 'compile-pass'")
     if kind == "compile-fail" and not errors:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
-    return Case(path, kind, errors, stderr, exit_code, flags)
+    if (warnings or no_warnings) and kind != "compile-pass":
+        raise ValueError(f"{path.name}: 'warning:' and 'no-warning:' lines need '// safety: compile-pass'")
+    return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings)
 
 
 def decode(value) -> str:
@@ -132,6 +149,12 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
     if case.kind == "compile-pass":
         if cp.returncode != 0:
             return Result(name, "FAIL", "compile error, expected it to compile", compile_out)
+        missing = [w for w in case.warnings if w not in compile_out]
+        if missing:
+            return Result(name, "FAIL", f"warning missing: {missing}", compile_out)
+        unwanted = [w for w in case.no_warnings if w in compile_out]
+        if unwanted:
+            return Result(name, "FAIL", f"unexpected warning: {unwanted}", compile_out)
         return Result(name, "PASS")
 
     if cp.returncode != 0:

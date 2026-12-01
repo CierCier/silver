@@ -109,6 +109,18 @@ impl DiagnosticBag {
         self.push(span, Severity.Warning, move message);
     }
 
+    /// Appends a warning with an attached note at `note_span`.
+    void warning_with_note(DiagnosticBag* self, Span span, String message, Span note_span, String note_message) {
+        Diagnostic item;
+        item.span = span;
+        item.severity = Severity.Warning;
+        item.message = move message;
+        item.has_note = true;
+        item.note_span = note_span;
+        item.note_message = move note_message;
+        self.items.push(move item);
+    }
+
     /// Appends a note.
     void note(DiagnosticBag* self, Span span, String message) {
         self.push(span, Severity.Note, move message);

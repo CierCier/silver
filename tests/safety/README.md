@@ -26,6 +26,12 @@ Each file starts with `//` header lines; the first non-comment line ends them.
 | `// exit: <n>` | Run-trap exit status must be exactly `n` (a signal N counts as 128+N, so an abort is 134). |
 | `// stderr: <text>` | Each line is a substring that must appear in the program's stderr. |
 | `// flags: <flags>` | Extra compiler flags. |
+| `// warning: <text>` | Compile-pass only. Each line is a substring that must appear in the compiler output. |
+| `// no-warning: <text>` | Compile-pass only. Each line is a substring that must not appear in the compiler output. |
+
+Inferred unsafety (#117) is reported as a warning, not an error, so the
+`unsafe_*` cases are compile-pass cases with `warning:` lines, and their near
+misses use `no-warning: unsafe operation`.
 
 A new rule goes into stage1 only; do not add it to stage0 as well.
 

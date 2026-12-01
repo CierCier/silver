@@ -68,8 +68,9 @@ String diagnostic_cache_entry(str directory, Document* doc) {
     return path_join(directory, file.to_str());
 }
 
-/// The entry holds the key on its first line and the rendered items after it.
-bool load_cached_diagnostics(Document* doc, str key, String* items) {
+/// The entry holds the key on its first line, the rendered items on the
+/// second, and the encoded unsafe boundaries (#118) on an optional third.
+bool load_cached_diagnostics(Document* doc, str key, String* items, String* hints) {
     String directory = diagnostic_cache_directory();
     if (directory.len() == 0 || strlen(key) == 0) { return false; }
     String entry = diagnostic_cache_entry(directory.to_str(), doc);
@@ -79,14 +80,19 @@ bool load_cached_diagnostics(Document* doc, str key, String* items) {
     if (newline <= 0) { return false; }
     String stored = text.substr(0, newline);
     if (!stored.equals(key)) { return false; }
-    *items = text.substr(newline + 1, text.len() - newline - 1);
+    String rest = text.substr(newline + 1, text.len() - newline - 1);
+    // An entry without the third line has no boundaries.
+    i64 second = rest.find("\n");
+    if (second < 0) { *items = move rest; *hints = String.new(); return items.starts_with("["); }
+    *items = rest.substr(0, second);
+    *hints = rest.substr(second + 1, rest.len() - second - 1);
     return items.starts_with("[");
 }
 
 /// Writes `doc`'s diagnostics to the cache through a per-process temporary
 /// file and rename, so concurrent servers do not interleave writes. Write
 /// failures are ignored.
-void store_cached_diagnostics(Document* doc, str key, str items) {
+void store_cached_diagnostics(Document* doc, str key, str items, str hints) {
     String directory = diagnostic_cache_directory();
     if (directory.len() == 0 || strlen(key) == 0 || !create_directories(directory.to_str())) { return; }
     String entry = diagnostic_cache_entry(directory.to_str(), doc);
@@ -94,5 +100,6 @@ void store_cached_diagnostics(Document* doc, str key, str items) {
     i64 pid = getpid();
     String temporary = entry.clone(); temporary.push('.'); temporary.push_display(&pid); temporary.push_str(".tmp");
     String content = String.from_str(key); content.push('\n'); content.push_str(items);
+    content.push('\n'); content.push_str(hints);
     if (write_file(temporary.to_str(), content.to_str())) { rename(temporary.to_str(), entry.to_str()); }
 }

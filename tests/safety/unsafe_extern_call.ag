@@ -1,0 +1,10 @@
+// safety: compile-pass
+// warning: unsafe operation: calls C function `abs`
+//
+// The compiler cannot see what a C function does with its arguments (#117).
+#[link("c")]
+extern "C" i32 abs(i32 value);
+
+i32 main() {
+    return abs(-3) - 3;
+}

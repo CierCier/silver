@@ -11,6 +11,8 @@ struct LintConfig {
     bool unused_variables;
     bool unused_parameters;
     bool unreachable_code;
+    /// Inferred unsafe operations (#118): `-Wunsafe` / `-Wno-unsafe`.
+    bool unsafe_operations;
     bool warnings_as_errors;
 }
 
@@ -20,22 +22,28 @@ LintConfig lint_config_default() {
     config.unused_variables = true;
     config.unused_parameters = true;
     config.unreachable_code = true;
+    config.unsafe_operations = true;
     config.warnings_as_errors = false;
     return config;
 }
 
 /// Applies one `-W` flag (`-Wall`, `-Wunused`, `-Wunreachable-code`,
-/// `-Werror`, and their `-Wno-` forms). Unknown flags are ignored.
+/// `-Wunsafe`, `-Werror`, and their `-Wno-` forms). Unknown flags are ignored.
 void lint_config_flag(LintConfig* config, str flag) {
     if (strcmp(flag, "-Wall") == 0 || strcmp(flag, "-Wextra") == 0) {
         config.unused_variables = true;
         config.unused_parameters = true;
         config.unreachable_code = true;
+        config.unsafe_operations = true;
     } else if (strcmp(flag, "-Wunused") == 0 || strcmp(flag, "-Wunused-variables") == 0) {
         config.unused_variables = true;
         config.unused_parameters = true;
     } else if (strcmp(flag, "-Wunreachable-code") == 0) {
         config.unreachable_code = true;
+    } else if (strcmp(flag, "-Wunsafe") == 0) {
+        config.unsafe_operations = true;
+    } else if (strcmp(flag, "-Wno-unsafe") == 0) {
+        config.unsafe_operations = false;
     } else if (strcmp(flag, "-Werror") == 0) {
         config.warnings_as_errors = true;
     } else if (strcmp(flag, "-Wno-unused") == 0 || strcmp(flag, "-Wno-unused-variables") == 0) {
@@ -49,6 +57,7 @@ void lint_config_flag(LintConfig* config, str flag) {
         config.unused_variables = false;
         config.unused_parameters = false;
         config.unreachable_code = false;
+        config.unsafe_operations = false;
     }
 }
 
