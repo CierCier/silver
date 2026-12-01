@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Pairs with borrow_field_reassign_ok: the second store replaces the borrow
+// of `t` with `q`, which borrows local `u`, so the returned `w` still points
+// at a local (#113).
+struct W {
+    &i64 r;
+}
+
+W f(&i64 _p) {
+    i64 t = 1;
+    i64 u = 2;
+    &i64 q = &u;
+    W w;
+    w.r = &t;
+    w.r = q;
+    return w;
+}
+
+i32 main() {
+    i64 x = 3;
+    W w = f(&x);
+    return (i32)(*w.r - 3);
+}

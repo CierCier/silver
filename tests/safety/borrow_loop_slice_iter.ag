@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `for x in s` iterates through the slice for the whole loop, so `v` cannot
+// grow inside the body even though `s` appears only in the header (#113).
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    [i64] s = v.as_slice();
+    for x in s {
+        v.push(x);
+    }
+    return 0;
+}

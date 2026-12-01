@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: reference to a block-local value escapes its scope
+//
+// `r = &t` stores a borrow of `t`, which is declared in the loop body and
+// dies at the end of each iteration, yet `use(r)` reads it in the next one
+// (#113).
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    i64 first = 0;
+    &i64 r = &first;
+    i64 n = 0;
+    while (n < 3) {
+        use(r);
+        i64 t = n;
+        r = &t;
+        n += 1;
+    }
+    return 0;
+}

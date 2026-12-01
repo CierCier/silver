@@ -1,0 +1,29 @@
+// safety: compile-fail
+// error: cannot assign to 't' because it is borrowed
+//
+// A `break` before `w.r = p;` leaves the loop with `w.r` still pointing at
+// `t`, so the field reassignment does not end that loan (#113).
+struct W { &i64 r; }
+
+i64 use(&i64 r) { return *r; }
+
+i64 f(&i64 p) {
+    i64 t = 1;
+    W w;
+    w.r = p;
+    i64 n = 0;
+    while (n < 3) {
+        w.r = &t;
+        if (n == 1) { break; }
+        w.r = p;
+        n += 1;
+    }
+    t = 2;
+    return use(w.r);
+}
+
+i32 main() {
+    i64 x = 3;
+    f(&x);
+    return 0;
+}

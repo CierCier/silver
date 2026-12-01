@@ -1,0 +1,38 @@
+// safety: compile-pass
+// Reassigning a reference local as a whole ends the loan it held (#155):
+// after `q = p;`, `q` no longer borrows `t` or `a`.
+i64 use(&i64 r) { return *r; }
+
+&i64 forward(&i64 p) {
+    i64 t = 1;
+    &i64 q = &t;
+    q = p;
+    return q;
+}
+
+i64 mutate_after(&i64 p) {
+    i64 a = 1;
+    &i64 q = &a;
+    q = p;
+    a = 2;
+    return use(q);
+}
+
+i64 loop_reassign(&i64 p, bool c) {
+    i64 a = 1;
+    &i64 q = &a;
+    while (c) {
+        use(q);
+        q = p;
+        a = 2;
+    }
+    return a;
+}
+
+i32 main() {
+    i64 x = 3;
+    forward(&x);
+    mutate_after(&x);
+    loop_reassign(&x, false);
+    return 0;
+}

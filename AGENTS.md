@@ -104,7 +104,7 @@ package dependencies.
 | Stdlib suite | `python3 tests/run_tests.py --no-tui --jobs 4` |
 | Focused stdlib tests | `python3 tests/run_tests.py --no-tui string vec collection_drop_glue` |
 | Stdlib suite with native stage1 | `python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1` |
-| Safety suite (compile-fail, run-trap; stage1 only) | `python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1` |
+| Safety suite (compile-fail, run-trap, compile-pass; stage1 only) | `python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1` |
 | Check the wasm32 suite with stage1 | `python3 tests/run_tests.py --no-tui --compiler /tmp/agc-stage1 --target wasm32-wasip1 --check-only` |
 | Every suite (Rust tests, stdlib with stage0 and stage1, language server) | `nix run .#check` |
 

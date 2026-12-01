@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: cannot assign to 'a' because it is borrowed
+//
+// Pairs with borrow_reassigned_ref_ok: a reassignment that may not run (in
+// an `if` or a loop body) does not end the loan, so `q` may still point at
+// `a` when it is mutated (#155).
+i64 use(&i64 r) { return *r; }
+
+i64 f(&i64 p, bool c) {
+    i64 a = 1;
+    &i64 q = &a;
+    if (c) { q = p; }
+    a = 2;
+    return use(q);
+}
+
+i32 main() {
+    i64 x = 3;
+    f(&x, true);
+    return 0;
+}

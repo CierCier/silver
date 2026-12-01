@@ -1,0 +1,16 @@
+// safety: compile-pass
+// An early `return` leaves the function, so it cannot skip `q = p;` and reach
+// `return q` with the borrow of `t` (#155).
+&i64 f(&i64 p, bool c) {
+    i64 t = 1;
+    &i64 q = &t;
+    if (c) { return p; }
+    q = p;
+    return q;
+}
+
+i32 main() {
+    i64 x = 3;
+    f(&x, true);
+    return 0;
+}

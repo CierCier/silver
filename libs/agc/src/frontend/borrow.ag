@@ -1,6 +1,10 @@
 // Borrow/escape projection over the CST. Places are tracked through field,
 // index, and dereference projections; holder liveness is approximated by the
-// last syntactic use until a typed CFG borrow pass is available.
+// last syntactic use until a typed CFG borrow pass is available. Two
+// refinements cover what a linear scan misses: a holder passed whole to a
+// call stays live to the end of the argument list, and a loan whose holder
+// is read early in a loop's next iteration is carried around the back edge
+// by a second scan (see `scan_borrows`).
 import std.mem.vec;
 import std.mem.memory;
 import std.intern;
@@ -59,7 +63,9 @@ enum LoanKind {
 /// last use (`release_index`); others end with the statement. A task loan is
 /// held by a scoped launch until its task is joined. A lock-guard loan is a
 /// task loan held by a `lock` block's guard on the place it locks, until the
-/// block ends: the guard points into that place.
+/// block ends: the guard points into that place. A loan stored through a
+/// field path (`w.r = &t`) keeps that path's leaf range
+/// `[path_start, path_end)` so a later `w.r = p;` ends it.
 struct Loan {
     u32 name_id;
     Place place;
@@ -73,6 +79,11 @@ struct Loan {
     bool active;
     bool task;
     bool lock_guard;
+    i64 path_start;
+    i64 path_end;
+    /// Leaf index where the loan reached its current holder, or -1. A loan
+    /// passed on by `holder = f(r);` keeps the span of the original borrow.
+    i64 held_from;
 }
 
 /// A function whose return value may borrow parameter `parameter_index`.
@@ -146,7 +157,9 @@ impl BorrowAnalyzer {
             ? cannot_borrow_as_mutable_while_shared(name)
             : cannot_borrow_as_shared_while_mutable(name);
         self.add_thread_help(&message, previous);
-        String note = String.from_str(incoming_mutable ? note_previous_borrow_here("shared") : note_previous_borrow_here("mutable"));
+        // Build the note directly: passing the temporary `String` where
+        // `from_str` takes a `str` left the note empty in stage2.
+        String note = note_previous_borrow_here(incoming_mutable ? "shared" : "mutable");
         self.diagnostics.error_with_note(span, move message, previous.span, move note);
         self.failed = true;
     }
@@ -186,6 +199,9 @@ impl BorrowAnalyzer {
         loan.active = true;
         loan.task = false;
         loan.lock_guard = false;
+        loan.path_start = -1;
+        loan.path_end = -1;
+        loan.held_from = -1;
         self.loans.push(move loan);
     }
 
@@ -680,6 +696,23 @@ str borrow_slice_view_holder(Vec<Binding>* bindings, Vec<u32>* binding_types,
     if (type_id == TYPE_UNKNOWN
         || types.get(types.resolve_subst(type_id)).kind != TypeKind.Named) { return ""; }
     return persistent_holder(leaves, index);
+}
+
+/// The local that a view-returning method call is stored into, as in
+/// `[T] s = v.as_slice();` or `s = v.view();`, or "". `receiver_root` is
+/// the receiver's first leaf and `method` the method name.
+str borrow_view_call_holder(Vec<SyntaxNode*>* leaves, i64 receiver_root, SyntaxNode* method) {
+    if (receiver_root < 2
+        || leaves.get(receiver_root - 1).token_kind != TokenKind.Assign) { return ""; }
+    SyntaxNode* arguments = method.next_sibling;
+    if (arguments == (SyntaxNode*)0 || arguments.kind != NodeKind.Parenthesized) { return ""; }
+    SyntaxNode* after = arguments.next_sibling;
+    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return ""; }
+    SyntaxNode* holder = leaves.get(receiver_root - 2);
+    if (holder.token_kind != TokenKind.Identifier
+        || (receiver_root >= 3
+            && leaves.get(receiver_root - 3).token_kind == TokenKind.Dot)) { return ""; }
+    return holder.text;
 }
 
 /// Returns the type of the slot an assignment stores into.
@@ -1669,21 +1702,40 @@ str borrow_call_result_holder(Vec<Binding>* bindings, Vec<u32>* binding_types,
     return holder;
 }
 
+/// Where a holder use at leaf `index` stops keeping its loan alive. A holder
+/// passed whole as a call argument (`f(r, v.pop())`) is live until the call
+/// is made, so its loan lasts to the end of the argument list, not to the
+/// holder's own token. Otherwise the use itself.
+i64 borrow_use_end(Vec<SyntaxNode*>* leaves, i64 index) {
+    if (index < 0) { return index; }
+    SyntaxNode* node = leaves.get(index);
+    if (!borrow_is_whole_call_argument(node, node)) { return index; }
+    SyntaxNode* group = node.parent;
+    i64 end = index;
+    while (end + 1 < leaves.len() && borrow_node_within(leaves.get(end + 1), group)) {
+        end += 1;
+    }
+    return end;
+}
+
 /// Returns the last leaf index from `start` that mentions `holder`, or -1.
+/// A use as a whole call argument counts to the end of that argument list.
 i64 last_use(Vec<SyntaxNode*>* leaves, i64 start, str holder) {
     i64 last = -1;
     i64 i = start;
     while (i < leaves.len()) {
         SyntaxNode* node = leaves.get(i);
         if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)) {
-            last = i;
+            i64 end = borrow_use_end(leaves, i);
+            if (end > last) { last = end; }
         }
         i += 1;
     }
     return last;
 }
 
-/// Returns the last leaf index from `start` that uses binding `holder`.
+/// Returns the last leaf index from `start` that uses binding `holder`,
+/// with each use extended by `borrow_use_end`.
 i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
                      i64 start, Binding* holder) {
     if (holder == (Binding*)0) { return -1; }
@@ -1694,7 +1746,10 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
         if (node.token_kind == TokenKind.Identifier
             && borrow_text_equals(node.text, holder.name)
             && visible_binding(bindings, holder.name, node) == holder) {
-            last = i;
+            // An earlier whole-argument use (`g(r, use(r), v.pop())`) can
+            // outlast a later one nested inside the same call.
+            i64 end = borrow_use_end(leaves, i);
+            if (end > last) { last = end; }
         }
         i += 1;
     }
@@ -1755,6 +1810,185 @@ bool borrow_holder_overwritten(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
         k += 1;
     }
     return false;
+}
+
+/// When leaf `assign` is the `=` of a statement `a.b.c = value`, returns the
+/// leaf index of `a`; otherwise -1. Only plain field paths count: an index
+/// or call in the target does not.
+i64 borrow_field_store_path_start(Vec<SyntaxNode*>* leaves, i64 assign) {
+    if (assign < 3 || leaves.get(assign).token_kind != TokenKind.Assign) { return -1; }
+    i64 k = assign - 1;
+    if (leaves.get(k).token_kind != TokenKind.Identifier) { return -1; }
+    bool field = false;
+    while (k >= 2 && leaves.get(k - 1).token_kind == TokenKind.Dot
+        && leaves.get(k - 2).token_kind == TokenKind.Identifier) {
+        k -= 2;
+        field = true;
+    }
+    if (!field || !borrow_starts_statement(leaves.get(k))) { return -1; }
+    return k;
+}
+
+/// Returns true when leaf `node` is the first token of a statement in its
+/// block: first in the block, or right after a `;` or a nested block.
+bool borrow_starts_statement(SyntaxNode* node) {
+    if (node.parent == (SyntaxNode*)0 || node.parent.kind != NodeKind.Block) { return false; }
+    SyntaxNode* before = binding_previous_sibling(node);
+    return before == (SyntaxNode*)0 || before.kind == NodeKind.Block
+        || before.token_kind == TokenKind.Semicolon;
+}
+
+/// Returns true when a `break` or `continue` sits between leaves `from` and
+/// `to`: a path can then leave the loop before the later statement runs and
+/// still reach a use. A `return` leaves the function, so it cannot. A jump
+/// out of a nested loop that ends before `to` still counts (conservative).
+bool borrow_jump_between(Vec<SyntaxNode*>* leaves, i64 from, i64 to) {
+    i64 k = from + 1;
+    if (k < 0) { k = 0; }
+    while (k < to && k < leaves.len()) {
+        TokenKind kind = leaves.get(k).token_kind;
+        if (kind == TokenKind.Break || kind == TokenKind.Continue) {
+            return true;
+        }
+        k += 1;
+    }
+    return false;
+}
+
+/// Ends the loans stored through field path `a.b` when leaf `assign` is the
+/// `=` of a later `a.b = value;` that overwrites it on every path: the
+/// statement's block contains the original store and `value` does not read
+/// `a`. The field then no longer holds the old borrow.
+void borrow_clear_field_loans(BorrowAnalyzer* analyzer, Vec<SyntaxNode*>* leaves, i64 assign) {
+    i64 start = borrow_field_store_path_start(leaves, assign);
+    if (start < 0) { return; }
+    str root = leaves.get(start).text;
+    i64 v = assign + 1;
+    while (v < leaves.len() && !borrow_text_equals(leaves.get(v).text, ";")) {
+        SyntaxNode* value = leaves.get(v);
+        if (value.token_kind == TokenKind.Identifier && borrow_text_equals(value.text, root)
+            && !(v > 0 && leaves.get(v - 1).token_kind == TokenKind.Dot)) {
+            return;
+        }
+        v += 1;
+    }
+    SyntaxNode* block = leaves.get(start).parent;
+    while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) { block = block.parent; }
+    if (block == (SyntaxNode*)0) { return; }
+    i64 length = assign - start;
+    // Copies handed to other holders keep the path but not this holder.
+    u32 holder_id = analyzer.names.intern(root);
+    i64 i = 0;
+    while (i < analyzer.loans.len()) {
+        Loan* loan = analyzer.loans.get_ptr(i);
+        if (loan.active && loan.persistent && loan.holder_id == holder_id
+            && loan.path_start >= 0 && loan.path_start < start
+            && loan.path_end - loan.path_start == length
+            && borrow_node_within(leaves.get(loan.path_start), block)) {
+            bool same = true;
+            i64 k = 0;
+            while (same && k < length) {
+                same = borrow_text_equals(leaves.get(loan.path_start + k).text,
+                    leaves.get(start + k).text);
+                k += 1;
+            }
+            if (same && !borrow_jump_between(leaves, loan.path_end, start)) {
+                loan.active = false;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Ends the loans a reference local holds when leaf `assign` is the `=` of a
+/// statement `holder = value;` that replaces it on every path (#155): the
+/// statement's block contains the point where the loan reached the holder,
+/// and `value` does not read the holder. The holder then no longer borrows
+/// the old referent, so a later use of it does not keep that loan alive.
+void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
+                               Vec<SyntaxNode*>* leaves, i64 assign) {
+    if (assign < 1 || assign + 1 >= leaves.len()
+        || leaves.get(assign).token_kind != TokenKind.Assign) { return; }
+    SyntaxNode* target = leaves.get(assign - 1);
+    if (target.token_kind != TokenKind.Identifier || !borrow_starts_statement(target)) { return; }
+    Binding* holder = visible_binding(bindings, target.text, target);
+    if (holder == (Binding*)0) { return; }
+    u32 holder_id = analyzer.names.intern(target.text);
+    i64 v = assign + 1;
+    while (v < leaves.len() && !borrow_text_equals(leaves.get(v).text, ";")) {
+        SyntaxNode* value = leaves.get(v);
+        if (value.token_kind == TokenKind.Identifier
+            && !(leaves.get(v - 1).token_kind == TokenKind.Dot)) {
+            Binding* read = visible_binding(bindings, value.text, value);
+            if (read != (Binding*)0 && read.span.start == holder.span.start) { return; }
+        }
+        // A field projection (`r = w.r;`) does not hand its loans to the
+        // holder, so the old loan is the only one tracking it: keep it.
+        if (value.token_kind == TokenKind.Dot) { return; }
+        v += 1;
+    }
+    if (v >= leaves.len()) { return; }
+    SyntaxNode* block = target.parent;
+    while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) { block = block.parent; }
+    if (block == (SyntaxNode*)0) { return; }
+    i64 i = 0;
+    while (i < analyzer.loans.len()) {
+        Loan* loan = analyzer.loans.get_ptr(i);
+        if (loan.active && loan.persistent && !loan.task && !loan.lock_guard
+            && loan.path_start < 0 && loan.holder_binding_start == holder.span.start
+            && loan.holder_id == holder_id
+            && loan.held_from >= 0 && loan.held_from < assign - 1
+            && borrow_node_within(leaves.get(loan.held_from), block)
+            && !borrow_jump_between(leaves, loan.held_from, assign - 1)) {
+            loan.active = false;
+        }
+        i += 1;
+    }
+}
+
+/// For a statement `a.b = source;` at `=` leaf `assign`, hands the loans
+/// that local `source` holds to `a`, stored through path `a.b`, so the
+/// field keeps what it now points at after its old loan is cleared.
+void borrow_store_field_source(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
+                               Vec<SyntaxNode*>* leaves, i64 assign) {
+    i64 start = borrow_field_store_path_start(leaves, assign);
+    if (start < 0 || assign + 1 >= leaves.len()) { return; }
+    i64 source_index = assign + 1;
+    if (leaves.get(source_index).token_kind == TokenKind.Move) { source_index += 1; }
+    if (source_index >= leaves.len()) { return; }
+    SyntaxNode* source = leaves.get(source_index);
+    if (source.token_kind != TokenKind.Identifier || source.next_sibling == (SyntaxNode*)0
+        || source.next_sibling.token_kind != TokenKind.Semicolon) { return; }
+    SyntaxNode* root = leaves.get(start);
+    Binding* keeper = visible_binding(bindings, root.text, root);
+    if (keeper == (Binding*)0) { return; }
+    u32 source_id = analyzer.names.intern(source.text);
+    u32 keeper_id = analyzer.names.intern(root.text);
+    if (source_id == keeper_id) { return; }
+    i64 release = last_binding_use(bindings, leaves, source_index + 1, keeper);
+    i64 count = analyzer.loans.len();
+    i64 i = 0;
+    while (i < count) {
+        Loan held = analyzer.loans.get(i);
+        bool holds = held.holder_binding_start > 0
+            ? borrow_is_holder_use(bindings, &held, source) : held.holder_id == source_id;
+        // Only a reassignment after the loan reached `source` drops it.
+        Loan probe = held;
+        if (held.held_from >= 0 && held.held_from < leaves.len()) {
+            i64 reached = leaves.get(held.held_from).span.end;
+            if (reached > probe.span.end) { probe.span.end = reached; }
+        }
+        if (held.active && held.persistent && !held.task && holds
+            && !borrow_holder_overwritten(bindings, leaves, &probe, source_index)) {
+            held.holder_id = keeper_id;
+            held.holder_binding_start = keeper.span.start;
+            held.release_index = release >= 0 ? release : source_index;
+            held.path_start = start;
+            held.path_end = assign;
+            analyzer.loans.push(held);
+        }
+        i += 1;
+    }
 }
 
 /// Collects the leaf indexes where statements end (loan release points).
@@ -1896,11 +2130,14 @@ bool borrow_method_args_call_same_receiver(Vec<SyntaxNode*>* leaves,
     return false;
 }
 
-/// How one method takes its receiver: 1 shared, 2 mutable.
+/// How one method takes its receiver: 1 shared, 2 mutable. `returns_view`
+/// is set when its declared result is a shared reference or a slice (`&T`,
+/// `Slice<T>`, `[T]`), which points into the receiver.
 struct MethodReceiver {
     str receiver_type;
     str method;
     i64 mode;
+    bool returns_view;
 }
 
 /// Receiver modes of every method that takes a reference receiver.
@@ -1918,7 +2155,8 @@ impl MethodReceiverTable {
 
     /// Records a method's receiver mode, keeping the strongest seen. Modes
     /// below 1 (by value) are ignored.
-    void register(MethodReceiverTable* self, str receiver_type, str method, i64 mode) {
+    void register(MethodReceiverTable* self, str receiver_type, str method, i64 mode,
+                  bool returns_view) {
         if (mode < 1) {
             return;
         }
@@ -1930,6 +2168,7 @@ impl MethodReceiverTable {
                 if (mode > entry.mode) {
                     entry.mode = mode;
                 }
+                entry.returns_view = entry.returns_view || returns_view;
                 return;
             }
             i += 1;
@@ -1938,7 +2177,23 @@ impl MethodReceiverTable {
         entry.receiver_type = receiver_type;
         entry.method = method;
         entry.mode = mode;
+        entry.returns_view = returns_view;
         self.entries.push(entry);
+    }
+
+    /// Returns true when `method` on `receiver_type` takes a reference
+    /// receiver and returns a reference or slice into it.
+    bool returns_view_for_type(MethodReceiverTable* self, str receiver_type, str method) {
+        i64 i = 0;
+        while (i < self.entries.len()) {
+            MethodReceiver* entry = self.entries.get_ptr(i);
+            if (borrow_text_equals(entry.receiver_type, receiver_type)
+                && borrow_text_equals(entry.method, method)) {
+                return entry.returns_view;
+            }
+            i += 1;
+        }
+        return false;
     }
 
     /// Returns the receiver mode of `method` on `receiver_type`, or -1.
@@ -2021,7 +2276,8 @@ void collect_impl_methods_into_table(MethodReceiverTable* table, SyntaxNode* imp
                 } else if (borrow_text_equals(leaves.get(pi).text, "self")) {
                     i64 mode = has_reference ? (mutable ? 2 : 1) : -1;
                     if (mode >= 1) {
-                        table.register(receiver_type, name.text, mode);
+                        table.register(receiver_type, name.text, mode,
+                            borrow_member_returns_view(member, name));
                     }
                     break;
                 }
@@ -2037,6 +2293,55 @@ void collect_impl_methods_into_table(MethodReceiverTable* table, SyntaxNode* imp
         }
         member = scan == (SyntaxNode*)0 ? (SyntaxNode*)0 : scan.next_sibling;
     }
+}
+
+/// Returns true when bracket type `[..]` is a slice `[T]`: one element type
+/// with no top-level `,` (a tuple `[A, B]`) or `;` (an array `[T; N]`).
+bool borrow_bracket_is_slice_type(SyntaxNode* bracket) {
+    SyntaxNode* child = bracket.first_child;
+    if (child == (SyntaxNode*)0) { return false; }
+    // Commas inside generic arguments (`[Pair<A, B>]`) do not count.
+    i64 angle_depth = 0;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token) {
+            TokenKind kind = child.token_kind;
+            if (kind == TokenKind.Less) { angle_depth += 1; }
+            else if (kind == TokenKind.Greater && angle_depth > 0) { angle_depth -= 1; }
+            else if (kind == TokenKind.RightShift) {
+                angle_depth = angle_depth >= 2 ? angle_depth - 2 : 0;
+            } else if (angle_depth == 0 && (kind == TokenKind.Comma
+                || kind == TokenKind.Semicolon)) { return false; }
+        }
+        child = child.next_sibling;
+    }
+    return true;
+}
+
+/// Returns true when the method declared from `member` to its `name` token
+/// returns a shared reference (`&T`) or a slice (`Slice<T>`, `[T]`).
+bool borrow_member_returns_view(SyntaxNode* member, SyntaxNode* name) {
+    SyntaxNode* node = member;
+    while (node != (SyntaxNode*)0 && node != name
+        && (node.kind == NodeKind.Attribute
+            || (node.kind == NodeKind.Token
+                && (borrow_text_equals(node.text, "pub")
+                    || borrow_text_equals(node.text, "static")
+                    || borrow_text_equals(node.text, "inline"))))) {
+        node = node.next_sibling;
+    }
+    if (node == (SyntaxNode*)0 || node == name) { return false; }
+    if (node.kind == NodeKind.Type) {
+        node = node.first_child;
+        if (node == (SyntaxNode*)0) { return false; }
+    }
+    if (node.kind == NodeKind.Bracket) { return borrow_bracket_is_slice_type(node); }
+    if (node.kind != NodeKind.Token) { return false; }
+    if (node.token_kind == TokenKind.BitwiseAnd) {
+        // `&mut T` hands out the receiver mutably, not as a view.
+        return node.next_sibling == (SyntaxNode*)0
+            || node.next_sibling.token_kind != TokenKind.Mut;
+    }
+    return borrow_text_equals(node.text, "Slice");
 }
 
 /// Follows type aliases from `name` to the final type name (depth 32;
@@ -2890,9 +3195,291 @@ bool borrow_has_task_or_lock(SyntaxNode* node) {
     return false;
 }
 
+/// Returns the last leaf (through `borrow_use_end`) where the holder of
+/// `loan`, taken at leaf `index` inside the loop whose keyword is leaf `head`
+/// and whose body is `body`, is read in the next iteration before the loan
+/// site, or -1. Scanning stops at the first overwrite of the holder at the
+/// top of the body (`holder = value;`), after which the old loan is gone.
+i64 borrow_loop_carried_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves, Loan* loan,
+                            i64 head, i64 index, SyntaxNode* body) {
+    i64 last = -1;
+    i64 k = head + 1;
+    while (k < index) {
+        SyntaxNode* leaf = leaves.get(k);
+        if (borrow_is_holder_use(bindings, loan, leaf)
+            && leaves.get(k - 1).token_kind != TokenKind.Dot) {
+            bool overwrite = k + 1 < leaves.len()
+                && leaves.get(k + 1).token_kind == TokenKind.Assign;
+            if (overwrite) {
+                if (leaf.parent == body && borrow_starts_statement(leaf)) {
+                    // `r = f(r);` still reads the old value first.
+                    i64 v = k + 2;
+                    while (v < index && !borrow_text_equals(leaves.get(v).text, ";")) {
+                        if (borrow_is_holder_use(bindings, loan, leaves.get(v))) {
+                            i64 end = borrow_use_end(leaves, v);
+                            if (end > last) { last = end; }
+                        }
+                        v += 1;
+                    }
+                    return last;
+                }
+            } else {
+                i64 end = borrow_use_end(leaves, k);
+                if (end > last) { last = end; }
+            }
+        }
+        k += 1;
+    }
+    return last;
+}
+
+/// Returns the `while`/`for` keyword when `body` is a loop body, as in
+/// `while (c) {..}`, `for (init; c; step) {..}` and `for x in a..b {..}`;
+/// otherwise null. The header between keyword and body has no block or `;`.
+SyntaxNode* borrow_loop_keyword(SyntaxNode* body) {
+    if (body == (SyntaxNode*)0 || body.kind != NodeKind.Block) { return (SyntaxNode*)0; }
+    SyntaxNode* node = binding_previous_sibling(body);
+    while (node != (SyntaxNode*)0 && node.kind != NodeKind.Block) {
+        if (node.kind == NodeKind.Token) {
+            TokenKind kind = node.token_kind;
+            if (kind == TokenKind.While || kind == TokenKind.For) { return node; }
+            if (kind == TokenKind.Semicolon || kind == TokenKind.If || kind == TokenKind.Else
+                || borrow_text_equals(node.text, "match")
+                || borrow_text_equals(node.text, "=>")) {
+                return (SyntaxNode*)0;
+            }
+        }
+        node = binding_previous_sibling(node);
+    }
+    return (SyntaxNode*)0;
+}
+
+/// Returns true when the holder of `loan` is overwritten as a whole at the
+/// top of loop body `body` after leaf `index` (`holder = value;` with a
+/// value that does not read it), with no `continue` in between: the loan
+/// then does not reach the back edge.
+bool borrow_holder_overwritten_in_body(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
+                                       Loan* loan, i64 index, SyntaxNode* body) {
+    i64 k = index + 1;
+    bool inside = false;
+    while (k + 1 < leaves.len()) {
+        SyntaxNode* leaf = leaves.get(k);
+        // `index` may be the loop keyword: skip the header up to the body.
+        bool within = borrow_node_within(leaf, body);
+        if (!within && inside) { break; }
+        if (!within) {
+            k += 1;
+            continue;
+        }
+        inside = true;
+        // A `continue` before the overwrite can reach the back edge without
+        // it (conservatively, even one that belongs to a nested loop).
+        if (leaf.token_kind == TokenKind.Continue) { return false; }
+        if (leaf.parent == body && borrow_starts_statement(leaf)
+            && leaves.get(k + 1).token_kind == TokenKind.Assign
+            && borrow_is_holder_use(bindings, loan, leaf)) {
+            bool reads = false;
+            i64 v = k + 2;
+            while (v < leaves.len() && !borrow_text_equals(leaves.get(v).text, ";")) {
+                if (borrow_is_holder_use(bindings, loan, leaves.get(v))) { reads = true; }
+                v += 1;
+            }
+            if (!reads) { return true; }
+        }
+        k += 1;
+    }
+    return false;
+}
+
+/// When `node` sits in a loop header (between `while`/`for` and the body),
+/// returns that loop's body; otherwise null.
+SyntaxNode* borrow_header_loop_body(SyntaxNode* node) {
+    if (node == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+    SyntaxNode* next = node.next_sibling;
+    while (next != (SyntaxNode*)0 && next.kind != NodeKind.Block) {
+        if (next.kind == NodeKind.Token && next.token_kind == TokenKind.Semicolon) {
+            return (SyntaxNode*)0;
+        }
+        next = next.next_sibling;
+    }
+    SyntaxNode* keyword = borrow_loop_keyword(next);
+    if (keyword == (SyntaxNode*)0 || keyword.span.start > node.span.start) {
+        return (SyntaxNode*)0;
+    }
+    // The bounds of `for x in a..b` are evaluated once before the loop, so a
+    // read there does not repeat each iteration. Any other iterable (`for x in
+    // s`) is iterated through a borrow that stays live for the whole loop.
+    bool after_in = false;
+    bool range = false;
+    SyntaxNode* cursor = keyword.next_sibling;
+    while (cursor != (SyntaxNode*)0 && cursor != next) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.In) {
+            if (cursor.span.start > node.span.start) { return next; }
+            after_in = true;
+        } else if (after_in && borrow_has_range_token(cursor)) {
+            range = true;
+        }
+        cursor = cursor.next_sibling;
+    }
+    if (after_in && range) { return (SyntaxNode*)0; }
+    return next;
+}
+
+/// Returns true when `node` is a `..` token or has one as a direct child.
+bool borrow_has_range_token(SyntaxNode* node) {
+    if (node.kind == NodeKind.Token) {
+        return node.token_kind == TokenKind.DotDot || node.token_kind == TokenKind.DotDotDot;
+    }
+    SyntaxNode* child = node.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token
+            && (child.token_kind == TokenKind.DotDot || child.token_kind == TokenKind.DotDotDot)) {
+            return true;
+        }
+        child = child.next_sibling;
+    }
+    return false;
+}
+
+/// Records a copy of `loan` live from loop keyword leaf `head` to `until`.
+/// A referent declared inside the loop body dies before the next iteration
+/// reads the holder, so that is reported instead.
+void borrow_carry_loan(BorrowAnalyzer* analyzer, Loan* loan, i64 head, i64 until,
+                       SyntaxNode* body, Vec<Loan>* carried, Vec<i64>* carried_at) {
+    if (loan.owner_scope != (SyntaxNode*)0 && borrow_node_within(loan.owner_scope, body)) {
+        String message = String.from_str(ref_escapes_scope());
+        analyzer.diagnostics.error(loan.span, move message);
+        analyzer.failed = true;
+        return;
+    }
+    Loan copy = *loan;
+    copy.release_index = until;
+    copy.owner_scope = (SyntaxNode*)0;
+    copy.path_start = -1;
+    copy.path_end = -1;
+    carried.push(copy);
+    carried_at.push(head);
+}
+
+/// Records, for loan `loan_index` taken at leaf `index`, the copies a loop's
+/// back edge carries into its next iteration, each live from the loop's
+/// keyword (recorded in `carried_at`) to the holder's read there:
+/// - a loop around `index` whose next iteration reads the holder before the
+///   loan site, unless the holder is overwritten before the back edge;
+/// - a later loop that the loan enters and that reads the holder, until the
+///   holder is overwritten in the block that took the loan.
+/// The holder must be declared outside the loop.
+void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
+                                  Vec<SyntaxNode*>* leaves, i64 index, i64 loan_index,
+                                  Vec<Loan>* carried, Vec<i64>* carried_at) {
+    Loan loan = analyzer.loans.get(loan_index);
+    if (!loan.active || !loan.persistent || loan.task || loan.holder_binding_start <= 0) {
+        return;
+    }
+    SyntaxNode* site = leaves.get(index);
+    SyntaxNode* cursor = site.parent;
+    while (cursor != (SyntaxNode*)0) {
+        SyntaxNode* keyword = borrow_loop_keyword(cursor);
+        if (keyword != (SyntaxNode*)0 && loan.holder_binding_start < keyword.span.start
+            && !borrow_holder_overwritten_in_body(bindings, leaves, &loan, index, cursor)) {
+            i64 head = index;
+            while (head > 0 && leaves.get(head) != keyword) { head -= 1; }
+            if (leaves.get(head) == keyword) {
+                i64 until = borrow_loop_carried_use(bindings, leaves, &loan, head, index, cursor);
+                if (until > head) {
+                    borrow_carry_loan(analyzer, &loan, head, until, cursor, carried, carried_at);
+                }
+            }
+        }
+        cursor = cursor.parent;
+    }
+    // Loops entered later: the loan is live at their head on every iteration
+    // until the holder is reassigned.
+    SyntaxNode* site_block = site.parent;
+    while (site_block != (SyntaxNode*)0 && site_block.kind != NodeKind.Block) {
+        site_block = site_block.parent;
+    }
+    Vec<SyntaxNode*> entered = Vec<SyntaxNode*>.new();
+    i64 k = index + 1;
+    while (k + 1 < leaves.len() && k <= loan.release_index) {
+        SyntaxNode* leaf = leaves.get(k);
+        if (borrow_is_holder_use(bindings, &loan, leaf)
+            && leaves.get(k - 1).token_kind != TokenKind.Dot) {
+            if (leaves.get(k + 1).token_kind == TokenKind.Assign && borrow_starts_statement(leaf)
+                && site_block != (SyntaxNode*)0 && leaf.parent == site_block) {
+                break;
+            }
+            // Start at the leaf itself: a bare iterable (`for x in s`) is a
+            // direct child of the loop statement.
+            SyntaxNode* node = leaf;
+            while (node != (SyntaxNode*)0 && !borrow_node_within(site, node)) {
+                // A read in a loop header (`while (use(r) > 0)`) belongs to
+                // the body that follows it.
+                SyntaxNode* body = borrow_loop_keyword(node) != (SyntaxNode*)0
+                    ? node : borrow_header_loop_body(node);
+                SyntaxNode* keyword = borrow_loop_keyword(body);
+                bool seen = false;
+                i64 e = 0;
+                while (e < entered.len()) {
+                    if (entered.get(e) == body) { seen = true; }
+                    e += 1;
+                }
+                if (keyword != (SyntaxNode*)0 && !seen) {
+                    entered.push(body);
+                    i64 head = k;
+                    while (head > index && leaves.get(head) != keyword) { head -= 1; }
+                    i64 end = k;
+                    while (end + 1 < leaves.len()
+                        && (!borrow_node_within(leaves.get(end), body)
+                            || borrow_node_within(leaves.get(end + 1), body))) {
+                        end += 1;
+                    }
+                    if (leaves.get(head) == keyword && !borrow_node_within(site, body)) {
+                        i64 until = borrow_loop_carried_use(bindings, leaves, &loan, head,
+                            end + 1, body);
+                        // Never reassigned in the loop, the loan goes around
+                        // the back edge from anywhere in the body.
+                        if (until > head && !borrow_holder_overwritten_in_body(bindings, leaves,
+                            &loan, head, body)) {
+                            until = end;
+                        }
+                        if (until > head) {
+                            borrow_carry_loan(analyzer, &loan, head, until, body,
+                                carried, carried_at);
+                        }
+                    }
+                }
+                node = node.parent;
+            }
+        }
+        k += 1;
+    }
+    entered.drop();
+}
+
+/// Returns true when `bag` already holds, from index `from`, an error at the
+/// same place with the same message as `diagnostic`.
+bool borrow_diagnostic_reported(DiagnosticBag* bag, i64 from, Diagnostic* diagnostic) {
+    i64 i = from;
+    while (i < bag.len()) {
+        Diagnostic* seen = bag.get(i);
+        if (seen.span.file == diagnostic.span.file && seen.span.start == diagnostic.span.start
+            && borrow_text_equals(seen.message.to_str(), diagnostic.message.to_str())) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
 /// Scans one body's leaves in order, recording loans, releasing them,
 /// and reporting conflicts and escapes. `function` is null for a method
 /// body, which is not checked for escapes.
+///
+/// The scan is linear, so a loop's back edge is checked with a second scan:
+/// the first one collects the loans a loop carries into its next iteration
+/// (`borrow_collect_carried_loans`), and the second starts each of them at
+/// its loop's head. Only the second scan's new errors are kept.
 void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
                   SyntaxNode* function, SyntaxNode* parameters, SyntaxNode* body,
                   CfgSet* cfg, MethodReceiverTable* receiver_table,
@@ -2901,6 +3488,53 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
     if (body == (SyntaxNode*)0) {
         return;
     }
+    DiagnosticBag* diagnostics = analyzer.diagnostics;
+    i64 reported = diagnostics.len();
+    Vec<Loan> carried = Vec<Loan>.new();
+    Vec<i64> carried_at = Vec<i64>.new();
+    Vec<Loan> none = Vec<Loan>.new();
+    Vec<i64> none_at = Vec<i64>.new();
+    scan_borrows_pass(analyzer, tree, symbols, function, parameters, body, cfg,
+        receiver_table, return_origins, return_statuses,
+        &carried, &carried_at, &none, &none_at);
+    if (carried.len() > 0) {
+        DiagnosticBag scratch = DiagnosticBag.new();
+        bool failed = analyzer.failed;
+        analyzer.diagnostics = &scratch;
+        analyzer.loans.clear();
+        Vec<Loan> again = Vec<Loan>.new();
+        Vec<i64> again_at = Vec<i64>.new();
+        scan_borrows_pass(analyzer, tree, symbols, function, parameters, body, cfg,
+            receiver_table, return_origins, return_statuses,
+            &again, &again_at, &carried, &carried_at);
+        analyzer.diagnostics = diagnostics;
+        analyzer.failed = failed;
+        while (scratch.items.len() > 0) {
+            Diagnostic found = scratch.items.take(0);
+            if (!borrow_diagnostic_reported(diagnostics, reported, &found)) {
+                diagnostics.items.push(move found);
+                analyzer.failed = true;
+            }
+        }
+        again.drop();
+        again_at.drop();
+    }
+    carried.drop();
+    carried_at.drop();
+    none.drop();
+    none_at.drop();
+}
+
+/// One linear scan of `scan_borrows`. Loans found to be carried around a
+/// loop go to `carried`/`carried_at`; each loan in `inject` starts at leaf
+/// `inject_at` of the same index.
+void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
+                       SyntaxNode* function, SyntaxNode* parameters, SyntaxNode* body,
+                       CfgSet* cfg, MethodReceiverTable* receiver_table,
+                       Vec<BorrowReturnOrigin>* return_origins,
+                       Vec<BorrowReturnStatus>* return_statuses,
+                       Vec<Loan>* carried, Vec<i64>* carried_at,
+                       Vec<Loan>* inject, Vec<i64>* inject_at) {
     Vec<SyntaxNode*> leaves = Vec<SyntaxNode*>.new();
     cfg_collect_live_leaves(body, cfg, &leaves);
     Vec<Binding> bindings = Vec<Binding>.new();
@@ -2916,6 +3550,12 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
     i64 i = 0;
     while (i < leaves.len()) {
         SyntaxNode* node = leaves.get(i);
+        i64 injected = 0;
+        while (injected < inject_at.len()) {
+            if (inject_at.get(injected) == i) { analyzer.loans.push(inject.get(injected)); }
+            injected += 1;
+        }
+        i64 loans_before = analyzer.loans.len();
         if (node.token_kind == TokenKind.Identifier && borrow_add_lock_guard_loan(analyzer, &leaves, i)) {
             lock_guards = true;
         }
@@ -2962,6 +3602,11 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
             borrow_check_task_loan_use(analyzer, tree, symbols, &leaves, &bindings,
                 &binding_types, i);
         }
+        if (node.token_kind == TokenKind.Assign) {
+            borrow_clear_field_loans(analyzer, &leaves, i);
+            borrow_clear_holder_loans(analyzer, &bindings, &leaves, i);
+            borrow_store_field_source(analyzer, &bindings, &leaves, i);
+        }
         if (node.token_kind == TokenKind.Assign && i > 0 && i + 1 < leaves.len()
             && leaves.get(i - 1).token_kind == TokenKind.Identifier
             && !(i >= 2 && leaves.get(i - 2).token_kind == TokenKind.Dot)) {
@@ -2976,6 +3621,10 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                     u32 source_id = analyzer.names.intern(source.text);
                     u32 destination_id = analyzer.names.intern(destination);
                     i64 release = last_use(&leaves, source_index + 1, destination);
+                    // The copy belongs to the destination's binding, so a later
+                    // reassignment of the source leaves it alone (#155).
+                    Binding* destination_binding = visible_binding(&bindings, destination,
+                        leaves.get(i - 1));
                     i64 count = analyzer.loans.len();
                     i64 loan_index = 0;
                     while (loan_index < count) {
@@ -2983,6 +3632,8 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                         if (inherited.active && inherited.persistent && inherited.holder_id == source_id
                             && source_id != destination_id) {
                             inherited.holder_id = destination_id;
+                            inherited.holder_binding_start = destination_binding != (Binding*)0
+                                ? (i64)destination_binding.span.start : (i64)0;
                             inherited.release_index = release >= 0 ? release : source_index;
                             analyzer.loans.push(inherited);
                         }
@@ -3001,6 +3652,7 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                     u32 source_id = analyzer.names.intern(node.text);
                     u32 holder_id = analyzer.names.intern(aggregate);
                     i64 release = last_use(&leaves, i + 1, aggregate);
+                    Binding* aggregate_binding = visible_binding(&bindings, aggregate, node);
                     i64 count = analyzer.loans.len();
                     i64 loan_index = 0;
                     while (loan_index < count) {
@@ -3008,6 +3660,8 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                         if (inherited.active && inherited.persistent
                             && inherited.holder_id == source_id && source_id != holder_id) {
                             inherited.holder_id = holder_id;
+                            inherited.holder_binding_start = aggregate_binding != (Binding*)0
+                                ? (i64)aggregate_binding.span.start : (i64)0;
                             inherited.release_index = release >= 0 ? release : i;
                             analyzer.loans.push(inherited);
                         }
@@ -3100,11 +3754,19 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                 LoanKind receiver_kind = receiver_mode == 2 ? LoanKind.Mutable : LoanKind.Shared;
                 analyzer.add(move receiver, leaves.get(receiver_root).text, leaves.get(receiver_root).span,
                     receiver_kind, false, (u32)0, i);
-                if (borrow_method_returns_receiver(tree.root, receiver_type, node,
+                i64 receiver_loan = analyzer.loans.len() - 1;
+                // A by-reference method returning `&T` or a slice hands back
+                // a view into the receiver, whatever its body does with it.
+                bool returns_view = strlen(receiver_type) > 0
+                    && receiver_table.returns_view_for_type(receiver_type, node.text);
+                if (returns_view || borrow_method_returns_receiver(tree.root, receiver_type, node,
                     &bindings, &symbols.types)) {
                     str result_holder = borrow_call_result_holder(&bindings,
                         &binding_types, &leaves, node, leaves.get(receiver_root),
                         &symbols.types, tree.root);
+                    if (strlen(result_holder) == 0 && returns_view) {
+                        result_holder = borrow_view_call_holder(&leaves, receiver_root, node);
+                    }
                     if (strlen(result_holder) > 0) {
                         Place forwarded = borrow_place(analyzer, &leaves, receiver_root, i - 1);
                         u32 forwarded_holder = analyzer.names.intern(result_holder);
@@ -3113,8 +3775,16 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                         i64 forwarded_release = result_binding != (Binding*)0
                             ? last_binding_use(&bindings, &leaves, i + 1, result_binding)
                             : last_use(&leaves, i + 1, result_holder);
+                        // The result's loan takes over from the call's own
+                        // receiver loan, so it is not checked against it; that
+                        // loan still covers the arguments. A view only reads
+                        // through the receiver, so it is shared even from
+                        // `&mut self`.
+                        bool receiver_active = analyzer.loans.get_ptr(receiver_loan).active;
+                        analyzer.loans.get_ptr(receiver_loan).active = false;
+                        LoanKind forwarded_kind = returns_view ? LoanKind.Shared : receiver_kind;
                         analyzer.add(move forwarded, leaves.get(receiver_root).text,
-                            leaves.get(receiver_root).span, receiver_kind, true,
+                            leaves.get(receiver_root).span, forwarded_kind, true,
                             forwarded_holder, forwarded_release >= 0 ? forwarded_release : i);
                         i64 added = analyzer.loans.len() - 1;
                         if (result_binding != (Binding*)0) {
@@ -3129,6 +3799,7 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                             report_escape(analyzer, tree, symbols, function,
                                 leaves.get(receiver_root).text, leaves.get(receiver_root).span);
                         }
+                        analyzer.loans.get_ptr(receiver_loan).active = receiver_active;
                     }
                 }
             }
@@ -3298,6 +3969,12 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                     if (!unchecked_pointer_access) {
                         analyzer.add(move place, name, leaves.get(j).span,
                             kind, persistent, holder_id, release_index);
+                        i64 path_start = borrow_field_store_path_start(&leaves, i - 1);
+                        if (persistent && holder_id > 0 && path_start >= 0) {
+                            Loan* stored = analyzer.loans.get_ptr(analyzer.loans.len() - 1);
+                            stored.path_start = path_start;
+                            stored.path_end = i - 1;
+                        }
                     }
                     if (persistent && task_site != (ScopedLaunchSite*)0) {
                         borrow_mark_task_loan(analyzer, &bindings, task_site);
@@ -3439,6 +4116,13 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
                     }
                 }
             }
+        }
+        i64 new_loan = loans_before;
+        while (new_loan < analyzer.loans.len()) {
+            analyzer.loans.get_ptr(new_loan).held_from = i;
+            borrow_collect_carried_loans(analyzer, &bindings, &leaves, i, new_loan,
+                carried, carried_at);
+            new_loan += 1;
         }
         if (node.token_kind == TokenKind.Semicolon) {
             analyzer.end_statement();

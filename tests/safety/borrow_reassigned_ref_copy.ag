@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Reassigning `q` ends only `q`'s loan: the copy `r` still borrows local `t`
+// and cannot be returned (#155).
+&i64 f(&i64 p) {
+    i64 t = 1;
+    &i64 q = &t;
+    &i64 r = q;
+    q = p;
+    return r;
+}
+
+i32 main() {
+    i64 x = 3;
+    f(&x);
+    return 0;
+}

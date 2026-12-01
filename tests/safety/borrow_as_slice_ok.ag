@@ -1,0 +1,16 @@
+// safety: compile-pass
+//
+// Pairs with borrow_as_slice: the view's last use comes before the push, so
+// its loan has ended (#113).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    [i64] s = v.as_slice();
+    i64 x = s[0];
+    v.push(1);
+    return x;
+}
+
+i32 main() { return (i32)f(); }
