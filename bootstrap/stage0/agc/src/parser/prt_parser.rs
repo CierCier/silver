@@ -1788,8 +1788,54 @@ impl PRT_Parser {
         //   for const * <ident> in ... → ByConstPtr
         let mode: ast::IterAccessMode;
         let binding_token_idx: usize;
+        // `for [a, b] in ...` binds each item to a hidden name and
+        // destructures it at the top of the body, as `let [a, b] = item;`.
+        let mut destructure: Option<(Vec<ast::Pattern>, Span)> = None;
 
-        if start + 1 < end && matches!(tokens[start + 1].kind, Token::Star) {
+        if start + 1 < end && matches!(tokens[start + 1].kind, Token::LeftBracket) {
+            let mut cursor = start + 2;
+            let mut patterns = Vec::new();
+            while cursor < end && !matches!(tokens[cursor].kind, Token::RightBracket) {
+                let token = &tokens[cursor];
+                let Token::Identifier(name) = &token.kind else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "expected identifier in for pattern".to_string(),
+                        span: token.span,
+                    });
+                };
+                patterns.push(if name == "_" {
+                    ast::Pattern { kind: ast::PatternKind::Wildcard, span: token.span }
+                } else {
+                    self.known_ident_names.insert(name.clone());
+                    ast::Pattern {
+                        kind: ast::PatternKind::Identifier(ast::Identifier {
+                            name: name.clone(),
+                            span: token.span,
+                        }),
+                        span: token.span,
+                    }
+                });
+                cursor += 1;
+                if cursor < end && matches!(tokens[cursor].kind, Token::Comma) {
+                    cursor += 1;
+                } else if cursor >= end || !matches!(tokens[cursor].kind, Token::RightBracket) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "expected ',' or ']' in for pattern".to_string(),
+                        span: tokens[cursor.min(end - 1)].span,
+                    });
+                }
+            }
+            if cursor >= end || patterns.is_empty() {
+                return Err(ParseError::InvalidSyntax {
+                    message: "expected ']' after for pattern".to_string(),
+                    span: tokens[start].span,
+                });
+            }
+            let span = tokens[start + 1].span.extend_to(&tokens[cursor].span);
+            destructure = Some((patterns, span));
+            mode = ast::IterAccessMode::ByValue;
+            binding_token_idx = cursor;
+        } else if start + 1 < end && matches!(tokens[start + 1].kind, Token::Star) {
             mode = ast::IterAccessMode::ByPtr;
             binding_token_idx = start + 2;
         } else if start + 1 < end && matches!(tokens[start + 1].kind, Token::Const) {
@@ -1818,6 +1864,9 @@ impl PRT_Parser {
         };
         let token = &tokens[binding_token_idx];
         let ident_name = match &token.kind {
+            _ if destructure.is_some() => {
+                format!("__silver_for_item_{}_{}", token.span.file, token.span.start)
+            }
             Token::Identifier(name) => name.clone(),
             _ if token.kind.keyword_name().is_some() => {
                 token.kind.keyword_name().unwrap().to_string()
@@ -1873,7 +1922,29 @@ impl PRT_Parser {
                 span: tokens[body_end].span,
             });
         }
-        let body = self.parse_block_reduction(tokens, body_start, body_end)?;
+        let mut body = self.parse_block_reduction(tokens, body_start, body_end)?;
+        if let Some((patterns, pattern_span)) = destructure {
+            body.statements.insert(
+                0,
+                ast::Statement {
+                    kind: ast::StatementKind::Let(ast::LetStatement {
+                        pattern: ast::Pattern {
+                            kind: ast::PatternKind::Tuple(patterns),
+                            span: pattern_span,
+                        },
+                        type_annotation: None,
+                        initializer: Some(ast::Expression {
+                            kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
+                            span: pattern_span,
+                        }),
+                        is_mutable: true,
+                        is_static: false,
+                        is_volatile: false,
+                    }),
+                    span: pattern_span,
+                },
+            );
+        }
 
         Ok(ast::Statement {
             kind: ast::StatementKind::Expression(ast::Expression {

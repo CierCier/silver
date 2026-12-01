@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: is not Copy
+//
+// `(&w)` binds a copy of the argument's value. A `String` is not Copy, so a
+// copy would leave two owners of the same buffer and drop it twice; the
+// lambda must take the argument as `(w)` instead.
+import std.mem;
+import std.slice;
+import std.iter;
+import std.string;
+
+i32 main() {
+    Vec<String> words = Vec<String>.new();
+    i64 n = words.into_iter().map((&w) => w.len()).count();
+    return 0;
+}

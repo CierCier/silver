@@ -935,6 +935,31 @@ let length = (&String value) => value.len();
 let consume = (move String value) => value.len();
 ```
 
+A lambda passed to a method takes its untyped parameters from that method's
+function-type parameter once the receiver fixes its types. `filter` takes
+`bool(&Item)`, so `x` below is `&i64`; `map` takes `Out(Item)`, so its `x` is
+`i64` and the body's type decides `Out`:
+
+```silver
+i64 total = v.iter().filter((x) => x % 2 == 0).map((x) => x * 10).sum();
+```
+
+An untyped `(&x)` reads the value out of its argument: when the argument is a
+reference to a Copy value, or a Copy value itself, `x` is a copy of that value.
+A reference to a value that is not Copy stays borrowed, and a by-value argument
+that is not Copy is rejected (write `(x)` to take it).
+
+```silver
+for [num, repr] in items.iter()
+    .filter((&x) => x % 2 == 0)
+    .map((&x) => [x, @format("{}", x)]) {
+    @println("{} {}", num, repr);
+}
+```
+
+`for [a, b] in ...` destructures each item like `let [a, b] = item;` at the top
+of the body.
+
 Outer locals are captured automatically. Reads use shared borrows, writes use
 mutable borrows, and consuming a non-Copy value moves it into the lambda when
 the lambda is created. Copy values retain ordinary copy semantics. Captures
@@ -953,8 +978,9 @@ String received = take();
 
 A lambda without captures can be stored in a function pointer. A capturing
 lambda has its own generated type; use an inferred `let` binding. This initial
-implementation supports typed parameters and function-type context inference;
-it does not infer an untyped local lambda's parameters from later calls.
+implementation supports typed parameters and function-type context inference,
+including a method's function-type parameter; it does not infer an untyped
+local lambda's parameters from later calls.
 Lambdas inside generic functions or impls are not supported yet. Map integration
 is outside this change.
 

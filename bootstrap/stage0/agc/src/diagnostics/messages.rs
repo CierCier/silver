@@ -37,6 +37,12 @@ pub fn lambda_parameter_needs_type(name: &str) -> String {
     format!("cannot infer lambda parameter '{name}'; add a type or provide a function-type context")
 }
 
+pub fn lambda_reference_pattern_needs_copy(name: &str, ty: &impl std::fmt::Display) -> String {
+    format!(
+        "`(&{name})` copies the value it reads, but `{ty}` is not Copy; write `({name})` to take the argument"
+    )
+}
+
 pub fn capturing_lambda_not_function_pointer() -> &'static str {
     "a capturing lambda cannot be stored in a function pointer; use an inferred binding"
 }

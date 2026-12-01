@@ -383,9 +383,14 @@ impl TypeChecker {
             }) => Some((params, return_type.as_ref())),
             _ => None,
         };
+        // An unknown expected return (a method's own type parameter, as in
+        // `map`'s `Out`) is decided by the body.
+        let expected_return = expected_signature
+            .map(|(_, result)| result)
+            .filter(|result| !matches!(result, Type::Unknown));
         let outer_return = self.current_return.take();
         let outer_defer = std::mem::replace(&mut self.defer_depth, 0);
-        self.current_return = expected_signature.map(|(_, result)| result.clone());
+        self.current_return = expected_return.cloned();
         self.lambdas.frames.push(CaptureFrame {
             scope_start: self.scopes.len(),
             captures: HashMap::default(),
@@ -395,6 +400,10 @@ impl TypeChecker {
         });
         self.push_scope();
         let mut resolved_parameters = Vec::new();
+        // `(&x)` copies a Copy value out of its argument: the generated
+        // function takes the argument under a fresh name and its body starts
+        // by binding `x` to the value.
+        let mut copied_parameters: Vec<(String, Type, String, bool)> = Vec::new();
         for (index, parameter) in parameters.iter().enumerate() {
             let contextual = expected_signature
                 .and_then(|(params, _)| params.get(index))
@@ -411,7 +420,24 @@ impl TypeChecker {
                     );
                     Type::Unknown
                 });
-            if matches!(
+            let mut binding = None;
+            if parameter.mode == ast::LambdaParameterMode::Shared
+                && parameter.type_annotation.is_none()
+                && !matches!(ty, Type::Unknown)
+            {
+                let value = match &ty {
+                    Type::Reference { inner, .. } => inner.as_ref().clone(),
+                    other => other.clone(),
+                };
+                if self.type_is_copy(&value) {
+                    binding = Some(value);
+                } else if !matches!(ty, Type::Reference { .. }) {
+                    self.error(
+                        msg::lambda_reference_pattern_needs_copy(&parameter.name.name, &value),
+                        parameter.span,
+                    );
+                }
+            } else if matches!(
                 parameter.mode,
                 ast::LambdaParameterMode::Shared | ast::LambdaParameterMode::Mutable
             ) {
@@ -423,13 +449,24 @@ impl TypeChecker {
                     };
                 }
             }
-            self.bind(&parameter.name.name, ty.clone(), true, parameter.span);
+            let bound_ty = binding.clone().unwrap_or_else(|| ty.clone());
+            self.bind(&parameter.name.name, bound_ty.clone(), true, parameter.span);
             self.expr_types.insert(
                 (parameter.name.span.start, parameter.name.span.end),
-                ty.to_string(),
+                bound_ty.to_string(),
             );
+            let mut parameter_name = parameter.name.clone();
+            if let Some(value) = binding {
+                parameter_name.name = format!("__silver_copy_{}", parameter.name.name);
+                copied_parameters.push((
+                    parameter.name.name.clone(),
+                    value,
+                    parameter_name.name.clone(),
+                    matches!(ty, Type::Reference { .. }),
+                ));
+            }
             resolved_parameters.push(ast::Parameter {
-                name: parameter.name.clone(),
+                name: parameter_name,
                 param_type: ty.to_ast(),
                 is_mutable: true,
                 is_variadic: false,
@@ -446,8 +483,8 @@ impl TypeChecker {
         let return_type = if frame.returns.is_empty() {
             Type::Unit
         } else {
-            expected_signature
-                .map(|(_, result)| result.clone())
+            expected_return
+                .cloned()
                 .or_else(|| frame.returns.first().cloned())
                 .unwrap_or(Type::Unit)
         };
@@ -486,6 +523,37 @@ impl TypeChecker {
         });
         if Self::is_void_like(&return_type) {
             normalize_void_returns(&mut lowered_body);
+        }
+        for (position, (name, value, source, through_reference)) in
+            copied_parameters.into_iter().enumerate()
+        {
+            let mut initializer = variable(&source, span);
+            if through_reference {
+                initializer = ast::Expression {
+                    kind: Box::new(ast::ExpressionKind::Unary {
+                        operator: ast::UnaryOperator::Dereference,
+                        operand: Box::new(initializer),
+                    }),
+                    span,
+                };
+            }
+            lowered_body.statements.insert(
+                position,
+                ast::Statement {
+                    kind: ast::StatementKind::Let(ast::LetStatement {
+                        pattern: ast::Pattern {
+                            kind: ast::PatternKind::Identifier(identifier(&name, span)),
+                            span,
+                        },
+                        type_annotation: Some(value.to_ast()),
+                        initializer: Some(initializer),
+                        is_mutable: true,
+                        is_static: false,
+                        is_volatile: false,
+                    }),
+                    span,
+                },
+            );
         }
         if frame.captures.is_empty() {
             let function = ast::FunctionItem {

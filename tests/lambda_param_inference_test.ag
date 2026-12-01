@@ -1,0 +1,58 @@
+// A lambda passed to a method takes its untyped parameters from the
+// method's function-type parameter once the receiver fixes its types, so
+// `v.iter().filter((x) => x % 2 == 0)` types `x` as `&i64`. `(&x)` binds a
+// copy of the value instead, and `for [a, b] in` destructures each item.
+import std.test;
+import std.mem;
+import std.iter;
+import std.slice;
+import std.string;
+
+Vec<i64> numbers(i64 n) {
+    Vec<i64> v = Vec<i64>.new();
+    i64 i = 1;
+    while (i <= n) {
+        v.push(i);
+        i += 1;
+    }
+    return v;
+}
+
+i32 main() {
+    Vec<i64> v = numbers(6);
+
+    // `x` is `&i64` in filter and `i64` in map, both from the signatures.
+    assert_eq_i64(120, v.iter().filter((x) => x % 2 == 0).map((x) => x * 10).sum(),
+        "untyped parameters take the method's types");
+    i64 first_big = 0;
+    for big in v.iter().filter((x) => x > 4) {
+        if (first_big == 0) { first_big = big; }
+    }
+    assert_eq_i64(5, first_big, "a for loop over an inferred filter");
+
+    // `(&x)` copies the value out of a reference, and accepts a value too.
+    assert_eq_i64(15, v.iter().filter((&x) => x % 2 == 1).map((&x) => x + 2).sum(),
+        "(&x) binds the referenced value");
+
+    // The pipeline from the PR request: destructure each [i64, String].
+    i64 total = 0;
+    i64 digits = 0;
+    for [num, repr] in v.iter()
+        .filter((&x) => x % 2 == 0)
+        .map((&x) => [x, @format("{}", x)]) {
+        total += num;
+        digits += repr.len();
+    }
+    assert_eq_i64(12, total, "for [num, repr] reads the first element");
+    assert_eq_i64(3, digits, "for [num, repr] reads the second element");
+
+    i64 big_sum = 0;
+    for [value, big] in v.iter().map((x) => [x, x > 3]) {
+        if (big) { big_sum += value; }
+    }
+    assert_eq_i64(15, big_sum, "for [a, b] over computed pairs");
+
+    v.drop();
+    STDOUT.write_str("All lambda parameter inference tests passed.\n");
+    return 0;
+}

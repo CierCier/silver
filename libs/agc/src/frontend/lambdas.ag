@@ -27,6 +27,16 @@ enum LambdaCaptureMode {
     Owned;
 }
 
+/// An untyped `(&x)` parameter that binds a copy of its argument's value:
+/// the generated function takes the argument as `source` and its body
+/// starts with `T x = *source;` (or `= source` for a by-value argument).
+struct LambdaCopiedParameter {
+    SyntaxNode* name;
+    str source;
+    u32 value_type;
+    bool through_reference;
+}
+
 /// One captured variable with its type and capture mode.
 struct LambdaCapture {
     u32 name_id;
@@ -477,7 +487,8 @@ impl LambdaLowering {
 
     /// Returns the expected function type for the lambda at `head` from its
     /// binding's declared type, or `TYPE_UNKNOWN`.
-    u32 expected_type(LambdaLowering* self, SyntaxNode* function, SyntaxNode* head) {
+    u32 expected_type(LambdaLowering* self, SyntaxNode* function, SyntaxNode* head,
+                      TypeEnv* env) {
         Vec<Binding> bindings = Vec<Binding>.new();
         collect_function_bindings(function, &bindings);
         i64 i = 0;
@@ -499,14 +510,19 @@ impl LambdaLowering {
             callee = callee.next_sibling;
         }
         if (!node_is_identifier(callee)) { return TYPE_UNKNOWN; }
-        if (before_callee != (SyntaxNode*)0 && before_callee.token_kind == TokenKind.Dot) {
-            return TYPE_UNKNOWN;
-        }
         i64 index = 0;
+        i64 argument_count = arguments.first_child == (SyntaxNode*)0 ? 0 : 1;
         SyntaxNode* cursor = arguments.first_child;
-        while (cursor != (SyntaxNode*)0 && cursor != head) {
-            if (cursor.token_kind == TokenKind.Comma) { index += 1; }
+        while (cursor != (SyntaxNode*)0) {
+            if (cursor.token_kind == TokenKind.Comma) {
+                argument_count += 1;
+                if (cursor.span.start < head.span.start) { index += 1; }
+            }
             cursor = cursor.next_sibling;
+        }
+        if (before_callee != (SyntaxNode*)0 && before_callee.token_kind == TokenKind.Dot) {
+            return self.method_argument_type(arguments.parent, before_callee, callee.text,
+                index, argument_count, env);
         }
         SyntaxNode* selected = (SyntaxNode*)0;
         cursor = self.root.first_child;
@@ -527,10 +543,158 @@ impl LambdaLowering {
         return typecheck_parameter_type_id(&self.symbols.types, parameters.get_ptr(index));
     }
 
+    /// The function type that argument `index` of method call
+    /// `receiver.method(...)` expects, where `dot` precedes the method name
+    /// in `parent`. The receiver's type binds the impl's type parameters; a
+    /// return type naming the method's own parameter (`map`'s `Out`) is left
+    /// unknown for the lambda's body to decide. TYPE_UNKNOWN when no single
+    /// candidate fits.
+    u32 method_argument_type(LambdaLowering* self, SyntaxNode* parent, SyntaxNode* dot,
+                             str method, i64 index, i64 argument_count, TypeEnv* env) {
+        SyntaxNode* start = lambda_receiver_start(parent, dot);
+        if (start == (SyntaxNode*)0) { return TYPE_UNKNOWN; }
+        TypeTable* types = &self.symbols.types;
+        AstPool ast = AstPool.new();
+        ExprLowerer lowerer = ExprLowerer.new(&ast, types, &self.symbols.names);
+        lowerer.unit_root = self.root;
+        // Lower a copy of the receiver alone: the lowerer reads a postfix
+        // chain past the range's end.
+        SyntaxNode* receiver_nodes = self.nodes.create(NodeKind.Expression, start.span, "");
+        lambda_clone_range(self.nodes, receiver_nodes, start, dot);
+        u32 expression = lowerer.lower_sequence(receiver_nodes.first_child, (SyntaxNode*)0);
+        if (lowerer.unsupported || expression == 0) { return TYPE_UNKNOWN; }
+        DiagnosticBag scratch = DiagnosticBag.new();
+        bool ok = true;
+        TypeEnv probe = lambda_clone_env(env);
+        u32 receiver = types.resolve_subst(infer_expr(&ast, types, self.symbols, self.root,
+            &probe, expression, &scratch, &ok));
+        while (receiver != TYPE_UNKNOWN && (types.get(receiver).kind == TypeKind.Reference
+               || types.get(receiver).kind == TypeKind.Pointer)) {
+            receiver = types.get(receiver).inner;
+        }
+        if (receiver == TYPE_UNKNOWN || types.get(receiver).kind != TypeKind.Named) {
+            return TYPE_UNKNOWN;
+        }
+        str base = types.names.get(types.get(receiver).name_id);
+        u32 found = TYPE_UNKNOWN;
+        RootIndex* root_items = root_index(self.root);
+        i64 position = 0;
+        while (position < root_items.impls.len()) {
+            SyntaxNode* item = root_items.impls.get(position);
+            position += 1;
+            SyntaxNode* target = impl_target_identifier(item);
+            if (target == (SyntaxNode*)0 || !mono_target_base_is(target.text, base)
+                || impl_target_pointer_depth(item) != 0) {
+                continue;
+            }
+            SyntaxNode* block = item.first_child;
+            while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
+                block = block.next_sibling;
+            }
+            if (block == (SyntaxNode*)0) { continue; }
+            SyntaxNode* member = block.first_child;
+            while (member != (SyntaxNode*)0) {
+                if (node_is_identifier(member) && strcmp(member.text, method) == 0) {
+                    u32 candidate = self.method_parameter_type(item, target, receiver, member,
+                        index, argument_count);
+                    if (candidate != TYPE_UNKNOWN) {
+                        if (found != TYPE_UNKNOWN && found != candidate) { return TYPE_UNKNOWN; }
+                        found = candidate;
+                    }
+                }
+                member = member.next_sibling;
+            }
+        }
+        return found;
+    }
+
+    /// Parameter `index` (after `self`) of the method named at `name` in impl
+    /// `item`, with the impl bound from `receiver`, when it is a function
+    /// type the lambda can be checked against; otherwise TYPE_UNKNOWN.
+    u32 method_parameter_type(LambdaLowering* self, SyntaxNode* item, SyntaxNode* target,
+                              u32 receiver, SyntaxNode* name, i64 index,
+                              i64 argument_count) {
+        TypeTable* types = &self.symbols.types;
+        SyntaxNode* list = name.next_sibling;
+        Vec<u32> method_params = Vec<u32>.new();
+        if (list != (SyntaxNode*)0 && list.token_kind == TokenKind.Less) {
+            mono_collect_generic_parameters(list, types, &method_params);
+            i64 depth = 0;
+            while (list != (SyntaxNode*)0) {
+                if (list.token_kind == TokenKind.Less) { depth += 1; }
+                else if (list.token_kind == TokenKind.Greater) { depth -= 1; }
+                else if (list.token_kind == TokenKind.RightShift) { depth -= 2; }
+                list = list.next_sibling;
+                if (depth <= 0) { break; }
+            }
+        }
+        u32 result = TYPE_UNKNOWN;
+        if (list != (SyntaxNode*)0 && list.kind == NodeKind.Parenthesized) {
+            Vec<Binding> parameters = Vec<Binding>.new();
+            collect_parameter_bindings(list, &parameters);
+            if (parameters.len() == argument_count + 1
+                && strcmp(parameters.get_ptr(0).name, "self") == 0
+                && binding_has_function_type(parameters.get_ptr(index + 1))) {
+                Vec<u32> declared = Vec<u32>.new();
+                mono_impl_type_parameters(item, types, &declared);
+                if (declared.len() == 0) {
+                    mono_collect_struct_parameters(self.root, target.text, types, &declared);
+                }
+                Vec<u32> names = Vec<u32>.new();
+                Vec<u32> values = Vec<u32>.new();
+                if (mono_bind_owner_arguments(types, target, receiver, &declared, &names,
+                        &values)) {
+                    i64 pushed = 0;
+                    while (pushed < names.len()) {
+                        types.push_subst(names.get(pushed), values.get(pushed));
+                        pushed += 1;
+                    }
+                    types.push_subst(types.names.intern("Self"), receiver);
+                    i64 shadow = 0;
+                    while (shadow < method_params.len()) {
+                        u32 param_name = method_params.get(shadow);
+                        types.push_subst(param_name, types.get_named(types.names.get(param_name)));
+                        shadow += 1;
+                    }
+                    String text = binding_parameter_type_text(parameters.get_ptr(index + 1));
+                    u32 parsed = types.resolve_subst(types.parse_type_name(text.to_str()));
+                    text.drop();
+                    types.pop_subst(pushed + 1 + method_params.len());
+                    TypeEntry entry = *types.get(parsed);
+                    if (entry.kind == TypeKind.Function) {
+                        Vec<u32> fn_params = Vec<u32>.new();
+                        bool fits = true;
+                        i64 p = 0;
+                        while (p < entry.count) {
+                            u32 param = types.type_args.get(entry.inner + 1 + (u32)p);
+                            if (mono_mentions_type_param(types, param, &method_params, 0)) {
+                                fits = false;
+                            }
+                            fn_params.push(param);
+                            p += 1;
+                        }
+                        u32 returned = types.type_args.get(entry.inner);
+                        if (mono_mentions_type_param(types, returned, &method_params, 0)) {
+                            returned = TYPE_UNKNOWN;
+                        }
+                        if (fits) { result = types.get_function(returned, &fn_params); }
+                    }
+                }
+                names.drop();
+                values.drop();
+                declared.drop();
+            }
+            parameters.drop();
+        }
+        method_params.drop();
+        return result;
+    }
+
     /// Emits the generated function's parameters for a lambda's parameter list,
     /// taking missing types from `expected`. Returns false on an inference error.
     bool parameters(LambdaLowering* self, SyntaxNode* start, SyntaxNode* end,
-                     u32 expected, SyntaxNode* output, Vec<u32>* types) {
+                     u32 expected, SyntaxNode* output, Vec<u32>* types,
+                     Vec<LambdaCopiedParameter>* copies) {
         TypeEntry context = *self.symbols.types.get(expected);
         SyntaxNode* cursor = start;
         i64 index = 0;
@@ -563,10 +727,30 @@ impl LambdaLowering {
                 }
             }
             u32 type_id = TYPE_UNKNOWN;
+            bool copied = false;
             if (base == name) {
                 if (context.kind == TypeKind.Function && index < context.count) {
                     type_id = self.symbols.types.type_args.get(context.inner + 1 + (u32)index);
-                    if (reference) {
+                    TypeEntry argument = *self.symbols.types.get(type_id);
+                    u32 value = argument.kind == TypeKind.Reference ? argument.inner : type_id;
+                    if (reference && !mutable
+                        && typecheck_type_is_copy(self.root, &self.symbols.types, value)) {
+                        // `(&x)` reads the value out, as `x` = `*argument`.
+                        copied = true;
+                        String source = @format("__silver_copy_{}", name.text);
+                        LambdaCopiedParameter copy;
+                        copy.name = name;
+                        copy.source = self.nodes.generated_text.get(
+                            self.nodes.generated_text.intern(source.to_str()));
+                        copy.value_type = value;
+                        copy.through_reference = argument.kind == TypeKind.Reference;
+                        copies.push(copy);
+                        source.drop();
+                    } else if (reference && !mutable && argument.kind != TypeKind.Reference) {
+                        self.diagnostics.error(name.span, lambda_reference_pattern_needs_copy(
+                            name.text, self.symbols.types.type_name(value)));
+                        return false;
+                    } else if (reference) {
                         TypeEntry inferred = *self.symbols.types.get(type_id);
                         if (inferred.kind == TypeKind.Reference) { type_id = inferred.inner; }
                         type_id = self.symbols.types.get_reference(type_id, mutable);
@@ -596,7 +780,12 @@ impl LambdaLowering {
             }
             if (index > 0) { append_child(output, self.token(TokenKind.Comma, ",", name.span)); }
             lambda_append_type(self.nodes, output, &self.symbols.types, type_id, name.span);
-            append_child(output, lambda_clone_node(self.nodes, name, false));
+            if (copied) {
+                append_child(output, self.token(TokenKind.Identifier,
+                    copies.get_ptr(copies.len() - 1).source, name.span));
+            } else {
+                append_child(output, lambda_clone_node(self.nodes, name, false));
+            }
             types.push(type_id);
             index += 1;
             if (cursor != (SyntaxNode*)0 && cursor != end) { cursor = cursor.next_sibling; }
@@ -670,9 +859,9 @@ impl LambdaLowering {
     SyntaxNode* lower_lambda(LambdaLowering* self, SyntaxNode* parent,
                              SyntaxNode* head, SyntaxNode* function,
                              str owner, TypeEnv* inherited) {
-        u32 expected = self.expected_type(function, head);
-        TypeEntry context = *self.symbols.types.get(expected);
         TypeEnv outer = self.environment(function, owner, head, inherited);
+        u32 expected = self.expected_type(function, head, &outer);
+        TypeEntry context = *self.symbols.types.get(expected);
         String name_text = @format("__silver_lambda_{}_{}", head.span.file, head.span.start);
         while (self.symbols.find(name_text.to_str()) >= 0) { name_text.push((u8)'_'); }
         str name = self.nodes.generated_text.get(self.nodes.generated_text.intern(name_text.to_str()));
@@ -683,7 +872,9 @@ impl LambdaLowering {
         append_child(generated, self.token(TokenKind.Identifier, name, head.span));
         SyntaxNode* parameters = self.nodes.create(NodeKind.Parenthesized, head.span, "");
         Vec<u32> parameter_types = Vec<u32>.new();
-        if (!self.parameters(head.first_child, (SyntaxNode*)0, expected, parameters, &parameter_types)) {
+        Vec<LambdaCopiedParameter> copies = Vec<LambdaCopiedParameter>.new();
+        if (!self.parameters(head.first_child, (SyntaxNode*)0, expected, parameters,
+                &parameter_types, &copies)) {
             return head.next_sibling.next_sibling;
         }
         append_child(generated, parameters);
@@ -707,6 +898,24 @@ impl LambdaLowering {
         }
         generated.span = syntax.extent;
         if (expression_body) { body.span = generated.span; }
+        if (!copies.is_empty()) {
+            SyntaxNode* prelude = self.nodes.create(NodeKind.Block, head.span, "");
+            i64 c = 0;
+            while (c < copies.len()) {
+                LambdaCopiedParameter copy = copies.get(c);
+                lambda_append_type(self.nodes, prelude, &self.symbols.types, copy.value_type,
+                    copy.name.span);
+                append_child(prelude, lambda_clone_node(self.nodes, copy.name, false));
+                append_child(prelude, self.token(TokenKind.Assign, "=", copy.name.span));
+                if (copy.through_reference) {
+                    append_child(prelude, self.token(TokenKind.Star, "*", copy.name.span));
+                }
+                append_child(prelude, self.token(TokenKind.Identifier, copy.source, copy.name.span));
+                append_child(prelude, self.token(TokenKind.Semicolon, ";", copy.name.span));
+                c += 1;
+            }
+            lambda_prepend_children(body, prelude);
+        }
         append_child(generated, body);
         self.walk(body, generated, "", &outer);
         if (!self.diagnostics.is_empty()) { return end; }
@@ -1007,4 +1216,109 @@ bool lower_lambdas(SyntaxTree* tree, NodePool* nodes, SymbolTable* symbols,
         i += 1;
     }
     return lowering.changed;
+}
+
+/// Moves the children of `prelude` to the front of `body`.
+void lambda_prepend_children(SyntaxNode* body, SyntaxNode* prelude) {
+    if (prelude.first_child == (SyntaxNode*)0) { return; }
+    drop_root_index(body);
+    prelude.last_child.next_sibling = body.first_child;
+    if (body.last_child == (SyntaxNode*)0) { body.last_child = prelude.last_child; }
+    body.first_child = prelude.first_child;
+    SyntaxNode* child = body.first_child;
+    while (child != (SyntaxNode*)0) {
+        child.parent = body;
+        child = child.next_sibling;
+    }
+    prelude.first_child = (SyntaxNode*)0;
+    prelude.last_child = (SyntaxNode*)0;
+}
+
+/// The first node of the postfix chain that ends just before `dot` in
+/// `parent` (`items` in `items.iter().filter(...)`), or null when the
+/// receiver is not such a chain.
+SyntaxNode* lambda_receiver_start(SyntaxNode* parent, SyntaxNode* dot) {
+    Vec<SyntaxNode*> before = Vec<SyntaxNode*>.new();
+    SyntaxNode* cursor = parent.first_child;
+    while (cursor != (SyntaxNode*)0 && cursor != dot) {
+        before.push(cursor);
+        cursor = cursor.next_sibling;
+    }
+    SyntaxNode* start = (SyntaxNode*)0;
+    i64 i = before.len() - 1;
+    while (i >= 0) {
+        SyntaxNode* node = before.get(i);
+        if (node.kind == NodeKind.Parenthesized || node.kind == NodeKind.Bracket) {
+            // A call's arguments or an index: the operand precedes it.
+            if (i == 0) { start = node; break; }
+            i -= 1;
+            continue;
+        }
+        if (node.kind == NodeKind.Token && node.token_kind == TokenKind.Greater) {
+            // Explicit type arguments: skip back to their `<`.
+            i64 depth = 0;
+            while (i >= 0) {
+                SyntaxNode* angle = before.get(i);
+                if (angle.token_kind == TokenKind.Greater) { depth += 1; }
+                else if (angle.token_kind == TokenKind.RightShift) { depth += 2; }
+                else if (angle.token_kind == TokenKind.Less) { depth -= 1; }
+                i -= 1;
+                if (depth <= 0) { break; }
+            }
+            continue;
+        }
+        if (node_is_identifier(node)) {
+            start = node;
+            if (i >= 2 && before.get(i - 1).kind == NodeKind.Token
+                && before.get(i - 1).token_kind == TokenKind.Dot) {
+                i -= 2;
+                continue;
+            }
+            break;
+        }
+        break;
+    }
+    before.drop();
+    return start;
+}
+
+/// Rewrites `for [a, b] in items { ... }` as
+/// `for __silver_for_item_F_S in items { let [a, b] = __silver_for_item_F_S; ... }`
+/// everywhere under `node`, so each item is destructured like a `let`.
+void desugar_for_patterns(NodePool* nodes, SyntaxNode* node) {
+    SyntaxNode* cursor = node.first_child;
+    while (cursor != (SyntaxNode*)0) {
+        SyntaxNode* pattern = cursor.next_sibling;
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.For
+            && pattern != (SyntaxNode*)0 && pattern.kind == NodeKind.Bracket
+            && pattern.next_sibling != (SyntaxNode*)0
+            && pattern.next_sibling.kind == NodeKind.Token
+            && pattern.next_sibling.token_kind == TokenKind.In) {
+            SyntaxNode* body = pattern.next_sibling.next_sibling;
+            while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block) {
+                body = body.next_sibling;
+            }
+            if (body != (SyntaxNode*)0) {
+                String name_text = @format("__silver_for_item_{}_{}", pattern.span.file,
+                    pattern.span.start);
+                SyntaxNode* name = nodes.create_token(TokenKind.Identifier, pattern.span,
+                    name_text.to_str());
+                name_text.drop();
+                SyntaxNode* replacement = nodes.create(NodeKind.Expression, pattern.span, "");
+                append_child(replacement, name);
+                lambda_replace_range(node, pattern, pattern.next_sibling, replacement);
+                SyntaxNode* prelude = nodes.create(NodeKind.Block, pattern.span, "");
+                append_child(prelude, nodes.create_token(TokenKind.Let, pattern.span, "let"));
+                pattern.next_sibling = (SyntaxNode*)0;
+                append_child(prelude, pattern);
+                append_child(prelude, nodes.create_token(TokenKind.Assign, pattern.span, "="));
+                append_child(prelude, nodes.create_token(TokenKind.Identifier, pattern.span,
+                    name.text));
+                append_child(prelude, nodes.create_token(TokenKind.Semicolon, pattern.span, ";"));
+                lambda_prepend_children(body, prelude);
+            }
+        }
+        if (cursor.first_child != (SyntaxNode*)0) { desugar_for_patterns(nodes, cursor); }
+        cursor = cursor.next_sibling;
+    }
 }
