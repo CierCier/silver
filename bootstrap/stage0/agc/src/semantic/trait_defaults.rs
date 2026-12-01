@@ -1,0 +1,268 @@
+//! Trait default methods as ordinary impl methods: each `impl Trait for X`
+//! receives a copy of every default body it does not define, so type
+//! checking, monomorphization and codegen need no separate dispatch for
+//! defaults. A copy spells `Self` as the impl's type, each associated type
+//! as the impl's definition (`Item` becomes `U` under `type Item = U;`) and
+//! each trait type parameter as the impl's argument for it. A `where` clause
+//! on a default that bounds an associated type or trait parameter decides
+//! which impls get it: `Item sum(self) where Item: Numeric` goes only to
+//! impls whose `Item` has an `impl Numeric`, or is one of the impl's own
+//! type parameters (checked when instantiated). Stage1 does the same in
+//! `libs/agc/src/frontend/trait_defaults.ag`.
+
+use rustc_hash::FxHashMap as HashMap;
+
+use crate::parser::ast;
+use crate::parser::prt_parser::PRT_Parser;
+use crate::types::Type;
+
+use super::monomorph::{substitute_ast_type, substitute_block_types};
+
+/// Gives every trait impl in `program` the default methods it lacks.
+pub fn materialize_trait_defaults(program: &mut ast::Program) {
+    let mut traits: HashMap<String, ast::TraitItem> = HashMap::default();
+    for item in &program.items {
+        if let ast::ItemKind::Trait(trait_item) = &item.kind
+            && trait_has_defaults(trait_item)
+        {
+            traits
+                .entry(trait_item.name.name.clone())
+                .or_insert_with(|| trait_item.clone());
+        }
+    }
+    if traits.is_empty() {
+        return;
+    }
+    // (trait name, implementing type, whether that type is over the impl's
+    // own parameters) of every trait impl, for `where` bounds.
+    let mut implemented: Vec<(String, Type, bool)> = Vec::new();
+    for item in &program.items {
+        if let ast::ItemKind::Impl(impl_item) = &item.kind
+            && let Some(trait_name) = impl_item
+                .trait_ref
+                .as_ref()
+                .and_then(|trait_ref| trait_ref.path.last())
+        {
+            let self_type = Type::from_ast(&impl_item.self_type);
+            let open = mentions_any(&self_type, &impl_type_params(impl_item));
+            implemented.push((trait_name.name.clone(), self_type, open));
+        }
+    }
+    for item in &mut program.items {
+        let ast::ItemKind::Impl(impl_item) = &mut item.kind else {
+            continue;
+        };
+        let Some(trait_name) = impl_item
+            .trait_ref
+            .as_ref()
+            .and_then(|trait_ref| trait_ref.path.last())
+        else {
+            continue;
+        };
+        if let Some(trait_item) = traits.get(&trait_name.name) {
+            copy_defaults(impl_item, trait_item, &implemented);
+        }
+    }
+}
+
+fn trait_has_defaults(trait_item: &ast::TraitItem) -> bool {
+    trait_item.items.iter().any(|member| {
+        matches!(member, ast::TraitItemKind::Function(function) if function.default_body.is_some())
+    })
+}
+
+fn copy_defaults(
+    impl_item: &mut ast::ImplItem,
+    trait_item: &ast::TraitItem,
+    implemented: &[(String, Type, bool)],
+) {
+    let mut mapping: HashMap<String, Type> = HashMap::default();
+    mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
+    let params = trait_item.generics.as_ref().map(|generics| {
+        generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+                ast::GenericParam::Lifetime(_) => None,
+            })
+            .collect::<Vec<_>>()
+    });
+    let args = impl_item
+        .trait_ref
+        .as_ref()
+        .and_then(|trait_ref| trait_ref.generics.as_ref());
+    if let (Some(params), Some(args)) = (params, args)
+        && params.len() == args.len()
+    {
+        for (param, arg) in params.into_iter().zip(args) {
+            mapping.insert(param, Type::from_ast(arg));
+        }
+    }
+    for member in &impl_item.items {
+        if let ast::ImplItemKind::AssociatedType(assoc) = member {
+            mapping.insert(assoc.name.name.clone(), Type::from_ast(&assoc.type_def));
+        }
+    }
+
+    let impl_params = impl_type_params(impl_item);
+
+    let mut copies = Vec::new();
+    for member in &trait_item.items {
+        let ast::TraitItemKind::Function(function) = member else {
+            continue;
+        };
+        let Some(body) = &function.default_body else {
+            continue;
+        };
+        let declared = impl_item.items.iter().any(|existing| {
+            matches!(existing, ast::ImplItemKind::Function(f) if f.name.name == function.name.name)
+        });
+        if declared || !bounds_hold(function, &mapping, &impl_params, implemented) {
+            continue;
+        }
+        copies.push(instantiate(function, body, &impl_item.self_type, &mapping));
+    }
+    impl_item
+        .items
+        .extend(copies.into_iter().map(|f| ast::ImplItemKind::Function(Box::new(f))));
+}
+
+/// The type parameters an impl declares, explicitly or implicitly.
+fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
+    let mut params: Vec<String> = impl_item.implicit_type_params.clone();
+    if let Some(generics) = &impl_item.generics {
+        for param in &generics.params {
+            if let ast::GenericParam::Type(type_param) = param {
+                params.push(type_param.name.name.clone());
+            }
+        }
+    }
+    params
+}
+
+/// The single name a `where` predicate bounds when `mapping` binds it
+/// (`Item` in `where Item: Numeric`), else None.
+fn mapped_bounded_name<'a>(
+    predicate: &'a ast::WherePredicate,
+    mapping: &HashMap<String, Type>,
+) -> Option<&'a str> {
+    let ast::WherePredicate::Type { bounded_type, .. } = predicate else {
+        return None;
+    };
+    let ast::TypeKind::Named(named) = bounded_type.kind.as_ref() else {
+        return None;
+    };
+    let name = named.path.first()?.name.as_str();
+    (named.path.len() == 1 && named.generics.is_none() && mapping.contains_key(name))
+        .then_some(name)
+}
+
+/// True when the impl satisfies every `where` bound `function` places on the
+/// trait's associated types and parameters.
+fn bounds_hold(
+    function: &ast::TraitFunction,
+    mapping: &HashMap<String, Type>,
+    impl_params: &[String],
+    implemented: &[(String, Type, bool)],
+) -> bool {
+    let Some(clause) = function
+        .generics
+        .as_ref()
+        .and_then(|generics| generics.where_clause.as_ref())
+    else {
+        return true;
+    };
+    clause.predicates.iter().all(|predicate| {
+        let Some(name) = mapped_bounded_name(predicate, mapping) else {
+            return true;
+        };
+        let ast::WherePredicate::Type { bounds, .. } = predicate else {
+            return true;
+        };
+        let bound_type = &mapping[name];
+        if matches!(bound_type, Type::Named { path, generics }
+            if path.len() == 1 && generics.is_empty() && impl_params.contains(&path[0]))
+        {
+            return true;
+        }
+        // `Wrapper<T>` over the impl's own `T` matches any impl of the bound
+        // for `Wrapper`, and a generic impl (`impl<T> Gate for Wrapper<T>`)
+        // covers every `Wrapper<...>`; concrete types must match exactly.
+        let generic = mentions_any(bound_type, impl_params);
+        bounds.iter().all(|bound| {
+            let Some(trait_name) = bound.trait_ref.path.last() else {
+                return true;
+            };
+            implemented.iter().any(|(implemented_trait, ty, open)| {
+                *implemented_trait == trait_name.name
+                    && (ty == bound_type || ((generic || *open) && same_head(ty, bound_type)))
+            })
+        })
+    })
+}
+
+/// True when both are named types with the same path (`Vec<T>`, `Vec<U>`).
+fn same_head(left: &Type, right: &Type) -> bool {
+    matches!((left, right), (Type::Named { path: a, .. }, Type::Named { path: b, .. }) if a == b)
+}
+
+/// True when `ty` names one of `params` anywhere inside it.
+fn mentions_any(ty: &Type, params: &[String]) -> bool {
+    params.iter().any(|param| {
+        let mut probe: HashMap<String, Type> = HashMap::default();
+        probe.insert(param.clone(), Type::Unknown);
+        ty.substitute(&probe) != *ty
+    })
+}
+
+/// Returns the impl method that trait default `function` becomes under
+/// `mapping`.
+fn instantiate(
+    function: &ast::TraitFunction,
+    body: &ast::Block,
+    self_type: &ast::Type,
+    mapping: &HashMap<String, Type>,
+) -> ast::ImplFunction {
+    // Receivers still spell `Self` here, which classification expects.
+    let method_kind = PRT_Parser::classify_impl_method(&function.parameters, self_type);
+    let parameters = function
+        .parameters
+        .iter()
+        .map(|param| ast::Parameter {
+            param_type: substitute_ast_type(&param.param_type, mapping),
+            ..param.clone()
+        })
+        .collect();
+    let return_type = function
+        .return_type
+        .as_ref()
+        .map(|ty| substitute_ast_type(ty, mapping));
+    let mut body = body.clone();
+    substitute_block_types(&mut body, mapping);
+    // Bounds on the trait's names were settled when choosing this impl.
+    let mut generics = function.generics.clone();
+    if let Some(clause) = generics.as_mut().and_then(|g| g.where_clause.as_mut()) {
+        clause
+            .predicates
+            .retain(|predicate| mapped_bounded_name(predicate, mapping).is_none());
+    }
+    if let Some(g) = generics.as_mut()
+        && g.where_clause.as_ref().is_some_and(|clause| clause.predicates.is_empty())
+    {
+        g.where_clause = None;
+    }
+    let generics = generics.filter(|g| !g.params.is_empty() || g.where_clause.is_some());
+    ast::ImplFunction {
+        name: function.name.clone(),
+        generics,
+        is_variadic: false,
+        parameters,
+        method_kind,
+        visibility: ast::Visibility::Public,
+        return_type,
+        body,
+        attributes: Vec::new(),
+        span: function.span,
+    }
+}

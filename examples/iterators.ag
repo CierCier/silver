@@ -36,6 +36,14 @@ impl Iterator for Counter {
     }
 }
 
+bool is_even(&i32 x) {
+    return x % 2 == 0;
+}
+
+i32 square(i32 x) {
+    return x * x;
+}
+
 i32 main() {
     Counter c = Counter.new(5);
     for i in c {
@@ -48,6 +56,10 @@ i32 main() {
         total = total + i;
     }
     @println("{}", total);
+
+    // Every Iterator also gets adapter and consumer methods.
+    i32 even_squares = Counter.new(10).filter(is_even).map(square).sum();
+    @println("sum of even squares below 10 = {}", even_squares);
 
     return 0;
 }

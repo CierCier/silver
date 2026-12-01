@@ -232,6 +232,13 @@ struct AstPool {
     /// body is being checked, or -1.
     Vec<UnsafeOwner> unsafe_owners;
     i64 unsafe_owner;
+    /// Operands an operator reads through a reference to a number, `char`
+    /// or `bool`. Type checking records them and rewrites each as
+    /// `*operand` once its outermost statement is checked, so no `AstExpr*`
+    /// held during inference is moved by the pool growing.
+    Vec<u32> auto_derefs;
+    /// How many `typecheck_statement` calls are active.
+    i64 statement_depth;
 }
 
 /// One `AstPool.locked_bindings` entry: `name_id` names locked storage, or
@@ -261,6 +268,8 @@ impl AstPool {
         pool.unsafe_sites = Vec<UnsafeSite>.new();
         pool.unsafe_owners = Vec<UnsafeOwner>.new();
         pool.unsafe_owner = -1;
+        pool.auto_derefs = Vec<u32>.new();
+        pool.statement_depth = 0;
 
         // 0: Dummy null arm
         MatchArm null_arm;

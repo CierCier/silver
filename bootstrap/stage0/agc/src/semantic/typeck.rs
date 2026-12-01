@@ -340,6 +340,8 @@ struct TraitImpl {
     params: Vec<String>,
     args: Vec<Type>,
     bounds: Vec<TypeBoundPredicate>,
+    /// The impl's associated types (`type Item = U;`), over `params`.
+    associated: Vec<(String, Type)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1020,6 +1022,16 @@ impl TypeChecker {
                 .map(Type::from_ast)
                 .collect(),
             bounds: self.collect_bounds(impl_item.generics.as_ref()),
+            associated: impl_item
+                .items
+                .iter()
+                .filter_map(|member| match member {
+                    ast::ImplItemKind::AssociatedType(assoc) => {
+                        Some((assoc.name.name.clone(), Type::from_ast(&assoc.type_def)))
+                    }
+                    _ => None,
+                })
+                .collect(),
         };
         self.source_trait_impls
             .entry(name.clone())
@@ -1783,6 +1795,8 @@ impl TypeChecker {
                     let numeric_expected = expected.filter(|ty| self.is_numeric_type(ty));
                     let left_ty = self.check_expr(left, numeric_expected);
                     let right_ty = self.check_expr(right, numeric_expected);
+                    let left_ty = self.deref_primitive_operand(left_ty);
+                    let right_ty = self.deref_primitive_operand(right_ty);
                     // Pointer arithmetic: p + i, i + p, p - i (str is a byte
                     // pointer, so s + n / s - n work too).
                     if let Some(ptr_ty) = self.pointer_arith_result(&left_ty, &right_ty, operator) {
@@ -1822,6 +1836,17 @@ impl TypeChecker {
                 | ast::BinaryOperator::GreaterEqual => {
                     let left_ty = self.check_expr(left, None);
                     let right_ty = self.check_expr(right, None);
+                    // `==` and `!=` on two references compare addresses.
+                    let identity = matches!(
+                        operator,
+                        ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
+                    ) && matches!(left_ty, Type::Reference { .. } | Type::Pointer { .. })
+                        && matches!(right_ty, Type::Reference { .. } | Type::Pointer { .. });
+                    let (left_ty, right_ty) = if identity {
+                        (left_ty, right_ty)
+                    } else {
+                        (self.deref_primitive_operand(left_ty), self.deref_primitive_operand(right_ty))
+                    };
                     // char vs byte (u8/u16): both widen losslessly, so
                     // `buf[i] == 'x'` needs no cast.
                     let char_ty = Type::Primitive(ast::PrimitiveType::Char);
@@ -1923,6 +1948,8 @@ impl TypeChecker {
                 | ast::BinaryOperator::RightShift => {
                     let left_ty = self.check_expr(left, None);
                     let right_ty = self.check_expr(right, None);
+                    let left_ty = self.deref_primitive_operand(left_ty);
+                    let right_ty = self.deref_primitive_operand(right_ty);
                     if self.is_integer_type(&left_ty) && self.is_integer_type(&right_ty) {
                         if matches!(
                             operator,
@@ -4310,6 +4337,9 @@ impl TypeChecker {
                 }
             }
 
+            if ok && !self.infer_assoc_bindings(&candidate.bounds, &candidate.type_params, &mut mapping) {
+                ok = false;
+            }
             if ok {
                 if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
                     unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
@@ -4886,6 +4916,9 @@ impl TypeChecker {
                 }
             }
 
+            if ok && !self.infer_assoc_bindings(&candidate.bounds, &candidate.type_params, &mut mapping) {
+                ok = false;
+            }
             if ok {
                 if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
                     unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
@@ -4967,6 +5000,20 @@ impl TypeChecker {
             }
         }
         Some(return_type.clone())
+    }
+
+    /// A reference to a number, `char` or `bool` reads as its value in an
+    /// arithmetic, bitwise or comparison operator (`x % 2` for `&i64 x`).
+    /// Codegen loads it the same way (`auto_deref_operand`).
+    fn deref_primitive_operand(&self, ty: Type) -> Type {
+        match ty {
+            Type::Reference { inner, .. } if Self::is_operator_primitive(&inner) => *inner,
+            other => other,
+        }
+    }
+
+    fn is_operator_primitive(ty: &Type) -> bool {
+        matches!(ty, Type::Primitive(p) if !matches!(p, ast::PrimitiveType::Str | ast::PrimitiveType::Void))
     }
 
     fn method_owner_type(ty: &Type) -> &Type {
@@ -5426,6 +5473,62 @@ impl TypeChecker {
             }
         }
         bounds
+    }
+
+    /// Infers type parameters that only an associated type binding names:
+    /// in `zip<Other: Iterator<Item = OtherItem>, OtherItem>`, once `Other`
+    /// is mapped, `OtherItem` is the `Item` of `Other`'s `Iterator` impl.
+    /// Returns false when a binding contradicts a type already mapped.
+    fn infer_assoc_bindings(
+        &self,
+        bounds: &[TypeBoundPredicate],
+        type_params: &[String],
+        mapping: &mut HashMap<String, Type>,
+    ) -> bool {
+        for predicate in bounds {
+            for bound in &predicate.bounds {
+                if bound.trait_ref.assoc_bindings.is_empty() {
+                    continue;
+                }
+                let bounded = predicate.bounded.substitute(mapping);
+                if !self.is_concrete_type(&bounded) {
+                    continue;
+                }
+                let Some(trait_name) = bound.trait_ref.path.last() else {
+                    continue;
+                };
+                for (name, value) in &bound.trait_ref.assoc_bindings {
+                    let Some(found) = self.impl_associated_type(&trait_name.name, &bounded, &name.name)
+                    else {
+                        continue;
+                    };
+                    let value = Type::from_ast(value);
+                    let mut inferred = mapping.clone();
+                    if !self.infer_type_params(&value, &found, type_params, &mut inferred)
+                        || value.substitute(&inferred) != found
+                    {
+                        return false;
+                    }
+                    *mapping = inferred;
+                }
+            }
+        }
+        true
+    }
+
+    /// The type that `ty`'s impl of `trait_name` gives associated type
+    /// `assoc`, with the impl's parameters bound from `ty`.
+    fn impl_associated_type(&self, trait_name: &str, ty: &Type, assoc: &str) -> Option<Type> {
+        self.source_trait_impls.get(trait_name)?.iter().find_map(|implementation| {
+            let (_, definition) = implementation.associated.iter().find(|(n, _)| n == assoc)?;
+            let mut mapping = HashMap::default();
+            if !self.infer_type_params(&implementation.owner, ty, &implementation.params, &mut mapping)
+                || implementation.owner.substitute(&mapping) != *ty
+            {
+                return None;
+            }
+            Some(definition.substitute(&mapping))
+        })
     }
 
     /// Whether `bounds` hold, reporting nothing. An overload whose bounds
@@ -5980,6 +6083,16 @@ impl TypeChecker {
             return true;
         }
         if matches!(from, Type::Unknown) || matches!(to, Type::Unknown) {
+            return true;
+        }
+        // `(T)0` in a generic body: each instance's concrete cast is checked
+        // when it is monomorphized.
+        let is_type_param = |ty: &Type| {
+            matches!(ty, Type::Named { path, generics }
+                if generics.is_empty() && path.len() == 1
+                    && self.current_type_params.contains(&path[0]))
+        };
+        if is_type_param(from) || is_type_param(to) {
             return true;
         }
         if Self::is_void_like(from) || Self::is_void_like(to) {

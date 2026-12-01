@@ -1822,6 +1822,7 @@ pub fn run(cli: Cli) {
                 }
 
                 semantic::cfg_hook::fold_and_prune(&mut ast, &cfg_set);
+                semantic::trait_defaults::materialize_trait_defaults(&mut ast);
                 profiler::end_phase("cfg");
 
                 profiler::begin_phase("serialize");

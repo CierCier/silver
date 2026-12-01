@@ -288,19 +288,6 @@ impl<T> IntoIterator for SliceIter<T> {
     }
 }
 
-impl<T> SliceIter<T> {
-    /// Consumes the remaining elements and returns how many there were.
-    i64 count(*self) {
-        i64 c = 0;
-        while (true) {
-            Optional<T> o = self.next();
-            if (o.is_none()) { break; }
-            c = c + 1;
-        }
-        return c;
-    }
-}
-
 impl Slice<u8> {
     /// Returns true if this byte slice equals a null-terminated C-string `text`.
     bool equals_str(&self, str text) {

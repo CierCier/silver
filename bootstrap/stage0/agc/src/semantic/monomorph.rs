@@ -1799,7 +1799,7 @@ fn instantiate_requests(
     items
 }
 
-fn substitute_block_types(block: &mut ast::Block, mapping: &HashMap<String, Type>) {
+pub(crate) fn substitute_block_types(block: &mut ast::Block, mapping: &HashMap<String, Type>) {
     for stmt in &mut block.statements {
         substitute_statement_types(stmt, mapping);
     }
@@ -2008,7 +2008,7 @@ fn substitute_expression_types(expr: &mut ast::Expression, mapping: &HashMap<Str
     }
 }
 
-fn substitute_ast_type(ty: &ast::Type, mapping: &HashMap<String, Type>) -> ast::Type {
+pub(crate) fn substitute_ast_type(ty: &ast::Type, mapping: &HashMap<String, Type>) -> ast::Type {
     let concrete = Type::from_ast(ty).substitute(mapping);
     type_to_ast(&concrete, ty.span)
 }

@@ -15,6 +15,10 @@ bool is_even(i64 x) {
     return x % 2 == 0;
 }
 
+bool is_even_ref(&i64 x) {
+    return *x % 2 == 0;
+}
+
 bool is_positive(i64 x) {
     return x > 0;
 }
@@ -131,7 +135,7 @@ i32 main() {
 
         // filter
         SliceIter<i64> filter_base = sl.iter();
-        FilterIter<SliceIter<i64>, i64> filtered = iter_filter<SliceIter<i64>, i64>(&filter_base, is_even);
+        FilterIter<SliceIter<i64>, i64> filtered = iter_filter<SliceIter<i64>, i64>(&filter_base, is_even_ref);
         assert_eq_i64(12, iter_sum_i64<FilterIter<SliceIter<i64>, i64>>(&filtered), "filter(is_even) sum is 12");
 
         // filter_map

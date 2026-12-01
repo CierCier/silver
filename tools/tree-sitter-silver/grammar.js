@@ -337,7 +337,10 @@ module.exports = grammar({
       field('arguments', $.type_arguments),
     ),
 
-    type_arguments: $ => seq('<', commaList(choice($._type, $.lifetime, $.number_literal)), '>'),
+    type_arguments: $ => seq('<', commaList(choice($._type, $.lifetime, $.number_literal, $.associated_type_binding)), '>'),
+
+    // `Item = T` in a bound such as `Iterator<Item = T>`.
+    associated_type_binding: $ => seq(field('name', $._type_identifier), '=', field('type', $._type)),
 
     pointer_type: $ => prec.left(seq($._type, '*')),
 

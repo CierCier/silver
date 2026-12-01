@@ -1,0 +1,47 @@
+// `where` bounds on trait default methods: which impls receive a default,
+// and which bounds a copied default keeps for its calls to check.
+import std.test;
+
+trait Gate {}
+
+struct Holder<T> {
+    T value;
+}
+
+impl<T> Gate for Holder<T> {}
+impl Gate for i64 {}
+
+trait Source {
+    type Item;
+    Item get(*self);
+
+    /// Only sources whose items have a `Gate` impl get this.
+    i64 gated(*self) where Item: Gate {
+        return 1;
+    }
+
+    /// A bound on the method's own parameter stays on every copy.
+    i64 accepts<U>(*self, U _value) where U: Gate {
+        return 2;
+    }
+}
+
+struct HolderSource {
+    i64 n;
+}
+
+impl Source for HolderSource {
+    type Item = Holder<i64>;
+    Holder<i64> get(*self) {
+        Holder<i64> h = { .value = self.n };
+        return h;
+    }
+}
+
+i32 main() {
+    HolderSource s = { .n = 3 };
+    assert_eq_i64(3, s.get().value, "get returns the holder");
+    assert_eq_i64(1, s.gated(), "impl<T> Gate for Holder<T> covers Holder<i64>");
+    assert_eq_i64(2, s.accepts((i64)5), "i64 meets the method's own bound");
+    return 0;
+}

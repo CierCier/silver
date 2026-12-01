@@ -651,7 +651,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { self.resolve_argument_type(left) }
+                } else { peel_primitive_reference(self.resolve_argument_type(left)) }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2129,7 +2129,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { self.resolve_receiver_type(left) }
+                } else { peel_primitive_reference(self.resolve_receiver_type(left)) }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2450,4 +2450,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         Ok(())
     }
+}
+
+/// An operator reads a reference to a number, `char` or `bool` as its value,
+/// so `r + 1` has the referenced type.
+fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
+    let ty = ty?;
+    if let ast::TypeKind::Reference(reference) = ty.kind.as_ref()
+        && let ast::TypeKind::Primitive(primitive) = reference.inner.kind.as_ref()
+        && !matches!(primitive, ast::PrimitiveType::Str | ast::PrimitiveType::Void)
+    {
+        return Some((*reference.inner).clone());
+    }
+    Some(ty)
 }

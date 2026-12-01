@@ -3196,6 +3196,7 @@ impl PRT_Parser {
         }
 
         let mut generics = None;
+        let mut assoc_bindings = Vec::new();
         if cursor < end && matches!(tokens[cursor].kind, Token::Less) {
             let Some(close) =
                 self.find_matching_token(tokens, cursor, end, Token::Less, Token::Greater)
@@ -3208,13 +3209,30 @@ impl PRT_Parser {
             let mut args = Vec::new();
             let mut arg_cursor = cursor + 1;
             while arg_cursor < close {
+                // `Item = X` binds an associated type rather than passing a
+                // trait argument.
+                let binding = match (&tokens[arg_cursor].kind, tokens.get(arg_cursor + 1)) {
+                    (Token::Identifier(name), Some(next))
+                        if arg_cursor + 1 < close && matches!(next.kind, Token::Assign) =>
+                    {
+                        Some(ast::Identifier {
+                            name: name.clone(),
+                            span: tokens[arg_cursor].span,
+                        })
+                    }
+                    _ => None,
+                };
+                let type_start = if binding.is_some() { arg_cursor + 2 } else { arg_cursor };
                 let (arg, next_arg) = self
-                    .parse_type_prefix(tokens, arg_cursor, close)
+                    .parse_type_prefix(tokens, type_start, close)
                     .ok_or_else(|| ParseError::InvalidSyntax {
                         message: "invalid trait generic argument".to_string(),
                         span: tokens[arg_cursor].span,
                     })?;
-                args.push(arg);
+                match binding {
+                    Some(name) => assoc_bindings.push((name, arg)),
+                    None => args.push(arg),
+                }
                 arg_cursor = next_arg;
                 if arg_cursor < close {
                     if !matches!(tokens[arg_cursor].kind, Token::Comma) {
@@ -3226,7 +3244,9 @@ impl PRT_Parser {
                     arg_cursor += 1;
                 }
             }
-            generics = Some(args);
+            if !args.is_empty() || assoc_bindings.is_empty() {
+                generics = Some(args);
+            }
             cursor = close + 1;
         }
 
@@ -3240,6 +3260,7 @@ impl PRT_Parser {
         Ok(ast::TraitRef {
             path,
             generics,
+            assoc_bindings,
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
     }
@@ -3386,12 +3407,16 @@ impl PRT_Parser {
                 loop {
                     let bound_start = cursor;
                     let mut bound_end = cursor;
-                    while bound_end < close
-                        && !matches!(
-                            tokens[bound_end].kind,
-                            Token::Plus | Token::Comma | Token::Assign
-                        )
-                    {
+                    // Separators inside the bound's own `<...>` (as in
+                    // `Iterator<Item = T>`) belong to the bound.
+                    let mut angle = 0usize;
+                    while bound_end < close {
+                        match tokens[bound_end].kind {
+                            Token::Less => angle += 1,
+                            Token::Greater => angle = angle.saturating_sub(1),
+                            Token::Plus | Token::Comma | Token::Assign if angle == 0 => break,
+                            _ => {}
+                        }
                         bound_end += 1;
                     }
                     if bound_start == bound_end {
@@ -4242,7 +4267,7 @@ impl PRT_Parser {
                 && after_type + 1 < end - 1
                 && matches!(
                     tokens.get(after_type + 1).map(|t| &t.kind),
-                    Some(Token::LeftParen)
+                    Some(Token::LeftParen | Token::Less)
                 )
             {
                 let (item, next_cursor) =
@@ -4295,6 +4320,8 @@ impl PRT_Parser {
             });
         };
         cursor += 1;
+        let (generics, after_generics) = self.parse_generics_prefix(tokens, cursor, end)?;
+        cursor = after_generics;
         if !matches!(tokens.get(cursor).map(|t| &t.kind), Some(Token::LeftParen)) {
             return Err(ParseError::InvalidSyntax {
                 message: "expected '(' after trait method name".to_string(),
@@ -4362,6 +4389,10 @@ impl PRT_Parser {
             }
         }
 
+        let (where_clause, after_where) = self.parse_where_clause_prefix(tokens, cursor, end)?;
+        cursor = after_where;
+        let generics = self.merge_generics_where(generics, where_clause);
+
         let mut default_body = None;
         let item_end = if cursor < end && matches!(tokens[cursor].kind, Token::Semicolon) {
             cursor + 1
@@ -4384,7 +4415,7 @@ impl PRT_Parser {
                     name: method_name.clone(),
                     span: name_token.span,
                 },
-                generics: None,
+                generics,
                 parameters,
                 return_type: Some(return_type),
                 default_body,
@@ -4982,7 +5013,7 @@ impl PRT_Parser {
         ))
     }
 
-    fn classify_impl_method(
+    pub(crate) fn classify_impl_method(
         parameters: &[ast::Parameter],
         impl_self_type: &ast::Type,
     ) -> ast::MethodKind {

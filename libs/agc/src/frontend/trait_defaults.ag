@@ -62,7 +62,12 @@ void trait_defaults_substitute(NodePool* pool, SyntaxNode* parent, SyntaxNode* f
             parameter = strcmp(parameters.get(p), cursor.text) == 0;
             p += 1;
         }
-        if (node_is_identifier(cursor) && !member && !parameter
+        // `Item` in a bound's `Iterator<Item = X>` names the associated
+        // type, not this impl's definition of it.
+        bool binding_name = next != (SyntaxNode*)0 && next.kind == NodeKind.Token
+            && next.token_kind == TokenKind.Assign;
+        bool self_type = cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.SelfType;
+        if ((self_type || node_is_identifier(cursor)) && !member && !parameter && !binding_name
             && visible_binding(locals, cursor.text, cursor) == (Binding*)0) {
             k = 0;
             while (k < params.len() && strcmp(params.get(k).text, cursor.text) != 0) {
@@ -251,12 +256,194 @@ void trait_defaults_parameter_names(SyntaxNode* list, Vec<str>* names) {
     }
 }
 
+/// Pushes each associated type the impl block defines (`type Item = U;`) as a
+/// `params`/`args` entry pair, so a copied default spells `Item` as `U`.
+void trait_defaults_associated(SyntaxNode* impl_block, Vec<SyntaxNode*>* params,
+                               Vec<SyntaxNode*>* args) {
+    SyntaxNode* cursor = impl_block.first_child;
+    while (cursor != (SyntaxNode*)0) {
+        SyntaxNode* name = cursor.next_sibling;
+        SyntaxNode* assign = name == (SyntaxNode*)0 ? (SyntaxNode*)0 : name.next_sibling;
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Type
+            && name != (SyntaxNode*)0 && node_is_identifier(name)
+            && assign != (SyntaxNode*)0 && assign.kind == NodeKind.Token
+            && assign.token_kind == TokenKind.Assign && assign.next_sibling != (SyntaxNode*)0) {
+            SyntaxNode* end = assign.next_sibling;
+            while (end != (SyntaxNode*)0
+                   && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Semicolon)) {
+                end = end.next_sibling;
+            }
+            if (end != (SyntaxNode*)0) {
+                params.push(name);
+                params.push(assign);
+                args.push(assign.next_sibling);
+                args.push(end);
+                cursor = end;
+            }
+        }
+        cursor = cursor.next_sibling;
+    }
+}
+
+/// Pushes the impl's own type parameter names (`T` in `impl<T: Copy> ...`).
+void trait_defaults_impl_params(SyntaxNode* impl_item, Vec<str>* names) {
+    SyntaxNode* keyword = impl_item.first_child;
+    if (keyword == (SyntaxNode*)0) { return; }
+    Vec<SyntaxNode*> entries = Vec<SyntaxNode*>.new();
+    trait_defaults_entries(keyword.next_sibling, &entries);
+    i64 k = 0;
+    while (k < entries.len()) {
+        if (node_is_identifier(entries.get(k))) { names.push(entries.get(k).text); }
+        k += 2;
+    }
+    entries.drop();
+}
+
+/// Returns true when one of `names` is spelled by a token in `[first, end)`.
+bool trait_defaults_mentions(SyntaxNode* first, SyntaxNode* end, Vec<str>* names) {
+    SyntaxNode* token = first;
+    while (token != (SyntaxNode*)0 && token != end) {
+        i64 n = 0;
+        while (node_is_identifier(token) && n < names.len()) {
+            if (strcmp(names.get(n), token.text) == 0) { return true; }
+            n += 1;
+        }
+        token = token.next_sibling;
+    }
+    return false;
+}
+
+/// Returns true when some impl among `items` implements trait `bound` for the
+/// type spelled by `[first, end)`. A type over the impl's own parameters
+/// (`generic`) matches any impl of `bound` for a type of the same name.
+bool trait_defaults_implemented(Vec<SyntaxNode*>* items, str bound, SyntaxNode* first,
+                                SyntaxNode* end, bool generic) {
+    String wanted = String.new();
+    SyntaxNode* token = first;
+    while (token != (SyntaxNode*)0 && token != end) {
+        append_node_tokens(token, &wanted);
+        token = token.next_sibling;
+    }
+    bool found = false;
+    i64 i = 0;
+    while (!found && i < items.len()) {
+        SyntaxNode* item = items.get(i);
+        SyntaxNode* trait_name = item.kind == NodeKind.Impl ? typecheck_impl_trait(item)
+            : (SyntaxNode*)0;
+        if (trait_name != (SyntaxNode*)0 && strcmp(trait_name.text, bound) == 0) {
+            Vec<SyntaxNode*> target = Vec<SyntaxNode*>.new();
+            trait_defaults_target(item, &target);
+            String spelled = String.new();
+            i64 t = 0;
+            while (t < target.len()) {
+                append_node_tokens(target.get(t), &spelled);
+                t += 1;
+            }
+            // A generic impl (`impl<T> Gate for Holder<T>`) covers every
+            // `Holder<...>`, as does a wanted type over the impl's own
+            // parameters any impl for its name.
+            Vec<str> own = Vec<str>.new();
+            trait_defaults_impl_params(item, &own);
+            bool open_target = target.len() > 1
+                && trait_defaults_mentions(target.get(1), (SyntaxNode*)0, &own);
+            own.drop();
+            found = spelled.equals(wanted.to_str())
+                || ((generic || open_target) && target.len() > 0 && first != (SyntaxNode*)0
+                    && strcmp(target.get(0).text, first.text) == 0);
+            spelled.drop();
+            target.drop();
+        }
+        i += 1;
+    }
+    wanted.drop();
+    return found;
+}
+
+/// Returns true when the impl satisfies each bound that the `where` clause
+/// from `where_token` up to `block` places on a trait name in `params`:
+/// `Item sum(self) where Item: Numeric` needs an `impl Numeric` for the
+/// impl's `Item`, unless that is one of the impl's own type parameters
+/// (`impl_params`), which instantiation checks.
+bool trait_defaults_bounds_hold(SyntaxNode* where_token, SyntaxNode* block,
+                                Vec<SyntaxNode*>* params, Vec<SyntaxNode*>* args,
+                                Vec<str>* impl_params, Vec<SyntaxNode*>* items) {
+    SyntaxNode* cursor = where_token.next_sibling;
+    while (cursor != (SyntaxNode*)0 && cursor != block) {
+        SyntaxNode* colon = cursor.next_sibling;
+        i64 k = params.len();
+        if (node_is_identifier(cursor) && colon != (SyntaxNode*)0
+            && colon.kind == NodeKind.Token && colon.token_kind == TokenKind.Colon) {
+            k = 0;
+            while (k < params.len() && strcmp(params.get(k).text, cursor.text) != 0) {
+                k += 2;
+            }
+        }
+        // Walk this predicate's bounds up to its `,` or the body.
+        i64 depth = 0;
+        SyntaxNode* bound = colon;
+        while (bound != (SyntaxNode*)0 && bound != block
+               && !(depth == 0 && bound.kind == NodeKind.Token
+                    && bound.token_kind == TokenKind.Comma)) {
+            if (bound.kind == NodeKind.Token && bound.token_kind == TokenKind.Less) { depth += 1; }
+            if (bound.kind == NodeKind.Token && bound.token_kind == TokenKind.Greater) { depth -= 1; }
+            SyntaxNode* before = bound;
+            bound = bound.next_sibling;
+            bool starts_bound = before.kind == NodeKind.Token
+                && (before.token_kind == TokenKind.Colon || before.token_kind == TokenKind.Plus);
+            if (k < params.len() && depth == 0 && starts_bound && node_is_identifier(bound)) {
+                SyntaxNode* first = args.get(k);
+                SyntaxNode* end = args.get(k + 1);
+                bool own_param = first != (SyntaxNode*)0 && first.next_sibling == end
+                    && trait_defaults_mentions(first, end, impl_params);
+                if (!own_param && !trait_defaults_implemented(items, bound.text, first, end,
+                        trait_defaults_mentions(first, end, impl_params))) {
+                    return false;
+                }
+            }
+        }
+        cursor = bound == (SyntaxNode*)0 || bound == block ? block : bound.next_sibling;
+    }
+    return true;
+}
+
+/// True when some predicate of the `where` clause from `where_token` up to
+/// `block` bounds a name other than the trait's own (`params`), such as one
+/// of the method's type parameters.
+bool trait_defaults_where_bounds_own(SyntaxNode* where_token, SyntaxNode* block,
+                                     Vec<SyntaxNode*>* params) {
+    SyntaxNode* cursor = where_token.next_sibling;
+    bool at_head = true;
+    i64 depth = 0;
+    while (cursor != (SyntaxNode*)0 && cursor != block) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Less) { depth += 1; }
+        else if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Greater) { depth -= 1; }
+        else if (depth == 0 && cursor.kind == NodeKind.Token
+                 && cursor.token_kind == TokenKind.Comma) {
+            at_head = true;
+            cursor = cursor.next_sibling;
+            continue;
+        } else if (at_head && node_is_identifier(cursor)) {
+            i64 k = 0;
+            while (k < params.len() && (params.get(k) == (SyntaxNode*)0
+                       || strcmp(params.get(k).text, cursor.text) != 0)) {
+                k += 2;
+            }
+            if (k >= params.len()) { return true; }
+        }
+        at_head = false;
+        cursor = cursor.next_sibling;
+    }
+    return false;
+}
+
 /// Copies into `impl_item` the default methods of `trait_item` that it does
 /// not declare with the same parameter types. A copy keeps the trait's
-/// spans, binds `Self` to the impl and the trait's type parameters to the
-/// impl's arguments (`impl Echo<i64>`).
+/// spans, binds `Self` to the impl and the trait's type parameters and
+/// associated types to the impl's arguments (`impl Echo<i64>`) and
+/// definitions (`type Item = i64;`). A default whose `where` clause the impl
+/// does not satisfy is left out, and a copy drops that clause.
 void trait_defaults_copy(NodePool* pool, SyntaxNode* impl_item, SyntaxNode* trait_name,
-                         SyntaxNode* trait_item) {
+                         SyntaxNode* trait_item, Vec<SyntaxNode*>* items) {
     SyntaxNode* impl_block = trait_defaults_block(impl_item);
     SyntaxNode* trait_block = trait_defaults_block(trait_item);
     if (impl_block == (SyntaxNode*)0 || trait_block == (SyntaxNode*)0) { return; }
@@ -267,31 +454,71 @@ void trait_defaults_copy(NodePool* pool, SyntaxNode* impl_item, SyntaxNode* trai
         trait_defaults_entries(trait_identifier.next_sibling, &params);
         trait_defaults_entries(trait_name.next_sibling, &args);
     }
-    if (params.len() != args.len()) { params.clear(); }
+    if (params.len() != args.len()) { params.clear(); args.clear(); }
+    trait_defaults_associated(impl_block, &params, &args);
+    // `Self` spells the impl's type, so a copy's signature can name it
+    // inside other types (`MapIter<Self, Item, Out>`).
+    Vec<SyntaxNode*> target = Vec<SyntaxNode*>.new();
+    trait_defaults_target(impl_item, &target);
+    if (target.len() > 0) {
+        params.push(pool.create(NodeKind.Token, trait_block.span, "Self"));
+        params.push((SyntaxNode*)0);
+        args.push(target.get(0));
+        args.push(impl_block);
+    }
+    target.drop();
+    Vec<str> impl_params = Vec<str>.new();
+    trait_defaults_impl_params(impl_item, &impl_params);
     SyntaxNode* start = trait_block.first_child;
     SyntaxNode* cursor = start;
     while (cursor != (SyntaxNode*)0) {
         SyntaxNode* next = cursor.next_sibling;
+        // `where ...` between the parameters and the body.
+        SyntaxNode* where_token = (SyntaxNode*)0;
+        if (cursor.kind == NodeKind.Parenthesized && node_is_identifier(next)
+            && strcmp(next.text, "where") == 0) {
+            where_token = next;
+            while (next != (SyntaxNode*)0 && next.kind != NodeKind.Block
+                   && !(next.kind == NodeKind.Token && next.token_kind == TokenKind.Semicolon)) {
+                next = next.next_sibling;
+            }
+        }
         if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Semicolon) {
+            start = next;
+        } else if (where_token != (SyntaxNode*)0 && next != (SyntaxNode*)0
+                   && next.kind == NodeKind.Token && next.token_kind == TokenKind.Semicolon) {
+            next = next.next_sibling;
             start = next;
         } else if (cursor.kind == NodeKind.Parenthesized && next != (SyntaxNode*)0
                    && next.kind == NodeKind.Block) {
             SyntaxNode* name = item_method_name(start, cursor);
             if (name != (SyntaxNode*)0
-                && !trait_defaults_declared(impl_item, name.text, cursor, &params, &args)) {
+                && !trait_defaults_declared(impl_item, name.text, cursor, &params, &args)
+                && (where_token == (SyntaxNode*)0
+                    || trait_defaults_bounds_hold(where_token, next, &params, &args,
+                        &impl_params, items))) {
                 SyntaxNode* tail = impl_block.last_child;
-                lambda_clone_range(pool, impl_block, start, next.next_sibling);
+                // Bounds on the trait's names were settled above; a clause
+                // that also bounds the method's own parameters stays, with
+                // the trait's names substituted, for calls to check.
+                if (where_token != (SyntaxNode*)0
+                    && trait_defaults_where_bounds_own(where_token, next, &params)) {
+                    where_token = (SyntaxNode*)0;
+                }
+                if (where_token == (SyntaxNode*)0) {
+                    lambda_clone_range(pool, impl_block, start, next.next_sibling);
+                } else {
+                    lambda_clone_range(pool, impl_block, start, where_token);
+                    lambda_clone_range(pool, impl_block, next, next.next_sibling);
+                }
                 if (params.len() > 0) {
                     SyntaxNode* copy = tail == (SyntaxNode*)0
                         ? impl_block.first_child : tail.next_sibling;
+                    // The trait's own list names the same parameters, and
+                    // stays put when a retained `where` clause separates the
+                    // copy's list from its body.
                     Vec<str> parameters = Vec<str>.new();
-                    SyntaxNode* list = copy;
-                    while (list != (SyntaxNode*)0 && list.next_sibling != impl_block.last_child) {
-                        list = list.next_sibling;
-                    }
-                    if (list != (SyntaxNode*)0 && list.kind == NodeKind.Parenthesized) {
-                        trait_defaults_parameter_names(list, &parameters);
-                    }
+                    trait_defaults_parameter_names(cursor, &parameters);
                     Vec<Binding> locals = Vec<Binding>.new();
                     collect_block_bindings(impl_block.last_child, &locals);
                     trait_defaults_substitute(pool, impl_block, copy, &params, &args, &locals,
@@ -305,6 +532,7 @@ void trait_defaults_copy(NodePool* pool, SyntaxNode* impl_item, SyntaxNode* trai
         }
         cursor = next;
     }
+    impl_params.drop();
     args.drop();
     params.drop();
 }
@@ -333,7 +561,7 @@ void materialize_trait_defaults(SyntaxTree* tree, NodePool* pool, CfgSet* cfg) {
             j += 1;
         }
         if (trait_item != (SyntaxNode*)0) {
-            trait_defaults_copy(pool, item, trait_name, trait_item);
+            trait_defaults_copy(pool, item, trait_name, trait_item, &items);
         }
         i += 1;
     }

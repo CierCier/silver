@@ -535,3 +535,34 @@ void add(&shared Vec<i64> seen) {
       (parenthesized)
       (identifier)
       (identifier))))
+
+================================================================================
+Associated type binding in a bound
+================================================================================
+
+Z zip<O: Iterator<Item = T>, T>(O other) {
+}
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (type_identifier)
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)
+        (type_bounds
+          (generic_type
+            (type_identifier)
+            (type_arguments
+              (associated_type_binding
+                (type_identifier)
+                (type_identifier))))))
+      (type_parameter
+        (identifier)))
+    (parameters
+      (parameter
+        (type_identifier)
+        (identifier)))
+    (block)))

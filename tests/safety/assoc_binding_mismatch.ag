@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: generic method arguments cannot be inferred from the call
+//
+// `total` only takes iterators whose items are `i32`. A `SliceIter<i64>`
+// yields `i64`, so the call must not type check even though `O` itself can
+// be inferred from the argument.
+import std.mem.vec;
+import std.slice;
+import std.iter;
+
+struct Tally {
+    i64 base;
+}
+
+impl Tally {
+    i64 total<O: Iterator<Item = i32>>(*self, O it) { return self.base; }
+}
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    Tally t = { .base = 10 };
+    i64 n = t.total(v.iter());
+    return 0;
+}

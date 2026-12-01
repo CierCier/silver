@@ -217,6 +217,33 @@ fn parse_type_in_parens(tokens: &[LexToken], start: usize, end: usize) -> Option
     Some(ty)
 }
 
+/// `(T)` holding one identifier is a cast target when a literal or identifier
+/// operand follows the `)`: `(T)0` and `(T)x` have no reading as a
+/// parenthesized expression, so generic code can write `(T)0`.
+fn bare_named_cast_target(tokens: &[LexToken], start: usize, end: usize) -> Option<ast::Type> {
+    let Token::Identifier(name) = &tokens.get(start)?.kind else {
+        return None;
+    };
+    if end != start + 1
+        || !matches!(
+            tokens.get(end + 1).map(|t| &t.kind),
+            Some(Token::IntLiteral(_) | Token::FloatLiteral(_) | Token::Identifier(_))
+        )
+    {
+        return None;
+    }
+    Some(ast::Type {
+        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+            path: vec![ast::Identifier {
+                name: name.clone(),
+                span: tokens[start].span,
+            }],
+            generics: None,
+        })),
+        span: tokens[start].span,
+    })
+}
+
 /// Parse a single function-parameter type up to a top-level comma inside a
 /// function-type cast target like `void(i64, bool)*`. `start`/`end` bound the
 /// whole parenthesized parameter list; the returned `usize` is the index just
@@ -2023,6 +2050,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
         if let Some(end) = close_paren
             && end > cursor.pos + 1
             && let Some(target_type) = parse_type_in_parens(cursor.tokens, cursor.pos + 1, end)
+                .or_else(|| bare_named_cast_target(cursor.tokens, cursor.pos + 1, end))
         {
             cursor.pos = end + 1;
             let operand = parse_unary(cursor)?;
