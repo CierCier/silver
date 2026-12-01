@@ -624,6 +624,9 @@ u32 find_method_return_type(SyntaxNode* root, TypeTable* types, str struct_name,
                                     } else {
                                         ret_text.push_str(rscan.text);
                                     }
+                                } else {
+                                    // A tuple type such as `Optional<[i64, i64]>`.
+                                    append_node_tokens(rscan, &ret_text);
                                 }
                                 rscan = rscan.next_sibling;
                             }

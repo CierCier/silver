@@ -3205,6 +3205,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                         if (matches_arity && matches_arguments) {
                             String return_text = String.new();
                             SyntaxNode* signature = member;
+                            bool after_attribute = false;
                             while (signature != name) {
                                 if (signature.kind == NodeKind.Token
                                     && strcmp(signature.text, "pub") != 0
@@ -3212,7 +3213,12 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                                     && strcmp(signature.text, "extern") != 0
                                     && strcmp(signature.text, "#") != 0) {
                                     return_text.push_str(signature.text);
+                                } else if (signature.kind == NodeKind.Bracket && !after_attribute) {
+                                    // A tuple type such as `Optional<[K, V]>`.
+                                    append_node_tokens(signature, &return_text);
                                 }
+                                after_attribute = signature.kind == NodeKind.Token
+                                    && strcmp(signature.text, "#") == 0;
                                 signature = signature.next_sibling;
                             }
                             u32 return_type = strcmp(return_text.to_str(), "Self") == 0

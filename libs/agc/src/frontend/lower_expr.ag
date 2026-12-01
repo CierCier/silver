@@ -1895,6 +1895,17 @@ impl ExprLowerer {
             return true;
         }
         if (entry.kind == TypeKind.TypeParam) { return true; }
+        // A type parameter bound to a tuple, as in `(T*)0` inside `Vec<[K, V]>`.
+        if (entry.kind == TypeKind.Tuple) {
+            i64 i = 0;
+            while (i < entry.count) {
+                if (!self.is_valid_type(self.types.type_args.get(entry.inner + (u32)i))) {
+                    return false;
+                }
+                i += 1;
+            }
+            return entry.count > 0;
+        }
         if (entry.kind == TypeKind.Named) {
             str name = self.types.names.get(entry.name_id);
             if (strlen(name) == 0) { return false; }

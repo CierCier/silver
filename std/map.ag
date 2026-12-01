@@ -629,6 +629,56 @@ impl<K: Copy, V: Copy> HashMap<K, V> {
         it.idx = 0;
         return it;
     }
+
+    /// Borrows the map and yields copies of live entries as `[key, value]`
+    /// tuples, which destructure: `for [id, count] in freq.pairs() { }`.
+    HashMapPairs<K, V> pairs(&self) {
+        HashMapPairs<K, V> it;
+        it.keys = self.keys;
+        it.values = self.values;
+        it.ctrl = self.ctrl;
+        it.capacity = self.capacity;
+        it.idx = 0;
+        return it;
+    }
+}
+
+/// A borrowing iterator over the map's entries as `[K, V]` tuples (copies).
+/// Do not insert into or drop the map while iterating.
+struct HashMapPairs<K, V> {
+    K* keys;
+    V* values;
+    u8* ctrl;
+    i64 capacity;
+    i64 idx;
+}
+
+impl<K, V> Iterator for HashMapPairs<K, V> {
+    type Item = [K, V];
+    Optional<[K, V]> next(*self) {
+        if (self.ctrl == (u8*)0) {
+            return Optional<[K, V]>.none();
+        }
+        while (self.idx < self.capacity) {
+            u8 ctrl = self.ctrl[self.idx];
+            if (ctrl < (u8)0x80) {
+                K k = self.keys[self.idx];
+                V v = self.values[self.idx];
+                self.idx = self.idx + 1;
+                return Optional<[K, V]>.some([k, v]);
+            }
+            self.idx = self.idx + 1;
+        }
+        return Optional<[K, V]>.none();
+    }
+}
+
+impl<K, V> IntoIterator for HashMapPairs<K, V> {
+    type Item = [K, V];
+    type IntoIter = HashMapPairs<K, V>;
+    HashMapPairs<K, V> into_iter(self) {
+        return self;
+    }
 }
 
 impl<K, V: Copy> HashMap<K, V> {

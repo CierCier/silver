@@ -1,0 +1,71 @@
+// Counting with a map, then ranking: map entries as `[key, value]` tuples,
+// stable `sort_by_key` / `sort_by_keys` on Vec, and borrowed `line_slices()`.
+import std.test;
+import std.mem;
+import std.map;
+import std.iter;
+import std.string;
+
+i32 main() {
+    String text = String.from_str("7\n3\r\n5\n3\n9\n7\n3\n5\n3\n5\n11\n7\n");
+
+    HashMap<i64, i64> freq = HashMap<i64, i64>.new();
+    i64 lines = 0;
+    for line in text.line_slices() {
+        *freq.entry(line.parse_i64().unwrap()).or_insert(0) += 1;
+        lines += 1;
+    }
+    assert_eq_i64(12, lines, "line_slices yields every line, no empty last line");
+
+    i64 seen = 0;
+    i64 weighted = 0;
+    for [id, count] in freq.pairs() {
+        seen += 1;
+        weighted += id * count;
+    }
+    assert_eq_i64(5, seen, "pairs() visits every entry");
+    assert_eq_i64(7 * 3 + 3 * 4 + 5 * 3 + 9 + 11, weighted, "pairs() destructures into id and count");
+
+    // 5 and 7 both appear three times: the secondary key orders the tie.
+    Vec<[i64, i64]> ranked = freq.pairs().collect();
+    ranked.sort_by_keys((&p) => -p[1], (&p) => p[0]);
+    assert_eq_i64(3, ranked[0][0], "most frequent first");
+    assert_eq_i64(5, ranked[1][0], "tie on count broken by the smaller id");
+    assert_eq_i64(7, ranked[2][0], "then the larger id");
+    assert_eq_i64(105, ranked.iter().take(3).map((&p) => p[0]).product(),
+        "the three most frequent ids multiply to 3 * 5 * 7");
+
+    // sort_by_key is stable: equal keys keep their input order.
+    Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
+    for i in 0..20 {
+        rows.push([i, i % 3]);
+    }
+    rows.sort_by_key((&r) => r[1]);
+    i64 position = 0;
+    bool stable = true;
+    for [index, bucket] in rows.iter() {
+        if (position > 0) {
+            [i64, i64] before = rows[position - 1];
+            if (before[1] > bucket || (before[1] == bucket && before[0] > index)) {
+                stable = false;
+            }
+        }
+        position += 1;
+    }
+    assert_true(stable, "sort_by_key keeps equal keys in input order");
+    assert_eq_i64(0, rows[0][0], "bucket 0 starts with index 0");
+    assert_eq_i64(18, rows[6][0], "bucket 0 ends with index 18");
+    assert_eq_i64(1, rows[7][0], "bucket 1 starts with index 1");
+
+    Vec<i64> empty = Vec<i64>.new();
+    empty.sort_by_key((&x) => x);
+    assert_eq_i64(0, empty.len(), "sorting an empty Vec is a no-op");
+
+    rows.drop();
+    ranked.drop();
+    empty.drop();
+    freq.drop();
+    text.drop();
+    STDOUT.write_str("All map pairs and sort_by_key tests passed.\n");
+    return 0;
+}
