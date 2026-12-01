@@ -1904,14 +1904,8 @@ void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
             if (read != (Binding*)0 && read.span.start == holder.span.start) { return; }
         }
         // A field projection (`r = w.r;`) does not hand its loans to the
-        // holder, so the old loan is the only one tracking it: keep it. A
-        // method call (`s = w.as_slice();`) records its own loan.
-        if (value.token_kind == TokenKind.Dot
-            && !(v + 1 < leaves.len() && leaves.get(v + 1).token_kind == TokenKind.Identifier
-                 && leaves.get(v + 1).next_sibling != (SyntaxNode*)0
-                 && leaves.get(v + 1).next_sibling.kind == NodeKind.Parenthesized)) {
-            return;
-        }
+        // holder, so the old loan is the only one tracking it: keep it.
+        if (value.token_kind == TokenKind.Dot) { return; }
         v += 1;
     }
     if (v >= leaves.len()) { return; }
