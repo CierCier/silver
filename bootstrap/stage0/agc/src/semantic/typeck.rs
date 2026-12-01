@@ -6633,14 +6633,14 @@ impl TypeChecker {
             // alias.
             (
                 Type::Pointer {
-                    is_mutable: to_mut,
-                    is_volatile: to_vol,
-                    inner: to_inner,
-                },
-                Type::Pointer {
                     is_mutable: from_mut,
                     is_volatile: from_vol,
                     inner: from_inner,
+                },
+                Type::Pointer {
+                    is_mutable: to_mut,
+                    is_volatile: to_vol,
+                    inner: to_inner,
                 },
             ) if Self::is_byte_element(to_inner.as_ref())
                 && Self::is_byte_element(from_inner.as_ref()) =>
