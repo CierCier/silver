@@ -1,0 +1,20 @@
+// safety: compile-pass
+// `s = w.as_slice();` replaces the view of `v` with a view of `w`, so `v`
+// can grow afterwards (#155).
+import std.mem.vec;
+
+i64 f() {
+    Vec<i64> v = Vec<i64>.new();
+    Vec<i64> w = Vec<i64>.new();
+    v.push(1);
+    w.push(2);
+    [i64] s = v.as_slice();
+    s = w.as_slice();
+    v.push(3);
+    return s[0];
+}
+
+i32 main() {
+    f();
+    return 0;
+}
