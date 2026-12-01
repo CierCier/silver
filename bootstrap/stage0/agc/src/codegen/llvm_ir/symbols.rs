@@ -1871,12 +1871,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 for sig_ty in signature_types {
                     let sig_base = Self::named_base_name(&sig_ty);
                     let sig_owner = Self::mangled_name_for_type(&sig_ty);
+                    // The enum's own parameters map to the type's arguments
+                    // (`T` to `HashMapEntry<i64, i64>` in
+                    // `Optional<HashMapEntry<i64, i64>>`), not the impl's.
                     if sig_base != sig_owner
                         && (self.enum_variants.contains_key(&sig_base)
                             || self.enum_variant_payload_types.contains_key(&sig_base))
                         && !self.enum_variants.contains_key(&sig_owner)
+                        && let Some(named) = Self::extract_named_type_owned(&sig_ty)
+                        && let Some(args) = &named.generics
+                        && let Some(params) = self.struct_generics.get(&sig_base)
+                        && params.len() == args.len()
                     {
-                        self.register_monomorphized_enum(&sig_base, &sig_owner, &mapping)?;
+                        let enum_mapping = params
+                            .iter()
+                            .cloned()
+                            .zip(args.iter().cloned())
+                            .collect::<HashMap<_, _>>();
+                        self.register_monomorphized_enum(&sig_base, &sig_owner, &enum_mapping)?;
                     }
                 }
 
