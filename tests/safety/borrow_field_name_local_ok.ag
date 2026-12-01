@@ -1,0 +1,22 @@
+// safety: compile-pass
+//
+// A local named like a field: `bag.items` and `.items = v` name the field,
+// not the local `items`, so they do not extend its borrow of `bag`.
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; }
+
+i64 good(&mut Bag bag) {
+    &Vec<i64> items = &bag.items;
+    i64 first = items.get(0);
+    bag.items.push(first);
+    Bag other = { .items = Vec<i64>.new() };
+    other.items.push(bag.items.len());
+    return other.items.get(0);
+}
+
+i32 main() {
+    Bag b = { .items = Vec<i64>.new() };
+    b.items.push(1);
+    return (i32)good(&mut b) - 2;
+}

@@ -1725,7 +1725,8 @@ i64 last_use(Vec<SyntaxNode*>* leaves, i64 start, str holder) {
     i64 i = start;
     while (i < leaves.len()) {
         SyntaxNode* node = leaves.get(i);
-        if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)) {
+        if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)
+            && !borrow_is_member_name(node)) {
             i64 end = borrow_use_end(leaves, i);
             if (end > last) { last = end; }
         }
@@ -1745,6 +1746,7 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
         SyntaxNode* node = leaves.get(i);
         if (node.token_kind == TokenKind.Identifier
             && borrow_text_equals(node.text, holder.name)
+            && !borrow_is_member_name(node)
             && visible_binding(bindings, holder.name, node) == holder) {
             // An earlier whole-argument use (`g(r, use(r), v.pop())`) can
             // outlast a later one nested inside the same call.
@@ -1756,9 +1758,16 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
     return last;
 }
 
+/// True when identifier `node` is a member name, as `items` in `bag.items`
+/// or `.items = v` in an initializer: it never names a local.
+bool borrow_is_member_name(SyntaxNode* node) {
+    return scoped_is_token(binding_previous_sibling(node), TokenKind.Dot);
+}
+
 /// Returns true when `node` uses the loan's holder binding.
 bool borrow_is_holder_use(Vec<Binding>* bindings, Loan* loan, SyntaxNode* node) {
-    if (loan.holder_binding_start <= 0 || node.token_kind != TokenKind.Identifier) {
+    if (loan.holder_binding_start <= 0 || node.token_kind != TokenKind.Identifier
+        || borrow_is_member_name(node)) {
         return false;
     }
     Binding* visible = visible_binding(bindings, node.text, node);
@@ -2646,6 +2655,19 @@ u32 borrow_inferred_let_type(SymbolTable* symbols, Vec<Binding>* bindings,
 }
 
 /// Returns the receiver type name of a method call on a local.
+/// The impl target name when `binding` is the `self` parameter of an impl
+/// method, else "".
+str borrow_self_impl_type(Binding* binding) {
+    if (binding == (Binding*)0 || binding.kind != BindingKind.Parameter
+        || !borrow_text_equals(binding.name, "self")) {
+        return "";
+    }
+    SyntaxNode* scope = binding.name_node;
+    while (scope != (SyntaxNode*)0 && scope.kind != NodeKind.Impl) { scope = scope.parent; }
+    SyntaxNode* target = scope == (SyntaxNode*)0 ? (SyntaxNode*)0 : impl_target_identifier(scope);
+    return target == (SyntaxNode*)0 ? "" : target.text;
+}
+
 str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
                                Vec<Binding>* bindings, Binding* visible, str receiver,
                                Vec<SyntaxNode*>* leaves,
@@ -2664,6 +2686,12 @@ str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
     if (strlen(alias_target) > 0) {
         receiver_type = alias_target;
         receiver_type_id = symbols.types.parse_type_name(receiver_type);
+    }
+    // A method's `self` has the type its impl names.
+    str self_type = borrow_self_impl_type(visible);
+    if (strlen(self_type) > 0) {
+        if (method_index == receiver_root + 2) { return self_type; }
+        receiver_type_id = symbols.types.parse_type_name(self_type);
     }
     i64 part = receiver_root + 1;
     while (part < method_index - 1) {
@@ -3177,22 +3205,6 @@ bool borrow_argument_is_borrowed(SyntaxNode* root, SymbolTable* symbols, str rec
         item = item.next_sibling;
     }
     return matched;
-}
-
-/// True when a `launch` or a lock block's guard appears under `node`: the
-/// task and lock-guard loans a method body needs checked.
-bool borrow_has_task_or_lock(SyntaxNode* node) {
-    if (scoped_is_token(node, TokenKind.Launch)
-        || (node.kind == NodeKind.Token && node.token_kind == TokenKind.Identifier
-            && sugar_is_lock_guard(node.text))) {
-        return true;
-    }
-    SyntaxNode* child = node.first_child;
-    while (child != (SyntaxNode*)0) {
-        if (borrow_has_task_or_lock(child)) { return true; }
-        child = child.next_sibling;
-    }
-    return false;
 }
 
 /// Returns the last leaf (through `borrow_use_end`) where the holder of
@@ -4200,6 +4212,45 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
 
 /// Runs the borrow and escape checks on every cfg-active function. Returns
 /// false when any error was reported.
+/// Like `collect_method_bodies`, but leaves out methods whose `#[cfg(...)]`
+/// attribute is false for this target, as the type checker does.
+void borrow_collect_active_methods(SyntaxNode* item, CfgSet* cfg, Vec<SyntaxNode*>* out) {
+    SyntaxNode* block = item.first_child;
+    while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
+        block = block.next_sibling;
+    }
+    SyntaxNode* parameters = (SyntaxNode*)0;
+    bool active = true;
+    SyntaxNode* previous = (SyntaxNode*)0;
+    SyntaxNode* member = block == (SyntaxNode*)0 ? (SyntaxNode*)0 : block.first_child;
+    while (member != (SyntaxNode*)0) {
+        if (member.kind == NodeKind.Bracket && parameters == (SyntaxNode*)0
+            && previous != (SyntaxNode*)0 && cfg_node_text(previous, "#")) {
+            SyntaxNode* key = member.first_child;
+            if (key != (SyntaxNode*)0 && cfg_node_text(key, "cfg")
+                && key.next_sibling != (SyntaxNode*)0
+                && key.next_sibling.kind == NodeKind.Parenthesized) {
+                bool malformed = false;
+                cfg_eval_args(key.next_sibling, cfg, &active, &malformed);
+            }
+        } else if (member.kind == NodeKind.Parenthesized) {
+            parameters = member;
+        } else if (scoped_is_token(member, TokenKind.Semicolon)) {
+            parameters = (SyntaxNode*)0;
+            active = true;
+        } else if (member.kind == NodeKind.Block) {
+            if (parameters != (SyntaxNode*)0 && active) {
+                out.push(parameters);
+                out.push(member);
+            }
+            parameters = (SyntaxNode*)0;
+            active = true;
+        }
+        previous = member;
+        member = member.next_sibling;
+    }
+}
+
 bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagnostics, CfgSet* cfg) {
     bool ok = true;
     Vec<SyntaxNode*> items = Vec<SyntaxNode*>.new();
@@ -4232,20 +4283,16 @@ bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagno
                 ok = false;
             }
         } else if (item.kind == NodeKind.Impl || item.kind == NodeKind.Trait) {
-            // Methods are not borrow-checked yet, except for the task and
-            // lock-guard loans of a method that launches or locks.
             Vec<SyntaxNode*> methods = Vec<SyntaxNode*>.new();
-            collect_method_bodies(item, &methods);
+            borrow_collect_active_methods(item, cfg, &methods);
             i64 m = 0;
             while (m + 1 < methods.len()) {
-                if (borrow_has_task_or_lock(methods.get(m + 1))) {
-                    BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
-                    scan_borrows(&analyzer, tree, symbols, (SyntaxNode*)0, methods.get(m),
-                        methods.get(m + 1), cfg, &receiver_table, &return_origins,
-                        &return_statuses);
-                    if (analyzer.failed) {
-                        ok = false;
-                    }
+                BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
+                scan_borrows(&analyzer, tree, symbols, (SyntaxNode*)0, methods.get(m),
+                    methods.get(m + 1), cfg, &receiver_table, &return_origins,
+                    &return_statuses);
+                if (analyzer.failed) {
+                    ok = false;
                 }
                 m += 2;
             }

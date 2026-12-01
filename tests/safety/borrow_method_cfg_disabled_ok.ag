@@ -1,0 +1,25 @@
+// safety: compile-pass
+//
+// A method disabled by `#[cfg(...)]` is not borrow-checked, the same as the
+// type checker skips it (#114). Enabled, its body would conflict.
+import std.mem.vec;
+
+struct C { i64 n; }
+
+impl C {
+    #[cfg(os.unknown_os)]
+    i64 run(&self) {
+        Vec<i64> v = Vec<i64>.new();
+        v.push(1);
+        &Vec<i64> view = &v;
+        v.push(2);
+        return view.get(0);
+    }
+
+    i64 ok(&self) { return self.n; }
+}
+
+i32 main() {
+    C c = { .n = 0 };
+    return (i32)c.ok();
+}
