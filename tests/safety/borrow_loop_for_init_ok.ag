@@ -1,0 +1,13 @@
+// safety: compile-pass
+// The init clause of `for (init; cond; step)` runs once before the loop, so
+// a reference read only there is dead inside the body (#113 follow-up).
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    i64 a = 1;
+    &i64 r = &a;
+    for (i64 i = use(r); i < 3; i = i + 1) {
+        a = 2;
+    }
+    return 0;
+}

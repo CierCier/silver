@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot assign to 'a' because it is borrowed
+//
+// Pairs with borrow_loop_for_init_ok: the condition of a C-style `for` runs
+// again after every iteration, so a reference it reads stays borrowed in the
+// body.
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    i64 a = 1;
+    &i64 r = &a;
+    for (i64 i = 0; i < use(r); i = i + 1) {
+        a = 2;
+    }
+    return 0;
+}

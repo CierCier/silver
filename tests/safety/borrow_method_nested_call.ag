@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// `v.get(...)` borrows `v` for the whole call. The nested call `zero()` in
+// its arguments must not end that borrow, so `grow(&mut v)` still conflicts.
+import std.mem.vec;
+
+i64 zero() { return 0; }
+i64 grow(&mut Vec<i64> v) { v.push(1); return 0; }
+i64 pick(i64 a, i64 _b) { return a; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 b = v.get(pick(zero(), grow(&mut v)));
+    return b;
+}
