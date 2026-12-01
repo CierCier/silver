@@ -13,6 +13,8 @@ is no garbage collector.
 
 [![CI](https://github.com/CierCier/silver/actions/workflows/ci.yml/badge.svg)](https://github.com/CierCier/silver/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
+[![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/CierCier/silver?utm_source=oss&utm_medium=github&utm_campaign=CierCier%2Fsilver&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai)
 
 > **Status: v0.3.0, pre-1.0.** The language and standard library still change.
 > Read [How Silver compares](#how-silver-compares) and
@@ -357,6 +359,15 @@ features; separate compiler unit, parity, and self-host test suites are retired.
 - [Standard library protocols](docs/standards/README.md)
 - [Contributing](CONTRIBUTING.md)
 - [Agent working guide](AGENTS.md)
+
+## Thanks to
+
+Silver builds on other people's work. Thank you to:
+
+- [LLVM](https://llvm.org), the backend for both compilers
+- [Rust](https://www.rust-lang.org) and [Zig](https://ziglang.org), whose
+  ownership, `Send`/`Sync`, `defer`, and allocator designs shaped Silver
+- [Go](https://go.dev), whose `net/http` cookie model `std.net.cookie` follows
 
 ## License
 
