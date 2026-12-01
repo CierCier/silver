@@ -224,6 +224,9 @@ const i32* p_const; // raw pointer to const i32 (read-only target)
 i32** pp_mut;       // double raw pointer
 ```
 
+A leading `const` on a pointer qualifies the pointee, not the binding: a
+`const i32*` local can be reassigned to point elsewhere.
+
 Pointer and reference field access auto-derefs: `p.x` is equivalent to `*(p).x`.
 
 Prefer `&T`/`&mut T` whenever the callee borrows caller-owned data; reserve

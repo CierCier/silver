@@ -593,6 +593,20 @@ impl PRT_Parser {
         }
     }
 
+    /// Route a local's leading `const` onto the innermost pointee when the
+    /// declared type is a pointer (`const T*` = pointer to const T, as for
+    /// parameters and fields). Returns true when consumed by the type; the
+    /// binding then stays mutable. Non-pointer types keep a const binding.
+    fn route_const_to_pointee(ty: &mut ast::Type) -> bool {
+        let ast::TypeKind::Pointer(pointer) = ty.kind.as_mut() else {
+            return false;
+        };
+        if !Self::route_const_to_pointee(&mut pointer.inner) {
+            pointer.is_mutable = false;
+        }
+        true
+    }
+
     /// Consume a run of declaration qualifiers (static, volatile, const), each at
     /// most once, in any order. Returns the new cursor and collected flags.
     /// Always returns Some((cursor, flags)) — flags are all-false when the first
@@ -2146,6 +2160,8 @@ impl PRT_Parser {
             if is_volatile && self.route_volatile_to_pointee(&mut declarator.ty) {
                 is_volatile = false;
             }
+            let is_const =
+                qualifiers.is_const && !Self::route_const_to_pointee(&mut declarator.ty);
             statements.push(ast::Statement {
                 kind: ast::StatementKind::Let(ast::LetStatement {
                     pattern: ast::Pattern {
@@ -2154,7 +2170,7 @@ impl PRT_Parser {
                     },
                     type_annotation: Some(declarator.ty),
                     initializer: declarator.initializer,
-                    is_mutable: !qualifiers.is_const,
+                    is_mutable: !is_const,
                     is_static: qualifiers.is_static,
                     is_volatile,
                 }),
