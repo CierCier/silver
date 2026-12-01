@@ -95,16 +95,30 @@ bool unsafety_is_function(TypeTable* types, u32 type_id) {
     return types.get(type_id).kind == TypeKind.Function;
 }
 
-/// True for the method receiver `self`, which method syntax always hands a
-/// live place, and for compiler-generated locals (`__lock_*`, lowered
-/// sugar), whose pointers the compiler made itself: reaching through either
-/// is safe.
-bool unsafety_is_self(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
+/// True for the pointer locals a `lock` block lowers to (`__lock_N__name`,
+/// see `sync_sugar.ag`): the compiler made them from a live `shared` value.
+bool unsafety_is_lock_local(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
     if (expr_id == 0) { return false; }
     AstExpr* expr = pool.get_expr(expr_id);
     if (expr.kind != ExprKind.Var) { return false; }
     str name = symbols.names.get(expr.aux);
-    return strcmp(name, "self") == 0 || (strlen(name) > 2 && name[0] == (u8)'_' && name[1] == (u8)'_');
+    str prefix = "__lock_";
+    i64 i = 0;
+    while (i < 7) {
+        if (name[i] != prefix[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+/// True for the method receiver `self`, which method syntax always hands a
+/// live place (so a deref or field access through it is safe, but indexing
+/// past it is not), and for lock-block pointer locals.
+bool unsafety_is_self(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
+    if (unsafety_is_lock_local(pool, symbols, expr_id)) { return true; }
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    return expr.kind == ExprKind.Var && strcmp(symbols.names.get(expr.aux), "self") == 0;
 }
 
 /// True for the integer literal zero: `(T*)0` is a null pointer, which is
@@ -128,10 +142,10 @@ bool unsafety_is_zero_literal(AstPool* pool, SymbolTable* symbols, u32 expr_id) 
     return true;
 }
 
-/// True for one-byte element types, which C-style string code reinterprets
-/// freely (`u8*` and `char*` read the same bytes).
+/// True for the one-byte element types `u8` and `i8`, which byte code
+/// reinterprets freely (`char` is 32-bit and is not one of them).
 bool unsafety_is_byte(u32 type_id) {
-    return type_id == TYPE_U8 || type_id == TYPE_I8 || type_id == TYPE_CHAR;
+    return type_id == TYPE_U8 || type_id == TYPE_I8;
 }
 
 /// Records the cast `(to)expr` when it forges or reinterprets a pointer.
@@ -201,6 +215,8 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
     u32 inner1 = expr.inner1;
     u32 aux = expr.aux;
     Span span = expr.span;
+    // A disabled `@assert` emits neither operand.
+    if (kind == ExprKind.Assert && aux == 0) { return; }
     if (kind == ExprKind.Unary) {
         u32 operand = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
         if (aux == (u32)TokenKind.Star && unsafety_is_raw_pointer(types, operand)
@@ -216,7 +232,7 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
         unsafety_scan_expr(pool, types, symbols, root, inner0);
     } else if (kind == ExprKind.Index || kind == ExprKind.Slice) {
         u32 target = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
-        if (unsafety_is_raw_pointer(types, target) && !unsafety_is_self(pool, symbols, inner0)) {
+        if (unsafety_is_raw_pointer(types, target) && !unsafety_is_lock_local(pool, symbols, inner0)) {
             unsafety_record(pool, kind == ExprKind.Index ? UnsafeOp.RawIndex : UnsafeOp.RawSlice,
                             span, target, 0, 0);
         }

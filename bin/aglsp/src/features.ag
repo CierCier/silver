@@ -325,24 +325,13 @@ i64 call_end_token(Document* doc, i64 open, Vec<i64>* opens) {
     return doc.analysis.tokens.len() - 1;
 }
 
-/// True when `offset` starts a token of the document's current text. A
-/// boundary from a check of older text is drawn only where it still lands
-/// on a token start, so an edit never puts the hint inside a word.
-bool offset_starts_token(Document* doc, i64 offset) {
-    i64 low = 0; i64 high = doc.analysis.tokens.len();
-    while (low < high) {
-        i64 middle = (low + high) / 2;
-        i64 at = doc.analysis.tokens.get(middle).span.start;
-        if (at == offset) { return true; }
-        if (at < offset) { low = middle + 1; } else { high = middle; }
-    }
-    return false;
-}
-
 /// Appends an `unsafe` hint for each inferred unsafe boundary (#118) in
 /// `[start, end]`: Silver has no `unsafe` keyword, so the server shows where
 /// one would sit. Entries are `offset,count,name;` (see `encode_unsafe_hints`).
+/// Boundaries belong to the text that was checked, so none is drawn while an
+/// edit waits for its check: an old offset could name another function.
 void append_unsafe_hints(Document* doc, i64 start, i64 end, String* out, bool* first) {
+    if (doc.diagnostics_dirty) { return; }
     str text = doc.unsafe_hints.to_str(); i64 length = doc.unsafe_hints.len(); i64 i = 0;
     while (i < length) {
         i64 offset = 0; i64 count = 0;
@@ -354,8 +343,7 @@ void append_unsafe_hints(Document* doc, i64 start, i64 end, String* out, bool* f
         while (i < length && text[i] != (u8)';') { i += 1; }
         String name = doc.unsafe_hints.substr(name_start, i - name_start);
         i += 1;
-        if (start <= offset && offset <= end && offset <= doc.text.len()
-            && (!doc.diagnostics_dirty || offset_starts_token(doc, offset))) {
+        if (start <= offset && offset <= end && offset <= doc.text.len()) {
             if (!*first) { out.push(','); } *first = false;
             out.push_str("{\"position\":"); append_position(out, doc.position(offset));
             out.push_str(",\"label\":\"unsafe\",\"paddingRight\":true,\"tooltip\":\"Inferred unsafe boundary: ");

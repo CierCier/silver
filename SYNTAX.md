@@ -244,7 +244,7 @@ unsafe:
 | --- | --- |
 | Dereferencing a raw pointer | `*p` |
 | Field access through a raw pointer | `p.x` with `p: T*` |
-| Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a..b]` |
+| Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a:b]` |
 | Pointer arithmetic | `p + n`, `p - n`, `p - q` |
 | Casting an integer to a pointer | `(T*)address` |
 | Casting a pointer to a different pointee | `(f64*)bits` with `bits: i64*` |
@@ -255,8 +255,8 @@ unsafe:
 
 Making, passing, returning, storing and comparing pointers is safe, and so
 are `&x`, null checks, the null pointer `(T*)0`, casts to `void*`, adding or
-dropping `const`, reinterpreting between one-byte types (`u8*`, `i8*`,
-`char*`) and casts from a pointer to an integer. Fields reached through the
+dropping `const`, reinterpreting between the one-byte types `u8*` and `i8*`,
+and casts from a pointer to an integer. Fields reached through the
 method receiver `self` are safe: method syntax always hands it a live place.
 
 ```silver
@@ -272,9 +272,10 @@ keyword would sit. Unsafety does not yet propagate to callers: calling a
 boundary function is safe (#166 tracks inferring "unsafe to call").
 
 Like the other lints, the warnings cover the file being built or checked
-(and the file open in the editor), not its imports. `-Wno-unsafe` turns them
-off, `-Wunsafe` or `-Wall` turns them back on, and `-Werror` makes them
-errors. Stage1 infers unsafety; stage0 does not.
+(and the file open in the editor), not its imports. For `agc build` and
+`agc check`, `-Wno-unsafe` turns them off, `-Wunsafe` or `-Wall` turns them
+back on, and `-Werror` makes them errors. The language server always shows
+them. Stage1 infers unsafety; stage0 does not.
 
 ### Arrays, tuples, and slices
 
