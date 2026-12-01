@@ -10,6 +10,7 @@ import std.error;
 import std.io;
 import std.io.file;
 import std.mem.memory;
+import std.mem.vec;
 import std.net.inet;
 import std.net.socket;
 import std.net.tcp;
@@ -277,13 +278,14 @@ void test_eventfd_concurrent_dup_close() {
             @assert(dups[i] >= 0);
         }
         efd.close();
-        Task<void> closers[16];
+        Vec<Task<void>> closers = Vec<Task<void>>.new();
         for (i64 i = 0; i < 16; i = i + 1) {
-            closers[i] = launch close_descriptor(dups[i]);
+            closers.push(launch close_descriptor(dups[i]));
         }
-        for (i64 i = 0; i < 16; i = i + 1) {
-            wait closers[i];
+        while (closers.len() > 0) {
+            wait closers.pop();
         }
+        closers.drop();
     }
     // Every descriptor came back: a new eventfd still works.
     EventFd after = EventFd.new(0, true).unwrap();
