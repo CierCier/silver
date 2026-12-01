@@ -496,14 +496,21 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
             // RHS transfers ownership to the target; the source stays
             // readable but no longer drops.
             llvm_clear_copy_source(ctx, stmt.inner1);
-            if (target_place.borrowed && target_place.node != (LLVMOpaqueValue*)0) {
+            // A computed array index names its element only through the
+            // runtime owner node, like a borrowed place does.
+            bool node_tracked = target_place.node != (LLVMOpaqueValue*)0
+                && (target_place.borrowed
+                    || (!target_place.raw
+                        && llvm_value_transfers_ownership(ctx, target_type)
+                        && llvm_place_has_computed_array_index(ctx, stmt.inner0)));
+            if (node_tracked) {
                 llvm_reference_update(ctx, target_place, stmt.span, BorrowedTransition.Cleanup);
             } else { llvm_emit_assign_predrop(ctx, stmt.inner0, stmt.inner1); }
             LLVMOpaqueValue* store = LLVMBuildStore(ctx.builder, val, target_ptr);
             if (llvm_expr_may_be_unaligned(ctx, stmt.inner0)) {
                 LLVMSetAlignment(store, 1);
             }
-            if (target_place.borrowed && target_place.node != (LLVMOpaqueValue*)0) {
+            if (node_tracked) {
                 llvm_reference_update(ctx, target_place, stmt.span, BorrowedTransition.Initialize);
             } else { llvm_mark_assign_live(ctx, stmt.inner0); }
             if (target_expr.kind == ExprKind.Var) {
