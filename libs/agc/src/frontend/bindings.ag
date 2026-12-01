@@ -784,8 +784,17 @@ void collect_function_bindings(SyntaxNode* function, Vec<Binding>* bindings) {
 SyntaxNode* binding_visibility_scope(Binding* binding) {
     SyntaxNode* scope = binding.name_node;
     if (binding.kind == BindingKind.Parameter) {
+        SyntaxNode* list = (SyntaxNode*)0;
         while (scope != (SyntaxNode*)0 && scope.kind != NodeKind.Function) {
+            if (scope.kind == NodeKind.Parenthesized) { list = scope; }
             scope = scope.parent;
+        }
+        // An impl or trait method has no Function node: its parameters are
+        // visible in the body block that follows the parameter list.
+        if (scope == (SyntaxNode*)0 && list != (SyntaxNode*)0
+            && list.next_sibling != (SyntaxNode*)0
+            && list.next_sibling.kind == NodeKind.Block) {
+            return list.next_sibling;
         }
         return scope;
     }

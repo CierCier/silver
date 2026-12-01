@@ -1,0 +1,32 @@
+// safety: compile-pass
+//
+// Method parameters, `self` included, resolve to their declared types (#114):
+// `self.peek()` is Bag's shared `peek`, not Other's `&mut self` one, so the
+// shared borrow `view` stays valid across it.
+import std.mem.vec;
+
+struct Other { i64 n; }
+
+impl Other {
+    i64 peek(&mut self) { self.n += 1; return self.n; }
+}
+
+struct Bag { Vec<i64> items; }
+
+impl Bag {
+    i64 peek(&self) { return self.items.len(); }
+
+    i64 sum(&self, &Bag other) {
+        &Vec<i64> view = &self.items;
+        i64 n = self.peek() + other.peek();
+        return n + view.get(0);
+    }
+}
+
+i32 main() {
+    Bag b = { .items = Vec<i64>.new() };
+    b.items.push(1);
+    Other o = { .n = 0 };
+    o.peek();
+    return (i32)b.sum(&b) - 3;
+}

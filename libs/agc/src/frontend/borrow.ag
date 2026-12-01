@@ -2655,6 +2655,19 @@ u32 borrow_inferred_let_type(SymbolTable* symbols, Vec<Binding>* bindings,
 }
 
 /// Returns the receiver type name of a method call on a local.
+/// The impl target name when `binding` is the `self` parameter of an impl
+/// method, else "".
+str borrow_self_impl_type(Binding* binding) {
+    if (binding == (Binding*)0 || binding.kind != BindingKind.Parameter
+        || !borrow_text_equals(binding.name, "self")) {
+        return "";
+    }
+    SyntaxNode* scope = binding.name_node;
+    while (scope != (SyntaxNode*)0 && scope.kind != NodeKind.Impl) { scope = scope.parent; }
+    SyntaxNode* target = scope == (SyntaxNode*)0 ? (SyntaxNode*)0 : impl_target_identifier(scope);
+    return target == (SyntaxNode*)0 ? "" : target.text;
+}
+
 str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
                                Vec<Binding>* bindings, Binding* visible, str receiver,
                                Vec<SyntaxNode*>* leaves,
@@ -2673,6 +2686,12 @@ str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
     if (strlen(alias_target) > 0) {
         receiver_type = alias_target;
         receiver_type_id = symbols.types.parse_type_name(receiver_type);
+    }
+    // A method's `self` has the type its impl names.
+    str self_type = borrow_self_impl_type(visible);
+    if (strlen(self_type) > 0) {
+        if (method_index == receiver_root + 2) { return self_type; }
+        receiver_type_id = symbols.types.parse_type_name(self_type);
     }
     i64 part = receiver_root + 1;
     while (part < method_index - 1) {
@@ -4193,6 +4212,45 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
 
 /// Runs the borrow and escape checks on every cfg-active function. Returns
 /// false when any error was reported.
+/// Like `collect_method_bodies`, but leaves out methods whose `#[cfg(...)]`
+/// attribute is false for this target, as the type checker does.
+void borrow_collect_active_methods(SyntaxNode* item, CfgSet* cfg, Vec<SyntaxNode*>* out) {
+    SyntaxNode* block = item.first_child;
+    while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
+        block = block.next_sibling;
+    }
+    SyntaxNode* parameters = (SyntaxNode*)0;
+    bool active = true;
+    SyntaxNode* previous = (SyntaxNode*)0;
+    SyntaxNode* member = block == (SyntaxNode*)0 ? (SyntaxNode*)0 : block.first_child;
+    while (member != (SyntaxNode*)0) {
+        if (member.kind == NodeKind.Bracket && parameters == (SyntaxNode*)0
+            && previous != (SyntaxNode*)0 && cfg_node_text(previous, "#")) {
+            SyntaxNode* key = member.first_child;
+            if (key != (SyntaxNode*)0 && cfg_node_text(key, "cfg")
+                && key.next_sibling != (SyntaxNode*)0
+                && key.next_sibling.kind == NodeKind.Parenthesized) {
+                bool malformed = false;
+                cfg_eval_args(key.next_sibling, cfg, &active, &malformed);
+            }
+        } else if (member.kind == NodeKind.Parenthesized) {
+            parameters = member;
+        } else if (scoped_is_token(member, TokenKind.Semicolon)) {
+            parameters = (SyntaxNode*)0;
+            active = true;
+        } else if (member.kind == NodeKind.Block) {
+            if (parameters != (SyntaxNode*)0 && active) {
+                out.push(parameters);
+                out.push(member);
+            }
+            parameters = (SyntaxNode*)0;
+            active = true;
+        }
+        previous = member;
+        member = member.next_sibling;
+    }
+}
+
 bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagnostics, CfgSet* cfg) {
     bool ok = true;
     Vec<SyntaxNode*> items = Vec<SyntaxNode*>.new();
@@ -4226,7 +4284,7 @@ bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagno
             }
         } else if (item.kind == NodeKind.Impl || item.kind == NodeKind.Trait) {
             Vec<SyntaxNode*> methods = Vec<SyntaxNode*>.new();
-            collect_method_bodies(item, &methods);
+            borrow_collect_active_methods(item, cfg, &methods);
             i64 m = 0;
             while (m + 1 < methods.len()) {
                 BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);

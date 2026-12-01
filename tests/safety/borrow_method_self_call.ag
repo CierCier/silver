@@ -1,0 +1,28 @@
+// safety: compile-fail
+// error: cannot borrow 'self' as mutable because it is already borrowed as shared
+//
+// `self` in a method has its impl's type (#114): `self.bump()` is M's
+// `&mut self` method, which conflicts with the shared `&self.value` that
+// the same call still holds. `A.run` below calls a shared `bump` of the same
+// name and is accepted.
+struct A { i64 value; }
+struct M { i64 value; }
+
+i64 consume(&i64 v, i64 x) { return *v + x; }
+
+impl A {
+    i64 bump(&self) { return self.value; }
+    i64 run(&self) { return consume(&self.value, self.bump()); }
+}
+
+impl M {
+    i64 bump(&mut self) { self.value += 1; return self.value; }
+    i64 bad(&mut self) { return consume(&self.value, self.bump()); }
+}
+
+i32 main() {
+    A a = { .value = 1 };
+    M m = { .value = 0 };
+    i64 x = a.run();
+    return (i32)(x + m.bad());
+}
