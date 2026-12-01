@@ -266,7 +266,7 @@ Optional<String> file_uri_to_path(str uri) {
             return Optional<String>.none();
         }
         i64 k = 0;
-        const u8* want = (const u8*)"localhost";
+        str want = "localhost";
         while (k < 9) {
             if (bytes[host_start + k] != want[k]) {
                 return Optional<String>.none();
