@@ -314,6 +314,33 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
+    /// Evaluates a loop condition in a temporary scope of its own. A
+    /// call-result temporary built by the condition, such as the one behind
+    /// `peek(&mk(i))`, drops before the branch, so each iteration drops its
+    /// own temporary instead of the enclosing block dropping only the last.
+    fn emit_loop_condition(
+        &mut self,
+        condition: &ast::Expression,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        self.push_scope();
+        let cond_bool = self
+            .emit_expression_value(condition)
+            .and_then(|value| self.emit_as_bool(&value, &condition.span))
+            .and_then(|cond_bool| self.end_temporary_scope().map(|()| cond_bool));
+        self.pop_scope();
+        cond_bool
+    }
+
+    /// Runs the drops of the innermost scope where control falls through.
+    fn end_temporary_scope(&mut self) -> CodegenResult<()> {
+        let terminated = self
+            .builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_terminator())
+            .is_some();
+        if terminated { Ok(()) } else { self.emit_defers(1) }
+    }
+
     pub(crate) fn emit_while_statement(
         &mut self,
         condition: &ast::Expression,
@@ -332,8 +359,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|e| CodegenError::new(format!("failed to enter while condition: {e}")))?;
 
         self.builder.position_at_end(cond_bb);
-        let cond_value = self.emit_expression_value(condition)?;
-        let cond_bool = self.emit_as_bool(&cond_value, &condition.span)?;
+        let cond_bool = self.emit_loop_condition(condition)?;
         self.builder
             .build_conditional_branch(cond_bool, body_bb, end_bb)
             .map_err(|e| CodegenError::new(format!("failed while condition branch: {e}")))?;
@@ -385,8 +411,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|e| CodegenError::new(format!("failed to enter for condition: {e}")))?;
 
         self.builder.position_at_end(cond_bb);
-        let cond_value = self.emit_expression_value(condition)?;
-        let cond_bool = self.emit_as_bool(&cond_value, &condition.span)?;
+        let cond_bool = self.emit_loop_condition(condition)?;
         self.builder
             .build_conditional_branch(cond_bool, body_bb, end_bb)
             .map_err(|e| CodegenError::new(format!("failed for condition branch: {e}")))?;
@@ -408,7 +433,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         self.builder.position_at_end(incr_bb);
-        let _ = self.emit_expression_value(increment)?;
+        self.push_scope();
+        // The increment's temporaries drop each iteration, like the condition's.
+        let increment_emitted = self
+            .emit_expression_value(increment)
+            .and_then(|_| self.end_temporary_scope());
+        self.pop_scope();
+        increment_emitted?;
         let incr_terminated = self
             .builder
             .get_insert_block()

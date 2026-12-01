@@ -412,12 +412,51 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect()
     }
 
+    /// The return type of the overload a call resolves to, when the callee
+    /// names an overload set. `None` leaves the caller's own lookup, which
+    /// reads the first signature under the name, to the unambiguous cases.
+    /// A borrowed call result (`&make(1, 2)`) is spilled with this type, so
+    /// it must be the overload the call itself emits. Selecting a method
+    /// overload may declare it in the module; it emits no instructions.
+    fn overloaded_call_return_type(&mut self, expr: &ast::Expression) -> Option<Option<ast::Type>> {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { function, arguments } => {
+                let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
+                    return None;
+                };
+                if self.source_function_symbols.get(&ident.name).is_none_or(|set| set.len() < 2) {
+                    return None;
+                }
+                let symbol = self.resolve_free_function_symbol(&ident.name, arguments).ok()?;
+                self.signature_for_name(&symbol).map(|sig| sig.return_type)
+            }
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                let owners = self.receiver_owner_candidates(receiver);
+                let overloads: usize = owners
+                    .iter()
+                    .map(|owner| self.overloaded_method_candidates(owner, &method.name).len())
+                    .sum();
+                if overloads < 2 {
+                    return None;
+                }
+                let (symbol, _) = self.select_method_overload(receiver, method, arguments).ok()??;
+                self.signature_for_name(&symbol).map(|sig| sig.return_type)
+            }
+            _ => None,
+        }
+    }
+
     /// Pure (side-effect-free) type of an argument expression, used to match
     /// overload candidates. Covers identifiers, literals, casts, references,
     /// and call/method-call return types; avoids `resolve_lvalue_ptr`, which
     /// emits IR for field/index/deref addresses.
     pub(crate) fn resolve_argument_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+                if let Some(return_type) = self.overloaded_call_return_type(expr) =>
+            {
+                return_type
+            }
             ast::ExpressionKind::TypeName(ty) => Some(ty.clone()),
             ast::ExpressionKind::Identifier(identifier) => self.lookup_value_type(&identifier.name),
             ast::ExpressionKind::Cast { target_type, .. } => Some((**target_type).clone()),
@@ -1942,6 +1981,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn resolve_receiver_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. }
+                if let Some(return_type) = self.overloaded_call_return_type(expr) =>
+            {
+                return_type
+            }
             ast::ExpressionKind::TypeName(ty) => Some(ty.clone()),
             ast::ExpressionKind::Identifier(identifier) => self.lookup_value_type(&identifier.name),
             // Lambda lowering wraps owned capture reads in `move`.
