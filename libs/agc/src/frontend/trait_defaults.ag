@@ -514,14 +514,11 @@ void trait_defaults_copy(NodePool* pool, SyntaxNode* impl_item, SyntaxNode* trai
                 if (params.len() > 0) {
                     SyntaxNode* copy = tail == (SyntaxNode*)0
                         ? impl_block.first_child : tail.next_sibling;
+                    // The trait's own list names the same parameters, and
+                    // stays put when a retained `where` clause separates the
+                    // copy's list from its body.
                     Vec<str> parameters = Vec<str>.new();
-                    SyntaxNode* list = copy;
-                    while (list != (SyntaxNode*)0 && list.next_sibling != impl_block.last_child) {
-                        list = list.next_sibling;
-                    }
-                    if (list != (SyntaxNode*)0 && list.kind == NodeKind.Parenthesized) {
-                        trait_defaults_parameter_names(list, &parameters);
-                    }
+                    trait_defaults_parameter_names(cursor, &parameters);
                     Vec<Binding> locals = Vec<Binding>.new();
                     collect_block_bindings(impl_block.last_child, &locals);
                     trait_defaults_substitute(pool, impl_block, copy, &params, &args, &locals,

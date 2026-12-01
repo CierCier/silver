@@ -67,6 +67,22 @@ Vec<i64> numbers(i64 n) {
     return v;
 }
 
+// Bounds that fix an iterator's item type: `Item = i64` must match the
+// argument's items, and `Item = Vec<T>` infers `T` from them.
+struct Tally {
+    i64 base;
+}
+
+impl Tally {
+    i64 total<O: Iterator<Item = i64>>(*self, O it) {
+        return self.base + it.sum();
+    }
+
+    i64 count_vectors<O: Iterator<Item = Vec<T>>, T>(*self, O it) {
+        return it.count();
+    }
+}
+
 i32 main() {
     STDOUT.write_str("=== Iterator Methods ===\n\n");
     Vec<i64> v = numbers(6);
@@ -196,6 +212,13 @@ i32 main() {
         "long words have 4+6 letters");
 
     w.drop();
+    Tally tally = { .base = 10 };
+    assert_eq_i64(24, tally.total(v.iter().map(square).take(3)), "Item = i64 accepts mapped i64 items");
+    Vec<Vec<i64>> rows = Vec<Vec<i64>>.new();
+    rows.push(Vec<i64>.new());
+    rows.push(Vec<i64>.new());
+    assert_eq_i64(2, tally.count_vectors(rows.into_iter()), "Item = Vec<T> infers T");
+
     v.drop();
     STDOUT.write_str("\nAll iterator method tests passed.\n");
     return 0;

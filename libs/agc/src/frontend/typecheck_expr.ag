@@ -3543,29 +3543,53 @@ bool typecheck_lock_on_unshared(AstPool* pool, TypeTable* types, SymbolTable* sy
 }
 
 /// An operator reads a reference to a number, `char` or `bool` as its value
-/// (`x % 2` for `&i64 x`): the operand's slot becomes `*operand`, with the
-/// operand moved to a new slot, and the referenced type is returned.
+/// (`x % 2` for `&i64 x`): the operand is recorded for
+/// `typecheck_apply_auto_derefs` and the referenced type is returned.
 /// Stage0 does the same (`deref_primitive_operand`).
 u32 typecheck_auto_deref_operand(AstPool* pool, TypeTable* types, u32 operand_id,
                                  u32 operand_type) {
-    if (operand_id == 0 || operand_type == TYPE_UNKNOWN) { return operand_type; }
-    TypeEntry* entry = types.get(types.resolve_subst(operand_type));
-    if (entry.kind != TypeKind.Reference) { return operand_type; }
-    u32 inner = types.resolve_subst(entry.inner);
-    if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL) { return operand_type; }
-    AstExpr moved = *pool.get_expr(operand_id);
-    pool.exprs.push(move moved);
-    u32 moved_id = (u32)(pool.exprs.len() - 1);
-    AstExpr* slot = pool.get_expr(operand_id);
-    slot.kind = ExprKind.Unary;
-    slot.inner0 = moved_id;
-    slot.inner1 = 0;
-    slot.aux = (u32)TokenKind.Star;
-    slot.inferred_type = inner;
-    slot.generic_args_start = 0;
-    slot.generic_args_count = 0;
-    slot.resolved_callee_id = 0;
+    u32 inner = typecheck_auto_deref_target(types, operand_type);
+    if (operand_id == 0 || inner == TYPE_UNKNOWN) { return operand_type; }
+    pool.auto_derefs.push(operand_id);
     return inner;
+}
+
+/// The number, `char` or `bool` type that `type_id` references, or unknown.
+u32 typecheck_auto_deref_target(TypeTable* types, u32 type_id) {
+    if (type_id == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    if (entry.kind != TypeKind.Reference) { return TYPE_UNKNOWN; }
+    u32 inner = types.resolve_subst(entry.inner);
+    if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL) { return TYPE_UNKNOWN; }
+    return inner;
+}
+
+/// Rewrites each recorded operand slot as `*operand`, moving the operand to
+/// a new slot. Runs between statements, when no `AstExpr*` is held, since
+/// the pool may grow. A slot already rewritten keeps its value type and is
+/// skipped.
+void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
+    i64 i = 0;
+    while (i < pool.auto_derefs.len()) {
+        u32 operand_id = pool.auto_derefs.get(i);
+        u32 inner = typecheck_auto_deref_target(types, pool.get_expr(operand_id).inferred_type);
+        if (inner != TYPE_UNKNOWN) {
+            AstExpr moved = *pool.get_expr(operand_id);
+            pool.exprs.push(move moved);
+            u32 moved_id = (u32)(pool.exprs.len() - 1);
+            AstExpr* slot = pool.get_expr(operand_id);
+            slot.kind = ExprKind.Unary;
+            slot.inner0 = moved_id;
+            slot.inner1 = 0;
+            slot.aux = (u32)TokenKind.Star;
+            slot.inferred_type = inner;
+            slot.generic_args_start = 0;
+            slot.generic_args_count = 0;
+            slot.resolved_callee_id = 0;
+        }
+        i += 1;
+    }
+    pool.auto_derefs.clear();
 }
 
 /// True when `type_id` is a reference or a pointer.
@@ -3774,8 +3798,6 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         if (op != (u32)TokenKind.And && op != (u32)TokenKind.Or && !identity) {
             lhs = typecheck_auto_deref_operand(pool, types, lhs_id, lhs);
             rhs = typecheck_auto_deref_operand(pool, types, rhs_id, rhs);
-            // Moving an operand appends to the pool, which may move `expr`.
-            expr = pool.get_expr(expr_id);
         }
         if (typecheck_is_mutex(types, lhs) || typecheck_is_mutex(types, rhs)) {
             // A `shared T` is a Mutex<T>: its value is reached only by locking it.
@@ -5017,6 +5039,18 @@ u32 typecheck_resolved_binding_type(Vec<Binding>* bindings, Vec<u32>* resolved,
 void typecheck_statement(AstPool* pool, TypeTable* types, SymbolTable* symbols,
                          SyntaxNode* root, TypeEnv* env, u32 expected_return,
                          u32 stmt_id, DiagnosticBag* diagnostics, bool* ok) {
+    pool.statement_depth += 1;
+    typecheck_statement_checked(pool, types, symbols, root, env, expected_return, stmt_id,
+                                diagnostics, ok);
+    pool.statement_depth -= 1;
+    if (pool.statement_depth == 0 && pool.auto_derefs.len() > 0) {
+        typecheck_apply_auto_derefs(pool, types);
+    }
+}
+
+void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* symbols,
+                                 SyntaxNode* root, TypeEnv* env, u32 expected_return,
+                                 u32 stmt_id, DiagnosticBag* diagnostics, bool* ok) {
     AstStmt* stmt = pool.get_stmt(stmt_id);
     if (stmt.kind == StmtKind.Let) {
         u32 declared_type = stmt.inner0;
@@ -5815,8 +5849,18 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
         SyntaxNode* next = cursor.next_sibling;
         bool member_end = cursor.kind == NodeKind.Token
             && cursor.token_kind == TokenKind.Semicolon;
-        if (cursor.kind == NodeKind.Parenthesized && next != (SyntaxNode*)0
-            && next.kind == NodeKind.Block) {
+        // A `where` clause may sit between the parameters and the body.
+        SyntaxNode* body = next;
+        if (cursor.kind == NodeKind.Parenthesized && body != (SyntaxNode*)0
+            && body.kind == NodeKind.Token && strcmp(body.text, "where") == 0) {
+            while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block
+                   && !(body.kind == NodeKind.Token
+                        && body.token_kind == TokenKind.Semicolon)) {
+                body = body.next_sibling;
+            }
+        }
+        if (cursor.kind == NodeKind.Parenthesized && body != (SyntaxNode*)0
+            && body.kind == NodeKind.Block) {
             bool is_cast = start.kind == NodeKind.Token
                 && (start.token_kind == TokenKind.Cast || strcmp(start.text, "cast") == 0);
             // `cast T(Owner self) { ... }` checks like a method returning `T`.
@@ -5871,7 +5915,7 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                                                     &types.scope_type_params);
                 }
                 unsafety_begin_owner(pool, name);
-                typecheck_body(pool, types, symbols, root, cursor, next, expected_return,
+                typecheck_body(pool, types, symbols, root, cursor, body, expected_return,
                                owner, cfg, diagnostics, &function_ok, &unsupported);
                 unsafety_end_owner(pool);
                 types.scope_type_params.clear();
@@ -5882,7 +5926,7 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 if (!function_ok) { *ok = false; }
             }
             member_end = true;
-            next = next.next_sibling;
+            next = body.next_sibling;
         }
         if (member_end) { start = next; }
         cursor = next;

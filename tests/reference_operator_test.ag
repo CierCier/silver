@@ -46,6 +46,12 @@ i32 main() {
     assert_true(r == r, "a reference equals itself");
     assert_eq_i64(4, r & 6, "bitwise and reads the value");
     assert_eq_i64(10, r << 1, "shift reads the value");
+    i64 negative = -16;
+    &i64 rn = &negative;
+    assert_eq_i64(-4, rn >> 2, "right shift of a signed value keeps its sign");
+    u64 large = 18446744073709551600;
+    &u64 ru = &large;
+    assert_true(ru >> 60 == 15, "right shift of an unsigned value fills with zeros");
     char c = 'q';
     assert_true(is_letter(&c), "char comparisons read the value");
     bool t = true;

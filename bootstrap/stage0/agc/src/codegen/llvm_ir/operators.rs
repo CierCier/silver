@@ -1348,7 +1348,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ));
                 };
                 self.builder
-                    .build_right_shift(*lhs, *rhs, true, "shr")
+                    .build_right_shift(*lhs, *rhs, !is_unsigned, "shr")
                     .map(|v| v.as_basic_value_enum())
                     .map_err(|e| CodegenError::new(format!("right shift failed: {e}")))
             }
