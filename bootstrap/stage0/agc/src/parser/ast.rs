@@ -472,6 +472,8 @@ pub struct Lifetime {
 pub struct TraitRef {
     pub path: Vec<Identifier>,
     pub generics: Option<Vec<Type>>,
+    /// Associated type bindings (`Item = X` in `Iterator<Item = X>`).
+    pub assoc_bindings: Vec<(Identifier, Type)>,
     pub span: Span,
 }
 /// Fill omitted trailing type arguments for a local struct or enum reference.

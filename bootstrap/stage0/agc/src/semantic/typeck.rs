@@ -340,6 +340,8 @@ struct TraitImpl {
     params: Vec<String>,
     args: Vec<Type>,
     bounds: Vec<TypeBoundPredicate>,
+    /// The impl's associated types (`type Item = U;`), over `params`.
+    associated: Vec<(String, Type)>,
 }
 
 #[derive(Debug, Clone)]
@@ -1020,6 +1022,16 @@ impl TypeChecker {
                 .map(Type::from_ast)
                 .collect(),
             bounds: self.collect_bounds(impl_item.generics.as_ref()),
+            associated: impl_item
+                .items
+                .iter()
+                .filter_map(|member| match member {
+                    ast::ImplItemKind::AssociatedType(assoc) => {
+                        Some((assoc.name.name.clone(), Type::from_ast(&assoc.type_def)))
+                    }
+                    _ => None,
+                })
+                .collect(),
         };
         self.source_trait_impls
             .entry(name.clone())
@@ -4310,6 +4322,9 @@ impl TypeChecker {
                 }
             }
 
+            if ok && !self.infer_assoc_bindings(&candidate.bounds, &candidate.type_params, &mut mapping) {
+                ok = false;
+            }
             if ok {
                 if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
                     unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
@@ -4886,6 +4901,9 @@ impl TypeChecker {
                 }
             }
 
+            if ok && !self.infer_assoc_bindings(&candidate.bounds, &candidate.type_params, &mut mapping) {
+                ok = false;
+            }
             if ok {
                 if !self.bounds_hold_quietly(&candidate.bounds, &mapping, span) {
                     unmet_bounds.get_or_insert_with(|| (candidate.bounds.clone(), mapping.clone()));
@@ -5426,6 +5444,62 @@ impl TypeChecker {
             }
         }
         bounds
+    }
+
+    /// Infers type parameters that only an associated type binding names:
+    /// in `zip<Other: Iterator<Item = OtherItem>, OtherItem>`, once `Other`
+    /// is mapped, `OtherItem` is the `Item` of `Other`'s `Iterator` impl.
+    /// Returns false when a binding contradicts a type already mapped.
+    fn infer_assoc_bindings(
+        &self,
+        bounds: &[TypeBoundPredicate],
+        type_params: &[String],
+        mapping: &mut HashMap<String, Type>,
+    ) -> bool {
+        for predicate in bounds {
+            for bound in &predicate.bounds {
+                if bound.trait_ref.assoc_bindings.is_empty() {
+                    continue;
+                }
+                let bounded = predicate.bounded.substitute(mapping);
+                if !self.is_concrete_type(&bounded) {
+                    continue;
+                }
+                let Some(trait_name) = bound.trait_ref.path.last() else {
+                    continue;
+                };
+                for (name, value) in &bound.trait_ref.assoc_bindings {
+                    let Some(found) = self.impl_associated_type(&trait_name.name, &bounded, &name.name)
+                    else {
+                        continue;
+                    };
+                    let value = Type::from_ast(value);
+                    let mut inferred = mapping.clone();
+                    if !self.infer_type_params(&value, &found, type_params, &mut inferred)
+                        || value.substitute(&inferred) != found
+                    {
+                        return false;
+                    }
+                    *mapping = inferred;
+                }
+            }
+        }
+        true
+    }
+
+    /// The type that `ty`'s impl of `trait_name` gives associated type
+    /// `assoc`, with the impl's parameters bound from `ty`.
+    fn impl_associated_type(&self, trait_name: &str, ty: &Type, assoc: &str) -> Option<Type> {
+        self.source_trait_impls.get(trait_name)?.iter().find_map(|implementation| {
+            let (_, definition) = implementation.associated.iter().find(|(n, _)| n == assoc)?;
+            let mut mapping = HashMap::default();
+            if !self.infer_type_params(&implementation.owner, ty, &implementation.params, &mut mapping)
+                || implementation.owner.substitute(&mapping) != *ty
+            {
+                return None;
+            }
+            Some(definition.substitute(&mapping))
+        })
     }
 
     /// Whether `bounds` hold, reporting nothing. An overload whose bounds

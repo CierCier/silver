@@ -460,6 +460,13 @@ the bound. Stage0 copies defaults the same way
 right after cfg folding; it sees impls only in source-inlined modules, which is
 why `std/ops.ag` is not cached.
 
+A bound that fixes an associated type (`Other: Iterator<Item = T>`) also
+infers a method type parameter the arguments leave open: once `Other` is
+known, `T` is the `Item` that `Other`'s impl defines. Stage1 does this in
+[`mono_infer_assoc_bindings`](../libs/agc/src/frontend/monomorph.ag), which
+every generic method call goes through; stage0 in `infer_assoc_bindings`
+([`typeck.rs`](../bootstrap/stage0/agc/src/semantic/typeck.rs)).
+
 All three also see the same modules and JSON impls. `@assert`, `@print`,
 `@println`, `@format`, `@json`, `@from_json`, and `#[serialize]` import their
 library module without an `import` line, as in stage0

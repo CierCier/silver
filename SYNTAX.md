@@ -511,6 +511,17 @@ trait Iterator {
 An impl whose associated type is one of its own type parameters receives
 the method, and each instance is checked when it is used.
 
+A bound may also fix a trait's associated type, `Other: Iterator<Item = T>`.
+When `T` is one of the method's own type parameters and appears nowhere in
+the arguments, it is inferred from the impl the argument's type has, which is
+how `zip` learns the other iterator's item type:
+
+```silver
+ZipIter<Self, Other, Item, OtherItem> zip<Other: Iterator<Item = OtherItem>, OtherItem>(self, Other other) { ... }
+
+for z in numbers.iter().zip(names.iter()) { ... }   // OtherItem is the names' item type
+```
+
 ### Implementation Blocks (`impl`)
 
 ```silver
@@ -1149,8 +1160,10 @@ value and return a new one that a `for` loop also accepts. Consumers
 `collect`) take it by value too. Callbacks are function values: named
 functions or lambdas without captures. `filter`, `find`, `position`,
 `take_while` and `skip_while` borrow each element (`bool(&Item)`), so they
-work on owned elements. `zip` pairs iterators of the same item type.
-`sum` and `product` exist for numeric items and `min` and `max` for items
+work on owned elements. `zip` pairs this iterator with another of any item
+type, yielding `Zipped<A, B>` (fields `a`, `b`); `zip3` and `zip4` take two or
+three more iterators and yield `Zipped3`/`Zipped4` (fields `a` to `d`), and
+nesting `zip` reaches further. `sum` and `product` exist for numeric items and `min` and `max` for items
 with a `Compare` impl.
 
 ---

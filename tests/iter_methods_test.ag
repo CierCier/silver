@@ -101,6 +101,7 @@ i32 main() {
     assert_eq_i64(6, v.iter().last().unwrap(), "last is 6");
     assert_eq_i64(3, v.iter().nth(2).unwrap(), "nth(2) is 3");
     assert_true(v.iter().nth(6).is_none(), "nth past the end is None");
+    assert_true(v.iter().nth(-1).is_none(), "nth of a negative index is None");
     assert_eq_i64(6, v.iter().max().unwrap(), "max is 6");
     assert_eq_i64(1, v.iter().min().unwrap(), "min is 1");
     assert_true(v.iter().skip(6).max().is_none(), "max of nothing is None");
@@ -139,6 +140,39 @@ i32 main() {
     }
     assert_eq_i64(14, dot, "zip stops at the shorter side (1*1+2*2+3*3)");
     assert_eq_i64(27, v.iter().chain(w.iter()).sum(), "chain sums 21+6");
+
+    // zip pairs different item types; zip3 and zip4 take more iterators.
+    Vec<bool> flags = Vec<bool>.new();
+    flags.push(true);
+    flags.push(false);
+    flags.push(true);
+    i64 flagged = 0;
+    for z in v.iter().zip(flags.iter()) {
+        if (z.b) { flagged = flagged + z.a; }
+    }
+    assert_eq_i64(4, flagged, "zip of i64 and bool keeps 1 and 3");
+    assert_eq_i64(3, v.iter().zip(flags.iter()).count(), "zip count stops at 3");
+    i64 squares = 0;
+    for z in flags.iter().zip(v.iter().map(square)) {
+        if (z.a) { squares = squares + z.b; }
+    }
+    assert_eq_i64(10, squares, "zip of bool and a map adapter keeps 1 and 9");
+    i64 triple = 0;
+    for t in v.iter().zip3(w.iter(), flags.iter()) {
+        if (t.c) { triple = triple + t.a * t.b; }
+    }
+    assert_eq_i64(10, triple, "zip3 keeps 1*1 and 3*3");
+    i64 quad = 0;
+    for q in v.iter().zip4(w.iter().map(square), flags.iter(), v.iter().skip(3)) {
+        if (q.c) { quad = quad + q.a + q.b + q.d; }
+    }
+    assert_eq_i64(24, quad, "zip4 keeps (1+1+4) and (3+9+6)");
+    i64 mapped = 0;
+    for z in v.iter().map(square).zip(flags.iter()) {
+        if (z.b) { mapped = mapped + z.a; }
+    }
+    assert_eq_i64(10, mapped, "a for loop over an adapter's zip keeps 1 and 9");
+    flags.drop();
 
     // collect moves the elements into a new vector.
     Vec<i64> evens = v.iter().filter(is_even).collect();

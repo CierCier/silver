@@ -33,8 +33,9 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
     if traits.is_empty() {
         return;
     }
-    // (trait name, implementing type) of every trait impl, for `where` bounds.
-    let mut implemented: Vec<(String, Type)> = Vec::new();
+    // (trait name, implementing type, whether that type is over the impl's
+    // own parameters) of every trait impl, for `where` bounds.
+    let mut implemented: Vec<(String, Type, bool)> = Vec::new();
     for item in &program.items {
         if let ast::ItemKind::Impl(impl_item) = &item.kind
             && let Some(trait_name) = impl_item
@@ -42,7 +43,9 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
                 .as_ref()
                 .and_then(|trait_ref| trait_ref.path.last())
         {
-            implemented.push((trait_name.name.clone(), Type::from_ast(&impl_item.self_type)));
+            let self_type = Type::from_ast(&impl_item.self_type);
+            let open = mentions_any(&self_type, &impl_type_params(impl_item));
+            implemented.push((trait_name.name.clone(), self_type, open));
         }
     }
     for item in &mut program.items {
@@ -71,7 +74,7 @@ fn trait_has_defaults(trait_item: &ast::TraitItem) -> bool {
 fn copy_defaults(
     impl_item: &mut ast::ImplItem,
     trait_item: &ast::TraitItem,
-    implemented: &[(String, Type)],
+    implemented: &[(String, Type, bool)],
 ) {
     let mut mapping: HashMap<String, Type> = HashMap::default();
     mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
@@ -102,14 +105,7 @@ fn copy_defaults(
         }
     }
 
-    let mut impl_params: Vec<String> = impl_item.implicit_type_params.clone();
-    if let Some(generics) = &impl_item.generics {
-        for param in &generics.params {
-            if let ast::GenericParam::Type(type_param) = param {
-                impl_params.push(type_param.name.name.clone());
-            }
-        }
-    }
+    let impl_params = impl_type_params(impl_item);
 
     let mut copies = Vec::new();
     for member in &trait_item.items {
@@ -130,6 +126,19 @@ fn copy_defaults(
     impl_item
         .items
         .extend(copies.into_iter().map(|f| ast::ImplItemKind::Function(Box::new(f))));
+}
+
+/// The type parameters an impl declares, explicitly or implicitly.
+fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {
+    let mut params: Vec<String> = impl_item.implicit_type_params.clone();
+    if let Some(generics) = &impl_item.generics {
+        for param in &generics.params {
+            if let ast::GenericParam::Type(type_param) = param {
+                params.push(type_param.name.name.clone());
+            }
+        }
+    }
+    params
 }
 
 /// The single name a `where` predicate bounds when `mapping` binds it
@@ -155,7 +164,7 @@ fn bounds_hold(
     function: &ast::TraitFunction,
     mapping: &HashMap<String, Type>,
     impl_params: &[String],
-    implemented: &[(String, Type)],
+    implemented: &[(String, Type, bool)],
 ) -> bool {
     let Some(clause) = function
         .generics
@@ -177,16 +186,17 @@ fn bounds_hold(
         {
             return true;
         }
-        // `Wrapper<T>` over the impl's own `T` matches a generic impl of the
-        // bound for `Wrapper`; a concrete type must match exactly.
+        // `Wrapper<T>` over the impl's own `T` matches any impl of the bound
+        // for `Wrapper`, and a generic impl (`impl<T> Gate for Wrapper<T>`)
+        // covers every `Wrapper<...>`; concrete types must match exactly.
         let generic = mentions_any(bound_type, impl_params);
         bounds.iter().all(|bound| {
             let Some(trait_name) = bound.trait_ref.path.last() else {
                 return true;
             };
-            implemented.iter().any(|(implemented_trait, ty)| {
+            implemented.iter().any(|(implemented_trait, ty, open)| {
                 *implemented_trait == trait_name.name
-                    && (ty == bound_type || (generic && same_head(ty, bound_type)))
+                    && (ty == bound_type || ((generic || *open) && same_head(ty, bound_type)))
             })
         })
     })

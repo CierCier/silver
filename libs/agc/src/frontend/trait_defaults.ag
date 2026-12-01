@@ -62,8 +62,12 @@ void trait_defaults_substitute(NodePool* pool, SyntaxNode* parent, SyntaxNode* f
             parameter = strcmp(parameters.get(p), cursor.text) == 0;
             p += 1;
         }
+        // `Item` in a bound's `Iterator<Item = X>` names the associated
+        // type, not this impl's definition of it.
+        bool binding_name = next != (SyntaxNode*)0 && next.kind == NodeKind.Token
+            && next.token_kind == TokenKind.Assign;
         bool self_type = cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.SelfType;
-        if ((self_type || node_is_identifier(cursor)) && !member && !parameter
+        if ((self_type || node_is_identifier(cursor)) && !member && !parameter && !binding_name
             && visible_binding(locals, cursor.text, cursor) == (Binding*)0) {
             k = 0;
             while (k < params.len() && strcmp(params.get(k).text, cursor.text) != 0) {
@@ -335,8 +339,16 @@ bool trait_defaults_implemented(Vec<SyntaxNode*>* items, str bound, SyntaxNode* 
                 append_node_tokens(target.get(t), &spelled);
                 t += 1;
             }
+            // A generic impl (`impl<T> Gate for Holder<T>`) covers every
+            // `Holder<...>`, as does a wanted type over the impl's own
+            // parameters any impl for its name.
+            Vec<str> own = Vec<str>.new();
+            trait_defaults_impl_params(item, &own);
+            bool open_target = target.len() > 1
+                && trait_defaults_mentions(target.get(1), (SyntaxNode*)0, &own);
+            own.drop();
             found = spelled.equals(wanted.to_str())
-                || (generic && target.len() > 0 && first != (SyntaxNode*)0
+                || ((generic || open_target) && target.len() > 0 && first != (SyntaxNode*)0
                     && strcmp(target.get(0).text, first.text) == 0);
             spelled.drop();
             target.drop();
@@ -392,6 +404,36 @@ bool trait_defaults_bounds_hold(SyntaxNode* where_token, SyntaxNode* block,
         cursor = bound == (SyntaxNode*)0 || bound == block ? block : bound.next_sibling;
     }
     return true;
+}
+
+/// True when some predicate of the `where` clause from `where_token` up to
+/// `block` bounds a name other than the trait's own (`params`), such as one
+/// of the method's type parameters.
+bool trait_defaults_where_bounds_own(SyntaxNode* where_token, SyntaxNode* block,
+                                     Vec<SyntaxNode*>* params) {
+    SyntaxNode* cursor = where_token.next_sibling;
+    bool at_head = true;
+    i64 depth = 0;
+    while (cursor != (SyntaxNode*)0 && cursor != block) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Less) { depth += 1; }
+        else if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Greater) { depth -= 1; }
+        else if (depth == 0 && cursor.kind == NodeKind.Token
+                 && cursor.token_kind == TokenKind.Comma) {
+            at_head = true;
+            cursor = cursor.next_sibling;
+            continue;
+        } else if (at_head && node_is_identifier(cursor)) {
+            i64 k = 0;
+            while (k < params.len() && (params.get(k) == (SyntaxNode*)0
+                       || strcmp(params.get(k).text, cursor.text) != 0)) {
+                k += 2;
+            }
+            if (k >= params.len()) { return true; }
+        }
+        at_head = false;
+        cursor = cursor.next_sibling;
+    }
+    return false;
 }
 
 /// Copies into `impl_item` the default methods of `trait_item` that it does
@@ -456,6 +498,13 @@ void trait_defaults_copy(NodePool* pool, SyntaxNode* impl_item, SyntaxNode* trai
                     || trait_defaults_bounds_hold(where_token, next, &params, &args,
                         &impl_params, items))) {
                 SyntaxNode* tail = impl_block.last_child;
+                // Bounds on the trait's names were settled above; a clause
+                // that also bounds the method's own parameters stays, with
+                // the trait's names substituted, for calls to check.
+                if (where_token != (SyntaxNode*)0
+                    && trait_defaults_where_bounds_own(where_token, next, &params)) {
+                    where_token = (SyntaxNode*)0;
+                }
                 if (where_token == (SyntaxNode*)0) {
                     lambda_clone_range(pool, impl_block, start, next.next_sibling);
                 } else {

@@ -820,7 +820,11 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
             ctx.types, rx_type, ctx.names.get(expr.aux), expr.inner1, static_method, -1);
         if (generic_return != TYPE_UNKNOWN) { return generic_return; }
         TypeEntry* entry = ctx.types.get(rx_type);
-        if (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
+        // A generic receiver's impl binds its parameters (`Item` is `U` in
+        // `impl<I, T, U> Iterator for MapIter<I, T, U>`); the bare return
+        // type found by name below would leave them open.
+        if (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference
+            || (entry.kind == TypeKind.Named && entry.count > 0)) {
             u32 arg_count = ctx.pool.args.get((i64)expr.inner1);
             u32 return_type = typecheck_method_return_type_for_call(ctx.pool, ctx.root,
                 ctx.types, rx_type, ctx.names.get(expr.aux), (i64)arg_count + 1,
