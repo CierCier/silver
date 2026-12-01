@@ -867,8 +867,15 @@ Binding* visible_binding(Vec<Binding>* bindings, str name, SyntaxNode* use) {
     return visible;
 }
 
-/// Returns true when the binding was declared with `const`.
+/// Returns true when the binding itself is const. A pointer local's leading
+/// `const` qualifies the pointee instead, so the pointer can be reassigned.
 bool binding_is_const(Binding* binding) {
+    return binding_declared_const(binding)
+        && binding.declared_type.kind != ProjectionTypeKind.Pointer;
+}
+
+/// Returns true when the binding was declared with `const`.
+bool binding_declared_const(Binding* binding) {
     if (binding == (Binding*)0 || binding.name_node == (SyntaxNode*)0) {
         return false;
     }

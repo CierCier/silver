@@ -202,9 +202,15 @@ void const_check_segment(NameResolver* resolver, Vec<Binding>* bindings,
             Binding* local_binding = base.kind == NodeKind.Token
                 ? visible_binding(bindings, base.text, base)
                 : (Binding*)0;
+            // `p = q` rebinds a `const T*` local; `*p`, `p[i]` and `p.f` write
+            // through it to the const pointee.
+            bool rebinds_binding = target == base
+                && (i < 2 || segment.get(i - 2).token_kind != TokenKind.Star);
             if (base.kind == NodeKind.Token && base.token_kind == TokenKind.Identifier
                 && base != declared
-                && ((local_binding != (Binding*)0 && binding_is_const(local_binding))
+                && ((local_binding != (Binding*)0
+                     && (binding_is_const(local_binding)
+                         || (!rebinds_binding && binding_declared_const(local_binding))))
                     || (local_binding == (Binding*)0
                         && resolver.is_const_global(base.text)))) {
                 if (is_field) {

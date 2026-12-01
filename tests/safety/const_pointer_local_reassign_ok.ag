@@ -1,0 +1,17 @@
+// safety: compile-pass
+//
+// A local's leading `const` qualifies the pointee, so the pointer itself can
+// be reassigned (#161).
+u8 first(u8* a, u8* b) {
+    const u8* p = a;
+    p = b;
+    return p[0];
+}
+
+i32 main() {
+    u8 a[1];
+    u8 b[1];
+    a[0] = 1;
+    b[0] = 2;
+    return (i32)first(&a[0], &b[0]) - 2;
+}
