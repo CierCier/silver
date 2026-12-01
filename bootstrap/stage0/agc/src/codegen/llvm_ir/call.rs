@@ -871,8 +871,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         arguments: &[ast::Expression],
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let owners = self.receiver_owner_candidates(receiver);
+        self.select_method_overload_among(&owners, receiver, method, arguments)
+    }
+
+    /// `select_method_overload` for a receiver whose owner candidates are
+    /// already known, so callers that resolved them do not resolve the
+    /// receiver again.
+    pub(crate) fn select_method_overload_among(
+        &mut self,
+        owners: &[String],
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+    ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let mut candidates = Vec::new();
-        for owner_name in &owners {
+        for owner_name in owners {
             candidates.extend(self.overloaded_method_candidates(owner_name, &method.name));
             let method_key = format!("{owner_name}::{}", method.name);
             if let Some(imported_link) = self.imported_function_links.get(&method_key) {
