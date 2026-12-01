@@ -5982,6 +5982,16 @@ impl TypeChecker {
         if matches!(from, Type::Unknown) || matches!(to, Type::Unknown) {
             return true;
         }
+        // `(T)0` in a generic body: each instance's concrete cast is checked
+        // when it is monomorphized.
+        let is_type_param = |ty: &Type| {
+            matches!(ty, Type::Named { path, generics }
+                if generics.is_empty() && path.len() == 1
+                    && self.current_type_params.contains(&path[0]))
+        };
+        if is_type_param(from) || is_type_param(to) {
+            return true;
+        }
         if Self::is_void_like(from) || Self::is_void_like(to) {
             return Self::void_compatible(from, to);
         }

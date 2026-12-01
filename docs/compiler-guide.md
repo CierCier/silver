@@ -450,7 +450,15 @@ pointer layers (`impl Record*`). Codegen binds the same `Self`, so a method may
 return `Self`. Before checking, each `impl Trait for X` receives a copy of every
 trait default method it does not define, so defaults check and build like impl
 methods. The copy replaces the trait's type parameters with the impl's
-arguments: `impl Echo<i64> for X` gives `X` an `echo` that takes `i64`.
+arguments: `impl Echo<i64> for X` gives `X` an `echo` that takes `i64`. It
+also spells `Self` as the impl's type and each associated type as the impl's
+definition (`Item` becomes `U` under `type Item = U;`). A default whose `where`
+clause bounds one of those names goes only to impls that satisfy it: one of
+the impl's own type parameters always does, any other type needs an impl of
+the bound. Stage0 copies defaults the same way
+([`trait_defaults.rs`](../bootstrap/stage0/agc/src/semantic/trait_defaults.rs)),
+right after cfg folding; it sees impls only in source-inlined modules, which is
+why `std/ops.ag` is not cached.
 
 All three also see the same modules and JSON impls. `@assert`, `@print`,
 `@println`, `@format`, `@json`, `@from_json`, and `#[serialize]` import their

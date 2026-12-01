@@ -1,0 +1,195 @@
+// Iterator adapter and consumer methods (`it.map(f).filter(p).sum()`), which
+// every Iterator implementation gets from the trait's default methods.
+import std.test;
+import std.mem;
+import std.slice;
+import std.string;
+import std.iter;
+
+i64 square(i64 x) {
+    return x * x;
+}
+
+bool is_even(&i64 x) {
+    return *x % 2 == 0;
+}
+
+bool is_odd(i64 x) {
+    return x % 2 != 0;
+}
+
+bool below_four(&i64 x) {
+    return *x < 4;
+}
+
+bool is_positive(i64 x) {
+    return x > 0;
+}
+
+i64 add(i64 acc, i64 x) {
+    return acc + x;
+}
+
+Optional<i64> halve_if_even(i64 x) {
+    if (x % 2 == 0) { return Some(x / 2); }
+    return None;
+}
+
+i32 by_last_digit(&i64 a, &i64 b) {
+    i64 da = *a % 10;
+    i64 db = *b % 10;
+    if (da < db) { return -1; }
+    if (da > db) { return 1; }
+    return 0;
+}
+
+i64 g_seen = 0;
+
+void remember(i64 x) {
+    g_seen = g_seen * 10 + x;
+}
+
+bool long_word(&String s) {
+    return s.len() > 3;
+}
+
+i64 word_len(String s) {
+    return s.len();
+}
+
+Vec<i64> numbers(i64 n) {
+    Vec<i64> v = Vec<i64>.new();
+    i64 i = 1;
+    while (i <= n) {
+        v.push(i);
+        i = i + 1;
+    }
+    return v;
+}
+
+i32 main() {
+    STDOUT.write_str("=== Iterator Methods ===\n\n");
+    Vec<i64> v = numbers(6);
+
+    // Adapters chain left to right and run lazily in the consumer.
+    assert_eq_i64(56, v.iter().filter(is_even).map(square).sum(),
+        "filter(even).map(square).sum() over 1..6 is 4+16+36");
+    assert_eq_i64(91, v.iter().map(square).sum(), "map(square).sum() is 91");
+    assert_eq_i64(720, v.iter().product(), "product of 1..6 is 720");
+    assert_eq_i64(6, v.iter().count(), "count is 6");
+    assert_eq_i64(3, v.iter().filter(is_even).count(), "three even numbers");
+    assert_eq_i64(6, v.iter().take(3).sum(), "take(3) sums 1+2+3");
+    assert_eq_i64(15, v.iter().skip(3).sum(), "skip(3) sums 4+5+6");
+    assert_eq_i64(9, v.iter().step_by(2).sum(), "step_by(2) sums 1+3+5");
+    assert_eq_i64(6, v.iter().take_while(below_four).sum(), "take_while(<4) sums 1+2+3");
+    assert_eq_i64(15, v.iter().skip_while(below_four).sum(), "skip_while(<4) sums 4+5+6");
+    assert_eq_i64(6, v.iter().filter_map(halve_if_even).sum(), "filter_map halves 2,4,6");
+    assert_eq_i64(121, v.iter().fold((i64)100, add), "fold(100, add) is 121");
+    assert_eq_i64(0, v.iter().filter(is_even).filter(is_odd_ref).sum(), "empty sum is 0");
+    assert_eq_i64(1, v.iter().take(0).product(), "empty product is 1");
+
+    // A lambda without captures is a function value.
+    assert_eq_i64(12, v.iter().map((i64 x) => x * 2).take(3).sum(), "lambda map doubles 1,2,3");
+
+    // Consumers that return an element.
+    Optional<i64> found = v.iter().find(is_even);
+    assert_true(found.is_some(), "find(even) finds something");
+    assert_eq_i64(2, found.unwrap(), "find(even) is 2");
+    assert_true(v.iter().find(below_zero).is_none(), "find with no match is None");
+    Optional<i64> pos = v.iter().position(is_even);
+    assert_eq_i64(1, pos.unwrap(), "position(even) is 1");
+    assert_eq_i64(6, v.iter().last().unwrap(), "last is 6");
+    assert_eq_i64(3, v.iter().nth(2).unwrap(), "nth(2) is 3");
+    assert_true(v.iter().nth(6).is_none(), "nth past the end is None");
+    assert_eq_i64(6, v.iter().max().unwrap(), "max is 6");
+    assert_eq_i64(1, v.iter().min().unwrap(), "min is 1");
+    assert_true(v.iter().skip(6).max().is_none(), "max of nothing is None");
+    assert_eq_i64(720, v.iter().reduce(mul).unwrap(), "reduce(mul) is 720");
+    assert_true(v.iter().skip(6).reduce(mul).is_none(), "reduce of nothing is None");
+
+    // max_by/min_by order with a comparator: by last digit, 19 > 25 > 32.
+    Vec<i64> digits = Vec<i64>.new();
+    digits.push(25);
+    digits.push(19);
+    digits.push(32);
+    assert_eq_i64(19, digits.iter().max_by(by_last_digit).unwrap(), "max_by last digit is 19");
+    assert_eq_i64(32, digits.iter().min_by(by_last_digit).unwrap(), "min_by last digit is 32");
+    digits.drop();
+
+    assert_true(v.iter().any(is_odd), "any(odd)");
+    assert_true(v.iter().all(is_positive), "all(positive)");
+    assert_true(!v.iter().all(is_odd), "not all odd");
+    assert_true(!v.iter().take(0).any(is_odd), "any over nothing is false");
+
+    g_seen = 0;
+    v.iter().take(3).for_each(remember);
+    assert_eq_i64(123, g_seen, "for_each visits 1,2,3 in order");
+
+    // enumerate, zip, chain.
+    i64 index_sum = 0;
+    for e in v.iter().enumerate() {
+        index_sum = index_sum + e.index * e.value;
+    }
+    assert_eq_i64(70, index_sum, "enumerate pairs index with value (0*1+1*2+...+5*6)");
+
+    Vec<i64> w = numbers(3);
+    i64 dot = 0;
+    for z in v.iter().zip(w.iter()) {
+        dot = dot + z.a * z.b;
+    }
+    assert_eq_i64(14, dot, "zip stops at the shorter side (1*1+2*2+3*3)");
+    assert_eq_i64(27, v.iter().chain(w.iter()).sum(), "chain sums 21+6");
+
+    // collect moves the elements into a new vector.
+    Vec<i64> evens = v.iter().filter(is_even).collect();
+    assert_eq_i64(3, evens.len(), "collected three evens");
+    assert_eq_i64(2, evens.get(0), "evens[0] is 2");
+    assert_eq_i64(6, evens.get(2), "evens[2] is 6");
+    evens.drop();
+
+    // A user iterator gets the methods too.
+    Countdown cd = { .n = 4 };
+    assert_eq_i64(10, cd.sum(), "Countdown 4..1 sums to 10");
+    Countdown cd2 = { .n = 5 };
+    assert_eq_i64(2, cd2.filter(is_even).map(square).count(), "Countdown keeps 4, 2");
+
+    // Owned elements: the predicate borrows them and the rest are moved.
+    Vec<String> words = Vec<String>.new();
+    words.push(String.from_str("iron"));
+    words.push(String.from_str("ag"));
+    words.push(String.from_str("silver"));
+    assert_eq_i64(10, words.into_iter().filter(long_word).map(word_len).sum(),
+        "long words have 4+6 letters");
+
+    w.drop();
+    v.drop();
+    STDOUT.write_str("\nAll iterator method tests passed.\n");
+    return 0;
+}
+
+bool is_odd_ref(&i64 x) {
+    return *x % 2 != 0;
+}
+
+bool below_zero(&i64 x) {
+    return *x < 0;
+}
+
+i64 mul(i64 a, i64 b) {
+    return a * b;
+}
+
+/// Yields n, n-1, ..., 1.
+struct Countdown {
+    i64 n;
+}
+
+impl Iterator for Countdown {
+    type Item = i64;
+    Optional<i64> next(*self) {
+        if (self.n <= 0) { return None; }
+        i64 current = self.n;
+        self.n = self.n - 1;
+        return Some(current);
+    }
+}

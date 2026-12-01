@@ -4242,7 +4242,7 @@ impl PRT_Parser {
                 && after_type + 1 < end - 1
                 && matches!(
                     tokens.get(after_type + 1).map(|t| &t.kind),
-                    Some(Token::LeftParen)
+                    Some(Token::LeftParen | Token::Less)
                 )
             {
                 let (item, next_cursor) =
@@ -4295,6 +4295,8 @@ impl PRT_Parser {
             });
         };
         cursor += 1;
+        let (generics, after_generics) = self.parse_generics_prefix(tokens, cursor, end)?;
+        cursor = after_generics;
         if !matches!(tokens.get(cursor).map(|t| &t.kind), Some(Token::LeftParen)) {
             return Err(ParseError::InvalidSyntax {
                 message: "expected '(' after trait method name".to_string(),
@@ -4362,6 +4364,10 @@ impl PRT_Parser {
             }
         }
 
+        let (where_clause, after_where) = self.parse_where_clause_prefix(tokens, cursor, end)?;
+        cursor = after_where;
+        let generics = self.merge_generics_where(generics, where_clause);
+
         let mut default_body = None;
         let item_end = if cursor < end && matches!(tokens[cursor].kind, Token::Semicolon) {
             cursor + 1
@@ -4384,7 +4390,7 @@ impl PRT_Parser {
                     name: method_name.clone(),
                     span: name_token.span,
                 },
-                generics: None,
+                generics,
                 parameters,
                 return_type: Some(return_type),
                 default_body,
@@ -4982,7 +4988,7 @@ impl PRT_Parser {
         ))
     }
 
-    fn classify_impl_method(
+    pub(crate) fn classify_impl_method(
         parameters: &[ast::Parameter],
         impl_self_type: &ast::Type,
     ) -> ast::MethodKind {

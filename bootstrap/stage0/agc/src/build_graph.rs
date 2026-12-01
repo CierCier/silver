@@ -119,9 +119,10 @@ pub fn is_inlined_source_module(source_path: &Path) -> bool {
     // not cross that boundary — an impl here would work under --no-cache
     // and silently fall back (or fail) in cached builds. Keep such modules
     // source-inlined (e.g. std/time.ag and std/atomic.ag were removed from
-    // this list when they gained Display impls).
-    let is_cacheable_std = p_str.ends_with("std/ops.ag")
-        || p_str.ends_with("std/math.ag")
+    // this list when they gained Display impls, and std/ops.ag when trait
+    // default methods began choosing impls by its `Compare` and `Numeric`
+    // impls for primitives).
+    let is_cacheable_std = p_str.ends_with("std/math.ag")
         || p_str.ends_with("std/math_int.ag")
         || p_str.ends_with("std/cpu.ag")
         || p_str.ends_with("std/hash.ag")
@@ -1403,6 +1404,7 @@ impl<'a> ParallelGraphExecutor<'a> {
         let _ = crate::cfg::expand_cfg_blocks(&mut ast, &cfg_set);
         crate::cfg::gate_items(&mut ast, &cfg_set);
         crate::semantic::cfg_hook::fold_and_prune(&mut ast, &cfg_set);
+        crate::semantic::trait_defaults::materialize_trait_defaults(&mut ast);
         crate::semantic::serialize::synthesize_serialization_for_program(&mut ast);
         let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut ast);
         if !macro_errors.is_empty() {

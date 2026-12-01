@@ -18,6 +18,8 @@
 // - Hybrid verbosity / implicit Copy retained: iterator structs stay concrete,
 //   `Iterator::next(Self* self)` is object-safe, and `move` on Copy T is copy.
 import std.optional;
+import std.ops;
+import std.mem.vec;
 
 /// IntoIterator: types that can be consumed via `into_iter(self)` — takes
 /// ownership of `self` by value (Self self, not &Self) and drains the buffer.
@@ -30,11 +32,301 @@ trait IntoIterator {
 }
 
 /// Iterator: types that yield values via next(*self).
+///
+/// Every implementation also gets the adapter and consumer methods below, so
+/// iterators chain like `v.iter().filter(is_even).map(square).sum()`.
+/// Adapters and most consumers take the iterator by value: the adapter owns
+/// it from then on. Callbacks are function values (a named function or a
+/// lambda without captures). A predicate that only inspects an element
+/// borrows it, so `filter` and `find` work for owned elements too.
 trait Iterator {
     type Item;
     /// Returns the next element, or None when exhausted. Implementations should
     /// keep returning None after the first None.
     Optional<Item> next(*self);
+
+    /// Yields `f(x)` for each element.
+    MapIter<Self, Item, Out> map<Out>(self, Out(Item) f) {
+        MapIter<Self, Item, Out> m = { .inner = move self, .f = f };
+        return m;
+    }
+
+    /// Yields the elements for which `pred` returns true.
+    FilterIter<Self, Item> filter(self, bool(&Item) pred) {
+        FilterIter<Self, Item> fi = { .inner = move self, .pred = pred };
+        return fi;
+    }
+
+    /// Yields the present results of `f`, skipping elements it maps to None.
+    FilterMapIter<Self, Item, Out> filter_map<Out>(self, Optional<Out>(Item) f) {
+        FilterMapIter<Self, Item, Out> fm = { .inner = move self, .f = f };
+        return fm;
+    }
+
+    /// Yields each element with its zero-based index.
+    EnumerateIter<Self, Item> enumerate(self) {
+        EnumerateIter<Self, Item> e = { .inner = move self, .idx = 0 };
+        return e;
+    }
+
+    /// Yields pairs of this iterator's and `other`'s elements, stopping when
+    /// either runs out. `other` must yield the same item type; `iter_zip`
+    /// pairs iterators of different item types.
+    ZipIter<Self, Other, Item, Item> zip<Other>(self, Other other) {
+        ZipIter<Self, Other, Item, Item> z = { .a = move self, .b = move other };
+        return z;
+    }
+
+    /// Yields every element of this iterator, then every element of `other`,
+    /// which must yield the same item type.
+    ChainIter<Self, Other, Item> chain<Other>(self, Other other) {
+        ChainIter<Self, Other, Item> c = { .a = move self, .b = move other, .in_a = true };
+        return c;
+    }
+
+    /// Yields at most the first `n` elements.
+    TakeIter<Self, Item> take(self, i64 n) {
+        TakeIter<Self, Item> t = { .inner = move self, .remaining = n };
+        return t;
+    }
+
+    /// Skips the first `n` elements and yields the rest.
+    SkipIter<Self, Item> skip(self, i64 n) {
+        SkipIter<Self, Item> sk = { .inner = move self, .to_skip = n, .done = false };
+        return sk;
+    }
+
+    /// Yields the first element, then every `step`-th one after it. Aborts
+    /// the process when `step` is not positive.
+    StepByIter<Self, Item> step_by(self, i64 step) {
+        if (step <= 0) { abort(); }
+        StepByIter<Self, Item> sb = { .inner = move self, .step = step, .first = true };
+        return sb;
+    }
+
+    /// Yields elements while `pred` holds and stops at the first that fails it.
+    TakeWhileIter<Self, Item> take_while(self, bool(&Item) pred) {
+        TakeWhileIter<Self, Item> tw = { .inner = move self, .pred = pred, .done = false };
+        return tw;
+    }
+
+    /// Skips elements while `pred` holds, then yields the rest.
+    SkipWhileIter<Self, Item> skip_while(self, bool(&Item) pred) {
+        SkipWhileIter<Self, Item> sw = { .inner = move self, .pred = pred, .done = false };
+        return sw;
+    }
+
+    /// Consumes the iterator and returns how many elements it yielded.
+    i64 count(self) {
+        i64 c = 0;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            c = c + 1;
+        }
+        return c;
+    }
+
+    /// Consumes the iterator and returns its last element, or None.
+    Optional<Item> last(self) {
+        Optional<Item> result = None;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            result = move o;
+        }
+        return result;
+    }
+
+    /// Consumes the iterator and returns its element at index `n`, or None
+    /// when it has `n` or fewer elements.
+    Optional<Item> nth(self, i64 n) {
+        while (n > 0) {
+            Optional<Item> skipped = self.next();
+            if (skipped.is_none()) { return None; }
+            n = n - 1;
+        }
+        return self.next();
+    }
+
+    /// Folds every element into `init` with `f`, left to right.
+    Acc fold<Acc>(self, Acc init, Acc(Acc, Item) f) {
+        Acc acc = move init;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            acc = f(move acc, move v);
+        }
+        return acc;
+    }
+
+    /// Combines the elements with `f`, left to right; None when empty.
+    Optional<Item> reduce(self, Item(Item, Item) f) {
+        Optional<Item> first = self.next();
+        if (first.is_none()) { return None; }
+        Item acc = first.unwrap();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            acc = f(move acc, move v);
+        }
+        return Some(move acc);
+    }
+
+    /// Calls `f` on each element.
+    void for_each(self, void(Item) f) {
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            f(move v);
+        }
+    }
+
+    /// Returns true when `pred` holds for some element; stops at the first.
+    bool any(self, bool(Item) pred) {
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { return false; }
+            Item v = o.unwrap();
+            if (pred(move v)) { return true; }
+        }
+        return false;
+    }
+
+    /// Returns true when `pred` holds for every element (true when empty);
+    /// stops at the first that fails it.
+    bool all(self, bool(Item) pred) {
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { return true; }
+            Item v = o.unwrap();
+            if (!pred(move v)) { return false; }
+        }
+        return true;
+    }
+
+    /// Returns the first element `pred` holds for, or None.
+    Optional<Item> find(self, bool(&Item) pred) {
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { return None; }
+            Item v = o.unwrap();
+            if (pred(&v)) { return Some(move v); }
+        }
+        return None;
+    }
+
+    /// Returns the index of the first element `pred` holds for, or None.
+    Optional<i64> position(self, bool(&Item) pred) {
+        i64 idx = 0;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { return None; }
+            Item v = o.unwrap();
+            if (pred(&v)) { return Some(idx); }
+            idx = idx + 1;
+        }
+        return None;
+    }
+
+    /// Returns the element `compare` ranks highest (the last of equals), or
+    /// None when empty. `compare(a, b)` is negative, zero or positive as `a`
+    /// is less than, equal to or greater than `b`.
+    Optional<Item> max_by(self, i32(&Item, &Item) compare) {
+        Optional<Item> first = self.next();
+        if (first.is_none()) { return None; }
+        Item best = first.unwrap();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            i32 order = compare(&v, &best);
+            if (order >= 0) { best = move v; }
+        }
+        return Some(move best);
+    }
+
+    /// Returns the element `compare` ranks lowest (the first of equals), or
+    /// None when empty. `compare` is as for `max_by`.
+    Optional<Item> min_by(self, i32(&Item, &Item) compare) {
+        Optional<Item> first = self.next();
+        if (first.is_none()) { return None; }
+        Item best = first.unwrap();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            i32 order = compare(&v, &best);
+            if (order < 0) { best = move v; }
+        }
+        return Some(move best);
+    }
+
+    /// Returns the largest element (the last of equals), or None when empty.
+    Optional<Item> max(self) where Item: Compare {
+        Optional<Item> first = self.next();
+        if (first.is_none()) { return None; }
+        Item best = first.unwrap();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            i32 order = v.compare(&best);
+            if (order >= 0) { best = move v; }
+        }
+        return Some(move best);
+    }
+
+    /// Returns the smallest element (the first of equals), or None when empty.
+    Optional<Item> min(self) where Item: Compare {
+        Optional<Item> first = self.next();
+        if (first.is_none()) { return None; }
+        Item best = first.unwrap();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            Item v = o.unwrap();
+            i32 order = v.compare(&best);
+            if (order < 0) { best = move v; }
+        }
+        return Some(move best);
+    }
+
+    /// Adds up the elements (integers wrap on overflow); 0 when empty.
+    Item sum(self) where Item: Numeric {
+        Item acc = (Item)0;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            acc = acc + o.unwrap();
+        }
+        return acc;
+    }
+
+    /// Multiplies the elements (integers wrap on overflow); 1 when empty.
+    Item product(self) where Item: Numeric {
+        Item acc = (Item)1;
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            acc = acc * o.unwrap();
+        }
+        return acc;
+    }
+
+    /// Moves every element into a new vector, in order.
+    Vec<Item> collect(self) {
+        Vec<Item> out = Vec<Item>.new();
+        while (true) {
+            Optional<Item> o = self.next();
+            if (o.is_none()) { break; }
+            out.push(o.unwrap());
+        }
+        return out;
+    }
 }
 
 /// IntoIteratorPtr: yields mutable pointers to elements.
@@ -98,11 +390,19 @@ impl<I, T, U> Iterator for MapIter<I, T, U> {
     }
 }
 
+impl<I, T, U> IntoIterator for MapIter<I, T, U> {
+    type Item = U;
+    type IntoIter = MapIter<I, T, U>;
+    MapIter<I, T, U> into_iter(self) {
+        return self;
+    }
+}
+
 /// Yields the wrapped iterator's elements for which `pred` returns true.
-/// `pred` receives a bitwise copy of each element, so use it with Copy types.
+/// `pred` borrows each element.
 struct FilterIter<I, T> {
     I inner;
-    bool (T) pred;
+    bool(&T) pred;
 }
 
 impl<I, T> Iterator for FilterIter<I, T> {
@@ -112,10 +412,113 @@ impl<I, T> Iterator for FilterIter<I, T> {
             Optional<T> o = self.inner.next();
             if (o.is_none()) { return None; }
             T v = o.unwrap();
-            bool (T) ff = self.pred;
-            if (ff(v)) { return Some(v); }
+            bool(&T) ff = self.pred;
+            if (ff(&v)) { return Some(move v); }
         }
         return None;
+    }
+}
+
+impl<I, T> IntoIterator for FilterIter<I, T> {
+    type Item = T;
+    type IntoIter = FilterIter<I, T>;
+    FilterIter<I, T> into_iter(self) {
+        return self;
+    }
+}
+
+/// Yields the wrapped iterator's first element, then every `step`-th one.
+struct StepByIter<I, T> {
+    I inner;
+    i64 step;
+    bool first;
+}
+
+impl<I, T> Iterator for StepByIter<I, T> {
+    type Item = T;
+    Optional<T> next(*self) {
+        if (self.first) {
+            self.first = false;
+            return self.inner.next();
+        }
+        i64 skip = self.step - 1;
+        while (skip > 0) {
+            Optional<T> skipped = self.inner.next();
+            if (skipped.is_none()) { return None; }
+            skip = skip - 1;
+        }
+        return self.inner.next();
+    }
+}
+
+impl<I, T> IntoIterator for StepByIter<I, T> {
+    type Item = T;
+    type IntoIter = StepByIter<I, T>;
+    StepByIter<I, T> into_iter(self) {
+        return self;
+    }
+}
+
+/// Yields the wrapped iterator's elements until `pred` first fails.
+struct TakeWhileIter<I, T> {
+    I inner;
+    bool(&T) pred;
+    bool done;
+}
+
+impl<I, T> Iterator for TakeWhileIter<I, T> {
+    type Item = T;
+    Optional<T> next(*self) {
+        if (self.done) { return None; }
+        Optional<T> o = self.inner.next();
+        if (o.is_none()) { self.done = true; return None; }
+        T v = o.unwrap();
+        bool(&T) ff = self.pred;
+        if (ff(&v)) { return Some(move v); }
+        self.done = true;
+        return None;
+    }
+}
+
+impl<I, T> IntoIterator for TakeWhileIter<I, T> {
+    type Item = T;
+    type IntoIter = TakeWhileIter<I, T>;
+    TakeWhileIter<I, T> into_iter(self) {
+        return self;
+    }
+}
+
+/// Skips the wrapped iterator's elements while `pred` holds, then yields
+/// the rest.
+struct SkipWhileIter<I, T> {
+    I inner;
+    bool(&T) pred;
+    bool done;
+}
+
+impl<I, T> Iterator for SkipWhileIter<I, T> {
+    type Item = T;
+    Optional<T> next(*self) {
+        if (self.done) { return self.inner.next(); }
+        bool(&T) ff = self.pred;
+        while (true) {
+            Optional<T> o = self.inner.next();
+            if (o.is_none()) { self.done = true; return None; }
+            T v = o.unwrap();
+            if (!ff(&v)) {
+                self.done = true;
+                return Some(move v);
+            }
+        }
+        return None;
+    }
+}
+
+impl<I, T> IntoIterator for SkipWhileIter<I, T> {
+    type Item = T;
+    type IntoIter = SkipWhileIter<I, T>;
+    SkipWhileIter<I, T> into_iter(self) {
+        return self;
     }
 }
 
@@ -131,6 +534,14 @@ impl<I, T> Iterator for TakeIter<I, T> {
         if (self.remaining <= 0) { return None; }
         self.remaining = self.remaining - 1;
         return self.inner.next();
+    }
+}
+
+impl<I, T> IntoIterator for TakeIter<I, T> {
+    type Item = T;
+    type IntoIter = TakeIter<I, T>;
+    TakeIter<I, T> into_iter(self) {
+        return self;
     }
 }
 
@@ -154,6 +565,14 @@ impl<I, T> Iterator for SkipIter<I, T> {
             self.done = true;
         }
         return self.inner.next();
+    }
+}
+
+impl<I, T> IntoIterator for SkipIter<I, T> {
+    type Item = T;
+    type IntoIter = SkipIter<I, T>;
+    SkipIter<I, T> into_iter(self) {
+        return self;
     }
 }
 
@@ -182,6 +601,14 @@ impl<I, T> Iterator for EnumerateIter<I, T> {
     }
 }
 
+impl<I, T> IntoIterator for EnumerateIter<I, T> {
+    type Item = Enumerated<T>;
+    type IntoIter = EnumerateIter<I, T>;
+    EnumerateIter<I, T> into_iter(self) {
+        return self;
+    }
+}
+
 /// Yields every element of `a`, then every element of `b`.
 struct ChainIter<A, B, T> {
     A a;
@@ -198,6 +625,14 @@ impl<A, B, T> Iterator for ChainIter<A, B, T> {
             self.in_a = false;
         }
         return self.b.next();
+    }
+}
+
+impl<A, B, T> IntoIterator for ChainIter<A, B, T> {
+    type Item = T;
+    type IntoIter = ChainIter<A, B, T>;
+    ChainIter<A, B, T> into_iter(self) {
+        return self;
     }
 }
 
@@ -226,6 +661,14 @@ impl<A, B, TA, TB> Iterator for ZipIter<A, B, TA, TB> {
     }
 }
 
+impl<A, B, TA, TB> IntoIterator for ZipIter<A, B, TA, TB> {
+    type Item = Zipped<TA, TB>;
+    type IntoIter = ZipIter<A, B, TA, TB>;
+    ZipIter<A, B, TA, TB> into_iter(self) {
+        return self;
+    }
+}
+
 /// Yields the present results of `f` over the wrapped iterator.
 struct FilterMapIter<I, T, U> {
     I inner;
@@ -244,6 +687,14 @@ impl<I, T, U> Iterator for FilterMapIter<I, T, U> {
             if (res.is_some()) { return res; }
         }
         return None;
+    }
+}
+
+impl<I, T, U> IntoIterator for FilterMapIter<I, T, U> {
+    type Item = U;
+    type IntoIter = FilterMapIter<I, T, U>;
+    FilterMapIter<I, T, U> into_iter(self) {
+        return self;
     }
 }
 
@@ -394,7 +845,7 @@ MapIter<I, T, U> iter_map<I, T, U>(I* iter, U (T) f) {
 }
 
 /// Wraps a copy of `*iter` in a filtering adapter; advance only the adapter.
-FilterIter<I, T> iter_filter<I, T>(I* iter, bool (T) pred) {
+FilterIter<I, T> iter_filter<I, T>(I* iter, bool(&T) pred) {
     FilterIter<I, T> f;
     f.inner = *iter;
     f.pred = pred;

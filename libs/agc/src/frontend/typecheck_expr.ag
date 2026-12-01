@@ -1475,10 +1475,12 @@ u32 typecheck_struct_field_type(TypeTable* types, SyntaxNode* root,
     if (!mono_push_owner_type_arguments(root, types, owner_type, &parameters)) {
         return TYPE_UNKNOWN;
     }
+    // Parsing the field's type already applies the owner's arguments; applying
+    // them again would turn an outer `U` the owner's `T` is bound to into the
+    // owner's own `U`.
     u32 member_type = struct_field_type_id(types, item, field_name);
-    u32 resolved_member = types.resolve_subst(member_type);
     types.pop_subst(parameters.len());
-    return resolved_member;
+    return member_type;
 }
 
 /// Returns true when the type has a user `Drop` impl.

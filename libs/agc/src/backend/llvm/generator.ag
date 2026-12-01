@@ -2504,8 +2504,10 @@ impl LlvmGenerator {
                                                 self.ctx, self.module, self.builder, self.target_data,
                                                 emitted_name, param.name, param_llvm_type,
                                                 alloca_ptr, frame_pointer,
+                                                // The impl decides: a copied trait
+                                                // default keeps the trait's spans.
                                                 source_file_id <= 1
-                                                    || (u32)cursor.span.file == source_file_id));
+                                                    || (u32)item.span.file == source_file_id));
                                             ctx.add_local(param_name_id, alloca_ptr, param_type_id, true);
                                             llvm_register_local_drops(&ctx, param_name_id, alloca_ptr, param_type_id, true, param.span);
                                             dec_str.drop();

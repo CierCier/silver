@@ -493,6 +493,24 @@ trait Iterator<Self> {
 
 > **Note**: `Self` is a keyword referencing the implementing type in trait and method declarations.
 
+A default method body is copied into each impl that does not define the
+method, with `Self`, the trait's type parameters and its associated types
+spelled as the impl's. A default may be generic and may bound the trait's
+names with `where`; only impls that satisfy the bound receive it, so a
+default can rely on operations that some implementations lack:
+
+```silver
+trait Iterator {
+    type Item;
+    Optional<Item> next(*self);
+    MapIter<Self, Item, Out> map<Out>(self, Out(Item) f) { ... }
+    Item sum(self) where Item: Numeric { ... }   // only numeric items
+}
+```
+
+An impl whose associated type is one of its own type parameters receives
+the method, and each instance is checked when it is used.
+
 ### Implementation Blocks (`impl`)
 
 ```silver
@@ -1111,6 +1129,29 @@ impl Iterator<RangeIter> for RangeIter {
     }
 }
 ```
+
+Every `Iterator` also gets adapter and consumer methods from the trait's
+default bodies in `std/iter.ag`, so iterators chain:
+
+```silver
+bool is_even(&i64 x) { return *x % 2 == 0; }
+i64 square(i64 x) { return x * x; }
+
+i64 total = values.iter().filter(is_even).map(square).sum();
+Vec<i64> firsts = values.iter().take(3).collect();
+```
+
+Adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`,
+`take`, `skip`, `step_by`, `take_while`, `skip_while`) take the iterator by
+value and return a new one that a `for` loop also accepts. Consumers
+(`count`, `sum`, `product`, `fold`, `reduce`, `min`, `max`, `min_by`,
+`max_by`, `find`, `position`, `any`, `all`, `last`, `nth`, `for_each`,
+`collect`) take it by value too. Callbacks are function values: named
+functions or lambdas without captures. `filter`, `find`, `position`,
+`take_while` and `skip_while` borrow each element (`bool(&Item)`), so they
+work on owned elements. `zip` pairs iterators of the same item type.
+`sum` and `product` exist for numeric items and `min` and `max` for items
+with a `Compare` impl.
 
 ---
 

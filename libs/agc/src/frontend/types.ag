@@ -534,6 +534,24 @@ impl TypeTable {
     /// Returns `id` with active substitutions applied, rebuilding compound types
     /// whose parts change.
     u32 resolve_subst(TypeTable* self, u32 id) {
+        return self.resolve_subst_below(id, self.subst.len());
+    }
+
+    /// Returns true when `binding` maps a name to that bare name itself: a
+    /// scope's own parameter, which hides any outer binding of the name.
+    bool names_itself(TypeTable* self, TypeSubst* binding) {
+        if ((i64)binding.type_id >= self.types.len()) { return false; }
+        TypeEntry* bound = self.types.get_ptr((i64)binding.type_id);
+        return bound.name_id == binding.name_id
+            && (bound.kind == TypeKind.TypeParam
+                || (bound.kind == TypeKind.Named && bound.count == 0));
+    }
+
+    /// Returns `id` with the first `limit` substitutions applied. A binding's
+    /// type is written in the names bound before it, so it resolves only
+    /// against those: `I -> Map<I, T>` (a struct's `I` bound to an outer
+    /// `Map<I, T>`) must not loop back into itself.
+    u32 resolve_subst_below(TypeTable* self, u32 id, i64 limit) {
         if ((i64)id >= self.types.len()) { return id; }
         TypeEntry* source = self.types.get_ptr((i64)id);
         TypeKind kind = source.kind;
@@ -542,26 +560,28 @@ impl TypeTable {
         i64 count = source.count;
         bool is_mut = source.is_mut;
         if (kind == TypeKind.TypeParam || (kind == TypeKind.Named && count == 0)) {
-            i64 i = self.subst.len() - 1;
+            i64 i = limit - 1;
             while (i >= 0) {
                 TypeSubst* binding = self.subst.get_ptr(i);
                 if (binding.name_id == name_id) {
-                    if (binding.type_id == id) { return id; }
-                    return self.resolve_subst(binding.type_id);
+                    if (binding.type_id == id || self.names_itself(binding)) {
+                        return binding.type_id;
+                    }
+                    return self.resolve_subst_below(binding.type_id, i);
                 }
                 i -= 1;
             }
             return id;
         }
         if (kind == TypeKind.Pointer || kind == TypeKind.Reference) {
-            u32 inner = self.resolve_subst(inner_id);
+            u32 inner = self.resolve_subst_below(inner_id, limit);
             return inner == inner_id ? id
                 : (kind == TypeKind.Pointer
                     ? self.get_pointer(inner, is_mut)
                     : self.get_reference(inner, is_mut));
         }
         if (kind == TypeKind.Array) {
-            u32 inner = self.resolve_subst(inner_id);
+            u32 inner = self.resolve_subst_below(inner_id, limit);
             return inner == inner_id ? id : self.get_array(inner, count);
         }
         if (kind == TypeKind.Tuple) {
@@ -570,7 +590,7 @@ impl TypeTable {
             i64 i = 0;
             while (i < count) {
                 u32 old_element = self.type_args.get(inner_id + (u32)i);
-                u32 element = self.resolve_subst(old_element);
+                u32 element = self.resolve_subst_below(old_element, limit);
                 if (element != old_element) { changed = true; }
                 elements.push(element);
                 i += 1;
@@ -583,11 +603,11 @@ impl TypeTable {
             elements.drop();
         }
         if (kind == TypeKind.Function) {
-            u32 result_type = self.resolve_subst(self.type_args.get(inner_id));
+            u32 result_type = self.resolve_subst_below(self.type_args.get(inner_id), limit);
             Vec<u32> parameters = Vec<u32>.new();
             i64 i = 0;
             while (i < count) {
-                parameters.push(self.resolve_subst(self.type_args.get(inner_id + 1 + (u32)i)));
+                parameters.push(self.resolve_subst_below(self.type_args.get(inner_id + 1 + (u32)i), limit));
                 i += 1;
             }
             u32 result = self.get_function(result_type, &parameters);
@@ -600,7 +620,7 @@ impl TypeTable {
             i64 a = 0;
             while (a < count) {
                 u32 old_arg = self.type_args.get(inner_id + a);
-                u32 arg = self.resolve_subst(old_arg);
+                u32 arg = self.resolve_subst_below(old_arg, limit);
                 if (arg != old_arg) { changed = true; }
                 args.push(arg);
                 a += 1;
@@ -1029,7 +1049,10 @@ impl TypeTable {
         i64 si = self.subst.len() - 1;
         while (si >= 0) {
             TypeSubst* binding = self.subst.get_ptr(si);
-            if (binding.name_id == probe_id) { return self.resolve_subst(binding.type_id); }
+            if (binding.name_id == probe_id) {
+                if (self.names_itself(binding)) { return binding.type_id; }
+                return self.resolve_subst_below(binding.type_id, si);
+            }
             si -= 1;
         }
         return self.get_named(name);
