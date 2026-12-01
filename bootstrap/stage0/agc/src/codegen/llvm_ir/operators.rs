@@ -616,6 +616,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Ok(updated)
             }
             _ => {
+                // `&i64 x` reads as its value in `x % 2` (see typeck's
+                // `deref_primitive_operand`).
+                // `==` and `!=` on two references compare addresses, so there
+                // a reference is read through only when compared with a value.
+                let equality = matches!(
+                    operator,
+                    ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
+                );
+                let left_deref = if !equality || self.operand_is_value(right) {
+                    self.auto_deref_operand(left)
+                } else {
+                    None
+                };
+                let right_deref = if !equality || self.operand_is_value(left) {
+                    self.auto_deref_operand(right)
+                } else {
+                    None
+                };
+                let left = left_deref.as_ref().unwrap_or(left);
+                let right = right_deref.as_ref().unwrap_or(right);
                 // For struct types, use trait method call instead of inline
                 // IR. The struct check must come from the TYPE, not a value:
                 // evaluating the lhs just to inspect it (then again inside
@@ -716,6 +736,46 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_binary_values(&lhs, operator, &rhs, whole_expr, is_unsigned)
             }
         }
+    }
+
+    /// `*operand` when `operand` is a reference to a number, `char` or `bool`,
+    /// which binary operators read by value.
+    fn auto_deref_operand(&mut self, operand: &ast::Expression) -> Option<ast::Expression> {
+        // An operator's result is already a value; its operand types say
+        // nothing about it.
+        if matches!(
+            operand.kind.as_ref(),
+            ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Unary { .. }
+        ) {
+            return None;
+        }
+        let ty = self.resolve_receiver_type(operand)?;
+        let ast::TypeKind::Reference(reference) = ty.kind.as_ref() else {
+            return None;
+        };
+        let ast::TypeKind::Primitive(primitive) = reference.inner.kind.as_ref() else {
+            return None;
+        };
+        if matches!(primitive, ast::PrimitiveType::Str | ast::PrimitiveType::Void) {
+            return None;
+        }
+        Some(ast::Expression {
+            kind: Box::new(ast::ExpressionKind::Unary {
+                operator: ast::UnaryOperator::Dereference,
+                operand: Box::new(operand.clone()),
+            }),
+            span: operand.span,
+        })
+    }
+
+    /// True when `operand` is known to be neither a reference nor a pointer.
+    fn operand_is_value(&mut self, operand: &ast::Expression) -> bool {
+        if matches!(operand.kind.as_ref(), ast::ExpressionKind::Literal(_)) {
+            return true;
+        }
+        self.resolve_receiver_type(operand).is_some_and(|ty| {
+            !matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_))
+        })
     }
 
     /// Check whether an expression evaluates to `str` type.

@@ -229,6 +229,13 @@ A leading `const` on a pointer qualifies the pointee, not the binding: a
 
 Pointer and reference field access auto-derefs: `p.x` is equivalent to `*(p).x`.
 
+Arithmetic, bitwise and comparison operators read a reference to a number,
+`char` or `bool` as its value, so `&i64 x` needs no `*` in `x % 2 == 0`, and
+`a < b` on two `&i64` compares the numbers. `==` and `!=` between two
+references still compare addresses; a reference compared with a value
+(`x == 0`) reads through. Raw pointers are not dereferenced this way:
+`p + 1` stays pointer arithmetic.
+
 Prefer `&T`/`&mut T` whenever the callee borrows caller-owned data; reserve
 raw pointers for FFI, manual address arithmetic, and state owned by the
 callee (heap-backed).
@@ -1145,7 +1152,7 @@ Every `Iterator` also gets adapter and consumer methods from the trait's
 default bodies in `std/iter.ag`, so iterators chain:
 
 ```silver
-bool is_even(&i64 x) { return *x % 2 == 0; }
+bool is_even(&i64 x) { return x % 2 == 0; }
 i64 square(i64 x) { return x * x; }
 
 i64 total = values.iter().filter(is_even).map(square).sum();

@@ -3542,6 +3542,39 @@ bool typecheck_lock_on_unshared(AstPool* pool, TypeTable* types, SymbolTable* sy
     return true;
 }
 
+/// An operator reads a reference to a number, `char` or `bool` as its value
+/// (`x % 2` for `&i64 x`): the operand's slot becomes `*operand`, with the
+/// operand moved to a new slot, and the referenced type is returned.
+/// Stage0 does the same (`deref_primitive_operand`).
+u32 typecheck_auto_deref_operand(AstPool* pool, TypeTable* types, u32 operand_id,
+                                 u32 operand_type) {
+    if (operand_id == 0 || operand_type == TYPE_UNKNOWN) { return operand_type; }
+    TypeEntry* entry = types.get(types.resolve_subst(operand_type));
+    if (entry.kind != TypeKind.Reference) { return operand_type; }
+    u32 inner = types.resolve_subst(entry.inner);
+    if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL) { return operand_type; }
+    AstExpr moved = *pool.get_expr(operand_id);
+    pool.exprs.push(move moved);
+    u32 moved_id = (u32)(pool.exprs.len() - 1);
+    AstExpr* slot = pool.get_expr(operand_id);
+    slot.kind = ExprKind.Unary;
+    slot.inner0 = moved_id;
+    slot.inner1 = 0;
+    slot.aux = (u32)TokenKind.Star;
+    slot.inferred_type = inner;
+    slot.generic_args_start = 0;
+    slot.generic_args_count = 0;
+    slot.resolved_callee_id = 0;
+    return inner;
+}
+
+/// True when `type_id` is a reference or a pointer.
+bool typecheck_is_reference_like(TypeTable* types, u32 type_id) {
+    if (type_id == TYPE_UNKNOWN) { return false; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    return entry.kind == TypeKind.Reference || entry.kind == TypeKind.Pointer;
+}
+
 u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode* root,
                TypeEnv* env, u32 expr_id, DiagnosticBag* diagnostics, bool* ok) {
     if (expr_id == 0) { return TYPE_UNKNOWN; }
@@ -3731,8 +3764,19 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         }
     } else if (expr.kind == ExprKind.Binary) {
         u32 op = expr.aux;
-        u32 lhs = infer_expr(pool, types, symbols, root, env, expr.inner0, diagnostics, ok);
-        u32 rhs = infer_expr(pool, types, symbols, root, env, expr.inner1, diagnostics, ok);
+        u32 lhs_id = expr.inner0;
+        u32 rhs_id = expr.inner1;
+        u32 lhs = infer_expr(pool, types, symbols, root, env, lhs_id, diagnostics, ok);
+        u32 rhs = infer_expr(pool, types, symbols, root, env, rhs_id, diagnostics, ok);
+        // `==` and `!=` on two references compare addresses.
+        bool identity = (op == (u32)TokenKind.Equal || op == (u32)TokenKind.NotEqual)
+            && typecheck_is_reference_like(types, lhs) && typecheck_is_reference_like(types, rhs);
+        if (op != (u32)TokenKind.And && op != (u32)TokenKind.Or && !identity) {
+            lhs = typecheck_auto_deref_operand(pool, types, lhs_id, lhs);
+            rhs = typecheck_auto_deref_operand(pool, types, rhs_id, rhs);
+            // Moving an operand appends to the pool, which may move `expr`.
+            expr = pool.get_expr(expr_id);
+        }
         if (typecheck_is_mutex(types, lhs) || typecheck_is_mutex(types, rhs)) {
             // A `shared T` is a Mutex<T>: its value is reached only by locking it.
             u32 operand = typecheck_is_mutex(types, lhs) ? expr.inner0 : expr.inner1;

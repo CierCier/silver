@@ -37,7 +37,7 @@ impl Iterator for Counter {
 }
 
 bool is_even(&i32 x) {
-    return *x % 2 == 0;
+    return x % 2 == 0;
 }
 
 i32 square(i32 x) {

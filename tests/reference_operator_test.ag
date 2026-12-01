@@ -1,0 +1,64 @@
+// A reference to a number, char or bool reads as its value in arithmetic,
+// bitwise and comparison operators, so `&i64 x` needs no `*` in `x % 2`.
+import std.test;
+import std.mem;
+import std.iter;
+import std.slice;
+
+bool is_even(&i64 x) {
+    return x % 2 == 0;
+}
+
+i64 twice_plus(&i64 a, &i64 b) {
+    return 2 * a + b;
+}
+
+bool is_letter(&char c) {
+    return c >= 'a' && c <= 'z';
+}
+
+bool both(&bool a, bool b) {
+    return a == b;
+}
+
+struct Pair {
+    i64 x;
+    i64 y;
+}
+
+i64 sum_fields(&Pair p) {
+    return p.x + p.y;
+}
+
+i32 main() {
+    i64 four = 4;
+    i64 five = 5;
+    assert_true(is_even(&four), "4 % 2 == 0 through a reference");
+    assert_true(!is_even(&five), "5 is odd through a reference");
+    assert_eq_i64(13, twice_plus(&four, &five), "2 * a + b reads both values");
+    &i64 r = &five;
+    &i64 s = &four;
+    assert_true(r > s, "comparing two references compares the values");
+    assert_true(r == 5 && 5 == r, "a reference equals a value through it");
+    i64 other_five = 5;
+    &i64 t5 = &other_five;
+    assert_true(r != t5, "== on two references still compares addresses");
+    assert_true(r == r, "a reference equals itself");
+    assert_eq_i64(4, r & 6, "bitwise and reads the value");
+    assert_eq_i64(10, r << 1, "shift reads the value");
+    char c = 'q';
+    assert_true(is_letter(&c), "char comparisons read the value");
+    bool t = true;
+    assert_true(both(&t, t), "bool equality reads the value");
+    Pair p = { .x = 2, .y = 3 };
+    assert_eq_i64(5, sum_fields(&p), "fields of a referenced struct still work");
+
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    v.push(2);
+    v.push(3);
+    v.push(4);
+    assert_eq_i64(2, v.iter().filter(is_even).count(), "a borrowing predicate without *");
+    v.drop();
+    return 0;
+}

@@ -1795,6 +1795,8 @@ impl TypeChecker {
                     let numeric_expected = expected.filter(|ty| self.is_numeric_type(ty));
                     let left_ty = self.check_expr(left, numeric_expected);
                     let right_ty = self.check_expr(right, numeric_expected);
+                    let left_ty = self.deref_primitive_operand(left_ty);
+                    let right_ty = self.deref_primitive_operand(right_ty);
                     // Pointer arithmetic: p + i, i + p, p - i (str is a byte
                     // pointer, so s + n / s - n work too).
                     if let Some(ptr_ty) = self.pointer_arith_result(&left_ty, &right_ty, operator) {
@@ -1834,6 +1836,17 @@ impl TypeChecker {
                 | ast::BinaryOperator::GreaterEqual => {
                     let left_ty = self.check_expr(left, None);
                     let right_ty = self.check_expr(right, None);
+                    // `==` and `!=` on two references compare addresses.
+                    let identity = matches!(
+                        operator,
+                        ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
+                    ) && matches!(left_ty, Type::Reference { .. } | Type::Pointer { .. })
+                        && matches!(right_ty, Type::Reference { .. } | Type::Pointer { .. });
+                    let (left_ty, right_ty) = if identity {
+                        (left_ty, right_ty)
+                    } else {
+                        (self.deref_primitive_operand(left_ty), self.deref_primitive_operand(right_ty))
+                    };
                     // char vs byte (u8/u16): both widen losslessly, so
                     // `buf[i] == 'x'` needs no cast.
                     let char_ty = Type::Primitive(ast::PrimitiveType::Char);
@@ -1935,6 +1948,8 @@ impl TypeChecker {
                 | ast::BinaryOperator::RightShift => {
                     let left_ty = self.check_expr(left, None);
                     let right_ty = self.check_expr(right, None);
+                    let left_ty = self.deref_primitive_operand(left_ty);
+                    let right_ty = self.deref_primitive_operand(right_ty);
                     if self.is_integer_type(&left_ty) && self.is_integer_type(&right_ty) {
                         if matches!(
                             operator,
@@ -4985,6 +5000,20 @@ impl TypeChecker {
             }
         }
         Some(return_type.clone())
+    }
+
+    /// A reference to a number, `char` or `bool` reads as its value in an
+    /// arithmetic, bitwise or comparison operator (`x % 2` for `&i64 x`).
+    /// Codegen loads it the same way (`auto_deref_operand`).
+    fn deref_primitive_operand(&self, ty: Type) -> Type {
+        match ty {
+            Type::Reference { inner, .. } if Self::is_operator_primitive(&inner) => *inner,
+            other => other,
+        }
+    }
+
+    fn is_operator_primitive(ty: &Type) -> bool {
+        matches!(ty, Type::Primitive(p) if !matches!(p, ast::PrimitiveType::Str | ast::PrimitiveType::Void))
     }
 
     fn method_owner_type(ty: &Type) -> &Type {
