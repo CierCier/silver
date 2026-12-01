@@ -1,0 +1,36 @@
+// Iterator methods called straight on `map.iter()`. The bootstrap compiler
+// once laid out `Optional<HashMapEntry<K, V>>` with the generic Optional's
+// payload size when `next` was first reached through such a call, so `next`
+// wrote 24 bytes into a 16-byte slot and the program crashed.
+import std.test;
+import std.mem;
+import std.map;
+import std.iter;
+import std.algo;
+
+i64 pack(HashMapEntry<i64, i64> kv) {
+    return kv.value << 32 | kv.key;
+}
+
+i64 id_of(i64 packed) {
+    return packed & 0xFFFFFFFF;
+}
+
+i32 main() {
+    HashMap<i64, i64> freq = HashMap<i64, i64>.new();
+    *freq.entry(3).or_insert(0) += 4;
+    *freq.entry(5).or_insert(0) += 3;
+    *freq.entry(7).or_insert(0) += 2;
+    *freq.entry(9).or_insert(0) += 1;
+    assert_eq_i64(4, freq.iter().count(), "count() on a temporary map iterator");
+
+    Vec<i64> ranked = freq.iter().map(pack).collect();
+    sort<i64>(&ranked);
+    assert_eq_i64(105, ranked.rev_iter().take(3).map(id_of).product(),
+        "the three most frequent ids multiply to 3 * 5 * 7");
+
+    ranked.drop();
+    freq.drop();
+    STDOUT.write_str("All hashmap iterator method tests passed.\n");
+    return 0;
+}
