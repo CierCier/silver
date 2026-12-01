@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// A method's own locals are checked too, not only `self` (#114).
+import std.mem.vec;
+
+struct Counter { i64 n; }
+
+impl Counter {
+    i64 run(&self) {
+        Vec<i64> v = Vec<i64>.new();
+        v.push(self.n);
+        &i64 r = &v[0];
+        v.push(2);
+        return *r;
+    }
+}
+
+i32 main() {
+    Counter c = { .n = 1 };
+    return (i32)c.run();
+}

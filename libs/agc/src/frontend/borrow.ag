@@ -1725,7 +1725,8 @@ i64 last_use(Vec<SyntaxNode*>* leaves, i64 start, str holder) {
     i64 i = start;
     while (i < leaves.len()) {
         SyntaxNode* node = leaves.get(i);
-        if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)) {
+        if (node.token_kind == TokenKind.Identifier && borrow_text_equals(node.text, holder)
+            && !borrow_is_member_name(node)) {
             i64 end = borrow_use_end(leaves, i);
             if (end > last) { last = end; }
         }
@@ -1745,6 +1746,7 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
         SyntaxNode* node = leaves.get(i);
         if (node.token_kind == TokenKind.Identifier
             && borrow_text_equals(node.text, holder.name)
+            && !borrow_is_member_name(node)
             && visible_binding(bindings, holder.name, node) == holder) {
             // An earlier whole-argument use (`g(r, use(r), v.pop())`) can
             // outlast a later one nested inside the same call.
@@ -1756,9 +1758,16 @@ i64 last_binding_use(Vec<Binding>* bindings, Vec<SyntaxNode*>* leaves,
     return last;
 }
 
+/// True when identifier `node` is a member name, as `items` in `bag.items`
+/// or `.items = v` in an initializer: it never names a local.
+bool borrow_is_member_name(SyntaxNode* node) {
+    return scoped_is_token(binding_previous_sibling(node), TokenKind.Dot);
+}
+
 /// Returns true when `node` uses the loan's holder binding.
 bool borrow_is_holder_use(Vec<Binding>* bindings, Loan* loan, SyntaxNode* node) {
-    if (loan.holder_binding_start <= 0 || node.token_kind != TokenKind.Identifier) {
+    if (loan.holder_binding_start <= 0 || node.token_kind != TokenKind.Identifier
+        || borrow_is_member_name(node)) {
         return false;
     }
     Binding* visible = visible_binding(bindings, node.text, node);
@@ -3179,22 +3188,6 @@ bool borrow_argument_is_borrowed(SyntaxNode* root, SymbolTable* symbols, str rec
     return matched;
 }
 
-/// True when a `launch` or a lock block's guard appears under `node`: the
-/// task and lock-guard loans a method body needs checked.
-bool borrow_has_task_or_lock(SyntaxNode* node) {
-    if (scoped_is_token(node, TokenKind.Launch)
-        || (node.kind == NodeKind.Token && node.token_kind == TokenKind.Identifier
-            && sugar_is_lock_guard(node.text))) {
-        return true;
-    }
-    SyntaxNode* child = node.first_child;
-    while (child != (SyntaxNode*)0) {
-        if (borrow_has_task_or_lock(child)) { return true; }
-        child = child.next_sibling;
-    }
-    return false;
-}
-
 /// Returns the last leaf (through `borrow_use_end`) where the holder of
 /// `loan`, taken at leaf `index` inside the loop whose keyword is leaf `head`
 /// and whose body is `body`, is read in the next iteration before the loan
@@ -4232,20 +4225,16 @@ bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagno
                 ok = false;
             }
         } else if (item.kind == NodeKind.Impl || item.kind == NodeKind.Trait) {
-            // Methods are not borrow-checked yet, except for the task and
-            // lock-guard loans of a method that launches or locks.
             Vec<SyntaxNode*> methods = Vec<SyntaxNode*>.new();
             collect_method_bodies(item, &methods);
             i64 m = 0;
             while (m + 1 < methods.len()) {
-                if (borrow_has_task_or_lock(methods.get(m + 1))) {
-                    BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
-                    scan_borrows(&analyzer, tree, symbols, (SyntaxNode*)0, methods.get(m),
-                        methods.get(m + 1), cfg, &receiver_table, &return_origins,
-                        &return_statuses);
-                    if (analyzer.failed) {
-                        ok = false;
-                    }
+                BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
+                scan_borrows(&analyzer, tree, symbols, (SyntaxNode*)0, methods.get(m),
+                    methods.get(m + 1), cfg, &receiver_table, &return_origins,
+                    &return_statuses);
+                if (analyzer.failed) {
+                    ok = false;
                 }
                 m += 2;
             }

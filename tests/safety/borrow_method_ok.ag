@@ -1,0 +1,23 @@
+// safety: compile-pass
+//
+// The near miss for #114: the shared borrow of `self.items` ends at its
+// last use, before `push` takes `self` mutably. The local is named like the
+// field: `self.items` after it is a field access, not a use of the local.
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; }
+
+impl Bag {
+    i64 good(&mut self) {
+        &Vec<i64> items = &self.items;
+        i64 first = items.get(0);
+        self.items.push(first);
+        return self.items.len();
+    }
+}
+
+i32 main() {
+    Bag b = { .items = Vec<i64>.new() };
+    b.items.push(1);
+    return (i32)b.good() - 2;
+}

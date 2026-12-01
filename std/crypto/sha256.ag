@@ -157,6 +157,14 @@ impl Sha256 {
         self.h7 = (self.h7 + h) & (i64)0xffffffff;
     }
 
+    /// Internal: compresses the full 64-byte `buf`. The block is copied out
+    /// first: passing `&self.buf[0]` would alias the `&mut self` receiver.
+    void process_buffer(&mut self) {
+        u8 block[64];
+        silver_rt_memcpy(&block[0], &self.buf[0], 64);
+        self.process_block(&block[0]);
+    }
+
     /// Absorbs `len` bytes from `data`. Null data or non-positive lengths are
     /// ignored.
     void update(&mut self, u8* data, i64 len) {
@@ -174,7 +182,7 @@ impl Sha256 {
             self.buf_len = self.buf_len + take;
             off = take;
             if (self.buf_len == 64) {
-                self.process_block(&self.buf[0]);
+                self.process_buffer();
                 self.buf_len = 0;
             }
         }
@@ -202,7 +210,7 @@ impl Sha256 {
                 self.buf[self.buf_len] = (u8)0;
                 self.buf_len = self.buf_len + 1;
             }
-            self.process_block(&self.buf[0]);
+            self.process_buffer();
             self.buf_len = 0;
         }
 
@@ -221,7 +229,7 @@ impl Sha256 {
         self.buf[62] = (u8)(bit_len >> 8);
         self.buf[63] = (u8)bit_len;
 
-        self.process_block(&self.buf[0]);
+        self.process_buffer();
 
         out[0]  = (u8)(self.h0 >> 24); out[1]  = (u8)(self.h0 >> 16); out[2]  = (u8)(self.h0 >> 8); out[3]  = (u8)self.h0;
         out[4]  = (u8)(self.h1 >> 24); out[5]  = (u8)(self.h1 >> 16); out[6]  = (u8)(self.h1 >> 8); out[7]  = (u8)self.h1;

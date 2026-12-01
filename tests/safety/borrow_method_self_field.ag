@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: cannot borrow 'self' as mutable because it is already borrowed as shared
+// error: previous shared borrow occurs here
+//
+// Methods get the same borrow check as free functions (#114): `r` points
+// into `self.items`, and `push` may move the vector's storage.
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; }
+
+impl Bag {
+    void bad(&mut self) {
+        &i64 r = &self.items[0];
+        self.items.push(1);
+        @println("{}", *r);
+    }
+}
+
+i32 main() {
+    Bag b = { .items = Vec<i64>.new() };
+    b.items.push(1);
+    b.bad();
+    return 0;
+}
