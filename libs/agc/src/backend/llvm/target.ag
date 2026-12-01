@@ -15,6 +15,10 @@ enum CStructAbi {
     SysV64;
     /// AAPCS64 as used on Linux.
     Aapcs64;
+    /// Apple's arm64 variant of AAPCS64: the same classification, but stack
+    /// arguments pack at their natural alignment and variadic arguments go
+    /// on the stack, which LLVM applies from the triple.
+    AppleArm64;
     /// No struct classification; a by-value C struct is a compile error.
     Unsupported;
 }
@@ -47,8 +51,8 @@ bool llvm_target_is_linux(str triple) {
     return linux;
 }
 
-/// The C struct ABI of `triple`. Darwin and Windows arm64 deviate from
-/// AAPCS64 (variadics, stack packing), so they stay unsupported, as in stage0.
+/// The C struct ABI of `triple`. Windows arm64 deviates from AAPCS64
+/// (variadics, stack packing) and stays unsupported, as in stage0.
 CStructAbi llvm_target_c_struct_abi(str triple) {
     String text = String.from_str(triple);
     bool windows = text.contains("windows") || text.contains("win32") || text.contains("mingw");
@@ -56,7 +60,9 @@ CStructAbi llvm_target_c_struct_abi(str triple) {
     LlvmTargetArch arch = llvm_target_arch(triple);
     if (windows) { return CStructAbi.Unsupported; }
     if (arch == LlvmTargetArch.X86_64) { return CStructAbi.SysV64; }
-    if (arch == LlvmTargetArch.Aarch64 && !llvm_target_is_apple(triple)) { return CStructAbi.Aapcs64; }
+    if (arch == LlvmTargetArch.Aarch64) {
+        return llvm_target_is_apple(triple) ? CStructAbi.AppleArm64 : CStructAbi.Aapcs64;
+    }
     return CStructAbi.Unsupported;
 }
 
