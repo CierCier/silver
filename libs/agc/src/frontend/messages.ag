@@ -54,6 +54,11 @@ String enum_payload_duplicate_discriminant(str name, i64 value) {
 
 /// Diagnostic text: "cannot infer lambda parameter '{}'; add a type or a
 /// function-type context". Returns an owned string.
+String lambda_reference_pattern_needs_copy(str name, str type_name) {
+    return @format("`(&{})` copies the value it reads, but `{}` is not Copy; write `({})` to take the argument",
+        name, type_name, name);
+}
+
 String lambda_parameter_type(str name) {
     return @format("cannot infer lambda parameter '{}'; add a type or a function-type context", name);
 }

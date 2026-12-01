@@ -215,6 +215,7 @@ DiagnosticBag check_snapshot_with_unsafety(SyntaxTree* source, Vec<SyntaxTree*>*
     ImportedDeclarations imported = ImportedDeclarations.new();
     imported.loaded = true;
     if (diagnostics.is_empty()) {
+        desugar_for_patterns(&scratch.pool, scratch.tree.root);
         materialize_trait_defaults(&scratch.tree, &scratch.pool, cfg);
         lower_lambdas(&scratch.tree, &scratch.pool, &symbols, &diagnostics, cfg);
     }
@@ -345,6 +346,7 @@ ImportOverloadSafety diagnostic_probe_import_overloads(
     if (!preparation.is_empty()) { return ImportOverloadSafety.Inconclusive; }
     diagnostic_register_types(&symbols, &scratch.tree, cfg);
     DiagnosticBag lowering = DiagnosticBag.new();
+    desugar_for_patterns(&scratch.pool, scratch.tree.root);
     materialize_trait_defaults(&scratch.tree, &scratch.pool, cfg);
     lower_lambdas(&scratch.tree, &scratch.pool, &symbols, &lowering, cfg);
     if (!lowering.is_empty()) { return ImportOverloadSafety.Inconclusive; }

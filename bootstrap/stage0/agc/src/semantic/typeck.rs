@@ -4461,6 +4461,25 @@ impl TypeChecker {
         expected: Option<&Type>,
         span: Span,
     ) -> Type {
+        // A lambda with untyped parameters takes them from the method's
+        // function-type parameter once the receiver fixes its types
+        // (`v.iter().filter((x) => ...)` types `x` as `&i64`).
+        if !self.is_current_type_param(receiver_ty) {
+            for (index, argument) in arguments.iter().enumerate() {
+                if let ast::ExpressionKind::Lambda { parameters, .. } = argument.kind.as_ref()
+                    && parameters.iter().any(|p| p.type_annotation.is_none())
+                    && let Some(expected_fn) = self.lambda_argument_expectation(
+                        receiver_ty,
+                        &method.name,
+                        index,
+                        arguments.len(),
+                        style,
+                    )
+                {
+                    self.check_expr(argument, Some(&expected_fn));
+                }
+            }
+        }
         let arg_types = arguments
             .iter()
             .map(|arg| self.check_expr_with_literal_naturals(arg))
@@ -4535,6 +4554,93 @@ impl TypeChecker {
                 Type::Unknown
             }
         }
+    }
+
+    /// The function type that argument `index` of `receiver_ty.name(...)`
+    /// expects, with the receiver's type parameters bound, when every
+    /// candidate with `arg_count` arguments agrees on it. A return type that
+    /// names a method type parameter (`map`'s `Out`) is left unknown for the
+    /// lambda's body to decide. None when no candidate fits or a parameter
+    /// type still names an unbound type parameter.
+    fn lambda_argument_expectation(
+        &self,
+        receiver_ty: &Type,
+        name: &str,
+        index: usize,
+        arg_count: usize,
+        style: MethodCallStyle,
+    ) -> Option<Type> {
+        let key = (self.method_key(receiver_ty), name.to_string());
+        let candidate_ids = self.methods.get(&key)?;
+        let owner_ty = Self::method_owner_type(receiver_ty);
+        let mut found: Option<Type> = None;
+        for candidate_id in candidate_ids {
+            let Some(candidate) = self.method_symbols.get(candidate_id) else {
+                continue;
+            };
+            let is_instance =
+                !matches!(candidate.source_method.method_kind, ast::MethodKind::Static);
+            if is_instance != (style == MethodCallStyle::Instance) {
+                continue;
+            }
+            let offset = usize::from(is_instance);
+            if candidate.params.len() != arg_count + offset
+                || candidate.source_method.parameters.iter().any(|p| p.is_variadic)
+            {
+                continue;
+            }
+            let mut mapping = HashMap::default();
+            let target_owner = match &candidate.owner {
+                Type::Reference { .. } | Type::Pointer { .. } => receiver_ty,
+                _ => owner_ty,
+            };
+            if !self.infer_type_params(
+                &candidate.owner,
+                target_owner,
+                &candidate.type_params,
+                &mut mapping,
+            ) {
+                continue;
+            }
+            let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty);
+            let Type::Function {
+                params,
+                return_type,
+            } = self.substitute_type(&param, &mapping)
+            else {
+                continue;
+            };
+            let unbound: Vec<String> = candidate
+                .type_params
+                .iter()
+                .filter(|param| !mapping.contains_key(*param))
+                .cloned()
+                .collect();
+            let mentions_unbound = |ty: &Type| {
+                unbound.iter().any(|param| {
+                    let mut probe: HashMap<String, Type> = HashMap::default();
+                    probe.insert(param.clone(), Type::Unknown);
+                    ty.substitute(&probe) != *ty
+                })
+            };
+            if params.iter().any(mentions_unbound) {
+                continue;
+            }
+            let return_type = if mentions_unbound(&return_type) {
+                Type::Unknown
+            } else {
+                *return_type
+            };
+            let expected = Type::Function {
+                params,
+                return_type: Box::new(return_type),
+            };
+            match &found {
+                Some(previous) if *previous != expected => return None,
+                _ => found = Some(expected),
+            }
+        }
+        found
     }
 
     fn resolve_method_overload_types(
