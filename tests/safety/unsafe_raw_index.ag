@@ -1,0 +1,24 @@
+// safety: compile-pass
+// warning: unsafe operation: indexes raw pointer `i64*` without a bounds check
+// warning: unsafe operation: indexes raw pointer `Cell*` without a bounds check
+//
+// A raw pointer carries no length, so `p[i]` cannot be bounds-checked (#117).
+// That holds for the method receiver too: `self` is a live place, but
+// `self[1]` reaches past it.
+struct Cell { i64 value; }
+
+impl Cell {
+    i64 next(Cell* self) {
+        return self[1].value;
+    }
+}
+
+i64 second(i64* items) {
+    return items[1];
+}
+
+i32 main() {
+    i64[2] values = [1, 2];
+    Cell[2] cells = [{ .value = 1 }, { .value = 2 }];
+    return (i32)(second(&values[0]) + cells[0].next() - 4);
+}

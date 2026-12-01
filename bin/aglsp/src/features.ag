@@ -325,10 +325,42 @@ i64 call_end_token(Document* doc, i64 open, Vec<i64>* opens) {
     return doc.analysis.tokens.len() - 1;
 }
 
-/// Computes inlay hints (inferred types, parameter names) for
-/// `[start, end)`.
+/// Appends an `unsafe` hint before the `{` of each inferred unsafe scope (#118) in
+/// `[start, end]`: Silver has no `unsafe` keyword, so the server shows where
+/// one would sit. Entries are `offset,count,name;` (see `encode_unsafe_hints`).
+/// Boundaries belong to the text that was checked, so none is drawn while an
+/// edit waits for its check: an old offset could name another function.
+void append_unsafe_hints(Document* doc, i64 start, i64 end, String* out, bool* first) {
+    if (doc.diagnostics_dirty) { return; }
+    str text = doc.unsafe_hints.to_str(); i64 length = doc.unsafe_hints.len(); i64 i = 0;
+    while (i < length) {
+        i64 offset = 0; i64 count = 0;
+        while (i < length && text[i] != (u8)',') { offset = offset * 10 + (i64)(text[i] - (u8)'0'); i += 1; }
+        i += 1;
+        while (i < length && text[i] != (u8)',') { count = count * 10 + (i64)(text[i] - (u8)'0'); i += 1; }
+        i += 1;
+        i64 name_start = i;
+        while (i < length && text[i] != (u8)';') { i += 1; }
+        String name = doc.unsafe_hints.substr(name_start, i - name_start);
+        i += 1;
+        if (start <= offset && offset <= end && offset <= doc.text.len()) {
+            if (!*first) { out.push(','); } *first = false;
+            out.push_str("{\"position\":"); append_position(out, doc.position(offset));
+            out.push_str(",\"label\":\"unsafe\",\"paddingRight\":true,\"tooltip\":\"Inferred unsafe scope in ");
+            if (name.starts_with("__silver_lambda")) { out.push_str("this lambda"); }
+            else { out.push('`'); json_escape(name.to_str(), out); out.push('`'); }
+            out.push_str(": this block has "); out.push_display(&count);
+            out.push_str(count == 1 ? " unsafe operation" : " unsafe operations");
+            out.push_str(" (see its warnings). Silver infers unsafety; there is no unsafe keyword.\"}");
+        }
+    }
+}
+
+/// Computes inlay hints (inferred types, parameter names, inferred unsafe
+/// boundaries) for `[start, end)`.
 String compute_inlay_hints(Document* doc, i64 start, i64 end) {
     String out = String.from_str("["); bool first = true; i64 i = 0;
+    append_unsafe_hints(doc, start, end, &out, &first);
     while (i < doc.analysis.symbols.len()) {
         IdeSymbol* symbol = doc.analysis.symbols.get_ptr(i);
         if (symbol.inferred && symbol.type_name.len() > 0 && !symbol.type_name.equals("unknown")

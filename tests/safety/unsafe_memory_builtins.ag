@@ -1,0 +1,12 @@
+// safety: compile-pass
+// warning: unsafe operation: `@memcpy` writes raw memory
+// warning: unsafe operation: `@memset` writes raw memory
+//
+// The raw memory builtins ignore types and lengths (#117).
+i32 main() {
+    u8[4] source = [1, 2, 3, 4];
+    u8[4] target = [0, 0, 0, 0];
+    @memcpy(&target[0], &source[0], 4);
+    @memset(&source[0], 0, 4);
+    return (i32)target[3] - 4;
+}

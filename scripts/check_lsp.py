@@ -757,6 +757,47 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(session.result("textDocument/definition", {**document,
             "position": position(text, at)}), before)
 
+    def test_inferred_unsafe_scope_warns_and_shows_inlay_hint(self):
+        # Silver has no unsafe keyword (#117): stage1 infers unsafe operations,
+        # warns at each, and the server draws `unsafe` before the `{` of the
+        # innermost block holding one: a function body, a loop body or a bare
+        # block, never the enclosing `if` around that bare block.
+        text = ("struct Node { i64 value; }\n"
+                "i64 read(Node* node) {\n    return node.value;\n}\n"
+                "#[inline]\ni64 first(i64* items) {\n    return *items;\n}\n"
+                "i64 safe(i64 x) {\n    i64 y = x;\n    i64* p = &y;\n    return y;\n}\n"
+                "i64 sum(i64* items, i64 n) {\n    i64 total = 0;\n"
+                "    for (i64 i = 0; i < n; i += 1) {\n        total += items[i];\n    }\n"
+                "    if (n > 0) {\n        { total += *items; }\n    }\n    return total;\n}\n"
+                "i32 main() {\n    Node n = { .value = 1 };\n    return (i32)read(&n);\n}\n")
+        session = Session(self.binary, self.root, env=self.clean_env())
+        self.addCleanup(session.close)
+        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+            "textDocument": {"diagnostic": {}}}})
+        session.send("initialized", {})
+        uri = (self.root / "unsafe_hint.ag").as_uri()
+        document = {"textDocument": {"uri": uri}}
+        session.send("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        report = session.result("textDocument/diagnostic", document)
+        warnings = sorted((item["range"]["start"]["line"], item["message"].split("\n")[0]) for item in report["items"]
+                          if item["message"].startswith("unsafe operation:"))
+        self.assertEqual(warnings, [
+            (2, "unsafe operation: accesses field `value` through raw pointer `Node*`"),
+            (6, "unsafe operation: dereferences raw pointer `i64*`"),
+            (16, "unsafe operation: indexes raw pointer `i64*` without a bounds check"),
+            (19, "unsafe operation: dereferences raw pointer `i64*`")], report["items"])
+        self.assertTrue(all(item["severity"] == 2 for item in report["items"]), report["items"])
+        hints = session.result("textDocument/inlayHint", {**document, "range": {
+            "start": position(text, 0), "end": position(text, len(text))}})
+        unsafe = [hint for hint in hints if hint["label"] == "unsafe"]
+        braces = [text.index("{", text.index("i64 read")), text.index("{", text.index("i64 first")),
+                  text.index("{", text.index("i += 1)")), text.index("{ total += *items")]
+        self.assertEqual(sorted((hint["position"]["line"], hint["position"]["character"]) for hint in unsafe),
+                         sorted((position(text, at)["line"], position(text, at)["character"]) for at in braces), hints)
+        self.assertTrue(all(hint["paddingRight"] for hint in unsafe))
+        self.assertTrue(any("`read`: this block has 1 unsafe operation" in hint["tooltip"] for hint in unsafe), unsafe)
+
     def test_json_macros_check_against_implicit_std_json_and_synthesized_impls(self):
         repo = Path(__file__).resolve().parent.parent
         example = (repo / "examples" / "struct_attributes.ag").read_text()
@@ -846,7 +887,10 @@ class NativeLsp(unittest.TestCase):
                 "i64 main() {\n Record r = { .v = 3 };\n Record s = { .v = 5 };\n"
                 " Record* p = &r;\n Record* q = p.pick(&s);\n return q.v + p.get();\n}\n")
         uri = self.open(text)
-        self.assertEqual(self.session.published(uri, 1)["diagnostics"], [])
+        # `self.v` through the receiver is safe; `q.v` in main is the one
+        # inferred unsafe operation (#118).
+        self.assertEqual([item["message"].split("\n")[0] for item in self.session.published(uri, 1)["diagnostics"]],
+                         ["unsafe operation: accesses field `v` through raw pointer `Record*`"])
 
     def test_positional_and_self_struct_literals_are_checked(self):
         text = ("struct P { i64 x; str y; }\nimpl P {\n"

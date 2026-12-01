@@ -121,6 +121,25 @@ struct AstAsm {
     u32 args_count;
 }
 
+/// One operation the unsafety pass inferred as unsafe (#117): `op` is an
+/// `UnsafeOp` ordinal, `type_a`/`type_b` the types its message names, and
+/// `owner` the index of its function in `AstPool.unsafe_owners`.
+struct UnsafeSite {
+    Span span;
+    u32 op;
+    u32 type_a;
+    u32 type_b;
+    u32 name_id;
+    i64 owner;
+}
+
+/// A function or method whose body the unsafety pass scanned: its name
+/// token and its body block, inside which each site's scope is found.
+struct UnsafeOwner {
+    SyntaxNode* name;
+    SyntaxNode* body;
+}
+
 /// Decodes the escapes of a string literal's source text into an owned string.
 String unescape_string_literal(str text) {
     String out = String.new();
@@ -207,6 +226,12 @@ struct AstPool {
     BitSet mutable_borrows;
     /// Memoised Copy answers by type id: 0 unknown, 1 Copy, 2 not Copy.
     Vec<u8> copy_by_type;
+    /// Inferred unsafe operations found in checked bodies (#117).
+    Vec<UnsafeSite> unsafe_sites;
+    /// Functions those sites belong to; `unsafe_owner` is the one whose
+    /// body is being checked, or -1.
+    Vec<UnsafeOwner> unsafe_owners;
+    i64 unsafe_owner;
 }
 
 /// One `AstPool.locked_bindings` entry: `name_id` names locked storage, or
@@ -233,6 +258,9 @@ impl AstPool {
         pool.consumed = BitSet.new();
         pool.mutable_borrows = BitSet.new();
         pool.copy_by_type = Vec<u8>.new();
+        pool.unsafe_sites = Vec<UnsafeSite>.new();
+        pool.unsafe_owners = Vec<UnsafeOwner>.new();
+        pool.unsafe_owner = -1;
 
         // 0: Dummy null arm
         MatchArm null_arm;

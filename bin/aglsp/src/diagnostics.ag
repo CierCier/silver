@@ -5,6 +5,7 @@ import tooling.diagnostics;
 import capabilities;
 import transport;
 import diagnostic_cache;
+import frontend.unsafety;
 
 /// Sends an empty `publishDiagnostics` notification for `uri` to the client.
 void publish_empty_diagnostics(str uri) {
@@ -15,10 +16,26 @@ void publish_empty_diagnostics(str uri) {
 /// A cache hit skips checking; a restart re-checks only what changed. Sets
 /// `*changed` when the cached report differs from the document's current one.
 bool reuse_file_diagnostics(Document* doc, str key, bool* changed) {
-    String cached = String.new();
-    if (!load_cached_diagnostics(doc, key, &cached)) { return false; }
+    String cached = String.new(); String hints = String.new();
+    if (!load_cached_diagnostics(doc, key, &cached, &hints)) { return false; }
+    String _previous_hints = move doc.unsafe_hints; doc.unsafe_hints = move hints;
     *changed = install_diagnostics(doc, move cached);
     return true;
+}
+
+/// Encodes inferred unsafe boundaries as `offset,count,name;` entries for
+/// `Document.unsafe_hints` and the diagnostic cache.
+String encode_unsafe_hints(Vec<UnsafeBoundary>* boundaries) {
+    String out = String.new();
+    i64 i = 0;
+    while (i < boundaries.len()) {
+        UnsafeBoundary* boundary = boundaries.get_ptr(i);
+        out.push_display(&boundary.hint_offset); out.push(',');
+        out.push_display(&boundary.count); out.push(',');
+        out.push_str(boundary.name.to_str()); out.push(';');
+        i += 1;
+    }
+    return move out;
 }
 
 /// Makes `items` the document's report, clean, under a new result id. Returns
@@ -34,7 +51,9 @@ bool install_diagnostics(Document* doc, String items) {
 /// the parse errors stand alone. Runs on the dispatcher; it resolves imports.
 /// Returns true when the report changed.
 bool finish_file_diagnostics(Document* doc, DocumentStore* store, ClientOptions* client,
-                             DiagnosticBag* semantic, str cache_key) {
+                             DiagnosticBag* semantic, Vec<UnsafeBoundary>* boundaries, str cache_key) {
+    // Parse errors alone leave no checked bodies, so no boundary survives them.
+    String hints = encode_unsafe_hints(boundaries);
     DiagnosticBag* diagnostics = &doc.analysis.diagnostics;
     if (semantic != (DiagnosticBag*)0) {
         diagnostics = semantic;
@@ -68,8 +87,10 @@ bool finish_file_diagnostics(Document* doc, DocumentStore* store, ClientOptions*
         i += 1;
     }
     out.push(']');
-    store_cached_diagnostics(doc, cache_key, out.to_str());
-    return install_diagnostics(doc, move out);
+    store_cached_diagnostics(doc, cache_key, out.to_str(), hints.to_str());
+    bool hints_changed = !doc.unsafe_hints.equals(hints.to_str());
+    String _previous_hints = move doc.unsafe_hints; doc.unsafe_hints = move hints;
+    return install_diagnostics(doc, move out) || hints_changed;
 }
 
 /// Sends `publishDiagnostics` with the document's current report.

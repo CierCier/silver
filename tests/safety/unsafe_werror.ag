@@ -1,0 +1,14 @@
+// safety: compile-fail
+// flags: -Werror
+// error: unsafe operation: dereferences raw pointer `i64*`
+//
+// `-Werror` makes inferred unsafety an error, for projects that want a
+// build without unsafe operations (#117).
+i64 first(i64* items) {
+    return *items;
+}
+
+i32 main() {
+    i64 value = 0;
+    return (i32)first(&value);
+}

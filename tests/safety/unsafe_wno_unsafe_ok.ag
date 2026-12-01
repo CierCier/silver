@@ -1,0 +1,13 @@
+// safety: compile-pass
+// flags: -Wno-unsafe
+// no-warning: unsafe operation
+//
+// `-Wno-unsafe` turns the inferred-unsafe warnings off (#117).
+i64 first(i64* items) {
+    return *items;
+}
+
+i32 main() {
+    i64 value = 0;
+    return (i32)first(&value);
+}

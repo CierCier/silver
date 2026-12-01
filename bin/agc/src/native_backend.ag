@@ -22,6 +22,7 @@ import vendor.llvm.llvm;
 import agc;
 import frontend.serialize;
 import frontend.lint;
+import frontend.unsafety;
 import frontend.messages;
 import backend.llvm.bt_lines;
 import backend.llvm.optimization;
@@ -3116,6 +3117,8 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
 
     profiler_begin_phase("symbol_table");
     SymbolTable symbols = SymbolTable.new();
+    // Inferred unsafe operations in the entry file (#118); reported with the lints.
+    DiagnosticBag unsafe_diagnostics = DiagnosticBag.new();
     if (diagnostics.is_empty()) {
         collect_symbols(&symbols, &diagnostics, &tree, &cfg);
     }
@@ -3150,6 +3153,9 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
             profiler_begin_phase("typecheck expressions");
             AstPool check_pool = AstPool.new();
             typecheck_expressions_scoped(&check_pool, &symbols, &tree, &cfg, &diagnostics, 0);
+            Vec<UnsafeBoundary> boundaries = Vec<UnsafeBoundary>.new();
+            unsafety_report(&check_pool, &symbols.types, &symbols, 1, true, &unsafe_diagnostics,
+                            &boundaries);
             profiler_end_phase("typecheck expressions");
         }
         if (diagnostics.is_empty()) {
@@ -3193,6 +3199,9 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
     }
     DiagnosticBag lint_diagnostics = DiagnosticBag.new();
     check_lints_for_file(&tree, &cfg, 1, &lint_diagnostics, &lint_config);
+    if (lint_config.unsafe_operations) {
+        while (unsafe_diagnostics.items.len() > 0) { lint_diagnostics.items.push(unsafe_diagnostics.items.take(0)); }
+    }
     lint_config_apply_errors(&lint_config, &lint_diagnostics);
     profiler_end_phase("safety");
     i64 lint_index = 0;

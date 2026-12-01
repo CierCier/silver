@@ -1,0 +1,14 @@
+// safety: compile-pass
+// warning: unsafe operation: accesses field `value` through raw pointer `Node*`
+//
+// Reaching a field through a raw pointer dereferences it (#117).
+struct Node { i64 value; }
+
+i64 read(Node* node) {
+    return node.value;
+}
+
+i32 main() {
+    Node node = { .value = 3 };
+    return (i32)(read(&node) - 3);
+}

@@ -233,6 +233,64 @@ Prefer `&T`/`&mut T` whenever the callee borrows caller-owned data; reserve
 raw pointers for FFI, manual address arithmetic, and state owned by the
 callee (heap-backed).
 
+### Unsafe code (inferred)
+
+Silver has no `unsafe` keyword and no `unsafe { }` blocks. The compiler
+infers which operations can break memory safety and reports each one as a
+**warning**; the program still compiles. These operations are inferred
+unsafe:
+
+| Operation | Example |
+| --- | --- |
+| Dereferencing a raw pointer | `*p` |
+| Field access through a raw pointer | `p.x` with `p: T*` |
+| Indexing or slicing a raw pointer (no bounds check) | `p[i]`, `p[a:b]` |
+| Pointer arithmetic | `p + n`, `p - n`, `p - q` |
+| Casting an integer to a pointer | `(T*)address` |
+| Casting a pointer to a different pointee | `(f64*)bits` with `bits: i64*` |
+| Casting to or from a function type | `(i64(i64))p` |
+| Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
+| Inline assembly | `@asm(...)` |
+| Calling an `extern "C"` function | `abs(-3)` |
+
+Making, passing, returning, storing and comparing pointers is safe, and so
+are `&x`, null checks, the null pointer `(T*)0`, casts to `void*`, adding or
+dropping `const`, reinterpreting between the one-byte types `u8*` and `i8*`,
+and casts from a pointer to an integer. Fields reached through the
+method receiver `self` are safe: method syntax always hands it a live place.
+
+```silver
+i64 first(i64* items) {
+    return *items; // warning: unsafe operation: dereferences raw pointer `i64*`
+}
+```
+
+The **inferred unsafe scope** of an operation is the innermost block around
+it: a loop body, an `if` or `else` branch, a bare `{ }` block, or else the
+function body. Only that block is unsafe. Each warning carries a note
+pointing at the block's `{`, and the language server draws an `unsafe` inlay
+hint right before it, so the editor reads `unsafe { ... }` where a keyword
+block would sit:
+
+```silver
+i64 sum(i64* items, i64 n) {
+    i64 total = 0;
+    for (i64 i = 0; i < n; i += 1) unsafe {   // hint; only the loop body
+        total += items[i];
+    }
+    return total;
+}
+```
+
+Unsafety does not yet propagate to callers: calling a function that contains
+an unsafe scope is safe (#166 tracks inferring "unsafe to call").
+
+Like the other lints, the warnings cover the file being built or checked
+(and the file open in the editor), not its imports. For `agc build` and
+`agc check`, `-Wno-unsafe` turns them off, `-Wunsafe` or `-Wall` turns them
+back on, and `-Werror` makes them errors. The language server always shows
+them. Stage1 infers unsafety; stage0 does not.
+
 ### Arrays, tuples, and slices
 
 Fixed-size array declarations put `[N]` after the variable name. Array literals

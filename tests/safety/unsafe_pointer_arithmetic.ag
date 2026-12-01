@@ -1,0 +1,13 @@
+// safety: compile-pass
+// warning: unsafe operation: pointer arithmetic on `i64*`
+//
+// Pointer arithmetic can leave the allocation it started in (#117).
+i64* advance(i64* items, i64 count) {
+    return items + count;
+}
+
+i32 main() {
+    i64[2] values = [1, 2];
+    i64* end = advance(&values[0], 2);
+    return end == (i64*)0 ? 1 : 0;
+}
