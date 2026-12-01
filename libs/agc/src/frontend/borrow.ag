@@ -3293,6 +3293,32 @@ bool borrow_holder_overwritten_in_body(Vec<Binding>* bindings, Vec<SyntaxNode*>*
 
 /// When `node` sits in a loop header (between `while`/`for` and the body),
 /// returns that loop's body; otherwise null.
+/// Returns true when `leaf` is in the init clause of a C-style
+/// `for (init; cond; step) body` header, which runs once before the loop.
+bool borrow_in_for_init(SyntaxNode* leaf, SyntaxNode* body) {
+    SyntaxNode* keyword = borrow_loop_keyword(body);
+    if (keyword == (SyntaxNode*)0 || keyword.token_kind != TokenKind.For) { return false; }
+    SyntaxNode* cursor = keyword.next_sibling;
+    while (cursor != (SyntaxNode*)0 && cursor != body) {
+        if (borrow_node_within(leaf, cursor)) {
+            // The first top-level `;` inside this header group ends the init.
+            SyntaxNode* child = cursor.kind == NodeKind.Token ? (SyntaxNode*)0 : cursor.first_child;
+            while (child != (SyntaxNode*)0) {
+                if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Semicolon) {
+                    return leaf.span.start < child.span.start;
+                }
+                child = child.next_sibling;
+            }
+            return false;
+        }
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Semicolon) {
+            return leaf.span.start < cursor.span.start;
+        }
+        cursor = cursor.next_sibling;
+    }
+    return false;
+}
+
 SyntaxNode* borrow_header_loop_body(SyntaxNode* node) {
     if (node == (SyntaxNode*)0) { return (SyntaxNode*)0; }
     SyntaxNode* next = node.next_sibling;
@@ -3418,6 +3444,10 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
                 SyntaxNode* body = borrow_loop_keyword(node) != (SyntaxNode*)0
                     ? node : borrow_header_loop_body(node);
                 SyntaxNode* keyword = borrow_loop_keyword(body);
+                // The init clause of `for (init; cond; step)` runs once.
+                if (keyword != (SyntaxNode*)0 && borrow_in_for_init(leaf, body)) {
+                    keyword = (SyntaxNode*)0;
+                }
                 bool seen = false;
                 i64 e = 0;
                 while (e < entered.len()) {
