@@ -9597,4 +9597,30 @@ mod tests {
                       struct Ref<T> { Wrap<T*> field; }";
         assert!(type_errors_in(source).is_empty(), "{:?}", type_errors_in(source));
     }
+
+    /// A byte pointer may gain `const` implicitly but never lose it (#123).
+    /// Both sides are parameters: a local's leading `const` qualifies the
+    /// binding, not the pointee.
+    #[test]
+    fn byte_pointers_convert_to_const_but_not_back() {
+        let check = |from: &str, to: &str| {
+            type_errors_in(&format!("void g({to} q) {{}}\nvoid f({from} p) {{ g(p); }}\n"))
+        };
+        for (from, to) in [
+            ("u8*", "const u8*"),
+            ("i8*", "const i8*"),
+            ("u8*", "const i8*"),
+            ("i8*", "u8*"),
+        ] {
+            let errors = check(from, to);
+            assert!(errors.is_empty(), "{from} -> {to}: {errors:?}");
+        }
+        for (from, to) in [
+            ("const u8*", "u8*"),
+            ("const i8*", "i8*"),
+            ("const u8*", "i8*"),
+        ] {
+            assert!(!check(from, to).is_empty(), "{from} -> {to} should be rejected");
+        }
+    }
 }
