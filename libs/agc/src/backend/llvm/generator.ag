@@ -1427,6 +1427,16 @@ impl LlvmGenerator {
                 LLVMCodeModel.LLVMCodeModelDefault
             );
             if (target_machine != (LLVMOpaqueTargetMachine*)0) {
+                if (llvm_target_is_apple(triple)) {
+                    // AArch64 selects instructions with GlobalISel at -O0
+                    // and falls back to SelectionDAG per function. On Apple
+                    // the two disagree on where stack-passed pieces of an
+                    // aggregate argument go (e.g. an enum value's byte
+                    // payload), so callers and callees selected differently
+                    // read each other's arguments wrong. Use SelectionDAG
+                    // throughout.
+                    LLVMSetTargetMachineGlobalISel(target_machine, 0);
+                }
                 target_data = LLVMCreateTargetDataLayout(target_machine);
             }
         }
