@@ -1,6 +1,7 @@
-import cairosvg, io
+import cairosvg, io, sys
 from PIL import Image, ImageDraw, ImageFont
-S="out/svg"
+OUT = sys.argv[1]
+S = f"{OUT}/svg"
 def r(n,w,h=None): return Image.open(io.BytesIO(cairosvg.svg2png(url=f"{S}/{n}",output_width=w,output_height=h))).convert("RGBA")
 def lk(n,h): 
     import re; s=open(f"{S}/{n}").read(); m=re.search(r'viewBox="[-\d.]+ [-\d.]+ ([\d.]+) ([\d.]+)"',s); w,hh=float(m[1]),float(m[2]); return r(n,round(w*h/hh),h)
@@ -27,5 +28,5 @@ for n in ["icon-tile","icon-color","atom-ink"]:
 y=820
 d.text((60,y),"Wordmark: Inter Display SemiBold (SIL Open Font License 1.1), outlined. Main keeps the short ı / tall l; plain is SILVER.",fill="#3A4150",font=lab)
 put(60,860,lk("wordmark-ink.svg",70)); put(560,860,lk("wordmark-plain-ink.svg",70))
-put(1060,860,r("lockup-stacked-light.svg",None, None) .resize((0,0)) if False else lk("lockup-stacked-light.svg",100))
-im.convert("RGB").save("out/kit-preview.png",optimize=True)
+put(1060,860,lk("lockup-stacked-light.svg",100))
+im.convert("RGB").save(f"{OUT}/preview.png", optimize=True)

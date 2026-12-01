@@ -33,4 +33,4 @@ for f in sorted(os.listdir(S)):
             png(f, round(w * k), round(h * k)).save(f"{P}/{f[:-4]}@{k}x.png", optimize=True)
 
 ico = [png("icon-color-small.svg", s) for s in (16, 32, 48)]
-ico[2].save(f"{P}/favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)], append_images=ico[:2])
+ico[2].save(f"{OUT}/favicon.ico", sizes=[(16, 16), (32, 32), (48, 48)], append_images=ico[:2])

@@ -44,5 +44,5 @@ Ink `#1B2130`, dark-mode text `#C9CED7`, mark silver gradient `#EEF1F5` →
 ## Rebuilding
 
 `python3 source/gen.py <out>` writes `<out>/svg`, `python3 source/render.py <out>`
-writes `<out>/png` and the favicon, and `source/preview.py` draws the preview.
+writes `<out>/png` and `<out>/favicon.ico`, and `python3 source/preview.py <out>` writes `<out>/preview.png`.
 They need fonttools, uharfbuzz, cairosvg, Pillow and the Inter OTF fonts.
