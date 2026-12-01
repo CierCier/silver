@@ -3283,16 +3283,39 @@ SyntaxNode* borrow_header_loop_body(SyntaxNode* node) {
     if (keyword == (SyntaxNode*)0 || keyword.span.start > node.span.start) {
         return (SyntaxNode*)0;
     }
-    // A `for x in a..b` range is evaluated once before the loop, so a read in
-    // it does not repeat each iteration.
+    // The bounds of `for x in a..b` are evaluated once before the loop, so a
+    // read there does not repeat each iteration. Any other iterable (`for x in
+    // s`) is iterated through a borrow that stays live for the whole loop.
+    bool after_in = false;
+    bool range = false;
     SyntaxNode* cursor = keyword.next_sibling;
-    while (cursor != (SyntaxNode*)0 && cursor != next && cursor.span.start <= node.span.start) {
+    while (cursor != (SyntaxNode*)0 && cursor != next) {
         if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.In) {
-            return (SyntaxNode*)0;
+            if (cursor.span.start > node.span.start) { return next; }
+            after_in = true;
+        } else if (after_in && borrow_has_range_token(cursor)) {
+            range = true;
         }
         cursor = cursor.next_sibling;
     }
+    if (after_in && range) { return (SyntaxNode*)0; }
     return next;
+}
+
+/// Returns true when `node` is a `..` token or has one as a direct child.
+bool borrow_has_range_token(SyntaxNode* node) {
+    if (node.kind == NodeKind.Token) {
+        return node.token_kind == TokenKind.DotDot || node.token_kind == TokenKind.DotDotDot;
+    }
+    SyntaxNode* child = node.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token
+            && (child.token_kind == TokenKind.DotDot || child.token_kind == TokenKind.DotDotDot)) {
+            return true;
+        }
+        child = child.next_sibling;
+    }
+    return false;
 }
 
 /// Records a copy of `loan` live from loop keyword leaf `head` to `until`.
@@ -3363,7 +3386,9 @@ void borrow_collect_carried_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindin
                 && site_block != (SyntaxNode*)0 && leaf.parent == site_block) {
                 break;
             }
-            SyntaxNode* node = leaf.parent;
+            // Start at the leaf itself: a bare iterable (`for x in s`) is a
+            // direct child of the loop statement.
+            SyntaxNode* node = leaf;
             while (node != (SyntaxNode*)0 && !borrow_node_within(site, node)) {
                 // A read in a loop header (`while (use(r) > 0)`) belongs to
                 // the body that follows it.
