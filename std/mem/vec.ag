@@ -165,6 +165,117 @@ impl Vec<T> {
         }
     }
 
+    /// Stable sort by a key computed from each element, ascending by `<`.
+    /// Elements whose keys are equal keep their input order. O(n log n)
+    /// bottom-up merge sort with one temporary buffer of `len` elements.
+    /// Negate a numeric key to sort it descending.
+    ///
+    ///     pairs.sort_by_key((&p) => -p[1]);
+    void sort_by_key<K>(&mut self, K(&T) key) {
+        if (self.data == (T*)0 || self.len <= 1) { return; }
+        i64 n = self.len;
+        i64 size = @size(T);
+        T* buffer = (T*)(malloc(size * n));
+        T* src = self.data;
+        T* dst = buffer;
+        i64 width = 1;
+        while (width < n) {
+            i64 lo = 0;
+            while (lo < n) {
+                i64 mid = lo + width;
+                if (mid > n) { mid = n; }
+                i64 hi = lo + width * 2;
+                if (hi > n) { hi = n; }
+                i64 i = lo;
+                i64 j = mid;
+                i64 k = lo;
+                while (k < hi) {
+                    bool take_right = i >= mid;
+                    if (!take_right && j < hi) {
+                        K right_key = key(&src[j]);
+                        K left_key = key(&src[i]);
+                        take_right = right_key < left_key;
+                    }
+                    if (take_right) {
+                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[j], size);
+                        j = j + 1;
+                    } else {
+                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[i], size);
+                        i = i + 1;
+                    }
+                    k = k + 1;
+                }
+                lo = hi;
+            }
+            T* swap_tmp = src;
+            src = dst;
+            dst = swap_tmp;
+            width = width * 2;
+        }
+        if (src != self.data) {
+            silver_rt_memcpy((u8*)self.data, (u8*)src, size * n);
+        }
+        free(buffer);
+    }
+
+    /// Stable sort by a primary key, breaking ties with a secondary key.
+    /// Both keys sort ascending by `<`; elements equal on both keep their
+    /// input order. Negate a numeric key to sort it descending.
+    ///
+    ///     pairs.sort_by_keys((&p) => -p[1], (&p) => p[0]);
+    void sort_by_keys<K, K2>(&mut self, K(&T) primary, K2(&T) secondary) {
+        if (self.data == (T*)0 || self.len <= 1) { return; }
+        i64 n = self.len;
+        i64 size = @size(T);
+        T* buffer = (T*)(malloc(size * n));
+        T* src = self.data;
+        T* dst = buffer;
+        i64 width = 1;
+        while (width < n) {
+            i64 lo = 0;
+            while (lo < n) {
+                i64 mid = lo + width;
+                if (mid > n) { mid = n; }
+                i64 hi = lo + width * 2;
+                if (hi > n) { hi = n; }
+                i64 i = lo;
+                i64 j = mid;
+                i64 k = lo;
+                while (k < hi) {
+                    bool take_right = i >= mid;
+                    if (!take_right && j < hi) {
+                        K right_key = primary(&src[j]);
+                        K left_key = primary(&src[i]);
+                        if (right_key < left_key) {
+                            take_right = true;
+                        } else if (!(left_key < right_key)) {
+                            K2 right_tie = secondary(&src[j]);
+                            K2 left_tie = secondary(&src[i]);
+                            take_right = right_tie < left_tie;
+                        }
+                    }
+                    if (take_right) {
+                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[j], size);
+                        j = j + 1;
+                    } else {
+                        silver_rt_memcpy((u8*)&dst[k], (u8*)&src[i], size);
+                        i = i + 1;
+                    }
+                    k = k + 1;
+                }
+                lo = hi;
+            }
+            T* swap_tmp = src;
+            src = dst;
+            dst = swap_tmp;
+            width = width * 2;
+        }
+        if (src != self.data) {
+            silver_rt_memcpy((u8*)self.data, (u8*)src, size * n);
+        }
+        free(buffer);
+    }
+
     /// Pop the last element, or None when empty.
     Optional<T> try_pop(&mut self) {
         if (self.len == 0) {

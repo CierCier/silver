@@ -493,6 +493,21 @@ impl String {
         return it;
     }
 
+    /// Returns an iterator over the lines as zero-copy slices of this string,
+    /// like `lines()` without allocating: splits on `\n`, drops a trailing
+    /// `\r`, and a final newline does not add an empty last line. Do not
+    /// modify the string while iterating.
+    ///
+    ///     String text = read_to_string("input.txt").unwrap();
+    ///     for line in text.line_slices() { i64 n = line.parse_i64().unwrap(); }
+    LineSliceIter line_slices(&self) {
+        LineSliceIter it;
+        it.data = self.data;
+        it.len = self.len;
+        it.pos = 0;
+        return it;
+    }
+
     /// Concatenates copies of `strings`, separated by `delimiter`.
     String join(str delimiter, Vec<String>* strings) {
         i64 delim_len = strlen(delimiter);
@@ -1168,6 +1183,44 @@ impl Iterator for SplitSliceIter {
         s.data = &self.data[start];
         s.len = end - start;
         return Some(s);
+    }
+}
+
+/// Iterator over a string's lines as borrowed `Slice<u8>` views
+/// (see `String.line_slices`).
+struct LineSliceIter {
+    u8* data;
+    i64 len;
+    i64 pos;
+}
+
+impl Iterator for LineSliceIter {
+    type Item = Slice<u8>;
+    Optional<Slice<u8>> next(*self) {
+        if (self.data == (u8*)0 || self.pos >= self.len) {
+            return None;
+        }
+        i64 start = self.pos;
+        i64 end = start;
+        while (end < self.len && self.data[end] != (u8)'\n') {
+            end = end + 1;
+        }
+        self.pos = end + 1;
+        if (end > start && self.data[end - 1] == (u8)'\r') {
+            end = end - 1;
+        }
+        Slice<u8> line;
+        line.data = &self.data[start];
+        line.len = end - start;
+        return Some(line);
+    }
+}
+
+impl IntoIterator for LineSliceIter {
+    type Item = Slice<u8>;
+    type IntoIter = LineSliceIter;
+    LineSliceIter into_iter(self) {
+        return self;
     }
 }
 
