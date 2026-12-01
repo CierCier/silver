@@ -1178,10 +1178,13 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                         }
                         _ => continue,
                     };
-                    let key = (owner.clone(), method_name);
+                    let key = (owner.clone(), method_name.clone());
                     let signatures = self.method_overload_signatures.entry(key).or_default();
                     if !signatures.contains(&sig) {
                         signatures.push(sig);
+                    }
+                    if signatures.len() > 1 {
+                        self.overloaded_method_names.insert(method_name);
                     }
                 }
             }

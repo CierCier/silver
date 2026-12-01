@@ -412,12 +412,84 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .collect()
     }
 
+    /// The return type of the overload a free-function call resolves to,
+    /// when the callee names an overload set. `None` leaves the caller's own lookup, which
+    /// reads the first signature under the name, to the unambiguous cases.
+    /// A borrowed call result (`&make(1, 2)`) is spilled with this type, so
+    /// it must be the overload the call itself emits.
+    fn overloaded_call_return_type(&mut self, expr: &ast::Expression) -> Option<Option<ast::Type>> {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { function, arguments } => {
+                let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
+                    return None;
+                };
+                if self.source_function_symbols.get(&ident.name).is_none_or(|set| set.len() < 2) {
+                    return None;
+                }
+                let symbol = self.resolve_free_function_symbol(&ident.name, arguments).ok()?;
+                self.signature_for_name(&symbol).map(|sig| sig.return_type)
+            }
+            _ => None,
+        }
+    }
+
+    /// The return type of `receiver.method(arguments)`. The receiver's
+    /// owners are resolved once: an overloaded method takes the return type
+    /// of the overload the call selects (a borrowed result is spilled with
+    /// it), any other the first signature found under an owner. Resolving
+    /// the receiver twice per level would double the work at every level
+    /// of a method chain. Selecting an overload may declare it in the
+    /// module; it emits no instructions.
+    fn method_call_return_type(
+        &mut self,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+    ) -> Option<ast::Type> {
+        let owners = self.receiver_owner_candidates(receiver);
+        if self.overloaded_method_names.contains(&method.name) {
+            let overloads: usize = owners
+                .iter()
+                .map(|owner| self.overloaded_method_candidates(owner, &method.name).len())
+                .sum();
+            if overloads > 1
+                && let Ok(Some((symbol, _))) =
+                    self.select_method_overload_among(&owners, receiver, method, arguments)
+                && let Some(sig) = self.signature_for_name(&symbol)
+            {
+                return sig.return_type;
+            }
+        }
+        for owner_name in &owners {
+            for mangled in self.overloaded_method_candidates(owner_name, &method.name) {
+                if let Some(sig) = self.signature_for_name(&mangled)
+                    && sig.return_type.is_some()
+                {
+                    return sig.return_type;
+                }
+            }
+            let method_key = format!("{owner_name}::{}", method.name);
+            if let Some(imported_link) = self.imported_function_links.get(&method_key)
+                && let Some(sig) = self.signature_for_name(imported_link)
+                && sig.return_type.is_some()
+            {
+                return sig.return_type;
+            }
+        }
+        self.signature_for_name(&method.name).and_then(|sig| sig.return_type)
+    }
+
     /// Pure (side-effect-free) type of an argument expression, used to match
     /// overload candidates. Covers identifiers, literals, casts, references,
     /// and call/method-call return types; avoids `resolve_lvalue_ptr`, which
     /// emits IR for field/index/deref addresses.
     pub(crate) fn resolve_argument_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { .. }
+                if let Some(return_type) = self.overloaded_call_return_type(expr) =>
+            {
+                return_type
+            }
             ast::ExpressionKind::TypeName(ty) => Some(ty.clone()),
             ast::ExpressionKind::Identifier(identifier) => self.lookup_value_type(&identifier.name),
             ast::ExpressionKind::Cast { target_type, .. } => Some((**target_type).clone()),
@@ -480,25 +552,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 None
             }
-            ast::ExpressionKind::MethodCall {
-                receiver, method, ..
-            } => {
-                let owners = self.receiver_owner_candidates(receiver);
-                for owner_name in &owners {
-                    for mangled in self.overloaded_method_candidates(owner_name, &method.name) {
-                        if let Some(sig) = self.signature_for_name(&mangled) {
-                            return sig.return_type.clone();
-                        }
-                    }
-                    let method_key = format!("{owner_name}::{}", method.name);
-                    if let Some(imported_link) = self.imported_function_links.get(&method_key) {
-                        if let Some(sig) = self.signature_for_name(imported_link) {
-                            return sig.return_type.clone();
-                        }
-                    }
-                }
-                self.signature_for_name(&method.name)
-                    .and_then(|sig| sig.return_type)
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                self.method_call_return_type(receiver, method, arguments)
             }
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let mut obj_ty = self.resolve_argument_type(object)?;
@@ -1942,6 +1997,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn resolve_receiver_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { .. }
+                if let Some(return_type) = self.overloaded_call_return_type(expr) =>
+            {
+                return_type
+            }
             ast::ExpressionKind::TypeName(ty) => Some(ty.clone()),
             ast::ExpressionKind::Identifier(identifier) => self.lookup_value_type(&identifier.name),
             // Lambda lowering wraps owned capture reads in `move`.
@@ -2055,35 +2115,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     span: expr.span,
                 })
             }
-            ast::ExpressionKind::MethodCall {
-                receiver, method, ..
-            } => {
-                let owners = self.receiver_owner_candidates(receiver);
-                let mut return_ty = None;
-                for owner_name in &owners {
-                    for mangled in self.overloaded_method_candidates(owner_name, &method.name) {
-                        if let Some(sig) = self.signature_for_name(&mangled) {
-                            return_ty = sig.return_type.clone();
-                            break;
-                        }
-                    }
-                    if return_ty.is_some() {
-                        break;
-                    }
-                    let method_key = format!("{owner_name}::{}", method.name);
-                    if let Some(imported_link) = self.imported_function_links.get(&method_key) {
-                        if let Some(sig) = self.signature_for_name(imported_link) {
-                            return_ty = sig.return_type.clone();
-                            break;
-                        }
-                    }
-                }
-                if return_ty.is_none()
-                    && let Some(sig) = self.signature_for_name(&method.name)
-                {
-                    return_ty = sig.return_type.clone();
-                }
-                return_ty
+            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
+                self.method_call_return_type(receiver, method, arguments)
             }
             ast::ExpressionKind::Binary { left, operator, .. } => {
                 if matches!(operator,

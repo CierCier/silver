@@ -550,6 +550,37 @@ i64 leaf_size(&OwnedLeaf leaf) {
     return leaf.len;
 }
 
+/// Overloads whose first form returns a Copy value: a borrowed call result
+/// must be spilled with the type of the overload the call resolves to.
+i64 overloaded_leaf(i32 id) {
+    return (i64)id;
+}
+
+OwnedLeaf overloaded_leaf(i32 id, i64 len) {
+    return OwnedLeaf.new(id, len);
+}
+
+struct LeafFactory { i32 base; }
+
+impl LeafFactory {
+    i64 make(&self, i32 id) {
+        return (i64)(self.base + id);
+    }
+
+    OwnedLeaf make(&self, i32 id, i64 len) {
+        return OwnedLeaf.new(self.base + id, len);
+    }
+}
+
+/// Declares `make` once while LeafFactory overloads it.
+struct LeafMint { i32 base; }
+
+impl LeafMint {
+    OwnedLeaf make(&self, i64 len) {
+        return OwnedLeaf.new(self.base, len);
+    }
+}
+
 void stress_conditional_and_borrowed_transfers() {
     STDOUT.write_str("\n--- Conditional and borrowed transfers ---\n");
     // A borrowed call result lives until its block ends, then drops once.
@@ -566,6 +597,61 @@ void stress_conditional_and_borrowed_transfers() {
     }
     assert_eq_i32(leaf_drop_count, 3, "borrowed temporaries drop once each");
     assert_eq_i64(leaf_bytes_freed, 6, "borrowed temporaries free once each");
+
+    // A borrowed temporary in a loop condition drops at the end of each
+    // evaluation, not once when the enclosing block ends.
+    reset_owner_counters();
+    {
+        i32 i = 0;
+        while (leaf_size(&OwnedLeaf.new(i, 2)) + (i64)i < 5) { i = i + 1; }
+        assert_eq_i32(i, 3, "condition saw a fresh temporary each time");
+        assert_eq_i32(leaf_drop_count, 4, "condition temporaries drop every iteration");
+        i32 implicit = 0;
+        while (leaf_size(OwnedLeaf.new(implicit, 3)) + (i64)implicit < 5) {
+            implicit = implicit + 1;
+        }
+        assert_eq_i32(leaf_drop_count, 7, "implicit condition borrows drop every iteration");
+        // A temporary built on only some evaluations drops only on those.
+        i32 k = 0;
+        while (k < 4 && (k >= 2 || leaf_size(&OwnedLeaf.new(k, 1)) > 0)) { k = k + 1; }
+        assert_eq_i32(leaf_drop_count, 9, "a skipped condition temporary is not dropped");
+        i64 sized = 0;
+        for (i32 j = 0; leaf_size(&OwnedLeaf.new(j, 1)) + (i64)j < 3; j = j + 1) {
+            sized = sized + OwnedLeaf.new(j, 1).successor().size();
+        }
+        assert_eq_i64(sized, 2, "for-loop body saw its own temporaries");
+    }
+    assert_eq_i32(leaf_drop_count, 16, "loop condition temporaries drop once each");
+    assert_eq_i64(leaf_bytes_freed, 26, "loop condition temporaries free once each");
+
+    // A borrowed temporary in a for-loop increment drops after each step.
+    reset_owner_counters();
+    {
+        i64 steps = 0;
+        for (i64 n = 0; n < 6; n = n + leaf_size(&OwnedLeaf.new(1, 2))) {
+            steps = steps + 1;
+        }
+        assert_eq_i64(steps, 3, "for-increment temporaries advance the loop");
+        assert_eq_i32(leaf_drop_count, 3, "for-increment temporaries drop every iteration");
+        assert_eq_i64(leaf_bytes_freed, 6, "for-increment temporaries free every iteration");
+    }
+
+    // A borrowed result of an overloaded call is spilled as the overload's
+    // return type, so it drops as that type.
+    reset_owner_counters();
+    {
+        LeafFactory factory;
+        factory.base = 10;
+        i64 total = leaf_size(&overloaded_leaf(1, 3)) + overloaded_leaf(4);
+        total = total + leaf_size(&factory.make(1, 5)) + factory.make(2);
+        assert_eq_i64(total, 24, "overloaded borrows read the right values");
+        // Another type's single `make` keeps its own return type.
+        LeafMint mint;
+        mint.base = 3;
+        assert_eq_i64(leaf_size(&mint.make(6)), 6, "a shared method name borrows its own result");
+    }
+    assert_eq_i32(leaf_drop_count, 3, "overloaded borrowed results drop once each");
+    assert_eq_i64(leaf_bytes_freed, 14, "overloaded borrowed results free once each");
 
     reset_owner_counters();
     {

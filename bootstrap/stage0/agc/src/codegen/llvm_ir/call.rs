@@ -789,7 +789,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// fallback (extern, #[link_name], imported, and un-overloaded functions
     /// alike); overloaded names pick the candidate whose arity and argument
     /// types match, mirroring method-call resolution.
-    fn resolve_free_function_symbol(
+    pub(crate) fn resolve_free_function_symbol(
         &mut self,
         name: &str,
         arguments: &[ast::Expression],
@@ -851,36 +851,41 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .unwrap_or_else(|| name.to_string()))
     }
 
-    pub(crate) fn emit_method_call_expression(
-        &mut self,
-        receiver: &ast::Expression,
-        method: &ast::Identifier,
-        arguments: &[ast::Expression],
-        allow_void: bool,
-        span: &Span,
-    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        self.emit_method_call_with_values(receiver, method, arguments, allow_void, span, None)
+    /// Whether a method receiver names a type (a static call) rather than
+    /// a value.
+    fn receiver_names_type(&mut self, receiver: &ast::Expression) -> bool {
+        match receiver.kind.as_ref() {
+            ast::ExpressionKind::TypeName(_) => true,
+            ast::ExpressionKind::Identifier(_) => self.resolve_receiver_type(receiver).is_none(),
+            _ => false,
+        }
     }
 
-    pub(crate) fn emit_method_call_with_values(
+    /// The method overload a call `receiver.method(arguments)` resolves to,
+    /// declaring it in the module if needed, or `None` when no candidate
+    /// is known (generic impl methods are instantiated by the caller).
+    pub(crate) fn select_method_overload(
         &mut self,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
-        allow_void: bool,
-        span: &Span,
-        prepared: Option<(super::reference::ResolvedPlace<'ctx>, BasicValueEnum<'ctx>)>,
-    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        if method.name == "started"
-            && arguments.is_empty()
-            && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
-            && Self::task_result_type(&receiver_ty).is_some()
-        {
-            return self.emit_task_started(receiver, span).map(Some);
-        }
+    ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let owners = self.receiver_owner_candidates(receiver);
+        self.select_method_overload_among(&owners, receiver, method, arguments)
+    }
+
+    /// `select_method_overload` for a receiver whose owner candidates are
+    /// already known, so callers that resolved them do not resolve the
+    /// receiver again.
+    pub(crate) fn select_method_overload_among(
+        &mut self,
+        owners: &[String],
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+    ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
         let mut candidates = Vec::new();
-        for owner_name in &owners {
+        for owner_name in owners {
             candidates.extend(self.overloaded_method_candidates(owner_name, &method.name));
             let method_key = format!("{owner_name}::{}", method.name);
             if let Some(imported_link) = self.imported_function_links.get(&method_key) {
@@ -904,11 +909,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // the instance form and emit the type name as a receiver value. An
         // identifier that fails type resolution is a type name (mirrors
         // receiver_owner_candidates); imported/unknown types stay static.
-        let receiver_is_type = match receiver.kind.as_ref() {
-            ast::ExpressionKind::TypeName(_) => true,
-            ast::ExpressionKind::Identifier(_) => self.resolve_receiver_type(receiver).is_none(),
-            _ => false,
-        };
+        let receiver_is_type = self.receiver_names_type(receiver);
         let mut instance_type: Option<(String, FunctionValue<'ctx>)> = None;
         let mut static_type: Option<(String, FunctionValue<'ctx>)> = None;
         let mut instance_fallback: Option<(String, FunctionValue<'ctx>)> = None;
@@ -975,10 +976,40 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
         }
-        let selected = instance_type
+        Ok(instance_type
             .or(static_type)
             .or(instance_fallback)
-            .or(static_fallback);
+            .or(static_fallback))
+    }
+
+    pub(crate) fn emit_method_call_expression(
+        &mut self,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        allow_void: bool,
+        span: &Span,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        self.emit_method_call_with_values(receiver, method, arguments, allow_void, span, None)
+    }
+
+    pub(crate) fn emit_method_call_with_values(
+        &mut self,
+        receiver: &ast::Expression,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        allow_void: bool,
+        span: &Span,
+        prepared: Option<(super::reference::ResolvedPlace<'ctx>, BasicValueEnum<'ctx>)>,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        if method.name == "started"
+            && arguments.is_empty()
+            && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
+            && Self::task_result_type(&receiver_ty).is_some()
+        {
+            return self.emit_task_started(receiver, span).map(Some);
+        }
+        let selected = self.select_method_overload(receiver, method, arguments)?;
         let selected_name = selected.as_ref().map(|(name, _)| name.clone());
         let selected_fn = selected.map(|(_, function)| function);
 
@@ -1041,7 +1072,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let inferred_param_count = function.get_type().get_param_types().len();
         let inject_receiver = if is_slice_variadic {
-            !receiver_is_type
+            !self.receiver_names_type(receiver)
         } else {
             signature
                 .as_ref()

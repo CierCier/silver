@@ -2742,6 +2742,34 @@ mod tests {
     }
 
     #[test]
+    fn a_borrow_of_an_overloaded_call_result_follows_the_chosen_overload() {
+        // The first `make` returns a Copy value; the borrowed calls pick the
+        // owning overload, which codegen spills as the temporary's type.
+        let items = "struct Tok { i64 id; }\n\
+             i64 make(i64 id) { return id; }\n\
+             Tok make(i64 id, i64 extra) { Tok t; t.id = id + extra; return t; }\n\
+             i64 peek(&Tok t) { return t.id; }\n";
+        let (escape, borrow) = integrated_safety_errors(
+            &format!(
+                "{items}i64 main() {{ &Tok r = &make(1, 2);\n\
+                 i64 n = 0;\n\
+                 while (peek(&make(n, 1)) < 3) {{ n += 1; }}\n\
+                 return peek(r) + make(4) + n; }}"
+            ),
+            32,
+        );
+        assert!(escape.is_empty() && borrow.is_empty(), "{escape:?} {borrow:?}");
+        let (escape, borrow) = integrated_safety_errors(
+            &format!("{items}&Tok bad() {{ return &make(1, 2); }}"),
+            33,
+        );
+        assert!(
+            escape.iter().any(|error| error.message.contains("does not outlive")),
+            "a returned borrow of an overloaded temporary was accepted: {escape:?} {borrow:?}"
+        );
+    }
+
+    #[test]
     fn a_slice_keeps_its_container_borrowed_while_it_is_used() {
         let items = "struct Buf { i64* data; i64 len; }\n\
              impl Buf {\n\
