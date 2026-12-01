@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// A `break` before `r = &first;` leaves the loop with `r` still pointing into
+// `v`, so the reassignment does not end that loan (#155).
+import std.mem.vec;
+
+i64 use(&i64 r) { return *r; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 first = 5;
+    &i64 r = &first;
+    i64 n = 0;
+    while (n < 3) {
+        r = &v[0];
+        if (n == 1) { break; }
+        r = &first;
+        n += 1;
+    }
+    v.push(2);
+    use(r);
+    return 0;
+}

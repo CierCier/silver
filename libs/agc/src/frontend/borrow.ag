@@ -1838,6 +1838,21 @@ bool borrow_starts_statement(SyntaxNode* node) {
         || before.token_kind == TokenKind.Semicolon;
 }
 
+/// Returns true when a `break`, `continue` or `return` sits between leaves
+/// `from` and `to`: a path can then leave before the later statement runs.
+bool borrow_jump_between(Vec<SyntaxNode*>* leaves, i64 from, i64 to) {
+    i64 k = from + 1;
+    if (k < 0) { k = 0; }
+    while (k < to && k < leaves.len()) {
+        TokenKind kind = leaves.get(k).token_kind;
+        if (kind == TokenKind.Break || kind == TokenKind.Continue || kind == TokenKind.Return) {
+            return true;
+        }
+        k += 1;
+    }
+    return false;
+}
+
 /// Ends the loans stored through field path `a.b` when leaf `assign` is the
 /// `=` of a later `a.b = value;` that overwrites it on every path: the
 /// statement's block contains the original store and `value` does not read
@@ -1875,7 +1890,9 @@ void borrow_clear_field_loans(BorrowAnalyzer* analyzer, Vec<SyntaxNode*>* leaves
                     leaves.get(start + k).text);
                 k += 1;
             }
-            if (same) { loan.active = false; }
+            if (same && !borrow_jump_between(leaves, loan.path_end, start)) {
+                loan.active = false;
+            }
         }
         i += 1;
     }
@@ -1919,7 +1936,8 @@ void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
             && loan.path_start < 0 && loan.holder_binding_start == holder.span.start
             && loan.holder_id == holder_id
             && loan.held_from >= 0 && loan.held_from < assign - 1
-            && borrow_node_within(leaves.get(loan.held_from), block)) {
+            && borrow_node_within(leaves.get(loan.held_from), block)
+            && !borrow_jump_between(leaves, loan.held_from, assign - 1)) {
             loan.active = false;
         }
         i += 1;
