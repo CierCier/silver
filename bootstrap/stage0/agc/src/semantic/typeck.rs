@@ -15,6 +15,7 @@ use crate::types::{
     is_void, parse_struct_attributes, struct_layout,
 };
 
+mod bounds;
 mod callback_abi;
 mod lambda;
 
@@ -189,6 +190,12 @@ pub struct TypeChecker {
     volatile_globals: HashSet<String>,
     current_return: Option<Type>,
     current_type_params: HashSet<String>,
+    /// Declared bounds of the type parameters in scope (`T{A, B}`, `where`).
+    current_bounds: HashMap<String, Vec<bounds::DeclaredBound>>,
+    /// Generics of the impl whose members are being checked.
+    current_impl_generics: Option<ast::Generics>,
+    /// Trait method signatures for resolving methods through bounds.
+    bound_trait_sigs: HashMap<String, bounds::BoundTraitSig>,
     method_symbols: HashMap<SymbolId, MethodSig>,
     defer_depth: u32,
     methods: HashMap<(String, String), Vec<SymbolId>>,
@@ -443,6 +450,7 @@ impl TypeChecker {
         self.collect_global_variables(program, table);
         self.collect_imported_functions(table);
         self.check_c_callback_contracts(program);
+        self.collect_bound_trait_sigs(program);
         self.collect_impl_methods(program, table);
         self.collect_struct_layouts(program);
         self.check_recursive_value_types(program);
@@ -489,6 +497,7 @@ impl TypeChecker {
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let mut type_params = Self::type_param_names(impl_item.generics.as_ref());
                 type_params.extend(impl_item.implicit_type_params.iter().cloned());
+                self.current_impl_generics = impl_item.generics.clone();
                 for impl_member in &impl_item.items {
                     match impl_member {
                         ast::ImplItemKind::Function(func) => {
@@ -724,6 +733,7 @@ impl TypeChecker {
                                         span: Span::default(),
                                     },
                                     attributes: Vec::new(),
+                                    body_bounds: Vec::new(),
                                     span: Span::default(),
                                 }),
                             };
@@ -1176,6 +1186,7 @@ impl TypeChecker {
             &func.body,
         ));
         self.current_type_params = Self::type_param_names(func.generics.as_ref());
+        self.set_current_bounds(&[func.generics.as_ref()]);
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
         let return_type = func
@@ -1217,6 +1228,9 @@ impl TypeChecker {
         ));
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
+        let impl_generics = self.current_impl_generics.clone();
+        self.set_current_bounds(&[impl_generics.as_ref(), func.generics.as_ref()]);
+        self.add_body_bounds(&func.body_bounds);
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
         let return_type = func
@@ -1259,6 +1273,8 @@ impl TypeChecker {
             &cast.body,
         ));
         self.current_type_params = impl_type_params.clone();
+        let impl_generics = self.current_impl_generics.clone();
+        self.set_current_bounds(&[impl_generics.as_ref()]);
         let return_type = self.substitute_self_type(&Type::from_ast(&cast.target_type), self_ty);
         self.reject_wasm_extended_float(&return_type, cast.target_type.span);
         self.current_return = Some(return_type);
@@ -4596,6 +4612,21 @@ impl TypeChecker {
         match resolved {
             Some(ty) => ty,
             None => {
+                // A type parameter's methods come only from its declared
+                // bounds (#179): typed from the trait, or an error.
+                if let Some(param) = self.bounded_receiver_name(receiver_ty) {
+                    let ty = self.resolve_bound_method(
+                        receiver_ty, &param, method, arguments, &arg_types, style, span,
+                    );
+                    self.current_implicit_method_reqs.push(ImplicitMethodReq {
+                        receiver: receiver_ty.clone(),
+                        name: method.name.clone(),
+                        args: arg_types,
+                        style,
+                        origin_span: span,
+                    });
+                    return ty;
+                }
                 if self.is_bare_type_param(receiver_ty) {
                     self.current_implicit_method_reqs.push(ImplicitMethodReq {
                         receiver: receiver_ty.clone(),
@@ -5684,7 +5715,7 @@ impl TypeChecker {
     }
 
     /// Infers type parameters that only an associated type binding names:
-    /// in `zip<Other: Iterator<Item = OtherItem>, OtherItem>`, once `Other`
+    /// in `zip<Other{Iterator<Item = OtherItem>}, OtherItem>`, once `Other`
     /// is mapped, `OtherItem` is the `Item` of `Other`'s `Iterator` impl.
     /// Returns false when a binding contradicts a type already mapped.
     fn infer_assoc_bindings(
@@ -5762,6 +5793,25 @@ impl TypeChecker {
         let mut ok = true;
         for predicate in bounds {
             let bounded = predicate.bounded.substitute(mapping);
+            // A declared type parameter meets a bound only by declaring it
+            // (#179), even when a concrete type shares its name.
+            if let Type::Named { path, generics } = &bounded
+                && path.len() == 1
+                && generics.is_empty()
+                && self.current_bounds.contains_key(&path[0])
+            {
+                let declared = self.declared_bound_traits(&path[0]);
+                for bound in &predicate.bounds {
+                    let Some(trait_name) = bound.trait_ref.path.last() else {
+                        continue;
+                    };
+                    if !declared.contains(&trait_name.name) {
+                        self.error(msg::param_missing_bound(&path[0], &trait_name.name), span);
+                        ok = false;
+                    }
+                }
+                continue;
+            }
             if !self.is_concrete_type(&bounded) {
                 continue;
             }

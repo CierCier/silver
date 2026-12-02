@@ -2661,7 +2661,7 @@ void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* r
                 != (SyntaxNode*)0);
     types.pop_subst(1);
     // A method of a bounded implementation, such as `get` in
-    // `impl<T: Copy> Vec<T>`, exists only where the bounds hold.
+    // `impl<T{Copy}> Vec<T>`, exists only where the bounds hold.
     SyntaxNode* declaring = name == (SyntaxNode*)0 || name.parent == (SyntaxNode*)0
         ? (SyntaxNode*)0 : name.parent.parent;
     if (selected && declaring != (SyntaxNode*)0 && declaring.kind == NodeKind.Impl) {

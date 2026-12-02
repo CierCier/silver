@@ -631,6 +631,10 @@ pub struct ImplFunction {
     pub body: Block,
     /// Per-method attributes (e.g. `#[inline(always)]`, `#[cfg(...)]`).
     pub attributes: Vec<Attribute>,
+    /// Bounds the body may rely on that callers never prove: a trait
+    /// default's `where Item{Numeric}` once `Item` maps to the impl's own
+    /// parameter (checked when the default was chosen for the impl).
+    pub body_bounds: Vec<WherePredicate>,
     pub span: Span,
 }
 

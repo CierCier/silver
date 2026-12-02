@@ -132,7 +132,7 @@ impl<T> Channel<T> {
         while (true) {
             self.mu.lock();
             if (state.head < state.queue.len()) {
-                T value = state.queue.get(state.head);
+                T value = state.queue.data[state.head];
                 state.head = state.head + 1;
                 state.compact();
                 self.mu.unlock();
@@ -159,7 +159,7 @@ impl<T> Channel<T> {
         Channel<T>* state = self;
         self.mu.lock();
         if (state.head < state.queue.len()) {
-            T value = state.queue.get(state.head);
+            T value = state.queue.data[state.head];
             state.head = state.head + 1;
             state.compact();
             self.mu.unlock();

@@ -793,3 +793,43 @@ pub fn c_function_value_unsupported() -> &'static str {
 pub fn owner_init_plan_error(detail: &str) -> String {
     format!("invalid owner initialization layout: {detail}")
 }
+
+/// A method called on a type parameter that none of its bounds declares.
+pub fn method_not_in_bounds(param: &str, method: &str, bounds: &[String], providers: &[String]) -> String {
+    let declared = if bounds.is_empty() {
+        format!("`{param}` has no bounds")
+    } else {
+        format!("the bounds of `{param}` ({{{}}}) do not declare it", bounds.join(", "))
+    };
+    let hint = match providers {
+        [] => String::new(),
+        [one] => format!("; add a bound such as `{param}{{{one}}}`"),
+        many => format!("; add a bound that declares it, one of: {}", many.join(", ")),
+    };
+    format!("cannot call method `{method}` on type parameter `{param}`: {declared}{hint}")
+}
+
+/// More than one bound declares the method called on a type parameter.
+pub fn bound_method_ambiguous(param: &str, method: &str, traits: &[String]) -> String {
+    format!(
+        "method `{method}` on `{param}` is ambiguous: it is declared by bounds {}",
+        traits.join(", ")
+    )
+}
+
+/// A bound method called with the wrong number of arguments.
+pub fn bound_method_arity(method: &str, trait_name: &str, expected: usize, found: usize) -> String {
+    format!("`{trait_name}.{method}` takes {expected} argument(s), found {found}")
+}
+
+/// A bound method argument whose type does not match the trait signature.
+pub fn bound_method_argument(method: &str, trait_name: &str, expected: &str, found: &str) -> String {
+    format!("argument to `{trait_name}.{method}` expects {expected}, found {found}")
+}
+
+/// A type parameter used where a bound is required without declaring it.
+pub fn param_missing_bound(param: &str, trait_name: &str) -> String {
+    format!(
+        "type parameter `{param}` must implement `{trait_name}` here, but does not declare it; write `{param}{{{trait_name}}}`"
+    )
+}

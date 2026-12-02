@@ -738,6 +738,7 @@ impl TypeChecker {
                 }
             },
             attributes: Vec::new(),
+            body_bounds: Vec::new(),
             span,
         };
         let implementation = ast::ImplItem {

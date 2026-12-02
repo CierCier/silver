@@ -147,7 +147,7 @@ Inherent and trait impls
 impl Vector2 {
     cast f64(Vector2 self) { return 1.0; }
 }
-impl<T: Display> Display for Vec<T> {
+impl<T{Display}> Display for Vec<T> {
     void fmt(*self, BufWriter* out) { }
 }
 
@@ -193,7 +193,7 @@ impl<T: Display> Display for Vec<T> {
 Functions
 ================================================================================
 
-T max<T>(T a, T b) where T: Lt<T> { return a; }
+T max<T>(T a, T b) where T{Lt<T>} { return a; }
 private void log(&mut String out, str msg);
 extern "C" i32 printf(const u8* fmt, ...);
 
@@ -404,9 +404,9 @@ if (@cfg(os.linux)) {
 Where clauses on type definitions
 ================================================================================
 
-struct Box<T> where T: Show { T value; }
-enum E<T> where T: Show { A; }
-trait Wrap<T> where T: Show { void wrap(&self); }
+struct Box<T> where T{Show} { T value; }
+enum E<T> where T{Show} { A; }
+trait Wrap<T> where T{Show} { void wrap(&self); }
 
 --------------------------------------------------------------------------------
 
@@ -540,7 +540,7 @@ void add(&shared Vec<i64> seen) {
 Associated type binding in a bound
 ================================================================================
 
-Z zip<O: Iterator<Item = T>, T>(O other) {
+Z zip<O{Iterator<Item = T>}, T>(O other) {
 }
 
 --------------------------------------------------------------------------------

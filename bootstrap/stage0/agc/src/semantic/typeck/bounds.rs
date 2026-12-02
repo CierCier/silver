@@ -1,0 +1,360 @@
+//! Methods called on a type parameter resolve through its declared bounds
+//! (#179). `impl<T{Dispose}> ...` lets the body call `value.dispose()` on a
+//! `T`, typed from `Dispose`'s signature; a method no bound provides is an
+//! error that names the bounds, never a guess from the call site.
+
+use super::{MethodCallStyle, TypeChecker, TypeError, record_contextual_literal_types};
+use crate::diagnostics::messages as msg;
+use crate::lexer::Span;
+use crate::parser::ast;
+use crate::types::Type;
+use rustc_hash::FxHashMap as HashMap;
+
+/// One trait method as a bound sees it: `Self` and the trait's own type
+/// parameters are still unsubstituted.
+#[derive(Debug, Clone)]
+pub(super) struct BoundMethodSig {
+    /// Parameters after the receiver (all of them for a static method).
+    params: Vec<Type>,
+    return_type: Type,
+    has_receiver: bool,
+}
+
+/// A trait's methods, type parameters and supertraits, for bound lookup.
+#[derive(Debug, Clone, Default)]
+pub(super) struct BoundTraitSig {
+    type_params: Vec<String>,
+    methods: HashMap<String, BoundMethodSig>,
+    super_traits: Vec<ast::TraitRef>,
+}
+
+/// One bound of a type parameter: the trait and its written arguments.
+#[derive(Debug, Clone)]
+pub(super) struct DeclaredBound {
+    trait_name: String,
+    generics: Vec<Type>,
+    assoc_bindings: Vec<(String, Type)>,
+}
+
+/// True when `ty` is `Self` itself, through pointers and references.
+fn is_self_receiver(ty: &Type) -> bool {
+    match ty {
+        Type::Named { path, generics } => {
+            generics.is_empty() && path.len() == 1 && path[0] == "Self"
+        }
+        Type::Pointer { inner, .. } | Type::Reference { inner, .. } => is_self_receiver(inner),
+        _ => false,
+    }
+}
+
+fn split_receiver(params: Vec<Type>, return_type: Type) -> BoundMethodSig {
+    let has_receiver = params.first().is_some_and(is_self_receiver);
+    let params = if has_receiver {
+        params[1..].to_vec()
+    } else {
+        params
+    };
+    BoundMethodSig {
+        params,
+        return_type,
+        has_receiver,
+    }
+}
+
+fn declared_bound(bound: &ast::TraitBound) -> Option<DeclaredBound> {
+    let trait_name = bound.trait_ref.path.last()?.name.clone();
+    Some(DeclaredBound {
+        trait_name,
+        generics: bound
+            .trait_ref
+            .generics
+            .iter()
+            .flatten()
+            .map(Type::from_ast)
+            .collect(),
+        assoc_bindings: bound
+            .trait_ref
+            .assoc_bindings
+            .iter()
+            .map(|(name, ty)| (name.name.clone(), Type::from_ast(ty)))
+            .collect(),
+    })
+}
+
+impl TypeChecker {
+    /// Records every trait's method signatures, local and imported.
+    pub(super) fn collect_bound_trait_sigs(&mut self, program: &ast::Program) {
+        for module in &self.imported_modules {
+            for export in &module.exports {
+                if !matches!(export.kind, crate::module_artifact::ExportKind::Trait) {
+                    continue;
+                }
+                let mut sig = BoundTraitSig {
+                    type_params: export.type_params.clone(),
+                    ..BoundTraitSig::default()
+                };
+                for item in &export.trait_items {
+                    if let Ok((params, ret)) =
+                        crate::types::parse_canonical_function_signature(&item.signature)
+                    {
+                        sig.methods
+                            .insert(item.name.clone(), split_receiver(params, ret));
+                    }
+                }
+                self.bound_trait_sigs.insert(export.name.clone(), sig);
+            }
+        }
+        for item in &program.items {
+            let ast::ItemKind::Trait(trait_item) = &item.kind else {
+                continue;
+            };
+            let mut sig = BoundTraitSig {
+                type_params: Self::type_param_names(trait_item.generics.as_ref())
+                    .into_iter()
+                    .collect(),
+                super_traits: trait_item
+                    .super_traits
+                    .iter()
+                    .map(|bound| bound.trait_ref.clone())
+                    .collect(),
+                ..BoundTraitSig::default()
+            };
+            for member in &trait_item.items {
+                if let ast::TraitItemKind::Function(func) = member {
+                    let params = func
+                        .parameters
+                        .iter()
+                        .map(|param| Type::from_ast(&param.param_type))
+                        .collect();
+                    let ret = func
+                        .return_type
+                        .as_ref()
+                        .map(Type::from_ast)
+                        .unwrap_or(Type::Unit);
+                    sig.methods
+                        .insert(func.name.name.clone(), split_receiver(params, ret));
+                }
+            }
+            self.bound_trait_sigs
+                .insert(trait_item.name.name.clone(), sig);
+        }
+    }
+
+    /// Sets the bounds in scope for one body: `T{A, B}` parameters and
+    /// `where X{A}` predicates of the impl and the function.
+    pub(super) fn set_current_bounds(&mut self, generics: &[Option<&ast::Generics>]) {
+        self.current_bounds.clear();
+        for generics in generics.iter().flatten() {
+            for param in &generics.params {
+                if let ast::GenericParam::Type(param) = param {
+                    let entry = self
+                        .current_bounds
+                        .entry(param.name.name.clone())
+                        .or_default();
+                    entry.extend(param.bounds.iter().filter_map(declared_bound));
+                }
+            }
+            let Some(clause) = &generics.where_clause else {
+                continue;
+            };
+            for predicate in &clause.predicates {
+                let ast::WherePredicate::Type {
+                    bounded_type,
+                    bounds,
+                } = predicate
+                else {
+                    continue;
+                };
+                if let Type::Named { path, generics } = Type::from_ast(bounded_type)
+                    && path.len() == 1
+                    && generics.is_empty()
+                {
+                    let entry = self.current_bounds.entry(path[0].clone()).or_default();
+                    entry.extend(bounds.iter().filter_map(declared_bound));
+                }
+            }
+        }
+    }
+
+    /// Adds a method's `body_bounds` (a trait default's `where` over the
+    /// impl's own parameters) to the bounds in scope.
+    pub(super) fn add_body_bounds(&mut self, predicates: &[ast::WherePredicate]) {
+        for predicate in predicates {
+            let ast::WherePredicate::Type {
+                bounded_type,
+                bounds,
+            } = predicate
+            else {
+                continue;
+            };
+            if let Type::Named { path, generics } = Type::from_ast(bounded_type)
+                && path.len() == 1
+                && generics.is_empty()
+            {
+                let entry = self.current_bounds.entry(path[0].clone()).or_default();
+                entry.extend(bounds.iter().filter_map(declared_bound));
+            }
+        }
+    }
+
+    /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
+    pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
+        match ty {
+            Type::Named { path, generics } if path.len() == 1 && generics.is_empty() => {
+                let name = &path[0];
+                // Only declared parameters: an impl's implicit parameters
+                // (names the parser could not resolve) have no bound syntax.
+                self.current_bounds.contains_key(name).then(|| name.clone())
+            }
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
+                self.bounded_receiver_name(inner)
+            }
+            _ => None,
+        }
+    }
+
+    /// The trait names `param` declares, supertraits included.
+    pub(super) fn declared_bound_traits(&self, param: &str) -> Vec<String> {
+        self.expanded_bounds(param)
+            .into_iter()
+            .map(|bound| bound.trait_name)
+            .collect()
+    }
+
+    /// Every bound of `param`, with supertraits expanded.
+    fn expanded_bounds(&self, param: &str) -> Vec<DeclaredBound> {
+        let mut out: Vec<DeclaredBound> = Vec::new();
+        let mut pending: Vec<DeclaredBound> =
+            self.current_bounds.get(param).cloned().unwrap_or_default();
+        while let Some(bound) = pending.pop() {
+            if out.iter().any(|seen| seen.trait_name == bound.trait_name) {
+                continue;
+            }
+            if let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) {
+                for super_ref in &sig.super_traits {
+                    if let Some(name) = super_ref.path.last() {
+                        pending.push(DeclaredBound {
+                            trait_name: name.name.clone(),
+                            generics: super_ref
+                                .generics
+                                .iter()
+                                .flatten()
+                                .map(Type::from_ast)
+                                .collect(),
+                            assoc_bindings: Vec::new(),
+                        });
+                    }
+                }
+            }
+            out.push(bound);
+        }
+        out
+    }
+
+    /// Types a method call on a bounded type parameter from the one bound
+    /// that declares the method. Reports an error when no bound (or more than
+    /// one) provides it.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn resolve_bound_method(
+        &mut self,
+        receiver_ty: &Type,
+        param: &str,
+        method: &ast::Identifier,
+        arguments: &[ast::Expression],
+        arg_types: &[Type],
+        style: MethodCallStyle,
+        span: Span,
+    ) -> Type {
+        let bounds = self.expanded_bounds(param);
+        let mut found: Vec<(DeclaredBound, BoundMethodSig, Vec<String>)> = Vec::new();
+        for bound in &bounds {
+            let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) else {
+                continue;
+            };
+            if let Some(method_sig) = sig.methods.get(&method.name)
+                && method_sig.has_receiver == (style == MethodCallStyle::Instance)
+            {
+                found.push((bound.clone(), method_sig.clone(), sig.type_params.clone()));
+            }
+        }
+        let bound_names: Vec<String> = bounds.iter().map(|b| b.trait_name.clone()).collect();
+        let providers: Vec<String> = self
+            .bound_trait_sigs
+            .iter()
+            .filter(|(_, sig)| sig.methods.contains_key(&method.name))
+            .map(|(name, _)| name.clone())
+            .collect();
+        match found.len() {
+            0 => {
+                let mut providers = providers;
+                providers.sort();
+                self.errors.push(TypeError {
+                    message: msg::method_not_in_bounds(param, &method.name, &bound_names, &providers),
+                    span,
+                });
+                Type::Unknown
+            }
+            1 => {
+                let (bound, method_sig, trait_params) = found.remove(0);
+                let mut mapping: HashMap<String, Type> = HashMap::default();
+                mapping.insert("Self".to_string(), Self::strip_receiver(receiver_ty));
+                for (name, ty) in trait_params.iter().zip(&bound.generics) {
+                    mapping.insert(name.clone(), ty.clone());
+                }
+                for (name, ty) in &bound.assoc_bindings {
+                    mapping.insert(name.clone(), ty.clone());
+                    mapping.insert(format!("Self.{name}"), ty.clone());
+                }
+                let params: Vec<Type> = method_sig
+                    .params
+                    .iter()
+                    .map(|p| self.substitute_type(p, &mapping))
+                    .collect();
+                if params.len() != arg_types.len() {
+                    self.errors.push(TypeError {
+                        message: msg::bound_method_arity(
+                            &method.name,
+                            &bound.trait_name,
+                            params.len(),
+                            arg_types.len(),
+                        ),
+                        span,
+                    });
+                    return Type::Unknown;
+                }
+                for ((param_ty, arg_ty), argument) in params.iter().zip(arg_types).zip(arguments) {
+                    if !self.is_assignable(param_ty, arg_ty) {
+                        self.errors.push(TypeError {
+                            message: msg::bound_method_argument(
+                                &method.name,
+                                &bound.trait_name,
+                                &param_ty.to_string(),
+                                &arg_ty.to_string(),
+                            ),
+                            span: argument.span,
+                        });
+                    }
+                }
+                record_contextual_literal_types(arguments, &params);
+                self.substitute_type(&method_sig.return_type, &mapping)
+            }
+            _ => {
+                let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
+                self.errors.push(TypeError {
+                    message: msg::bound_method_ambiguous(param, &method.name, &names),
+                    span,
+                });
+                Type::Unknown
+            }
+        }
+    }
+
+    fn strip_receiver(ty: &Type) -> Type {
+        match ty {
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
+                Self::strip_receiver(inner)
+            }
+            other => other.clone(),
+        }
+    }
+}

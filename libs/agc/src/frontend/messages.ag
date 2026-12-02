@@ -971,3 +971,14 @@ String c_callback_unsupported() {
 String c_function_value_unsupported() {
     return String.from_str("cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers");
 }
+
+/// Diagnostic text: "trait bounds are written as a set: `T{Trait}` or
+/// `T{A, B}`, not `T: Trait`".
+str bound_set_colon() {
+    return "trait bounds are written as a set: `T{Trait}` or `T{A, B}`, not `T: Trait`";
+}
+
+/// Diagnostic text: "a bound set needs at least one trait: `T{Trait}`".
+str bound_set_empty() {
+    return "a bound set needs at least one trait: `T{Trait}`";
+}

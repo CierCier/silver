@@ -133,7 +133,7 @@ the borrow ends. See [concurrency](SYNTAX.md#9-concurrency--threading).
 | **Unchecked code** | Raw pointers (`T*`) anywhere. There is no `unsafe` marker | Everything | `unsafe` blocks | Everything | `unsafe` package |
 | **Threads** | `launch`/`wait` on 1:1 OS threads, a `Send` check, `shared T` with `lock` | `pthread`, no checks | `Send`/`Sync` traits | `std.Thread`, no checks | Goroutines and channels |
 | **Errors** | `Result<T, E>` and `Optional<T>`; no exceptions | Return codes, `errno` | `Result` and `Option` | Error unions | Multiple returns |
-| **Generics** | Monomorphized, trait bounds with `where` | None (macros, `void*`) | Monomorphized traits | `comptime` | Type parameters |
+| **Generics** | Monomorphized, trait bound sets `T{A, B}` and `where` | None (macros, `void*`) | Monomorphized traits | `comptime` | Type parameters |
 | **Runtime** | Pure-Silver runtime, direct Linux syscalls, no libc required | libc | libc (default) | Optional libc | Own runtime |
 | **Declarations** | Type before name, `let` for inferred locals, no `fn` | Type before name | `fn`, type after name | `fn`, type after name | `func`, type after name |
 

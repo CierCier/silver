@@ -5074,6 +5074,7 @@ impl PRT_Parser {
                 return_type: function.return_type,
                 body: function.body,
                 attributes: Vec::new(),
+                body_bounds: Vec::new(),
                 span: tokens[start].span.extend_to(&tokens[method_end - 1].span),
             },
             method_end,

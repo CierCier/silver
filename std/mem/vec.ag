@@ -562,7 +562,7 @@ impl<T> Iterator for VecIter<T> {
 
 /// Drains `iter` into a new vector, taking ownership of each yielded value.
 /// Advances `iter` to exhaustion; never returns for an infinite iterator.
-Vec<T> iter_collect<I, T>(I* iter) {
+Vec<T> iter_collect<I{Iterator<Item = T>}, T>(I* iter) {
     Vec<T> out = Vec<T>.new();
     while (true) {
         Optional<T> o = iter.next();

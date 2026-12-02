@@ -8,7 +8,7 @@ implement `AsSlice<u8>`.
 import std.slice;
 import std.string;
 
-i64 byte_count<C: AsSlice<u8>>(&C source, u8 byte) {
+i64 byte_count<C{AsSlice<u8>}>(&C source, u8 byte) {
     Slice<u8> view = source.as_slice();
     i64 count = 0;
     for (i64 i = 0; i < view.len; i += 1) {
@@ -42,7 +42,7 @@ element equality and custom `Eq` implementations, including owned String
 elements. Comparisons borrow both operands and preserve their elements.
 String equality includes bytes after embedded NULs in both compiler stages.
 
-Ordering requires `T: Compare` and is lexicographic. The first nonzero element
+Ordering requires `T{Compare}` and is lexicographic. The first nonzero element
 comparison determines the result. When common elements compare equal, the
 shorter sequence sorts first. Empty sequences compare equal. `Compare` promises
 a negative, zero, or positive result, not specifically -1 or 1. Sequence ordering

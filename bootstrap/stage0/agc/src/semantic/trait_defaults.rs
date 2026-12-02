@@ -121,7 +121,7 @@ fn copy_defaults(
         if declared || !bounds_hold(function, &mapping, &impl_params, implemented) {
             continue;
         }
-        copies.push(instantiate(function, body, &impl_item.self_type, &mapping));
+        copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params));
     }
     impl_item
         .items
@@ -223,6 +223,7 @@ fn instantiate(
     body: &ast::Block,
     self_type: &ast::Type,
     mapping: &HashMap<String, Type>,
+    impl_params: &[String],
 ) -> ast::ImplFunction {
     // Receivers still spell `Self` here, which classification expects.
     let method_kind = PRT_Parser::classify_impl_method(&function.parameters, self_type);
@@ -241,11 +242,30 @@ fn instantiate(
     let mut body = body.clone();
     substitute_block_types(&mut body, mapping);
     // Bounds on the trait's names were settled when choosing this impl.
+    // Where a name maps to one of the impl's own type parameters, the body
+    // still relies on the bound (`sum` calls `add` on `T`), so it moves to
+    // `body_bounds` over the substituted type (#179).
     let mut generics = function.generics.clone();
+    let mut body_bounds = Vec::new();
     if let Some(clause) = generics.as_mut().and_then(|g| g.where_clause.as_mut()) {
-        clause
-            .predicates
-            .retain(|predicate| mapped_bounded_name(predicate, mapping).is_none());
+        clause.predicates.retain(|predicate| {
+            if mapped_bounded_name(predicate, mapping).is_none() {
+                return true;
+            }
+            if let ast::WherePredicate::Type { bounded_type, bounds } = predicate {
+                let substituted = substitute_ast_type(bounded_type, mapping);
+                if matches!(Type::from_ast(&substituted), Type::Named { path, generics }
+                    if path.len() == 1 && generics.is_empty()
+                        && impl_params.contains(&path[0]))
+                {
+                    body_bounds.push(ast::WherePredicate::Type {
+                        bounded_type: substituted,
+                        bounds: bounds.clone(),
+                    });
+                }
+            }
+            false
+        });
     }
     if let Some(g) = generics.as_mut()
         && g.where_clause.as_ref().is_some_and(|clause| clause.predicates.is_empty())
@@ -263,6 +283,7 @@ fn instantiate(
         return_type,
         body,
         attributes: Vec::new(),
+        body_bounds,
         span: function.span,
     }
 }
