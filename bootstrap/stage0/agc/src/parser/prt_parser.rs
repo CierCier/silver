@@ -765,7 +765,18 @@ impl PRT_Parser {
                 }
                 Token::Comma if angle == 0 && in_where => expecting_set = true,
                 // A lifetime predicate (`where 'a: 'b`) takes no bound set.
-                Token::Lifetime(_) if angle == 0 && in_where => expecting_set = false,
+                // Only a lifetime starting a predicate is one: in
+                // `where &'a T{A}` the bounded type still takes its set.
+                Token::Lifetime(_)
+                    if angle == 0
+                        && in_where
+                        && matches!(
+                            &tokens[idx - 1].kind,
+                            Token::Comma | Token::Identifier(_)
+                        ) =>
+                {
+                    expecting_set = false
+                }
                 Token::LeftBrace if angle > 0 || (in_where && expecting_set) => {
                     let mut depth = 0usize;
                     while idx < end {
@@ -6667,6 +6678,7 @@ mod tests {
             ("struct where { i64 n; }\nstruct Next { i64 m; }\n", 2),
             ("struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n", 3),
             ("struct S<'a, 'b> where 'a: 'b { i64 n; }\nstruct Next { i64 m; }\n", 2),
+            ("trait A { i64 id(&self); }\ni64 f<'a, T>(&'a T t) where &'a T{A} { return 0; }\nstruct Next { i64 m; }\n", 3),
             ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
         ] {
             let tokens = lexer::lex(source).expect("probe should lex");
