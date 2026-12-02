@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Methods get the same escape check as free functions (#159): `x` dies when
+// `first` returns, so `*bag.first()` would read a dead stack slot.
+struct Bag { i64 n; }
+
+impl Bag {
+    &i64 first(&self) {
+        i64 x = 1;
+        return &x;
+    }
+}
+
+i32 main() {
+    Bag bag = { .n = 2 };
+    return (i32)*bag.first();
+}
