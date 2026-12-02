@@ -152,12 +152,44 @@ i64 bound_rewrite_where(Vec<Token>* tokens, i64 start, Vec<Token>* out,
     return i;
 }
 
-/// True when the `<` at `index` may open a declaration's generic list: it
-/// follows `impl` or a name.
+/// True when the token at `index` can end a type written before a
+/// declared name (`i64 f<T>`, `Vec<T>* f<T>`, `u8[4] f<T>`).
+bool bound_type_end(Vec<Token>* tokens, i64 index) {
+    if (index < 0 || index >= tokens.len()) { return false; }
+    TokenKind kind = tokens.get_ptr(index).kind;
+    return kind == TokenKind.Identifier || kind == TokenKind.Greater
+        || kind == TokenKind.RightShift || kind == TokenKind.Star
+        || kind == TokenKind.RightBracket || kind == TokenKind.Void
+        || sugar_is_type_keyword(kind);
+}
+
+/// True when the `<` at `index` opens a declaration's generic list: after
+/// `impl`, after the name of a `struct`, `enum` or `trait`, or after a
+/// function or method name that follows its return type. A comparison
+/// (`f(a < b, P{..} > c)`) is never one, so it passes through unchanged.
 bool bound_list_opener(Vec<Token>* tokens, i64 index) {
     if (!sugar_is(tokens, index, TokenKind.Less)) { return false; }
-    i64 before = sugar_previous(tokens, index);
-    return sugar_is(tokens, before, TokenKind.Impl) || sugar_is(tokens, before, TokenKind.Identifier);
+    i64 name = sugar_previous(tokens, index);
+    if (sugar_is(tokens, name, TokenKind.Impl)) { return true; }
+    if (!sugar_is(tokens, name, TokenKind.Identifier)) { return false; }
+    i64 before = sugar_previous(tokens, name);
+    if (sugar_is(tokens, before, TokenKind.Struct) || sugar_is(tokens, before, TokenKind.Enum)
+        || sugar_is(tokens, before, TokenKind.Trait)) {
+        return true;
+    }
+    return bound_type_end(tokens, before);
+}
+
+/// True when the generic list closed at `close` belongs to a function or
+/// method declaration (`(` follows) or a type declaration header.
+bool bound_list_declares(Vec<Token>* tokens, i64 open, i64 close) {
+    i64 name = sugar_previous(tokens, open);
+    i64 before = sugar_previous(tokens, name);
+    if (sugar_is(tokens, name, TokenKind.Impl) || sugar_is(tokens, before, TokenKind.Struct)
+        || sugar_is(tokens, before, TokenKind.Enum) || sugar_is(tokens, before, TokenKind.Trait)) {
+        return true;
+    }
+    return sugar_is(tokens, sugar_next(tokens, close), TokenKind.LeftParen);
 }
 
 /// True when `stream` may hold a bound list at all, so most files skip the
@@ -191,7 +223,7 @@ void desugar_bound_sets(TokenStream* stream, DiagnosticBag* diagnostics) {
     while (i < tokens.len()) {
         if (bound_list_opener(tokens, i)) {
             i64 close = bound_list_close(tokens, i);
-            if (close > i) {
+            if (close > i && bound_list_declares(tokens, i, close)) {
                 bound_rewrite_list(tokens, i, close, &rewritten, diagnostics);
                 i = close + 1;
                 continue;

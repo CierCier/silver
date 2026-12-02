@@ -827,9 +827,45 @@ pub fn bound_method_argument(method: &str, trait_name: &str, expected: &str, fou
     format!("argument to `{trait_name}.{method}` expects {expected}, found {found}")
 }
 
-/// A type parameter used where a bound is required without declaring it.
-pub fn param_missing_bound(param: &str, trait_name: &str) -> String {
+
+/// `T{A, B` without its closing brace.
+pub fn bound_set_unterminated(param: &str) -> String {
+    format!("unterminated trait bound set for '{param}'")
+}
+
+/// A bound set entry that names no trait (`T{, A}`).
+pub fn bound_set_expected_trait(param: &str) -> String {
+    format!("expected a trait in the bound set of '{param}'")
+}
+
+/// `T{}`.
+pub fn bound_set_empty(param: &str) -> String {
+    format!("the bound set of '{param}' is empty")
+}
+
+/// The retired `T: Trait` spelling in a generic parameter list.
+pub fn bound_set_colon_form(param: &str) -> String {
     format!(
-        "type parameter `{param}` must implement `{trait_name}` here, but does not declare it; write `{param}{{{trait_name}}}`"
+        "trait bounds are written as a set: `{param}{{Trait}}` or `{param}{{A, B}}`, not `{param}: Trait`"
     )
+}
+
+/// The retired `where T: Trait` spelling.
+pub fn where_bound_set_colon_form() -> String {
+    "where-clause bounds are written as a set: `where T{Trait}`, not `where T: Trait`".to_string()
+}
+
+/// A where-clause type with no bound set after it.
+pub fn where_bound_set_missing() -> String {
+    "expected a bound set `{Trait}` after the where-clause type".to_string()
+}
+
+/// `where T{A` without its closing brace.
+pub fn where_bound_set_unterminated() -> String {
+    "unterminated where-clause bound set".to_string()
+}
+
+/// Two traits in a where-clause bound set without a comma between them.
+pub fn where_bound_set_separator() -> String {
+    "expected ',' or '}' in where-clause bound set".to_string()
 }

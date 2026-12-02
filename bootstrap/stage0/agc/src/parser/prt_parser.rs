@@ -3523,7 +3523,7 @@ impl PRT_Parser {
                     Token::RightBrace,
                 ) else {
                     return Err(ParseError::InvalidSyntax {
-                        message: format!("unterminated trait bound set for '{name}'"),
+                        message: msg::bound_set_unterminated(&name),
                         span: tokens[cursor].span,
                     });
                 };
@@ -3545,7 +3545,7 @@ impl PRT_Parser {
                     }
                     if bound_start == bound_end {
                         return Err(ParseError::InvalidSyntax {
-                            message: format!("expected a trait in the bound set of '{name}'"),
+                            message: msg::bound_set_expected_trait(&name),
                             span: tokens[cursor].span,
                         });
                     }
@@ -3561,16 +3561,14 @@ impl PRT_Parser {
                 }
                 if bounds.is_empty() {
                     return Err(ParseError::InvalidSyntax {
-                        message: format!("the bound set of '{name}' is empty"),
+                        message: msg::bound_set_empty(&name),
                         span: tokens[set_close].span,
                     });
                 }
                 cursor = set_close + 1;
             } else if cursor < close && matches!(tokens[cursor].kind, Token::Colon) {
                 return Err(ParseError::InvalidSyntax {
-                    message: format!(
-                        "trait bounds are written as a set: `{name}{{Trait}}` or `{name}{{A, B}}`, not `{name}: Trait`"
-                    ),
+                    message: msg::bound_set_colon_form(&name),
                     span: tokens[cursor].span,
                 });
             }
@@ -3727,14 +3725,17 @@ impl PRT_Parser {
                 cursor = next_after_type;
                 if cursor < end && matches!(tokens[cursor].kind, Token::Colon) {
                     return Err(ParseError::InvalidSyntax {
-                        message: "where-clause bounds are written as a set: `where T{Trait}`, not `where T: Trait`".to_string(),
+                        message: msg::where_bound_set_colon_form(),
                         span: tokens[cursor].span,
                     });
                 }
                 // `where T{A, B}`: a where clause always names its bounds, so
                 // the `{` after the type opens the bound set, never the body.
                 if cursor >= end || !matches!(tokens[cursor].kind, Token::LeftBrace) {
-                    break;
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::where_bound_set_missing(),
+                        span: tokens[cursor.min(end - 1)].span,
+                    });
                 }
                 let Some(set_close) = self.find_matching_token(
                     tokens,
@@ -3744,7 +3745,7 @@ impl PRT_Parser {
                     Token::RightBrace,
                 ) else {
                     return Err(ParseError::InvalidSyntax {
-                        message: "unterminated where-clause bound set".to_string(),
+                        message: msg::where_bound_set_unterminated(),
                         span: tokens[cursor].span,
                     });
                 };
@@ -3767,7 +3768,7 @@ impl PRT_Parser {
                 }
                 if cursor != set_close {
                     return Err(ParseError::InvalidSyntax {
-                        message: "expected ',' or '}' in where-clause bound set".to_string(),
+                        message: msg::where_bound_set_separator(),
                         span: tokens[cursor].span,
                     });
                 }

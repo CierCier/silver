@@ -1218,6 +1218,7 @@ impl TypeChecker {
         self.store_implicit_reqs(key.clone());
         self.store_implicit_method_reqs(key);
         self.current_type_params.clear();
+        self.current_bounds.clear();
     }
     fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
@@ -1263,6 +1264,7 @@ impl TypeChecker {
         self.store_implicit_reqs(key.clone());
         self.store_implicit_method_reqs(key);
         self.current_type_params.clear();
+        self.current_bounds.clear();
     }
 
     fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
@@ -1290,6 +1292,7 @@ impl TypeChecker {
         self.pop_scope();
         self.current_return = None;
         self.current_type_params.clear();
+        self.current_bounds.clear();
     }
 
     fn check_block(&mut self, block: &ast::Block) {
@@ -5793,23 +5796,14 @@ impl TypeChecker {
         let mut ok = true;
         for predicate in bounds {
             let bounded = predicate.bounded.substitute(mapping);
-            // A declared type parameter meets a bound only by declaring it
-            // (#179), even when a concrete type shares its name.
+            // A declared type parameter is never a concrete type, even when a
+            // concrete type shares its name; its bounds are the reference
+            // checker's (stage1) to enforce, as before.
             if let Type::Named { path, generics } = &bounded
                 && path.len() == 1
                 && generics.is_empty()
                 && self.current_bounds.contains_key(&path[0])
             {
-                let declared = self.declared_bound_traits(&path[0]);
-                for bound in &predicate.bounds {
-                    let Some(trait_name) = bound.trait_ref.path.last() else {
-                        continue;
-                    };
-                    if !declared.contains(&trait_name.name) {
-                        self.error(msg::param_missing_bound(&path[0], &trait_name.name), span);
-                        ok = false;
-                    }
-                }
                 continue;
             }
             if !self.is_concrete_type(&bounded) {

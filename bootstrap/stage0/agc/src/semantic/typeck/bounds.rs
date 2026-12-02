@@ -109,8 +109,15 @@ impl TypeChecker {
                 continue;
             };
             let mut sig = BoundTraitSig {
-                type_params: Self::type_param_names(trait_item.generics.as_ref())
-                    .into_iter()
+                // Declaration order: bound arguments pair with these by position.
+                type_params: trait_item
+                    .generics
+                    .iter()
+                    .flat_map(|generics| &generics.params)
+                    .filter_map(|param| match param {
+                        ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+                        _ => None,
+                    })
                     .collect(),
                 super_traits: trait_item
                     .super_traits
@@ -213,24 +220,37 @@ impl TypeChecker {
         }
     }
 
-    /// The trait names `param` declares, supertraits included.
-    pub(super) fn declared_bound_traits(&self, param: &str) -> Vec<String> {
-        self.expanded_bounds(param)
-            .into_iter()
-            .map(|bound| bound.trait_name)
-            .collect()
-    }
-
     /// Every bound of `param`, with supertraits expanded.
     fn expanded_bounds(&self, param: &str) -> Vec<DeclaredBound> {
         let mut out: Vec<DeclaredBound> = Vec::new();
         let mut pending: Vec<DeclaredBound> =
             self.current_bounds.get(param).cloned().unwrap_or_default();
+        pending.reverse();
         while let Some(bound) = pending.pop() {
-            if out.iter().any(|seen| seen.trait_name == bound.trait_name) {
+            // The same trait named twice (`T{Iterator<Item = i64>}` and
+            // `where T{Iterator}`) keeps every argument and binding written.
+            if let Some(seen) = out.iter_mut().find(|seen| seen.trait_name == bound.trait_name) {
+                if seen.generics.is_empty() {
+                    seen.generics = bound.generics;
+                }
+                for (name, ty) in bound.assoc_bindings {
+                    if !seen.assoc_bindings.iter().any(|(n, _)| *n == name) {
+                        seen.assoc_bindings.push((name, ty));
+                    }
+                }
                 continue;
             }
             if let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) {
+                // A supertrait edge is written in the child's terms
+                // (`trait Child<X>: Parent<X, Item = X>`): substitute the
+                // child's arguments into it.
+                let mut mapping: HashMap<String, Type> = HashMap::default();
+                for (name, ty) in sig.type_params.iter().zip(&bound.generics) {
+                    mapping.insert(name.clone(), ty.clone());
+                }
+                for (name, ty) in &bound.assoc_bindings {
+                    mapping.insert(name.clone(), ty.clone());
+                }
                 for super_ref in &sig.super_traits {
                     if let Some(name) = super_ref.path.last() {
                         pending.push(DeclaredBound {
@@ -239,9 +259,13 @@ impl TypeChecker {
                                 .generics
                                 .iter()
                                 .flatten()
-                                .map(Type::from_ast)
+                                .map(|ty| Type::from_ast(ty).substitute(&mapping))
                                 .collect(),
-                            assoc_bindings: Vec::new(),
+                            assoc_bindings: super_ref
+                                .assoc_bindings
+                                .iter()
+                                .map(|(n, ty)| (n.name.clone(), Type::from_ast(ty).substitute(&mapping)))
+                                .collect(),
                         });
                     }
                 }
@@ -278,15 +302,14 @@ impl TypeChecker {
             }
         }
         let bound_names: Vec<String> = bounds.iter().map(|b| b.trait_name.clone()).collect();
-        let providers: Vec<String> = self
-            .bound_trait_sigs
-            .iter()
-            .filter(|(_, sig)| sig.methods.contains_key(&method.name))
-            .map(|(name, _)| name.clone())
-            .collect();
         match found.len() {
             0 => {
-                let mut providers = providers;
+                let mut providers: Vec<String> = self
+                    .bound_trait_sigs
+                    .iter()
+                    .filter(|(_, sig)| sig.methods.contains_key(&method.name))
+                    .map(|(name, _)| name.clone())
+                    .collect();
                 providers.sort();
                 self.errors.push(TypeError {
                     message: msg::method_not_in_bounds(param, &method.name, &bound_names, &providers),
@@ -323,7 +346,14 @@ impl TypeChecker {
                     return Type::Unknown;
                 }
                 for ((param_ty, arg_ty), argument) in params.iter().zip(arg_types).zip(arguments) {
-                    if !self.is_assignable(param_ty, arg_ty) {
+                    // A literal takes its type from the parameter (`give(5)`
+                    // with an `i64` parameter): check it again against it.
+                    let arg_ty = if self.is_assignable(param_ty, arg_ty) {
+                        arg_ty.clone()
+                    } else {
+                        self.check_expr(argument, Some(param_ty))
+                    };
+                    if !self.is_assignable(param_ty, &arg_ty) {
                         self.errors.push(TypeError {
                             message: msg::bound_method_argument(
                                 &method.name,

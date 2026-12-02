@@ -1556,8 +1556,11 @@ pub fn run(cli: Cli) {
             } else {
                 None
             };
+            // The type audit reports while compiling, so it never reuses a build.
+            let audit_requested = std::env::var_os("SILVER_TYPE_AUDIT").is_some();
             let reused = manifest_key
                 .as_ref()
+                .filter(|_| !audit_requested)
                 .zip(loader.cache_store.as_deref())
                 .and_then(|(key, store)| {
                     profiler::begin_phase("build manifest");
