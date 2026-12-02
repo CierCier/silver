@@ -33,6 +33,12 @@ PR) to the user, and update it in place once they approve.
 - **Fix / status:** Reads through computed indexes fixed by #94 and #150; stores to a computed index fixed by #164. A related stage1 leak is still open: reassigning a `move` payload binding inside a match arm doesn't drop the old value.
 - **PR/issue:** #94, #115, #150, #164; arm-reassignment leak not filed
 
+## 2026-11-26: macOS arm64 PR has a close race
+- **Symptom:** in external PR #76, closing duplicated eventfds can crash; one-shot epoll events can fire twice with two waiters.
+- **Root cause:** eventfd state shared without a lock across close/dup/dup2 and fork; kqueue can't serialize `EV_DISABLE` cheaply.
+- **Fix / status:** Open. One-shot fixed for one waiter. Review draft in `reviews/pr76-review-draft.md` (not posted).
+- **PR/issue:** #76
+
 ## 2026-11-27: GitHub refuses to merge stacked PRs from the API
 - **Symptom:** merging #72, #85, #87 returned 403 "Merging stacked PRs via this endpoint is not supported"; auto-merge, update-branch and base changes also fail for PRs in a stack.
 - **Root cause:** GitHub's stacked-PR feature has no API support.
@@ -141,24 +147,44 @@ PR) to the user, and update it in place once they approve.
 - **Fix / status:** Open. Shrinking the boundary is #120.
 - **PR/issue:** #120, #167, #168
 
-## 2026-12-01: Open stage1 backend gaps found along the way
-- **Symptom / status (all Open, none filed unless noted):**
-  - `r = &v[0];` reassigning a reference local from a `Vec` index: "cannot resolve assignment-value 'expression'" (#154).
-  - `&i64 r = &self.items[0];` in a method: "cannot resolve local-initializer" (#158).
-  - A lambda returning an array literal, `(i64 x) => [x, x * x]` (#170).
-  - A `[i64]` slice parameter indexed in a loop: `Slice____index_get` monomorph unresolved; `Slice<i64>` works (#167).
-  - `impl Drop` with `void drop(&mut self)` fails LLVM verify; tests use `drop(*self)`.
-  - A user local named `__lock_*` skips the unsafe warning (name-based exemption, #120).
-- **PR/issue:** see each line
+## 2026-12-01: Stage1 can't reassign a reference local from a `Vec` index
+- **Symptom:** `r = &v[0];` fails in the stage1 backend with "cannot resolve assignment-value 'expression'".
+- **Root cause:** unknown
+- **Fix / status:** Open.
+- **PR/issue:** found in #154; not filed
+
+## 2026-12-01: Stage1 can't borrow a field element in a method
+- **Symptom:** `&i64 r = &self.items[0];` inside a method fails in the stage1 backend with "cannot resolve local-initializer".
+- **Root cause:** unknown
+- **Fix / status:** Open.
+- **PR/issue:** found in #158; not filed
+
+## 2026-12-01: Stage1 can't compile a lambda returning an array literal
+- **Symptom:** `(i64 x) => [x, x * x]` fails in the stage1 backend.
+- **Root cause:** unknown
+- **Fix / status:** Open. Tests avoid that shape.
+- **PR/issue:** found in #170; not filed
+
+## 2026-12-01: Stage1 can't index a `[i64]` slice parameter in a loop
+- **Symptom:** a `[i64]` parameter indexed in a loop fails with the `Slice____index_get` monomorph unresolved; `Slice<i64>` with `import std.slice` works.
+- **Root cause:** unknown
+- **Fix / status:** Open. Use `Slice<i64>`.
+- **PR/issue:** found in #167; not filed
+
+## 2026-12-01: Stage1 `drop(&mut self)` fails LLVM verify
+- **Symptom:** `impl Drop` with `void drop(&mut self)` fails LLVM verification in stage1. First noted earlier; exact date not recorded.
+- **Root cause:** unknown
+- **Fix / status:** Open. Repo tests use `drop(*self)`.
+- **PR/issue:** not filed
+
+## 2026-12-01: A user local named `__lock_*` hides unsafe operations
+- **Symptom:** a user local whose name starts with `__lock_` skips the inferred-unsafe warning.
+- **Root cause:** the exemption for compiler-generated lock locals matches by name.
+- **Fix / status:** Open, part of the boundary audit.
+- **PR/issue:** #120, #167
 
 ## 2026-12-02: Cloud sessions can't publish releases
 - **Symptom:** pushing a tag returns 403 and creating a release via the API is "not permitted for this session type".
 - **Root cause:** cloud session permissions.
 - **Fix / status:** Workaround. Claude builds the bundle into `releases/` in project files; cier tags and publishes.
 - **PR/issue:** #173
-
-## Open since 2026-11-26: macOS arm64 PR has a close race
-- **Symptom:** in external PR #76, closing duplicated eventfds can crash; one-shot epoll events can fire twice with two waiters.
-- **Root cause:** eventfd state shared without a lock across close/dup/dup2 and fork; kqueue can't serialize `EV_DISABLE` cheaply.
-- **Fix / status:** Open. One-shot fixed for one waiter. Review draft in `reviews/pr76-review-draft.md` (not posted).
-- **PR/issue:** #76
