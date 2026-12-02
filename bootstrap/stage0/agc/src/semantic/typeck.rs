@@ -1311,6 +1311,54 @@ impl TypeChecker {
         ty
     }
 
+    /// Checks a `let` binding. `span` is the statement's span (the key of an
+    /// inferred binding). The `for` loop's initializer comes here directly,
+    /// so its expressions keep their resolved types (#179).
+    fn check_let(&mut self, let_stmt: &ast::LetStatement, span: Span) {
+        // Two binding forms:
+        // - `T x = expr;`  — declared type comes from the annotation.
+        // - `let x = expr;` — inferred binding: the declared type is
+        //   taken from the initializer and materialized into the AST
+        //   after type checking (see populate_inferred_let_types).
+        if let Some(annotation) = &let_stmt.type_annotation {
+            let declared = self.type_from_ast(annotation);
+            self.reject_plain_void_value_type(&declared, annotation.span);
+            self.reject_wasm_extended_float(&declared, annotation.span);
+
+            if let Some(init) = &let_stmt.initializer {
+                let init_type = self.check_expr(init, Some(&declared));
+                if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
+                    self.consume_capture(init);
+                }
+                if !self.is_assignable(&declared, &init_type)
+                    && !self.is_implicitly_castable(&init_type, &declared)
+                {
+                    self.error(msg::type_mismatch(&declared, &init_type), init.span);
+                }
+            }
+
+            Self::bind_let_pattern(self, let_stmt, declared);
+        } else {
+            let Some(init) = &let_stmt.initializer else {
+                self.error(msg::inferred_let_needs_initializer(), span);
+                return;
+            };
+            let inferred = self.check_expr(init, None);
+            if !self.lambdas.frames.is_empty() && !self.type_is_copy(&inferred) {
+                self.consume_capture(init);
+            }
+            if Self::is_void_like(&inferred) {
+                self.error(msg::void_func_cannot_return_value(), init.span);
+                return;
+            }
+            self.inferred_lets.insert(
+                inferred_let_key(span),
+                (inferred.clone(), let_stmt.pattern.span),
+            );
+            Self::bind_let_pattern(self, let_stmt, inferred);
+        }
+    }
+
     fn check_statement(&mut self, stmt: &ast::Statement) {
         match &stmt.kind {
             ast::StatementKind::Block(block) => {
@@ -1337,50 +1385,7 @@ impl TypeChecker {
                 }
                 self.check_block(block)
             }
-            ast::StatementKind::Let(let_stmt) => {
-                // Two binding forms:
-                // - `T x = expr;`  — declared type comes from the annotation.
-                // - `let x = expr;` — inferred binding: the declared type is
-                //   taken from the initializer and materialized into the AST
-                //   after type checking (see populate_inferred_let_types).
-                if let Some(annotation) = &let_stmt.type_annotation {
-                    let declared = self.type_from_ast(annotation);
-                    self.reject_plain_void_value_type(&declared, annotation.span);
-                    self.reject_wasm_extended_float(&declared, annotation.span);
-
-                    if let Some(init) = &let_stmt.initializer {
-                        let init_type = self.check_expr(init, Some(&declared));
-                        if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
-                            self.consume_capture(init);
-                        }
-                        if !self.is_assignable(&declared, &init_type)
-                            && !self.is_implicitly_castable(&init_type, &declared)
-                        {
-                            self.error(msg::type_mismatch(&declared, &init_type), init.span);
-                        }
-                    }
-
-                    Self::bind_let_pattern(self, let_stmt, declared);
-                } else {
-                    let Some(init) = &let_stmt.initializer else {
-                        self.error(msg::inferred_let_needs_initializer(), stmt.span);
-                        return;
-                    };
-                    let inferred = self.check_expr(init, None);
-                    if !self.lambdas.frames.is_empty() && !self.type_is_copy(&inferred) {
-                        self.consume_capture(init);
-                    }
-                    if Self::is_void_like(&inferred) {
-                        self.error(msg::void_func_cannot_return_value(), init.span);
-                        return;
-                    }
-                    self.inferred_lets.insert(
-                        inferred_let_key(stmt.span),
-                        (inferred.clone(), let_stmt.pattern.span),
-                    );
-                    Self::bind_let_pattern(self, let_stmt, inferred);
-                }
-            }
+            ast::StatementKind::Let(let_stmt) => self.check_let(let_stmt, stmt.span),
             ast::StatementKind::Expression(expr) => {
                 self.check_expr(expr, None);
             }
@@ -1523,7 +1528,12 @@ impl TypeChecker {
     /// instead of nesting one frame per arm.
     fn as_else_if_arm(
         else_branch: &Option<ast::Block>,
-    ) -> Option<(&Box<ast::Expression>, &ast::Block, &Option<ast::Block>)> {
+    ) -> Option<(
+        &ast::Expression,
+        &Box<ast::Expression>,
+        &ast::Block,
+        &Option<ast::Block>,
+    )> {
         let block = else_branch.as_ref()?;
         if block.statements.len() != 1 {
             return None;
@@ -1535,7 +1545,7 @@ impl TypeChecker {
                 else_branch,
             } = next.kind.as_ref()
             {
-                return Some((condition, then_branch, else_branch));
+                return Some((next, condition, then_branch, else_branch));
             }
         }
         None
@@ -1630,7 +1640,10 @@ impl TypeChecker {
                 {
                     let magnitude = *n as u128;
                     let negated = *operator == ast::UnaryOperator::Minus;
-                    self.type_integer_literal_value(magnitude, negated, expected, &expr.span)
+                    let ty =
+                        self.type_integer_literal_value(magnitude, negated, expected, &expr.span);
+                    set_expression_type(operand, ty.clone());
+                    ty
                 } else {
                     let operand_expected =
                         expected.filter(|ty| self.is_numeric_type(ty) || is_bool(ty));
@@ -2248,7 +2261,10 @@ impl TypeChecker {
                     }
                     self.check_block(then_b);
                     match Self::as_else_if_arm(else_b) {
-                        Some((next_cond, next_then, next_else)) => {
+                        Some((arm, next_cond, next_then, next_else)) => {
+                            // The chained arm is never passed to check_expr,
+                            // so record its type here.
+                            arm.ty.set(Type::Unit.to_ast());
                             cond = next_cond;
                             then_b = next_then;
                             else_b = next_else;
@@ -2281,11 +2297,7 @@ impl TypeChecker {
                 body,
             } => {
                 self.push_scope();
-                let init_stmt = ast::Statement {
-                    kind: ast::StatementKind::Let(init.clone()),
-                    span: init.pattern.span,
-                };
-                self.check_statement(&init_stmt);
+                self.check_let(init, init.pattern.span);
                 let cond_ty = self.check_expr(condition, None);
                 if !is_bool(&cond_ty) {
                     self.error(
@@ -2501,7 +2513,7 @@ impl TypeChecker {
                     return Type::Unknown;
                 };
                 let (call_ty, arg_types) =
-                    self.resolve_overload_with_explicit(ident, &[], arguments, inner.span);
+                    self.resolve_overload_with_explicit(function, ident, &[], arguments, inner.span);
                 let borrowed_parameters = self
                     .resolved_callables
                     .get(&(
@@ -2591,7 +2603,7 @@ impl TypeChecker {
                     // type-checked by a dedicated hook; they never live in the
                     // symbol table.
                     if let Some(result) =
-                        self.try_resolve_atomic_intrinsic(&ident.name, arguments, expr.span)
+                        self.try_resolve_atomic_intrinsic(function, &ident.name, arguments, expr.span)
                     {
                         return result;
                     }
@@ -2600,7 +2612,7 @@ impl TypeChecker {
                     if self.functions.contains_key(&ident.name)
                         && !self.is_local_binding(&ident.name)
                     {
-                        self.resolve_overload(ident, arguments, expr.span)
+                        self.resolve_overload(function, ident, arguments, expr.span)
                     } else {
                         // Type-check the function expression — may be a fn pointer variable
                         let fn_ty = self.check_expr(function, None);
@@ -2631,6 +2643,7 @@ impl TypeChecker {
                                     expr.span,
                                 );
                             }
+                            record_contextual_literal_types(arguments, params);
                             for (i, (param_ty, arg_ty)) in
                                 params.iter().zip(arg_types.iter()).enumerate()
                             {
@@ -2672,6 +2685,7 @@ impl TypeChecker {
                                     .map(|gs| gs.iter().map(Type::from_ast).collect())
                                     .unwrap_or_default();
                                 self.resolve_overload_with_explicit(
+                                    function,
                                     ident,
                                     &explicit_types,
                                     arguments,
@@ -3928,11 +3942,12 @@ impl TypeChecker {
 
     fn resolve_overload(
         &mut self,
+        function_expr: &ast::Expression,
         ident: &ast::Identifier,
         arguments: &[ast::Expression],
         span: Span,
     ) -> Type {
-        self.resolve_overload_with_explicit(ident, &[], arguments, span)
+        self.resolve_overload_with_explicit(function_expr, ident, &[], arguments, span)
             .0
     }
 
@@ -3981,6 +3996,7 @@ impl TypeChecker {
     /// for fetch_add/fetch_sub/cmpxchg, plus the width-less `__atomic_fence`.
     fn try_resolve_atomic_intrinsic(
         &mut self,
+        callee: &ast::Expression,
         name: &str,
         arguments: &[ast::Expression],
         span: Span,
@@ -4055,6 +4071,14 @@ impl TypeChecker {
             .iter()
             .map(|arg| self.check_expr_with_literal_naturals(arg))
             .collect::<Vec<_>>();
+        set_expression_type(
+            callee,
+            Type::Function {
+                params: params.clone(),
+                return_type: Box::new(result.clone()),
+            },
+        );
+        record_contextual_literal_types(arguments, &params);
         if arguments.len() != params.len() {
             self.error(
                 format!(
@@ -4103,6 +4127,7 @@ impl TypeChecker {
     /// so callers can run the Send gate on `launch` arguments.
     fn resolve_overload_with_explicit(
         &mut self,
+        function_expr: &ast::Expression,
         ident: &ast::Identifier,
         explicit_types: &[Type],
         arguments: &[ast::Expression],
@@ -4412,6 +4437,19 @@ impl TypeChecker {
             },
         );
         self.record_function_monomorph(candidate, mapping, span);
+        let parameters: Vec<Type> = candidate
+            .params
+            .iter()
+            .map(|parameter| self.substitute_type(parameter, mapping))
+            .collect();
+        set_expression_type(
+            function_expr,
+            Type::Function {
+                params: parameters.clone(),
+                return_type: Box::new(return_type.clone()),
+            },
+        );
+        record_contextual_literal_types(arguments, &parameters);
         if !self.lambdas.frames.is_empty() {
             // Trailing variadic arguments all take the variadic element type.
             let variadic = candidate
@@ -5083,6 +5121,16 @@ impl TypeChecker {
                 .or_default() |= candidate.source_method.method_kind == ast::MethodKind::InstanceValue;
         }
         self.record_method_monomorph(candidate, mapping, span);
+        if let Some(arguments) = arg_exprs {
+            let offset = usize::from(style == MethodCallStyle::Instance);
+            let parameters: Vec<Type> = candidate.params[offset.min(candidate.params.len())..]
+                .iter()
+                .map(|parameter| {
+                    self.substitute_type(&self.substitute_self_type(parameter, receiver_ty), mapping)
+                })
+                .collect();
+            record_contextual_literal_types(arguments, &parameters);
+        }
         if !self.lambdas.frames.is_empty() {
             let offset = usize::from(style == MethodCallStyle::Instance);
             if offset != 0 && let Some(parameter) = candidate.params.first() {
@@ -9260,11 +9308,14 @@ fn rewrite_expression_bare_constructors(
             })),
             span: expr.span,
         };
+        // The rewritten nodes carry the types typeck resolved: the
+        // receiver names the enum type the whole expression already has.
         let receiver = ast::Expression {
-            kind: Box::new(ast::ExpressionKind::TypeName(receiver_ty)),
+            kind: Box::new(ast::ExpressionKind::TypeName(receiver_ty.clone())),
             span: expr.span,
             ty: Default::default(),
         };
+        receiver.ty.set(receiver_ty);
         let args: Vec<ast::Expression> = match expr.kind.as_ref() {
             ast::ExpressionKind::Call { arguments, .. } => arguments.clone(),
             ast::ExpressionKind::MethodCall { arguments, .. } => arguments.clone(),
@@ -9285,6 +9336,20 @@ fn rewrite_expression_bare_constructors(
                 span: expr.span,
                 ty: Default::default(),
             };
+            cast_code.ty.set(ast::Type {
+                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I64)),
+                span: expr.span,
+            });
+            let error_type = ast::Type {
+                kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+                    path: vec![ast::Identifier {
+                        name: "Error".to_string(),
+                        span: expr.span,
+                    }],
+                    generics: None,
+                })),
+                span: expr.span,
+            };
             let error_receiver = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::TypeName(ast::Type {
                     kind: Box::new(ast::TypeKind::Named(ast::NamedType {
@@ -9299,6 +9364,7 @@ fn rewrite_expression_bare_constructors(
                 span: expr.span,
                 ty: Default::default(),
             };
+            error_receiver.ty.set(error_type.clone());
             let error_call = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::MethodCall {
                     receiver: Box::new(error_receiver),
@@ -9311,6 +9377,7 @@ fn rewrite_expression_bare_constructors(
                 span: expr.span,
                 ty: Default::default(),
             };
+            error_call.ty.set(error_type);
             vec![error_call]
         } else {
             args
@@ -9713,6 +9780,40 @@ fn populate_expression_for_in_types(
             populate_expression_for_in_types(condition, resolved_iter_types);
             populate_expression_for_in_types(then_expr, resolved_iter_types);
             populate_expression_for_in_types(else_expr, resolved_iter_types);
+        }
+        _ => {}
+    }
+}
+
+/// Records `ty` as the resolved type of `expression` (#179).
+fn set_expression_type(expression: &ast::Expression, ty: Type) {
+    if ty != Type::Unknown {
+        expression.ty.set(ty.to_ast());
+    }
+}
+
+/// A literal argument takes its type from the parameter it is passed to,
+/// which overload resolution only knows after checking the arguments.
+fn record_contextual_literal_types(arguments: &[ast::Expression], parameters: &[Type]) {
+    let variadic = parameters.last();
+    for (index, argument) in arguments.iter().enumerate() {
+        let Some(parameter) = parameters.get(index).or(variadic) else {
+            break;
+        };
+        record_literal_type(argument, parameter);
+    }
+}
+
+/// Gives a literal (or a signed literal) the type its context fixed.
+fn record_literal_type(expression: &ast::Expression, ty: &Type) {
+    match expression.kind.as_ref() {
+        ast::ExpressionKind::Literal(_) => set_expression_type(expression, ty.clone()),
+        ast::ExpressionKind::Unary {
+            operator: ast::UnaryOperator::Minus | ast::UnaryOperator::Plus,
+            operand,
+        } if matches!(operand.kind.as_ref(), ast::ExpressionKind::Literal(_)) => {
+            set_expression_type(expression, ty.clone());
+            set_expression_type(operand, ty.clone());
         }
         _ => {}
     }

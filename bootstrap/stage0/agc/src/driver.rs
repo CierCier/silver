@@ -1970,13 +1970,31 @@ pub fn run(cli: Cli) {
                 profiler::end_phase("append_monomorphs fixpoint");
                 if !new_items.is_empty() {
                     profiler::begin_phase("post-monomorph typeck");
+                    // Check the instances where they live in the program, not
+                    // copies, so the types recorded on their expressions are
+                    // the ones codegen reads (#179). append_monomorphs pushes
+                    // exactly `new_items`, in order, onto the end.
+                    let first_instance = ast.items.len() - new_items.len();
+                    debug_assert!(
+                        ast.items[first_instance..]
+                            .iter()
+                            .zip(&new_items)
+                            .all(|(placed, made)| placed.span == made.span),
+                        "monomorph instances are the tail of the program"
+                    );
+                    drop(new_items);
                     let temp_prog = ast::Program {
                         attributes: Vec::new(),
-                        items: new_items,
+                        items: ast.items.split_off(first_instance),
                         comments: Vec::new(),
                         span: ast.span,
                     };
+                    // TODO(#179): these errors are dropped because checking an
+                    // instance outside its defining module's scope reports
+                    // hundreds of spurious ones (unknown `abort`, `Optional`,
+                    // ...) alongside some real substitution mismatches.
                     let _ = checker.check_program_with_table(&temp_prog, &mut symbol_table);
+                    ast.items.extend(temp_prog.items);
                     let post_bare = checker.take_bare_constructors();
                     if !post_bare.is_empty() {
                         crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &post_bare);
