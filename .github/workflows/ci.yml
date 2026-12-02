@@ -7,6 +7,7 @@ on:
   push:
     branches: [ main ]
   pull_request:
+  workflow_dispatch:
 
 # Cancel superseded runs of the same ref (e.g. rapid pushes to a PR branch).
 concurrency:
@@ -20,7 +21,47 @@ concurrency:
 # the only strict checker (#112): the safety suite runs on stage1 only. `nix run .#check` locally is still the full gate (Rust
 # tests and the cross-architecture suites under qemu).
 jobs:
+  # Pull requests run only the jobs their diff can affect; pushes to main and
+  # manual runs run everything. scripts/ci_changes.py maps paths to jobs, and
+  # a path it does not know runs every job. Skipped jobs report as skipped,
+  # not pending, and `ci-ok` sums them up for a single required check.
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      linux_x86_64: ${{ steps.filter.outputs.linux_x86_64 }}
+      linux_x86_64_stage1: ${{ steps.filter.outputs.linux_x86_64_stage1 }}
+      linux_aarch64: ${{ steps.filter.outputs.linux_aarch64 }}
+      windows_x86_64: ${{ steps.filter.outputs.windows_x86_64 }}
+      wasi_wasm32: ${{ steps.filter.outputs.wasi_wasm32 }}
+      editor_tools: ${{ steps.filter.outputs.editor_tools }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          # A pull_request checkout is the merge commit; its first parent is
+          # the base branch, so HEAD^1..HEAD is exactly what the PR changes.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Select jobs for the changed paths
+        id: filter
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            echo "Changed paths:"
+            # --no-renames lists both sides of a rename.
+            git diff --name-only --no-renames HEAD^1 HEAD | tee "$RUNNER_TEMP/changed.txt"
+            python3 scripts/ci_changes.py < "$RUNNER_TEMP/changed.txt" > "$RUNNER_TEMP/jobs.txt"
+          else
+            python3 scripts/ci_changes.py --all > "$RUNNER_TEMP/jobs.txt"
+          fi
+          echo "Jobs:"
+          cat "$RUNNER_TEMP/jobs.txt"
+          cat "$RUNNER_TEMP/jobs.txt" >> "$GITHUB_OUTPUT"
+
   linux-x86_64:
+    needs: changes
+    if: needs.changes.outputs.linux_x86_64 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -64,6 +105,8 @@ jobs:
         run: python3 tests/run_tests.py --release --no-tui --jobs 4
 
   linux-x86_64-stage1:
+    needs: changes
+    if: needs.changes.outputs.linux_x86_64_stage1 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -138,6 +181,8 @@ jobs:
           python3 tests/run_safety_tests.py --jobs 4 --compiler "$STAGE2"
 
   linux-aarch64:
+    needs: changes
+    if: needs.changes.outputs.linux_aarch64 == 'true'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 60
     env:
@@ -178,6 +223,8 @@ jobs:
         run: python3 tests/run_tests.py --release --no-tui --jobs 4
 
   windows-x86_64:
+    needs: changes
+    if: needs.changes.outputs.windows_x86_64 == 'true'
     runs-on: windows-2025
     timeout-minutes: 90
     defaults:
@@ -248,6 +295,8 @@ jobs:
         run: python tests/run_tests.py --release --no-tui --jobs 4
 
   wasi-wasm32:
+    needs: changes
+    if: needs.changes.outputs.wasi_wasm32 == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -293,6 +342,8 @@ jobs:
         run: python3 tests/run_tests.py --release --no-tui --jobs 4 --target wasm32-wasip1
 
   editor-tools:
+    needs: changes
+    if: needs.changes.outputs.editor_tools == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -314,3 +365,32 @@ jobs:
 
       - name: Check grammar, Zed, and VS Code extensions
         run: tools/check.sh
+
+  # One check that is green when every job passed or was skipped as not
+  # affected, and red when any failed or was cancelled. Make this the
+  # required status check rather than the individual jobs.
+  ci-ok:
+    if: always()
+    needs:
+      - changes
+      - linux-x86_64
+      - linux-x86_64-stage1
+      - linux-aarch64
+      - windows-x86_64
+      - wasi-wasm32
+      - editor-tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Check job results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | python3 -c '
+          import json, sys
+          bad = {name: job["result"] for name, job in json.load(sys.stdin).items()
+                 if job["result"] not in ("success", "skipped")}
+          for name, result in sorted(bad.items()):
+              print(f"{name}: {result}")
+          sys.exit(1 if bad else 0)
+          '
