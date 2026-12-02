@@ -10109,6 +10109,7 @@ mod tests {
                  trait Named {{ i64 id(&self); }}\n\
                  trait Sink<X> {{ U echo<U>(&self, X x, U y); }}\n\
                  trait Maker {{ U make<U>(&self); }}\n\
+                 trait Provider: Child<i64> {{}}\n\
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
@@ -10136,6 +10137,12 @@ mod tests {
         // the order the bounds are written in.
         let merged = check("i64 f<T{Child}>(T t) where T{Child<i64>} { return t.give(5); }");
         assert!(merged.is_empty(), "{merged:?}");
+        // The child's argument can also arrive through another bound's
+        // supertrait, in either order.
+        for bounds in ["Child, Provider", "Provider, Child"] {
+            let indirect = check(&format!("i64 f<T{{{bounds}}}>(T t) {{ return t.give(5); }}"));
+            assert!(indirect.is_empty(), "{bounds}: {indirect:?}");
+        }
         let uninferred = check("i64 f<T{Maker}>(T t) { i64 v = t.make(); return v; }");
         assert!(
             uninferred.iter().any(|m| m.contains("cannot infer type parameter `U` of `Maker.make`")),

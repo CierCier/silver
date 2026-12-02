@@ -3391,7 +3391,7 @@ fn infer_bare_arg_type(expr: &ast::Expression, scope: &BareCallScope) -> Option<
 /// Whether a callee parameter type mentions any of the callee's own type
 // parameters. Pairs without variables need no inference: typeck already
 // proved them in the generic body and substitution preserves typing.
-fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
+pub(crate) fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
     match ty {
         Type::Named { path, generics } => {
             (path.len() == 1 && vars.contains(&path[0]))

@@ -7,6 +7,7 @@ use super::{MethodCallStyle, TypeChecker, TypeError, record_contextual_literal_t
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::monomorph::type_mentions_vars;
 use crate::types::Type;
 use rustc_hash::FxHashMap as HashMap;
 
@@ -288,22 +289,36 @@ impl TypeChecker {
         for (name, ty) in &bound.assoc_bindings {
             mapping.insert(name.clone(), ty.clone());
         }
+        // The child's parameters it was not given yet (`T{Child}` before
+        // another bound supplies `Child<i64>`). An edge argument naming one
+        // is left out rather than recorded with the child's own parameter
+        // name, so `merge_bound` can fill it once the child's argument is
+        // known, whatever order the bounds were written in.
+        let unbound: rustc_hash::FxHashSet<String> = sig
+            .type_params
+            .iter()
+            .filter(|name| !mapping.contains_key(*name))
+            .cloned()
+            .collect();
+        let known = |ty: &Type| !type_mentions_vars(ty, &unbound);
         sig.super_traits
             .iter()
             .filter_map(|super_ref| {
                 let name = super_ref.path.last()?;
+                let generics: Vec<Type> = super_ref
+                    .generics
+                    .iter()
+                    .flatten()
+                    .map(|ty| Type::from_ast(ty).substitute(&mapping))
+                    .collect();
                 Some(DeclaredBound {
                     trait_name: name.name.clone(),
-                    generics: super_ref
-                        .generics
-                        .iter()
-                        .flatten()
-                        .map(|ty| Type::from_ast(ty).substitute(&mapping))
-                        .collect(),
+                    generics: if generics.iter().all(known) { generics } else { Vec::new() },
                     assoc_bindings: super_ref
                         .assoc_bindings
                         .iter()
                         .map(|(n, ty)| (n.name.clone(), Type::from_ast(ty).substitute(&mapping)))
+                        .filter(|(_, ty)| known(ty))
                         .collect(),
                 })
             })
