@@ -18,6 +18,9 @@ pub(super) struct BoundMethodSig {
     params: Vec<Type>,
     return_type: Type,
     has_receiver: bool,
+    /// The method's own type parameters (`U echo<U>(self, U value)`),
+    /// inferred from each call's arguments.
+    type_params: Vec<String>,
 }
 
 /// A trait's methods, type parameters and supertraits, for bound lookup.
@@ -58,6 +61,7 @@ fn split_receiver(params: Vec<Type>, return_type: Type) -> BoundMethodSig {
         params,
         return_type,
         has_receiver,
+        type_params: Vec::new(),
     }
 }
 
@@ -138,8 +142,11 @@ impl TypeChecker {
                         .as_ref()
                         .map(Type::from_ast)
                         .unwrap_or(Type::Unit);
-                    sig.methods
-                        .insert(func.name.name.clone(), split_receiver(params, ret));
+                    let mut method_sig = split_receiver(params, ret);
+                    method_sig.type_params = Self::type_param_names(func.generics.as_ref())
+                        .into_iter()
+                        .collect();
+                    sig.methods.insert(func.name.name.clone(), method_sig);
                 }
             }
             self.bound_trait_sigs
@@ -328,11 +335,19 @@ impl TypeChecker {
                     mapping.insert(name.clone(), ty.clone());
                     mapping.insert(format!("Self.{name}"), ty.clone());
                 }
-                let params: Vec<Type> = method_sig
+                let mut params: Vec<Type> = method_sig
                     .params
                     .iter()
                     .map(|p| self.substitute_type(p, &mapping))
                     .collect();
+                // The method's own type parameters are inferred from the
+                // arguments, as for any generic call.
+                if !method_sig.type_params.is_empty() {
+                    for (param_ty, arg_ty) in params.iter().zip(arg_types) {
+                        self.infer_type_params(param_ty, arg_ty, &method_sig.type_params, &mut mapping);
+                    }
+                    params = params.iter().map(|p| self.substitute_type(p, &mapping)).collect();
+                }
                 if params.len() != arg_types.len() {
                     self.errors.push(TypeError {
                         message: msg::bound_method_arity(
