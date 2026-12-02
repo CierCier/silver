@@ -335,18 +335,38 @@ impl TypeChecker {
                     mapping.insert(name.clone(), ty.clone());
                     mapping.insert(format!("Self.{name}"), ty.clone());
                 }
+                // The method's own type parameters get names no source type
+                // can spell, so a trait argument that names a caller's type
+                // parameter (`T{Sink<U>}` with `put<U>`) is not mistaken
+                // for the method's `U` during inference.
+                let fresh_params: Vec<String> =
+                    method_sig.type_params.iter().map(|name| format!("{name}#method")).collect();
+                for (name, fresh) in method_sig.type_params.iter().zip(&fresh_params) {
+                    mapping.insert(
+                        name.clone(),
+                        Type::Named { path: vec![fresh.clone()], generics: Vec::new() },
+                    );
+                }
                 let mut params: Vec<Type> = method_sig
                     .params
                     .iter()
                     .map(|p| self.substitute_type(p, &mapping))
                     .collect();
                 // The method's own type parameters are inferred from the
-                // arguments, as for any generic call.
-                if !method_sig.type_params.is_empty() {
+                // arguments, as for any generic call. One left uninferred
+                // keeps its declared name.
+                let mut inferred: HashMap<String, Type> = HashMap::default();
+                if !fresh_params.is_empty() {
                     for (param_ty, arg_ty) in params.iter().zip(arg_types) {
-                        self.infer_type_params(param_ty, arg_ty, &method_sig.type_params, &mut mapping);
+                        self.infer_type_params(param_ty, arg_ty, &fresh_params, &mut inferred);
                     }
-                    params = params.iter().map(|p| self.substitute_type(p, &mapping)).collect();
+                    for (name, fresh) in method_sig.type_params.iter().zip(&fresh_params) {
+                        inferred.entry(fresh.clone()).or_insert_with(|| Type::Named {
+                            path: vec![name.clone()],
+                            generics: Vec::new(),
+                        });
+                    }
+                    params = params.iter().map(|p| self.substitute_type(p, &inferred)).collect();
                 }
                 if params.len() != arg_types.len() {
                     self.errors.push(TypeError {
@@ -381,7 +401,8 @@ impl TypeChecker {
                     }
                 }
                 record_contextual_literal_types(arguments, &params);
-                self.substitute_type(&method_sig.return_type, &mapping)
+                let ret = self.substitute_type(&method_sig.return_type, &mapping);
+                if inferred.is_empty() { ret } else { self.substitute_type(&ret, &inferred) }
             }
             _ => {
                 let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();

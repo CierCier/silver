@@ -10029,6 +10029,7 @@ mod tests {
                  trait Child<Y>: Parent<Y> {{ i64 tag(&self); }}\n\
                  trait Pair<A, B> {{ A left(&self); B right(&self); }}\n\
                  trait Named {{ i64 id(&self); }}\n\
+                 trait Sink<X> {{ U echo<U>(&self, X x, U y); }}\n\
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
@@ -10048,6 +10049,10 @@ mod tests {
             wrong.iter().any(|m| m.contains("argument to `Parent.give` expects i64, found bool")),
             "{wrong:?}"
         );
+        // The method's own `U` is not the caller's `U` named in the bound.
+        let shadowed =
+            check("bool f<U, T{Sink<U>}>(T t, U x) { bool b = t.echo(x, true); return b; }");
+        assert!(shadowed.is_empty(), "{shadowed:?}");
         let missing = check("i64 f<T>(T t) { return t.id(); }");
         assert!(
             missing.iter().any(|m| m.contains("cannot call method `id` on type parameter `T`")

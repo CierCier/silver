@@ -172,8 +172,15 @@ bool bound_trait_has_method(SyntaxNode* trait_item, str method) {
 }
 
 /// True when trait `name` or one of its supertraits declares `method`.
-bool bound_trait_declares(SyntaxNode* root, str name, str method, i64 depth) {
-    if (depth > 32) { return false; }
+/// `visited` holds the traits already searched for this lookup, so each is
+/// searched once however many paths reach it (and a cycle ends).
+bool bound_trait_declares(SyntaxNode* root, str name, str method, Vec<str>* visited) {
+    i64 seen = 0;
+    while (seen < visited.len()) {
+        if (strcmp(visited.get(seen), name) == 0) { return false; }
+        seen += 1;
+    }
+    visited.push(name);
     SyntaxNode* trait_item = find_item_by_name(root, NodeKind.Trait, name);
     if (trait_item == (SyntaxNode*)0) { return false; }
     if (bound_trait_has_method(trait_item, method)) { return true; }
@@ -193,7 +200,7 @@ bool bound_trait_declares(SyntaxNode* root, str name, str method, i64 depth) {
             else if (angle == 0 && cursor.token_kind == TokenKind.Colon) { in_supers = true; expect = true; }
             else if (angle == 0 && in_supers && cursor.token_kind == TokenKind.Plus) { expect = true; }
             else if (angle == 0 && in_supers && expect && node_is_identifier(cursor)) {
-                if (bound_trait_declares(root, cursor.text, method, depth + 1)) { return true; }
+                if (bound_trait_declares(root, cursor.text, method, visited)) { return true; }
                 expect = false;
             }
         }
@@ -204,14 +211,17 @@ bool bound_trait_declares(SyntaxNode* root, str name, str method, i64 depth) {
 
 /// True when a bound of declared parameter `param` declares `method`.
 bool bound_method_declared(TypeTable* types, SyntaxNode* root, u32 param, str method) {
+    Vec<str> visited = Vec<str>.new();
+    bool found = false;
     i64 i = 0;
-    while (i < types.scope_bound_params.len()) {
+    while (!found && i < types.scope_bound_params.len()) {
         u32 trait_id = types.scope_bound_traits.get(i);
         if (types.scope_bound_params.get(i) == param && trait_id != 0
-            && bound_trait_declares(root, types.names.get(trait_id), method, 0)) {
-            return true;
+            && bound_trait_declares(root, types.names.get(trait_id), method, &visited)) {
+            found = true;
         }
         i += 1;
     }
-    return false;
+    visited.drop();
+    return found;
 }
