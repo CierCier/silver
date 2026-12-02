@@ -786,17 +786,44 @@ class NativeLsp(unittest.TestCase):
             (2, "unsafe operation: accesses field `value` through raw pointer `Node*`"),
             (6, "unsafe operation: dereferences raw pointer `i64*`"),
             (16, "unsafe operation: indexes raw pointer `i64*` without a bounds check"),
-            (19, "unsafe operation: dereferences raw pointer `i64*`")], report["items"])
+            (19, "unsafe operation: dereferences raw pointer `i64*`"),
+            # `read` touches the pointer its caller passes, so calling it is
+            # unsafe too (#166) and marks `main`'s body.
+            (25, "unsafe operation: calls `read`, whose unsafe operations use its raw pointer arguments")],
+            report["items"])
         self.assertTrue(all(item["severity"] == 2 for item in report["items"]), report["items"])
         hints = session.result("textDocument/inlayHint", {**document, "range": {
             "start": position(text, 0), "end": position(text, len(text))}})
         unsafe = [hint for hint in hints if hint["label"] == "unsafe"]
         braces = [text.index("{", text.index("i64 read")), text.index("{", text.index("i64 first")),
-                  text.index("{", text.index("i += 1)")), text.index("{ total += *items")]
+                  text.index("{", text.index("i += 1)")), text.index("{ total += *items"),
+                  text.index("{", text.index("i32 main"))]
         self.assertEqual(sorted((hint["position"]["line"], hint["position"]["character"]) for hint in unsafe),
                          sorted((position(text, at)["line"], position(text, at)["character"]) for at in braces), hints)
         self.assertTrue(all(hint["paddingRight"] for hint in unsafe))
         self.assertTrue(any("`read`: this block has 1 unsafe operation" in hint["tooltip"] for hint in unsafe), unsafe)
+
+    def test_call_to_imported_unsafe_function_warns_and_follows_its_body(self):
+        # Whether a function is unsafe to call (#166) depends on its body,
+        # which dependency signatures otherwise drop: a call into another
+        # module warns, and stops warning once that body changes.
+        (self.root / "src").mkdir()
+        (self.root / "silver.toml").write_text('name = "app"\nversion = "1"\n[bin."app"]\nentry = "src/main.ag"\n')
+        library = "i64 peek(i64* p) {\n    return *p;\n}\ni64 peek_own() {\n    i64 v = 1;\n    i64* p = &v;\n    return *p;\n}\n"
+        main_text = "import used;\ni32 main() {\n    i64 v = 1;\n    return (i32)(peek(&v) - peek_own());\n}\n"
+        (self.root / "src/used.ag").write_text(library)
+        (self.root / "src/main.ag").write_text(main_text)
+        session = self.pull_client()
+        main_uri = (self.root / "src/main.ag").as_uri()
+        used_uri = (self.root / "src/used.ag").as_uri()
+        session.send_batch([self.did_open(main_uri, main_text), self.did_open(used_uri, library)])
+        def warnings():
+            report = session.result("textDocument/diagnostic", {"textDocument": {"uri": main_uri}})
+            return [(item["range"]["start"]["line"], item["message"].split("\n")[0]) for item in report["items"]]
+        self.assertEqual(warnings(), [
+            (3, "unsafe operation: calls `peek`, whose unsafe operations use its raw pointer arguments")])
+        session.send_batch([self.did_change(used_uri, library.replace("return *p;", "return 0;", 1), 2)])
+        self.assertEqual(warnings(), [])
 
     def test_json_macros_check_against_implicit_std_json_and_synthesized_impls(self):
         repo = Path(__file__).resolve().parent.parent

@@ -1,0 +1,13 @@
+// Helper module for `unsafe_call_cross_module.ag`: not a case on its own.
+
+/// Reads through a pointer the caller vouches for, so it is unsafe to call.
+i64 peek(i64* p) {
+    return *p;
+}
+
+/// Reads only its own local, so calling it is safe.
+i64 peek_own() {
+    i64 value = 1;
+    i64* p = &value;
+    return *p;
+}

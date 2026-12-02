@@ -4,8 +4,12 @@
 // casts, raw memory builtins, inline assembly, C calls) and records them on
 // the `AstPool`. The driver reports them as warnings for the file being
 // built or checked, and the language server draws each function that holds
-// one as an inferred unsafe boundary. Unsafety does not propagate to callers
-// yet (#166).
+// one as an inferred unsafe boundary.
+//
+// A function whose unsafe operations use one of its raw pointer parameters,
+// or that returns a pointer it forged, is unsafe to call (#166): its safety
+// depends on what callers pass it. A call to it is an unsafe operation in the
+// caller, so unsafety climbs the call graph until a function encapsulates it.
 import std.mem.vec;
 import std.string;
 import frontend.ast;
@@ -30,6 +34,15 @@ enum UnsafeOp {
     DropInPlace;       // `@drop_in_place`
     InlineAsm;         // `@asm`
     ExternCall;        // call to an `extern "C"` function; name_id = callee
+    UnsafeCall;        // call to a function that is unsafe to call; name_id = callee,
+                       // type_a = `UnsafeCallReason`
+}
+
+/// Why a function is unsafe to call (#166).
+enum UnsafeCallReason {
+    None;
+    PointerArgument;   // an unsafe operation in it uses a raw pointer parameter
+    ForgedReturn;      // it returns a raw pointer it forged
 }
 
 /// One inferred unsafe scope: the innermost block (function body, loop
@@ -49,8 +62,12 @@ void unsafety_begin_owner(AstPool* pool, SyntaxNode* name) {
     UnsafeOwner owner;
     owner.name = name;
     owner.body = (SyntaxNode*)0;
+    owner.unsafe_to_call = false;
+    owner.reason = (u32)UnsafeCallReason.None;
+    owner.foreign = false;
     pool.unsafe_owners.push(owner);
     pool.unsafe_owner = pool.unsafe_owners.len() - 1;
+    pool.unsafe_call_mark = pool.unsafe_calls.len();
 }
 
 /// Stops recording sites until the next `unsafety_begin_owner`.
@@ -58,9 +75,111 @@ void unsafety_end_owner(AstPool* pool) {
     pool.unsafe_owner = -1;
 }
 
-/// Records one site for the current owner.
-void unsafety_record(AstPool* pool, UnsafeOp op, Span span, u32 type_a, u32 type_b, u32 name_id) {
+/// Marks the current owner unsafe to call for `reason`, keeping the first reason.
+void unsafety_mark_owner(AstPool* pool, UnsafeCallReason reason) {
+    if (pool.unsafe_owner < 0) { return; }
+    UnsafeOwner* owner = pool.unsafe_owners.get_ptr(pool.unsafe_owner);
+    if (!owner.unsafe_to_call) {
+        owner.unsafe_to_call = true;
+        owner.reason = (u32)reason;
+    }
+}
+
+/// Records a call from the current owner to `callee`, a free function that
+/// takes or returns a raw pointer. The type checker may infer one call more
+/// than once; it is recorded once.
+void unsafety_note_call(AstPool* pool, u32 expr_id, Span span, SyntaxNode* callee) {
+    if (pool.unsafe_owner < 0 || callee == (SyntaxNode*)0 || span.is_synthetic()) { return; }
+    i64 i = pool.unsafe_call_mark;
+    while (i < pool.unsafe_calls.len()) {
+        if (pool.unsafe_calls.get_ptr(i).expr_id == expr_id) {
+            pool.unsafe_calls.get_ptr(i).callee = callee;
+            return;
+        }
+        i += 1;
+    }
+    UnsafeCall call;
+    call.span = span;
+    call.expr_id = expr_id;
+    call.owner = pool.unsafe_owner;
+    call.callee = callee;
+    call.scanned = false;
+    call.tainted = false;
+    call.callee_owner = -1;
+    pool.unsafe_calls.push(call);
+}
+
+/// True when `name_id` is in `names`.
+bool unsafety_has_name(Vec<u32>* names, u32 name_id) {
+    i64 i = 0;
+    while (i < names.len()) {
+        if (names.get(i) == name_id) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// True when `count` argument ids from `pool.args[start]` mention one of `names`.
+bool unsafety_args_mention(AstPool* pool, i64 start, i64 count, Vec<u32>* names) {
+    i64 i = 0;
+    while (i < count && start + i < pool.args.len()) {
+        if (unsafety_mentions(pool, pool.args.get(start + i), names)) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// True when expression `expr_id` reads a local named in `names`. Statements
+/// inside a block or match expression are not searched.
+bool unsafety_mentions(AstPool* pool, u32 expr_id, Vec<u32>* names) {
+    if (expr_id == 0 || names.len() == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    ExprKind kind = expr.kind;
+    u32 inner0 = expr.inner0;
+    u32 inner1 = expr.inner1;
+    u32 aux = expr.aux;
+    if (kind == ExprKind.Var) { return unsafety_has_name(names, aux); }
+    if (kind == ExprKind.Unary || kind == ExprKind.Field || kind == ExprKind.Cast
+        || kind == ExprKind.Move || kind == ExprKind.Hash || kind == ExprKind.Launch
+        || kind == ExprKind.Wait || kind == ExprKind.Match) {
+        return unsafety_mentions(pool, inner0, names);
+    }
+    if (kind == ExprKind.Binary || kind == ExprKind.Index || kind == ExprKind.UnwrapOr
+        || kind == ExprKind.Fprint || kind == ExprKind.DropInPlace) {
+        return unsafety_mentions(pool, inner0, names) || unsafety_mentions(pool, inner1, names);
+    }
+    if (kind == ExprKind.Slice || kind == ExprKind.Ternary) {
+        return unsafety_mentions(pool, inner0, names) || unsafety_mentions(pool, inner1, names)
+            || unsafety_mentions(pool, aux, names);
+    }
+    if (kind == ExprKind.Block) { return unsafety_mentions(pool, aux, names); }
+    if (kind == ExprKind.Call) {
+        return unsafety_mentions(pool, inner0, names)
+            || unsafety_args_mention(pool, (i64)inner1, (i64)aux, names);
+    }
+    if (kind == ExprKind.MethodCall || kind == ExprKind.ArrayLit) {
+        if (kind == ExprKind.MethodCall && unsafety_mentions(pool, inner0, names)) { return true; }
+        if ((i64)inner1 >= pool.args.len()) { return false; }
+        return unsafety_args_mention(pool, (i64)inner1 + 1, (i64)pool.args.get((i64)inner1), names);
+    }
+    if (kind == ExprKind.Format) { return unsafety_args_mention(pool, (i64)inner1, (i64)aux, names); }
+    if (kind == ExprKind.MemoryBuiltin) { return unsafety_args_mention(pool, (i64)inner0, 3, names); }
+    if (kind == ExprKind.StructLit) {
+        i64 i = 0;
+        while (i < (i64)aux) {
+            if (unsafety_mentions(pool, pool.args.get((i64)inner1 + i * 2 + 1), names)) { return true; }
+            i += 1;
+        }
+    }
+    return false;
+}
+
+/// Records one site for the current owner. A `tainted` site uses a raw
+/// pointer parameter, which makes the owner unsafe to call (#166).
+void unsafety_record(AstPool* pool, UnsafeOp op, Span span, u32 type_a, u32 type_b, u32 name_id,
+                     bool tainted) {
     if (pool.unsafe_owner < 0 || span.is_synthetic()) { return; }
+    if (tainted) { unsafety_mark_owner(pool, UnsafeCallReason.PointerArgument); }
     UnsafeSite site;
     site.span = span;
     site.op = (u32)op;
@@ -136,30 +255,116 @@ bool unsafety_is_byte(u32 type_id) {
     return type_id == TYPE_U8 || type_id == TYPE_I8;
 }
 
-/// Records the cast `(to)expr` when it forges or reinterprets a pointer.
-void unsafety_check_cast(AstPool* pool, TypeTable* types, SymbolTable* symbols, AstExpr* cast_expr) {
+/// The `UnsafeOp` ordinal of cast expression `cast_expr` when it forges or
+/// reinterprets a pointer, else -1.
+i64 unsafety_cast_op(AstPool* pool, TypeTable* types, SymbolTable* symbols, AstExpr* cast_expr) {
     u32 to = cast_expr.aux;
     u32 from = cast_expr.inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(cast_expr.inner0).inferred_type;
-    if (to == TYPE_UNKNOWN || from == TYPE_UNKNOWN || to == from) { return; }
+    if (to == TYPE_UNKNOWN || from == TYPE_UNKNOWN || to == from) { return -1; }
     if (unsafety_is_function(types, to) || unsafety_is_function(types, from)) {
-        unsafety_record(pool, UnsafeOp.FunctionCast, cast_expr.span, from, to, 0);
-        return;
+        return (i64)UnsafeOp.FunctionCast;
     }
-    if (!unsafety_is_raw_pointer(types, to)) { return; }
+    if (!unsafety_is_raw_pointer(types, to)) { return -1; }
     if (type_is_integer(from)) {
-        if (!unsafety_is_zero_literal(pool, symbols, cast_expr.inner0)) {
-            unsafety_record(pool, UnsafeOp.IntToPointer, cast_expr.span, to, 0, 0);
-        }
-        return;
+        return unsafety_is_zero_literal(pool, symbols, cast_expr.inner0) ? -1 : (i64)UnsafeOp.IntToPointer;
     }
     TypeEntry* from_entry = types.get(from);
-    if (from_entry.kind != TypeKind.Pointer && from_entry.kind != TypeKind.Reference) { return; }
+    if (from_entry.kind != TypeKind.Pointer && from_entry.kind != TypeKind.Reference) { return -1; }
     u32 from_inner = from_entry.inner;
     u32 to_inner = types.get(to).inner;
     // Erasing the pointee, or keeping it (adding or dropping `const`), is safe.
-    if (to_inner == TYPE_VOID || to_inner == from_inner) { return; }
-    if (unsafety_is_byte(to_inner) && unsafety_is_byte(from_inner)) { return; }
-    unsafety_record(pool, UnsafeOp.PointerCast, cast_expr.span, from, to, 0);
+    if (to_inner == TYPE_VOID || to_inner == from_inner) { return -1; }
+    if (unsafety_is_byte(to_inner) && unsafety_is_byte(from_inner)) { return -1; }
+    return (i64)UnsafeOp.PointerCast;
+}
+
+/// Records the cast `(to)expr` when it forges or reinterprets a pointer.
+void unsafety_check_cast(AstPool* pool, TypeTable* types, SymbolTable* symbols, AstExpr* cast_expr) {
+    i64 op = unsafety_cast_op(pool, types, symbols, cast_expr);
+    if (op < 0) { return; }
+    u32 to = cast_expr.aux;
+    u32 from = pool.get_expr(cast_expr.inner0).inferred_type;
+    bool tainted = unsafety_mentions(pool, cast_expr.inner0, &pool.unsafe_tainted);
+    if (op == (i64)UnsafeOp.IntToPointer) {
+        unsafety_record(pool, UnsafeOp.IntToPointer, cast_expr.span, to, 0, 0, tainted);
+    } else {
+        unsafety_record(pool, op == (i64)UnsafeOp.FunctionCast ? UnsafeOp.FunctionCast : UnsafeOp.PointerCast,
+                        cast_expr.span, from, to, 0, tainted);
+    }
+}
+
+/// True when expression `expr_id` makes a pointer out of an integer or
+/// reinterprets one (statements inside block and match expressions aside),
+/// or reads a local that holds such a pointer.
+bool unsafety_forges(AstPool* pool, TypeTable* types, SymbolTable* symbols, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    if (unsafety_mentions(pool, expr_id, &pool.unsafe_forged)) { return true; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    ExprKind kind = expr.kind;
+    if (kind == ExprKind.Cast) {
+        i64 op = unsafety_cast_op(pool, types, symbols, expr);
+        if (op == (i64)UnsafeOp.IntToPointer || op == (i64)UnsafeOp.PointerCast) { return true; }
+        return unsafety_forges(pool, types, symbols, expr.inner0);
+    }
+    if (kind == ExprKind.Binary) {
+        return unsafety_forges(pool, types, symbols, expr.inner0)
+            || unsafety_forges(pool, types, symbols, expr.inner1);
+    }
+    if (kind == ExprKind.Ternary) {
+        return unsafety_forges(pool, types, symbols, expr.inner1)
+            || unsafety_forges(pool, types, symbols, expr.aux);
+    }
+    if (kind == ExprKind.Move) { return unsafety_forges(pool, types, symbols, expr.inner0); }
+    if (kind == ExprKind.Block) { return unsafety_forges(pool, types, symbols, expr.aux); }
+    return false;
+}
+
+/// Adds the locals that statement `stmt_id` derives from a raw pointer
+/// parameter to `pool.unsafe_tainted`, and those it gives a forged pointer
+/// to `pool.unsafe_forged`. Returns true when either set grew.
+bool unsafety_taint_stmt(AstPool* pool, TypeTable* types, SymbolTable* symbols, u32 stmt_id) {
+    if (stmt_id == 0) { return false; }
+    AstStmt* stmt = pool.get_stmt(stmt_id);
+    StmtKind kind = stmt.kind;
+    u32 inner0 = stmt.inner0;
+    u32 inner1 = stmt.inner1;
+    u32 aux = stmt.aux;
+    bool grew = false;
+    u32 target = 0;
+    u32 value = 0;
+    if (kind == StmtKind.Let) {
+        target = aux;
+        value = inner1;
+    } else if (kind == StmtKind.Assign && inner0 != 0 && pool.get_expr(inner0).kind == ExprKind.Var) {
+        target = pool.get_expr(inner0).aux;
+        value = inner1;
+    } else if (kind == StmtKind.If || kind == StmtKind.While) {
+        grew = unsafety_taint_stmt(pool, types, symbols, inner1);
+        if (unsafety_taint_stmt(pool, types, symbols, aux)) { grew = true; }
+    } else if (kind == StmtKind.Defer) {
+        grew = unsafety_taint_stmt(pool, types, symbols, inner0);
+    } else if (kind == StmtKind.Block) {
+        i64 i = 0;
+        while (i < (i64)aux) {
+            if (unsafety_taint_stmt(pool, types, symbols, pool.block_stmts.get((i64)inner0 + i))) {
+                grew = true;
+            }
+            i += 1;
+        }
+    }
+    if (target != 0 && value != 0) {
+        if (!unsafety_has_name(&pool.unsafe_tainted, target)
+            && unsafety_mentions(pool, value, &pool.unsafe_tainted)) {
+            pool.unsafe_tainted.push(target);
+            grew = true;
+        }
+        if (pool.unsafe_returns_pointer && !unsafety_has_name(&pool.unsafe_forged, target)
+            && unsafety_forges(pool, types, symbols, value)) {
+            pool.unsafe_forged.push(target);
+            grew = true;
+        }
+    }
+    return grew;
 }
 
 /// Records the unsafe operations in statement `stmt_id` and its children.
@@ -176,7 +381,12 @@ void unsafety_scan_stmt(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
     } else if (kind == StmtKind.Assign) {
         unsafety_scan_expr(pool, types, symbols, root, inner0);
         unsafety_scan_expr(pool, types, symbols, root, inner1);
-    } else if (kind == StmtKind.Expr || kind == StmtKind.Return) {
+    } else if (kind == StmtKind.Expr) {
+        unsafety_scan_expr(pool, types, symbols, root, inner0);
+    } else if (kind == StmtKind.Return) {
+        if (pool.unsafe_returns_pointer && unsafety_forges(pool, types, symbols, inner0)) {
+            unsafety_mark_owner(pool, UnsafeCallReason.ForgedReturn);
+        }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
     } else if (kind == StmtKind.If || kind == StmtKind.While) {
         unsafety_scan_expr(pool, types, symbols, root, inner0);
@@ -209,20 +419,22 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
         u32 operand = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
         if (aux == (u32)TokenKind.Star && unsafety_is_raw_pointer(types, operand)
             && !unsafety_is_self(pool, symbols, inner0)) {
-            unsafety_record(pool, UnsafeOp.RawDeref, span, operand, 0, 0);
+            unsafety_record(pool, UnsafeOp.RawDeref, span, operand, 0, 0,
+                            unsafety_mentions(pool, inner0, &pool.unsafe_tainted));
         }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
     } else if (kind == ExprKind.Field) {
         u32 target = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
         if (unsafety_is_raw_pointer(types, target) && !unsafety_is_self(pool, symbols, inner0)) {
-            unsafety_record(pool, UnsafeOp.RawField, span, target, 0, aux);
+            unsafety_record(pool, UnsafeOp.RawField, span, target, 0, aux,
+                            unsafety_mentions(pool, inner0, &pool.unsafe_tainted));
         }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
     } else if (kind == ExprKind.Index || kind == ExprKind.Slice) {
         u32 target = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
         if (unsafety_is_raw_pointer(types, target) && !unsafety_is_lock_local(pool, symbols, inner0)) {
             unsafety_record(pool, kind == ExprKind.Index ? UnsafeOp.RawIndex : UnsafeOp.RawSlice,
-                            span, target, 0, 0);
+                            span, target, 0, 0, unsafety_mentions(pool, inner0, &pool.unsafe_tainted));
         }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
         unsafety_scan_expr(pool, types, symbols, root, inner1);
@@ -231,10 +443,11 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
         if (aux == (u32)TokenKind.Plus || aux == (u32)TokenKind.Minus) {
             u32 lhs = inner0 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner0).inferred_type;
             u32 rhs = inner1 == 0 ? TYPE_UNKNOWN : pool.get_expr(inner1).inferred_type;
+            bool tainted = unsafety_mentions(pool, expr_id, &pool.unsafe_tainted);
             if (unsafety_is_raw_pointer(types, lhs)) {
-                unsafety_record(pool, UnsafeOp.PointerArithmetic, span, lhs, 0, 0);
+                unsafety_record(pool, UnsafeOp.PointerArithmetic, span, lhs, 0, 0, tainted);
             } else if (unsafety_is_raw_pointer(types, rhs)) {
-                unsafety_record(pool, UnsafeOp.PointerArithmetic, span, rhs, 0, 0);
+                unsafety_record(pool, UnsafeOp.PointerArithmetic, span, rhs, 0, 0, tainted);
             }
         }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
@@ -243,22 +456,28 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
         unsafety_check_cast(pool, types, symbols, expr);
         unsafety_scan_expr(pool, types, symbols, root, inner0);
     } else if (kind == ExprKind.MemoryBuiltin) {
-        unsafety_record(pool, UnsafeOp.MemoryBuiltin, span, 0, 0, aux);
+        unsafety_record(pool, UnsafeOp.MemoryBuiltin, span, 0, 0, aux,
+                        unsafety_mentions(pool, expr_id, &pool.unsafe_tainted));
         i64 i = 0;
         while (i < 3 && (i64)inner0 + i < pool.args.len()) {
             unsafety_scan_expr(pool, types, symbols, root, pool.args.get((i64)inner0 + i));
             i += 1;
         }
     } else if (kind == ExprKind.DropInPlace) {
-        unsafety_record(pool, UnsafeOp.DropInPlace, span, 0, 0, 0);
+        unsafety_record(pool, UnsafeOp.DropInPlace, span, 0, 0, 0,
+                        unsafety_mentions(pool, expr_id, &pool.unsafe_tainted));
         unsafety_scan_expr(pool, types, symbols, root, inner0);
         unsafety_scan_expr(pool, types, symbols, root, inner1);
     } else if (kind == ExprKind.Asm) {
-        unsafety_record(pool, UnsafeOp.InlineAsm, span, 0, 0, 0);
+        u32 args_start = 0;
+        u32 args_count = 0;
         if ((i64)aux < pool.asms.len()) {
-            AstAsm* asm_item = pool.asms.get_ptr((i64)aux);
-            u32 args_start = asm_item.args_start;
-            u32 args_count = asm_item.args_count;
+            args_start = pool.asms.get_ptr((i64)aux).args_start;
+            args_count = pool.asms.get_ptr((i64)aux).args_count;
+        }
+        unsafety_record(pool, UnsafeOp.InlineAsm, span, 0, 0, 0,
+                        unsafety_args_mention(pool, (i64)args_start, (i64)args_count, &pool.unsafe_tainted));
+        if ((i64)aux < pool.asms.len()) {
             i64 i = 0;
             while (i < (i64)args_count) {
                 unsafety_scan_expr(pool, types, symbols, root, pool.args.get((i64)args_start + i));
@@ -271,7 +490,17 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
         // with the same name is typed, so it is not mistaken for the C call.
         if (inner0 != 0 && callee.kind == ExprKind.Var && callee.inferred_type == TYPE_UNKNOWN
             && item_is_c_extern_function(root, symbols.names.get(callee.aux))) {
-            unsafety_record(pool, UnsafeOp.ExternCall, span, 0, 0, callee.aux);
+            unsafety_record(pool, UnsafeOp.ExternCall, span, 0, 0, callee.aux,
+                            unsafety_args_mention(pool, (i64)inner1, (i64)aux, &pool.unsafe_tainted));
+        }
+        i64 call = pool.unsafe_call_mark;
+        while (call < pool.unsafe_calls.len()) {
+            UnsafeCall* record = pool.unsafe_calls.get_ptr(call);
+            if (record.expr_id == expr_id && record.owner == pool.unsafe_owner) {
+                record.scanned = true;
+                record.tainted = unsafety_args_mention(pool, (i64)inner1, (i64)aux, &pool.unsafe_tainted);
+            }
+            call += 1;
         }
         unsafety_scan_expr(pool, types, symbols, root, inner0);
         i64 i = 0;
@@ -344,11 +573,32 @@ void unsafety_scan_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, S
 }
 
 /// Records the unsafe operations of a checked body's statements.
+/// `pointer_params` names its raw pointer parameters other than `self`, and
+/// `return_type` is its return type; they decide whether it is unsafe to call.
 void unsafety_scan_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode* root,
-                        SyntaxNode* body, Vec<u32>* stmt_ids) {
+                        SyntaxNode* body, Vec<u32>* stmt_ids, Vec<u32>* pointer_params,
+                        u32 return_type) {
     if (pool.unsafe_owner < 0) { return; }
     pool.unsafe_owners.get_ptr(pool.unsafe_owner).body = body;
+    pool.unsafe_tainted.clear();
+    pool.unsafe_forged.clear();
+    pool.unsafe_returns_pointer = unsafety_is_raw_pointer(types, return_type);
     i64 i = 0;
+    while (i < pointer_params.len()) {
+        pool.unsafe_tainted.push(pointer_params.get(i));
+        i += 1;
+    }
+    // Derived locals, to a fixed point so a loop's later assignment counts.
+    bool grew = pool.unsafe_tainted.len() > 0 || pool.unsafe_returns_pointer;
+    while (grew) {
+        grew = false;
+        i = 0;
+        while (i < stmt_ids.len()) {
+            if (unsafety_taint_stmt(pool, types, symbols, stmt_ids.get(i))) { grew = true; }
+            i += 1;
+        }
+    }
+    i = 0;
     while (i < stmt_ids.len()) {
         unsafety_scan_stmt(pool, types, symbols, root, stmt_ids.get(i));
         i += 1;
@@ -396,6 +646,11 @@ String unsafety_message(UnsafeSite* site, TypeTable* types, SymbolTable* symbols
         out.push_str("inline `@asm`");
     } else if (op == (u32)UnsafeOp.ExternCall) {
         out.push_str("calls C function `"); out.push_str(symbols.names.get(site.name_id)); out.push('`');
+    } else if (op == (u32)UnsafeOp.UnsafeCall) {
+        out.push_str("calls `"); out.push_str(symbols.names.get(site.name_id));
+        out.push_str(site.type_a == (u32)UnsafeCallReason.ForgedReturn
+            ? "`, which returns a raw pointer it forged"
+            : "`, whose unsafe operations use its raw pointer arguments");
     }
     return move out;
 }
@@ -436,16 +691,132 @@ SyntaxNode* unsafety_innermost_block(SyntaxNode* node, i64 offset) {
     return node.kind == NodeKind.Block ? node : (SyntaxNode*)0;
 }
 
+/// True when owners `a` and `b` scanned the same function: the same name
+/// node, or (for a body checked from a separate copy of its file) a name
+/// token with the same text at the same place.
+bool unsafety_same_function(SyntaxNode* a, SyntaxNode* b) {
+    if (a == b) { return true; }
+    return a.span.file == b.span.file && a.span.start == b.span.start
+        && a.span.end == b.span.end && strcmp(a.text, b.text) == 0;
+}
+
+/// The first owner that scanned function item `function`, or -1.
+i64 unsafety_find_owner(AstPool* pool, SyntaxNode* function) {
+    SyntaxNode* name = function_identifier(function);
+    if (name == (SyntaxNode*)0) { return -1; }
+    i64 i = 0;
+    while (i < pool.unsafe_owners.len()) {
+        if (unsafety_same_function(pool.unsafe_owners.get_ptr(i).name, name)) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+/// Marks every owner whose function is not one of the top-level items from
+/// `local_first` on (the entry file's, in `agc check`) as foreign, so the
+/// imported bodies checked alongside it report nothing: their spans carry
+/// the entry file's id.
+void unsafety_mark_foreign(AstPool* pool, SyntaxNode* root, SyntaxNode* local_first) {
+    i64 i = 0;
+    while (i < pool.unsafe_owners.len()) {
+        UnsafeOwner* owner = pool.unsafe_owners.get_ptr(i);
+        SyntaxNode* top = owner.name;
+        while (top.parent != (SyntaxNode*)0 && top.parent != root) { top = top.parent; }
+        SyntaxNode* item = local_first;
+        while (item != (SyntaxNode*)0 && item != top) { item = item.next_sibling; }
+        if (item == (SyntaxNode*)0) { owner.foreign = true; }
+        i += 1;
+    }
+}
+
+/// The first owner that scanned the same function as owner `index`.
+i64 unsafety_canonical_owner(AstPool* pool, i64 index) {
+    SyntaxNode* name = pool.unsafe_owners.get_ptr(index).name;
+    i64 i = 0;
+    while (i < index) {
+        if (unsafety_same_function(pool.unsafe_owners.get_ptr(i).name, name)) { return i; }
+        i += 1;
+    }
+    return index;
+}
+
+/// Spreads "unsafe to call" up the recorded calls to a fixed point (#166):
+/// a caller that hands one of its raw pointer parameters to an unsafe-to-call
+/// function is unsafe to call itself. Then records each scanned call to an
+/// unsafe-to-call function as an unsafe operation in its caller. Runs once.
+void unsafety_propagate(AstPool* pool, SymbolTable* symbols) {
+    if (pool.unsafe_propagated) { return; }
+    pool.unsafe_propagated = true;
+    // A body checked twice has two owners; the first speaks for both.
+    i64 i = 0;
+    while (i < pool.unsafe_owners.len()) {
+        UnsafeOwner* owner = pool.unsafe_owners.get_ptr(i);
+        if (owner.unsafe_to_call) {
+            UnsafeOwner* first = pool.unsafe_owners.get_ptr(unsafety_canonical_owner(pool, i));
+            if (!first.unsafe_to_call) {
+                first.unsafe_to_call = true;
+                first.reason = owner.reason;
+            }
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < pool.unsafe_calls.len()) {
+        UnsafeCall* call = pool.unsafe_calls.get_ptr(i);
+        call.callee_owner = -1;
+        if (call.scanned) { call.callee_owner = unsafety_find_owner(pool, call.callee); }
+        i += 1;
+    }
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        i = 0;
+        while (i < pool.unsafe_calls.len()) {
+            UnsafeCall* call = pool.unsafe_calls.get_ptr(i);
+            if (call.tainted && call.callee_owner >= 0
+                && pool.unsafe_owners.get_ptr(call.callee_owner).unsafe_to_call) {
+                UnsafeOwner* caller = pool.unsafe_owners.get_ptr(unsafety_canonical_owner(pool, call.owner));
+                if (!caller.unsafe_to_call) {
+                    caller.unsafe_to_call = true;
+                    caller.reason = (u32)UnsafeCallReason.PointerArgument;
+                    changed = true;
+                }
+            }
+            i += 1;
+        }
+    }
+    i = 0;
+    while (i < pool.unsafe_calls.len()) {
+        UnsafeCall* call = pool.unsafe_calls.get_ptr(i);
+        if (call.callee_owner >= 0) {
+            UnsafeOwner* callee = pool.unsafe_owners.get_ptr(call.callee_owner);
+            if (callee.unsafe_to_call) {
+                UnsafeSite site;
+                site.span = call.span;
+                site.op = (u32)UnsafeOp.UnsafeCall;
+                site.type_a = callee.reason;
+                site.type_b = 0;
+                site.name_id = symbols.names.intern(callee.name.text);
+                site.owner = call.owner;
+                pool.unsafe_sites.push(site);
+            }
+        }
+        i += 1;
+    }
+}
+
 /// Reports the sites in file `file_id` as warnings when `warn` is set, and
 /// collects their scopes into `boundaries`. A site's scope is the innermost
 /// block around it (#117: an unsafe expression in a loop body, an `if`
 /// branch or a bare `{ }` marks only that block), else its function body.
 void unsafety_report(AstPool* pool, TypeTable* types, SymbolTable* symbols, i64 file_id, bool warn,
                      DiagnosticBag* diagnostics, Vec<UnsafeBoundary>* boundaries) {
+    unsafety_propagate(pool, symbols);
     i64 i = 0;
     while (i < pool.unsafe_sites.len()) {
         UnsafeSite* site = pool.unsafe_sites.get_ptr(i);
-        if (site.span.file == file_id && !unsafety_seen_before(pool, i)) {
+        if (site.span.file == file_id && !pool.unsafe_owners.get_ptr(site.owner).foreign
+            && !unsafety_seen_before(pool, i)) {
             UnsafeOwner* owner = pool.unsafe_owners.get_ptr(site.owner);
             SyntaxNode* scope = unsafety_innermost_block(owner.body, site.span.start);
             if (scope == (SyntaxNode*)0) { scope = owner.body; }

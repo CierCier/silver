@@ -4220,6 +4220,20 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 // Check argument count & types
                 Vec<Binding> params = Vec<Binding>.new();
                 collect_parameter_bindings(binding_function_parameters(callee_fn), &params);
+                // A callee that takes or returns a raw pointer may be unsafe
+                // to call (#166); the unsafety pass decides once all bodies
+                // are scanned.
+                if (typecheck_signature_has_raw_pointer(types, &params, ret_type)) {
+                    // Point at the callee's name through the closing `)`.
+                    Span call_span = expr.span;
+                    Span name_span = pool.get_expr(expr.inner0).span;
+                    if (!name_span.is_synthetic() && name_span.start < call_span.start) {
+                        call_span.start = name_span.start;
+                        call_span.start_line = name_span.start_line;
+                        call_span.start_col = name_span.start_col;
+                    }
+                    unsafety_note_call(pool, expr_id, call_span, callee_fn);
+                }
                 u32 args_count = expr.aux;
                 // Arguments are inferred before the callee's type parameters
                 // are bound, so a caller's own `T` is never shadowed.
@@ -5732,6 +5746,8 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
     env.cfg = cfg;
     Vec<Binding> params = Vec<Binding>.new();
     collect_parameter_bindings(parameters, &params);
+    // Raw pointer parameters a caller chooses; `self` is always a live place.
+    Vec<u32> pointer_params = Vec<u32>.new();
     i64 p = 0;
     while (p < params.len()) {
         Binding* param = params.get_ptr(p);
@@ -5746,7 +5762,12 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
                     : self_type;
         }
         declared.drop();
-        env.insert(symbols.names.intern(param.name), types.resolve_subst(type_id));
+        u32 name_id = symbols.names.intern(param.name);
+        env.insert(name_id, types.resolve_subst(type_id));
+        if (strcmp(param.name, "self") != 0
+            && unsafety_is_raw_pointer(types, types.resolve_subst(type_id))) {
+            pointer_params.push(name_id);
+        }
         p += 1;
     }
     params.drop();
@@ -5765,6 +5786,7 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
             *ok = false;
         }
         stmt_ids.drop();
+        pointer_params.drop();
         return;
     }
     // Parameters are the outermost locals; capture them before statements add more.
@@ -5786,14 +5808,84 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
         *ok = false;
     } else {
         // Inferred unsafety reads the settled types (#118).
-        unsafety_scan_body(pool, types, symbols, root, body, &stmt_ids);
+        unsafety_scan_body(pool, types, symbols, root, body, &stmt_ids, &pointer_params,
+                           expected_return);
         if (!move_flow_check(pool, types, symbols, root, &parameter_locals, &stmt_ids,
                              diagnostics)) {
             *ok = false;
         }
     }
     parameter_locals.drop();
+    pointer_params.drop();
     stmt_ids.drop();
+}
+
+/// True when a function with `params` and return type `return_type` takes a
+/// raw pointer (other than `self`) or returns one: only such a function can
+/// be unsafe to call (#166).
+bool typecheck_signature_has_raw_pointer(TypeTable* types, Vec<Binding>* params, u32 return_type) {
+    if (unsafety_is_raw_pointer(types, types.resolve_subst(return_type))) { return true; }
+    i64 i = 0;
+    while (i < params.len()) {
+        Binding* param = params.get_ptr(i);
+        if (strcmp(param.name, "self") != 0
+            && unsafety_is_raw_pointer(types, types.resolve_subst(typecheck_parameter_type_id(types, param)))) {
+            return true;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// The function in `bodies` with the same name token as `function`, or
+/// `function` itself when `bodies` holds none.
+SyntaxNode* typecheck_full_body(SyntaxNode* function, Vec<SyntaxNode*>* bodies) {
+    SyntaxNode* name = function_identifier(function);
+    i64 i = 0;
+    while (name != (SyntaxNode*)0 && i < bodies.len()) {
+        SyntaxNode* other = function_identifier(bodies.get(i));
+        if (other != (SyntaxNode*)0 && unsafety_same_function(other, name)) { return bodies.get(i); }
+        i += 1;
+    }
+    return function;
+}
+
+/// Checks, only to learn whether they are unsafe to call (#166), the bodies
+/// of called functions that the check left unchecked: imported functions,
+/// and in the language server the dependency bodies in `bodies` (the scratch
+/// tree holds only their signatures). Follows their calls in turn. Their
+/// diagnostics are dropped and their unsafe operations never reported; call
+/// it after every other pass that reads `symbols`, since checking a body
+/// records its overload choices there.
+void typecheck_unsafe_callees(AstPool* pool, SymbolTable* symbols, SyntaxNode* root, CfgSet* cfg,
+                              Vec<SyntaxNode*>* bodies) {
+    DiagnosticBag ignored = DiagnosticBag.new();
+    Vec<SyntaxNode*> attempted = Vec<SyntaxNode*>.new();
+    i64 i = 0;
+    while (i < pool.unsafe_calls.len()) {
+        SyntaxNode* callee = pool.unsafe_calls.get_ptr(i).callee;
+        bool tried = false;
+        i64 t = 0;
+        while (!tried && t < attempted.len()) {
+            tried = attempted.get(t) == callee;
+            t += 1;
+        }
+        if (!tried && pool.unsafe_calls.get_ptr(i).scanned && unsafety_find_owner(pool, callee) < 0) {
+            attempted.push(callee);
+            i64 first_owner = pool.unsafe_owners.len();
+            bool ok = true;
+            bool unsupported = false;
+            typecheck_function_statements_scoped(pool, &symbols.types, symbols, root,
+                                                 typecheck_full_body(callee, bodies), cfg, &ignored,
+                                                 &ok, &unsupported);
+            while (first_owner < pool.unsafe_owners.len()) {
+                pool.unsafe_owners.get_ptr(first_owner).foreign = true;
+                first_owner += 1;
+            }
+        }
+        i += 1;
+    }
+    attempted.drop();
 }
 
 /// True when `node` is a `<` token.

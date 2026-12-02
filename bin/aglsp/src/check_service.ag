@@ -105,8 +105,8 @@ impl SignatureCache {
 
     /// Returns the signature tree of `file`, building it on a miss, and marks
     /// it newest. A miss parses the file like the dispatcher does
-    /// (`IdeIndex.new`) and keeps only the cfg-filtered, body-stripped items,
-    /// exactly what `check_snapshot_diagnostics` copies out of a dependency.
+    /// (`IdeIndex.new`) and keeps only the cfg-filtered items, with bodies
+    /// stripped except where a function may be unsafe to call (#166).
     CachedSignatures* get(SignatureCache* self, CheckSource* file, CfgSet* cfg) {
         i64 i = self.entries.len() - 1;
         while (i >= 0) {
@@ -121,7 +121,9 @@ impl SignatureCache {
         entry.path = file.path.clone(); entry.text_hash = file.text_hash;
         entry.pool = NodePool.new();
         IdeIndex parsed = IdeIndex.new(file.text.to_str());
-        entry.tree.root = diagnostic_signature_root(&entry.pool, &parsed.tree, 0, cfg, true);
+        Vec<SyntaxNode*> no_bodies = Vec<SyntaxNode*>.new();
+        entry.tree.root = diagnostic_signature_root(&entry.pool, &parsed.tree, 0, cfg, true, true,
+                                                    &no_bodies);
         entry.bytes = pool_retained_bytes(&entry.pool);
         self.entries.push(entry); self.bytes += entry.bytes;
         return entry;

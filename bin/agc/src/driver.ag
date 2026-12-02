@@ -427,12 +427,18 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
                 // the borrow and Send checks then judge.
                 if (diagnostics.is_empty()) {
                     typecheck_expressions_scoped(&check_pool, &symbols, &tree, cfg, &diagnostics, 0);
+                    unsafety_mark_foreign(&check_pool, tree.root, local_first);
                 }
                 if (diagnostics.is_empty()) {
                     check_borrows(&tree, &symbols, &diagnostics, cfg);
                 }
                 if (diagnostics.is_empty()) {
                     check_send(&tree, &symbols, &diagnostics, cfg);
+                }
+                // Imported bodies decide which calls are unsafe (#166).
+                if (diagnostics.is_empty()) {
+                    Vec<SyntaxNode*> no_bodies = Vec<SyntaxNode*>.new();
+                    typecheck_unsafe_callees(&check_pool, &symbols, tree.root, cfg, &no_bodies);
                 }
                 profiler_end_phase("type check");
             }
