@@ -13,10 +13,15 @@ over the historical preferences summarized here.
 4. For compiler work, consult [the compiler reference](docs/compiler-guide.md).
 5. If present, read root `todo.md` and `handoff.md` for active work. Verify their
    claims against the current tree; they are local notes, not implementation truth.
-6. Skim [docs/internal/architecture-decisions.md](docs/internal/architecture-decisions.md)
-   and [docs/internal/major-problems.md](docs/internal/major-problems.md). When a
-   change makes an architecture decision or hits a major problem, append an entry
-   using the template at the top of the file, in the same PR.
+6. Read [docs/internal/architecture-decisions.md](docs/internal/architecture-decisions.md)
+   and [docs/internal/major-problems.md](docs/internal/major-problems.md) before
+   design or compiler work. They record why things are the way they are and which
+   problems are known or still open; check them before re-proposing a rejected
+   design or re-investigating a known bug.
+7. When a change makes an architecture decision or hits a major problem, draft an
+   entry using the template at the top of the matching file and show it to the
+   user. **Never write to these files without the user's explicit approval of
+   that entry.** Once approved, add it in the same PR as the change.
 
 ## How to work
 

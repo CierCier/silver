@@ -3,7 +3,9 @@
 A running log of major problems hit while developing Silver (CierCier/silver):
 bugs that cost real time, surprising root causes, and tooling or process
 blockers. `#N` means an issue or PR in that repository. Entries are in date
-order, oldest first. **Append new entries at the bottom** with this template:
+order, oldest first. **Only the user approves changes here:** draft an entry,
+show it to them, and write it only after they agree. Approved entries go at the
+bottom with this template:
 
 ```
 ## YYYY-MM-DD: <symptom in a few words>
@@ -13,8 +15,8 @@ order, oldest first. **Append new entries at the bottom** with this template:
 - **PR/issue:** #N, or "not filed"
 ```
 
-When a problem is later fixed, update its Fix / status line in place and name
-the PR.
+When a problem is later fixed, propose the new Fix / status line (naming the
+PR) to the user, and update it in place once they approve.
 
 ---
 

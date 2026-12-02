@@ -2,7 +2,9 @@
 
 A running log of design and architecture decisions in Silver (CierCier/silver).
 `#N` means an issue or PR in that repository. Entries are in date order, oldest
-first. **Append new entries at the bottom** with this template:
+first. **Only the user approves changes here:** draft an entry, show it to them,
+and write it only after they agree. Approved entries go at the bottom with
+this template:
 
 ```
 ## YYYY-MM-DD: <decision in a few words>
