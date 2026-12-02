@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A `Self` return type that holds a reference is checked too (#159): the
+// returned view points at the local `x`.
+struct View { &i64 at; }
+
+impl View {
+    Self dangling(&self) {
+        i64 x = 1;
+        View out = { .at = &x };
+        return out;
+    }
+}
+
+i32 main() {
+    i64 n = 2;
+    View v = { .at = &n };
+    View d = v.dangling();
+    return (i32)*d.at;
+}

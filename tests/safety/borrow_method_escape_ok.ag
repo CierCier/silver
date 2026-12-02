@@ -1,0 +1,22 @@
+// safety: compile-pass
+//
+// The near miss for #159: a method may return a borrow of `self` or of a
+// reference parameter, which outlive the call.
+struct Bag { i64 n; }
+
+impl Bag {
+    &i64 count(&self) {
+        return &self.n;
+    }
+
+    &i64 pick(&self, &i64 other) {
+        if (self.n > *other) { return &self.n; }
+        return other;
+    }
+}
+
+i32 main() {
+    Bag bag = { .n = 2 };
+    i64 three = 3;
+    return (i32)(*bag.count() + *bag.pick(&three)) - 5;
+}

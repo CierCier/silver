@@ -307,9 +307,9 @@ SyntaxNode* borrow_function_parameters(SyntaxNode* function) {
     return (SyntaxNode*)0;
 }
 
-/// Returns true when parameter `name` of `function` is `&T` or `&mut T`.
-bool is_reference_parameter(SyntaxNode* function, str name) {
-    SyntaxNode* parameters = borrow_function_parameters(function);
+/// Returns true when parameter `name` in the list `parameters` is `&T` or
+/// `&mut T`.
+bool is_reference_parameter(SyntaxNode* parameters, str name) {
     if (parameters == (SyntaxNode*)0) {
         return false;
     }
@@ -530,11 +530,11 @@ bool borrow_place_behind_pointer(Vec<Binding>* bindings, Vec<SyntaxNode*>* leave
     return binding != (Binding*)0 && binding.declared_type.kind == ProjectionTypeKind.Pointer;
 }
 
-/// Reports returning a reference to local `name` that does not outlive
-/// `function`.
+/// Reports returning a reference to local `name` that does not outlive the
+/// function or method whose parameter list is `parameters`.
 void report_escape(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
-                   SyntaxNode* function, str name, Span span) {
-    if (function == (SyntaxNode*)0 || is_reference_parameter(function, name)
+                   SyntaxNode* parameters, str name, Span span) {
+    if (is_reference_parameter(parameters, name)
         || borrow_is_global(tree, symbols, name)) {
         return;
     }
@@ -3515,15 +3515,15 @@ bool borrow_diagnostic_reported(DiagnosticBag* bag, i64 from, Diagnostic* diagno
 }
 
 /// Scans one body's leaves in order, recording loans, releasing them,
-/// and reporting conflicts and escapes. `function` is null for a method
-/// body, which is not checked for escapes.
+/// and reporting conflicts and escapes. `returns_indirect` says whether the
+/// function or method returns a borrow, so its returns are checked too.
 ///
 /// The scan is linear, so a loop's back edge is checked with a second scan:
 /// the first one collects the loans a loop carries into its next iteration
 /// (`borrow_collect_carried_loans`), and the second starts each of them at
 /// its loop's head. Only the second scan's new errors are kept.
 void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
-                  SyntaxNode* function, SyntaxNode* parameters, SyntaxNode* body,
+                  bool returns_indirect, SyntaxNode* parameters, SyntaxNode* body,
                   CfgSet* cfg, MethodReceiverTable* receiver_table,
                   Vec<BorrowReturnOrigin>* return_origins,
                   Vec<BorrowReturnStatus>* return_statuses) {
@@ -3536,7 +3536,7 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
     Vec<i64> carried_at = Vec<i64>.new();
     Vec<Loan> none = Vec<Loan>.new();
     Vec<i64> none_at = Vec<i64>.new();
-    scan_borrows_pass(analyzer, tree, symbols, function, parameters, body, cfg,
+    scan_borrows_pass(analyzer, tree, symbols, returns_indirect, parameters, body, cfg,
         receiver_table, return_origins, return_statuses,
         &carried, &carried_at, &none, &none_at);
     if (carried.len() > 0) {
@@ -3546,7 +3546,7 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
         analyzer.loans.clear();
         Vec<Loan> again = Vec<Loan>.new();
         Vec<i64> again_at = Vec<i64>.new();
-        scan_borrows_pass(analyzer, tree, symbols, function, parameters, body, cfg,
+        scan_borrows_pass(analyzer, tree, symbols, returns_indirect, parameters, body, cfg,
             receiver_table, return_origins, return_statuses,
             &again, &again_at, &carried, &carried_at);
         analyzer.diagnostics = diagnostics;
@@ -3571,7 +3571,7 @@ void scan_borrows(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbo
 /// loop go to `carried`/`carried_at`; each loan in `inject` starts at leaf
 /// `inject_at` of the same index.
 void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
-                       SyntaxNode* function, SyntaxNode* parameters, SyntaxNode* body,
+                       bool returns_indirect, SyntaxNode* parameters, SyntaxNode* body,
                        CfgSet* cfg, MethodReceiverTable* receiver_table,
                        Vec<BorrowReturnOrigin>* return_origins,
                        Vec<BorrowReturnStatus>* return_statuses,
@@ -3838,7 +3838,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                             analyzer.loans.get_ptr(added).owner_scope = binding_visibility_scope(owner);
                         }
                         if (borrow_is_global(tree, symbols, result_holder)) {
-                            report_escape(analyzer, tree, symbols, function,
+                            report_escape(analyzer, tree, symbols, parameters,
                                 leaves.get(receiver_root).text, leaves.get(receiver_root).span);
                         }
                         analyzer.loans.get_ptr(receiver_loan).active = receiver_active;
@@ -3849,7 +3849,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
         if (node.token_kind == TokenKind.Return) {
             i64 j = i + 1;
             if (j < leaves.len() && leaves.get(j).token_kind == TokenKind.Move) { j += 1; }
-            if (borrow_function_returns_indirect(function, symbols)
+            if (returns_indirect
                 && j < leaves.len() && leaves.get(j).token_kind == TokenKind.BitwiseAnd) {
                 j += 1;
                 if (j < leaves.len() && borrow_text_equals(leaves.get(j).text, "mut")) {
@@ -3857,9 +3857,9 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 }
                 if (j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier
                     && !borrow_place_behind_pointer(&bindings, &leaves, j)) {
-                    report_escape(analyzer, tree, symbols, function, leaves.get(j).text, leaves.get(j).span);
+                    report_escape(analyzer, tree, symbols, parameters, leaves.get(j).text, leaves.get(j).span);
                 }
-            } else if (borrow_function_returns_indirect(function, symbols)
+            } else if (returns_indirect
                 && j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier) {
                 u32 holder_id = analyzer.names.intern(leaves.get(j).text);
                 i64 loan_index = 0;
@@ -3867,7 +3867,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     Loan* loan = analyzer.loans.get_ptr(loan_index);
                     if (loan.active && loan.persistent && loan.holder_id == holder_id) {
                         str source = analyzer.names.get(loan.place.local_id);
-                        report_escape(analyzer, tree, symbols, function, source, leaves.get(j).span);
+                        report_escape(analyzer, tree, symbols, parameters, source, leaves.get(j).span);
                     }
                     loan_index += 1;
                 }
@@ -3892,7 +3892,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 if (j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier) {
                     str name = leaves.get(j).text;
                     if (borrow_in_return_expression(node)
-                        && borrow_function_returns_indirect(function, symbols)
+                        && returns_indirect
                         && !borrow_place_behind_pointer(&bindings, &leaves, j)) {
                         i64 return_argument_index = 0;
                         SyntaxNode* return_call = borrow_call_for_argument(
@@ -3909,7 +3909,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                                 return_statuses, &bindings);
                         }
                         if (returned) {
-                            report_escape(analyzer, tree, symbols, function,
+                            report_escape(analyzer, tree, symbols, parameters,
                                 name, leaves.get(j).span);
                         }
                     }
@@ -4006,7 +4006,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     }
                     if (persistent && i >= 2 && borrow_text_equals(leaves.get(i - 1).text, "=")
                         && borrow_is_global(tree, symbols, leaves.get(i - 2).text)) {
-                        report_escape(analyzer, tree, symbols, function, name, leaves.get(j).span);
+                        report_escape(analyzer, tree, symbols, parameters, name, leaves.get(j).span);
                     }
                     if (!unchecked_pointer_access) {
                         analyzer.add(move place, name, leaves.get(j).span,
@@ -4067,7 +4067,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                                 analyzer.loans.get_ptr(added).owner_scope = binding_visibility_scope(owner);
                             }
                             if (borrow_is_global(tree, symbols, result_holder)) {
-                                report_escape(analyzer, tree, symbols, function, name,
+                                report_escape(analyzer, tree, symbols, parameters, name,
                                     leaves.get(j).span);
                             }
                         }
@@ -4149,7 +4149,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                                 }
                                 analyzer.loans.get_ptr(added).owner_scope = owner_scope;
                                 if (borrow_is_global(tree, symbols, result_holder)) {
-                                    report_escape(analyzer, tree, symbols, function,
+                                    report_escape(analyzer, tree, symbols, parameters,
                                         origin_name, node.span);
                                 }
                             }
@@ -4210,10 +4210,9 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
     leaves.drop();
 }
 
-/// Runs the borrow and escape checks on every cfg-active function. Returns
-/// false when any error was reported.
 /// Like `collect_method_bodies`, but leaves out methods whose `#[cfg(...)]`
-/// attribute is false for this target, as the type checker does.
+/// attribute is false for this target, as the type checker does. Pushes
+/// each method's first member node, parameter list and body.
 void borrow_collect_active_methods(SyntaxNode* item, CfgSet* cfg, Vec<SyntaxNode*>* out) {
     SyntaxNode* block = item.first_child;
     while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
@@ -4223,6 +4222,7 @@ void borrow_collect_active_methods(SyntaxNode* item, CfgSet* cfg, Vec<SyntaxNode
     bool active = true;
     SyntaxNode* previous = (SyntaxNode*)0;
     SyntaxNode* member = block == (SyntaxNode*)0 ? (SyntaxNode*)0 : block.first_child;
+    SyntaxNode* start = member;
     while (member != (SyntaxNode*)0) {
         if (member.kind == NodeKind.Bracket && parameters == (SyntaxNode*)0
             && previous != (SyntaxNode*)0 && cfg_node_text(previous, "#")) {
@@ -4238,19 +4238,71 @@ void borrow_collect_active_methods(SyntaxNode* item, CfgSet* cfg, Vec<SyntaxNode
         } else if (scoped_is_token(member, TokenKind.Semicolon)) {
             parameters = (SyntaxNode*)0;
             active = true;
+            start = member.next_sibling;
         } else if (member.kind == NodeKind.Block) {
             if (parameters != (SyntaxNode*)0 && active) {
+                out.push(start);
                 out.push(parameters);
                 out.push(member);
             }
             parameters = (SyntaxNode*)0;
             active = true;
+            start = member.next_sibling;
         }
         previous = member;
         member = member.next_sibling;
     }
 }
 
+/// Like `borrow_function_returns_indirect`, for a method of `item` (an impl
+/// or trait) whose members start at `start`. `Self` is the impl's target.
+bool borrow_method_returns_indirect(SyntaxNode* item, SyntaxNode* start,
+                                    SyntaxNode* parameters, SymbolTable* symbols) {
+    SyntaxNode* name = item_method_name(start, parameters);
+    if (name == (SyntaxNode*)0) { return false; }
+    // Attributes and qualifiers come before the return type.
+    SyntaxNode* scan = start;
+    while (scan != (SyntaxNode*)0 && scan != name) {
+        if (scan.kind == NodeKind.Token && borrow_text_equals(scan.text, "#")) {
+            scan = scan.next_sibling;
+            if (scan != (SyntaxNode*)0 && scan.kind == NodeKind.Bracket) {
+                scan = scan.next_sibling;
+            }
+        } else if (scan.kind == NodeKind.Token && (borrow_text_equals(scan.text, "private")
+            || borrow_text_equals(scan.text, "static"))) {
+            scan = scan.next_sibling;
+        } else {
+            break;
+        }
+    }
+    SyntaxNode* target = item.kind == NodeKind.Impl ? impl_target_identifier(item) : (SyntaxNode*)0;
+    Vec<SyntaxNode*> leaves = Vec<SyntaxNode*>.new();
+    String text = String.new();
+    while (scan != (SyntaxNode*)0 && scan != name) {
+        collect_borrow_leaves(scan, &leaves);
+        if (target != (SyntaxNode*)0 && scan.kind == NodeKind.Token
+            && borrow_text_equals(scan.text, "Self")) {
+            text.push_str(target.text);
+        } else {
+            append_node_tokens(scan, &text);
+        }
+        scan = scan.next_sibling;
+    }
+    TypeProjection projected = projection_parse_type(&leaves, 0, leaves.len());
+    bool indirect = projected.kind == ProjectionTypeKind.Pointer
+        || projected.kind == ProjectionTypeKind.Reference;
+    if (!indirect && text.len() > 0) {
+        u32 return_type = symbols.types.parse_type_name(text.to_str());
+        indirect = return_type != TYPE_UNKNOWN
+            && borrow_type_contains_reference(&symbols.types, item.parent, return_type, 0);
+    }
+    text.drop();
+    leaves.drop();
+    return indirect;
+}
+
+/// Runs the borrow and escape checks on every cfg-active function and
+/// method. Returns false when any error was reported.
 bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagnostics, CfgSet* cfg) {
     bool ok = true;
     Vec<SyntaxNode*> items = Vec<SyntaxNode*>.new();
@@ -4276,7 +4328,8 @@ bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagno
         SyntaxNode* item = items.get(i);
         if (item.kind == NodeKind.Function) {
             BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
-            scan_borrows(&analyzer, tree, symbols, item, borrow_function_parameters(item),
+            scan_borrows(&analyzer, tree, symbols,
+                borrow_function_returns_indirect(item, symbols), borrow_function_parameters(item),
                 borrow_function_body(item), cfg, &receiver_table, &return_origins,
                 &return_statuses);
             if (analyzer.failed) {
@@ -4286,15 +4339,17 @@ bool check_borrows(SyntaxTree* tree, SymbolTable* symbols, DiagnosticBag* diagno
             Vec<SyntaxNode*> methods = Vec<SyntaxNode*>.new();
             borrow_collect_active_methods(item, cfg, &methods);
             i64 m = 0;
-            while (m + 1 < methods.len()) {
+            while (m + 2 < methods.len()) {
+                SyntaxNode* parameters = methods.get(m + 1);
                 BorrowAnalyzer analyzer = BorrowAnalyzer.new(diagnostics);
-                scan_borrows(&analyzer, tree, symbols, (SyntaxNode*)0, methods.get(m),
-                    methods.get(m + 1), cfg, &receiver_table, &return_origins,
+                scan_borrows(&analyzer, tree, symbols,
+                    borrow_method_returns_indirect(item, methods.get(m), parameters, symbols),
+                    parameters, methods.get(m + 2), cfg, &receiver_table, &return_origins,
                     &return_statuses);
                 if (analyzer.failed) {
                     ok = false;
                 }
-                m += 2;
+                m += 3;
             }
             methods.drop();
         }
