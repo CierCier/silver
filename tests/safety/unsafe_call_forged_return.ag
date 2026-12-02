@@ -1,0 +1,22 @@
+// safety: compile-pass
+// warning: unsafe operation: calls `forge`, which returns a raw pointer it forged
+// no-warning: calls `pass`
+//
+// A function that makes a pointer out of an integer and returns it hands its
+// caller memory nobody vouches for (#166), so calling it is unsafe. Returning
+// a pointer it was given forges nothing.
+i64* forge(i64 address) {
+    i64* p = (i64*)address;
+    return p;
+}
+
+i64* pass(i64* p) {
+    return p;
+}
+
+i32 main() {
+    i64 value = 3;
+    i64* same = pass(&value);
+    i64* made = forge((i64)same);
+    return made == same ? 0 : 1;
+}

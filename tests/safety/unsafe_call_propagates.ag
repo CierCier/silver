@@ -1,0 +1,35 @@
+// safety: compile-pass
+// warning: unsafe operation: calls `forward`, whose unsafe operations use its raw pointer arguments
+// warning: unsafe operation: calls `ping`, whose unsafe operations use its raw pointer arguments
+// no-warning: calls `encapsulated`
+//
+// Unsafety climbs the call graph (#166): `forward` passes its own pointer
+// parameter to the unsafe-to-call `read`, so it is unsafe to call as well.
+// `ping` and `pong` recurse into each other and reach `read` with their
+// parameter, which the fixed point catches. `encapsulated` only hands
+// `read` a pointer to its own local, so it keeps its callers safe.
+i64 read(i64* p) {
+    return *p;
+}
+
+i64 forward(i64* p) {
+    return read(p);
+}
+
+i64 ping(i64* p, i64 n) {
+    return n == 0 ? 0 : pong(p, n - 1);
+}
+
+i64 pong(i64* p, i64 n) {
+    return n == 0 ? read(p) : ping(p, n - 1);
+}
+
+i64 encapsulated() {
+    i64 local = 4;
+    return read(&local);
+}
+
+i32 main() {
+    i64 value = 2;
+    return (i32)(forward(&value) + ping(&value, 3) + encapsulated() - 8);
+}

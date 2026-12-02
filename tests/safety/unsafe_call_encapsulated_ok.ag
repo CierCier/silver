@@ -1,0 +1,25 @@
+// safety: compile-pass
+// no-warning: unsafe operation
+//
+// A function whose unsafe operations touch only memory it owns encapsulates
+// them (#166): calling it is safe, and the near miss of a pointer parameter
+// that is only compared or passed on must not make a call unsafe either.
+i64 own() {
+    i64 value = 5;
+    i64* p = &value;
+    return value;
+}
+
+bool same(i64* left, i64* right) {
+    return left == right;
+}
+
+i64* first(i64* items) {
+    return items;
+}
+
+i32 main() {
+    i64 value = 5;
+    i64* p = first(&value);
+    return own() == 5 && same(p, &value) ? 0 : 1;
+}

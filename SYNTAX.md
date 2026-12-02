@@ -289,8 +289,31 @@ i64 sum(i64* items, i64 n) {
 }
 ```
 
-Unsafety does not yet propagate to callers: calling a function that contains
-an unsafe scope is safe (#166 tracks inferring "unsafe to call").
+A function is **unsafe to call** when one of its unsafe operations uses a raw
+pointer parameter (or a local derived from one), or when it returns a pointer
+it forged with an integer-to-pointer or reinterpreting cast (#166). Its safety
+then depends on what the caller passes, so each call to it is an unsafe
+operation in the caller. Unsafety climbs the call graph that way, through
+recursion too, until a function encapsulates it: one that only hands such a
+function pointers to its own locals keeps its callers safe. The method
+receiver `self` never makes a method unsafe to call, and calls through
+methods are not followed yet. This works across modules: an imported
+function's body decides whether a call to it warns.
+
+```silver
+T read<T>(T* p) {
+    return *p;           // warning: dereferences raw pointer `T*`
+}
+
+i64 own() {
+    i64 value = 1;
+    return read(&value); // warning: calls `read`; `own` encapsulates it
+}
+
+i32 main() {
+    return (i32)own();   // safe
+}
+```
 
 Like the other lints, the warnings cover the file being built or checked
 (and the file open in the editor), not its imports. For `agc build` and

@@ -1,0 +1,21 @@
+// safety: compile-pass
+// warning: unsafe operation: calls `read`, whose unsafe operations use its raw pointer arguments
+// warning: unsafe operation: calls `second`, whose unsafe operations use its raw pointer arguments
+//
+// `read` dereferences the pointer its caller hands it, so its safety depends
+// on that caller (#166): calling it is an inferred unsafe operation too. A
+// local derived from the parameter (`q` in `second`) counts as the parameter.
+T read<T>(T* p) {
+    return *p;
+}
+
+i64 second(i64* items) {
+    i64* q = items + 1;
+    return *q;
+}
+
+i32 main() {
+    i64 value = 7;
+    i64[2] pair = [1, 2];
+    return (i32)(read(&value) + second(&pair[0]) - 9);
+}

@@ -1,0 +1,14 @@
+// safety: compile-pass
+// warning: unsafe operation: calls `peek`, whose unsafe operations use its raw pointer arguments
+// no-warning: calls `peek_own`
+// no-warning: dereferences raw pointer
+//
+// Whether a function is unsafe to call travels with it across modules
+// (#166): `peek` lives in another module, and calling it still warns here.
+// Its own dereference is reported in its module, not in this file.
+import tests.safety.modules.raw_reader;
+
+i32 main() {
+    i64 value = 1;
+    return (i32)(peek(&value) - peek_own());
+}

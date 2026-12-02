@@ -135,9 +135,31 @@ struct UnsafeSite {
 
 /// A function or method whose body the unsafety pass scanned: its name
 /// token and its body block, inside which each site's scope is found.
+/// `unsafe_to_call` (#166) is set when an unsafe operation in it uses a raw
+/// pointer argument or it returns a pointer it forged; `reason` says which
+/// (an `UnsafeCallReason` ordinal). A `foreign` body was checked only to
+/// learn whether it is unsafe to call, so its sites are never reported.
 struct UnsafeOwner {
     SyntaxNode* name;
     SyntaxNode* body;
+    bool unsafe_to_call;
+    u32 reason;
+    bool foreign;
+}
+
+/// A call to a free function that takes or returns a raw pointer (#166),
+/// recorded by the type checker as a possible unsafe operation: `callee` is
+/// the function item, `owner` the calling function. The unsafety scan sets
+/// `scanned`, and `tainted` when an argument uses a raw pointer parameter of
+/// the caller. `callee_owner` is filled in by `unsafety_propagate`.
+struct UnsafeCall {
+    Span span;
+    u32 expr_id;
+    i64 owner;
+    SyntaxNode* callee;
+    bool scanned;
+    bool tainted;
+    i64 callee_owner;
 }
 
 /// Decodes the escapes of a string literal's source text into an owned string.
@@ -232,6 +254,18 @@ struct AstPool {
     /// body is being checked, or -1.
     Vec<UnsafeOwner> unsafe_owners;
     i64 unsafe_owner;
+    /// Calls that may be unsafe operations (#166); those of the current
+    /// owner start at `unsafe_call_mark`.
+    Vec<UnsafeCall> unsafe_calls;
+    i64 unsafe_call_mark;
+    /// While a body is scanned: locals derived from its raw pointer
+    /// parameters, locals holding a pointer it forged, and whether it
+    /// returns a raw pointer.
+    Vec<u32> unsafe_tainted;
+    Vec<u32> unsafe_forged;
+    bool unsafe_returns_pointer;
+    /// Set once `unsafety_propagate` has run.
+    bool unsafe_propagated;
     /// Operands an operator reads through a reference to a number, `char`
     /// or `bool`. Type checking records them and rewrites each as
     /// `*operand` once its outermost statement is checked, so no `AstExpr*`
@@ -268,6 +302,12 @@ impl AstPool {
         pool.unsafe_sites = Vec<UnsafeSite>.new();
         pool.unsafe_owners = Vec<UnsafeOwner>.new();
         pool.unsafe_owner = -1;
+        pool.unsafe_calls = Vec<UnsafeCall>.new();
+        pool.unsafe_call_mark = 0;
+        pool.unsafe_tainted = Vec<u32>.new();
+        pool.unsafe_forged = Vec<u32>.new();
+        pool.unsafe_returns_pointer = false;
+        pool.unsafe_propagated = false;
         pool.auto_derefs = Vec<u32>.new();
         pool.statement_depth = 0;
 
