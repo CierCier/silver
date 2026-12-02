@@ -5,6 +5,7 @@ import std.string;
 import frontend.ast;
 import frontend.ast_expr;
 import frontend.bindings;
+import frontend.bound_methods;
 import frontend.callback_abi;
 import frontend.diagnostics;
 import frontend.expressions;
@@ -2639,6 +2640,16 @@ void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* r
                                   bool static_method, Span span,
                                   DiagnosticBag* diagnostics, bool* ok) {
     u32 owner_type = typecheck_method_owner_type(types, receiver_type);
+    // A declared type parameter's methods come only from its bounds (#179).
+    TypeEntry* param = types.get(owner_type);
+    if (param.kind == TypeKind.Named && param.count == 0
+        && bound_scope_declares(types, param.name_id)) {
+        if (!bound_method_declared(types, root, param.name_id, method_name)) {
+            diagnostics.error(span, method_not_in_bounds(types.names.get(param.name_id), method_name));
+            *ok = false;
+        }
+        return;
+    }
     MethodDeclarations found = { .own = 0, .generic = 0, .blanket = 0 };
     if (!typecheck_judged_methods(types, root, owner_type, method_name, &found)) { return; }
     if (found.own == 0) {
@@ -5721,8 +5732,11 @@ void typecheck_function_statements_scoped(AstPool* pool, TypeTable* types, Symbo
     if (body == (SyntaxNode*)0) { return; }
     SyntaxNode* name = function_identifier(function);
     types.scope_type_params.clear();
+    bound_scope_clear(types);
     if (name != (SyntaxNode*)0) {
         mono_collect_generic_parameters(name.next_sibling, types, &types.scope_type_params);
+        bound_scope_collect_list(name.next_sibling, types);
+        bound_scope_collect_where(name.next_sibling, body, types);
     }
     unsafety_begin_owner(pool, name);
     typecheck_body(pool, types, symbols, root, binding_function_parameters(function), body,
@@ -5730,6 +5744,7 @@ void typecheck_function_statements_scoped(AstPool* pool, TypeTable* types, Symbo
                    unsupported_out);
     unsafety_end_owner(pool);
     types.scope_type_params.clear();
+    bound_scope_clear(types);
 }
 
 /// Type-checks the statements of `body` with `parameters` in scope. A
@@ -5996,6 +6011,18 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 bool unsupported = false;
                 types.scope_type_params.clear();
                 mono_impl_type_parameters(item, types, &types.scope_type_params);
+                bound_scope_clear(types);
+                // A trait default copied into this impl keeps the trait's
+                // spans, and its `where` clause over impl parameters was
+                // settled when it was copied, so its body is not held to
+                // the impl's bounds.
+                bool default_copy = name.span.file != item.span.file
+                    || name.span.start < item.span.start
+                    || name.span.start > item.span.end;
+                if (!default_copy) {
+                    bound_scope_collect_list(mono_impl_generics(item), types);
+                    bound_scope_collect_where(mono_impl_generics(item), bound_item_block(item), types);
+                }
                 // `impl Box<T>` names the struct's parameters without
                 // declaring them, as `mono_impl_matches` also assumes.
                 // Only names written in the target count, so `impl Box<i64>`
@@ -6011,12 +6038,17 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 if (!is_cast) {
                     mono_collect_generic_parameters(name.next_sibling, types,
                                                     &types.scope_type_params);
+                    if (!default_copy) {
+                        bound_scope_collect_list(name.next_sibling, types);
+                        bound_scope_collect_where(name.next_sibling, body, types);
+                    }
                 }
                 unsafety_begin_owner(pool, name);
                 typecheck_body(pool, types, symbols, root, cursor, body, expected_return,
                                owner, cfg, diagnostics, &function_ok, &unsupported);
                 unsafety_end_owner(pool);
                 types.scope_type_params.clear();
+                bound_scope_clear(types);
                 if (unsupported && function_ok) {
                     diagnostics.error(name.span, unchecked_function_body(name.text));
                     function_ok = false;

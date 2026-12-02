@@ -180,8 +180,28 @@ bool bound_list_opener(Vec<Token>* tokens, i64 index) {
     return bound_type_end(tokens, before);
 }
 
-/// True when the generic list closed at `close` belongs to a function or
-/// method declaration (`(` follows) or a type declaration header.
+/// The index of the `)` that closes the `(` at `open`, or -1.
+i64 bound_matching_paren(Vec<Token>* tokens, i64 open) {
+    i64 depth = 0;
+    i64 i = open;
+    while (i < tokens.len()) {
+        TokenKind kind = tokens.get_ptr(i).kind;
+        if (kind == TokenKind.LeftParen) {
+            depth += 1;
+        } else if (kind == TokenKind.RightParen) {
+            depth -= 1;
+            if (depth == 0) { return i; }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// True when the generic list closed at `close` belongs to a type
+/// declaration header, or to a function or method declaration: `(` follows,
+/// and its parameter list is followed by a body, `;` or `where`. A call such
+/// as `f(*p < b, Point{1}, c > (d))` fails the second test, since `(d)` is
+/// followed by `)`.
 bool bound_list_declares(Vec<Token>* tokens, i64 open, i64 close) {
     i64 name = sugar_previous(tokens, open);
     i64 before = sugar_previous(tokens, name);
@@ -189,7 +209,14 @@ bool bound_list_declares(Vec<Token>* tokens, i64 open, i64 close) {
         || sugar_is(tokens, before, TokenKind.Enum) || sugar_is(tokens, before, TokenKind.Trait)) {
         return true;
     }
-    return sugar_is(tokens, sugar_next(tokens, close), TokenKind.LeftParen);
+    i64 params = sugar_next(tokens, close);
+    if (!sugar_is(tokens, params, TokenKind.LeftParen)) { return false; }
+    i64 params_close = bound_matching_paren(tokens, params);
+    if (params_close < 0) { return false; }
+    i64 after = sugar_next(tokens, params_close);
+    return sugar_is(tokens, after, TokenKind.LeftBrace)
+        || sugar_is(tokens, after, TokenKind.Semicolon)
+        || sugar_is_name(tokens, after, "where");
 }
 
 /// True when `stream` may hold a bound list at all, so most files skip the

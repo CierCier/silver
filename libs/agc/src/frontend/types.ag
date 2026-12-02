@@ -170,6 +170,11 @@ struct TypeTable {
     /// Type parameter names of the generic item whose body is being checked.
     /// A same-named struct or enum does not stand in for them.
     Vec<u32> scope_type_params;
+    /// Declared type parameters of the body being checked, paired with the
+    /// traits their bounds name (0 marks the declaration itself), for
+    /// `frontend/bound_methods.ag`.
+    Vec<u32> scope_bound_params;
+    Vec<u32> scope_bound_traits;
     /// While a generic call's body is rechecked with the call's argument
     /// types: the callee's type parameters from `probe_type_start`, and its
     /// parameters' names and declared (generic) types from
@@ -282,6 +287,8 @@ impl TypeTable {
         table.probing = Vec<u32>.new();
         table.method_params = Vec<TypeMethodParam>.new();
         table.scope_type_params = Vec<u32>.new();
+        table.scope_bound_params = Vec<u32>.new();
+        table.scope_bound_traits = Vec<u32>.new();
         table.probe_type_params = Vec<u32>.new();
         table.probe_param_names = Vec<u32>.new();
         table.probe_param_types = Vec<u32>.new();
@@ -335,6 +342,8 @@ impl TypeTable {
         copy.packed_structs = Vec<u32>.with_capacity(self.packed_structs.len());
         copy.method_params = Vec<TypeMethodParam>.with_capacity(self.method_params.len());
         copy.scope_type_params = Vec<u32>.with_capacity(self.scope_type_params.len());
+        copy.scope_bound_params = Vec<u32>.new();
+        copy.scope_bound_traits = Vec<u32>.new();
         copy.probe_type_params = Vec<u32>.new();
         copy.probe_param_names = Vec<u32>.new();
         copy.probe_param_types = Vec<u32>.new();
@@ -362,6 +371,12 @@ impl TypeTable {
         i = 0;
         while (i < self.scope_type_params.len()) {
             copy.scope_type_params.push(self.scope_type_params.get(i));
+            i += 1;
+        }
+        i = 0;
+        while (i < self.scope_bound_params.len()) {
+            copy.scope_bound_params.push(self.scope_bound_params.get(i));
+            copy.scope_bound_traits.push(self.scope_bound_traits.get(i));
             i += 1;
         }
         return move copy;

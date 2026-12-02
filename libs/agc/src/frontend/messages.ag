@@ -982,3 +982,17 @@ str bound_set_colon() {
 str bound_set_empty() {
     return "a bound set needs at least one trait: `T{Trait}`";
 }
+
+/// Diagnostic text: "cannot call method `{}` on type parameter `{}`: none of
+/// its bounds declares it; add the trait that declares it to its bound set
+/// (`{}{Trait}`)". Returns an owned string.
+String method_not_in_bounds(str param, str method) {
+    String text = String.from_str("cannot call method `");
+    text.push_str(method);
+    text.push_str("` on type parameter `");
+    text.push_str(param);
+    text.push_str("`: none of its bounds declares it; add the trait that declares it to its bound set (`");
+    text.push_str(param);
+    text.push_str("{Trait}`)");
+    return move text;
+}

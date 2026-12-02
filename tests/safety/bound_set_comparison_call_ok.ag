@@ -1,0 +1,18 @@
+// safety: compile-pass
+//
+// The bound-set rewrite only touches generic lists in declaration headers.
+// A call whose arguments hold a `<` comparison, then a struct literal, then
+// a `>` comparison before a parenthesized operand is not a generic list, so
+// `Point{1}` must reach the parser unchanged (#180 review).
+struct Point { i64 x; }
+bool f(bool a, Point p, bool c) { return a && c && p.x == 1; }
+i32 main() {
+    i64 v = 1;
+    i64* p = &v;
+    i64 b = 2;
+    i64 c = 3;
+    i64 d = 0;
+    bool ok = f(*p < b, Point{1}, c > (d));
+    @println("{}", ok);
+    return 0;
+}
