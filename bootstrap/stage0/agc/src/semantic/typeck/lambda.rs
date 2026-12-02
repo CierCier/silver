@@ -530,6 +530,13 @@ impl TypeChecker {
         {
             let mut initializer = variable(&source, span);
             if through_reference {
+                initializer.ty.set(
+                    Type::Reference {
+                        is_mutable: false,
+                        inner: Box::new(value.clone()),
+                    }
+                    .to_ast(),
+                );
                 initializer = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Unary {
                         operator: ast::UnaryOperator::Dereference,
@@ -539,6 +546,7 @@ impl TypeChecker {
                     ty: Default::default(),
                 };
             }
+            initializer.ty.set(value.to_ast());
             lowered_body.statements.insert(
                 position,
                 ast::Statement {
@@ -627,7 +635,10 @@ impl TypeChecker {
                 tags: HashMap::default(),
                 span: capture.span,
             });
+            // The lowered nodes get the capture's types (#179); the
+            // environment variable is typed once its type is known below.
             let source = variable(&capture_name, capture.span);
+            source.ty.set(capture.ty.to_ast());
             let value = ast::Expression {
                 span: capture.span,
                 kind: Box::new(if owned {
@@ -640,6 +651,7 @@ impl TypeChecker {
                 }),
                 ty: Default::default(),
             };
+            value.ty.set(ty.to_ast());
             initializers.push(ast::FieldInit {
                 name: identifier(&capture_name, capture.span),
                 value,
@@ -652,19 +664,22 @@ impl TypeChecker {
                 }),
                 ty: Default::default(),
             };
+            access.ty.set(ty.to_ast());
             replacements.insert(
                 capture_name,
                 if owned {
                     access
                 } else {
-                    ast::Expression {
+                    let dereference = ast::Expression {
                         span: capture.span,
                         kind: Box::new(ast::ExpressionKind::Unary {
                             operator: ast::UnaryOperator::Dereference,
                             operand: Box::new(access),
                         }),
                         ty: Default::default(),
-                    }
+                    };
+                    dereference.ty.set(capture.ty.to_ast());
+                    dereference
                 },
             );
         }
@@ -689,6 +704,14 @@ impl TypeChecker {
                 inner: Box::new(closure_type.clone()),
             }
         };
+        visit::expressions_in_block(&mut lowered_body, &mut |expression| {
+            if let ast::ExpressionKind::Identifier(identifier) = expression.kind.as_ref()
+                && identifier.name == environment_name
+                && !expression.ty.is_set()
+            {
+                expression.ty.set(receiver_type.to_ast());
+            }
+        });
         resolved_parameters.insert(
             0,
             ast::Parameter {

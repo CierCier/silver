@@ -2041,7 +2041,10 @@ impl TypeChecker {
                 }
                 ast::BinaryOperator::Assign => {
                     let left_ty = self.check_expr(left, None);
-                    let right_ty = self.check_expr(right, None);
+                    // The target's type flows into the value, as in a `let`
+                    // with an annotation: `items[0] = { .id = 1 }` (#179).
+                    let target = (left_ty != Type::Unknown).then_some(&left_ty);
+                    let right_ty = self.check_expr(right, target);
                     if !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
                         self.consume_capture(right);
                     }
@@ -2595,6 +2598,9 @@ impl TypeChecker {
                         );
                     }
                 }
+                // The launched call is checked by overload resolution, not
+                // check_expr, so record its type here.
+                set_expression_type(inner, call_ty.clone());
                 Type::Task(Box::new(call_ty))
             }
             ast::ExpressionKind::Wait(inner) => {
@@ -3843,6 +3849,8 @@ impl TypeChecker {
                             );
                             Type::Unknown
                         } else {
+                            // A for-in range is typed by its bounds.
+                            set_expression_type(iterable, left_ty.clone());
                             left_ty
                         }
                     }
@@ -9337,7 +9345,14 @@ fn rewrite_expression_bare_constructors(
 ) {
     let key = (expr.span.file, expr.span.start, expr.span.end);
     if let Some(rewrite) = rewrites.get(&key).cloned() {
-        let receiver_ty = ast::Type {
+        // Prefer the type recorded on the expression itself: rewrites are
+        // keyed by span, which a generic body and its instances share, and
+        // the recorded type is the one substituted for this instance (#179).
+        let recorded = expr.ty.get().filter(|ty| {
+            matches!(ty.kind.as_ref(), ast::TypeKind::Named(named)
+                if named.path.last().is_some_and(|last| last.name == rewrite.enum_name))
+        });
+        let receiver_ty = recorded.unwrap_or_else(|| ast::Type {
             kind: Box::new(ast::TypeKind::Named(ast::NamedType {
                 path: vec![ast::Identifier {
                     name: rewrite.enum_name.clone(),
@@ -9350,7 +9365,7 @@ fn rewrite_expression_bare_constructors(
                 },
             })),
             span: expr.span,
-        };
+        });
         // The rewritten nodes carry the types typeck resolved: the
         // receiver names the enum type the whole expression already has.
         let receiver = ast::Expression {
@@ -9368,6 +9383,10 @@ fn rewrite_expression_bare_constructors(
             let mut it = args.into_iter();
             let code_arg = it.next().unwrap();
             let msg_arg = it.next().unwrap();
+            // `Err(code, msg)` becomes `Error.new((i64)code, msg)`: literal
+            // operands take those parameter types.
+            record_literal_type(&code_arg, &Type::Primitive(ast::PrimitiveType::I64));
+            record_literal_type(&msg_arg, &Type::Primitive(ast::PrimitiveType::Str));
             let cast_code = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Cast {
                     expression: Box::new(code_arg),

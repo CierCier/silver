@@ -57,8 +57,8 @@ i32 main() {
     u8* b32  = alloc<u8>(32);   assert_true(b32  != (u8*)0, "32-byte alloc non-null");  b32[0] = 32;  free(b32);
     u8* b64  = alloc<u8>(64);   assert_true(b64  != (u8*)0, "64-byte alloc non-null");  b64[0] = 64;  free(b64);
     u8* b128 = alloc<u8>(128);  assert_true(b128 != (u8*)0, "128-byte alloc non-null"); b128[0] = 128; free(b128);
-    u8* b256 = alloc<u8>(256);  assert_true(b256 != (u8*)0, "256-byte alloc non-null"); b256[0] = 256; free(b256);
-    u8* b512 = alloc<u8>(512);  assert_true(b512 != (u8*)0, "512-byte alloc non-null"); b512[0] = 512; free(b512);
+    u8* b256 = alloc<u8>(256);  assert_true(b256 != (u8*)0, "256-byte alloc non-null"); b256[0] = 1;   free(b256);
+    u8* b512 = alloc<u8>(512);  assert_true(b512 != (u8*)0, "512-byte alloc non-null"); b512[0] = 1;   free(b512);
     u8* b1k  = alloc<u8>(1024); assert_true(b1k  != (u8*)0, "1 KiB alloc non-null");     b1k[0] = 1;   free(b1k);
     u8* b2k  = alloc<u8>(2048); assert_true(b2k  != (u8*)0, "2 KiB alloc non-null");     b2k[0] = 2;   free(b2k);
     u8* b4k  = alloc<u8>(4096); assert_true(b4k  != (u8*)0, "4 KiB alloc non-null");     b4k[0] = 4;   free(b4k);

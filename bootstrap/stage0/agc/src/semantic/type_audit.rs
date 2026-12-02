@@ -7,20 +7,30 @@
 
 use crate::lexer::Span;
 use crate::parser::ast;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 /// One expression with no resolved type.
 pub struct Untyped {
     pub span: Span,
-    pub kind: &'static str,
+    pub kind: String,
 }
 
 pub fn untyped_expressions(program: &ast::Program) -> Vec<Untyped> {
+    let declared: HashSet<String> = program
+        .items
+        .iter()
+        .filter_map(|item| match &item.kind {
+            ast::ItemKind::Struct(item) => Some(item.name.name.clone()),
+            ast::ItemKind::Enum(item) => Some(item.name.name.clone()),
+            ast::ItemKind::TypeAlias(item) => Some(item.name.name.clone()),
+            _ => None,
+        })
+        .collect();
     let mut out = Vec::new();
     for item in &program.items {
         match &item.kind {
             ast::ItemKind::Function(function) if function.generics.is_none() => {
-                audit_block(&function.body, &mut out);
+                audit_block(&function.body, &declared, &mut out);
             }
             ast::ItemKind::Impl(impl_item)
                 if impl_item.generics.is_none() && impl_item.implicit_type_params.is_empty() =>
@@ -29,7 +39,7 @@ pub fn untyped_expressions(program: &ast::Program) -> Vec<Untyped> {
                     if let ast::ImplItemKind::Function(function) = member
                         && function.generics.is_none()
                     {
-                        audit_block(&function.body, &mut out);
+                        audit_block(&function.body, &declared, &mut out);
                     }
                 }
             }
@@ -39,30 +49,34 @@ pub fn untyped_expressions(program: &ast::Program) -> Vec<Untyped> {
     out
 }
 
-fn audit_block(block: &ast::Block, out: &mut Vec<Untyped>) {
-    block.for_each_expression(&mut |expression| audit_expression(expression, out));
+fn audit_block(block: &ast::Block, declared: &HashSet<String>, out: &mut Vec<Untyped>) {
+    block.for_each_expression(&mut |expression| audit_expression(expression, declared, out));
 }
 
-fn audit_expression(expression: &ast::Expression, out: &mut Vec<Untyped>) {
+fn audit_expression(expression: &ast::Expression, declared: &HashSet<String>, out: &mut Vec<Untyped>) {
     match expression.ty.get() {
         None => out.push(Untyped {
             span: expression.span,
-            kind: kind_name(&expression.kind),
+            kind: kind_name(&expression.kind).to_string(),
         }),
-        Some(ty) if mentions_type_parameter(&ty) => out.push(Untyped {
+        Some(ty) if mentions_type_parameter(&ty, declared) => out.push(Untyped {
             span: expression.span,
-            kind: "expression typed with a type parameter",
+            kind: format!(
+                "{} typed `{}`, which names a type parameter",
+                kind_name(&expression.kind),
+                crate::types::Type::from_ast(&ty)
+            ),
         }),
         Some(_) => {}
     }
-    expression.for_each_child(&mut |child| audit_expression(child, out));
+    expression.for_each_child(&mut |child| audit_expression(child, declared, out));
 }
 
 /// Counts untyped expressions per kind, for the `SILVER_TYPE_AUDIT` report.
-pub fn summary(untyped: &[Untyped]) -> BTreeMap<&'static str, usize> {
+pub fn summary(untyped: &[Untyped]) -> BTreeMap<&str, usize> {
     let mut counts = BTreeMap::new();
     for entry in untyped {
-        *counts.entry(entry.kind).or_insert(0) += 1;
+        *counts.entry(entry.kind.as_str()).or_insert(0) += 1;
     }
     counts
 }
@@ -109,13 +123,14 @@ fn kind_name(kind: &ast::ExpressionKind) -> &'static str {
 /// A non-generic body should never hold a type parameter. Type parameters
 /// are not tracked here, so this flags the conventional short uppercase
 /// names (`T`, `U`, `K`, `V`, `E`); it is a report for investigation only.
-fn mentions_type_parameter(ty: &ast::Type) -> bool {
+fn mentions_type_parameter(ty: &ast::Type, declared: &HashSet<String>) -> bool {
     use ast::TypeKind as K;
     match ty.kind.as_ref() {
         K::Primitive(_) => false,
         K::Named(named) => {
             let short_param = named.path.len() == 1
                 && named.generics.is_none()
+                && !declared.contains(&named.path[0].name)
                 && named.path[0].name.len() <= 2
                 && named.path[0].name.chars().all(|c| c.is_ascii_uppercase());
             short_param
@@ -123,18 +138,18 @@ fn mentions_type_parameter(ty: &ast::Type) -> bool {
                     .generics
                     .iter()
                     .flatten()
-                    .any(mentions_type_parameter)
+                    .any(|inner| mentions_type_parameter(inner, declared))
         }
         K::Generic(_) => true,
-        K::Reference(reference) => mentions_type_parameter(&reference.inner),
-        K::Pointer(pointer) => mentions_type_parameter(&pointer.inner),
-        K::Slice(slice) => mentions_type_parameter(&slice.element_type),
-        K::Array(array) => mentions_type_parameter(&array.element_type),
-        K::Optional(inner) => mentions_type_parameter(inner),
+        K::Reference(reference) => mentions_type_parameter(&reference.inner, declared),
+        K::Pointer(pointer) => mentions_type_parameter(&pointer.inner, declared),
+        K::Slice(slice) => mentions_type_parameter(&slice.element_type, declared),
+        K::Array(array) => mentions_type_parameter(&array.element_type, declared),
+        K::Optional(inner) => mentions_type_parameter(inner, declared),
         K::Function(function) => {
-            function.parameters.iter().any(mentions_type_parameter)
-                || mentions_type_parameter(&function.return_type)
+            function.parameters.iter().any(|inner| mentions_type_parameter(inner, declared))
+                || mentions_type_parameter(&function.return_type, declared)
         }
-        K::Tuple(items) => items.iter().any(mentions_type_parameter),
+        K::Tuple(items) => items.iter().any(|inner| mentions_type_parameter(inner, declared)),
     }
 }
