@@ -9898,13 +9898,13 @@ mod tests {
              i64 read(&self, bool more) { return self.tag; }\n\
              i64 look(&self, &Tok other) { return self.tag; }\n\
          }\n\
-         impl<T: Copy> Peek for Cell<T>* {\n\
+         impl<T{Copy}> Peek for Cell<T>* {\n\
              i64 read(self, i64 i) { return i; }\n\
              i64 look(self, i64 i) { return i; }\n\
          }\n\
-         i64 pick<T: Copy>(T value, i64 i) { return i; }\n\
+         i64 pick<T{Copy}>(T value, i64 i) { return i; }\n\
          i64 pick(Tok value, bool more) { return 0; }\n\
-         i64 keep<T: Copy>(T value, i64 i) { return i; }\n\
+         i64 keep<T{Copy}>(T value, i64 i) { return i; }\n\
          i64 keep(Tok value, &Tok other) { return 0; }\n";
 
     fn type_errors(body: &str) -> Vec<String> {
@@ -9956,7 +9956,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let check = |target: &str| {
             let source = format!(
-                "i64 pick<T: Copy>(T value) {{ return 0; }}\ni64 run({target} value) {{ return pick(value); }}\n"
+                "i64 pick<T{{Copy}}>(T value) {{ return 0; }}\ni64 run({target} value) {{ return pick(value); }}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
             let (mut program, errors) = Parser::new(tokens).parse_program();

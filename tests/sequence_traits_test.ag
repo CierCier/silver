@@ -23,7 +23,7 @@ impl Compare for Key {
     }
 }
 
-i64 count_byte<C: AsSlice<u8>>(&C source, u8 byte) {
+i64 count_byte<C{AsSlice<u8>}>(&C source, u8 byte) {
     Slice<u8> view = source.as_slice();
     i64 count = 0;
     for (i64 i = 0; i < view.len; i += 1) {
@@ -32,11 +32,11 @@ i64 count_byte<C: AsSlice<u8>>(&C source, u8 byte) {
     return count;
 }
 
-bool equal<C: Eq<C>>(&C left, &C right) {
+bool equal<C{Eq<C>}>(&C left, &C right) {
     return *left == *right;
 }
 
-i32 order<C: Compare>(&C left, &C right) {
+i32 order<C{Compare}>(&C left, &C right) {
     return left.compare(right);
 }
 

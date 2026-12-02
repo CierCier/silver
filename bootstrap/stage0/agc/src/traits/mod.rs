@@ -1062,7 +1062,7 @@ mod tests {
     #[test]
     fn a_copy_bound_on_a_trait_parameter_rejects_owners() {
         let prelude = "trait Drop { void drop(*self); }\n\
-            trait Needs<T: Copy> { }\n\
+            trait Needs<T{Copy}> { }\n\
             struct Text { i64 len; }\n\
             impl Drop for Text { void drop(*self) {} }\n\
             struct Holder { Text text; }\n\
@@ -1095,7 +1095,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let check = |target: &str| {
             let source = format!(
-                "trait Needs<T: Copy> {{ }}\nstruct Sink {{ i64 n; }}\nimpl Needs<{target}> for Sink {{ }}\n"
+                "trait Needs<T{{Copy}}> {{ }}\nstruct Sink {{ i64 n; }}\nimpl Needs<{target}> for Sink {{ }}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
             let (program, errors) = Parser::new(tokens).parse_program();

@@ -176,7 +176,7 @@ impl<T> Guard<T> {
 
 /// A copy of an owned guarded value would be dropped twice, so `get` needs
 /// a Copy value type; use `get_ptr` otherwise.
-impl<T: Copy> Guard<T> {
+impl<T{Copy}> Guard<T> {
     /// Copy of the guarded value.
     T get(&self) {
         return self.owner.value;
@@ -442,7 +442,7 @@ impl<T> ReadGuard<T> {
 
 /// A copy of an owned guarded value would be dropped twice, so `get` needs
 /// a Copy value type; use `get_ptr` otherwise.
-impl<T: Copy> ReadGuard<T> {
+impl<T{Copy}> ReadGuard<T> {
     /// Copy of the guarded value.
     T get(&self) {
         return self.owner.value;
@@ -474,7 +474,7 @@ impl<T> WriteGuard<T> {
 
 /// A copy of an owned guarded value would be dropped twice, so `get` needs
 /// a Copy value type; use `get_ptr` otherwise.
-impl<T: Copy> WriteGuard<T> {
+impl<T{Copy}> WriteGuard<T> {
     /// Copy of the guarded value.
     T get(&self) {
         return self.owner.value;

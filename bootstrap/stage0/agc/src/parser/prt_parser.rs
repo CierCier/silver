@@ -727,6 +727,50 @@ impl PRT_Parser {
         Some(predicted)
     }
 
+    /// Finds the `{` that opens a declaration's body, skipping the trait
+    /// bound sets a header can hold: `<T{A, B}>` inside generics, and
+    /// `where T{A}` after them.
+    fn header_body_open(tokens: &[LexToken], start: usize, end: usize) -> Option<usize> {
+        let mut angle = 0usize;
+        let mut in_where = false;
+        let mut expecting_set = false;
+        let mut idx = start;
+        while idx < end {
+            match &tokens[idx].kind {
+                Token::Less => angle += 1,
+                Token::Greater => angle = angle.saturating_sub(1),
+                Token::Identifier(word) if angle == 0 && word == "where" => {
+                    in_where = true;
+                    expecting_set = true;
+                }
+                Token::Comma if angle == 0 && in_where => expecting_set = true,
+                Token::LeftBrace if angle > 0 || (in_where && expecting_set) => {
+                    let mut depth = 0usize;
+                    while idx < end {
+                        match tokens[idx].kind {
+                            Token::LeftBrace => depth += 1,
+                            Token::RightBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if angle == 0 {
+                        expecting_set = false;
+                    }
+                }
+                Token::LeftBrace => return Some(idx),
+                _ => {}
+            }
+            idx += 1;
+        }
+        None
+    }
+
     fn find_item_end(
         &self,
         production: ItemProduction,
@@ -763,18 +807,7 @@ impl PRT_Parser {
             | ItemProduction::Trait
             | ItemProduction::Impl
             | ItemProduction::Macro => {
-                let Some(body_open) = tokens
-                    .iter()
-                    .enumerate()
-                    .take(tokens.len())
-                    .skip(item_start)
-                    .find_map(|(idx, token)| {
-                        if matches!(token.kind, Token::LeftBrace) {
-                            Some(idx)
-                        } else {
-                            None
-                        }
-                    })
+                let Some(body_open) = Self::header_body_open(tokens, item_start, tokens.len())
                 else {
                     return Err(ParseError::InvalidSyntax {
                         message: "expected item body".to_string(),
@@ -3480,27 +3513,40 @@ impl PRT_Parser {
             cursor += 1;
 
             let mut bounds = Vec::new();
-            if cursor < close && matches!(tokens[cursor].kind, Token::Colon) {
+            if cursor < close && matches!(tokens[cursor].kind, Token::LeftBrace) {
+                // `T{A, B, C}`: T implements every trait in the set.
+                let Some(set_close) = self.find_matching_token(
+                    tokens,
+                    cursor,
+                    close,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: format!("unterminated trait bound set for '{name}'"),
+                        span: tokens[cursor].span,
+                    });
+                };
                 cursor += 1;
-                loop {
+                while cursor < set_close {
                     let bound_start = cursor;
                     let mut bound_end = cursor;
                     // Separators inside the bound's own `<...>` (as in
                     // `Iterator<Item = T>`) belong to the bound.
                     let mut angle = 0usize;
-                    while bound_end < close {
+                    while bound_end < set_close {
                         match tokens[bound_end].kind {
                             Token::Less => angle += 1,
                             Token::Greater => angle = angle.saturating_sub(1),
-                            Token::Plus | Token::Comma | Token::Assign if angle == 0 => break,
+                            Token::Comma if angle == 0 => break,
                             _ => {}
                         }
                         bound_end += 1;
                     }
                     if bound_start == bound_end {
                         return Err(ParseError::InvalidSyntax {
-                            message: "expected trait bound after ':'".to_string(),
-                            span: tokens[cursor.min(close - 1)].span,
+                            message: format!("expected a trait in the bound set of '{name}'"),
+                            span: tokens[cursor].span,
                         });
                     }
                     let trait_ref = self.parse_trait_ref_range(tokens, bound_start, bound_end)?;
@@ -3509,12 +3555,24 @@ impl PRT_Parser {
                         is_optional: false,
                     });
                     cursor = bound_end;
-                    if cursor < close && matches!(tokens[cursor].kind, Token::Plus) {
+                    if cursor < set_close && matches!(tokens[cursor].kind, Token::Comma) {
                         cursor += 1;
-                        continue;
                     }
-                    break;
                 }
+                if bounds.is_empty() {
+                    return Err(ParseError::InvalidSyntax {
+                        message: format!("the bound set of '{name}' is empty"),
+                        span: tokens[set_close].span,
+                    });
+                }
+                cursor = set_close + 1;
+            } else if cursor < close && matches!(tokens[cursor].kind, Token::Colon) {
+                return Err(ParseError::InvalidSyntax {
+                    message: format!(
+                        "trait bounds are written as a set: `{name}{{Trait}}` or `{name}{{A, B}}`, not `{name}: Trait`"
+                    ),
+                    span: tokens[cursor].span,
+                });
             }
 
             let default = if cursor < close && matches!(tokens[cursor].kind, Token::Assign) {
@@ -3667,26 +3725,53 @@ impl PRT_Parser {
                     span: tokens[cursor].span,
                 })?;
                 cursor = next_after_type;
-                if cursor >= end || !matches!(tokens[cursor].kind, Token::Colon) {
+                if cursor < end && matches!(tokens[cursor].kind, Token::Colon) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "where-clause bounds are written as a set: `where T{Trait}`, not `where T: Trait`".to_string(),
+                        span: tokens[cursor].span,
+                    });
+                }
+                // `where T{A, B}`: a where clause always names its bounds, so
+                // the `{` after the type opens the bound set, never the body.
+                if cursor >= end || !matches!(tokens[cursor].kind, Token::LeftBrace) {
                     break;
                 }
+                let Some(set_close) = self.find_matching_token(
+                    tokens,
+                    cursor,
+                    end,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "unterminated where-clause bound set".to_string(),
+                        span: tokens[cursor].span,
+                    });
+                };
                 cursor += 1;
 
                 let mut bounds = Vec::new();
-                loop {
+                while cursor < set_close {
                     let (trait_ref, next_after_bound) =
-                        self.parse_trait_ref_prefix(tokens, cursor, end)?;
+                        self.parse_trait_ref_prefix(tokens, cursor, set_close)?;
                     bounds.push(ast::TraitBound {
                         trait_ref,
                         is_optional: false,
                     });
                     cursor = next_after_bound;
-                    if cursor < end && matches!(tokens[cursor].kind, Token::Plus) {
+                    if cursor < set_close && matches!(tokens[cursor].kind, Token::Comma) {
                         cursor += 1;
                         continue;
                     }
                     break;
                 }
+                if cursor != set_close {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "expected ',' or '}' in where-clause bound set".to_string(),
+                        span: tokens[cursor].span,
+                    });
+                }
+                cursor = set_close + 1;
 
                 if bounds.is_empty() {
                     return Err(ParseError::InvalidSyntax {

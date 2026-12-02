@@ -186,7 +186,7 @@ impl Deque<T> {
 
 /// Accessors that return copies of elements. A copy of an owned element
 /// would be dropped twice, so these need a Copy element type.
-impl<T: Copy> Deque<T> {
+impl<T{Copy}> Deque<T> {
     /// Return a copy of the front element without removing it.  Aborts if empty.
     T front(&self) {
         if (self.len == 0) {
@@ -305,7 +305,7 @@ impl<T> Deque<T> {
 }
 
 /// Borrowed iteration yields copies, so it needs a Copy element type.
-impl<T: Copy> Deque<T> {
+impl<T{Copy}> Deque<T> {
     /// Borrows the deque and yields element copies without consuming it.
     /// `&self` so the deque stays live; iterator holds raw ptr copy.
     DequeBorrowIter<T> iter(&self) {

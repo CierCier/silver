@@ -74,11 +74,11 @@ struct Tally {
 }
 
 impl Tally {
-    i64 total<O: Iterator<Item = i64>>(*self, O it) {
+    i64 total<O{Iterator<Item = i64>}>(*self, O it) {
         return self.base + it.sum();
     }
 
-    i64 count_vectors<O: Iterator<Item = Vec<T>>, T>(*self, O it) {
+    i64 count_vectors<O{Iterator<Item = Vec<T>>}, T>(*self, O it) {
         return it.count();
     }
 }

@@ -72,14 +72,14 @@ trait Iterator {
     /// Yields pairs of this iterator's and `other`'s elements, stopping when
     /// either runs out. The two may yield different item types: `OtherItem`
     /// is inferred from `other`'s `Iterator` impl.
-    ZipIter<Self, Other, Item, OtherItem> zip<Other: Iterator<Item = OtherItem>, OtherItem>(self, Other other) {
+    ZipIter<Self, Other, Item, OtherItem> zip<Other{Iterator<Item = OtherItem>}, OtherItem>(self, Other other) {
         ZipIter<Self, Other, Item, OtherItem> z = { .a = move self, .b = move other };
         return z;
     }
 
     /// Yields `Zipped3` triples from this iterator, `second` and `third`,
     /// stopping when any of them runs out.
-    Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> zip3<Second: Iterator<Item = SecondItem>, SecondItem, Third: Iterator<Item = ThirdItem>, ThirdItem>(self, Second second, Third third) {
+    Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> zip3<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem>(self, Second second, Third third) {
         Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> z = { .a = move self, .b = move second, .c = move third };
         return z;
     }
@@ -87,7 +87,7 @@ trait Iterator {
     /// Yields `Zipped4` quadruples from this iterator and three others,
     /// stopping when any of them runs out. Zip more by nesting: `zipped`
     /// items can themselves be zipped.
-    Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> zip4<Second: Iterator<Item = SecondItem>, SecondItem, Third: Iterator<Item = ThirdItem>, ThirdItem, Fourth: Iterator<Item = FourthItem>, FourthItem>(self, Second second, Third third, Fourth fourth) {
+    Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> zip4<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem, Fourth{Iterator<Item = FourthItem>}, FourthItem>(self, Second second, Third third, Fourth fourth) {
         Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> z = { .a = move self, .b = move second, .c = move third, .d = move fourth };
         return z;
     }
@@ -282,7 +282,7 @@ trait Iterator {
     }
 
     /// Returns the largest element (the last of equals), or None when empty.
-    Optional<Item> max(self) where Item: Compare {
+    Optional<Item> max(self) where Item{Compare} {
         Optional<Item> first = self.next();
         if (first.is_none()) { return None; }
         Item best = first.unwrap();
@@ -297,7 +297,7 @@ trait Iterator {
     }
 
     /// Returns the smallest element (the first of equals), or None when empty.
-    Optional<Item> min(self) where Item: Compare {
+    Optional<Item> min(self) where Item{Compare} {
         Optional<Item> first = self.next();
         if (first.is_none()) { return None; }
         Item best = first.unwrap();
@@ -312,7 +312,7 @@ trait Iterator {
     }
 
     /// Adds up the elements (integers wrap on overflow); 0 when empty.
-    Item sum(self) where Item: Numeric {
+    Item sum(self) where Item{Numeric} {
         Item acc = (Item)0;
         while (true) {
             Optional<Item> o = self.next();
@@ -323,7 +323,7 @@ trait Iterator {
     }
 
     /// Multiplies the elements (integers wrap on overflow); 1 when empty.
-    Item product(self) where Item: Numeric {
+    Item product(self) where Item{Numeric} {
         Item acc = (Item)1;
         while (true) {
             Optional<Item> o = self.next();

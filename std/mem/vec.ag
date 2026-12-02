@@ -398,7 +398,7 @@ impl<T> IntoIterator for VecIter<T> {
     }
 }
 
-impl<T: Copy> IntoIterator for Vec<T>* {
+impl<T{Copy}> IntoIterator for Vec<T>* {
     type Item = T;
     type IntoIter = SliceIter<T>;
     SliceIter<T> into_iter(self) {
@@ -436,7 +436,7 @@ impl<T> Vec<T> {
 /// would be dropped twice, so these need a Copy element type. Borrow an owned
 /// element with `get_ref` or `get_mut`, or take it with `pop`, `take`, or
 /// `swap_remove`.
-impl<T: Copy> Vec<T> {
+impl<T{Copy}> Vec<T> {
     /// Copy of the element at `index`.
     /// Out-of-bounds indices abort deterministically in every build profile.
     T get(&self, i64 index) {
@@ -484,7 +484,7 @@ impl<T> Ne<Vec<T>> for Vec<T> {
     bool __ne(&self, &Vec<T> other) { return !self.__eq(other); }
 }
 
-impl<T: Compare> Compare for Vec<T> {
+impl<T{Compare}> Compare for Vec<T> {
     i32 compare(&self, &Vec<T> other) {
         Slice<T> left = self.as_slice();
         Slice<T> right = other.as_slice();
@@ -492,19 +492,19 @@ impl<T: Compare> Compare for Vec<T> {
     }
 }
 
-impl<T: Compare> Lt<Vec<T>> for Vec<T> {
+impl<T{Compare}> Lt<Vec<T>> for Vec<T> {
     bool __lt(&self, &Vec<T> other) { return self.compare(other) < 0; }
 }
 
-impl<T: Compare> Gt<Vec<T>> for Vec<T> {
+impl<T{Compare}> Gt<Vec<T>> for Vec<T> {
     bool __gt(&self, &Vec<T> other) { return self.compare(other) > 0; }
 }
 
-impl<T: Compare> Le<Vec<T>> for Vec<T> {
+impl<T{Compare}> Le<Vec<T>> for Vec<T> {
     bool __le(&self, &Vec<T> other) { return self.compare(other) <= 0; }
 }
 
-impl<T: Compare> Ge<Vec<T>> for Vec<T> {
+impl<T{Compare}> Ge<Vec<T>> for Vec<T> {
     bool __ge(&self, &Vec<T> other) { return self.compare(other) >= 0; }
 }
 

@@ -9,18 +9,18 @@ impl<T> Describes<T> for Tagged<T> {
     i64 describe(&self) { return 17; }
 }
 
-Result<T, Error> narrow<T: TryFrom<i128>>(i128 value) {
+Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
     return T.try_from(value);
 }
 
 struct Converter<T> { i32 unused; }
 
-impl<T: TryFrom<i128>> Converter<T> {
+impl<T{TryFrom<i128>}> Converter<T> {
     Result<T, Error> convert(&self, i128 value) { return T.try_from(value); }
-    Result<U, Error> convert_other<U: TryFrom<i128>>(&self, U sample, i128 value) {
+    Result<U, Error> convert_other<U{TryFrom<i128>}>(&self, U sample, i128 value) {
         return U.try_from(value);
     }
-    i64 describe_text<U: Describes<String>>(&self, &U value) { return value.describe(); }
+    i64 describe_text<U{Describes<String>}>(&self, &U value) { return value.describe(); }
 }
 
 // Unit enums and integers convert implicitly through the enum's tag.
