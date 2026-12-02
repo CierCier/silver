@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: cannot call method `id` on type parameter `U`: none of its bounds declares it
+//
+// A trait default copied into an impl still holds its own type parameters
+// to their bounds: `U` declares none, so `u.id()` is rejected (#180 review).
+trait Named { i64 id(&self); }
+trait Probe {
+    i64 tag(&self);
+    i64 bad<U>(&self, U u) { return u.id(); }
+}
+struct S { i64 n; }
+impl Named for S { i64 id(&self) { return self.n; } }
+impl Probe for S { i64 tag(&self) { return 0; } }
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)s.bad(s);
+}

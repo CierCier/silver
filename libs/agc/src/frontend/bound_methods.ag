@@ -35,12 +35,65 @@ void bound_scope_push(TypeTable* types, u32 param, u32 trait_id) {
     types.scope_bound_traits.push(trait_id);
 }
 
+/// Drops the rows from index `from` on whose parameter no row before
+/// `from` declares, so a clause only adds bounds to names already declared.
+void bound_scope_keep_declared(TypeTable* types, i64 from) {
+    Vec<u32> params = Vec<u32>.new();
+    Vec<u32> traits = Vec<u32>.new();
+    i64 i = 0;
+    while (i < types.scope_bound_params.len()) {
+        u32 param = types.scope_bound_params.get(i);
+        bool keep = i < from;
+        i64 j = 0;
+        while (!keep && j < from) {
+            if (types.scope_bound_params.get(j) == param) { keep = true; }
+            j += 1;
+        }
+        if (keep) {
+            params.push(param);
+            traits.push(types.scope_bound_traits.get(i));
+        }
+        i += 1;
+    }
+    types.scope_bound_params.drop();
+    types.scope_bound_traits.drop();
+    types.scope_bound_params = move params;
+    types.scope_bound_traits = move traits;
+}
+
 /// True when `token` closes angle depth: `>` closes one level, `>>` two.
 i64 bound_closes(SyntaxNode* token) {
     if (token.kind != NodeKind.Token) { return 0; }
     if (token.token_kind == TokenKind.Greater) { return 1; }
     if (token.token_kind == TokenKind.RightShift) { return 2; }
     return 0;
+}
+
+/// True when identifier `token` is a path segment followed by `::`
+/// (`api` in `api::Reader`); the trait is the last segment.
+bool bound_is_path_prefix(SyntaxNode* token) {
+    SyntaxNode* next = token.next_sibling;
+    return next != (SyntaxNode*)0 && next.kind == NodeKind.Token
+        && next.token_kind == TokenKind.DoubleColon;
+}
+
+/// The node after the `>` that closes the `<` at `open`, or null.
+SyntaxNode* bound_after_angles(SyntaxNode* open) {
+    i64 depth = 0;
+    SyntaxNode* cursor = open;
+    while (cursor != (SyntaxNode*)0) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Less) {
+            depth += 1;
+        } else if (bound_closes(cursor) > 0) {
+            depth -= bound_closes(cursor);
+            if (depth <= 0) { return cursor.next_sibling; }
+        } else if (cursor.kind == NodeKind.Block
+                   || (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Semicolon)) {
+            return (SyntaxNode*)0;
+        }
+        cursor = cursor.next_sibling;
+    }
+    return (SyntaxNode*)0;
 }
 
 /// Records the traits named in `[start, end)` after a `:` (`A<X> + B`) as
@@ -54,7 +107,8 @@ void bound_scope_traits(SyntaxNode* start, SyntaxNode* end, TypeTable* types, u3
             if (cursor.token_kind == TokenKind.Less) { depth += 1; }
             else if (bound_closes(cursor) > 0) { depth -= bound_closes(cursor); }
             else if (depth == 0 && cursor.token_kind == TokenKind.Plus) { expect = true; }
-            else if (depth == 0 && expect && node_is_identifier(cursor)) {
+            else if (depth == 0 && expect && node_is_identifier(cursor)
+                     && !bound_is_path_prefix(cursor)) {
                 bound_scope_push(types, param, types.names.intern(cursor.text));
                 expect = false;
             }
@@ -157,10 +211,15 @@ bool bound_trait_has_method(SyntaxNode* trait_item, str method) {
     SyntaxNode* previous = (SyntaxNode*)0;
     while (cursor != (SyntaxNode*)0) {
         if (node_is_identifier(cursor) && strcmp(cursor.text, method) == 0) {
+            // A method name is followed by its parameters, directly or
+            // after its own `<...>`; `Box` in a `Box<i64> get()` return
+            // type is followed by `<...>` and then a name, not parameters.
             SyntaxNode* next = cursor.next_sibling;
-            bool declares = next != (SyntaxNode*)0
-                && (next.kind == NodeKind.Parenthesized
-                    || (next.kind == NodeKind.Token && next.token_kind == TokenKind.Less));
+            if (next != (SyntaxNode*)0 && next.kind == NodeKind.Token
+                && next.token_kind == TokenKind.Less) {
+                next = bound_after_angles(next);
+            }
+            bool declares = next != (SyntaxNode*)0 && next.kind == NodeKind.Parenthesized;
             bool member = previous == (SyntaxNode*)0 || previous.kind != NodeKind.Token
                 || previous.token_kind != TokenKind.Dot;
             if (declares && member) { return true; }
@@ -199,7 +258,8 @@ bool bound_trait_declares(SyntaxNode* root, str name, str method, Vec<str>* visi
             else if (bound_closes(cursor) > 0) { angle -= bound_closes(cursor); }
             else if (angle == 0 && cursor.token_kind == TokenKind.Colon) { in_supers = true; expect = true; }
             else if (angle == 0 && in_supers && cursor.token_kind == TokenKind.Plus) { expect = true; }
-            else if (angle == 0 && in_supers && expect && node_is_identifier(cursor)) {
+            else if (angle == 0 && in_supers && expect && node_is_identifier(cursor)
+                     && !bound_is_path_prefix(cursor)) {
                 if (bound_trait_declares(root, cursor.text, method, visited)) { return true; }
                 expect = false;
             }

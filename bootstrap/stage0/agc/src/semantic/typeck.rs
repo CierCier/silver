@@ -1365,6 +1365,12 @@ impl TypeChecker {
                         ty => set_expression_type(operand, ty),
                     }
                 }
+                // `@size(x)` with a local `x` measures the local's type.
+                ast::ExpressionKind::Identifier(name) => {
+                    if let Some(ty) = self.lookup_type(&name.name) {
+                        set_expression_type(operand, ty);
+                    }
+                }
                 _ => {}
             }
         }
@@ -9900,12 +9906,10 @@ fn set_expression_type(expression: &ast::Expression, ty: Type) {
 
 /// A literal argument takes its type from the parameter it is passed to,
 /// which overload resolution only knows after checking the arguments.
+/// Arguments past the fixed parameters (C variadics) keep the types their
+/// own checks recorded.
 fn record_contextual_literal_types(arguments: &[ast::Expression], parameters: &[Type]) {
-    let variadic = parameters.last();
-    for (index, argument) in arguments.iter().enumerate() {
-        let Some(parameter) = parameters.get(index).or(variadic) else {
-            break;
-        };
+    for (argument, parameter) in arguments.iter().zip(parameters) {
         record_literal_type(argument, parameter);
     }
 }
@@ -10030,6 +10034,7 @@ mod tests {
                  trait Pair<A, B> {{ A left(&self); B right(&self); }}\n\
                  trait Named {{ i64 id(&self); }}\n\
                  trait Sink<X> {{ U echo<U>(&self, X x, U y); }}\n\
+                 trait Maker {{ U make<U>(&self); }}\n\
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
@@ -10053,6 +10058,15 @@ mod tests {
         let shadowed =
             check("bool f<U, T{Sink<U>}>(T t, U x) { bool b = t.echo(x, true); return b; }");
         assert!(shadowed.is_empty(), "{shadowed:?}");
+        // A later bound's arguments reach the supertrait edge, whatever
+        // the order the bounds are written in.
+        let merged = check("i64 f<T{Child}>(T t) where T{Child<i64>} { return t.give(5); }");
+        assert!(merged.is_empty(), "{merged:?}");
+        let uninferred = check("i64 f<T{Maker}>(T t) { i64 v = t.make(); return v; }");
+        assert!(
+            uninferred.iter().any(|m| m.contains("cannot infer type parameter `U` of `Maker.make`")),
+            "{uninferred:?}"
+        );
         let missing = check("i64 f<T>(T t) { return t.id(); }");
         assert!(
             missing.iter().any(|m| m.contains("cannot call method `id` on type parameter `T`")

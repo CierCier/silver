@@ -739,7 +739,17 @@ impl PRT_Parser {
             match &tokens[idx].kind {
                 Token::Less => angle += 1,
                 Token::Greater => angle = angle.saturating_sub(1),
-                Token::Identifier(word) if angle == 0 && word == "where" => {
+                // A clause follows a header part (`)`, `>` or a type name);
+                // `struct where {` declares a struct named `where`.
+                Token::Identifier(word)
+                    if angle == 0
+                        && word == "where"
+                        && idx > 0
+                        && matches!(
+                            tokens[idx - 1].kind,
+                            Token::RightParen | Token::Greater | Token::Identifier(_)
+                        ) =>
+                {
                     in_where = true;
                     expecting_set = true;
                 }
@@ -880,7 +890,9 @@ impl PRT_Parser {
                         span: tokens.get(lparen).map(|t| t.span).unwrap_or(*fallback_span),
                     });
                 };
-                let lbrace = rparen + 1;
+                // `where T{A}` may sit between the parameters and the body.
+                let lbrace = Self::header_body_open(tokens, rparen + 1, tokens.len())
+                    .unwrap_or(rparen + 1);
                 let Some(rbrace) = self.find_matching_token(
                     tokens,
                     lbrace,
@@ -4360,9 +4372,17 @@ impl PRT_Parser {
             loop {
                 let bound_start = cursor;
                 let mut bound_end = cursor;
-                while bound_end < end
-                    && !matches!(tokens[bound_end].kind, Token::Comma | Token::LeftBrace)
-                {
+                // Supertraits are joined with `+` (`trait X: A + B`), as
+                // stage1 and the grammar spell them; `,` is still accepted.
+                let mut angle = 0usize;
+                while bound_end < end {
+                    match tokens[bound_end].kind {
+                        Token::Less => angle += 1,
+                        Token::Greater => angle = angle.saturating_sub(1),
+                        Token::Plus | Token::Comma if angle == 0 => break,
+                        Token::LeftBrace => break,
+                        _ => {}
+                    }
                     bound_end += 1;
                 }
                 if bound_start == bound_end {
@@ -4377,7 +4397,7 @@ impl PRT_Parser {
                     is_optional: false,
                 });
                 cursor = bound_end;
-                if cursor < end && matches!(tokens[cursor].kind, Token::Comma) {
+                if cursor < end && matches!(tokens[cursor].kind, Token::Comma | Token::Plus) {
                     cursor += 1;
                     continue;
                 }
@@ -5544,6 +5564,12 @@ impl PRT_Parser {
                 cursor += 1;
             }
         }
+
+        // `where T{A}` may also follow the parameters, as on methods.
+        let (where_clause, next_after_where) =
+            self.parse_where_clause_prefix(tokens, cursor, end)?;
+        cursor = next_after_where;
+        generics = self.merge_generics_where(generics, where_clause);
 
         let Some(block_end_inclusive) =
             self.find_matching_token(tokens, cursor, end, Token::LeftBrace, Token::RightBrace)

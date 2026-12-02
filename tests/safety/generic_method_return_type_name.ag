@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: cannot call method `Box` on type parameter `T`: none of its bounds declares it
+//
+// A name in a bound method's return type (`Box` in `Box<i64> get()`) is not
+// a method of the trait (#180 review).
+struct Box<V> { V v; }
+trait Getter { Box<i64> get(&self); }
+struct S { i64 n; }
+impl Getter for S { Box<i64> get(&self) { Box<i64> b = { .v = self.n }; return b; } }
+i64 f<T{Getter}>(T t) { Box<i64> b = t.Box(); return b.v; }
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)f(s);
+}

@@ -404,7 +404,7 @@ impl TypeChecker {
         // `(&x)` copies a Copy value out of its argument: the generated
         // function takes the argument under a fresh name and its body starts
         // by binding `x` to the value.
-        let mut copied_parameters: Vec<(String, Type, String, bool)> = Vec::new();
+        let mut copied_parameters: Vec<(String, Type, String, Option<bool>)> = Vec::new();
         for (index, parameter) in parameters.iter().enumerate() {
             let contextual = expected_signature
                 .and_then(|(params, _)| params.get(index))
@@ -463,7 +463,10 @@ impl TypeChecker {
                     parameter.name.name.clone(),
                     value,
                     parameter_name.name.clone(),
-                    matches!(ty, Type::Reference { .. }),
+                    match &ty {
+                        Type::Reference { is_mutable, .. } => Some(*is_mutable),
+                        _ => None,
+                    },
                 ));
             }
             resolved_parameters.push(ast::Parameter {
@@ -536,10 +539,10 @@ impl TypeChecker {
             copied_parameters.into_iter().enumerate()
         {
             let mut initializer = variable(&source, span);
-            if through_reference {
+            if let Some(is_mutable) = through_reference {
                 initializer.ty.set(
                     Type::Reference {
-                        is_mutable: false,
+                        is_mutable,
                         inner: Box::new(value.clone()),
                     }
                     .to_ast(),

@@ -827,6 +827,13 @@ pub fn bound_method_argument(method: &str, trait_name: &str, expected: &str, fou
     format!("argument to `{trait_name}.{method}` expects {expected}, found {found}")
 }
 
+/// A bound method call whose own type parameter no argument determines.
+pub fn bound_method_uninferred(method: &str, trait_name: &str, param: &str) -> String {
+    format!(
+        "cannot infer type parameter `{param}` of `{trait_name}.{method}`: no argument determines it"
+    )
+}
+
 
 /// `T{A, B` without its closing brace.
 pub fn bound_set_unterminated(param: &str) -> String {
