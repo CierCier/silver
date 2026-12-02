@@ -13,6 +13,10 @@ over the historical preferences summarized here.
 4. For compiler work, consult [the compiler reference](docs/compiler-guide.md).
 5. If present, read root `todo.md` and `handoff.md` for active work. Verify their
    claims against the current tree; they are local notes, not implementation truth.
+6. Skim [docs/internal/architecture-decisions.md](docs/internal/architecture-decisions.md)
+   and [docs/internal/major-problems.md](docs/internal/major-problems.md). When a
+   change makes an architecture decision or hits a major problem, append an entry
+   using the template at the top of the file, in the same PR.
 
 ## How to work
 
