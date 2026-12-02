@@ -739,8 +739,9 @@ impl PRT_Parser {
             match &tokens[idx].kind {
                 Token::Less => angle += 1,
                 Token::Greater => angle = angle.saturating_sub(1),
-                // A clause follows a header part (`)`, `>` or a type name);
-                // `struct where {` declares a struct named `where`.
+                // A clause follows a header part (`)`, `>` or a type name)
+                // and starts with the bounded type. `struct where {` and
+                // `macro <T> where() {` declare an item named `where`.
                 Token::Identifier(word)
                     if angle == 0
                         && word == "where"
@@ -748,6 +749,15 @@ impl PRT_Parser {
                         && matches!(
                             tokens[idx - 1].kind,
                             Token::RightParen | Token::Greater | Token::Identifier(_)
+                        )
+                        && !matches!(
+                            tokens.get(idx + 1).map(|t| &t.kind),
+                            None | Some(
+                                Token::LeftParen
+                                    | Token::LeftBrace
+                                    | Token::Less
+                                    | Token::Semicolon
+                            )
                         ) =>
                 {
                     in_where = true;
@@ -6639,6 +6649,27 @@ impl PRT_Parser {
             | ast::ItemKind::ExternBlock(_)
             | ast::ItemKind::Macro(_)
             | ast::ItemKind::TypeAlias(_) => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{lexer, parser::Parser};
+
+    /// An item named `where` is not a where clause: the item after it
+    /// must still parse (#179).
+    #[test]
+    fn an_item_named_where_keeps_the_next_item() {
+        for (source, items) in [
+            ("struct where { i64 n; }\nstruct Next { i64 m; }\n", 2),
+            ("struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n", 3),
+            ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
+        ] {
+            let tokens = lexer::lex(source).expect("probe should lex");
+            let (program, errors) = Parser::new(tokens).parse_program();
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+            assert_eq!(program.items.len(), items, "{source}");
         }
     }
 }
