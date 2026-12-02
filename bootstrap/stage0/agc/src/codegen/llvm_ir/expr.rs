@@ -1373,10 +1373,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             ),
                         }),
                         span: fallback.span,
+                        ty: Default::default(),
                     };
                     let null_expr = ast::Expression {
                         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
                         span: value.span,
+                        ty: Default::default(),
                     };
                     let cond = ast::Expression {
                         kind: Box::new(ast::ExpressionKind::Binary {
@@ -1385,6 +1387,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             right: Box::new(null_expr),
                         }),
                         span: value.span,
+                        ty: Default::default(),
                     };
                     let then_block = ast::Block {
                         statements: vec![ast::Statement {
@@ -1443,6 +1446,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                         span: value.span,
                                     })),
                                     span: value.span,
+                                    ty: Default::default(),
                                 },
                                 span: value.span,
                             },
@@ -1500,6 +1504,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                         span: value.span,
                                     })),
                                     span: value.span,
+                                    ty: Default::default(),
                                 },
                                 span: value.span,
                             },
@@ -1818,6 +1823,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     None => ast::Expression {
                         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
                         span: expr.span,
+                        ty: Default::default(),
                     },
                 };
                 let end_arg = match end {
@@ -1825,6 +1831,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     None => ast::Expression {
                         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(i64::MAX as i128))),
                         span: expr.span,
+                        ty: Default::default(),
                     },
                 };
 

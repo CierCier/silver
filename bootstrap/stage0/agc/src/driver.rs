@@ -1985,6 +1985,26 @@ pub fn run(cli: Cli) {
                 }
                 profiler::end_phase("monomorph");
 
+                if std::env::var_os("SILVER_TYPE_AUDIT").is_some() {
+                    let untyped = semantic::type_audit::untyped_expressions(&ast);
+                    eprintln!("type audit: {} untyped expressions", untyped.len());
+                    for (kind, count) in semantic::type_audit::summary(&untyped) {
+                        eprintln!("  {kind}: {count}");
+                    }
+                    if std::env::var("SILVER_TYPE_AUDIT").as_deref() == Ok("spans") {
+                        for entry in &untyped {
+                            eprintln!(
+                                "{}",
+                                diagnostics::render(
+                                    entry.span,
+                                    &format!("no resolved type for this {}", entry.kind),
+                                    diagnostics::Severity::Warning,
+                                )
+                            );
+                        }
+                    }
+                }
+
                 profiler::begin_phase("safety");
                 // Move-out checker: use-after-move of non-copyable values is
                 // a use-after-free, reported alongside type errors.

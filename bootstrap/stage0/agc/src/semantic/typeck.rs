@@ -1554,6 +1554,9 @@ impl TypeChecker {
         self.expression_depth += 1;
         let ty = self.check_expr_inner(expr, expected);
         self.expression_depth -= 1;
+        if ty != Type::Unknown {
+            expr.ty.set(ty.to_ast());
+        }
         ty
     }
 
@@ -9260,6 +9263,7 @@ fn rewrite_expression_bare_constructors(
         let receiver = ast::Expression {
             kind: Box::new(ast::ExpressionKind::TypeName(receiver_ty)),
             span: expr.span,
+            ty: Default::default(),
         };
         let args: Vec<ast::Expression> = match expr.kind.as_ref() {
             ast::ExpressionKind::Call { arguments, .. } => arguments.clone(),
@@ -9279,6 +9283,7 @@ fn rewrite_expression_bare_constructors(
                     }),
                 }),
                 span: expr.span,
+                ty: Default::default(),
             };
             let error_receiver = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::TypeName(ast::Type {
@@ -9292,6 +9297,7 @@ fn rewrite_expression_bare_constructors(
                     span: expr.span,
                 })),
                 span: expr.span,
+                ty: Default::default(),
             };
             let error_call = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::MethodCall {
@@ -9303,6 +9309,7 @@ fn rewrite_expression_bare_constructors(
                     arguments: vec![cast_code, msg_arg],
                 }),
                 span: expr.span,
+                ty: Default::default(),
             };
             vec![error_call]
         } else {

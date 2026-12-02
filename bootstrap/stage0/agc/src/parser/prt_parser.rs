@@ -1631,6 +1631,7 @@ impl PRT_Parser {
                     else_branch,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1678,6 +1679,7 @@ impl PRT_Parser {
                     body,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1730,6 +1732,7 @@ impl PRT_Parser {
             ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(true))),
                 span: tokens[semicolon1].span,
+                ty: Default::default(),
             }
         };
 
@@ -1739,6 +1742,7 @@ impl PRT_Parser {
             ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
                 span: tokens[semicolon2].span,
+                ty: Default::default(),
             }
         };
 
@@ -1769,6 +1773,7 @@ impl PRT_Parser {
                     body,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1936,6 +1941,7 @@ impl PRT_Parser {
                         initializer: Some(ast::Expression {
                             kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
                             span: pattern_span,
+                            ty: Default::default(),
                         }),
                         is_mutable: true,
                         is_static: false,
@@ -1958,6 +1964,7 @@ impl PRT_Parser {
                     iterator_type: None,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })

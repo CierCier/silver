@@ -2151,6 +2151,7 @@ fn rewrite_expression_function_calls(
                         span: function.span,
                     })),
                     span: function.span,
+                    ty: Default::default(),
                 };
             }
             for arg in arguments {
@@ -3837,6 +3838,7 @@ impl<'a> BareCallDiscoverer<'a> {
                 span: function_expr.span,
             })),
             span: function_expr.span,
+            ty: Default::default(),
         };
         let key = format!("fn::{mangled}");
         if self.generated.contains(&key) || !self.seen.insert(key) {

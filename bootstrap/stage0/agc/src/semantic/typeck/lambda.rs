@@ -58,6 +58,7 @@ fn variable(name: &str, span: Span) -> ast::Expression {
     ast::Expression {
         kind: Box::new(ast::ExpressionKind::Identifier(identifier(name, span))),
         span,
+        ty: Default::default(),
     }
 }
 
@@ -535,6 +536,7 @@ impl TypeChecker {
                         operand: Box::new(initializer),
                     }),
                     span,
+                    ty: Default::default(),
                 };
             }
             lowered_body.statements.insert(
@@ -636,6 +638,7 @@ impl TypeChecker {
                         expression: Box::new(source),
                     }
                 }),
+                ty: Default::default(),
             };
             initializers.push(ast::FieldInit {
                 name: identifier(&capture_name, capture.span),
@@ -647,6 +650,7 @@ impl TypeChecker {
                     object: Box::new(variable(&environment_name, span)),
                     field: identifier(&capture_name, capture.span),
                 }),
+                ty: Default::default(),
             };
             replacements.insert(
                 capture_name,
@@ -659,6 +663,7 @@ impl TypeChecker {
                             operator: ast::UnaryOperator::Dereference,
                             operand: Box::new(access),
                         }),
+                        ty: Default::default(),
                     }
                 },
             );
@@ -802,6 +807,7 @@ impl TypeChecker {
                     path: vec![identifier(&name, span)],
                     fields: initializers,
                 }),
+                ty: Default::default(),
             },
         );
         closure_type
@@ -834,6 +840,7 @@ impl TypeChecker {
                 method: identifier("__call", span),
                 arguments: arguments.to_vec(),
             }),
+            ty: Default::default(),
         };
         let result = self.check_expr(&call, None);
         self.lambdas.replacements.insert(key(span), call);

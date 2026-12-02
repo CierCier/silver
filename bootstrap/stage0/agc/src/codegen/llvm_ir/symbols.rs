@@ -1165,6 +1165,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 span: function.span,
                             })),
                             span: function.span,
+                            ty: Default::default(),
                         };
                     }
                 }
