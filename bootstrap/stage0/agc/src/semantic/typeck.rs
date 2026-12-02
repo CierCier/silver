@@ -10019,6 +10019,43 @@ mod tests {
         assert!(check("Mode").is_empty(), "{:?}", check("Mode"));
     }
 
+    /// Methods on a bounded type parameter are typed through its bounds,
+    /// supertraits included, with the bound's arguments and bindings (#179).
+    #[test]
+    fn bound_methods_resolve_through_supertraits() {
+        let check = |body: &str| {
+            let source = format!(
+                "trait Parent<X> {{ X give(&self, X x); }}\n\
+                 trait Child<Y>: Parent<Y> {{ i64 tag(&self); }}\n\
+                 trait Pair<A, B> {{ A left(&self); B right(&self); }}\n\
+                 trait Named {{ i64 id(&self); }}\n\
+                 {body}\n"
+            );
+            let tokens = lexer::lex(&source).expect("probe should lex");
+            let (mut program, errors) = Parser::new(tokens).parse_program();
+            assert!(errors.is_empty(), "probe should parse: {errors:?}");
+            TypeChecker::resolve_type_aliases_in_program(&mut program);
+            let (errors, _) = TypeChecker::new()
+                .check_program_with_table(&program, &mut CompilerSymbolTable::new());
+            errors.into_iter().map(|error| error.message).collect::<Vec<_>>()
+        };
+        let ok = check("i64 f<T{Child<i64>}>(T t) { i64 v = t.give(5); return v + t.tag(); }");
+        assert!(ok.is_empty(), "{ok:?}");
+        let ordered = check("i64 f<T{Pair<i64, bool>}>(T t) { bool b = t.right(); return t.left(); }");
+        assert!(ordered.is_empty(), "{ordered:?}");
+        let wrong = check("i64 f<T{Child<i64>}>(T t) { bool b = true; return t.give(b); }");
+        assert!(
+            wrong.iter().any(|m| m.contains("argument to `Parent.give` expects i64, found bool")),
+            "{wrong:?}"
+        );
+        let missing = check("i64 f<T>(T t) { return t.id(); }");
+        assert!(
+            missing.iter().any(|m| m.contains("cannot call method `id` on type parameter `T`")
+                && m.contains("T{Named}")),
+            "{missing:?}"
+        );
+    }
+
     #[test]
     fn rejects_types_that_contain_themselves_by_value() {
         let cases = [
