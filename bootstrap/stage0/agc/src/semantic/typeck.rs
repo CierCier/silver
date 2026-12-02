@@ -10110,6 +10110,9 @@ mod tests {
                  trait Sink<X> {{ U echo<U>(&self, X x, U y); }}\n\
                  trait Maker {{ U make<U>(&self); }}\n\
                  trait Provider: Child<i64> {{}}\n\
+                 trait Selfish: Parent<Self> {{}}\n\
+                 trait Holder: Parent<Item> {{ type Item; }}\n\
+                 trait Filler: Holder<Item = i64> {{}}\n\
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
@@ -10139,10 +10142,13 @@ mod tests {
         assert!(merged.is_empty(), "{merged:?}");
         // The child's argument can also arrive through another bound's
         // supertrait, in either order.
-        for bounds in ["Child, Provider", "Provider, Child"] {
+        for bounds in ["Child, Provider", "Provider, Child", "Holder, Filler", "Filler, Holder"] {
             let indirect = check(&format!("i64 f<T{{{bounds}}}>(T t) {{ return t.give(5); }}"));
             assert!(indirect.is_empty(), "{bounds}: {indirect:?}");
         }
+        // `Self` in a supertrait edge is the bounded parameter.
+        let selfish = check("T f<T{Selfish}>(T t, T u) { return t.give(u); }");
+        assert!(selfish.is_empty(), "{selfish:?}");
         let uninferred = check("i64 f<T{Maker}>(T t) { i64 v = t.make(); return v; }");
         assert!(
             uninferred.iter().any(|m| m.contains("cannot infer type parameter `U` of `Maker.make`")),

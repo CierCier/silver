@@ -28,6 +28,8 @@ pub(super) struct BoundMethodSig {
 #[derive(Debug, Clone, Default)]
 pub(super) struct BoundTraitSig {
     type_params: Vec<String>,
+    /// Associated type names (`type Item;`), which a bound binds by name.
+    assoc_types: Vec<String>,
     methods: HashMap<String, BoundMethodSig>,
     super_traits: Vec<ast::TraitRef>,
 }
@@ -154,6 +156,9 @@ impl TypeChecker {
                 ..BoundTraitSig::default()
             };
             for member in &trait_item.items {
+                if let ast::TraitItemKind::AssociatedType(assoc) = member {
+                    sig.assoc_types.push(assoc.name.name.clone());
+                }
                 if let ast::TraitItemKind::Function(func) = member {
                     let params = func
                         .parameters
@@ -264,7 +269,7 @@ impl TypeChecker {
             let mut changed = false;
             let mut index = 0;
             while index < out.len() {
-                for super_bound in self.super_bounds(&out[index]) {
+                for super_bound in self.super_bounds(param, &out[index]) {
                     changed |= merge_bound(&mut out, super_bound);
                 }
                 index += 1;
@@ -277,26 +282,36 @@ impl TypeChecker {
     }
 
     /// The supertraits of `bound`, with the child's arguments and bindings
-    /// substituted into each edge (`trait Child<X>: Parent<X, Item = X>`).
-    fn super_bounds(&self, bound: &DeclaredBound) -> Vec<DeclaredBound> {
+    /// substituted into each edge (`trait Child<X>: Parent<X, Item = X>`),
+    /// and `Self` read as the bounded parameter `param`.
+    fn super_bounds(&self, param: &str, bound: &DeclaredBound) -> Vec<DeclaredBound> {
         let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) else {
             return Vec::new();
         };
         let mut mapping: HashMap<String, Type> = HashMap::default();
+        mapping.insert(
+            "Self".to_string(),
+            Type::Named {
+                path: vec![param.to_string()],
+                generics: Vec::new(),
+            },
+        );
         for (name, ty) in sig.type_params.iter().zip(&bound.generics) {
             mapping.insert(name.clone(), ty.clone());
         }
         for (name, ty) in &bound.assoc_bindings {
             mapping.insert(name.clone(), ty.clone());
         }
-        // The child's parameters it was not given yet (`T{Child}` before
-        // another bound supplies `Child<i64>`). An edge argument naming one
+        // The child's parameters and associated types it was not given yet
+        // (`T{Child}` before another bound supplies `Child<i64>` or
+        // `Child<Item = i64>`). An edge argument naming one
         // is left out rather than recorded with the child's own parameter
         // name, so `merge_bound` can fill it once the child's argument is
         // known, whatever order the bounds were written in.
         let unbound: rustc_hash::FxHashSet<String> = sig
             .type_params
             .iter()
+            .chain(&sig.assoc_types)
             .filter(|name| !mapping.contains_key(*name))
             .cloned()
             .collect();
