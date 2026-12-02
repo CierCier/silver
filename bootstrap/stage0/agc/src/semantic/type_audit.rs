@@ -22,7 +22,9 @@ pub fn untyped_expressions(program: &ast::Program) -> Vec<Untyped> {
             ast::ItemKind::Function(function) if function.generics.is_none() => {
                 audit_block(&function.body, &mut out);
             }
-            ast::ItemKind::Impl(impl_item) if impl_item.generics.is_none() => {
+            ast::ItemKind::Impl(impl_item)
+                if impl_item.generics.is_none() && impl_item.implicit_type_params.is_empty() =>
+            {
                 for member in &impl_item.items {
                     if let ast::ImplItemKind::Function(function) = member
                         && function.generics.is_none()
@@ -42,11 +44,16 @@ fn audit_block(block: &ast::Block, out: &mut Vec<Untyped>) {
 }
 
 fn audit_expression(expression: &ast::Expression, out: &mut Vec<Untyped>) {
-    if !expression.ty.is_set() {
-        out.push(Untyped {
+    match expression.ty.get() {
+        None => out.push(Untyped {
             span: expression.span,
             kind: kind_name(&expression.kind),
-        });
+        }),
+        Some(ty) if mentions_type_parameter(&ty) => out.push(Untyped {
+            span: expression.span,
+            kind: "expression typed with a type parameter",
+        }),
+        Some(_) => {}
     }
     expression.for_each_child(&mut |child| audit_expression(child, out));
 }
@@ -96,5 +103,38 @@ fn kind_name(kind: &ast::ExpressionKind) -> &'static str {
         K::EnumVariant { .. } => "enum variant",
         K::Comptime(_) => "comptime",
         K::MacroCall { .. } => "macro call",
+    }
+}
+
+/// A non-generic body should never hold a type parameter. Type parameters
+/// are not tracked here, so this flags the conventional short uppercase
+/// names (`T`, `U`, `K`, `V`, `E`); it is a report for investigation only.
+fn mentions_type_parameter(ty: &ast::Type) -> bool {
+    use ast::TypeKind as K;
+    match ty.kind.as_ref() {
+        K::Primitive(_) => false,
+        K::Named(named) => {
+            let short_param = named.path.len() == 1
+                && named.generics.is_none()
+                && named.path[0].name.len() <= 2
+                && named.path[0].name.chars().all(|c| c.is_ascii_uppercase());
+            short_param
+                || named
+                    .generics
+                    .iter()
+                    .flatten()
+                    .any(mentions_type_parameter)
+        }
+        K::Generic(_) => true,
+        K::Reference(reference) => mentions_type_parameter(&reference.inner),
+        K::Pointer(pointer) => mentions_type_parameter(&pointer.inner),
+        K::Slice(slice) => mentions_type_parameter(&slice.element_type),
+        K::Array(array) => mentions_type_parameter(&array.element_type),
+        K::Optional(inner) => mentions_type_parameter(inner),
+        K::Function(function) => {
+            function.parameters.iter().any(mentions_type_parameter)
+                || mentions_type_parameter(&function.return_type)
+        }
+        K::Tuple(items) => items.iter().any(mentions_type_parameter),
     }
 }

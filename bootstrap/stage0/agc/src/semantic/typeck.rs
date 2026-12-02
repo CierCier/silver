@@ -1311,6 +1311,46 @@ impl TypeChecker {
         ty
     }
 
+    /// Builtin macros read some operands at compile time without checking
+    /// them as values: a format string, or the type in `@size(T)`. Those
+    /// still get their type recorded (#179).
+    fn record_macro_operand_types(&mut self, args: &[ast::MacroArg]) {
+        for arg in args {
+            let ast::MacroArg::Expression(operand) = arg else {
+                continue;
+            };
+            if operand.ty.is_set() {
+                continue;
+            }
+            match operand.kind.as_ref() {
+                ast::ExpressionKind::Literal(ast::Literal::String(_)) => {
+                    set_expression_type(operand, Type::Primitive(ast::PrimitiveType::Str));
+                }
+                // `@size(T)` names a type. Inside a generic body `T` is a
+                // type parameter: record it as written, and monomorphization
+                // substitutes it like every other recorded type.
+                ast::ExpressionKind::TypeName(named) => match self.type_from_ast(named) {
+                    Type::Unknown => operand.ty.set(named.clone()),
+                    ty => set_expression_type(operand, ty),
+                },
+                ast::ExpressionKind::Identifier(name) if self.lookup_type(&name.name).is_none() => {
+                    let named = ast::Type {
+                        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+                            path: vec![name.clone()],
+                            generics: None,
+                        })),
+                        span: operand.span,
+                    };
+                    match self.type_from_ast(&named) {
+                        Type::Unknown => {}
+                        ty => set_expression_type(operand, ty),
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     /// Checks a `let` binding. `span` is the statement's span (the key of an
     /// inferred binding). The `for` loop's initializer comes here directly,
     /// so its expressions keep their resolved types (#179).
@@ -3731,7 +3771,10 @@ impl TypeChecker {
             }
             ast::ExpressionKind::MacroCall { name, args } => {
                 match crate::builtin_macros::handle_typeck(&name.name, self, expr, args) {
-                    Some(ty) => ty,
+                    Some(ty) => {
+                        self.record_macro_operand_types(args);
+                        ty
+                    }
                     None => {
                         let known_macros = [
                             "print",

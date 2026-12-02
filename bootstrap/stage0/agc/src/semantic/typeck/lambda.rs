@@ -862,7 +862,15 @@ impl TypeChecker {
                     ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
                 ) && let Some(replacement) = self.lambdas.replacements.get(&key(expression.span))
                 {
+                    // The replacement stands for the checked lambda or call,
+                    // so it keeps that expression's resolved type (#179).
+                    let checked = expression.ty.get();
                     *expression = replacement.clone();
+                    if !expression.ty.is_set()
+                        && let Some(ty) = checked
+                    {
+                        expression.ty.set(ty);
+                    }
                     changed = true;
                 }
             });
