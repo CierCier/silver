@@ -2,7 +2,8 @@
 
 A running log of design and architecture decisions in Silver (CierCier/silver).
 `#N` means an issue or PR in that repository. Entries are in date order, oldest
-first. **Only the user approves changes here:** draft an entry, show it to them,
+first. What qualifies and how to report it: [README.md](README.md).
+**Only the user approves changes here:** draft an entry, show it to them,
 and write it only after they agree. Approved entries go at the bottom with
 this template:
 

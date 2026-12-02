@@ -13,3 +13,11 @@ before/after measurements and the benchmark configuration.
 ## Remaining limits
 
 Describe unresolved behavior or follow-up work, or state that there is none.
+
+## Internal notes
+
+Apply the tests in `docs/internal/README.md` to what this change decides or
+finds. List each candidate entry for `docs/internal/architecture-decisions.md`
+or `docs/internal/major-problems.md` with the test it passes (A1-A6 or P1-P6),
+marked "proposed" or "approved by the user". Entries are written only after the
+user approves them. If nothing qualifies, write "none".

@@ -17,11 +17,26 @@ over the historical preferences summarized here.
    and [docs/internal/major-problems.md](docs/internal/major-problems.md) before
    design or compiler work. They record why things are the way they are and which
    problems are known or still open; check them before re-proposing a rejected
-   design or re-investigating a known bug.
-7. When a change makes an architecture decision or hits a major problem, draft an
-   entry using the template at the top of the matching file and show it to the
-   user. **Never write to these files without the user's explicit approval of
-   that entry.** Once approved, add it in the same PR as the change.
+   design or re-investigating a known bug. See "Internal notes" below before
+   writing to them.
+
+## Internal notes: user approval required
+
+[docs/internal/README.md](docs/internal/README.md) is the full rule. In short:
+
+- **Never write to `docs/internal/architecture-decisions.md` or
+  `docs/internal/major-problems.md` without the user's explicit approval of
+  that exact entry.** This covers new entries, status updates, corrections and
+  "Superseded by" marks. Approving a PR or other work does not approve an entry.
+- Apply the inclusion and exclusion tests in the README (A1 to A6 and X1 to X4
+  for decisions, P1 to P6 and Y1 to Y4 for problems) to everything a change
+  decides or finds. If unsure, report it as a candidate; never drop it silently.
+- Report every candidate to the user as soon as it qualifies: the target file,
+  the drafted entry, the test it passes, and the evidence the README requires
+  (source, verified claims, reproducer, "unknown" instead of guesses).
+- List candidates under "Internal notes" in the PR description, marked
+  "proposed" or "approved", or write "Internal notes: none" after applying the
+  tests. Approved entries go in the same PR as the change.
 
 ## How to work
 

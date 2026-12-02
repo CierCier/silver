@@ -3,7 +3,8 @@
 A running log of major problems hit while developing Silver (CierCier/silver):
 bugs that cost real time, surprising root causes, and tooling or process
 blockers. `#N` means an issue or PR in that repository. Entries are in date
-order, oldest first. **Only the user approves changes here:** draft an entry,
+order, oldest first. What qualifies and how to report it: [README.md](README.md).
+**Only the user approves changes here:** draft an entry,
 show it to them, and write it only after they agree. Approved entries go at the
 bottom with this template:
 
