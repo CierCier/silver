@@ -16,7 +16,7 @@ is no garbage collector.
 [![Greptile: The War on Bugs](https://www.greptile.com/badge.svg)](https://www.greptile.com/?utm_source=oss_badge&utm_medium=readme&utm_campaign=greptile_for_open_source)
 [![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/CierCier/silver?utm_source=oss&utm_medium=github&utm_campaign=CierCier%2Fsilver&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai)
 
-> **Status: v0.3.0, pre-1.0.** The language and standard library still change.
+> **Status: v0.3.1, pre-1.0.** The language and standard library still change.
 > Read [How Silver compares](#how-silver-compares) and
 > [Pros and cons](#pros-and-cons) before you pick it for real work.
 

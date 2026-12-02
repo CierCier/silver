@@ -1,6 +1,6 @@
 # Driver-only Silver package. Reusable compiler code lives in ../../libs/agc.
 name = "agc-bin"
-version = "0.3.0"
+version = "0.3.1"
 
 [bin."agc"]
 entry = "src/main.ag"

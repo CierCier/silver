@@ -36,7 +36,7 @@ let
 in
 rustPlatform.buildRustPackage {
   pname = "silver";
-  version = "0.3.0";
+  version = "0.3.1";
 
   src = fs.toSource {
     root = ../.;
@@ -101,7 +101,7 @@ rustPlatform.buildRustPackage {
   passthru.rustflags = rustflags;
 
   # Ensure reproducible build without git repository in sandbox
-  GIT_DESCRIBE = "0.3.0";
+  GIT_DESCRIBE = "0.3.1";
   GIT_SHA = "nix";
   GIT_DIRTY = "0";
 
