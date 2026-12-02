@@ -9548,12 +9548,21 @@ fn populate_expression_for_in_types(
     resolved_iter_types: &HashMap<(u32, usize, usize), Box<ast::Type>>,
 ) {
     match expr.kind.as_mut() {
-        ast::ExpressionKind::ForIn { iterator_type, .. } => {
+        ast::ExpressionKind::ForIn {
+            iterator_type,
+            iterable,
+            body,
+            ..
+        } => {
             if let Some(iter_ty) =
                 resolved_iter_types.get(&(expr.span.file, expr.span.start, expr.span.end))
             {
                 *iterator_type = Some(iter_ty.clone());
             }
+            // A for-in nested in the iterable or the body needs its own
+            // iterator type too (#172).
+            populate_expression_for_in_types(iterable, resolved_iter_types);
+            populate_block_for_in_types(body, resolved_iter_types);
         }
         ast::ExpressionKind::Block(block) => {
             populate_block_for_in_types(block, resolved_iter_types);
@@ -9685,6 +9694,18 @@ fn populate_expression_for_in_types(
                     populate_expression_for_in_types(expr, resolved_iter_types);
                 }
             }
+        }
+        ast::ExpressionKind::Lambda { body, .. } => {
+            populate_block_for_in_types(body, resolved_iter_types);
+        }
+        ast::ExpressionKind::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => {
+            populate_expression_for_in_types(condition, resolved_iter_types);
+            populate_expression_for_in_types(then_expr, resolved_iter_types);
+            populate_expression_for_in_types(else_expr, resolved_iter_types);
         }
         _ => {}
     }

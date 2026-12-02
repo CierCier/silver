@@ -690,10 +690,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let iter_llvm_ty = iterator_val.get_type();
 
-                // Use the typeck-resolved iterator type (carries generics), or infer from LLVM value
-                let iter_ast_ty = iterator_type
-                    .cloned()
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&iterator_val, span));
+                // The iterator type must come from type checking. Guessing it
+                // from the LLVM value is unsound: every `SliceIter<T>` lowers to
+                // the same struct, so a `SliceIter<u8>` would be read as
+                // `SliceIter<i64>` (#172).
+                let Some(iter_ast_ty) = iterator_type.cloned() else {
+                    return Err(CodegenError::with_span(
+                        "internal compiler error: this for-in loop reached code generation \
+                         without the iterator type resolved by type checking, so its element \
+                         type is unknown; the pass that copies resolved iterator types onto \
+                         the AST (`populate_for_in_iterator_types`) did not visit it",
+                        *span,
+                    ));
+                };
                 let iter_ptr = self.create_entry_alloca(function, iter_name, iter_llvm_ty)?;
                 self.store_value(iter_ptr, iterator_val)
                     .map_err(|e| CodegenError::new(format!("failed to store iterator: {e}")))?;
@@ -810,8 +819,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .extract_field(opt_sv, 1, &binding.name)
                     .map_err(|e| CodegenError::new(format!("failed to extract thing: {e}")))?;
 
-                let ast_ty = found_ast_ty
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&thing_loaded, span));
+                let Some(ast_ty) = found_ast_ty else {
+                    return Err(CodegenError::with_span(
+                        format!(
+                            "internal compiler error: cannot find the item type of this for-in \
+                             loop: no `next()` returning `Optional<T>` was found for iterator \
+                             type `{}`",
+                            crate::types::Type::from_ast(&iter_ast_ty)
+                        ),
+                        *span,
+                    ));
+                };
                 let debug_ty = ast_ty.clone();
                 let var_ptr =
                     self.create_entry_alloca(function, &binding.name, thing_loaded.get_type())?;

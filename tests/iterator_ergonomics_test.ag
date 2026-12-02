@@ -6,11 +6,14 @@
 // 2. Borrowed container iteration: `for x in &vec` preserves underlying vector.
 // 3. Early break and continue in iterator loops.
 // 4. Nested iterator loops, string element iteration, and empty collections.
+// 5. Nested for-in over borrowed u8 slices keeps the element width (#172).
 // compile_flags: --no-cache --leak-check
 
 import std.test;
 import std.mem.vec;
 import std.string;
+import std.slice;
+import std.iter;
 
 // Tier 1: Non-consuming iteration with vec.iter()
 void test_tier1_vec_iter_non_consuming() {
@@ -198,10 +201,87 @@ void test_tier4_nested_and_boundaries() {
     cols.drop();
 }
 
+// Tier 5: a for-in nested in another for-in's body gets its element type
+// from the type checker, not from the LLVM shape of its iterator (#172).
+// Every `SliceIter<T>` lowers to the same struct, so the old fallback read
+// the bytes of a `Slice<u8>` as 8-byte integers.
+void test_tier5_line_slice_bytes() {
+    test_start("tier5: for c in line.iter() inside for line in text.line_slices()");
+    String text = String.from_str("roygbv\nab\r\ncd");
+    i64 lines = 0;
+    i64 total = 0;
+    i64 first_sum = 0;
+    for line in text.line_slices() {
+        i64 width = line.len;
+        i64 sum = 0;
+        i64 count = 0;
+        for c in line.iter() {
+            sum += (i64)c;
+            count += 1;
+        }
+        i64 direct = 0;
+        for c in line {
+            direct += (i64)c;
+        }
+        assert_eq_i64(sum, direct, "for c in line matches line.iter()");
+        assert_eq_i64(width, count, "one item per byte");
+        if (lines == 0) {
+            first_sum = sum;
+        }
+        total += count;
+        lines += 1;
+    }
+    assert_eq_i64(3, lines, "three lines");
+    assert_eq_i64(665, first_sum, "bytes of roygbv sum to 665");
+    assert_eq_i64(10, total, "10 bytes without newlines or carriage return");
+    text.drop();
+}
+
+void test_tier5_u8_slice_in_range_loop() {
+    test_start("tier5: for b in slice.iter() inside for i in range");
+    Vec<u8> bytes = Vec<u8>.new();
+    bytes.push((u8)1);
+    bytes.push((u8)2);
+    bytes.push((u8)250);
+    i64 total = 0;
+    for _round in 0..3 {
+        Slice<u8> view = bytes.as_slice();
+        for b in view.iter() {
+            total += (i64)b;
+        }
+    }
+    assert_eq_i64(759, total, "3 rounds of 1 + 2 + 250");
+    bytes.drop();
+}
+
+void test_tier5_for_in_inside_if_inside_for_in() {
+    test_start("tier5: for-in inside an if inside a for-in");
+    Vec<i32> outer = Vec<i32>.new();
+    outer.push(1);
+    outer.push(2);
+    Vec<u8> inner = Vec<u8>.new();
+    inner.push((u8)7);
+    inner.push((u8)8);
+    i64 total = 0;
+    for x in outer.iter() {
+        if (x == 2) {
+            for b in inner.as_slice().iter() {
+                total += (i64)b;
+            }
+        }
+    }
+    assert_eq_i64(15, total, "inner loop runs once with u8 items");
+    outer.drop();
+    inner.drop();
+}
+
 i32 main() {
     test_tier1_vec_iter_non_consuming();
     test_tier2_borrowed_vec_iteration();
     test_tier3_break_and_continue();
     test_tier4_nested_and_boundaries();
+    test_tier5_line_slice_bytes();
+    test_tier5_u8_slice_in_range_loop();
+    test_tier5_for_in_inside_if_inside_for_in();
     return done();
 }
