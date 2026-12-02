@@ -2714,7 +2714,7 @@ impl TypeChecker {
                                     expr.span,
                                 );
                             }
-                            record_contextual_literal_types(arguments, params);
+                            record_contextual_literal_types(arguments, params, None);
                             for (i, (param_ty, arg_ty)) in
                                 params.iter().zip(arg_types.iter()).enumerate()
                             {
@@ -4154,7 +4154,7 @@ impl TypeChecker {
                 return_type: Box::new(result.clone()),
             },
         );
-        record_contextual_literal_types(arguments, &params);
+        record_contextual_literal_types(arguments, &params, None);
         if arguments.len() != params.len() {
             self.error(
                 format!(
@@ -4525,7 +4525,14 @@ impl TypeChecker {
                 return_type: Box::new(return_type.clone()),
             },
         );
-        record_contextual_literal_types(arguments, &parameters);
+        let variadic_element = candidate
+            .source
+            .parameters
+            .iter()
+            .any(|p| p.is_variadic)
+            .then(|| parameters.last())
+            .flatten();
+        record_contextual_literal_types(arguments, &parameters, variadic_element);
         if !self.lambdas.frames.is_empty() {
             // Trailing variadic arguments all take the variadic element type.
             let variadic = candidate
@@ -5220,7 +5227,14 @@ impl TypeChecker {
                     self.substitute_type(&self.substitute_self_type(parameter, receiver_ty), mapping)
                 })
                 .collect();
-            record_contextual_literal_types(arguments, &parameters);
+            let variadic_element = candidate
+                .source_method
+                .parameters
+                .iter()
+                .any(|p| p.is_variadic)
+                .then(|| parameters.last())
+                .flatten();
+            record_contextual_literal_types(arguments, &parameters, variadic_element);
         }
         if !self.lambdas.frames.is_empty() {
             let offset = usize::from(style == MethodCallStyle::Instance);
@@ -5637,7 +5651,12 @@ impl TypeChecker {
     /// and generic-parameter resolution sees the literal's intrinsic type.
     fn check_expr_with_literal_naturals(&mut self, expr: &ast::Expression) -> Type {
         if let Some(value) = Self::literal_integer_value(expr) {
-            return Type::Primitive(Self::literal_natural_type(value));
+            let natural = Type::Primitive(Self::literal_natural_type(value));
+            // Recorded now so a literal with no parameter to type it (a C
+            // variadic argument) still carries its type (#179). A fixed or
+            // typed-variadic parameter overrides this after resolution.
+            record_literal_type(expr, &natural);
+            return natural;
         }
         self.check_expr(expr, None)
     }
@@ -9906,11 +9925,18 @@ fn set_expression_type(expression: &ast::Expression, ty: Type) {
 
 /// A literal argument takes its type from the parameter it is passed to,
 /// which overload resolution only knows after checking the arguments.
-/// Arguments past the fixed parameters (C variadics) keep the types their
-/// own checks recorded.
-fn record_contextual_literal_types(arguments: &[ast::Expression], parameters: &[Type]) {
-    for (argument, parameter) in arguments.iter().zip(parameters) {
-        record_literal_type(argument, parameter);
+/// Arguments past the fixed parameters take the typed-variadic element type
+/// when there is one; C variadic arguments keep the natural types their own
+/// checks recorded.
+fn record_contextual_literal_types(
+    arguments: &[ast::Expression],
+    parameters: &[Type],
+    variadic: Option<&Type>,
+) {
+    for (index, argument) in arguments.iter().enumerate() {
+        if let Some(parameter) = parameters.get(index).or(variadic) {
+            record_literal_type(argument, parameter);
+        }
     }
 }
 
@@ -9967,6 +9993,54 @@ mod tests {
         let (errors, _) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
         errors.into_iter().map(|error| error.message).collect()
+    }
+
+    /// Literal arguments past the fixed parameters still get a type: the
+    /// typed-variadic element type, or the natural width for a C variadic
+    /// (#179).
+    #[test]
+    fn variadic_literal_arguments_record_their_types() {
+        let source = "extern \"C\" { i32 printf(str format, ...); }\n\
+             i64 total(i64 first, i64... rest) { return first; }\n\
+             i32 main() {\n\
+             printf(\"%d %lld\", 7, 5000000000);\n\
+             total(1, 2, 3);\n\
+             return 0;\n}\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, _) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(errors.is_empty(), "{:?}", errors.iter().map(|e| &e.message).collect::<Vec<_>>());
+        let mut literals = Vec::new();
+        for item in &program.items {
+            if let crate::parser::ast::ItemKind::Function(function) = &item.kind
+                && function.name.name == "main"
+            {
+                function.body.for_each_expression(&mut |expression| {
+                    collect_integer_literals(expression, &mut literals);
+                });
+            }
+        }
+        // `7` and `5000000000` at natural width, `1, 2, 3` as i64, `return 0` as i32.
+        let expected = ["i32", "i64", "i64", "i64", "i64", "i32"];
+        assert_eq!(literals.len(), expected.len(), "{literals:?}");
+        for ((value, ty), want) in literals.iter().zip(expected) {
+            assert_eq!(ty.as_deref(), Some(want), "literal {value}");
+        }
+    }
+
+    fn collect_integer_literals(
+        expression: &crate::parser::ast::Expression,
+        out: &mut Vec<(i128, Option<String>)>,
+    ) {
+        use crate::parser::ast::{ExpressionKind, Literal};
+        if let ExpressionKind::Literal(Literal::Integer(value)) = expression.kind.as_ref() {
+            let ty = expression.ty.get().map(|ty| crate::types::Type::from_ast(&ty).to_string());
+            out.push((*value, ty));
+        }
+        expression.for_each_child(&mut |child| collect_integer_literals(child, out));
     }
 
     /// An overload whose bound fails is skipped for one that fits; the bound

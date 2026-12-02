@@ -441,7 +441,7 @@ impl TypeChecker {
                         });
                     }
                 }
-                record_contextual_literal_types(arguments, &params);
+                record_contextual_literal_types(arguments, &params, None);
                 let ret = self.substitute_type(&method_sig.return_type, &mapping);
                 if inferred.is_empty() { ret } else { self.substitute_type(&ret, &inferred) }
             }
