@@ -620,14 +620,16 @@ Vec<String> generic_arguments(str text, str name) {
         i += 1;
     }
     if (open < 0) { return move out; }
-    i64 depth = 0; i64 start = open + 1; i = open;
+    i64 depth = 0; i64 braces = 0; i64 start = open + 1; i = open;
     while (i < length) {
         u8 c = source.data[i];
         if (c == (u8)'<') { depth += 1; }
+        else if (c == (u8)'{') { braces += 1; }
+        else if (c == (u8)'}') { braces -= 1; }
         else if (c == (u8)'>') {
             depth -= 1;
             if (depth == 0) { String last = source.substr(start, i - start); out.push(last.trim()); return move out; }
-        } else if (c == (u8)',' && depth == 1) {
+        } else if (c == (u8)',' && depth == 1 && braces == 0) {
             String item = source.substr(start, i - start); out.push(item.trim()); start = i + 1;
         }
         i += 1;
@@ -663,7 +665,7 @@ String substitute_receiver(TypeText* receiver, SymbolTarget target, str text) {
     Vec<String> declared = generic_arguments(declaration.signature.to_str(), declaration.name.to_str());
     Vec<String> arguments = generic_arguments(receiver.text.to_str(), member.owner.to_str());
     if (declared.len() == 0 || declared.len() != arguments.len()) { return String.from_str(text); }
-    // Bounds such as `T: Display` name the parameter first.
+    // A bound set such as `T{Display}` names the parameter first.
     Vec<String> parameters = Vec<String>.new(); i64 i = 0;
     while (i < declared.len()) { parameters.push(ide_owner_name(declared.get_ptr(i).to_str())); i += 1; }
     return substitute_type_names(text, &parameters, &arguments);
