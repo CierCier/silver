@@ -4,7 +4,7 @@
 // methods a bound inherits from its supertraits and bounds written in a
 // `where` clause (#179).
 trait Parent<X> { X give(&self, X x); }
-trait Child<Y>: Parent<Y> { i64 tag(&self); }
+trait Child<Y> = Parent<Y> { i64 tag(&self); }
 trait Named { i64 id(&self); }
 struct S { i64 n; }
 impl Parent<i64> for S { i64 give(&self, i64 x) { return x + self.n; } }

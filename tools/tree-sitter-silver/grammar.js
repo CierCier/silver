@@ -172,9 +172,15 @@ module.exports = grammar({
       'trait',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
-      optional(seq(':', field('bounds', alias($._supertraits, $.type_bounds)))),
-      optional($.where_clause),
-      field('body', $.member_list),
+      choice(
+        seq(
+          optional(seq('=', field('bounds', alias($._supertraits, $.type_bounds)))),
+          optional($.where_clause),
+          field('body', $.member_list),
+        ),
+        // `trait X = A + B;`: an alias with no body.
+        seq('=', field('bounds', alias($._supertraits, $.type_bounds)), optional($.where_clause), ';'),
+      ),
     ),
 
     impl_block: $ => seq(

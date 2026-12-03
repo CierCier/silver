@@ -240,9 +240,30 @@ bool bound_sets_mentioned(TokenStream* stream) {
     return false;
 }
 
+/// Reports the old supertrait spelling `trait X: A` (or `trait X<T>: A`);
+/// supertraits are written `trait X = A + B`.
+void bound_check_supertrait_colons(Vec<Token>* tokens, DiagnosticBag* diagnostics) {
+    i64 i = 0;
+    while (i < tokens.len()) {
+        if (sugar_is(tokens, i, TokenKind.Trait)) {
+            i64 name = sugar_next(tokens, i);
+            i64 after = sugar_next(tokens, name);
+            if (sugar_is(tokens, name, TokenKind.Identifier) && sugar_is(tokens, after, TokenKind.Less)) {
+                i64 close = bound_list_close(tokens, after);
+                after = close > after ? sugar_next(tokens, close) : -1;
+            }
+            if (sugar_is(tokens, name, TokenKind.Identifier) && sugar_is(tokens, after, TokenKind.Colon)) {
+                diagnostics.error(tokens.get_ptr(after).span, String.from_str(supertrait_colon()));
+            }
+        }
+        i += 1;
+    }
+}
+
 /// Rewrites bound sets in `stream` to the internal `T: A + B` shape before
 /// parsing, reporting the old `T: A` spelling to `diagnostics`.
 void desugar_bound_sets(TokenStream* stream, DiagnosticBag* diagnostics) {
+    bound_check_supertrait_colons(&stream.tokens, diagnostics);
     if (!bound_sets_mentioned(stream)) { return; }
     Vec<Token>* tokens = &stream.tokens;
     Vec<Token> rewritten = Vec<Token>.new();

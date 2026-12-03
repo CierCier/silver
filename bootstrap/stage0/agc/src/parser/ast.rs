@@ -164,6 +164,9 @@ pub struct TraitItem {
     pub generics: Option<Generics>,
     pub super_traits: Vec<TraitBound>,
     pub items: Vec<TraitItemKind>,
+    /// `trait X = A + B;`: implemented by every type that implements all
+    /// of `super_traits`, and never implemented directly.
+    pub is_alias: bool,
 }
 
 /// Implementation block

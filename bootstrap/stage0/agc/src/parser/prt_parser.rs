@@ -840,7 +840,15 @@ impl PRT_Parser {
             | ItemProduction::Trait
             | ItemProduction::Impl
             | ItemProduction::Macro => {
-                let Some(body_open) = Self::header_body_open(tokens, item_start, tokens.len())
+                let body_open = Self::header_body_open(tokens, item_start, tokens.len());
+                // A trait alias (`trait X = A + B;`) ends at its `;`.
+                if matches!(production, ItemProduction::Trait)
+                    && let Some(semi) = (item_start..body_open.unwrap_or(tokens.len()))
+                        .find(|&idx| matches!(tokens[idx].kind, Token::Semicolon))
+                {
+                    return Ok(Some(semi + 1));
+                }
+                let Some(body_open) = body_open
                 else {
                     return Err(ParseError::InvalidSyntax {
                         message: "expected item body".to_string(),
@@ -4390,27 +4398,34 @@ impl PRT_Parser {
         }
 
         let mut super_traits = Vec::new();
+        // Supertraits are written `trait X = A + B { ... }`; the old
+        // `trait X: A` spelling gets a diagnostic that names the new one.
         if cursor < end && matches!(tokens[cursor].kind, Token::Colon) {
+            return Err(ParseError::InvalidSyntax {
+                message: "supertraits are written `trait X = A + B`, not `trait X: A`".to_string(),
+                span: tokens[cursor].span,
+            });
+        }
+        if cursor < end && matches!(tokens[cursor].kind, Token::Assign) {
             cursor += 1;
             loop {
                 let bound_start = cursor;
                 let mut bound_end = cursor;
-                // Supertraits are joined with `+` (`trait X: A + B`), as
-                // stage1 and the grammar spell them; `,` is still accepted.
                 let mut angle = 0usize;
                 while bound_end < end {
                     match tokens[bound_end].kind {
                         Token::Less => angle += 1,
                         Token::Greater => angle = angle.saturating_sub(1),
-                        Token::Plus | Token::Comma if angle == 0 => break,
-                        Token::LeftBrace => break,
+                        Token::Plus if angle == 0 => break,
+                        Token::LeftBrace | Token::Semicolon => break,
+                        Token::Identifier(ref word) if angle == 0 && word == "where" => break,
                         _ => {}
                     }
                     bound_end += 1;
                 }
                 if bound_start == bound_end {
                     return Err(ParseError::InvalidSyntax {
-                        message: "expected super trait after ':'".to_string(),
+                        message: "expected a supertrait after `=` in `trait X = A + B`".to_string(),
                         span: tokens[cursor.min(end - 1)].span,
                     });
                 }
@@ -4420,7 +4435,7 @@ impl PRT_Parser {
                     is_optional: false,
                 });
                 cursor = bound_end;
-                if cursor < end && matches!(tokens[cursor].kind, Token::Comma | Token::Plus) {
+                if cursor < end && matches!(tokens[cursor].kind, Token::Plus) {
                     cursor += 1;
                     continue;
                 }
@@ -4432,6 +4447,27 @@ impl PRT_Parser {
             self.parse_where_clause_prefix(tokens, cursor, end)?;
         cursor = next_after_where;
         generics = self.merge_generics_where(generics, where_clause);
+
+        // `trait X = A + B;` is an alias: no items of its own, and every
+        // type that implements all of its supertraits implements it.
+        if cursor < end && matches!(tokens[cursor].kind, Token::Semicolon) {
+            if super_traits.is_empty() {
+                return Err(ParseError::InvalidSyntax {
+                    message: "a trait without a body is an alias and needs its traits: `trait X = A + B;`".to_string(),
+                    span: tokens[cursor].span,
+                });
+            }
+            return Ok(ast::TraitItem {
+                name: ast::Identifier {
+                    name: trait_name.to_string(),
+                    span: name_token.span,
+                },
+                generics,
+                super_traits,
+                items: Vec::new(),
+                is_alias: true,
+            });
+        }
 
         if cursor >= end || !matches!(tokens[cursor].kind, Token::LeftBrace) {
             return Err(ParseError::InvalidSyntax {
@@ -4497,6 +4533,7 @@ impl PRT_Parser {
             generics,
             super_traits,
             items,
+            is_alias: false,
         })
     }
 
@@ -6679,6 +6716,7 @@ mod tests {
             ("struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n", 3),
             ("struct S<'a, 'b> where 'a: 'b { i64 n; }\nstruct Next { i64 m; }\n", 2),
             ("trait A { i64 id(&self); }\ni64 f<'a, T>(&'a T t) where &'a T{A} { return 0; }\nstruct Next { i64 m; }\n", 3),
+            ("trait A { i64 a(&self); }\ntrait B = A;\nstruct Next { i64 m; }\n", 3),
             ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
         ] {
             let tokens = lexer::lex(source).expect("probe should lex");
@@ -6686,5 +6724,16 @@ mod tests {
             assert!(errors.is_empty(), "{source}: {errors:?}");
             assert_eq!(program.items.len(), items, "{source}");
         }
+    }
+
+    /// Supertraits follow `=`; the old `:` spelling names the new one (#179).
+    #[test]
+    fn supertraits_use_equals() {
+        let tokens = lexer::lex("trait A { i64 a(&self); }\ntrait B: A { }\n").expect("lex");
+        let (_, errors) = Parser::new(tokens).parse_program();
+        assert!(
+            errors.iter().any(|e| format!("{e:?}").contains("supertraits are written `trait X = A + B`")),
+            "{errors:?}"
+        );
     }
 }

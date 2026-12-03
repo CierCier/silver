@@ -566,3 +566,37 @@ Z zip<O{Iterator<Item = T>}, T>(O other) {
         (type_identifier)
         (identifier)))
     (block)))
+
+================================================================================
+Supertraits and trait aliases
+================================================================================
+
+trait Person<X> = Named + Pair<X> { void greet(&self); }
+trait Both = A + B;
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (trait_definition
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)))
+    (type_bounds
+      (type_identifier)
+      (generic_type
+        (type_identifier)
+        (type_arguments
+          (type_identifier))))
+    (member_list
+      (function_definition
+        (primitive_type)
+        (identifier)
+        (parameters
+          (self_parameter
+            (self))))))
+  (trait_definition
+    (identifier)
+    (type_bounds
+      (type_identifier)
+      (type_identifier))))

@@ -6593,6 +6593,13 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                 }
                 if (!function_ok) { ok = false; }
             } else if (item.kind == NodeKind.Impl) {
+                SyntaxNode* trait_name = bound_impl_trait_name(item);
+                SyntaxNode* trait_item = trait_name == (SyntaxNode*)0 ? (SyntaxNode*)0
+                    : find_item_by_name(tree.root, NodeKind.Trait, trait_name.text);
+                if (trait_item != (SyntaxNode*)0 && bound_trait_is_alias(trait_item)) {
+                    diagnostics.error(trait_name.span, trait_alias_impl(trait_name.text));
+                    ok = false;
+                }
                 typecheck_impl_methods(pool, symbols, tree.root, item, cfg, diagnostics, &ok);
             }
         }

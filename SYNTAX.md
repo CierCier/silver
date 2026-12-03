@@ -523,6 +523,25 @@ trait Iterator<Self> {
 
 > **Note**: `Self` is a keyword referencing the implementing type in trait and method declarations.
 
+A trait can require other traits, its supertraits, written after `=` and
+joined with `+`. A type parameter bounded by the trait can call the
+supertraits' methods too:
+
+```silver
+trait Named { str name(&self); }
+trait Aged { i64 age(&self); }
+trait Person = Named + Aged {
+    bool adult(&self);
+}
+
+str label<T{Person}>(&T p) {
+    return p.adult() ? p.name() : "minor";   // `name` comes from `Named`
+}
+```
+
+`trait X: A` is the old spelling and is rejected with a message naming
+`trait X = A`.
+
 A default method body is copied into each impl that does not define the
 method, with `Self`, the trait's type parameters and its associated types
 spelled as the impl's. A default may be generic and may bound the trait's
@@ -534,20 +553,20 @@ trait Iterator {
     type Item;
     Optional<Item> next(*self);
     MapIter<Self, Item, Out> map<Out>(self, Out(Item) f) { ... }
-    Item sum(self) where Item: Numeric { ... }   // only numeric items
+    Item sum(self) where Item{Numeric} { ... }   // only numeric items
 }
 ```
 
 An impl whose associated type is one of its own type parameters receives
 the method, and each instance is checked when it is used.
 
-A bound may also fix a trait's associated type, `Other: Iterator<Item = T>`.
+A bound may also fix a trait's associated type, `Other{Iterator<Item = T>}`.
 When `T` is one of the method's own type parameters and appears nowhere in
 the arguments, it is inferred from the impl the argument's type has, which is
 how `zip` learns the other iterator's item type:
 
 ```silver
-ZipIter<Self, Other, Item, OtherItem> zip<Other: Iterator<Item = OtherItem>, OtherItem>(self, Other other) { ... }
+ZipIter<Self, Other, Item, OtherItem> zip<Other{Iterator<Item = OtherItem>}, OtherItem>(self, Other other) { ... }
 
 for z in numbers.iter().zip(names.iter()) { ... }   // OtherItem is the names' item type
 ```

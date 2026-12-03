@@ -974,6 +974,19 @@ String c_function_value_unsupported() {
 
 /// Diagnostic text: "trait bounds are written as a set: `T{Trait}` or
 /// `T{A, B}`, not `T: Trait`".
+/// Diagnostic text for an impl of a trait alias.
+String trait_alias_impl(str name) {
+    String out = String.from_str("`");
+    out.push_str(name);
+    out.push_str("` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits");
+    return out;
+}
+
+/// Diagnostic text for the old supertrait spelling `trait X: A`.
+str supertrait_colon() {
+    return "supertraits are written `trait X = A + B`, not `trait X: A`";
+}
+
 str bound_set_colon() {
     return "trait bounds are written as a set: `T{Trait}` or `T{A, B}`, not `T: Trait`";
 }

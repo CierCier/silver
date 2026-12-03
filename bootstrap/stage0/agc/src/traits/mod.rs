@@ -27,6 +27,8 @@ struct TraitDef {
     super_traits: Vec<String>,
     type_params: Vec<String>,
     type_param_bounds: HashMap<String, Vec<ast::TraitBound>>,
+    /// `trait X = A + B;`: implemented through its traits, never directly.
+    is_alias: bool,
     span: Span,
 }
 
@@ -100,6 +102,7 @@ impl TraitRegistry {
                 super_traits: Vec::new(),
                 type_params: Vec::new(),
                 type_param_bounds: HashMap::default(),
+                is_alias: trait_item.is_alias,
                 span: trait_item.name.span,
             };
 
@@ -281,6 +284,16 @@ impl TraitRegistry {
                     continue;
                 }
             };
+            if trait_def.is_alias {
+                errors.push(TraitError {
+                    message: format!(
+                        "`{}` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits",
+                        trait_def.name
+                    ),
+                    span: trait_ref.span,
+                });
+                continue;
+            }
 
             let self_key = type_key(&Type::from_ast(&impl_item.self_type));
             let args = trait_ref
@@ -964,6 +977,14 @@ fn contains_impl_generic(ty: &Type, impl_generics: &HashSet<String>) -> bool {
 
 impl TraitRegistry {
     fn has_impl(&self, trait_name: &str, self_key: &str, program: &ast::Program) -> bool {
+        if let Some(def) = self.traits.get(trait_name)
+            && def.is_alias
+        {
+            return def
+                .super_traits
+                .iter()
+                .all(|name| self.has_impl(name, self_key, program));
+        }
         for item in &program.items {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
                 continue;

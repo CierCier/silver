@@ -205,6 +205,9 @@ pub struct TypeChecker {
     /// Default type arguments for local aggregate definitions.
     generic_defaults: HashMap<String, Vec<Option<ast::Type>>>,
     source_trait_impls: HashMap<String, Vec<TraitImpl>>,
+    /// Trait aliases (`trait X<P> = A<P> + B;`): their type parameters and
+    /// the traits a type must implement to implement the alias.
+    trait_aliases: HashMap<String, (Vec<String>, Vec<ast::TraitRef>)>,
     /// Base type names that implement Drop (from `impl Drop<X>` — including
     /// generic impls like `impl<T> Drop<Vec<T>>`), used to require explicit
     /// `move` when an owned payload enters an enum.
@@ -1000,6 +1003,29 @@ impl TypeChecker {
 
     fn collect_trait_impls(&mut self, program: &ast::Program) {
         for item in &program.items {
+            let ast::ItemKind::Trait(trait_item) = &item.kind else {
+                continue;
+            };
+            if trait_item.is_alias {
+                let params = trait_item
+                    .generics
+                    .iter()
+                    .flat_map(|generics| &generics.params)
+                    .filter_map(|param| match param {
+                        ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let supers = trait_item
+                    .super_traits
+                    .iter()
+                    .map(|bound| bound.trait_ref.clone())
+                    .collect();
+                self.trait_aliases
+                    .insert(trait_item.name.name.clone(), (params, supers));
+            }
+        }
+        for item in &program.items {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
                 continue;
             };
@@ -1017,6 +1043,10 @@ impl TypeChecker {
             .map(|id| id.name.clone())
             .unwrap_or_default();
         if name.is_empty() {
+            return;
+        }
+        // An impl of a trait alias is reported by the trait checker.
+        if self.trait_aliases.contains_key(&name) {
             return;
         }
         let self_ty = Type::from_ast(&impl_item.self_type);
@@ -5856,6 +5886,14 @@ impl TypeChecker {
                 if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
                     self.error(msg::bound_requires_copy(&bounded), span);
                     ok = false;
+                } else if !has_impl && let Some(missing) = self.alias_missing_trait(&trait_name, &bounded, &args) {
+                    self.error(
+                        format!(
+                            "{bounded} does not implement `{missing}`, which trait alias `{trait_name}` requires"
+                        ),
+                        span,
+                    );
+                    ok = false;
                 } else if !has_impl {
                     self.error(
                         format!("missing impl for bound '{}' on {:?}", trait_name, bounded),
@@ -6726,12 +6764,56 @@ impl TypeChecker {
         }
     }
 
+    /// The first trait of alias `trait_name` (with its arguments) that `ty`
+    /// lacks, or None when `trait_name` is not an alias.
+    fn alias_missing_trait(&self, trait_name: &str, ty: &Type, args: &[Type]) -> Option<String> {
+        let (params, supers) = self.trait_aliases.get(trait_name)?;
+        let mapping: HashMap<String, Type> =
+            params.iter().cloned().zip(args.iter().cloned()).collect();
+        supers.iter().find_map(|super_ref| {
+            let name = super_ref.path.last()?;
+            let super_args: Vec<Type> = super_ref
+                .generics
+                .as_deref()
+                .unwrap_or_default()
+                .iter()
+                .map(|arg| Type::from_ast(arg).substitute(&mapping))
+                .collect();
+            if self.has_trait_impl(&name.name, ty, &super_args, 1) {
+                return None;
+            }
+            Some(if super_args.is_empty() {
+                name.name.clone()
+            } else {
+                let args: Vec<String> = super_args.iter().map(ToString::to_string).collect();
+                format!("{}<{}>", name.name, args.join(", "))
+            })
+        })
+    }
+
     fn has_trait_impl(&self, trait_name: &str, ty: &Type, args: &[Type], depth: usize) -> bool {
         if depth >= MAX_TYPE_CHECK_DEPTH {
             return false;
         }
         if trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
             return self.type_is_copy(ty);
+        }
+        if let Some((params, supers)) = self.trait_aliases.get(trait_name) {
+            let mapping: HashMap<String, Type> =
+                params.iter().cloned().zip(args.iter().cloned()).collect();
+            return supers.iter().all(|super_ref| {
+                let Some(name) = super_ref.path.last() else {
+                    return false;
+                };
+                let super_args: Vec<Type> = super_ref
+                    .generics
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|arg| Type::from_ast(arg).substitute(&mapping))
+                    .collect();
+                self.has_trait_impl(&name.name, ty, &super_args, depth + 1)
+            });
         }
         self.source_trait_impls
             .get(trait_name)
@@ -10043,6 +10125,30 @@ mod tests {
         expression.for_each_child(&mut |child| collect_integer_literals(child, out));
     }
 
+    /// `trait X = A + B;` is met by implementing each of its traits and is
+    /// never implemented directly (#179).
+    #[test]
+    fn trait_aliases_hold_through_their_traits() {
+        let base = "trait Named { i64 id(&self); }\n\
+             trait Aged { i64 age(&self); }\n\
+             trait Person = Named + Aged;\n\
+             struct P { i64 n; }\n\
+             impl Named for P { i64 id(&self) { return self.n; } }\n\
+             i64 f<T{Person}>(&T p) { return p.id() + p.age(); }\n";
+        let ok = type_errors_in(&format!(
+            "{base}impl Aged for P {{ i64 age(&self) {{ return 1; }} }}\n\
+             i32 main() {{ P p = {{ .n = 1 }}; return (i32)f(&p); }}\n"
+        ));
+        assert!(ok.is_empty(), "{ok:?}");
+        let missing = type_errors_in(&format!(
+            "{base}i32 main() {{ P p = {{ .n = 1 }}; return (i32)f(&p); }}\n"
+        ));
+        assert!(
+            missing.iter().any(|m| m.contains("P does not implement `Aged`, which trait alias `Person` requires")),
+            "{missing:?}"
+        );
+    }
+
     /// An overload whose bound fails is skipped for one that fits; the bound
     /// is reported only when no overload fits.
     #[test]
@@ -10104,15 +10210,15 @@ mod tests {
         let check = |body: &str| {
             let source = format!(
                 "trait Parent<X> {{ X give(&self, X x); }}\n\
-                 trait Child<Y>: Parent<Y> {{ i64 tag(&self); }}\n\
+                 trait Child<Y> = Parent<Y> {{ i64 tag(&self); }}\n\
                  trait Pair<A, B> {{ A left(&self); B right(&self); }}\n\
                  trait Named {{ i64 id(&self); }}\n\
                  trait Sink<X> {{ U echo<U>(&self, X x, U y); }}\n\
                  trait Maker {{ U make<U>(&self); }}\n\
-                 trait Provider: Child<i64> {{}}\n\
-                 trait Selfish: Parent<Self> {{}}\n\
-                 trait Holder: Parent<Item> {{ type Item; }}\n\
-                 trait Filler: Holder<Item = i64> {{}}\n\
+                 trait Provider = Child<i64> {{}}\n\
+                 trait Selfish = Parent<Self> {{}}\n\
+                 trait Holder = Parent<Item> {{ type Item; }}\n\
+                 trait Filler = Holder<Item = i64> {{}}\n\
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");

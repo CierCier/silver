@@ -282,7 +282,7 @@ impl TypeChecker {
     }
 
     /// The supertraits of `bound`, with the child's arguments and bindings
-    /// substituted into each edge (`trait Child<X>: Parent<X, Item = X>`),
+    /// substituted into each edge (`trait Child<X> = Parent<X, Item = X>`),
     /// and `Self` read as the bounded parameter `param`.
     fn super_bounds(&self, param: &str, bound: &DeclaredBound) -> Vec<DeclaredBound> {
         let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) else {

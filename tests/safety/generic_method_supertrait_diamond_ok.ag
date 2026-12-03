@@ -3,9 +3,9 @@
 // A method reached through several supertrait paths (a diamond) resolves,
 // and the search visits each trait once (#179).
 trait A0 { i64 base(&self); }
-trait B1: A0 {} trait C1: A0 {}
-trait B2: B1 + C1 {} trait C2: B1 + C1 {}
-trait B3: B2 + C2 {} trait C3: B2 + C2 {}
+trait B1 = A0 {} trait C1 = A0 {}
+trait B2 = B1 + C1 {} trait C2 = B1 + C1 {}
+trait B3 = B2 + C2 {} trait C3 = B2 + C2 {}
 struct S { i64 n; }
 impl A0 for S { i64 base(&self) { return self.n; } }
 impl B1 for S {} impl C1 for S {} impl B2 for S {} impl C2 for S {} impl B3 for S {} impl C3 for S {}
