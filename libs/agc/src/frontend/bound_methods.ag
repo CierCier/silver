@@ -9,7 +9,8 @@
 // argument must meet the callee's bounds (`bound_check_call`).
 // Bound sets reach this pass as the internal `T: A + B` tokens
 // (`frontend/bound_sets.ag`). An impl's implicit parameters (`impl Box<T>`
-// without `<T>`) are not declared and keep the old check at instantiation.
+// without `<T>`) are declared with no bounds, so a method call on one needs
+// an explicit `impl<T{...}>` declaration.
 import std.mem.vec;
 import std.string;
 import frontend.ast;
@@ -670,16 +671,6 @@ bool bound_param_has_trait(TypeTable* types, SyntaxNode* root, u32 param, str tr
     return found;
 }
 
-/// True when `ids` holds `id`.
-bool bound_ids_contain(Vec<u32>* ids, u32 id) {
-    i64 i = 0;
-    while (i < ids.len()) {
-        if (ids.get(i) == id) { return true; }
-        i += 1;
-    }
-    return false;
-}
-
 /// The trait `owner` lacks to meet bound `trait_name`, written `trait_text`
 /// with its arguments: the bound itself, or for a trait alias the first of
 /// its traits it lacks (an alias's own arguments are not compared). The
@@ -727,14 +718,10 @@ str bound_unmet_trait(TypeTable* types, SyntaxNode* root, u32 owner, str trait_n
     if (owner == TYPE_UNKNOWN) { return (str)0; }
     TypeEntry* entry = types.get(owner);
     if (entry.kind == TypeKind.Unknown || entry.kind == TypeKind.TypeParam) { return (str)0; }
-    if (entry.kind == TypeKind.Named && entry.count == 0) {
-        if (bound_scope_declares(types, entry.name_id)) {
-            return bound_param_has_trait(types, root, entry.name_id, trait_name)
-                ? (str)0 : trait_name;
-        }
-        // An impl's implicit parameters (`impl Box<T>`) have no bounds to
-        // judge them by.
-        if (bound_ids_contain(&types.scope_type_params, entry.name_id)) { return (str)0; }
+    if (entry.kind == TypeKind.Named && entry.count == 0
+        && bound_scope_declares(types, entry.name_id)) {
+        return bound_param_has_trait(types, root, entry.name_id, trait_name)
+            ? (str)0 : trait_name;
     }
     return mono_type_implements_trait(root, types, owner, trait_text, depth) ? (str)0 : trait_name;
 }

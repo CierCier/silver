@@ -6182,8 +6182,8 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 }
                 // `impl Box<T>` names the struct's parameters without
                 // declaring them, as `mono_impl_matches` also assumes.
-                // Only names written in the target count, so `impl Box<i64>`
-                // adds nothing.
+                // They become declared parameters with no bounds; only names
+                // written in the target count, so `impl Box<i64>` adds nothing.
                 if (types.scope_type_params.len() == 0) {
                     Vec<u32> struct_params = Vec<u32>.new();
                     mono_collect_struct_parameters(root, target.text, types,
@@ -6191,6 +6191,14 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                     mono_collect_target_parameters(target, types, &struct_params,
                                                    &types.scope_type_params);
                     struct_params.drop();
+                    // The implicit parameters are declared, but have no
+                    // bounds: a method call on one needs `impl<T{...}>`.
+                    i64 implicit = 0;
+                    while (implicit < (i64)types.scope_type_params.len()) {
+                        bound_scope_push(bound_scope_rows(types),
+                                         types.scope_type_params.get(implicit), 0, 0);
+                        implicit += 1;
+                    }
                 }
                 if (!is_cast) {
                     mono_collect_generic_parameters(name.next_sibling, types,
