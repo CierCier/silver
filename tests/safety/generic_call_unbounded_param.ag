@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: `U` does not implement `Named`, which `needs_named` requires of `T`; add it to the bound set of `U`
+//
+// A caller's own type parameter meets a callee's bound only through the
+// caller's declared bounds (#189); its later instantiations do not count.
+trait Named { i64 id(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+i64 needs_named<T{Named}>(&T x) { return x.id(); }
+i64 forward<U>(&U u) { return needs_named(u); }
+i32 main() {
+    Cat c = { .n = 2 };
+    return (i32)forward(&c);
+}

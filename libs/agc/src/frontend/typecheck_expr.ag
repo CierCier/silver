@@ -4353,8 +4353,15 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     }
                 }
                 if (valid_arity && generic_callee) {
-                    typecheck_generic_call_requirements(pool, types, root, callee_fn, &params,
-                        &type_args, expr, &arg_types, diagnostics, ok);
+                    // A type argument that fails a bound is reported as such;
+                    // the body's method requirements would only repeat it.
+                    if (bound_check_call(types, root, callee_fn, callee_name, &type_args.params,
+                                         &type_args.bound, expr.span, diagnostics)) {
+                        typecheck_generic_call_requirements(pool, types, root, callee_fn, &params,
+                            &type_args, expr, &arg_types, diagnostics, ok);
+                    } else {
+                        *ok = false;
+                    }
                 }
                 params.drop();
                 if (valid_arity && !variadic && generic_callee) {

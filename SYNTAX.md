@@ -434,7 +434,7 @@ public by default; use `private` to restrict visibility.
 
 ```silver
 // Standard function with generics and where clause
-T max<T>(T a, T b) where T: Lt<T> {
+T max<T>(T a, T b) where T{Lt<T>} {
     if (a < b) { return b; }
     return a;
 }
@@ -449,6 +449,20 @@ private void log_message(str msg) {
 
 // External variadic function
 extern "C" i32 printf(const u8* fmt, ...);
+```
+
+A bound set `T{A, B}` (or `where T{A}`) lists the traits a type argument must
+implement, and each call is checked against it. A concrete type argument
+needs an impl of each trait (for a trait alias, of each of the alias's
+traits). A caller's own type parameter needs a bound that is the trait or has
+it as a supertrait:
+
+```silver
+trait Named { i64 id(&self); }
+i64 show<T{Named}>(&T value) { return value.id(); }
+i64 forward<U>(&U value) { return show(value); }
+// error: `U` does not implement `Named`, which `show` requires of `T`;
+//        add it to the bound set of `U`
 ```
 
 ### Struct Definitions
@@ -606,7 +620,7 @@ of them on a type that misses the bound is rejected at the call site. The
 built-in bound `Copy` holds for the Copy types of §8.1 and needs no impl:
 
 ```silver
-impl<T: Copy> Vec<T> {
+impl<T{Copy}> Vec<T> {
     T get(&self, i64 index) { ... }   // a copy is safe only for Copy elements
 }
 
@@ -1329,7 +1343,7 @@ indexing: `move v[i]` and `T x = v[i]` are rejected. Use `v.take(i)`,
 Accessors that return a copy of an element (`get`, `try_get`, `iter`,
 `Slice.iter`, `for x in &v`, `HashMap.get`, `values`, `peek`, `front`, a lock
 guard's `get`)
-live in `impl<T: Copy>` blocks. For a non-Copy element, borrow it with
+live in `impl<T{Copy}>` blocks. For a non-Copy element, borrow it with
 `get_ref` or `get_mut`, or take it out. Iterating `for x in v` consumes `v`
 and moves each element out; `v` is left empty and stays usable.
 

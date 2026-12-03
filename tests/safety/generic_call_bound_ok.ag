@@ -1,0 +1,28 @@
+// safety: compile-pass
+//
+// The near misses of `generic_call_unmet_bound` (#189): a concrete type with
+// the trait, a caller's parameter bounded by it, by a trait that has it as a
+// supertrait, or by an alias that contains it, and a generic trait.
+trait Named { i64 id(&self); }
+trait Aged { i64 age(&self); }
+trait Person = Named + Aged;
+trait Child = Named { i64 tag(&self); }
+trait Source<X> { X get(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+impl Aged for Cat { i64 age(&self) { return 3; } }
+impl Child for Cat { i64 tag(&self) { return 4; } }
+impl Source<i64> for Cat { i64 get(&self) { return 5; } }
+i64 needs_named<T{Named}>(&T x) { return x.id(); }
+i64 needs_person<T{Person}>(&T x) { return x.id() + x.age(); }
+i64 needs_source<T{Source<i64>}>(&T x) { return x.get(); }
+i64 bounded<U{Named}>(&U u) { return needs_named(u); }
+i64 through_super<U{Child}>(&U u) { return needs_named(u); }
+i64 through_alias<U{Person}>(&U u) { return needs_named(u); }
+i64 in_where<U>(&U u) where U{Named} { return needs_named(u); }
+i32 main() {
+    Cat c = { .n = 2 };
+    i64 total = needs_named(&c) + needs_person(&c) + needs_source(&c);
+    total += bounded(&c) + through_super(&c) + through_alias(&c) + in_where(&c);
+    return (i32)(total - 20);
+}

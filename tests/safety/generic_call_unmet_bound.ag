@@ -1,0 +1,24 @@
+// safety: compile-fail
+// error: `Box` does not implement `Named`, which `needs_named` requires of `T`
+// error: `Cat` does not implement `Aged` (through trait alias `Person`), which `needs_person` requires of `T`
+// error: `Cat` does not implement `Source<i64>`, which `needs_source` requires of `T`
+//
+// A call's type arguments must meet the callee's bounds (#189), through a
+// trait alias too and with a generic bound's arguments, even when the
+// callee's body would never notice.
+trait Named { i64 id(&self); }
+trait Aged { i64 age(&self); }
+trait Person = Named + Aged;
+trait Source<X> { X get(&self); }
+struct Box { i64 v; }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+impl Source<bool> for Cat { bool get(&self) { return true; } }
+i64 needs_named<T{Named}>(&T x) { return 0; }
+i64 needs_person<T{Person}>(&T x) { return x.id(); }
+i64 needs_source<T{Source<i64>}>(&T x) { return 0; }
+i32 main() {
+    Box b = { .v = 1 };
+    Cat c = { .n = 2 };
+    return (i32)(needs_named(&b) + needs_person(&c) + needs_source(&c));
+}
