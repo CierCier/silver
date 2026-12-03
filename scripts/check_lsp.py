@@ -857,7 +857,8 @@ class NativeLsp(unittest.TestCase):
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
         # Methods on a type parameter come from its bounds (#179): `unused`
-        # calls one no bound declares, and `Box` lacks the bound's method.
+        # calls one no bound declares, and `Box` lacks the bound's trait
+        # (#189).
         text = ("struct Box { i64 v; }\nstruct Bag { i64 v; }\n"
                 "trait Getter { i64 get(&self); }\n"
                 "impl Getter for Bag {\n i64 get(&self) { return self.v; }\n}\n"
@@ -874,8 +875,8 @@ class NativeLsp(unittest.TestCase):
                          [(10, "cannot call method `missing` on type parameter `T`: none of its "
                                "bounds declares it; add the trait that declares it to its bound "
                                "set (`T{Trait}`)"),
-                          (24, "generic call requires method 'get' on type Box"),
-                          (25, "generic call requires method 'get' on type Box")])
+                          (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
+                          (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
 
     def test_generic_method_calls_check_arity_and_concrete_parameters(self):
         text = ("struct Box { i64 v; }\nimpl Box {\n"

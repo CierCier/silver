@@ -569,10 +569,19 @@ the generated code fails at run time. Stage1 also rejects a read of a local
 that only some paths initialized; stage0 accepts it and reads the zeroed
 storage, and the runtime init state still prevents a drop of that storage.
 
-A generic body is a template, so the checker does not judge a method call on
-a type-parameter receiver inside it. Each concrete call instead reports
-`generic call requires method 'get' on type Box` when the bound type lacks a
-method that the body calls on that parameter. A local of the same name
+A method called on a declared type parameter must be declared by one of its
+bounds or their supertraits (`frontend/bound_methods.ag`). Each call to a
+generic function checks its type arguments against the callee's bounds,
+including `where` clauses. A concrete type needs an impl of each bound
+trait; for a trait alias, an impl of each of the alias's traits. A caller's
+own type parameter needs a bound that is the trait or has it as a supertrait.
+A failure names the type, the missing trait, the callee and the callee's
+type parameter. A generic bound is read with the call's arguments, so
+`T{Source<X>}` with `X = i64` needs `Source<i64>`; a bound that names a
+parameter the call does not infer (a literal's type) is not judged. When the
+bounds hold, the call also reports `generic call requires method 'get' on type Box`
+for a method that the body calls on a parameter the bounds do not cover, such
+as an impl's implicit parameter. A local of the same name
 shadows the parameter. The check follows a parameter that the body passes
 whole to another generic function. A call to a method
 with its own type parameters fails when no declaration takes that many

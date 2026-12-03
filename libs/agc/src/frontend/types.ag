@@ -171,10 +171,12 @@ struct TypeTable {
     /// A same-named struct or enum does not stand in for them.
     Vec<u32> scope_type_params;
     /// Declared type parameters of the body being checked, paired with the
-    /// traits their bounds name (0 marks the declaration itself), for
-    /// `frontend/bound_methods.ag`.
+    /// traits their bounds name (0 marks the declaration itself) and the
+    /// interned trait as written with its arguments (`Eq<C>`; 0 for a
+    /// declaration), for `frontend/bound_methods.ag`.
     Vec<u32> scope_bound_params;
     Vec<u32> scope_bound_traits;
+    Vec<u32> scope_bound_texts;
     /// While a generic call's body is rechecked with the call's argument
     /// types: the callee's type parameters from `probe_type_start`, and its
     /// parameters' names and declared (generic) types from
@@ -289,6 +291,7 @@ impl TypeTable {
         table.scope_type_params = Vec<u32>.new();
         table.scope_bound_params = Vec<u32>.new();
         table.scope_bound_traits = Vec<u32>.new();
+        table.scope_bound_texts = Vec<u32>.new();
         table.probe_type_params = Vec<u32>.new();
         table.probe_param_names = Vec<u32>.new();
         table.probe_param_types = Vec<u32>.new();
@@ -344,6 +347,7 @@ impl TypeTable {
         copy.scope_type_params = Vec<u32>.with_capacity(self.scope_type_params.len());
         copy.scope_bound_params = Vec<u32>.new();
         copy.scope_bound_traits = Vec<u32>.new();
+        copy.scope_bound_texts = Vec<u32>.new();
         copy.probe_type_params = Vec<u32>.new();
         copy.probe_param_names = Vec<u32>.new();
         copy.probe_param_types = Vec<u32>.new();
@@ -377,6 +381,7 @@ impl TypeTable {
         while (i < self.scope_bound_params.len()) {
             copy.scope_bound_params.push(self.scope_bound_params.get(i));
             copy.scope_bound_traits.push(self.scope_bound_traits.get(i));
+            copy.scope_bound_texts.push(self.scope_bound_texts.get(i));
             i += 1;
         }
         return move copy;

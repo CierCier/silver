@@ -3,6 +3,8 @@
 // parameter and the traits its bound set and `where` clauses name. A method
 // called on such a parameter must be declared by one of those traits or
 // their supertraits; anything else is an error, never a duck-typed guess.
+// A call to a generic function is checked the other way round: each type
+// argument must meet the callee's bounds (`bound_check_call`).
 // Bound sets reach this pass as the internal `T: A + B` tokens
 // (`frontend/bound_sets.ag`). An impl's implicit parameters (`impl Box<T>`
 // without `<T>`) are not declared and keep the old check at instantiation.
@@ -11,6 +13,9 @@ import std.string;
 import frontend.ast;
 import frontend.items;
 import frontend.lexer;
+import frontend.messages;
+import frontend.monomorph;
+import frontend.names;
 import frontend.symbols;
 import frontend.types;
 
@@ -27,12 +32,32 @@ SyntaxNode* bound_item_block(SyntaxNode* item) {
 void bound_scope_clear(TypeTable* types) {
     types.scope_bound_params.clear();
     types.scope_bound_traits.clear();
+    types.scope_bound_texts.clear();
 }
 
-/// Records `param` as declared, bounded by `trait_id` (0: no trait).
-void bound_scope_push(TypeTable* types, u32 param, u32 trait_id) {
-    types.scope_bound_params.push(param);
-    types.scope_bound_traits.push(trait_id);
+/// Type parameters paired with the traits their bounds name (0 marks the
+/// declaration itself) and the interned trait as written with its
+/// arguments (`Eq<C>`, associated-type bindings left out; 0 for a
+/// declaration). Borrows the vectors it fills.
+struct BoundRows {
+    Vec<u32>* params;
+    Vec<u32>* traits;
+    Vec<u32>* texts;
+}
+
+/// The rows of the body being checked.
+BoundRows bound_scope_rows(TypeTable* types) {
+    BoundRows rows = { .params = &types.scope_bound_params, .traits = &types.scope_bound_traits,
+                       .texts = &types.scope_bound_texts };
+    return rows;
+}
+
+/// Records `param` as declared, bounded by `trait_id` (0: no trait)
+/// written `text_id` (0 for a declaration).
+void bound_scope_push(BoundRows rows, u32 param, u32 trait_id, u32 text_id) {
+    rows.params.push(param);
+    rows.traits.push(trait_id);
+    rows.texts.push(text_id);
 }
 
 /// Drops the rows from index `from` on whose parameter no row before
@@ -40,6 +65,7 @@ void bound_scope_push(TypeTable* types, u32 param, u32 trait_id) {
 void bound_scope_keep_declared(TypeTable* types, i64 from) {
     Vec<u32> params = Vec<u32>.new();
     Vec<u32> traits = Vec<u32>.new();
+    Vec<u32> texts = Vec<u32>.new();
     i64 i = 0;
     while (i < types.scope_bound_params.len()) {
         u32 param = types.scope_bound_params.get(i);
@@ -52,13 +78,16 @@ void bound_scope_keep_declared(TypeTable* types, i64 from) {
         if (keep) {
             params.push(param);
             traits.push(types.scope_bound_traits.get(i));
+            texts.push(types.scope_bound_texts.get(i));
         }
         i += 1;
     }
     types.scope_bound_params.drop();
     types.scope_bound_traits.drop();
+    types.scope_bound_texts.drop();
     types.scope_bound_params = move params;
     types.scope_bound_traits = move traits;
+    types.scope_bound_texts = move texts;
 }
 
 /// True when `token` closes angle depth: `>` closes one level, `>>` two.
@@ -98,7 +127,8 @@ SyntaxNode* bound_after_angles(SyntaxNode* open) {
 
 /// Records the traits named in `[start, end)` after a `:` (`A<X> + B`) as
 /// bounds of `param`.
-void bound_scope_traits(SyntaxNode* start, SyntaxNode* end, TypeTable* types, u32 param) {
+void bound_scope_traits(SyntaxNode* start, SyntaxNode* end, TypeTable* types, BoundRows rows,
+                        u32 param) {
     i64 depth = 0;
     bool expect = true;
     SyntaxNode* cursor = start;
@@ -109,7 +139,12 @@ void bound_scope_traits(SyntaxNode* start, SyntaxNode* end, TypeTable* types, u3
             else if (depth == 0 && cursor.token_kind == TokenKind.Plus) { expect = true; }
             else if (depth == 0 && expect && node_is_identifier(cursor)
                      && !bound_is_path_prefix(cursor)) {
-                bound_scope_push(types, param, types.names.intern(cursor.text));
+                SyntaxNode* at = cursor;
+                bool closed = false;
+                String text = mono_bound_trait_text(&at, end, &closed);
+                bound_scope_push(rows, param, types.names.intern(cursor.text),
+                                 types.names.intern(text.to_str()));
+                text.drop();
                 expect = false;
             }
         }
@@ -119,18 +154,19 @@ void bound_scope_traits(SyntaxNode* start, SyntaxNode* end, TypeTable* types, u3
 
 /// Records one `<...>` entry or `where` predicate `[start, end)`: its name,
 /// and after a `:` the traits it must implement. `declare` marks the name
-/// as a declared parameter of the body.
-void bound_scope_entry(SyntaxNode* start, SyntaxNode* end, TypeTable* types, bool declare) {
+/// as a declared parameter.
+void bound_scope_entry(SyntaxNode* start, SyntaxNode* end, TypeTable* types, BoundRows rows,
+                       bool declare) {
     SyntaxNode* cursor = start;
     while (cursor != (SyntaxNode*)0 && cursor != end) {
         if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Const) { return; }
         if (node_is_identifier(cursor)) {
             u32 param = types.names.intern(cursor.text);
-            if (declare) { bound_scope_push(types, param, 0); }
+            if (declare) { bound_scope_push(rows, param, 0, 0); }
             SyntaxNode* colon = cursor.next_sibling;
             if (colon != (SyntaxNode*)0 && colon != end && colon.kind == NodeKind.Token
                 && colon.token_kind == TokenKind.Colon) {
-                bound_scope_traits(colon.next_sibling, end, types, param);
+                bound_scope_traits(colon.next_sibling, end, types, rows, param);
             }
             return;
         }
@@ -138,8 +174,14 @@ void bound_scope_entry(SyntaxNode* start, SyntaxNode* end, TypeTable* types, boo
     }
 }
 
-/// Records the parameters of the generic list opening at `less`.
+/// Records the parameters of the generic list opening at `less` as the
+/// body's declared parameters.
 void bound_scope_collect_list(SyntaxNode* less, TypeTable* types) {
+    bound_rows_collect_list(less, types, bound_scope_rows(types));
+}
+
+/// Records the parameters of the generic list opening at `less` in `rows`.
+void bound_rows_collect_list(SyntaxNode* less, TypeTable* types, BoundRows rows) {
     if (less == (SyntaxNode*)0 || less.kind != NodeKind.Token || less.token_kind != TokenKind.Less) {
         return;
     }
@@ -152,11 +194,11 @@ void bound_scope_collect_list(SyntaxNode* less, TypeTable* types) {
             else if (bound_closes(cursor) > 0) {
                 depth -= bound_closes(cursor);
                 if (depth <= 0) {
-                    bound_scope_entry(segment, cursor, types, true);
+                    bound_scope_entry(segment, cursor, types, rows, true);
                     return;
                 }
             } else if (cursor.token_kind == TokenKind.Comma && depth == 1) {
-                bound_scope_entry(segment, cursor, types, true);
+                bound_scope_entry(segment, cursor, types, rows, true);
                 segment = cursor.next_sibling;
             }
         }
@@ -165,8 +207,15 @@ void bound_scope_collect_list(SyntaxNode* less, TypeTable* types) {
 }
 
 /// Records the predicates of a `where` clause found among the siblings
-/// `[start, stop)`.
+/// `[start, stop)` as bounds of the body's parameters.
 void bound_scope_collect_where(SyntaxNode* start, SyntaxNode* stop, TypeTable* types) {
+    bound_rows_collect_where(start, stop, types, bound_scope_rows(types));
+}
+
+/// Records the predicates of a `where` clause found among the siblings
+/// `[start, stop)` in `rows`.
+void bound_rows_collect_where(SyntaxNode* start, SyntaxNode* stop, TypeTable* types,
+                              BoundRows rows) {
     SyntaxNode* cursor = start;
     while (cursor != (SyntaxNode*)0 && cursor != stop) {
         if (cursor.kind == NodeKind.Token && node_is_identifier(cursor)
@@ -184,13 +233,13 @@ void bound_scope_collect_where(SyntaxNode* start, SyntaxNode* stop, TypeTable* t
             if (cursor.token_kind == TokenKind.Less) { depth += 1; }
             else if (bound_closes(cursor) > 0) { depth -= bound_closes(cursor); }
             else if (cursor.token_kind == TokenKind.Comma && depth == 0) {
-                bound_scope_entry(segment, cursor, types, false);
+                bound_scope_entry(segment, cursor, types, rows, false);
                 segment = cursor.next_sibling;
             }
         }
         cursor = cursor.next_sibling;
     }
-    bound_scope_entry(segment, cursor, types, false);
+    bound_scope_entry(segment, cursor, types, rows, false);
 }
 
 /// True when `param` is a declared type parameter of the body being checked.
@@ -275,6 +324,37 @@ bool bound_method_declared(TypeTable* types, SyntaxNode* root, u32 param, str me
 /// Appends the names of `trait_item`'s supertraits (after `=` in
 /// `trait Name<X> = A<X> + B`) to `out`.
 void bound_trait_supers(SyntaxNode* trait_item, Vec<str>* out) {
+    Vec<SyntaxNode*> nodes = Vec<SyntaxNode*>.new();
+    bound_trait_super_nodes(trait_item, &nodes);
+    i64 i = 0;
+    while (i < nodes.len()) {
+        out.push(nodes.get(i).text);
+        i += 1;
+    }
+    nodes.drop();
+}
+
+/// Appends each supertrait of `trait_item` to `names` (interned name) and
+/// `texts` (interned, as written with its arguments: `A<X>`).
+void bound_trait_super_texts(SyntaxNode* trait_item, TypeTable* types, Vec<u32>* names,
+                             Vec<u32>* texts) {
+    Vec<SyntaxNode*> nodes = Vec<SyntaxNode*>.new();
+    bound_trait_super_nodes(trait_item, &nodes);
+    i64 i = 0;
+    while (i < nodes.len()) {
+        SyntaxNode* at = nodes.get(i);
+        bool closed = false;
+        String text = mono_bound_trait_text(&at, (SyntaxNode*)0, &closed);
+        names.push(types.names.intern(nodes.get(i).text));
+        texts.push(types.names.intern(text.to_str()));
+        text.drop();
+        i += 1;
+    }
+    nodes.drop();
+}
+
+/// Appends the name token of each supertrait of `trait_item` to `out`.
+void bound_trait_super_nodes(SyntaxNode* trait_item, Vec<SyntaxNode*>* out) {
     SyntaxNode* cursor = trait_item.first_child;
     while (cursor != (SyntaxNode*)0 && !(cursor.kind == NodeKind.Token
         && cursor.token_kind == TokenKind.Trait)) {
@@ -291,7 +371,7 @@ void bound_trait_supers(SyntaxNode* trait_item, Vec<str>* out) {
             else if (angle == 0 && in_supers && cursor.token_kind == TokenKind.Plus) { expect = true; }
             else if (angle == 0 && in_supers && expect && node_is_identifier(cursor)
                      && !bound_is_path_prefix(cursor)) {
-                out.push(cursor.text);
+                out.push(cursor);
                 expect = false;
             }
         }
@@ -401,4 +481,193 @@ SyntaxNode* bound_impl_trait_name(SyntaxNode* impl_item) {
         cursor = cursor.next_sibling;
     }
     return (SyntaxNode*)0;
+}
+
+/// True when trait `name` is `wanted` or reaches it through its
+/// supertraits. `visited` ends searches that revisit a trait.
+bool bound_trait_reaches(SyntaxNode* root, str name, str wanted, Vec<str>* visited) {
+    if (strcmp(name, wanted) == 0) { return true; }
+    i64 seen = 0;
+    while (seen < visited.len()) {
+        if (strcmp(visited.get(seen), name) == 0) { return false; }
+        seen += 1;
+    }
+    visited.push(name);
+    SyntaxNode* trait_item = find_item_by_name(root, NodeKind.Trait, name);
+    if (trait_item == (SyntaxNode*)0) { return false; }
+    Vec<str> supers = Vec<str>.new();
+    bound_trait_supers(trait_item, &supers);
+    bool found = false;
+    i64 i = 0;
+    while (!found && i < supers.len()) {
+        found = bound_trait_reaches(root, supers.get(i), wanted, visited);
+        i += 1;
+    }
+    supers.drop();
+    return found;
+}
+
+/// True when a bound of `param`, a declared parameter of the body being
+/// checked, is `trait_name` or has it as a supertrait.
+bool bound_param_has_trait(TypeTable* types, SyntaxNode* root, u32 param, str trait_name) {
+    bool found = false;
+    i64 i = 0;
+    while (!found && i < types.scope_bound_params.len()) {
+        u32 trait_id = types.scope_bound_traits.get(i);
+        if (types.scope_bound_params.get(i) == param && trait_id != 0) {
+            Vec<str> visited = Vec<str>.new();
+            found = bound_trait_reaches(root, types.names.get(trait_id), trait_name, &visited);
+            visited.drop();
+        }
+        i += 1;
+    }
+    return found;
+}
+
+/// True when `ids` holds `id`.
+bool bound_ids_contain(Vec<u32>* ids, u32 id) {
+    i64 i = 0;
+    while (i < ids.len()) {
+        if (ids.get(i) == id) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// The trait `owner` lacks to meet bound `trait_name`, written `trait_text`
+/// with its arguments: the bound itself, or for a trait alias the first of
+/// its traits it lacks (an alias's own arguments are not compared). The
+/// impl check reads `trait_text` under the substitutions in force, so a
+/// callee's `Eq<C>` names the call's type. Returns null when the bound is
+/// met or the type is not judged (unknown, or a type parameter with no
+/// declaration in this body).
+str bound_unmet_trait(TypeTable* types, SyntaxNode* root, u32 owner, str trait_name,
+                      str trait_text, u32 depth) {
+    if (depth > 16) { return (str)0; }
+    SyntaxNode* trait_item = find_item_by_name(root, NodeKind.Trait, trait_name);
+    if (trait_item != (SyntaxNode*)0 && bound_trait_is_alias(trait_item)) {
+        // The alias's traits are read with its parameters bound to the
+        // bound's arguments and `Self` to the type (`trait Same =
+        // Parent<Self>`).
+        Vec<u32> alias_params = Vec<u32>.new();
+        SyntaxNode* alias_name = item_identifier(trait_item);
+        if (alias_name != (SyntaxNode*)0) {
+            mono_collect_generic_parameters(alias_name.next_sibling, types, &alias_params);
+        }
+        TypeEntry* written = types.get(types.resolve_subst(types.parse_type_name(trait_text)));
+        i64 pushed = 0;
+        while (written.kind == TypeKind.Named && pushed < alias_params.len()
+               && pushed < written.count) {
+            types.push_subst(alias_params.get(pushed), types.type_args.get(written.inner + (u32)pushed));
+            pushed += 1;
+        }
+        types.push_subst(types.names.intern("Self"), owner);
+        Vec<u32> names = Vec<u32>.new();
+        Vec<u32> texts = Vec<u32>.new();
+        bound_trait_super_texts(trait_item, types, &names, &texts);
+        str missing = (str)0;
+        i64 i = 0;
+        while (missing == (str)0 && i < names.len()) {
+            missing = bound_unmet_trait(types, root, owner, types.names.get(names.get(i)),
+                                        types.names.get(texts.get(i)), depth + 1);
+            i += 1;
+        }
+        types.pop_subst(pushed + 1);
+        names.drop();
+        texts.drop();
+        alias_params.drop();
+        return missing;
+    }
+    if (owner == TYPE_UNKNOWN) { return (str)0; }
+    TypeEntry* entry = types.get(owner);
+    if (entry.kind == TypeKind.Unknown || entry.kind == TypeKind.TypeParam) { return (str)0; }
+    if (entry.kind == TypeKind.Named && entry.count == 0) {
+        if (bound_scope_declares(types, entry.name_id)) {
+            return bound_param_has_trait(types, root, entry.name_id, trait_name)
+                ? (str)0 : trait_name;
+        }
+        // An impl's implicit parameters (`impl Box<T>`) have no bounds to
+        // judge them by.
+        if (bound_ids_contain(&types.scope_type_params, entry.name_id)) { return (str)0; }
+    }
+    return mono_type_implements_trait(root, types, owner, trait_text, depth) ? (str)0 : trait_name;
+}
+
+/// Reports each type argument of a call to generic function `callee_fn`
+/// that does not meet the callee's bounds (#189): a concrete type that
+/// lacks the trait, or a caller's type parameter whose own bounds do not
+/// provide it. `type_params` and `type_args` pair the callee's parameters
+/// with the inferred arguments (`TYPE_UNKNOWN` when not inferred).
+/// Returns false when one was reported.
+bool bound_check_call(TypeTable* types, SyntaxNode* root, SyntaxNode* callee_fn, str callee_name,
+                      Vec<u32>* type_params, Vec<u32>* type_args, Span span,
+                      DiagnosticBag* diagnostics) {
+    SyntaxNode* name = function_identifier(callee_fn);
+    if (name == (SyntaxNode*)0) { return true; }
+    Vec<u32> params = Vec<u32>.new();
+    Vec<u32> traits = Vec<u32>.new();
+    Vec<u32> texts = Vec<u32>.new();
+    BoundRows rows = { .params = &params, .traits = &traits, .texts = &texts };
+    bound_rows_collect_list(name.next_sibling, types, rows);
+    bound_rows_collect_where(name.next_sibling, function_body(callee_fn), types, rows);
+    // Each argument is read in the caller's scope; the bound's text is then
+    // read with the callee's parameters bound to the call's arguments.
+    Vec<u32> owners = Vec<u32>.new();
+    i64 k = 0;
+    while (k < type_args.len()) {
+        owners.push(types.resolve_subst(type_args.get(k)));
+        k += 1;
+    }
+    i64 pushed = 0;
+    Vec<u32> unknown = Vec<u32>.new();
+    k = 0;
+    while (k < type_params.len() && k < owners.len()) {
+        u32 owner = owners.get(k);
+        // A caller's `T` passed for the callee's `T` needs no binding.
+        bool identity = types.get(owner).kind == TypeKind.Named && types.get(owner).count == 0
+            && types.get(owner).name_id == type_params.get(k);
+        if (owner == TYPE_UNKNOWN) {
+            unknown.push(type_params.get(k));
+        } else if (!identity) {
+            types.push_subst(type_params.get(k), owner);
+            pushed += 1;
+        }
+        k += 1;
+    }
+    bool met = true;
+    i64 i = 0;
+    while (i < params.len()) {
+        u32 trait_id = traits.get(i);
+        k = 0;
+        while (k < type_params.len() && type_params.get(k) != params.get(i)) { k += 1; }
+        str text = trait_id == 0 ? (str)0 : types.names.get(texts.get(i));
+        // A bound naming a parameter the call did not infer is not judged.
+        u32 written = text == (str)0 ? TYPE_UNKNOWN : types.parse_type_name(text);
+        if (trait_id != 0 && k < owners.len()
+            && !mono_mentions_type_param(types, written, &unknown, 0)) {
+            u32 owner = owners.get(k);
+            str bound = types.names.get(trait_id);
+            str missing = bound_unmet_trait(types, root, owner, bound, text, 0);
+            if (missing != (str)0) {
+                TypeEntry* entry = types.get(owner);
+                bool caller_param = entry.kind == TypeKind.Named && entry.count == 0
+                    && bound_scope_declares(types, entry.name_id);
+                // A direct bound reads with the call's arguments: `Source<i64>`.
+                bool through_alias = strcmp(missing, bound) != 0;
+                str shown = through_alias ? missing : types.type_name(written);
+                diagnostics.error(span, bound_call_unmet(types.type_name(owner), shown,
+                    through_alias ? bound : (str)0, callee_name, types.names.get(params.get(i)),
+                    caller_param));
+                met = false;
+            }
+        }
+        i += 1;
+    }
+    types.pop_subst(pushed);
+    unknown.drop();
+    owners.drop();
+    params.drop();
+    traits.drop();
+    texts.drop();
+    return met;
 }
