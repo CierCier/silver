@@ -6592,6 +6592,8 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                     function_ok = false;
                 }
                 if (!function_ok) { ok = false; }
+            } else if (item.kind == NodeKind.Trait) {
+                if (bound_check_supertrait_cycle(tree.root, item, diagnostics)) { ok = false; }
             } else if (item.kind == NodeKind.Impl) {
                 SyntaxNode* trait_name = bound_impl_trait_name(item);
                 SyntaxNode* trait_item = trait_name == (SyntaxNode*)0 ? (SyntaxNode*)0

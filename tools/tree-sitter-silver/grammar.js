@@ -284,8 +284,11 @@ module.exports = grammar({
 
     where_clause: $ => seq(
       alias('where', $.where),
-      sepBy1(',', seq($._type, $.type_bounds)),
+      sepBy1(',', choice(seq($._type, $.type_bounds), $.lifetime_predicate)),
     ),
+
+    // `'a: 'b + 'c` in a `where` clause.
+    lifetime_predicate: $ => seq($.lifetime, ':', sepBy1('+', $.lifetime)),
 
     type_parameters: $ => seq('<', commaList($.type_parameter), '>'),
 

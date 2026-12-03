@@ -1735,15 +1735,24 @@
           "type": "SEQ",
           "members": [
             {
-              "type": "SEQ",
+              "type": "CHOICE",
               "members": [
                 {
-                  "type": "SYMBOL",
-                  "name": "_type"
+                  "type": "SEQ",
+                  "members": [
+                    {
+                      "type": "SYMBOL",
+                      "name": "_type"
+                    },
+                    {
+                      "type": "SYMBOL",
+                      "name": "type_bounds"
+                    }
+                  ]
                 },
                 {
                   "type": "SYMBOL",
-                  "name": "type_bounds"
+                  "name": "lifetime_predicate"
                 }
               ]
             },
@@ -1757,17 +1766,64 @@
                     "value": ","
                   },
                   {
-                    "type": "SEQ",
+                    "type": "CHOICE",
                     "members": [
                       {
-                        "type": "SYMBOL",
-                        "name": "_type"
+                        "type": "SEQ",
+                        "members": [
+                          {
+                            "type": "SYMBOL",
+                            "name": "_type"
+                          },
+                          {
+                            "type": "SYMBOL",
+                            "name": "type_bounds"
+                          }
+                        ]
                       },
                       {
                         "type": "SYMBOL",
-                        "name": "type_bounds"
+                        "name": "lifetime_predicate"
                       }
                     ]
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    },
+    "lifetime_predicate": {
+      "type": "SEQ",
+      "members": [
+        {
+          "type": "SYMBOL",
+          "name": "lifetime"
+        },
+        {
+          "type": "STRING",
+          "value": ":"
+        },
+        {
+          "type": "SEQ",
+          "members": [
+            {
+              "type": "SYMBOL",
+              "name": "lifetime"
+            },
+            {
+              "type": "REPEAT",
+              "content": {
+                "type": "SEQ",
+                "members": [
+                  {
+                    "type": "STRING",
+                    "value": "+"
+                  },
+                  {
+                    "type": "SYMBOL",
+                    "name": "lifetime"
                   }
                 ]
               }

@@ -315,25 +315,32 @@ impl TypeChecker {
             .filter(|name| !mapping.contains_key(*name))
             .cloned()
             .collect();
+        // Checked on the edge as written, before substitution: a caller's
+        // type or the receiver may share a name with a child parameter.
         let known = |ty: &Type| !type_mentions_vars(ty, &unbound);
         sig.super_traits
             .iter()
             .filter_map(|super_ref| {
                 let name = super_ref.path.last()?;
-                let generics: Vec<Type> = super_ref
+                let written: Vec<Type> = super_ref
                     .generics
                     .iter()
                     .flatten()
-                    .map(|ty| Type::from_ast(ty).substitute(&mapping))
+                    .map(Type::from_ast)
                     .collect();
                 Some(DeclaredBound {
                     trait_name: name.name.clone(),
-                    generics: if generics.iter().all(known) { generics } else { Vec::new() },
+                    generics: if written.iter().all(known) {
+                        written.iter().map(|ty| ty.substitute(&mapping)).collect()
+                    } else {
+                        Vec::new()
+                    },
                     assoc_bindings: super_ref
                         .assoc_bindings
                         .iter()
-                        .map(|(n, ty)| (n.name.clone(), Type::from_ast(ty).substitute(&mapping)))
+                        .map(|(n, ty)| (n.name.clone(), Type::from_ast(ty)))
                         .filter(|(_, ty)| known(ty))
+                        .map(|(n, ty)| (n, ty.substitute(&mapping)))
                         .collect(),
                 })
             })

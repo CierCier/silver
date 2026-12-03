@@ -6768,8 +6768,9 @@ impl TypeChecker {
     /// lacks, or None when `trait_name` is not an alias.
     fn alias_missing_trait(&self, trait_name: &str, ty: &Type, args: &[Type]) -> Option<String> {
         let (params, supers) = self.trait_aliases.get(trait_name)?;
-        let mapping: HashMap<String, Type> =
+        let mut mapping: HashMap<String, Type> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
+        mapping.insert("Self".to_string(), ty.clone());
         supers.iter().find_map(|super_ref| {
             let name = super_ref.path.last()?;
             let super_args: Vec<Type> = super_ref
@@ -6799,8 +6800,9 @@ impl TypeChecker {
             return self.type_is_copy(ty);
         }
         if let Some((params, supers)) = self.trait_aliases.get(trait_name) {
-            let mapping: HashMap<String, Type> =
+            let mut mapping: HashMap<String, Type> =
                 params.iter().cloned().zip(args.iter().cloned()).collect();
+            mapping.insert("Self".to_string(), ty.clone());
             return supers.iter().all(|super_ref| {
                 let Some(name) = super_ref.path.last() else {
                     return false;

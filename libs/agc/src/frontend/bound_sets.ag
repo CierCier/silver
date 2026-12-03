@@ -132,18 +132,32 @@ void bound_rewrite_list(Vec<Token>* tokens, i64 open, i64 close, Vec<Token>* out
 i64 bound_rewrite_where(Vec<Token>* tokens, i64 start, Vec<Token>* out,
                         DiagnosticBag* diagnostics) {
     i64 i = start;
-    while (sugar_is(tokens, i, TokenKind.Identifier)) {
-        i64 next = sugar_next(tokens, i);
-        if (sugar_is(tokens, next, TokenKind.Colon)) {
-            diagnostics.error(tokens.get_ptr(next).span, String.from_str(bound_set_colon()));
-            return i;
+    while (sugar_is(tokens, i, TokenKind.Identifier) || sugar_is(tokens, i, TokenKind.Lifetime)) {
+        if (sugar_is(tokens, i, TokenKind.Lifetime)) {
+            // A lifetime predicate (`'a: 'b + 'c`) has no bound set; copy it
+            // and go on to the predicates after it.
+            i64 end = i;
+            while (end < tokens.len()) {
+                TokenKind kind = tokens.get_ptr(end).kind;
+                if (kind != TokenKind.Lifetime && kind != TokenKind.Colon
+                    && kind != TokenKind.Plus && kind != TokenKind.Comment) { break; }
+                end += 1;
+            }
+            sugar_copy_range(tokens, i, end, out);
+            i = end;
+        } else {
+            i64 next = sugar_next(tokens, i);
+            if (sugar_is(tokens, next, TokenKind.Colon)) {
+                diagnostics.error(tokens.get_ptr(next).span, String.from_str(bound_set_colon()));
+                return i;
+            }
+            if (!sugar_is(tokens, next, TokenKind.LeftBrace)) { return i; }
+            i64 set_close = bound_set_close(tokens, next, tokens.len());
+            if (set_close < 0) { return i; }
+            sugar_copy_range(tokens, i, next, out);
+            bound_set_emit(tokens, next, set_close, out, diagnostics);
+            i = set_close + 1;
         }
-        if (!sugar_is(tokens, next, TokenKind.LeftBrace)) { return i; }
-        i64 set_close = bound_set_close(tokens, next, tokens.len());
-        if (set_close < 0) { return i; }
-        sugar_copy_range(tokens, i, next, out);
-        bound_set_emit(tokens, next, set_close, out, diagnostics);
-        i = set_close + 1;
         if (!sugar_is(tokens, i, TokenKind.Comma)) { return i; }
         out.push(sugar_copy(tokens.get_ptr(i)));
         i = sugar_next(tokens, i);

@@ -600,3 +600,37 @@ trait Both = A + B;
     (type_bounds
       (type_identifier)
       (type_identifier))))
+
+================================================================================
+Lifetime predicates in where clauses
+================================================================================
+
+T f<'a, T>(&'a T v) where 'a: 'a, T{Show} { return v; }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (type_identifier)
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (lifetime))
+      (type_parameter
+        (identifier)))
+    (parameters
+      (parameter
+        (reference_type
+          (lifetime)
+          (type_identifier))
+        (identifier)))
+    (where_clause
+      (where)
+      (lifetime_predicate
+        (lifetime)
+        (lifetime))
+      (type_identifier)
+      (type_bounds
+        (type_identifier)))
+    (block
+      (identifier))))

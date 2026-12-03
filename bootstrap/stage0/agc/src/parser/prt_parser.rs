@@ -4418,7 +4418,13 @@ impl PRT_Parser {
                         Token::Greater => angle = angle.saturating_sub(1),
                         Token::Plus if angle == 0 => break,
                         Token::LeftBrace | Token::Semicolon => break,
-                        Token::Identifier(ref word) if angle == 0 && word == "where" => break,
+                        // A trait may be named `where`; only a `where` after
+                        // the trait reference starts a clause.
+                        Token::Identifier(ref word)
+                            if angle == 0 && word == "where" && bound_end > bound_start =>
+                        {
+                            break;
+                        }
                         _ => {}
                     }
                     bound_end += 1;
@@ -6705,7 +6711,7 @@ impl PRT_Parser {
 
 #[cfg(test)]
 mod tests {
-    use crate::{lexer, parser::Parser};
+    use crate::{lexer, parser::{Parser, ast}};
 
     /// An item named `where` is not a where clause: the item after it
     /// must still parse (#179).
@@ -6735,5 +6741,15 @@ mod tests {
             errors.iter().any(|e| format!("{e:?}").contains("supertraits are written `trait X = A + B`")),
             "{errors:?}"
         );
+        let tokens = lexer::lex("trait where { }\ntrait Alias = where;\n").expect("lex");
+        let (program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "{errors:?}");
+        let alias = program.items.iter().find_map(|item| match &item.kind {
+            ast::ItemKind::Trait(t) if t.name.name == "Alias" => Some(t),
+            _ => None,
+        });
+        let alias = alias.expect("alias parsed");
+        assert!(alias.is_alias);
+        assert_eq!(alias.super_traits.len(), 1);
     }
 }
