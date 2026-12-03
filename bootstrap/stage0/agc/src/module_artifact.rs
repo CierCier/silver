@@ -9,8 +9,9 @@ use crate::parser::ast;
 use crate::types::{Type, TypeContext, TypeLayout, parse_struct_attributes, struct_layout};
 // v12 preserves the v11 metadata layout but requires borrow-state reference ABI.
 // v14 adds trait supertraits and trait type parameters, and writes trait
-// methods as `fn(params) -> ret`. v15 marks trait aliases.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x0F";
+// methods as `fn(params) -> ret`. v15 marks trait aliases. v16 records a
+// trait method's own type parameters.
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x10";
 
 #[derive(Debug, Clone)]
 pub struct ModuleArtifact {
@@ -117,6 +118,8 @@ pub struct ModuleTraitItem {
     /// `fn(params) -> ret` for a method (canonical type keys, receiver
     /// included), `associated_type` for `type Item;`.
     pub signature: String,
+    /// A method's own type parameters (`U echo<U>(&self, U value)`), v16+.
+    pub type_params: Vec<String>,
 }
 
 /// One supertrait edge of an exported trait (`trait Child<X> = Parent<X,
@@ -321,6 +324,10 @@ impl ModuleArtifact {
             for item in &export.trait_items {
                 write_string(&mut out, &item.name)?;
                 write_string(&mut out, &item.signature)?;
+                write_len(&mut out, item.type_params.len())?;
+                for param in &item.type_params {
+                    write_string(&mut out, param)?;
+                }
             }
             write_len(&mut out, export.super_traits.len())?;
             for super_ref in &export.super_traits {
@@ -463,9 +470,17 @@ impl ModuleArtifact {
             let trait_items_len = read_len(bytes, &mut cursor)? as usize;
             let mut trait_items = Vec::with_capacity(trait_items_len);
             for _ in 0..trait_items_len {
+                let name = read_string(bytes, &mut cursor)?;
+                let signature = read_string(bytes, &mut cursor)?;
+                let params_len = read_len(bytes, &mut cursor)? as usize;
+                let mut type_params = Vec::with_capacity(params_len);
+                for _ in 0..params_len {
+                    type_params.push(read_string(bytes, &mut cursor)?);
+                }
                 trait_items.push(ModuleTraitItem {
-                    name: read_string(bytes, &mut cursor)?,
-                    signature: read_string(bytes, &mut cursor)?,
+                    name,
+                    signature,
+                    type_params,
                 });
             }
             let super_traits_len = read_len(bytes, &mut cursor)? as usize;
@@ -1050,11 +1065,23 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                             ModuleTraitItem {
                                 name: func.name.name.clone(),
                                 signature: format!("fn({params}) -> {ret}"),
+                                type_params: func
+                                    .generics
+                                    .iter()
+                                    .flat_map(|generics| &generics.params)
+                                    .filter_map(|param| match param {
+                                        ast::GenericParam::Type(param) => {
+                                            Some(param.name.name.clone())
+                                        }
+                                        _ => None,
+                                    })
+                                    .collect(),
                             }
                         }
                         ast::TraitItemKind::AssociatedType(assoc) => ModuleTraitItem {
                             name: assoc.name.name.clone(),
                             signature: "associated_type".to_string(),
+                            type_params: Vec::new(),
                         },
                         ast::TraitItemKind::AssociatedFunctionValue(fv) => {
                             let params = fv
@@ -1068,6 +1095,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                             ModuleTraitItem {
                                 name: fv.name.name.clone(),
                                 signature: format!("{ret}({params})"),
+                                type_params: Vec::new(),
                             }
                         }
                     })

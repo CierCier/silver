@@ -210,7 +210,8 @@ fn added_and_removed_import_files_invalidate() {
 #[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
-    // traits only through the module artifact.
+    // traits only through the module artifact. `own_params` is checked but
+    // never instantiated: instantiating it hits #198.
     let project = Project::new("trait-bounds");
     project.write(
         "helper.ag",
@@ -218,7 +219,8 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
          trait Child<X> = Parent<X> { i64 cid(&self); }\n\
          trait Items { type Item; Item next_item(&self); }\n\
          trait Wrap<X> = Items<Item = X> { i64 wrap(&self); }\n\
-         trait Pair = Child<i64> + Wrap<i64>;\n",
+         trait Pair = Child<i64> + Wrap<i64>;\n\
+         trait Echo { U echo<U>(&self, U value); }\n",
     );
     project.write(
         "main.ag",
@@ -231,6 +233,8 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
          i64 inherited<T{Child<i64>}>(&T v) { return v.get() + v.cid(); }\n\
          i64 bound_item<T{Wrap<i64>}>(&T v) { return v.next_item() + v.wrap(); }\n\
          i64 through_alias<T{Pair}>(&T v) { return v.get() + v.wrap(); }\n\
+         i64 own_params<T{Echo}>(&T v) {\n    \
+         bool b = v.echo(true);\n    i64 n = v.echo(5);\n    return n;\n}\n\
          i32 main() {\n    S s = { .x = 4 };\n    \
          return (i32)(inherited(&s) + bound_item(&s) + through_alias(&s));\n}\n",
     );

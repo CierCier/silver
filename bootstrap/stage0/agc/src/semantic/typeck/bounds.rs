@@ -149,8 +149,9 @@ impl TypeChecker {
                     } else if let Ok((params, ret)) =
                         crate::types::parse_canonical_function_signature(&item.signature)
                     {
-                        sig.methods
-                            .insert(item.name.clone(), split_receiver(params, ret));
+                        let mut method_sig = split_receiver(params, ret);
+                        method_sig.type_params = item.type_params.clone();
+                        sig.methods.insert(item.name.clone(), method_sig);
                     }
                 }
                 self.bound_trait_sigs.insert(export.name.clone(), sig);

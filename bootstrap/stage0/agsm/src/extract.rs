@@ -760,6 +760,7 @@ fn export_record(
             vec![agc::module_artifact::ModuleTraitItem {
                 name: "__foreign_record_kind".to_string(),
                 signature: tags,
+                type_params: Vec::new(),
             }]
         },
         super_traits: Vec::new(),
