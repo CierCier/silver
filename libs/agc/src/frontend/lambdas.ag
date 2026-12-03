@@ -1093,6 +1093,7 @@ impl LambdaLowering {
         if (!self.diagnostics.is_empty()) { return end; }
 
         TypeEnv env = lambda_clone_env(&outer);
+        env.function_values = true;
         Vec<Binding> locals = Vec<Binding>.new();
         collect_function_bindings(generated, &locals);
         i64 p = 0;
