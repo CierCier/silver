@@ -53,6 +53,13 @@ struct LambdaOccurrence {
     bool implicit_move;
 }
 
+/// A method call chained after the one whose lambda argument is lowered:
+/// `.collect()` in `it.map((x) => ...).collect()`.
+struct LambdaChainCall {
+    str name;
+    i64 argument_count;
+}
+
 /// A generated callable for a lambda type: its function name and capture mode.
 struct LambdaCallable {
     u32 type_id;
@@ -68,6 +75,10 @@ struct LambdaLowering {
     SymbolTable* symbols;
     DiagnosticBag* diagnostics;
     Vec<LambdaCallable> callables;
+    /// Generated lambda functions being lowered, innermost last, with the
+    /// return type their context expects (TYPE_UNKNOWN when the body decides).
+    Vec<SyntaxNode*> return_functions;
+    Vec<u32> return_types;
     bool changed;
 }
 
@@ -195,6 +206,8 @@ impl LambdaLowering {
         lowering.symbols = symbols;
         lowering.diagnostics = diagnostics;
         lowering.callables = Vec<LambdaCallable>.new();
+        lowering.return_functions = Vec<SyntaxNode*>.new();
+        lowering.return_types = Vec<u32>.new();
         lowering.changed = false;
         return move lowering;
     }
@@ -521,8 +534,8 @@ impl LambdaLowering {
             cursor = cursor.next_sibling;
         }
         if (before_callee != (SyntaxNode*)0 && before_callee.token_kind == TokenKind.Dot) {
-            return self.method_argument_type(arguments.parent, before_callee, callee.text,
-                index, argument_count, env);
+            return self.method_argument_type(function, arguments.parent, before_callee,
+                callee.text, index, argument_count, env);
         }
         SyntaxNode* selected = (SyntaxNode*)0;
         cursor = self.root.first_child;
@@ -543,14 +556,90 @@ impl LambdaLowering {
         return typecheck_parameter_type_id(&self.symbols.types, parameters.get_ptr(index));
     }
 
+    /// The type the method chain from `start` through the call whose
+    /// arguments are `arguments` must produce, when the chain is a whole
+    /// declaration initializer (`Vec<i64> v = ...;`) or return value; the
+    /// calls after `arguments` go to `calls`. TYPE_UNKNOWN otherwise (#210).
+    u32 chain_expected_type(LambdaLowering* self, SyntaxNode* function, SyntaxNode* parent,
+                            SyntaxNode* start, SyntaxNode* arguments,
+                            Vec<LambdaChainCall>* calls) {
+        SyntaxNode* cursor = arguments.next_sibling;
+        while (cursor != (SyntaxNode*)0 && cursor.kind == NodeKind.Token
+               && cursor.token_kind == TokenKind.Dot) {
+            SyntaxNode* name = cursor.next_sibling;
+            if (name == (SyntaxNode*)0 || !node_is_identifier(name)
+                || name.next_sibling == (SyntaxNode*)0
+                || name.next_sibling.kind != NodeKind.Parenthesized) {
+                return TYPE_UNKNOWN;
+            }
+            SyntaxNode* call_arguments = name.next_sibling;
+            LambdaChainCall call;
+            call.name = name.text;
+            call.argument_count = lambda_argument_count(call_arguments);
+            calls.push(call);
+            cursor = call_arguments.next_sibling;
+        }
+        if (cursor == (SyntaxNode*)0 || cursor.kind != NodeKind.Token
+            || cursor.token_kind != TokenKind.Semicolon) {
+            return TYPE_UNKNOWN;
+        }
+        SyntaxNode* previous = (SyntaxNode*)0;
+        SyntaxNode* scan = parent.first_child;
+        while (scan != (SyntaxNode*)0 && scan != start) {
+            previous = scan;
+            scan = scan.next_sibling;
+        }
+        if (scan == (SyntaxNode*)0 || previous == (SyntaxNode*)0
+            || previous.kind != NodeKind.Token) {
+            return TYPE_UNKNOWN;
+        }
+        TypeTable* types = &self.symbols.types;
+        u32 expected = TYPE_UNKNOWN;
+        if (previous.token_kind == TokenKind.Assign) {
+            Vec<Binding> bindings = Vec<Binding>.new();
+            collect_function_bindings(function, &bindings);
+            i64 i = 0;
+            while (i < bindings.len()) {
+                Binding* binding = bindings.get_ptr(i);
+                if (binding.name_node.next_sibling == previous) {
+                    expected = typecheck_parameter_type_id(types, binding);
+                    break;
+                }
+                i += 1;
+            }
+            bindings.drop();
+        } else if (previous.token_kind == TokenKind.Return) {
+            bool generated = false;
+            i64 i = self.return_functions.len() - 1;
+            while (i >= 0) {
+                if (self.return_functions.get(i) == function) {
+                    expected = self.return_types.get(i);
+                    generated = true;
+                    break;
+                }
+                i -= 1;
+            }
+            if (!generated && !typecheck_is_generic_function(function)) {
+                expected = function_return_type_id(types, function);
+            }
+        }
+        if (expected == TYPE_UNKNOWN || expected == TYPE_VOID
+            || mono_type_is_open(self.root, types, expected, 0)) {
+            return TYPE_UNKNOWN;
+        }
+        return expected;
+    }
+
     /// The function type that argument `index` of method call
     /// `receiver.method(...)` expects, where `dot` precedes the method name
     /// in `parent`. The receiver's type binds the impl's type parameters; a
-    /// return type naming the method's own parameter (`map`'s `Out`) is left
-    /// unknown for the lambda's body to decide. TYPE_UNKNOWN when no single
-    /// candidate fits.
-    u32 method_argument_type(LambdaLowering* self, SyntaxNode* parent, SyntaxNode* dot,
-                             str method, i64 index, i64 argument_count, TypeEnv* env) {
+    /// return type naming the method's own parameter (`map`'s `Out`) comes
+    /// from what the rest of the chain must produce when that is known, and
+    /// is otherwise left unknown for the lambda's body to decide.
+    /// TYPE_UNKNOWN when no single candidate fits.
+    u32 method_argument_type(LambdaLowering* self, SyntaxNode* function, SyntaxNode* parent,
+                             SyntaxNode* dot, str method, i64 index, i64 argument_count,
+                             TypeEnv* env) {
         SyntaxNode* start = lambda_receiver_start(parent, dot);
         if (start == (SyntaxNode*)0) { return TYPE_UNKNOWN; }
         TypeTable* types = &self.symbols.types;
@@ -576,10 +665,14 @@ impl LambdaLowering {
             return TYPE_UNKNOWN;
         }
         str base = types.names.get(types.get(receiver).name_id);
+        Vec<LambdaChainCall> calls = Vec<LambdaChainCall>.new();
+        u32 chain_expected = self.chain_expected_type(function, parent, start,
+            dot.next_sibling.next_sibling, &calls);
         u32 found = TYPE_UNKNOWN;
+        bool ambiguous = false;
         RootIndex* root_items = root_index(self.root);
         i64 position = 0;
-        while (position < root_items.impls.len()) {
+        while (position < root_items.impls.len() && !ambiguous) {
             SyntaxNode* item = root_items.impls.get(position);
             position += 1;
             SyntaxNode* target = impl_target_identifier(item);
@@ -596,16 +689,79 @@ impl LambdaLowering {
             while (member != (SyntaxNode*)0) {
                 if (node_is_identifier(member) && strcmp(member.text, method) == 0) {
                     u32 candidate = self.method_parameter_type(item, target, receiver, member,
-                        index, argument_count);
+                        index, argument_count, chain_expected, &calls);
                     if (candidate != TYPE_UNKNOWN) {
-                        if (found != TYPE_UNKNOWN && found != candidate) { return TYPE_UNKNOWN; }
+                        if (found != TYPE_UNKNOWN && found != candidate) { ambiguous = true; }
                         found = candidate;
                     }
                 }
                 member = member.next_sibling;
             }
         }
-        return found;
+        calls.drop();
+        return ambiguous ? TYPE_UNKNOWN : found;
+    }
+
+    /// Solves the method type parameters `method_params` that the declared
+    /// result of the method named at `name` leaves open (`map`'s `Out`)
+    /// from what the chain after it must produce: each becomes a placeholder,
+    /// the chained calls' declared result types are applied in order, and the
+    /// result is unified with `chain_expected`. `solved[i]` stays
+    /// TYPE_UNKNOWN for a parameter the chain does not fix; nothing is
+    /// guessed. The caller has pushed the impl's and `Self`'s substitutions.
+    void solve_from_chain(LambdaLowering* self, SyntaxNode* name, Vec<u32>* method_params,
+                          u32 chain_expected, Vec<LambdaChainCall>* calls,
+                          Vec<u32>* solved) {
+        TypeTable* types = &self.symbols.types;
+        Vec<u32> placeholders = Vec<u32>.new();
+        i64 p = 0;
+        while (p < method_params.len()) {
+            String placeholder = @format("?{}", types.names.get(method_params.get(p)));
+            u32 placeholder_type = types.get_named(placeholder.to_str());
+            placeholders.push(types.get(placeholder_type).name_id);
+            types.push_subst(method_params.get(p), placeholder_type);
+            placeholder.drop();
+            solved.push(TYPE_UNKNOWN);
+            p += 1;
+        }
+        SyntaxNode* declaration = name.parent.first_child;
+        SyntaxNode* scan = declaration;
+        while (scan != (SyntaxNode*)0 && scan != name) {
+            if (scan.kind == NodeKind.Block || (scan.kind == NodeKind.Token
+                    && scan.token_kind == TokenKind.Semicolon)) {
+                declaration = scan.next_sibling;
+            }
+            scan = scan.next_sibling;
+        }
+        u32 result = types.resolve_subst(
+            typecheck_method_decl_return_type(types, declaration, name));
+        types.pop_subst(method_params.len());
+        i64 c = 0;
+        while (c < calls.len() && result != TYPE_UNKNOWN) {
+            LambdaChainCall call = calls.get(c);
+            result = typecheck_method_return_type(self.root, types, result, call.name,
+                call.argument_count + 1);
+            c += 1;
+        }
+        if (result != TYPE_UNKNOWN) {
+            Vec<u32> inferred = Vec<u32>.new();
+            p = 0;
+            while (p < placeholders.len()) { inferred.push(TYPE_UNKNOWN); p += 1; }
+            if (mono_unify_free_parameter(types, result, chain_expected, &placeholders,
+                    &inferred, false)) {
+                p = 0;
+                while (p < inferred.len()) {
+                    u32 value = inferred.get(p);
+                    if (value != TYPE_UNKNOWN && !mono_mentions_type_param(types, value,
+                            &placeholders, 0)) {
+                        *solved.get_ptr(p) = value;
+                    }
+                    p += 1;
+                }
+            }
+            inferred.drop();
+        }
+        placeholders.drop();
     }
 
     /// Parameter `index` (after `self`) of the method named at `name` in impl
@@ -613,7 +769,8 @@ impl LambdaLowering {
     /// type the lambda can be checked against; otherwise TYPE_UNKNOWN.
     u32 method_parameter_type(LambdaLowering* self, SyntaxNode* item, SyntaxNode* target,
                               u32 receiver, SyntaxNode* name, i64 index,
-                              i64 argument_count) {
+                              i64 argument_count, u32 chain_expected,
+                              Vec<LambdaChainCall>* calls) {
         TypeTable* types = &self.symbols.types;
         SyntaxNode* list = name.next_sibling;
         Vec<u32> method_params = Vec<u32>.new();
@@ -650,12 +807,20 @@ impl LambdaLowering {
                         pushed += 1;
                     }
                     types.push_subst(types.names.intern("Self"), receiver);
+                    Vec<u32> solved = Vec<u32>.new();
+                    if (chain_expected != TYPE_UNKNOWN && method_params.len() > 0) {
+                        self.solve_from_chain(name, &method_params, chain_expected, calls,
+                            &solved);
+                    }
                     i64 shadow = 0;
                     while (shadow < method_params.len()) {
                         u32 param_name = method_params.get(shadow);
-                        types.push_subst(param_name, types.get_named(types.names.get(param_name)));
+                        u32 bound = shadow < solved.len() ? solved.get(shadow) : TYPE_UNKNOWN;
+                        types.push_subst(param_name, bound != TYPE_UNKNOWN ? bound
+                            : types.get_named(types.names.get(param_name)));
                         shadow += 1;
                     }
+                    solved.drop();
                     String text = binding_parameter_type_text(parameters.get_ptr(index + 1));
                     u32 parsed = types.resolve_subst(types.parse_type_name(text.to_str()));
                     text.drop();
@@ -917,7 +1082,14 @@ impl LambdaLowering {
             lambda_prepend_children(body, prelude);
         }
         append_child(generated, body);
+        // A chain returned by the body is checked against what this lambda
+        // must return (#210).
+        self.return_functions.push(generated);
+        self.return_types.push(context.kind == TypeKind.Function
+            ? self.symbols.types.type_args.get(context.inner) : TYPE_UNKNOWN);
         self.walk(body, generated, "", &outer);
+        self.return_functions.pop();
+        self.return_types.pop();
         if (!self.diagnostics.is_empty()) { return end; }
 
         TypeEnv env = lambda_clone_env(&outer);
@@ -1237,6 +1409,18 @@ void lambda_prepend_children(SyntaxNode* body, SyntaxNode* prelude) {
 /// The first node of the postfix chain that ends just before `dot` in
 /// `parent` (`items` in `items.iter().filter(...)`), or null when the
 /// receiver is not such a chain.
+/// The number of comma-separated arguments in a call's argument list.
+i64 lambda_argument_count(SyntaxNode* arguments) {
+    if (arguments.first_child == (SyntaxNode*)0) { return 0; }
+    i64 count = 1;
+    SyntaxNode* cursor = arguments.first_child;
+    while (cursor != (SyntaxNode*)0) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Comma) { count += 1; }
+        cursor = cursor.next_sibling;
+    }
+    return count;
+}
+
 SyntaxNode* lambda_receiver_start(SyntaxNode* parent, SyntaxNode* dot) {
     Vec<SyntaxNode*> before = Vec<SyntaxNode*>.new();
     SyntaxNode* cursor = parent.first_child;

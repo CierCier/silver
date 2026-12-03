@@ -1000,6 +1000,19 @@ function-type parameter once the receiver fixes its types. `filter` takes
 i64 total = v.iter().filter((x) => x % 2 == 0).map((x) => x * 10).sum();
 ```
 
+When the chain is a declaration's initializer or a `return` value, the
+declared type fixes `Out` first: it is passed back through the calls after
+`map` (here `collect`'s `Vec<Item>`), and the lambda body is checked against
+it. Literals and `match` arms in the body then need no casts. A `u8`
+scrutinee matches `char` literal patterns, since every byte converts to the
+`char` with the same value:
+
+```silver
+Vec<Vec<i64>> grid = text.line_slices()
+    .map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).collect())
+    .collect();
+```
+
 An untyped `(&x)` reads the value out of its argument: when the argument is a
 reference to a Copy value, or a Copy value itself, `x` is a copy of that value.
 A reference to a value that is not Copy stays borrowed, and a by-value argument

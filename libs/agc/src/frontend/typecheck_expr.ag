@@ -3798,6 +3798,15 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             inferred = symbols.get_type(var_name);
         }
         if (inferred == TYPE_UNKNOWN) {
+            // Lambda lowering types bodies before function symbols carry a
+            // type; a function named as a value is its signature there, so
+            // `s.iter().map(to_num)` in a lambda body binds `Out` (#210).
+            SyntaxNode* value_function = find_function_by_name(root, symbols.names.get(expr.aux));
+            if (value_function != (SyntaxNode*)0 && !typecheck_is_generic_function(value_function)) {
+                inferred = typecheck_function_value_type(types, value_function);
+            }
+        }
+        if (inferred == TYPE_UNKNOWN) {
             str var_name = symbols.names.get(expr.aux);
             if (strlen(var_name) > 0 && var_name[0] >= (u8)65 && var_name[0] <= (u8)90) {
                 SyntaxNode* enum_item = (SyntaxNode*)0;

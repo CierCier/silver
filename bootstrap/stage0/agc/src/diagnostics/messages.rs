@@ -33,6 +33,13 @@ pub fn reference_move_requires_owner_state() -> &'static str {
     "cannot move an owned value through a reference without mutable owner initialization state"
 }
 
+pub fn char_pattern_outside_byte(ch: char) -> String {
+    format!(
+        "char pattern U+{:04X} can never match a u8 scrutinee; a byte converts only to U+0000..U+00FF",
+        u32::from(ch)
+    )
+}
+
 pub fn lambda_parameter_needs_type(name: &str) -> String {
     format!("cannot infer lambda parameter '{name}'; add a type or provide a function-type context")
 }

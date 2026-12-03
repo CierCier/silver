@@ -2,11 +2,15 @@
 // method's function-type parameter once the receiver fixes its types, so
 // `v.iter().filter((x) => x % 2 == 0)` types `x` as `&i64`. `(&x)` binds a
 // copy of the value instead, and `for [a, b] in` destructures each item.
+// A declared result type flows back through `.collect()` into `map`'s `Out`,
+// so a lambda body's literals and `match` arms take it without casts.
 import std.test;
 import std.mem;
 import std.iter;
 import std.slice;
 import std.string;
+
+i64 cell(u8 c) { return match c { '#': 1, _: 0 }; }
 
 Vec<i64> numbers(i64 n) {
     Vec<i64> v = Vec<i64>.new();
@@ -51,6 +55,31 @@ i32 main() {
         if (big) { big_sum += value; }
     }
     assert_eq_i64(15, big_sum, "for [a, b] over computed pairs");
+
+    // The declared `Vec<Vec<i64>>` types the inner match arms as i64, and a
+    // `u8` scrutinee matches `char` patterns (#210).
+    String text = String.from_str("#..\n.#.\n###\n");
+    Vec<Vec<i64>> grid = text.line_slices()
+        .map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).collect())
+        .collect();
+    assert_eq_i64(3, grid.len(), "nested map/collect builds one row per line");
+    assert_eq_i64(1, grid.get_ref(0).get(0), "row 0 col 0 is '#'");
+    assert_eq_i64(0, grid.get_ref(0).get(1), "row 0 col 1 is '.'");
+    assert_eq_i64(1, grid.get_ref(1).get(1), "row 1 col 1 is '#'");
+    assert_eq_i64(1, grid.get_ref(2).get(2), "row 2 col 2 is '#'");
+    Vec<Vec<i64>> named = text.line_slices().map((s) => s.iter().map(cell).collect()).collect();
+    assert_eq_i64(1, named.get_ref(2).get(0), "a named inner mapper chains too");
+    Vec<i64> row_sums = text.line_slices()
+        .map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).sum())
+        .collect();
+    assert_eq_i64(3, row_sums.get(2), "an inner sum takes i64 from the outer type");
+    Vec<i64> wide = text.line_slices().map((s) => 5000000000).collect();
+    assert_eq_i64(5000000000, wide.get(0), "a literal wider than i32 takes the element type");
+    grid.drop();
+    named.drop();
+    row_sums.drop();
+    wide.drop();
+    text.drop();
 
     v.drop();
     STDOUT.write_str("All lambda parameter inference tests passed.\n");
