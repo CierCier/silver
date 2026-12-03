@@ -25,7 +25,7 @@ over the historical preferences summarized here.
 [docs/internal/README.md](docs/internal/README.md) is the full rule. In short:
 
 - **Never write to `docs/internal/architecture-decisions.md` or
-  `docs/internal/major-problems.md` without the user's explicit approval of
+  `docs/internal/major-problems.md` without explicit maintainer approval of
   that exact entry.** This covers new entries, status updates, corrections and
   "Superseded by" marks. Approving a PR or other work does not approve an entry.
 - Apply the inclusion and exclusion tests in the README (A1 to A6 and X1 to X4
@@ -54,7 +54,7 @@ over the historical preferences summarized here.
   to report, not a reason to invent a result.
 - Use the host's patch/edit tools. Inspect every diff. Avoid blind regex rewrites
   or Python/shell scripts that rewrite source by line number.
-- Give concise progress reports with the result, remaining gap, and next action.
+- Give concise progress reports with the result, and any bugs encountered along the way.
   Number multi-step instructions, use tables for comparisons, and provide deeper
   detail when requested. Do not repeatedly ask whether to continue authorized work.
 
