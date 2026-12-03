@@ -207,6 +207,12 @@ TypeProjection projection_parse_type_at(ProjectionTypeParser* parser) {
 
     if (node.token_kind == TokenKind.BitwiseAnd) {
         parser.cursor += 1;
+        // `&'a T` and `&'a mut T` name the same reference type as `&T` and
+        // `&mut T`; lifetime arguments are not part of the type id.
+        if (parser.cursor < parser.end
+            && parser.leaves.get(parser.cursor).token_kind == TokenKind.Lifetime) {
+            parser.cursor += 1;
+        }
         bool is_mutable = false;
         if (parser.cursor < parser.end && parser.leaves.get(parser.cursor).token_kind == TokenKind.Mut) {
             is_mutable = true;

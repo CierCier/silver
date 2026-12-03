@@ -1,0 +1,17 @@
+// safety: compile-pass
+//
+// A lifetime on a reference parameter is not part of its type (#195):
+// `&'a T`, `&'a mut T` and `&'a T` return types accept the same values as
+// their lifetime-free spellings.
+struct W { i64 n; }
+i64 read<'a, T>(&'a T _value, &'a W w) { return w.n; }
+&'a T borrow<'a, T>(&'a T value) { return value; }
+void put<'a, T>(&'a mut T value, T next) { *value = next; }
+
+i32 main() {
+    W w = { .n = 5 };
+    i64 x = 1;
+    put(&mut x, 2);
+    &i64 r = borrow(&x);
+    return (i32)(read(&w, &w) + *r - 7);
+}

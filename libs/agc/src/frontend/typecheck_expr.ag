@@ -713,7 +713,8 @@ u32 typecheck_declared_return_type(TypeTable* types, SyntaxNode* first, SyntaxNo
         if (child.kind == NodeKind.Token
             && (child.token_kind == TokenKind.Private || strcmp(child.text, "pub") == 0
                 || strcmp(child.text, "static") == 0
-                || strcmp(child.text, "extern") == 0)) {
+                || strcmp(child.text, "extern") == 0
+                || child.token_kind == TokenKind.Lifetime)) {
             child = child.next_sibling;
             continue;
         }
@@ -3356,6 +3357,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                             bool after_attribute = false;
                             while (signature != name) {
                                 if (signature.kind == NodeKind.Token
+                                    && signature.token_kind != TokenKind.Lifetime
                                     && strcmp(signature.text, "pub") != 0
                                     && strcmp(signature.text, "static") != 0
                                     && strcmp(signature.text, "extern") != 0

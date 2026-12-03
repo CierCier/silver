@@ -159,6 +159,9 @@ String binding_parameter_type_text(Binding* binding) {
         } else if (binding.declared_type.kind == ProjectionTypeKind.Reference) {
             if (start != end && start.token_kind == TokenKind.BitwiseAnd) {
                 start = start.next_sibling;
+                if (start != end && start.token_kind == TokenKind.Lifetime) {
+                    start = start.next_sibling;
+                }
                 if (start != end && start.token_kind == TokenKind.Mut) {
                     start = start.next_sibling;
                 }
@@ -177,7 +180,8 @@ String binding_parameter_type_text(Binding* binding) {
         String text = String.new();
         SyntaxNode* cursor = start;
         while (cursor != (SyntaxNode*)0 && cursor != end) {
-            if (cursor.token_kind != TokenKind.DotDotDot) {
+            if (cursor.token_kind != TokenKind.DotDotDot
+                && cursor.token_kind != TokenKind.Lifetime) {
                 append_node_tokens(cursor, &text);
             }
             cursor = cursor.next_sibling;
@@ -195,7 +199,8 @@ String binding_parameter_type_text(Binding* binding) {
     SyntaxNode* cursor = binding.type_start;
     while (cursor != (SyntaxNode*)0 && cursor != binding.type_end) {
         if (cursor.kind != NodeKind.Token
-            || (cursor.token_kind != TokenKind.Const && cursor.token_kind != TokenKind.Mut)) {
+            || (cursor.token_kind != TokenKind.Const && cursor.token_kind != TokenKind.Mut
+                && cursor.token_kind != TokenKind.Lifetime)) {
             append_node_tokens(cursor, &text);
         }
         cursor = cursor.next_sibling;
