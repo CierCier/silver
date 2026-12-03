@@ -8,8 +8,7 @@ Two running logs record why Silver is the way it is:
   root causes and status.
 
 This file is the rule for what may go into them and how an entry gets there.
-Agents must follow it exactly. **Nothing is written to either log without the
-user's explicit approval of that exact entry.**
+Agents must follow it exactly. **Nothing is written to either log without explicit maintainer approval of that exact entry.**
 
 ## 1. What qualifies
 
@@ -90,7 +89,7 @@ An entry is ready to propose only when every line below holds.
   word.
 
 ## 3. How to report
-
+. Communications
 1. **When.** Report a candidate as soon as it qualifies, not only at the end of
    the task. Check again before opening or updating a PR: walk through the
    tests in section 1 for everything the PR changes or found.
