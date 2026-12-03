@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: S
+// error: `S` does not implement `S`
 //
 // An inherent impl does not make a struct meet a bound naming that struct
 // (#194 review).

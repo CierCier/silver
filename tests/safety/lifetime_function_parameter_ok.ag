@@ -6,9 +6,9 @@ struct W { i64 n; }
 
 i64 read(&W w) { return w.n; }
 
-i64 call<'a>(i64(&'a W) callback, &'a W w) { return callback(w); }
+i64 call<'a, T>(i64(&'a W) callback, &'a T _tag, &'a W w) { return callback(w); }
 
 i32 main() {
     W w = { .n = 1 };
-    return (i32)(call(read, &w) - 1);
+    return (i32)(call(read, &w, &w) - 1);
 }

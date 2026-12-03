@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: missing super trait 'Parent<bool>' for trait 'Child'
+// error: missing super trait 'Parent<X>' for trait 'Child'
 //
 // A declared parameter meets a generic supertrait only with the same
 // arguments: `T{Parent<i64>}` is not `Parent<bool>` (#194 review).
