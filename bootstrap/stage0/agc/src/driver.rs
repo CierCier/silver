@@ -1965,34 +1965,12 @@ pub fn run(cli: Cli) {
 
                 profiler::begin_phase("monomorph");
                 profiler::begin_phase("append_monomorphs fixpoint");
-                let new_items = semantic::monomorph::append_monomorphs(
+                semantic::monomorph::append_monomorphs(
                     &mut ast,
                     &monomorphs,
                     &imported_modules,
                 );
                 profiler::end_phase("append_monomorphs fixpoint");
-                if !new_items.is_empty() {
-                    profiler::begin_phase("post-monomorph typeck");
-                    // Instance types come from the generic body's check with
-                    // the type parameters substituted (see
-                    // monomorph::substitute_block_types). This re-check runs
-                    // on copies, only for its side tables.
-                    // TODO(#179): it checks instances outside their defining
-                    // module's scope, so its errors are dropped; remove it once
-                    // nothing depends on those side tables.
-                    let temp_prog = ast::Program {
-                        attributes: Vec::new(),
-                        items: new_items,
-                        comments: Vec::new(),
-                        span: ast.span,
-                    };
-                    let _ = checker.check_program_with_table(&temp_prog, &mut symbol_table);
-                    let post_bare = checker.take_bare_constructors();
-                    if !post_bare.is_empty() {
-                        crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &post_bare);
-                    }
-                    profiler::end_phase("post-monomorph typeck");
-                }
                 profiler::end_phase("monomorph");
 
                 if std::env::var_os("SILVER_TYPE_AUDIT").is_some() {

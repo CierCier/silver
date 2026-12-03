@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: missing super trait 'A' for trait 'B'
+//
+// Implementing a trait with a supertrait requires implementing the
+// supertrait too (#194).
+trait A { i64 a(&self); }
+trait B = A { i64 b(&self); }
+struct S { i64 n; }
+
+impl B for S {
+    i64 b(&self) { return self.n; }
+}
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)s.b();
+}

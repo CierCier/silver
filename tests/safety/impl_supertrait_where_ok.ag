@@ -1,0 +1,12 @@
+// safety: compile-pass
+//
+// A `where` clause on an impl supplies the supertrait like an inline
+// bound does (#194 review). Without it, `impl<T> B for T` is rejected.
+trait A { i64 a(&self); }
+trait B = A { i64 b(&self); }
+
+impl<T> B for T where T{A} {
+    i64 b(&self) { return self.a() + 1; }
+}
+
+i32 main() { return 0; }

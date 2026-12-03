@@ -1,0 +1,14 @@
+// safety: compile-pass
+//
+// A lifetime inside a function-type parameter is left out of its type
+// (#195 review): `i64(&'a W) callback` takes a `&W`.
+struct W { i64 n; }
+
+i64 read(&W w) { return w.n; }
+
+i64 call<'a, T>(i64(&'a W) callback, &'a T _tag, &'a W w) { return callback(w); }
+
+i32 main() {
+    W w = { .n = 1 };
+    return (i32)(call(read, &w, &w) - 1);
+}

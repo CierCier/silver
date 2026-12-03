@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: missing super trait 'B' for trait 'Child'
+//
+// Through a supertrait alias the error names the trait the alias needs
+// that is missing, not the alias (#194 review).
+trait A { i64 a(&self); }
+trait B { i64 b(&self); }
+trait Needs = A + B;
+trait Child = Needs { i64 c(&self); }
+struct S { i64 n; }
+
+impl A for S { i64 a(&self) { return self.n; } }
+impl Child for S { i64 c(&self) { return self.n; } }
+
+i32 main() { return 0; }

@@ -713,7 +713,8 @@ u32 typecheck_declared_return_type(TypeTable* types, SyntaxNode* first, SyntaxNo
         if (child.kind == NodeKind.Token
             && (child.token_kind == TokenKind.Private || strcmp(child.text, "pub") == 0
                 || strcmp(child.text, "static") == 0
-                || strcmp(child.text, "extern") == 0)) {
+                || strcmp(child.text, "extern") == 0
+                || child.token_kind == TokenKind.Lifetime)) {
             child = child.next_sibling;
             continue;
         }
@@ -2733,21 +2734,16 @@ bool typecheck_judged_methods(TypeTable* types, SyntaxNode* root, u32 owner_type
 /// Unresolved receivers and argument types are not judged.
 void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* root,
                                   u32 receiver_type, str method_name, u32 args_start,
-                                  bool static_method, Span span, Span receiver_span,
+                                  bool static_method, Span span,
                                   DiagnosticBag* diagnostics, bool* ok) {
     u32 owner_type = typecheck_method_owner_type(types, receiver_type);
     // A declared type parameter's methods come only from its bounds (#179),
     // and the call is typed from the declaring trait's signature (#190).
+    // `lock value { }` lowers to this same call, so it follows the rule too
+    // (#191); the lock statement's separate check only rejects a concrete
+    // place that is not shared.
     TypeEntry* param = types.get(owner_type);
-    // `lock value { }` lowers to `value.lock()`; the lock statement has its
-    // own check (`typecheck_lock_on_unshared`), judged per instantiation.
-    // The lowered `.lock()` tokens have empty spans at the end of the
-    // place, so the call ends where its receiver does; a written
-    // `value.lock()` ends after its `)` and needs a declaring bound.
-    bool lock_sugar = strcmp(method_name, "lock") == 0 && !static_method
-        && (args_start >= (u32)pool.args.len() || pool.args.get((i64)args_start) == 0)
-        && span.end <= receiver_span.end;
-    if (param.kind == TypeKind.Named && param.count == 0 && !lock_sugar
+    if (param.kind == TypeKind.Named && param.count == 0
         && bound_scope_declares(types, param.name_id)) {
         BoundMethodDecl declaration;
         if (!bound_method_declaration(types, root, owner_type, param.name_id, method_name,
@@ -3361,6 +3357,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                             bool after_attribute = false;
                             while (signature != name) {
                                 if (signature.kind == NodeKind.Token
+                                    && signature.token_kind != TokenKind.Lifetime
                                     && strcmp(signature.text, "pub") != 0
                                     && strcmp(signature.text, "static") != 0
                                     && strcmp(signature.text, "extern") != 0
@@ -4700,7 +4697,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         }
         if (!variant_constructor) {
             typecheck_method_call_target(pool, types, root, receiver_type, method_name,
-                expr.inner1, static_method, expr.span, receiver.span, diagnostics, ok);
+                expr.inner1, static_method, expr.span, diagnostics, ok);
         }
         // The argument types select the overload, and with it whether the
         // call takes `self` by value.
@@ -6187,8 +6184,8 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 }
                 // `impl Box<T>` names the struct's parameters without
                 // declaring them, as `mono_impl_matches` also assumes.
-                // Only names written in the target count, so `impl Box<i64>`
-                // adds nothing.
+                // They become declared parameters with no bounds; only names
+                // written in the target count, so `impl Box<i64>` adds nothing.
                 if (types.scope_type_params.len() == 0) {
                     Vec<u32> struct_params = Vec<u32>.new();
                     mono_collect_struct_parameters(root, target.text, types,
@@ -6196,6 +6193,14 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                     mono_collect_target_parameters(target, types, &struct_params,
                                                    &types.scope_type_params);
                     struct_params.drop();
+                    // The implicit parameters are declared, but have no
+                    // bounds: a method call on one needs `impl<T{...}>`.
+                    i64 implicit = 0;
+                    while (implicit < (i64)types.scope_type_params.len()) {
+                        bound_scope_push(bound_scope_rows(types),
+                                         types.scope_type_params.get(implicit), 0, 0);
+                        implicit += 1;
+                    }
                 }
                 if (!is_cast) {
                     mono_collect_generic_parameters(name.next_sibling, types,
@@ -6755,6 +6760,18 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                 if (trait_item != (SyntaxNode*)0 && bound_trait_is_alias(trait_item)) {
                     diagnostics.error(trait_name.span, trait_alias_impl(trait_name.text));
                     ok = false;
+                } else if (trait_item != (SyntaxNode*)0) {
+                    // An impl must also implement the trait's supertraits.
+                    bound_scope_clear(&symbols.types);
+                    bound_scope_collect_list(mono_impl_generics(item), &symbols.types);
+                    bound_scope_collect_where(mono_impl_generics(item), bound_item_block(item),
+                                              &symbols.types);
+                    u32 self_type = typecheck_impl_self_type(&symbols.types, item);
+                    if (bound_check_impl_supertraits(&symbols.types, tree.root, item,
+                                                     self_type, diagnostics)) {
+                        ok = false;
+                    }
+                    bound_scope_clear(&symbols.types);
                 }
                 typecheck_impl_methods(pool, symbols, tree.root, item, cfg, diagnostics, &ok);
             }

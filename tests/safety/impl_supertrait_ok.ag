@@ -1,0 +1,15 @@
+// safety: compile-pass
+//
+// A trait with a supertrait can be implemented once the supertrait is too
+// (#194), including a generic supertrait edge.
+trait A<X> { X a(&self); }
+trait B<Y> = A<Y> { Y b(&self); }
+struct S { i64 n; }
+
+impl A<i64> for S { i64 a(&self) { return self.n; } }
+impl B<i64> for S { i64 b(&self) { return self.n + 1; } }
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)(s.a() + s.b() - 3);
+}

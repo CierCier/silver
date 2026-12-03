@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: missing super trait 'Parent<X>' for trait 'Child'
+//
+// A declared parameter meets a generic supertrait only with the same
+// arguments: `T{Parent<i64>}` is not `Parent<bool>` (#194 review).
+trait Parent<X> { X get(&self); }
+trait Child<X> = Parent<X> { X other(&self); }
+
+impl<T{Parent<i64>}> Child<bool> for T {
+    bool other(&self) { return true; }
+}
+
+i32 main() { return 0; }

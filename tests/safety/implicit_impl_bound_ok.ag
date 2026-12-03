@@ -1,0 +1,18 @@
+// safety: compile-pass
+//
+// An impl can name its struct's parameter in the target and declare its
+// bounds explicitly: `impl<T{Named}> Box<T>` (#192).
+trait Named { i64 id(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+struct Box<T> { T value; }
+
+impl<T{Named}> Box<T> {
+    i64 get(&self) { return self.value.id(); }
+}
+
+i32 main() {
+    Cat c = { .n = 1 };
+    Box<Cat> box = { .value = c };
+    return (i32)box.get() - 1;
+}

@@ -1567,10 +1567,12 @@ class NativeLsp(unittest.TestCase):
                  " wait launch peek(&state.count);\n wait launch peek(&state.data);\n return 0;\n}\n",
                  [("launch argument of type &i64* is not Send: raw pointer types are not Send: move owned "
                    "values (Box/Vec) or pass a Channel across threads", 5)]),
-                # A generic body that locks its `T` needs a shared argument.
+                # A generic body that locks its `T` needs a bound and a shared argument.
                 ("import std.sync;\nvoid touch<T>(&T value) { lock value { } }\ni64 main() {\n i64 plain = 1;\n"
                  " touch(&plain);\n return 0;\n}\n",
-                 [("`value` is `i64`, not shared: declare it `shared i64` to lock it", 1)]),
+                 [("cannot call method `lock` on type parameter `T`: none of its bounds declares it; "
+                   "add the trait that declares it to its bound set (`T{Trait}`)", 1),
+                  ("`value` is `i64`, not shared: declare it `shared i64` to lock it", 1)]),
                 # A reference parameter takes only its own pointee type.
                 ("import std.sync;\nvoid bump(&shared i64 c) { lock c { c += 1; } }\ni64 main() {\n i64 plain = 0;\n"
                  " bump(&plain);\n return 0;\n}\n",
@@ -2065,10 +2067,11 @@ class NativeLsp(unittest.TestCase):
                 'i32 unbox(Box<i32> value, i32 fallback) { return fallback; }\n'
                 'i32 apply(i32(i32, i32) operation, i32 value) { return value; }\n'
                 'i32 tagged(str value = "😀", i32 tail) { return tail; }\n'
+                'i32 picked(i32 first = true ? 1 : 2 + 3, i32 second) { return second; }\n'
                 'i32 empty() { return 0; }\n'
                 'i32 main() { Point point; Box<i32> boxed; '
                 'add(add(1, 2), point.plus(3)); choose<i32>(4, 5); '
-                'unbox(boxed, 6); apply(add, 7); tagged("", 8); '
+                'unbox(boxed, 6); apply(add, 7); tagged("", 8); picked(1, 9); '
                 'point.read(); add(((1 + 2)), 3); return empty(); }\n')
         uri = (self.root / 'signature-labels.ag').as_uri()
         cases = [
@@ -2079,6 +2082,7 @@ class NativeLsp(unittest.TestCase):
             ('6);', 'unbox', ['Box<i32> value', 'i32 fallback'], 1),
             ('7);', 'apply', ['i32(i32, i32)operation', 'i32 value'], 1),
             ('8);', 'tagged', ['str value', 'i32 tail'], 1),
+            ('9);', 'picked', ['i32 first', 'i32 second'], 1),
             ('1 + 2', 'add', ['i32 left', 'i32 right'], 0),
             ('point.read()', 'read', [], 0),
             ('empty();', 'empty', [], 0),
@@ -2105,6 +2109,9 @@ class NativeLsp(unittest.TestCase):
                         signature = result['signatures'][0]
                         label = signature['label']
                         self.assertIn(name + ('<T>' if name == 'choose' else '') + '(', label)
+                        if name == 'picked':
+                            # A conditional's `:` in editor input is no bound set.
+                            self.assertNotIn('{', label)
                         self.assertEqual(signature['documentation']['kind'], 'markdown')
                         self.assertEqual(result['activeParameter'], active)
                         labels = [item['label'] for item in signature['parameters']]
@@ -5298,6 +5305,33 @@ class NativeLsp(unittest.TestCase):
         # An empty line between the comment block and the item detaches it.
         detached = self.session.result("textDocument/hover", self.at(uri, text, "detached"))["contents"]["value"]
         self.assertNotIn("Detached block", detached)
+
+    def test_hover_and_signature_help_spell_bound_sets(self):
+        # Bound sets read back as written (#188), not as the parser's
+        # internal `T: A + B`.
+        text = ("trait Named { i64 id(&self); }\ntrait Aged { i64 age(&self); }\n"
+                "trait Source<X> { X get(&self); }\n"
+                "i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>} {\n"
+                " return value.id() + other.get();\n}\n"
+                "struct Holder<T{Named}> { T value; }\n"
+                "struct Pair<T{Named, Aged}, U> { T first; U second; }\n"
+                "i64 second_of(Pair<i64, bool> pair) { return pair.second ? 1 : 0; }\n"
+                "i64 main() { return both(0, 0); }\n")
+        uri = self.open(text, "bound-set-hover.ag")
+        hover = self.session.result("textDocument/hover", self.at(uri, text, "both"))["contents"]["value"]
+        self.assertIn("i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>}", hover)
+        holder = self.session.result("textDocument/hover", self.at(uri, text, "Holder"))["contents"]["value"]
+        self.assertIn("Holder<T{Named}>", holder)
+        # A comma inside a bound set does not split the parameter list, so
+        # the field still takes the receiver's second argument.
+        field = text.index("pair.second") + len("pair.")
+        second = self.session.result("textDocument/hover",
+                                     {"textDocument": {"uri": uri}, "position": position(text, field)})
+        self.assertIn("bool second", second["contents"]["value"])
+        call = text.index("0, 0)")
+        signature = self.session.result("textDocument/signatureHelp",
+                                        {"textDocument": {"uri": uri}, "position": position(text, call)})
+        self.assertIn("both<T{Named, Aged}, U>", signature["signatures"][0]["label"])
 
     def test_macro_completion_and_builtin_macro_hover(self):
         text = ('macro twice(i32 v) { return v + v; }\n'
