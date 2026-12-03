@@ -205,9 +205,10 @@ pub struct TypeChecker {
     /// Default type arguments for local aggregate definitions.
     generic_defaults: HashMap<String, Vec<Option<ast::Type>>>,
     source_trait_impls: HashMap<String, Vec<TraitImpl>>,
-    /// Trait aliases (`trait X<P> = A<P> + B;`): their type parameters and
-    /// the traits a type must implement to implement the alias.
-    trait_aliases: HashMap<String, (Vec<String>, Vec<ast::TraitRef>)>,
+    /// Trait aliases (`trait X<P> = A<P> + B;`), local and imported: their
+    /// type parameters and the traits (with arguments over those
+    /// parameters and `Self`) a type must implement to implement the alias.
+    trait_aliases: HashMap<String, (Vec<String>, Vec<(String, Vec<Type>)>)>,
     /// Base type names that implement Drop (from `impl Drop<X>` — including
     /// generic impls like `impl<T> Drop<Vec<T>>`), used to require explicit
     /// `move` when an owned payload enters an enum.
@@ -1002,6 +1003,28 @@ impl TypeChecker {
     }
 
     fn collect_trait_impls(&mut self, program: &ast::Program) {
+        for export in self.imported_modules.iter().flat_map(|module| &module.exports) {
+            if export.is_trait() && export.is_alias {
+                // Keys this compiler wrote always parse; an alias with one
+                // that does not is not read as an alias at all.
+                let supers: Result<Vec<_>, String> = export
+                    .super_traits
+                    .iter()
+                    .map(|super_ref| {
+                        let args = super_ref
+                            .generics
+                            .iter()
+                            .map(|key| Type::from_canonical_key(key))
+                            .collect::<Result<_, _>>()?;
+                        Ok((super_ref.name.clone(), args))
+                    })
+                    .collect();
+                if let Ok(supers) = supers {
+                    self.trait_aliases
+                        .insert(export.name.clone(), (export.type_params.clone(), supers));
+                }
+            }
+        }
         for item in &program.items {
             let ast::ItemKind::Trait(trait_item) = &item.kind else {
                 continue;
@@ -1019,7 +1042,17 @@ impl TypeChecker {
                 let supers = trait_item
                     .super_traits
                     .iter()
-                    .map(|bound| bound.trait_ref.clone())
+                    .filter_map(|bound| {
+                        let name = bound.trait_ref.path.last()?.name.clone();
+                        let args = bound
+                            .trait_ref
+                            .generics
+                            .iter()
+                            .flatten()
+                            .map(Type::from_ast)
+                            .collect();
+                        Some((name, args))
+                    })
                     .collect();
                 self.trait_aliases
                     .insert(trait_item.name.name.clone(), (params, supers));
@@ -6771,23 +6804,17 @@ impl TypeChecker {
         let mut mapping: HashMap<String, Type> =
             params.iter().cloned().zip(args.iter().cloned()).collect();
         mapping.insert("Self".to_string(), ty.clone());
-        supers.iter().find_map(|super_ref| {
-            let name = super_ref.path.last()?;
-            let super_args: Vec<Type> = super_ref
-                .generics
-                .as_deref()
-                .unwrap_or_default()
-                .iter()
-                .map(|arg| Type::from_ast(arg).substitute(&mapping))
-                .collect();
-            if self.has_trait_impl(&name.name, ty, &super_args, 1) {
+        supers.iter().find_map(|(name, super_args)| {
+            let super_args: Vec<Type> =
+                super_args.iter().map(|arg| arg.substitute(&mapping)).collect();
+            if self.has_trait_impl(name, ty, &super_args, 1) {
                 return None;
             }
             Some(if super_args.is_empty() {
-                name.name.clone()
+                name.clone()
             } else {
                 let args: Vec<String> = super_args.iter().map(ToString::to_string).collect();
-                format!("{}<{}>", name.name, args.join(", "))
+                format!("{}<{}>", name, args.join(", "))
             })
         })
     }
@@ -6803,18 +6830,10 @@ impl TypeChecker {
             let mut mapping: HashMap<String, Type> =
                 params.iter().cloned().zip(args.iter().cloned()).collect();
             mapping.insert("Self".to_string(), ty.clone());
-            return supers.iter().all(|super_ref| {
-                let Some(name) = super_ref.path.last() else {
-                    return false;
-                };
-                let super_args: Vec<Type> = super_ref
-                    .generics
-                    .as_deref()
-                    .unwrap_or_default()
-                    .iter()
-                    .map(|arg| Type::from_ast(arg).substitute(&mapping))
-                    .collect();
-                self.has_trait_impl(&name.name, ty, &super_args, depth + 1)
+            return supers.iter().all(|(name, super_args)| {
+                let super_args: Vec<Type> =
+                    super_args.iter().map(|arg| arg.substitute(&mapping)).collect();
+                self.has_trait_impl(name, ty, &super_args, depth + 1)
             });
         }
         self.source_trait_impls

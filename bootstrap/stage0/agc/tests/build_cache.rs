@@ -208,6 +208,54 @@ fn added_and_removed_import_files_invalidate() {
 }
 
 #[test]
+fn imported_trait_bounds_resolve_from_the_module_artifact() {
+    // A cached build compiles `helper` as its own unit, so `main` sees its
+    // traits only through the module artifact. `own_params` is checked but
+    // never instantiated: instantiating it hits #198.
+    let project = Project::new("trait-bounds");
+    project.write(
+        "helper.ag",
+        "trait Parent<Y> { Y get(&self); }\n\
+         trait Child<X> = Parent<X> { i64 cid(&self); }\n\
+         trait Items { type Item; Item next_item(&self); }\n\
+         trait Wrap<X> = Items<Item = X> { i64 wrap(&self); }\n\
+         trait Pair = Child<i64> + Wrap<i64>;\n\
+         trait Echo { U echo<U>(&self, U value); }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         struct S { i64 x; }\n\
+         impl Parent<i64> for S { i64 get(&self) { return self.x; } }\n\
+         impl Child<i64> for S { i64 cid(&self) { return 1; } }\n\
+         impl Items for S { type Item = i64; i64 next_item(&self) { return 2; } }\n\
+         impl Wrap<i64> for S { i64 wrap(&self) { return 3; } }\n\
+         i64 inherited<T{Child<i64>}>(&T v) { return v.get() + v.cid(); }\n\
+         i64 bound_item<T{Wrap<i64>}>(&T v) { return v.next_item() + v.wrap(); }\n\
+         i64 through_alias<T{Pair}>(&T v) { return v.get() + v.wrap(); }\n\
+         i64 own_params<T{Echo}>(&T v) {\n    \
+         bool b = v.echo(true);\n    i64 n = v.echo(5);\n    return n;\n}\n\
+         i32 main() {\n    S s = { .x = 4 };\n    \
+         return (i32)(inherited(&s) + bound_item(&s) + through_alias(&s));\n}\n",
+    );
+    let build = project.cached(&[]);
+    assert!(build.success, "{}", build.stderr);
+
+    // An imported alias is still never implemented directly.
+    project.write(
+        "main.ag",
+        "import helper;\nstruct S { i64 x; }\nimpl Pair for S { }\ni32 main() { return 0; }\n",
+    );
+    let build = project.cached(&[]);
+    assert!(!build.success);
+    assert!(
+        build.stderr.contains("`Pair` is a trait alias and cannot be implemented directly"),
+        "{}",
+        build.stderr
+    );
+}
+
+#[test]
 fn changed_flags_and_target_invalidate() {
     let project = Project::new("flags");
     project.warm(&[]);

@@ -265,7 +265,7 @@ flowchart TD
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
-  - **Precompiled Module Imports**: Reads compiled `.agm` binary artifacts with header `AGM\x00\x00\x0C`. Both compilers reject older headers whose reference ABI differs. These exports are cached as type signatures in `module_imports` and not merged directly into the AST items.
+  - **Precompiled Module Imports**: Reads compiled `.agm` binary artifacts. Stage0 writes and reads version 16 (header `AGM\x00\x00\x10`), which records trait supertraits, type parameters (the trait's and each method's) and whether a trait is an alias; stage1 reads version 12 (`AGM\x00\x00\x0C`). Each compiler rejects any other version. These exports are cached as type signatures in `module_imports` and not merged directly into the AST items.
 
 #### 4. Symbol Table Init (`symbol_table.rs`)
 - Registers top-level functions, structs, globals, and traits.
