@@ -726,6 +726,56 @@ str bound_unmet_trait(TypeTable* types, SyntaxNode* root, u32 owner, str trait_n
     return mono_type_implements_trait(root, types, owner, trait_text, depth) ? (str)0 : trait_name;
 }
 
+/// Reports each supertrait of the trait `impl_item` implements that its
+/// target does not implement (#194). `self_type` is the impl's target with
+/// its arguments. Returns true when one was reported.
+bool bound_check_impl_supertraits(TypeTable* types, SyntaxNode* root, SyntaxNode* impl_item,
+                                  u32 self_type, DiagnosticBag* diagnostics) {
+    SyntaxNode* trait_name = bound_impl_trait_name(impl_item);
+    if (trait_name == (SyntaxNode*)0) { return false; }
+    SyntaxNode* trait_item = find_item_by_name(root, NodeKind.Trait, trait_name.text);
+    if (trait_item == (SyntaxNode*)0 || bound_trait_is_alias(trait_item)) { return false; }
+    String trait_text = mono_impl_trait_text(impl_item);
+    if (trait_text.len() == 0) {
+        trait_text.drop();
+        return false;
+    }
+    i64 before = types.subst.len();
+    types.push_subst(types.names.intern("Self"), self_type);
+    Vec<u32> params = Vec<u32>.new();
+    SyntaxNode* name = item_identifier(trait_item);
+    if (name != (SyntaxNode*)0) {
+        mono_collect_generic_parameters(name.next_sibling, types, &params);
+    }
+    u32 written = types.parse_type_name(trait_text.to_str());
+    TypeEntry* entry = types.get(written);
+    i64 k = 0;
+    while (k < params.len() && entry.kind == TypeKind.Named && k < entry.count) {
+        types.push_subst(params.get(k), types.type_args.get(entry.inner + (u32)k));
+        k += 1;
+    }
+    params.drop();
+    trait_text.drop();
+    Vec<u32> names = Vec<u32>.new();
+    Vec<u32> texts = Vec<u32>.new();
+    bound_trait_super_texts(trait_item, types, &names, &texts);
+    bool missing = false;
+    i64 i = 0;
+    while (i < names.len()) {
+        str super_text = types.names.get(texts.get(i));
+        if (bound_unmet_trait(types, root, self_type, types.names.get(names.get(i)),
+                              super_text, 0) != (str)0) {
+            diagnostics.error(trait_name.span, impl_missing_supertrait(super_text, trait_name.text));
+            missing = true;
+        }
+        i += 1;
+    }
+    names.drop();
+    texts.drop();
+    types.pop_subst(types.subst.len() - before);
+    return missing;
+}
+
 /// Reports each type argument of a call to generic function `callee_fn`
 /// that does not meet the callee's bounds (#189): a concrete type that
 /// lacks the trait, or a caller's type parameter whose own bounds do not
