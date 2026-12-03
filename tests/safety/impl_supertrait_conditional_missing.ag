@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: missing super trait 'Parent' for trait 'Child'
+//
+// The near miss of impl_supertrait_conditional_ok: `Box<T>` is `Parent`
+// only for `T{Mark}`, and this `Child` impl does not declare it
+// (#194 review).
+trait Mark { i64 mark(&self); }
+trait Parent { i64 parent(&self); }
+trait Child = Parent { i64 child(&self); }
+struct Box<T> { T value; }
+
+impl<T{Mark}> Parent for Box<T> { i64 parent(&self) { return self.value.mark(); } }
+impl<T> Child for Box<T> { i64 child(&self) { return 1; } }
+
+i32 main() { return 0; }

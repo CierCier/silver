@@ -1,0 +1,12 @@
+// safety: compile-pass
+//
+// The matching case: `T{Parent<X>}` meets `Child<X>`'s `Parent<X>` with
+// the same `X` (#194 review).
+trait Parent<X> { X get(&self); }
+trait Child<X> = Parent<X> { X other(&self); }
+
+impl<X, T{Parent<X>}> Child<X> for T {
+    X other(&self) { return self.get(); }
+}
+
+i32 main() { return 0; }
