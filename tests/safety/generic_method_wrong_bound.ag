@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: cannot call method `id` on type parameter `T`: none of its bounds declares it
+//
+// A bound that does not declare the method does not make the call valid.
+trait Named { i64 id(&self); }
+trait Other { i64 other(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+impl Other for Cat { i64 other(&self) { return 0; } }
+i64 pick<T{Other}>(T a) { return a.id(); }
+i32 main() {
+    Cat c = { .n = 1 };
+    return (i32)pick(c);
+}

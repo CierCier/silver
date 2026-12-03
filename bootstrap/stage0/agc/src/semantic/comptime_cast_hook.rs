@@ -246,14 +246,17 @@ fn fold_comptime_cast(inner: &ast::Expression) -> Option<ast::Expression> {
                     operand: Box::new(ast::Expression {
                         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(pos_val))),
                         span: inner.span,
+                        ty: Default::default(),
                     }),
                 }),
                 span: inner.span,
+                ty: Default::default(),
             }
         }
         _ => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(folded_literal)),
             span: inner.span,
+            ty: Default::default(),
         },
     };
     Some(folded_expr)

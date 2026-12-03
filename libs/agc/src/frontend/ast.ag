@@ -9,6 +9,7 @@ import std.intern;
 import frontend.diagnostics;
 import frontend.lexer;
 import frontend.sync_sugar;
+import frontend.bound_sets;
 
 /// The kind of a syntax tree node. `Token` nodes are leaves; the rest group
 /// children (items, delimited groups, and expression shapes).
@@ -410,16 +411,30 @@ Token* first_code_token(Parser* self, i64 start) {
 /// the first top-level `{` (an initialized global rather than a body).
 bool has_top_level_assign_before_brace(Parser* self, i64 start, i64 end) {
     i64 depth = 0;
+    // `=` inside a generic list (`f<I: Iterator<Item = T>>`) binds an
+    // associated type; it does not start a global's initializer.
+    i64 angle = 0;
     i64 i = start;
+    Token* previous = (Token*)0;
     while (i < end) {
         Token* token = token_at(self.tokens, i);
         if (is_open(token)) {
             depth += 1;
         } else if (is_close(token)) {
             if (depth > 0) { depth -= 1; }
-        } else if (depth == 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.Assign) {
+        } else if (depth == 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.Less
+                   && previous != (Token*)0 && (i64)previous.kind == (i64)TokenKind.Identifier) {
+            angle += 1;
+        } else if (depth == 0 && angle > 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.Less) {
+            angle += 1;
+        } else if (depth == 0 && angle > 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.Greater) {
+            angle -= 1;
+        } else if (depth == 0 && angle > 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.RightShift) {
+            angle = angle >= 2 ? angle - 2 : 0;
+        } else if (depth == 0 && angle == 0 && token != (Token*)0 && (i64)token.kind == (i64)TokenKind.Assign) {
             return true;
         }
+        if (token != (Token*)0 && !is_comment(token)) { previous = token; }
         i += 1;
     }
     return false;
@@ -661,6 +676,7 @@ void parse_cfg_block_items(Parser* self, SyntaxNode* item, i64 start, i64 end) {
 /// errors to `diagnostics`. The tree borrows the tokens' text.
 void parse(TokenStream* tokens, DiagnosticBag* diagnostics, NodePool* pool, SyntaxTree* tree) {
     // `shared` and `lock` are rewritten before the tree is built.
+    desugar_bound_sets(tokens, diagnostics);
     desugar_sync_sugar(tokens, diagnostics);
     Parser parser;
     parser.tokens = tokens;

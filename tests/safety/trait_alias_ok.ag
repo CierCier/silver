@@ -1,0 +1,20 @@
+// safety: compile-pass
+//
+// `trait X = A + B;` is a trait alias (#179). A type implements it by
+// implementing each of its traits, and a parameter bounded by the alias can
+// call the methods of every one of them, generic arguments included.
+trait Named { i64 id(&self); }
+trait Aged { i64 age(&self); }
+trait Pair<X> { X left(&self); }
+trait Person = Named + Aged;
+trait PairPerson<X> = Person + Pair<X>;
+struct P { i64 n; }
+impl Named for P { i64 id(&self) { return self.n; } }
+impl Aged for P { i64 age(&self) { return 30; } }
+impl Pair<i64> for P { i64 left(&self) { return 0; } }
+i64 f<T{Person}>(&T p) { return p.id() + p.age(); }
+i64 g<T{PairPerson<i64>}>(&T p) { return p.left() + p.id(); }
+i32 main() {
+    P p = { .n = 12 };
+    return (i32)(f(&p) + g(&p)) - 54;
+}

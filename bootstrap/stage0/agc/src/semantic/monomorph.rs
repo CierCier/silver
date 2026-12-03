@@ -1803,6 +1803,18 @@ pub(crate) fn substitute_block_types(block: &mut ast::Block, mapping: &HashMap<S
     for stmt in &mut block.statements {
         substitute_statement_types(stmt, mapping);
     }
+    // The generic body was type-checked once with its type parameters
+    // opaque; an instance's expression types are those types with the
+    // parameters substituted (#179). The walk is exhaustive, so no
+    // expression keeps a generic type.
+    block.for_each_expression(&mut |expression| substitute_recorded_types(expression, mapping));
+}
+
+fn substitute_recorded_types(expression: &ast::Expression, mapping: &HashMap<String, Type>) {
+    if let Some(ty) = expression.ty.get() {
+        expression.ty.set(substitute_ast_type(&ty, mapping));
+    }
+    expression.for_each_child(&mut |child| substitute_recorded_types(child, mapping));
 }
 
 fn substitute_statement_types(stmt: &mut ast::Statement, mapping: &HashMap<String, Type>) {
@@ -2151,6 +2163,8 @@ fn rewrite_expression_function_calls(
                         span: function.span,
                     })),
                     span: function.span,
+                    // Renaming the callee does not change its type.
+                    ty: function.ty.clone(),
                 };
             }
             for arg in arguments {
@@ -3377,7 +3391,7 @@ fn infer_bare_arg_type(expr: &ast::Expression, scope: &BareCallScope) -> Option<
 /// Whether a callee parameter type mentions any of the callee's own type
 // parameters. Pairs without variables need no inference: typeck already
 // proved them in the generic body and substitution preserves typing.
-fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
+pub(crate) fn type_mentions_vars(ty: &Type, vars: &HashSet<String>) -> bool {
     match ty {
         Type::Named { path, generics } => {
             (path.len() == 1 && vars.contains(&path[0]))
@@ -3837,6 +3851,8 @@ impl<'a> BareCallDiscoverer<'a> {
                 span: function_expr.span,
             })),
             span: function_expr.span,
+            // Renaming the callee does not change its type.
+            ty: function_expr.ty.clone(),
         };
         let key = format!("fn::{mangled}");
         if self.generated.contains(&key) || !self.seen.insert(key) {

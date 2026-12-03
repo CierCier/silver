@@ -37,6 +37,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 span,
             })),
             span,
+            ty: Default::default(),
         }
     }
 
@@ -96,6 +97,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     index: Box::new(index_alias),
                 }),
                 span: whole_expr.span,
+                ty: Default::default(),
             };
             let value_ty = self.resolve_argument_type(&target).ok_or_else(|| {
                 CodegenError::with_span("unknown indexed value type", target.span)
@@ -765,6 +767,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 operand: Box::new(operand.clone()),
             }),
             span: operand.span,
+            ty: Default::default(),
         })
     }
 

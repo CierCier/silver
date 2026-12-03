@@ -179,7 +179,7 @@ impl BinaryHeap<T> {
 
 /// Accessors that return copies of the greatest element. A copy of an owned
 /// element would be dropped twice, so these need a Copy element type.
-impl<T: Copy> BinaryHeap<T> {
+impl<T{Copy}> BinaryHeap<T> {
     /// Return a copy of the greatest element without removing it.  Aborts if empty.
     T peek(&self) {
         if (self.len == 0) {

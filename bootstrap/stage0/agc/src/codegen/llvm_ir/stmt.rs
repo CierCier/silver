@@ -655,6 +655,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: dummy_span,
                     })),
                     span: dummy_span,
+                    ty: Default::default(),
                 };
                 let method_name = match mode {
                     ast::IterAccessMode::ByValue => "into_iter",
@@ -734,6 +735,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: dummy_span,
                     })),
                     span: dummy_span,
+                    ty: Default::default(),
                 };
                 let next_val = self
                     .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?

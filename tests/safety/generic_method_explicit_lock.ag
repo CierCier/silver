@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot call method `lock` on type parameter `T`: none of its bounds declares it
+//
+// Only the `.lock()` that a `lock value { }` block lowers to is exempt from
+// the bounds rule (#179). A `lock` call written in the source needs a bound
+// that declares it, like any other method.
+struct Gate { i64 n; }
+impl Gate { i64 lock(&self) { return self.n; } }
+i64 pick<T>(T a) { return a.lock(); }
+i32 main() {
+    Gate g = { .n = 1 };
+    return (i32)pick(g);
+}

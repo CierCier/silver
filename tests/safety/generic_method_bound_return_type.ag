@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: type mismatch: expected i64, found String
+//
+// The return type of a bound method comes from the trait signature with the
+// bound's generic argument substituted (#190): `get` returns a `String` here.
+trait Source<X> { X get(&self); }
+struct S { i64 n; }
+impl Source<String> for S {
+    String get(&self) { return String.from_str("text"); }
+}
+
+i64 pick<T{Source<String>}>(T t) {
+    i64 value = t.get();
+    return value;
+}
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)pick(s);
+}

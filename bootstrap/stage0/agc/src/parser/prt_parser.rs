@@ -727,6 +727,83 @@ impl PRT_Parser {
         Some(predicted)
     }
 
+    /// Finds the `{` that opens a declaration's body, skipping the trait
+    /// bound sets a header can hold: `<T{A, B}>` inside generics, and
+    /// `where T{A}` after them.
+    fn header_body_open(tokens: &[LexToken], start: usize, end: usize) -> Option<usize> {
+        let mut angle = 0usize;
+        let mut in_where = false;
+        let mut expecting_set = false;
+        let mut idx = start;
+        while idx < end {
+            match &tokens[idx].kind {
+                Token::Less => angle += 1,
+                Token::Greater => angle = angle.saturating_sub(1),
+                // A clause follows a header part (`)`, `>` or a type name)
+                // and starts with the bounded type. `struct where {` and
+                // `macro <T> where() {` declare an item named `where`.
+                Token::Identifier(word)
+                    if angle == 0
+                        && word == "where"
+                        && idx > 0
+                        && matches!(
+                            tokens[idx - 1].kind,
+                            Token::RightParen | Token::Greater | Token::Identifier(_)
+                        )
+                        && !matches!(
+                            tokens.get(idx + 1).map(|t| &t.kind),
+                            None | Some(
+                                Token::LeftParen
+                                    | Token::LeftBrace
+                                    | Token::Less
+                                    | Token::Semicolon
+                            )
+                        ) =>
+                {
+                    in_where = true;
+                    expecting_set = true;
+                }
+                Token::Comma if angle == 0 && in_where => expecting_set = true,
+                // A lifetime predicate (`where 'a: 'b`) takes no bound set.
+                // Only a lifetime starting a predicate is one: in
+                // `where &'a T{A}` the bounded type still takes its set.
+                Token::Lifetime(_)
+                    if angle == 0
+                        && in_where
+                        && matches!(
+                            &tokens[idx - 1].kind,
+                            Token::Comma | Token::Identifier(_)
+                        ) =>
+                {
+                    expecting_set = false
+                }
+                Token::LeftBrace if angle > 0 || (in_where && expecting_set) => {
+                    let mut depth = 0usize;
+                    while idx < end {
+                        match tokens[idx].kind {
+                            Token::LeftBrace => depth += 1,
+                            Token::RightBrace => {
+                                depth -= 1;
+                                if depth == 0 {
+                                    break;
+                                }
+                            }
+                            _ => {}
+                        }
+                        idx += 1;
+                    }
+                    if angle == 0 {
+                        expecting_set = false;
+                    }
+                }
+                Token::LeftBrace => return Some(idx),
+                _ => {}
+            }
+            idx += 1;
+        }
+        None
+    }
+
     fn find_item_end(
         &self,
         production: ItemProduction,
@@ -763,18 +840,15 @@ impl PRT_Parser {
             | ItemProduction::Trait
             | ItemProduction::Impl
             | ItemProduction::Macro => {
-                let Some(body_open) = tokens
-                    .iter()
-                    .enumerate()
-                    .take(tokens.len())
-                    .skip(item_start)
-                    .find_map(|(idx, token)| {
-                        if matches!(token.kind, Token::LeftBrace) {
-                            Some(idx)
-                        } else {
-                            None
-                        }
-                    })
+                let body_open = Self::header_body_open(tokens, item_start, tokens.len());
+                // A trait alias (`trait X = A + B;`) ends at its `;`.
+                if matches!(production, ItemProduction::Trait)
+                    && let Some(semi) = (item_start..body_open.unwrap_or(tokens.len()))
+                        .find(|&idx| matches!(tokens[idx].kind, Token::Semicolon))
+                {
+                    return Ok(Some(semi + 1));
+                }
+                let Some(body_open) = body_open
                 else {
                     return Err(ParseError::InvalidSyntax {
                         message: "expected item body".to_string(),
@@ -847,7 +921,9 @@ impl PRT_Parser {
                         span: tokens.get(lparen).map(|t| t.span).unwrap_or(*fallback_span),
                     });
                 };
-                let lbrace = rparen + 1;
+                // `where T{A}` may sit between the parameters and the body.
+                let lbrace = Self::header_body_open(tokens, rparen + 1, tokens.len())
+                    .unwrap_or(rparen + 1);
                 let Some(rbrace) = self.find_matching_token(
                     tokens,
                     lbrace,
@@ -1631,6 +1707,7 @@ impl PRT_Parser {
                     else_branch,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1678,6 +1755,7 @@ impl PRT_Parser {
                     body,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1730,6 +1808,7 @@ impl PRT_Parser {
             ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(true))),
                 span: tokens[semicolon1].span,
+                ty: Default::default(),
             }
         };
 
@@ -1739,6 +1818,7 @@ impl PRT_Parser {
             ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
                 span: tokens[semicolon2].span,
+                ty: Default::default(),
             }
         };
 
@@ -1769,6 +1849,7 @@ impl PRT_Parser {
                     body,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -1936,6 +2017,7 @@ impl PRT_Parser {
                         initializer: Some(ast::Expression {
                             kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
                             span: pattern_span,
+                            ty: Default::default(),
                         }),
                         is_mutable: true,
                         is_static: false,
@@ -1958,6 +2040,7 @@ impl PRT_Parser {
                     iterator_type: None,
                 }),
                 span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                ty: Default::default(),
             }),
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
@@ -3473,27 +3556,40 @@ impl PRT_Parser {
             cursor += 1;
 
             let mut bounds = Vec::new();
-            if cursor < close && matches!(tokens[cursor].kind, Token::Colon) {
+            if cursor < close && matches!(tokens[cursor].kind, Token::LeftBrace) {
+                // `T{A, B, C}`: T implements every trait in the set.
+                let Some(set_close) = self.find_matching_token(
+                    tokens,
+                    cursor,
+                    close,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::bound_set_unterminated(&name),
+                        span: tokens[cursor].span,
+                    });
+                };
                 cursor += 1;
-                loop {
+                while cursor < set_close {
                     let bound_start = cursor;
                     let mut bound_end = cursor;
                     // Separators inside the bound's own `<...>` (as in
                     // `Iterator<Item = T>`) belong to the bound.
                     let mut angle = 0usize;
-                    while bound_end < close {
+                    while bound_end < set_close {
                         match tokens[bound_end].kind {
                             Token::Less => angle += 1,
                             Token::Greater => angle = angle.saturating_sub(1),
-                            Token::Plus | Token::Comma | Token::Assign if angle == 0 => break,
+                            Token::Comma if angle == 0 => break,
                             _ => {}
                         }
                         bound_end += 1;
                     }
                     if bound_start == bound_end {
                         return Err(ParseError::InvalidSyntax {
-                            message: "expected trait bound after ':'".to_string(),
-                            span: tokens[cursor.min(close - 1)].span,
+                            message: msg::bound_set_expected_trait(&name),
+                            span: tokens[cursor].span,
                         });
                     }
                     let trait_ref = self.parse_trait_ref_range(tokens, bound_start, bound_end)?;
@@ -3502,12 +3598,22 @@ impl PRT_Parser {
                         is_optional: false,
                     });
                     cursor = bound_end;
-                    if cursor < close && matches!(tokens[cursor].kind, Token::Plus) {
+                    if cursor < set_close && matches!(tokens[cursor].kind, Token::Comma) {
                         cursor += 1;
-                        continue;
                     }
-                    break;
                 }
+                if bounds.is_empty() {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::bound_set_empty(&name),
+                        span: tokens[set_close].span,
+                    });
+                }
+                cursor = set_close + 1;
+            } else if cursor < close && matches!(tokens[cursor].kind, Token::Colon) {
+                return Err(ParseError::InvalidSyntax {
+                    message: msg::bound_set_colon_form(&name),
+                    span: tokens[cursor].span,
+                });
             }
 
             let default = if cursor < close && matches!(tokens[cursor].kind, Token::Assign) {
@@ -3660,26 +3766,56 @@ impl PRT_Parser {
                     span: tokens[cursor].span,
                 })?;
                 cursor = next_after_type;
-                if cursor >= end || !matches!(tokens[cursor].kind, Token::Colon) {
-                    break;
+                if cursor < end && matches!(tokens[cursor].kind, Token::Colon) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::where_bound_set_colon_form(),
+                        span: tokens[cursor].span,
+                    });
                 }
+                // `where T{A, B}`: a where clause always names its bounds, so
+                // the `{` after the type opens the bound set, never the body.
+                if cursor >= end || !matches!(tokens[cursor].kind, Token::LeftBrace) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::where_bound_set_missing(),
+                        span: tokens[cursor.min(end - 1)].span,
+                    });
+                }
+                let Some(set_close) = self.find_matching_token(
+                    tokens,
+                    cursor,
+                    end,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::where_bound_set_unterminated(),
+                        span: tokens[cursor].span,
+                    });
+                };
                 cursor += 1;
 
                 let mut bounds = Vec::new();
-                loop {
+                while cursor < set_close {
                     let (trait_ref, next_after_bound) =
-                        self.parse_trait_ref_prefix(tokens, cursor, end)?;
+                        self.parse_trait_ref_prefix(tokens, cursor, set_close)?;
                     bounds.push(ast::TraitBound {
                         trait_ref,
                         is_optional: false,
                     });
                     cursor = next_after_bound;
-                    if cursor < end && matches!(tokens[cursor].kind, Token::Plus) {
+                    if cursor < set_close && matches!(tokens[cursor].kind, Token::Comma) {
                         cursor += 1;
                         continue;
                     }
                     break;
                 }
+                if cursor != set_close {
+                    return Err(ParseError::InvalidSyntax {
+                        message: msg::where_bound_set_separator(),
+                        span: tokens[cursor].span,
+                    });
+                }
+                cursor = set_close + 1;
 
                 if bounds.is_empty() {
                     return Err(ParseError::InvalidSyntax {
@@ -4262,19 +4398,40 @@ impl PRT_Parser {
         }
 
         let mut super_traits = Vec::new();
+        // Supertraits are written `trait X = A + B { ... }`; the old
+        // `trait X: A` spelling gets a diagnostic that names the new one.
         if cursor < end && matches!(tokens[cursor].kind, Token::Colon) {
+            return Err(ParseError::InvalidSyntax {
+                message: "supertraits are written `trait X = A + B`, not `trait X: A`".to_string(),
+                span: tokens[cursor].span,
+            });
+        }
+        if cursor < end && matches!(tokens[cursor].kind, Token::Assign) {
             cursor += 1;
             loop {
                 let bound_start = cursor;
                 let mut bound_end = cursor;
-                while bound_end < end
-                    && !matches!(tokens[bound_end].kind, Token::Comma | Token::LeftBrace)
-                {
+                let mut angle = 0usize;
+                while bound_end < end {
+                    match tokens[bound_end].kind {
+                        Token::Less => angle += 1,
+                        Token::Greater => angle = angle.saturating_sub(1),
+                        Token::Plus if angle == 0 => break,
+                        Token::LeftBrace | Token::Semicolon => break,
+                        // A trait may be named `where`; only a `where` after
+                        // the trait reference starts a clause.
+                        Token::Identifier(ref word)
+                            if angle == 0 && word == "where" && bound_end > bound_start =>
+                        {
+                            break;
+                        }
+                        _ => {}
+                    }
                     bound_end += 1;
                 }
                 if bound_start == bound_end {
                     return Err(ParseError::InvalidSyntax {
-                        message: "expected super trait after ':'".to_string(),
+                        message: "expected a supertrait after `=` in `trait X = A + B`".to_string(),
                         span: tokens[cursor.min(end - 1)].span,
                     });
                 }
@@ -4284,7 +4441,7 @@ impl PRT_Parser {
                     is_optional: false,
                 });
                 cursor = bound_end;
-                if cursor < end && matches!(tokens[cursor].kind, Token::Comma) {
+                if cursor < end && matches!(tokens[cursor].kind, Token::Plus) {
                     cursor += 1;
                     continue;
                 }
@@ -4296,6 +4453,27 @@ impl PRT_Parser {
             self.parse_where_clause_prefix(tokens, cursor, end)?;
         cursor = next_after_where;
         generics = self.merge_generics_where(generics, where_clause);
+
+        // `trait X = A + B;` is an alias: no items of its own, and every
+        // type that implements all of its supertraits implements it.
+        if cursor < end && matches!(tokens[cursor].kind, Token::Semicolon) {
+            if super_traits.is_empty() {
+                return Err(ParseError::InvalidSyntax {
+                    message: "a trait without a body is an alias and needs its traits: `trait X = A + B;`".to_string(),
+                    span: tokens[cursor].span,
+                });
+            }
+            return Ok(ast::TraitItem {
+                name: ast::Identifier {
+                    name: trait_name.to_string(),
+                    span: name_token.span,
+                },
+                generics,
+                super_traits,
+                items: Vec::new(),
+                is_alias: true,
+            });
+        }
 
         if cursor >= end || !matches!(tokens[cursor].kind, Token::LeftBrace) {
             return Err(ParseError::InvalidSyntax {
@@ -4361,6 +4539,7 @@ impl PRT_Parser {
             generics,
             super_traits,
             items,
+            is_alias: false,
         })
     }
 
@@ -4982,6 +5161,7 @@ impl PRT_Parser {
                 return_type: function.return_type,
                 body: function.body,
                 attributes: Vec::new(),
+                body_bounds: Vec::new(),
                 span: tokens[start].span.extend_to(&tokens[method_end - 1].span),
             },
             method_end,
@@ -5450,6 +5630,12 @@ impl PRT_Parser {
                 cursor += 1;
             }
         }
+
+        // `where T{A}` may also follow the parameters, as on methods.
+        let (where_clause, next_after_where) =
+            self.parse_where_clause_prefix(tokens, cursor, end)?;
+        cursor = next_after_where;
+        generics = self.merge_generics_where(generics, where_clause);
 
         let Some(block_end_inclusive) =
             self.find_matching_token(tokens, cursor, end, Token::LeftBrace, Token::RightBrace)
@@ -6520,5 +6706,50 @@ impl PRT_Parser {
             | ast::ItemKind::Macro(_)
             | ast::ItemKind::TypeAlias(_) => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{lexer, parser::{Parser, ast}};
+
+    /// An item named `where` is not a where clause: the item after it
+    /// must still parse (#179).
+    #[test]
+    fn an_item_named_where_keeps_the_next_item() {
+        for (source, items) in [
+            ("struct where { i64 n; }\nstruct Next { i64 m; }\n", 2),
+            ("struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n", 3),
+            ("struct S<'a, 'b> where 'a: 'b { i64 n; }\nstruct Next { i64 m; }\n", 2),
+            ("trait A { i64 id(&self); }\ni64 f<'a, T>(&'a T t) where &'a T{A} { return 0; }\nstruct Next { i64 m; }\n", 3),
+            ("trait A { i64 a(&self); }\ntrait B = A;\nstruct Next { i64 m; }\n", 3),
+            ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
+        ] {
+            let tokens = lexer::lex(source).expect("probe should lex");
+            let (program, errors) = Parser::new(tokens).parse_program();
+            assert!(errors.is_empty(), "{source}: {errors:?}");
+            assert_eq!(program.items.len(), items, "{source}");
+        }
+    }
+
+    /// Supertraits follow `=`; the old `:` spelling names the new one (#179).
+    #[test]
+    fn supertraits_use_equals() {
+        let tokens = lexer::lex("trait A { i64 a(&self); }\ntrait B: A { }\n").expect("lex");
+        let (_, errors) = Parser::new(tokens).parse_program();
+        assert!(
+            errors.iter().any(|e| format!("{e:?}").contains("supertraits are written `trait X = A + B`")),
+            "{errors:?}"
+        );
+        let tokens = lexer::lex("trait where { }\ntrait Alias = where;\n").expect("lex");
+        let (program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "{errors:?}");
+        let alias = program.items.iter().find_map(|item| match &item.kind {
+            ast::ItemKind::Trait(t) if t.name.name == "Alias" => Some(t),
+            _ => None,
+        });
+        let alias = alias.expect("alias parsed");
+        assert!(alias.is_alias);
+        assert_eq!(alias.super_traits.len(), 1);
     }
 }

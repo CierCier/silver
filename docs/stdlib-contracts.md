@@ -68,7 +68,7 @@ surrogates. It does not replace invalid characters.
 ```silver
 import std.convert;
 
-Result<T, Error> narrow<T: TryFrom<i128>>(i128 value) {
+Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
     return T.try_from(value);
 }
 

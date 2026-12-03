@@ -629,12 +629,14 @@ fn parse_match_pattern(cursor: &mut ExprCursor<'_>) -> Result<ast::Pattern, Pars
                                 *value,
                             ))),
                             span,
+                            ty: Default::default(),
                         },
                         end: ast::Expression {
                             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(
                                 end_value,
                             ))),
                             span: end_span,
+                            ty: Default::default(),
                         },
                         inclusive,
                     },
@@ -1003,6 +1005,7 @@ fn parse_lambda(cursor: &mut ExprCursor<'_>, close: usize) -> Result<ast::Expres
     Ok(ast::Expression {
         span: opening.span.extend_to(&body.span),
         kind: Box::new(ast::ExpressionKind::Lambda { parameters, body }),
+        ty: Default::default(),
     })
 }
 
@@ -1082,6 +1085,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                             span: block_span,
                         })),
                         span: block_span,
+                        ty: Default::default(),
                     }
                 } else {
                     parse_assignment(cursor)?
@@ -1111,6 +1115,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                     arms,
                 }),
                 span,
+                ty: Default::default(),
             });
         }
         Token::Identifier(name) => {
@@ -1121,6 +1126,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                 return Ok(ast::Expression {
                     kind: Box::new(ast::ExpressionKind::TypeName(ty.clone())),
                     span: ty.span,
+                    ty: Default::default(),
                 });
             }
             ast::Expression {
@@ -1129,6 +1135,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                     span: token.span,
                 })),
                 span: token.span,
+                ty: Default::default(),
             }
         }
         Token::Vec
@@ -1163,6 +1170,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                 return Ok(ast::Expression {
                     kind: Box::new(ast::ExpressionKind::TypeName(ty.clone())),
                     span: ty.span,
+                    ty: Default::default(),
                 });
             }
             if let Some((ty, next)) =
@@ -1172,6 +1180,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                 return Ok(ast::Expression {
                     kind: Box::new(ast::ExpressionKind::TypeName(ty.clone())),
                     span: ty.span,
+                    ty: Default::default(),
                 });
             }
             let name = token
@@ -1184,37 +1193,45 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                     span: token.span,
                 })),
                 span: token.span,
+                ty: Default::default(),
             }
         }
         Token::IntLiteral(value) => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(*value))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::FloatLiteral(value) => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Float(*value))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::ComplexLiteral(r, i) => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Complex(*r, *i))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::StringLiteral(value) => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(
                 value.clone(),
             ))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::CharLiteral(value) => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Char(*value))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::True => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(true))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::False => ast::Expression {
             kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(false))),
             span: token.span,
+            ty: Default::default(),
         },
         Token::LeftParen => {
             let left_span = token.span;
@@ -1237,6 +1254,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
             return Ok(ast::Expression {
                 kind: inner.kind,
                 span,
+                ty: Default::default(),
             });
         }
         Token::Asm => {
@@ -1393,6 +1411,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                     clobbers,
                 }),
                 span,
+                ty: Default::default(),
             });
         }
         Token::LeftBrace => {
@@ -1513,6 +1532,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
             return Ok(ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Initializer { items }),
                 span,
+                ty: Default::default(),
             });
         }
         Token::LeftBracket => {
@@ -1545,6 +1565,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
             return Ok(ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Tuple(elements)),
                 span,
+                ty: Default::default(),
             });
         }
         Token::At => {
@@ -1641,6 +1662,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                     args,
                 }),
                 span,
+                ty: Default::default(),
             });
         }
         _ => {
@@ -1720,6 +1742,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         arguments,
                     }),
                     span: call_span,
+                    ty: Default::default(),
                 };
             }
             Token::Dot => {
@@ -1780,6 +1803,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                             arguments,
                         }),
                         span,
+                        ty: Default::default(),
                     };
                 } else {
                     let span = expr.span.extend_to(&field_ident.span);
@@ -1789,6 +1813,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                             field: field_ident,
                         }),
                         span,
+                        ty: Default::default(),
                     };
                 }
             }
@@ -1835,6 +1860,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                             step,
                         }),
                         span,
+                        ty: Default::default(),
                     };
                 } else {
                     // Case 2: starts with an expression `[start...]` or `[index]`
@@ -1880,6 +1906,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                                 step,
                             }),
                             span,
+                            ty: Default::default(),
                         };
                     } else {
                         // Standard index expression
@@ -1903,6 +1930,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                                 index: Box::new(first_expr),
                             }),
                             span,
+                            ty: Default::default(),
                         };
                     }
                 }
@@ -1916,6 +1944,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         operand: Box::new(expr.clone()),
                     }),
                     span: expr.span.with_end(end_span),
+                    ty: Default::default(),
                 };
             }
             Token::Decrement => {
@@ -1927,6 +1956,7 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         operand: Box::new(expr.clone()),
                     }),
                     span: expr.span.with_end(end_span),
+                    ty: Default::default(),
                 };
             }
             _ => break,
@@ -1964,6 +1994,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
                 operand: Box::new(operand.clone()),
             }),
             span: token.span.with_end(operand.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -1982,6 +2013,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
                 expression: Box::new(inner.clone()),
             }),
             span: token.span.with_end(inner.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -1991,6 +2023,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
         return Ok(ast::Expression {
             kind: Box::new(ast::ExpressionKind::Move(Box::new(inner.clone()))),
             span: token.span.with_end(inner.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -2000,6 +2033,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
         return Ok(ast::Expression {
             kind: Box::new(ast::ExpressionKind::Launch(Box::new(call.clone()))),
             span: token.span.with_end(call.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -2009,6 +2043,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
         return Ok(ast::Expression {
             kind: Box::new(ast::ExpressionKind::Wait(Box::new(task.clone()))),
             span: token.span.with_end(task.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -2018,6 +2053,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
         return Ok(ast::Expression {
             kind: Box::new(ast::ExpressionKind::Comptime(Box::new(inner.clone()))),
             span: token.span.with_end(inner.span.end),
+            ty: Default::default(),
         });
     }
 
@@ -2060,6 +2096,7 @@ fn parse_unary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
                     target_type: Box::new(target_type),
                 }),
                 span: token.span.with_end(operand.span.end),
+                ty: Default::default(),
             });
         }
     }
@@ -2087,6 +2124,7 @@ fn parse_multiplicative(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, 
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2111,6 +2149,7 @@ fn parse_additive(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseE
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2147,6 +2186,7 @@ fn parse_shift(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseErro
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2178,6 +2218,7 @@ fn parse_relational(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Pars
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2202,6 +2243,7 @@ fn parse_equality(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseE
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2223,6 +2265,7 @@ fn parse_bitwise_and(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Par
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2244,6 +2287,7 @@ fn parse_bitwise_xor(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Par
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2265,6 +2309,7 @@ fn parse_bitwise_or(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Pars
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2286,6 +2331,7 @@ fn parse_logical_and(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Par
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2307,6 +2353,7 @@ fn parse_logical_or(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, Pars
                 right: Box::new(rhs),
             }),
             span,
+            ty: Default::default(),
         };
     }
     Ok(expr)
@@ -2347,6 +2394,7 @@ fn parse_assignment_inner(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression
                     else_expr: Box::new(else_expr),
                 }),
                 span,
+                ty: Default::default(),
             });
         } else {
             let span = lhs.span.extend_to(&then_or_fallback.span);
@@ -2356,6 +2404,7 @@ fn parse_assignment_inner(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression
                     fallback: Box::new(then_or_fallback),
                 }),
                 span,
+                ty: Default::default(),
             });
         }
     }
@@ -2412,6 +2461,7 @@ fn parse_assignment_inner(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression
             right: Box::new(rhs),
         }),
         span,
+        ty: Default::default(),
     })
 }
 

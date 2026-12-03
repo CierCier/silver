@@ -13,7 +13,7 @@ struct Tally {
 }
 
 impl Tally {
-    i64 total<O: Iterator<Item = i32>>(*self, O it) { return self.base; }
+    i64 total<O{Iterator<Item = i32>}>(*self, O it) { return self.base; }
 }
 
 i32 main() {

@@ -16,6 +16,8 @@ pub struct TraitRegistry {
     traits: HashMap<String, TraitDef>,
     local_types: HashMap<String, Span>,
     trait_names: HashSet<String>,
+    /// Trait aliases from cached imports and the names of their traits.
+    imported_aliases: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -27,6 +29,8 @@ struct TraitDef {
     super_traits: Vec<String>,
     type_params: Vec<String>,
     type_param_bounds: HashMap<String, Vec<ast::TraitBound>>,
+    /// `trait X = A + B;`: implemented through its traits, never directly.
+    is_alias: bool,
     span: Span,
 }
 
@@ -100,6 +104,7 @@ impl TraitRegistry {
                 super_traits: Vec::new(),
                 type_params: Vec::new(),
                 type_param_bounds: HashMap::default(),
+                is_alias: trait_item.is_alias,
                 span: trait_item.name.span,
             };
 
@@ -239,7 +244,52 @@ impl TraitRegistry {
             registry.traits.insert(def.name.clone(), def);
         }
 
+        registry.report_supertrait_cycles(program, &mut errors);
         (registry, errors)
+    }
+
+    /// A trait that reaches itself through its supertraits has no base to
+    /// stand on; report each such trait once, naming the path back.
+    fn report_supertrait_cycles(&self, program: &ast::Program, errors: &mut Vec<TraitError>) {
+        fn path_back(
+            registry: &TraitRegistry,
+            start: &str,
+            current: &str,
+            path: &mut Vec<String>,
+            seen: &mut HashSet<String>,
+        ) -> bool {
+            let Some(def) = registry.traits.get(current) else {
+                return false;
+            };
+            for next in &def.super_traits {
+                path.push(next.clone());
+                if next == start {
+                    return true;
+                }
+                if seen.insert(next.clone()) && path_back(registry, start, next, path, seen) {
+                    return true;
+                }
+                path.pop();
+            }
+            false
+        }
+        for item in &program.items {
+            let ast::ItemKind::Trait(trait_item) = &item.kind else {
+                continue;
+            };
+            let name = &trait_item.name.name;
+            let mut path = vec![name.clone()];
+            if path_back(self, name, name, &mut path, &mut HashSet::default()) {
+                errors.push(TraitError {
+                    message: format!(
+                        "trait `{}` is its own supertrait: {}",
+                        name,
+                        path.join(" -> ")
+                    ),
+                    span: trait_item.name.span,
+                });
+            }
+        }
     }
 
     pub fn validate_impls(
@@ -248,7 +298,7 @@ impl TraitRegistry {
         imported_modules: &[crate::module_artifact::ModuleArtifact],
     ) -> Vec<TraitError> {
         let mut errors = Vec::new();
-        let mut copy_context: Option<TypePropertiesContext> = None;
+        let mut copy = CopyCheck::new(program, imported_modules);
         let mut impl_keys = HashMap::default();
 
         for item in &program.items {
@@ -272,7 +322,9 @@ impl TraitRegistry {
             let trait_def = match self.traits.get(&trait_name) {
                 Some(def) => def,
                 None => {
-                    if !self.trait_names.contains(&trait_name) {
+                    if self.imported_aliases.contains_key(&trait_name) {
+                        errors.push(alias_impl_error(&trait_name, trait_ref.span));
+                    } else if !self.trait_names.contains(&trait_name) {
                         errors.push(TraitError {
                             message: format!("unknown trait '{}'", trait_key),
                             span: trait_ref.span,
@@ -281,6 +333,10 @@ impl TraitRegistry {
                     continue;
                 }
             };
+            if trait_def.is_alias {
+                errors.push(alias_impl_error(&trait_def.name, trait_ref.span));
+                continue;
+            }
 
             let self_key = type_key(&Type::from_ast(&impl_item.self_type));
             let args = trait_ref
@@ -319,6 +375,7 @@ impl TraitRegistry {
                 &impl_generics,
                 self,
                 program,
+                &mut copy,
                 &mut errors,
             );
 
@@ -357,8 +414,7 @@ impl TraitRegistry {
                     }
                     let trait_name = trait_name_from_ref(&bound.trait_ref);
                     if trait_name == BUILTIN_COPY && bound.trait_ref.generics.is_none() {
-                        let context = copy_context.get_or_insert_with(|| copy_rules(program, imported_modules));
-                        if !is_copy_with(&arg_type.to_ast(), context) {
+                        if !copy.holds(arg_type) {
                             errors.push(TraitError {
                                 message: crate::diagnostics::messages::bound_requires_copy(
                                     &type_key(arg_type),
@@ -371,7 +427,7 @@ impl TraitRegistry {
                     if trait_name.is_empty() || bound.trait_ref.path.len() > 1 {
                         continue;
                     }
-                    if !self.has_impl(&trait_name, &type_key(arg_type), program) {
+                    if !self.has_impl(&trait_name, arg_type, program, &mut copy, &mut Vec::new()) {
                         errors.push(TraitError {
                             message: format!(
                                 "missing impl for bound '{}' on {}",
@@ -426,7 +482,8 @@ impl TraitRegistry {
             }
 
             for super_name in &trait_def.super_traits {
-                if !self.has_impl(super_name, &self_key, program) {
+                let self_type = Type::from_ast(&impl_item.self_type);
+                if !self.has_impl(super_name, &self_type, program, &mut copy, &mut Vec::new()) {
                     errors.push(TraitError {
                         message: format!(
                             "missing super trait '{}' for trait '{}'",
@@ -614,6 +671,34 @@ fn trait_name_from_ref(trait_ref: &ast::TraitRef) -> String {
 /// declaration; it is decided from the type's ownership.
 pub const BUILTIN_COPY: &str = "Copy";
 
+/// The copy rule, built on first use.
+struct CopyCheck<'a> {
+    program: &'a ast::Program,
+    imported_modules: &'a [crate::module_artifact::ModuleArtifact],
+    context: Option<TypePropertiesContext>,
+}
+
+impl<'a> CopyCheck<'a> {
+    fn new(
+        program: &'a ast::Program,
+        imported_modules: &'a [crate::module_artifact::ModuleArtifact],
+    ) -> Self {
+        Self {
+            program,
+            imported_modules,
+            context: None,
+        }
+    }
+
+    fn holds(&mut self, ty: &Type) -> bool {
+        let (program, imported_modules) = (self.program, self.imported_modules);
+        let context = self
+            .context
+            .get_or_insert_with(|| copy_rules(program, imported_modules));
+        is_copy_with(&ty.to_ast(), context)
+    }
+}
+
 /// The implicit-copy rule over `program` and the precompiled modules it
 /// imports: `Drop` impls own resources, and structs and enums are Copy only
 /// when every field or payload is.
@@ -730,6 +815,7 @@ fn validate_impl_bounds(
     impl_generics: &HashSet<String>,
     registry: &TraitRegistry,
     program: &ast::Program,
+    copy: &mut CopyCheck,
     errors: &mut Vec<TraitError>,
 ) {
     let Some(generics) = generics else {
@@ -760,8 +846,7 @@ fn validate_impl_bounds(
                 if concrete {
                     let trait_name = trait_name_from_ref(&bound.trait_ref);
                     if !trait_name.is_empty()
-                        && trait_name != BUILTIN_COPY
-                        && !registry.has_impl(&trait_name, &type_key(&bounded), program)
+                        && !registry.has_impl(&trait_name, &bounded, program, copy, &mut Vec::new())
                     {
                         errors.push(TraitError {
                             message: format!(
@@ -963,7 +1048,29 @@ fn contains_impl_generic(ty: &Type, impl_generics: &HashSet<String>) -> bool {
 }
 
 impl TraitRegistry {
-    fn has_impl(&self, trait_name: &str, self_key: &str, program: &ast::Program) -> bool {
+    /// Whether `ty` meets `trait_name`: `Copy` by the structural copy rule,
+    /// an alias through each of its traits, anything else by an impl.
+    /// `visiting` ends alias cycles, which `collect` reports as errors.
+    fn has_impl(
+        &self,
+        trait_name: &str,
+        ty: &Type,
+        program: &ast::Program,
+        copy: &mut CopyCheck,
+        visiting: &mut Vec<String>,
+    ) -> bool {
+        if trait_name == BUILTIN_COPY {
+            return copy.holds(ty);
+        }
+        if let Some(def) = self.traits.get(trait_name)
+            && def.is_alias
+        {
+            return self.alias_holds(trait_name, &def.super_traits, ty, program, copy, visiting);
+        }
+        if let Some(supers) = self.imported_aliases.get(trait_name) {
+            return self.alias_holds(trait_name, supers, ty, program, copy, visiting);
+        }
+        let self_key = type_key(ty);
         for item in &program.items {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
                 continue;
@@ -983,6 +1090,27 @@ impl TraitRegistry {
         false
     }
 
+    /// Whether `ty` meets each trait of alias `alias`.
+    fn alias_holds(
+        &self,
+        alias: &str,
+        supers: &[String],
+        ty: &Type,
+        program: &ast::Program,
+        copy: &mut CopyCheck,
+        visiting: &mut Vec<String>,
+    ) -> bool {
+        if visiting.iter().any(|name| name == alias) {
+            return false;
+        }
+        visiting.push(alias.to_string());
+        let holds = supers
+            .iter()
+            .all(|name| self.has_impl(name, ty, program, copy, visiting));
+        visiting.pop();
+        holds
+    }
+
     fn is_local_type(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => {
@@ -999,6 +1127,15 @@ impl TraitRegistry {
 
 fn is_foreign_trait(trait_ref: &ast::TraitRef) -> bool {
     trait_ref.path.len() > 1
+}
+
+fn alias_impl_error(alias: &str, span: Span) -> TraitError {
+    TraitError {
+        message: format!(
+            "`{alias}` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits"
+        ),
+        span,
+    }
 }
 
 fn trait_path_key(path: &[ast::Identifier]) -> String {
@@ -1026,6 +1163,12 @@ pub fn validate_traits_with_imports(
 ) -> Vec<TraitError> {
     let (mut registry, mut errors) = TraitRegistry::collect(program);
     registry.trait_names.extend(imported_traits.iter().cloned());
+    for export in imported_modules.iter().flat_map(|module| &module.exports) {
+        if export.is_trait() && export.is_alias {
+            let supers = export.super_traits.iter().map(|edge| edge.name.clone()).collect();
+            registry.imported_aliases.insert(export.name.clone(), supers);
+        }
+    }
     errors.extend(registry.validate_impls(program, imported_modules));
     sort_trait_errors(&mut errors);
     errors
@@ -1058,11 +1201,34 @@ mod tests {
         super::validate_traits(&program).into_iter().map(|error| error.message).collect()
     }
 
+    /// Aliases that name each other are reported, and checking an impl
+    /// against them ends instead of recursing.
+    #[test]
+    fn a_supertrait_cycle_is_an_error() {
+        let errors = trait_errors(
+            "trait A = B;\ntrait B = A;\ntrait Needs = A {}\nstruct S {}\nimpl Needs for S {}\n",
+        );
+        assert!(
+            errors.iter().any(|e| e == "trait `A` is its own supertrait: A -> B -> A"),
+            "{errors:?}"
+        );
+    }
+
+    /// `Copy` reached through an alias is decided by the copy rule, as a
+    /// direct `Copy` bound is.
+    #[test]
+    fn copy_through_an_alias_uses_the_copy_rule() {
+        let base = "trait Copy {}\ntrait Copies = Copy;\ntrait Uses<T{Copies}> {}\nstruct S { i64 x; }\n";
+        assert_eq!(trait_errors(&format!("{base}impl Uses<i64> for S {{}}\n")), Vec::<String>::new());
+        let errors = trait_errors(&format!("{base}impl Uses<String> for S {{}}\n"));
+        assert!(errors.iter().any(|e| e.contains("Copies")), "{errors:?}");
+    }
+
     /// A trait parameter bounded by `Copy` takes only implicitly copied types.
     #[test]
     fn a_copy_bound_on_a_trait_parameter_rejects_owners() {
         let prelude = "trait Drop { void drop(*self); }\n\
-            trait Needs<T: Copy> { }\n\
+            trait Needs<T{Copy}> { }\n\
             struct Text { i64 len; }\n\
             impl Drop for Text { void drop(*self) {} }\n\
             struct Holder { Text text; }\n\
@@ -1095,7 +1261,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
         let check = |target: &str| {
             let source = format!(
-                "trait Needs<T: Copy> {{ }}\nstruct Sink {{ i64 n; }}\nimpl Needs<{target}> for Sink {{ }}\n"
+                "trait Needs<T{{Copy}}> {{ }}\nstruct Sink {{ i64 n; }}\nimpl Needs<{target}> for Sink {{ }}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
             let (program, errors) = Parser::new(tokens).parse_program();

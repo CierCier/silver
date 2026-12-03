@@ -3998,7 +3998,7 @@ mod tests {
         struct Sink { i64 n; }\n\
         impl Sink { void take(&self, Text text) {} }\n\
         struct Slot<T> { T value; }\n\
-        impl<T: Copy> Slot<T> { T get(&self) { return self.value; } }\n\
+        impl<T{Copy}> Slot<T> { T get(&self) { return self.value; } }\n\
         struct Shelf { Text items[2]; }\n\
         Shelf shelf() { Shelf s; s.items[0] = fresh(); s.items[1] = fresh(); return s; }\n\
         i64 pick() { return 0; }\n\

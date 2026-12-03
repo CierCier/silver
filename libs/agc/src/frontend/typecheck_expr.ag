@@ -5,6 +5,7 @@ import std.string;
 import frontend.ast;
 import frontend.ast_expr;
 import frontend.bindings;
+import frontend.bound_methods;
 import frontend.callback_abi;
 import frontend.diagnostics;
 import frontend.expressions;
@@ -695,16 +696,12 @@ SyntaxNode* find_function_by_name(SyntaxNode* root, str name) {
     return find_function_by_name_and_arity(root, name, -1);
 }
 
-/// Returns a function item's declared return type id (`TYPE_VOID` when
-/// omitted).
-u32 function_return_type_id(TypeTable* types, SyntaxNode* function) {
-    if (function == (SyntaxNode*)0) { return TYPE_VOID; }
-    SyntaxNode* parameters = binding_function_parameters(function);
-    SyntaxNode* name = function_identifier(function);
-    if (name == (SyntaxNode*)0) { return TYPE_VOID; }
+/// Returns the declared return type in the nodes before `stop`, skipping
+/// attributes and declaration qualifiers (`TYPE_VOID` when omitted).
+u32 typecheck_declared_return_type(TypeTable* types, SyntaxNode* first, SyntaxNode* stop) {
     String ret_text = String.new();
-    SyntaxNode* child = function.first_child;
-    while (child != (SyntaxNode*)0 && child != name && child != parameters) {
+    SyntaxNode* child = first;
+    while (child != (SyntaxNode*)0 && child != stop) {
         if (child.kind == NodeKind.Token && strcmp(child.text, "#") == 0) {
             // Skip attributes and declaration qualifiers before the return type.
             child = child.next_sibling;
@@ -729,6 +726,15 @@ u32 function_return_type_id(TypeTable* types, SyntaxNode* function) {
         return TYPE_VOID;
     }
     return ret_type;
+}
+
+/// Returns a function item's declared return type id (`TYPE_VOID` when
+/// omitted).
+u32 function_return_type_id(TypeTable* types, SyntaxNode* function) {
+    if (function == (SyntaxNode*)0) { return TYPE_VOID; }
+    SyntaxNode* name = function_identifier(function);
+    if (name == (SyntaxNode*)0) { return TYPE_VOID; }
+    return typecheck_declared_return_type(types, function.first_child, name);
 }
 
 /// Returns true when a function item declares type parameters.
@@ -2601,6 +2607,97 @@ u32 typecheck_method_owner_type(TypeTable* types, u32 receiver_type) {
     return owner_type;
 }
 
+/// Returns the type id of the declared type parameter a method call
+/// dispatches on, or `TYPE_UNKNOWN` for any other receiver.
+u32 typecheck_bound_method_param(TypeTable* types, u32 receiver_type) {
+    u32 owner_type = typecheck_method_owner_type(types, receiver_type);
+    TypeEntry* owner = types.get(owner_type);
+    if (owner.kind == TypeKind.Named && owner.count == 0
+        && bound_scope_declares(types, owner.name_id)) {
+        return owner_type;
+    }
+    return TYPE_UNKNOWN;
+}
+
+/// Returns the declared type of parameter `parameter_index` in a bound's
+/// method declaration, with the bound's substitutions still in force.
+u32 typecheck_bound_parameter_type(TypeTable* types, BoundMethodDecl* declaration,
+                                   i64 parameter_index, bool* out_variadic) {
+    if (out_variadic != (bool*)0) { *out_variadic = false; }
+    if (declaration.parameters == (SyntaxNode*)0) { return TYPE_UNKNOWN; }
+    Vec<Binding> params = Vec<Binding>.new();
+    collect_parameter_bindings(declaration.parameters, &params);
+    bool variadic = params.len() > 0
+        && binding_is_variadic_parameter(params.get_ptr(params.len() - 1));
+    if (out_variadic != (bool*)0) { *out_variadic = variadic; }
+    i64 fixed_count = params.len() - (variadic ? 1 : 0);
+    i64 resolved_index = parameter_index;
+    if (variadic && resolved_index >= fixed_count) {
+        resolved_index = params.len() - 1;
+    }
+    u32 result = TYPE_UNKNOWN;
+    if (resolved_index >= 0 && resolved_index < params.len()) {
+        Binding* parameter = params.get_ptr(resolved_index);
+        result = variadic && parameter_index >= fixed_count
+            ? typecheck_parameter_base_type_id(types, parameter)
+            : typecheck_parameter_type_id(types, parameter);
+    }
+    params.drop();
+    return result;
+}
+
+/// Checks the arguments of a method declared by a bound against its trait
+/// signature (#190): arity first, then each parameter's declared type.
+void typecheck_bound_method_arguments(AstPool* pool, TypeTable* types, SyntaxNode* root,
+                                      BoundMethodDecl* declaration, u32 args_start,
+                                      bool static_method, Span span,
+                                      DiagnosticBag* diagnostics, bool* ok) {
+    Vec<Binding> params = Vec<Binding>.new();
+    collect_parameter_bindings(declaration.parameters, &params);
+    u32 arg_count = args_start < (u32)pool.args.len() ? pool.args.get((i64)args_start) : 0;
+    i64 parameter_offset = static_method ? 0 : 1;
+    if (!binding_parameters_accept_arity(&params, (i64)arg_count + parameter_offset)) {
+        i64 expected = params.len() - parameter_offset;
+        if (expected < 0) { expected = 0; }
+        diagnostics.error(span, argument_count_mismatch(expected, (i64)arg_count));
+        *ok = false;
+        params.drop();
+        return;
+    }
+    bool variadic = params.len() > 0
+        && binding_is_variadic_parameter(params.get_ptr(params.len() - 1));
+    i64 fixed_count = params.len() - (variadic ? 1 : 0);
+    i64 i = 0;
+    while (i < (i64)arg_count) {
+        u32 arg_id = pool.args.get((i64)args_start + 1 + i);
+        i64 parameter_index = i + parameter_offset;
+        Binding* parameter = params.get_ptr(parameter_index < fixed_count
+            ? parameter_index : (i64)(params.len() - 1));
+        u32 expected = variadic && parameter_index >= fixed_count
+            ? typecheck_parameter_base_type_id(types, parameter)
+            : typecheck_parameter_type_id(types, parameter);
+        u32 actual = pool.get_expr(arg_id).inferred_type;
+        if (expected != TYPE_UNKNOWN && actual != TYPE_UNKNOWN
+            && !typecheck_type_is_unresolved(types, expected, 0)
+            && !typecheck_type_is_unresolved(types, actual, 0)
+            && !mono_mentions_type_param(types, expected, &types.scope_type_params, 0)
+            && !mono_mentions_type_param(types, actual, &types.scope_type_params, 0)
+            && !typecheck_call_argument_matches(types, expected, actual,
+                                                expr_is_literal(pool, arg_id))
+            && !typecheck_implicit_borrow(types, expected, actual,
+                                          expr_is_literal(pool, arg_id))
+            && !typecheck_tuple_literal_fits(pool, root, types, expected, arg_id)
+            && !typecheck_implicit_cast(root, types, actual, expected)) {
+            diagnostics.error(pool.get_expr(arg_id).span,
+                argument_type_mismatch(i + 1, types.type_name(expected),
+                                       types.type_name(actual)));
+            *ok = false;
+        }
+        i += 1;
+    }
+    params.drop();
+}
+
 /// Stores the declarations of `method_name` on `owner_type` in `found`.
 /// Returns false when the call is not judged: the owner is not a primitive
 /// or declared struct or enum, or reaches the method another way (`drop`,
@@ -2636,9 +2733,34 @@ bool typecheck_judged_methods(TypeTable* types, SyntaxNode* root, u32 owner_type
 /// Unresolved receivers and argument types are not judged.
 void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* root,
                                   u32 receiver_type, str method_name, u32 args_start,
-                                  bool static_method, Span span,
+                                  bool static_method, Span span, Span receiver_span,
                                   DiagnosticBag* diagnostics, bool* ok) {
     u32 owner_type = typecheck_method_owner_type(types, receiver_type);
+    // A declared type parameter's methods come only from its bounds (#179),
+    // and the call is typed from the declaring trait's signature (#190).
+    TypeEntry* param = types.get(owner_type);
+    // `lock value { }` lowers to `value.lock()`; the lock statement has its
+    // own check (`typecheck_lock_on_unshared`), judged per instantiation.
+    // The lowered `.lock()` tokens have empty spans at the end of the
+    // place, so the call ends where its receiver does; a written
+    // `value.lock()` ends after its `)` and needs a declaring bound.
+    bool lock_sugar = strcmp(method_name, "lock") == 0 && !static_method
+        && (args_start >= (u32)pool.args.len() || pool.args.get((i64)args_start) == 0)
+        && span.end <= receiver_span.end;
+    if (param.kind == TypeKind.Named && param.count == 0 && !lock_sugar
+        && bound_scope_declares(types, param.name_id)) {
+        BoundMethodDecl declaration;
+        if (!bound_method_declaration(types, root, owner_type, param.name_id, method_name,
+                                      &declaration)) {
+            diagnostics.error(span, method_not_in_bounds(types.names.get(param.name_id), method_name));
+            *ok = false;
+            return;
+        }
+        typecheck_bound_method_arguments(pool, types, root, &declaration, args_start,
+                                         static_method, span, diagnostics, ok);
+        types.pop_subst(declaration.substituted);
+        return;
+    }
     MethodDeclarations found = { .own = 0, .generic = 0, .blanket = 0 };
     if (!typecheck_judged_methods(types, root, owner_type, method_name, &found)) { return; }
     if (found.own == 0) {
@@ -2661,7 +2783,7 @@ void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* r
                 != (SyntaxNode*)0);
     types.pop_subst(1);
     // A method of a bounded implementation, such as `get` in
-    // `impl<T: Copy> Vec<T>`, exists only where the bounds hold.
+    // `impl<T{Copy}> Vec<T>`, exists only where the bounds hold.
     SyntaxNode* declaring = name == (SyntaxNode*)0 || name.parent == (SyntaxNode*)0
         ? (SyntaxNode*)0 : name.parent.parent;
     if (selected && declaring != (SyntaxNode*)0 && declaring.kind == NodeKind.Impl) {
@@ -2981,6 +3103,26 @@ String typecheck_method_symbol_for_call(AstPool* pool, SyntaxNode* root,
 /// through a raw pointer or `&mut` borrow that may initialize its target.
 enum ParameterMode { Value; Shared; Mutable; }
 
+/// The mode parameter `index` of `params` takes.
+ParameterMode typecheck_binding_parameter_mode(Vec<Binding>* params, i64 index) {
+    // Trailing arguments fill a typed rest parameter; a bare `...` has none.
+    if (index >= params.len() && params.len() > 0
+        && binding_is_variadic_parameter(params.get_ptr(params.len() - 1))) {
+        index = params.len() - 1;
+    }
+    ParameterMode mode = ParameterMode.Shared;
+    if (index >= 0 && index < params.len()) {
+        TypeProjection* declared = &params.get_ptr(index).declared_type;
+        if (declared.kind == ProjectionTypeKind.Pointer
+            || (declared.kind == ProjectionTypeKind.Reference && declared.is_mutable)) {
+            mode = ParameterMode.Mutable;
+        } else if (declared.kind != ProjectionTypeKind.Reference) {
+            mode = ParameterMode.Value;
+        }
+    }
+    return mode;
+}
+
 /// The mode in which the overload a call selects takes parameter
 /// `parameter_index` (0 is `self` for an instance call). A method with no
 /// local declaration that fits keeps the arity-based by-value answer.
@@ -2994,6 +3136,19 @@ ParameterMode typecheck_selected_parameter_mode(AstPool* pool, SyntaxNode* root,
     while (receiver.kind == TypeKind.Pointer || receiver.kind == TypeKind.Reference) {
         resolved_receiver = receiver.inner;
         receiver = types.get(resolved_receiver);
+    }
+    if (receiver.kind == TypeKind.Named && receiver.count == 0
+        && bound_scope_declares(types, receiver.name_id)) {
+        BoundMethodDecl declaration;
+        if (bound_method_declaration(types, root, resolved_receiver, receiver.name_id,
+                                      method_name, &declaration)) {
+            Vec<Binding> params = Vec<Binding>.new();
+            collect_parameter_bindings(declaration.parameters, &params);
+            ParameterMode mode = typecheck_binding_parameter_mode(&params, parameter_index);
+            params.drop();
+            types.pop_subst(declaration.substituted);
+            return mode;
+        }
     }
     SyntaxNode* params_node = (SyntaxNode*)0;
     if (receiver.kind == TypeKind.Named && args_start < (u32)pool.args.len()) {
@@ -3016,22 +3171,7 @@ ParameterMode typecheck_selected_parameter_mode(AstPool* pool, SyntaxNode* root,
     }
     Vec<Binding> params = Vec<Binding>.new();
     collect_parameter_bindings(params_node, &params);
-    i64 index = parameter_index;
-    // Trailing arguments fill a typed rest parameter; a bare `...` has none.
-    if (index >= params.len() && params.len() > 0
-        && binding_is_variadic_parameter(params.get_ptr(params.len() - 1))) {
-        index = params.len() - 1;
-    }
-    ParameterMode mode = ParameterMode.Shared;
-    if (index >= 0 && index < params.len()) {
-        TypeProjection* declared = &params.get_ptr(index).declared_type;
-        if (declared.kind == ProjectionTypeKind.Pointer
-            || (declared.kind == ProjectionTypeKind.Reference && declared.is_mutable)) {
-            mode = ParameterMode.Mutable;
-        } else if (declared.kind != ProjectionTypeKind.Reference) {
-            mode = ParameterMode.Value;
-        }
-    }
+    ParameterMode mode = typecheck_binding_parameter_mode(&params, parameter_index);
     params.drop();
     return mode;
 }
@@ -3044,6 +3184,19 @@ u32 typecheck_method_return_type_for_call(AstPool* pool, SyntaxNode* root,
     u32 generic_result = typecheck_generic_method_type(pool, root, types,
         receiver_type, method_name, args_start, static_method, -1);
     if (generic_result != TYPE_UNKNOWN) { return generic_result; }
+    u32 bound_owner = typecheck_bound_method_param(types, receiver_type);
+    if (bound_owner != TYPE_UNKNOWN) {
+        TypeEntry* entry = types.get(bound_owner);
+        BoundMethodDecl declaration;
+        if (!bound_method_declaration(types, root, bound_owner, entry.name_id, method_name,
+                                      &declaration)) {
+            return TYPE_UNKNOWN;
+        }
+        u32 result = typecheck_declared_return_type(types, declaration.start,
+                                                    declaration.name);
+        types.pop_subst(declaration.substituted);
+        return result;
+    }
     u32 resolved_receiver = types.resolve_subst(receiver_type);
     TypeEntry* receiver = types.get(resolved_receiver);
     u32 receiver_depth = 0;
@@ -3265,6 +3418,19 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
     u32 generic_result = typecheck_generic_method_type(pool, root, types,
         receiver_type, method_name, args_start, static_method, parameter_index);
     if (generic_result != TYPE_UNKNOWN) { return generic_result; }
+    u32 bound_owner = typecheck_bound_method_param(types, receiver_type);
+    if (bound_owner != TYPE_UNKNOWN) {
+        TypeEntry* entry = types.get(bound_owner);
+        BoundMethodDecl declaration;
+        if (!bound_method_declaration(types, root, bound_owner, entry.name_id, method_name,
+                                      &declaration)) {
+            return TYPE_UNKNOWN;
+        }
+        u32 result = typecheck_bound_parameter_type(types, &declaration, parameter_index,
+                                                    out_variadic);
+        types.pop_subst(declaration.substituted);
+        return result;
+    }
     u32 resolved_receiver = types.resolve_subst(receiver_type);
     TypeEntry* receiver = types.get(resolved_receiver);
     while (receiver.kind == TypeKind.Pointer || receiver.kind == TypeKind.Reference) {
@@ -4334,8 +4500,15 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     }
                 }
                 if (valid_arity && generic_callee) {
-                    typecheck_generic_call_requirements(pool, types, root, callee_fn, &params,
-                        &type_args, expr, &arg_types, diagnostics, ok);
+                    // A type argument that fails a bound is reported as such;
+                    // the body's method requirements would only repeat it.
+                    if (bound_check_call(types, root, callee_fn, callee_name, &type_args.params,
+                                         &type_args.bound, expr.span, diagnostics)) {
+                        typecheck_generic_call_requirements(pool, types, root, callee_fn, &params,
+                            &type_args, expr, &arg_types, diagnostics, ok);
+                    } else {
+                        *ok = false;
+                    }
                 }
                 params.drop();
                 if (valid_arity && !variadic && generic_callee) {
@@ -4527,7 +4700,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         }
         if (!variant_constructor) {
             typecheck_method_call_target(pool, types, root, receiver_type, method_name,
-                expr.inner1, static_method, expr.span, diagnostics, ok);
+                expr.inner1, static_method, expr.span, receiver.span, diagnostics, ok);
         }
         // The argument types select the overload, and with it whether the
         // call takes `self` by value.
@@ -5721,8 +5894,11 @@ void typecheck_function_statements_scoped(AstPool* pool, TypeTable* types, Symbo
     if (body == (SyntaxNode*)0) { return; }
     SyntaxNode* name = function_identifier(function);
     types.scope_type_params.clear();
+    bound_scope_clear(types);
     if (name != (SyntaxNode*)0) {
         mono_collect_generic_parameters(name.next_sibling, types, &types.scope_type_params);
+        bound_scope_collect_list(name.next_sibling, types);
+        bound_scope_collect_where(name.next_sibling, body, types);
     }
     unsafety_begin_owner(pool, name);
     typecheck_body(pool, types, symbols, root, binding_function_parameters(function), body,
@@ -5730,6 +5906,7 @@ void typecheck_function_statements_scoped(AstPool* pool, TypeTable* types, Symbo
                    unsupported_out);
     unsafety_end_owner(pool);
     types.scope_type_params.clear();
+    bound_scope_clear(types);
 }
 
 /// Type-checks the statements of `body` with `parameters` in scope. A
@@ -5996,6 +6173,18 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 bool unsupported = false;
                 types.scope_type_params.clear();
                 mono_impl_type_parameters(item, types, &types.scope_type_params);
+                bound_scope_clear(types);
+                // A trait default copied into this impl keeps the trait's
+                // spans, and its `where` clause over impl parameters was
+                // settled when it was copied, so its body is not held to
+                // the impl's bounds.
+                bool default_copy = name.span.file != item.span.file
+                    || name.span.start < item.span.start
+                    || name.span.start > item.span.end;
+                if (!default_copy) {
+                    bound_scope_collect_list(mono_impl_generics(item), types);
+                    bound_scope_collect_where(mono_impl_generics(item), bound_item_block(item), types);
+                }
                 // `impl Box<T>` names the struct's parameters without
                 // declaring them, as `mono_impl_matches` also assumes.
                 // Only names written in the target count, so `impl Box<i64>`
@@ -6011,12 +6200,24 @@ void typecheck_impl_methods(AstPool* pool, SymbolTable* symbols, SyntaxNode* roo
                 if (!is_cast) {
                     mono_collect_generic_parameters(name.next_sibling, types,
                                                     &types.scope_type_params);
+                    bound_scope_collect_list(name.next_sibling, types);
+                    if (!default_copy) {
+                        bound_scope_collect_where(name.next_sibling, body, types);
+                    } else {
+                        // A copy still holds the method's own parameters to
+                        // their bounds; its `where` may also name the impl's
+                        // parameters, which stay unchecked as above.
+                        i64 own = types.scope_bound_params.len();
+                        bound_scope_collect_where(name.next_sibling, body, types);
+                        bound_scope_keep_declared(types, own);
+                    }
                 }
                 unsafety_begin_owner(pool, name);
                 typecheck_body(pool, types, symbols, root, cursor, body, expected_return,
                                owner, cfg, diagnostics, &function_ok, &unsupported);
                 unsafety_end_owner(pool);
                 types.scope_type_params.clear();
+                bound_scope_clear(types);
                 if (unsupported && function_ok) {
                     diagnostics.error(name.span, unchecked_function_body(name.text));
                     function_ok = false;
@@ -6545,7 +6746,16 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                     function_ok = false;
                 }
                 if (!function_ok) { ok = false; }
+            } else if (item.kind == NodeKind.Trait) {
+                if (bound_check_supertrait_cycle(tree.root, item, diagnostics)) { ok = false; }
             } else if (item.kind == NodeKind.Impl) {
+                SyntaxNode* trait_name = bound_impl_trait_name(item);
+                SyntaxNode* trait_item = trait_name == (SyntaxNode*)0 ? (SyntaxNode*)0
+                    : find_item_by_name(tree.root, NodeKind.Trait, trait_name.text);
+                if (trait_item != (SyntaxNode*)0 && bound_trait_is_alias(trait_item)) {
+                    diagnostics.error(trait_name.span, trait_alias_impl(trait_name.text));
+                    ok = false;
+                }
                 typecheck_impl_methods(pool, symbols, tree.root, item, cfg, diagnostics, &ok);
             }
         }

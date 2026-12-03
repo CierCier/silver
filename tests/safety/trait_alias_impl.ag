@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: `Person` is a trait alias and cannot be implemented directly
+//
+// A trait alias (#179) has no items of its own: a type implements it by
+// implementing each of its traits, never with an `impl` of the alias.
+trait Named { i64 id(&self); }
+trait Person = Named;
+struct P { i64 n; }
+impl Named for P { i64 id(&self) { return self.n; } }
+impl Person for P {}
+i32 main() { return 0; }

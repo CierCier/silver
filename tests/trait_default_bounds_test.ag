@@ -16,12 +16,12 @@ trait Source {
     Item get(*self);
 
     /// Only sources whose items have a `Gate` impl get this.
-    i64 gated(*self) where Item: Gate {
+    i64 gated(*self) where Item{Gate}  {
         return 1;
     }
 
     /// A bound on the method's own parameter stays on every copy.
-    i64 accepts<U>(*self, U _value) where U: Gate {
+    i64 accepts<U>(*self, U _value) where U{Gate}  {
         return 2;
     }
 }

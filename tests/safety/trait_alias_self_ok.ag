@@ -1,0 +1,16 @@
+// safety: compile-pass
+//
+// An alias may name `Self` in its traits' arguments (`trait Same =
+// Parent<Self>`), read as the type that meets it (#179). A bound set after
+// a lifetime predicate in a `where` clause is still a bound.
+trait Parent<P> { i64 get(&self, &P other); }
+trait Same = Parent<Self>;
+struct P { i64 x; }
+impl Parent<P> for P { i64 get(&self, &P other) { return self.x + other.x; } }
+i64 use_it<T{Same}>(&T a, &T b) { return a.get(b); }
+i64 after_lifetime<'a, T>(&T a, &T b) where 'a: 'a, T{Same} { return a.get(b); }
+i32 main() {
+    P a = { .x = 1 };
+    P b = { .x = 2 };
+    return (i32)(use_it(&a, &b) + after_lifetime(&a, &b)) - 6;
+}

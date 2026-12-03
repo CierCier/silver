@@ -285,7 +285,7 @@ void trait_defaults_associated(SyntaxNode* impl_block, Vec<SyntaxNode*>* params,
     }
 }
 
-/// Pushes the impl's own type parameter names (`T` in `impl<T: Copy> ...`).
+/// Pushes the impl's own type parameter names (`T` in `impl<T{Copy}> ...`).
 void trait_defaults_impl_params(SyntaxNode* impl_item, Vec<str>* names) {
     SyntaxNode* keyword = impl_item.first_child;
     if (keyword == (SyntaxNode*)0) { return; }
@@ -361,7 +361,8 @@ bool trait_defaults_implemented(Vec<SyntaxNode*>* items, str bound, SyntaxNode* 
 
 /// Returns true when the impl satisfies each bound that the `where` clause
 /// from `where_token` up to `block` places on a trait name in `params`:
-/// `Item sum(self) where Item: Numeric` needs an `impl Numeric` for the
+/// `Item sum(self) where Item{Numeric}` (seen here as the
+/// rewritten `where Item: Numeric`) needs an `impl Numeric` for the
 /// impl's `Item`, unless that is one of the impl's own type parameters
 /// (`impl_params`), which instantiation checks.
 bool trait_defaults_bounds_hold(SyntaxNode* where_token, SyntaxNode* block,

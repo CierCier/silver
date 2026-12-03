@@ -73,7 +73,7 @@ impl<T> Queue<T> {
 
 /// Accessors that return copies of elements. A copy of an owned element
 /// would be dropped twice, so these need a Copy element type.
-impl<T: Copy> Queue<T> {
+impl<T{Copy}> Queue<T> {
     /// Return a copy of the front element without removing it. Aborts if empty.
     T front(&self) {
         return self.inner.front();

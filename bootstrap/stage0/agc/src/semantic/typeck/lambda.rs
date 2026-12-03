@@ -58,6 +58,7 @@ fn variable(name: &str, span: Span) -> ast::Expression {
     ast::Expression {
         kind: Box::new(ast::ExpressionKind::Identifier(identifier(name, span))),
         span,
+        ty: Default::default(),
     }
 }
 
@@ -403,7 +404,7 @@ impl TypeChecker {
         // `(&x)` copies a Copy value out of its argument: the generated
         // function takes the argument under a fresh name and its body starts
         // by binding `x` to the value.
-        let mut copied_parameters: Vec<(String, Type, String, bool)> = Vec::new();
+        let mut copied_parameters: Vec<(String, Type, String, Option<bool>)> = Vec::new();
         for (index, parameter) in parameters.iter().enumerate() {
             let contextual = expected_signature
                 .and_then(|(params, _)| params.get(index))
@@ -462,7 +463,10 @@ impl TypeChecker {
                     parameter.name.name.clone(),
                     value,
                     parameter_name.name.clone(),
-                    matches!(ty, Type::Reference { .. }),
+                    match &ty {
+                        Type::Reference { is_mutable, .. } => Some(*is_mutable),
+                        _ => None,
+                    },
                 ));
             }
             resolved_parameters.push(ast::Parameter {
@@ -518,7 +522,14 @@ impl TypeChecker {
                 ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
             ) && let Some(replacement) = self.lambdas.replacements.get(&key(expression.span))
             {
+                // Keep the checked lambda's type, as `lower_lambdas` does.
+                let checked = expression.ty.get();
                 *expression = replacement.clone();
+                if !expression.ty.is_set()
+                    && let Some(ty) = checked
+                {
+                    expression.ty.set(ty);
+                }
             }
         });
         if Self::is_void_like(&return_type) {
@@ -528,15 +539,24 @@ impl TypeChecker {
             copied_parameters.into_iter().enumerate()
         {
             let mut initializer = variable(&source, span);
-            if through_reference {
+            if let Some(is_mutable) = through_reference {
+                initializer.ty.set(
+                    Type::Reference {
+                        is_mutable,
+                        inner: Box::new(value.clone()),
+                    }
+                    .to_ast(),
+                );
                 initializer = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Unary {
                         operator: ast::UnaryOperator::Dereference,
                         operand: Box::new(initializer),
                     }),
                     span,
+                    ty: Default::default(),
                 };
             }
+            initializer.ty.set(value.to_ast());
             lowered_body.statements.insert(
                 position,
                 ast::Statement {
@@ -625,7 +645,10 @@ impl TypeChecker {
                 tags: HashMap::default(),
                 span: capture.span,
             });
+            // The lowered nodes get the capture's types (#179); the
+            // environment variable is typed once its type is known below.
             let source = variable(&capture_name, capture.span);
+            source.ty.set(capture.ty.to_ast());
             let value = ast::Expression {
                 span: capture.span,
                 kind: Box::new(if owned {
@@ -636,7 +659,9 @@ impl TypeChecker {
                         expression: Box::new(source),
                     }
                 }),
+                ty: Default::default(),
             };
+            value.ty.set(ty.to_ast());
             initializers.push(ast::FieldInit {
                 name: identifier(&capture_name, capture.span),
                 value,
@@ -647,19 +672,24 @@ impl TypeChecker {
                     object: Box::new(variable(&environment_name, span)),
                     field: identifier(&capture_name, capture.span),
                 }),
+                ty: Default::default(),
             };
+            access.ty.set(ty.to_ast());
             replacements.insert(
                 capture_name,
                 if owned {
                     access
                 } else {
-                    ast::Expression {
+                    let dereference = ast::Expression {
                         span: capture.span,
                         kind: Box::new(ast::ExpressionKind::Unary {
                             operator: ast::UnaryOperator::Dereference,
                             operand: Box::new(access),
                         }),
-                    }
+                        ty: Default::default(),
+                    };
+                    dereference.ty.set(capture.ty.to_ast());
+                    dereference
                 },
             );
         }
@@ -684,6 +714,14 @@ impl TypeChecker {
                 inner: Box::new(closure_type.clone()),
             }
         };
+        visit::expressions_in_block(&mut lowered_body, &mut |expression| {
+            if let ast::ExpressionKind::Identifier(identifier) = expression.kind.as_ref()
+                && identifier.name == environment_name
+                && !expression.ty.is_set()
+            {
+                expression.ty.set(receiver_type.to_ast());
+            }
+        });
         resolved_parameters.insert(
             0,
             ast::Parameter {
@@ -710,6 +748,7 @@ impl TypeChecker {
                 }
             },
             attributes: Vec::new(),
+            body_bounds: Vec::new(),
             span,
         };
         let implementation = ast::ImplItem {
@@ -802,6 +841,7 @@ impl TypeChecker {
                     path: vec![identifier(&name, span)],
                     fields: initializers,
                 }),
+                ty: Default::default(),
             },
         );
         closure_type
@@ -834,6 +874,7 @@ impl TypeChecker {
                 method: identifier("__call", span),
                 arguments: arguments.to_vec(),
             }),
+            ty: Default::default(),
         };
         let result = self.check_expr(&call, None);
         self.lambdas.replacements.insert(key(span), call);
@@ -855,7 +896,15 @@ impl TypeChecker {
                     ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
                 ) && let Some(replacement) = self.lambdas.replacements.get(&key(expression.span))
                 {
+                    // The replacement stands for the checked lambda or call,
+                    // so it keeps that expression's resolved type (#179).
+                    let checked = expression.ty.get();
                     *expression = replacement.clone();
+                    if !expression.ty.is_set()
+                        && let Some(ty) = checked
+                    {
+                        expression.ty.set(ty);
+                    }
                     changed = true;
                 }
             });

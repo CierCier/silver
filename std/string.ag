@@ -141,7 +141,7 @@ impl String {
 
     /// Append a value's Display output without consuming the value.
     /// The formatter runs once; any embedded NUL bytes are preserved.
-    void push_display<T: Display>(&mut self, &T value) {
+    void push_display<T{Display}>(&mut self, &T value) {
         u8 scratch[64];
         // Negative capacity marks borrowed scratch storage; larger output grows
         // into an owned buffer that the writer releases after the append.

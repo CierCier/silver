@@ -72,14 +72,14 @@ trait Iterator {
     /// Yields pairs of this iterator's and `other`'s elements, stopping when
     /// either runs out. The two may yield different item types: `OtherItem`
     /// is inferred from `other`'s `Iterator` impl.
-    ZipIter<Self, Other, Item, OtherItem> zip<Other: Iterator<Item = OtherItem>, OtherItem>(self, Other other) {
+    ZipIter<Self, Other, Item, OtherItem> zip<Other{Iterator<Item = OtherItem>}, OtherItem>(self, Other other) {
         ZipIter<Self, Other, Item, OtherItem> z = { .a = move self, .b = move other };
         return z;
     }
 
     /// Yields `Zipped3` triples from this iterator, `second` and `third`,
     /// stopping when any of them runs out.
-    Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> zip3<Second: Iterator<Item = SecondItem>, SecondItem, Third: Iterator<Item = ThirdItem>, ThirdItem>(self, Second second, Third third) {
+    Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> zip3<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem>(self, Second second, Third third) {
         Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> z = { .a = move self, .b = move second, .c = move third };
         return z;
     }
@@ -87,7 +87,7 @@ trait Iterator {
     /// Yields `Zipped4` quadruples from this iterator and three others,
     /// stopping when any of them runs out. Zip more by nesting: `zipped`
     /// items can themselves be zipped.
-    Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> zip4<Second: Iterator<Item = SecondItem>, SecondItem, Third: Iterator<Item = ThirdItem>, ThirdItem, Fourth: Iterator<Item = FourthItem>, FourthItem>(self, Second second, Third third, Fourth fourth) {
+    Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> zip4<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem, Fourth{Iterator<Item = FourthItem>}, FourthItem>(self, Second second, Third third, Fourth fourth) {
         Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> z = { .a = move self, .b = move second, .c = move third, .d = move fourth };
         return z;
     }
@@ -282,7 +282,7 @@ trait Iterator {
     }
 
     /// Returns the largest element (the last of equals), or None when empty.
-    Optional<Item> max(self) where Item: Compare {
+    Optional<Item> max(self) where Item{Compare} {
         Optional<Item> first = self.next();
         if (first.is_none()) { return None; }
         Item best = first.unwrap();
@@ -297,7 +297,7 @@ trait Iterator {
     }
 
     /// Returns the smallest element (the first of equals), or None when empty.
-    Optional<Item> min(self) where Item: Compare {
+    Optional<Item> min(self) where Item{Compare} {
         Optional<Item> first = self.next();
         if (first.is_none()) { return None; }
         Item best = first.unwrap();
@@ -312,7 +312,7 @@ trait Iterator {
     }
 
     /// Adds up the elements (integers wrap on overflow); 0 when empty.
-    Item sum(self) where Item: Numeric {
+    Item sum(self) where Item{Numeric} {
         Item acc = (Item)0;
         while (true) {
             Optional<Item> o = self.next();
@@ -323,7 +323,7 @@ trait Iterator {
     }
 
     /// Multiplies the elements (integers wrap on overflow); 1 when empty.
-    Item product(self) where Item: Numeric {
+    Item product(self) where Item{Numeric} {
         Item acc = (Item)1;
         while (true) {
             Optional<Item> o = self.next();
@@ -395,7 +395,7 @@ struct MapIter<I, T, U> {
     U (T) f;
 }
 
-impl<I, T, U> Iterator for MapIter<I, T, U> {
+impl<I{Iterator<Item = T>}, T, U> Iterator for MapIter<I, T, U> {
     type Item = U;
     Optional<U> next(*self) {
         Optional<T> o = self.inner.next();
@@ -421,7 +421,7 @@ struct FilterIter<I, T> {
     bool(&T) pred;
 }
 
-impl<I, T> Iterator for FilterIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for FilterIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         while (true) {
@@ -450,7 +450,7 @@ struct StepByIter<I, T> {
     bool first;
 }
 
-impl<I, T> Iterator for StepByIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for StepByIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (self.first) {
@@ -482,7 +482,7 @@ struct TakeWhileIter<I, T> {
     bool done;
 }
 
-impl<I, T> Iterator for TakeWhileIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for TakeWhileIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (self.done) { return None; }
@@ -512,7 +512,7 @@ struct SkipWhileIter<I, T> {
     bool done;
 }
 
-impl<I, T> Iterator for SkipWhileIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for SkipWhileIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (self.done) { return self.inner.next(); }
@@ -544,7 +544,7 @@ struct TakeIter<I, T> {
     i64 remaining;
 }
 
-impl<I, T> Iterator for TakeIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for TakeIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (self.remaining <= 0) { return None; }
@@ -569,7 +569,7 @@ struct SkipIter<I, T> {
     bool done;
 }
 
-impl<I, T> Iterator for SkipIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for SkipIter<I, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (!self.done) {
@@ -604,7 +604,7 @@ struct Enumerated<T> {
     T value;
 }
 
-impl<I, T> Iterator for EnumerateIter<I, T> {
+impl<I{Iterator<Item = T>}, T> Iterator for EnumerateIter<I, T> {
     type Item = Enumerated<T>;
     Optional<Enumerated<T>> next(*self) {
         Optional<T> o = self.inner.next();
@@ -632,7 +632,7 @@ struct ChainIter<A, B, T> {
     bool in_a;
 }
 
-impl<A, B, T> Iterator for ChainIter<A, B, T> {
+impl<A{Iterator<Item = T>}, B{Iterator<Item = T>}, T> Iterator for ChainIter<A, B, T> {
     type Item = T;
     Optional<T> next(*self) {
         if (self.in_a) {
@@ -664,7 +664,7 @@ struct Zipped<A, B> {
     B b;
 }
 
-impl<A, B, TA, TB> Iterator for ZipIter<A, B, TA, TB> {
+impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, TA, TB> Iterator for ZipIter<A, B, TA, TB> {
     type Item = Zipped<TA, TB>;
     Optional<Zipped<TA, TB>> next(*self) {
         Optional<TA> oa = self.a.next();
@@ -700,7 +700,7 @@ struct Zipped3<A, B, C> {
     C c;
 }
 
-impl<A, B, C, TA, TB, TC> Iterator for Zip3Iter<A, B, C, TA, TB, TC> {
+impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, C{Iterator<Item = TC>}, TA, TB, TC> Iterator for Zip3Iter<A, B, C, TA, TB, TC> {
     type Item = Zipped3<TA, TB, TC>;
     Optional<Zipped3<TA, TB, TC>> next(*self) {
         Optional<TA> oa = self.a.next();
@@ -741,7 +741,7 @@ struct Zipped4<A, B, C, D> {
     D d;
 }
 
-impl<A, B, C, D, TA, TB, TC, TD> Iterator for Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
+impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, C{Iterator<Item = TC>}, D{Iterator<Item = TD>}, TA, TB, TC, TD> Iterator for Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
     type Item = Zipped4<TA, TB, TC, TD>;
     Optional<Zipped4<TA, TB, TC, TD>> next(*self) {
         Optional<TA> oa = self.a.next();
@@ -775,7 +775,7 @@ struct FilterMapIter<I, T, U> {
     Optional<U> (T) f;
 }
 
-impl<I, T, U> Iterator for FilterMapIter<I, T, U> {
+impl<I{Iterator<Item = T>}, T, U> Iterator for FilterMapIter<I, T, U> {
     type Item = U;
     Optional<U> next(*self) {
         while (true) {
@@ -799,7 +799,7 @@ impl<I, T, U> IntoIterator for FilterMapIter<I, T, U> {
 }
 
 /// Advances `iter` to exhaustion and returns how many elements it yielded.
-i64 iter_count<I, T>(I* iter) {
+i64 iter_count<I{Iterator<Item = T>}, T>(I* iter) {
     i64 c = 0;
     while (true) {
         Optional<T> o = iter.next();
@@ -810,7 +810,7 @@ i64 iter_count<I, T>(I* iter) {
 }
 
 /// Folds every remaining element into `init` with `f`, consuming them.
-A iter_fold<I, T, A>(I* iter, A init, A (A, T) f) {
+A iter_fold<I{Iterator<Item = T>}, T, A>(I* iter, A init, A (A, T) f) {
     A acc = init;
     while (true) {
         Optional<T> o = iter.next();
@@ -823,7 +823,7 @@ A iter_fold<I, T, A>(I* iter, A init, A (A, T) f) {
 
 /// Advances `iter` until `pred` matches and returns that element, or None.
 /// Elements before the match are consumed; later ones remain.
-Optional<T> iter_find<I, T>(I* iter, bool (T) pred) {
+Optional<T> iter_find<I{Iterator<Item = T>}, T>(I* iter, bool (T) pred) {
     while (true) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return None; }
@@ -835,7 +835,7 @@ Optional<T> iter_find<I, T>(I* iter, bool (T) pred) {
 
 /// Advances `iter` until `pred` matches and returns how many elements came
 /// before it, or -1 when none matches.
-i64 iter_position<I, T>(I* iter, bool (T) pred) {
+i64 iter_position<I{Iterator<Item = T>}, T>(I* iter, bool (T) pred) {
     i64 idx = 0;
     while (true) {
         Optional<T> o = iter.next();
@@ -848,7 +848,7 @@ i64 iter_position<I, T>(I* iter, bool (T) pred) {
 }
 
 /// Returns true when `pred` matches some element; stops at the first match.
-bool iter_any<I, T>(I* iter, bool (T) pred) {
+bool iter_any<I{Iterator<Item = T>}, T>(I* iter, bool (T) pred) {
     while (true) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return false; }
@@ -860,7 +860,7 @@ bool iter_any<I, T>(I* iter, bool (T) pred) {
 
 /// Returns true when `pred` matches every element; stops at the first
 /// mismatch. True for an empty iterator.
-bool iter_all<I, T>(I* iter, bool (T) pred) {
+bool iter_all<I{Iterator<Item = T>}, T>(I* iter, bool (T) pred) {
     while (true) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return true; }
@@ -872,7 +872,7 @@ bool iter_all<I, T>(I* iter, bool (T) pred) {
 
 /// Combines all elements with `f`, left to right. Aborts the process when
 /// the iterator is empty.
-T iter_reduce<I, T>(I* iter, T (T, T) f) {
+T iter_reduce<I{Iterator<Item = T>}, T>(I* iter, T (T, T) f) {
     Optional<T> first = iter.next();
     if (first.is_none()) { abort(); }
     T acc = first.unwrap();
@@ -886,7 +886,7 @@ T iter_reduce<I, T>(I* iter, T (T, T) f) {
 }
 
 /// Sums the remaining i64 elements (wrapping on overflow); 0 when empty.
-i64 iter_sum_i64<I>(I* iter) {
+i64 iter_sum_i64<I{Iterator<Item = i64>}>(I* iter) {
     i64 acc = 0;
     while (true) {
         Optional<i64> o = iter.next();
@@ -897,7 +897,7 @@ i64 iter_sum_i64<I>(I* iter) {
 }
 
 /// Sums the remaining f64 elements; 0.0 when empty.
-f64 iter_sum_f64<I>(I* iter) {
+f64 iter_sum_f64<I{Iterator<Item = f64>}>(I* iter) {
     f64 acc = 0.0;
     while (true) {
         Optional<f64> o = iter.next();
@@ -909,7 +909,7 @@ f64 iter_sum_f64<I>(I* iter) {
 
 /// Multiplies the remaining i64 elements (wrapping on overflow). Aborts the
 /// process when the iterator is empty.
-i64 iter_product_i64<I>(I* iter) {
+i64 iter_product_i64<I{Iterator<Item = i64>}>(I* iter) {
     Optional<i64> first = iter.next();
     if (first.is_none()) { abort(); }
     i64 acc = first.unwrap();
@@ -923,7 +923,7 @@ i64 iter_product_i64<I>(I* iter) {
 
 /// Multiplies the remaining f64 elements. Aborts the process when the
 /// iterator is empty.
-f64 iter_product_f64<I>(I* iter) {
+f64 iter_product_f64<I{Iterator<Item = f64>}>(I* iter) {
     Optional<f64> first = iter.next();
     if (first.is_none()) { abort(); }
     f64 acc = first.unwrap();

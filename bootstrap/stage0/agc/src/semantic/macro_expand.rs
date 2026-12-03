@@ -655,33 +655,41 @@ fn expand_macro_invocation(
                     operand: Box::new(Expression {
                         kind: Box::new(ExpressionKind::Literal(Literal::Integer(pos as i128))),
                         span: call_span,
+                        ty: Default::default(),
                     }),
                 }),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::Magnitude(m) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::Integer(m as i128))),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::Float(f) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::Float(f))),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::Complex(re, im) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::Complex(re, im))),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::Bool(b) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::Bool(b))),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::String(s) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::String(s))),
                 span: call_span,
+                ty: Default::default(),
             },
             ConstVal::Char(c) => Expression {
                 kind: Box::new(ExpressionKind::Literal(Literal::Char(c))),
                 span: call_span,
+                ty: Default::default(),
             },
         };
         return folded_expr;
@@ -712,6 +720,7 @@ fn expand_macro_invocation(
     Expression {
         kind: Box::new(ExpressionKind::Block(body)),
         span: call_span,
+        ty: Default::default(),
     }
 }
 
@@ -740,6 +749,7 @@ fn try_convert_if_to_ternary(stmt: &Statement) -> Option<Expression> {
                     else_expr: Box::new(else_ret),
                 }),
                 span: expr.span,
+                ty: Default::default(),
             });
         }
     }
@@ -892,6 +902,7 @@ fn apply_hygiene_and_subst_in_expr(
                     span: id.span,
                 })),
                 span: expr.span,
+                ty: Default::default(),
             };
             return;
         }
@@ -906,6 +917,7 @@ fn apply_hygiene_and_subst_in_expr(
                         *expr = Expression {
                             kind: Box::new(ExpressionKind::Literal(Literal::Integer(varargs.len() as i128))),
                             span: expr.span,
+                            ty: Default::default(),
                         };
                         return;
                     }
@@ -923,6 +935,7 @@ fn apply_hygiene_and_subst_in_expr(
                         *expr = Expression {
                             kind: Box::new(ExpressionKind::Literal(Literal::Integer(varargs.len() as i128))),
                             span: expr.span,
+                            ty: Default::default(),
                         };
                         return;
                     }

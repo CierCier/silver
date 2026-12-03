@@ -1556,8 +1556,11 @@ pub fn run(cli: Cli) {
             } else {
                 None
             };
+            // The type audit reports while compiling, so it never reuses a build.
+            let audit_requested = std::env::var_os("SILVER_TYPE_AUDIT").is_some();
             let reused = manifest_key
                 .as_ref()
+                .filter(|_| !audit_requested)
                 .zip(loader.cache_store.as_deref())
                 .and_then(|(key, store)| {
                     profiler::begin_phase("build manifest");
@@ -1970,6 +1973,13 @@ pub fn run(cli: Cli) {
                 profiler::end_phase("append_monomorphs fixpoint");
                 if !new_items.is_empty() {
                     profiler::begin_phase("post-monomorph typeck");
+                    // Instance types come from the generic body's check with
+                    // the type parameters substituted (see
+                    // monomorph::substitute_block_types). This re-check runs
+                    // on copies, only for its side tables.
+                    // TODO(#179): it checks instances outside their defining
+                    // module's scope, so its errors are dropped; remove it once
+                    // nothing depends on those side tables.
                     let temp_prog = ast::Program {
                         attributes: Vec::new(),
                         items: new_items,
@@ -1984,6 +1994,26 @@ pub fn run(cli: Cli) {
                     profiler::end_phase("post-monomorph typeck");
                 }
                 profiler::end_phase("monomorph");
+
+                if std::env::var_os("SILVER_TYPE_AUDIT").is_some() {
+                    let untyped = semantic::type_audit::untyped_expressions(&ast);
+                    eprintln!("type audit: {} untyped expressions", untyped.len());
+                    for (kind, count) in semantic::type_audit::summary(&untyped) {
+                        eprintln!("  {kind}: {count}");
+                    }
+                    if std::env::var("SILVER_TYPE_AUDIT").as_deref() == Ok("spans") {
+                        for entry in &untyped {
+                            eprintln!(
+                                "{}",
+                                diagnostics::render(
+                                    entry.span,
+                                    &format!("no resolved type for this {}", entry.kind),
+                                    diagnostics::Severity::Warning,
+                                )
+                            );
+                        }
+                    }
+                }
 
                 profiler::begin_phase("safety");
                 // Move-out checker: use-after-move of non-copyable values is

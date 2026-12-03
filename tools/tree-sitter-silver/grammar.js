@@ -172,9 +172,17 @@ module.exports = grammar({
       'trait',
       field('name', $.identifier),
       optional(field('type_parameters', $.type_parameters)),
-      optional(seq(':', field('bounds', $.type_bounds))),
-      optional($.where_clause),
-      field('body', $.member_list),
+      choice(
+        seq(
+          // `:` is the old spelling; the compilers reject it with a message
+          // naming `=`, and the grammar keeps it so such files still highlight.
+          optional(seq(choice('=', ':'), field('bounds', alias($._supertraits, $.type_bounds)))),
+          optional($.where_clause),
+          field('body', $.member_list),
+        ),
+        // `trait X = A + B;`: an alias with no body.
+        seq('=', field('bounds', alias($._supertraits, $.type_bounds)), optional($.where_clause), ';'),
+      ),
     ),
 
     impl_block: $ => seq(
@@ -276,18 +284,25 @@ module.exports = grammar({
 
     where_clause: $ => seq(
       alias('where', $.where),
-      sepBy1(',', seq($._type, ':', $.type_bounds)),
+      sepBy1(',', choice(seq($._type, $.type_bounds), $.lifetime_predicate)),
     ),
+
+    // `'a: 'b + 'c` in a `where` clause.
+    lifetime_predicate: $ => seq($.lifetime, ':', sepBy1('+', $.lifetime)),
 
     type_parameters: $ => seq('<', commaList($.type_parameter), '>'),
 
     type_parameter: $ => seq(
       field('name', choice($.identifier, $.lifetime)),
-      optional(seq(':', field('bounds', $.type_bounds))),
+      optional(field('bounds', $.type_bounds)),
       optional(seq('=', field('default', $._type))),
     ),
 
-    type_bounds: $ => sepBy1('+', $._type),
+    // A bound set: `T{A, B}` means T implements A and B.
+    type_bounds: $ => seq('{', sepBy1(',', $._type), optional(','), '}'),
+
+    // Supertraits keep the `trait Name: A + B` form.
+    _supertraits: $ => sepBy1('+', $._type),
 
     // ---- Variables ---------------------------------------------------------
 

@@ -741,7 +741,7 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
 
 /// Infers the method type parameters that only an associated type binding
 /// names, scanning the bound list in `[cursor, end)`: in
-/// `zip<Other: Iterator<Item = OtherItem>, OtherItem>`, once `Other` is
+/// `zip<Other{Iterator<Item = OtherItem>}, OtherItem>`, once `Other` is
 /// inferred from its argument, `OtherItem` is the `Item` that `Other`'s
 /// `Iterator` impl defines. Returns false when a binding contradicts a type
 /// already inferred.

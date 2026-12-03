@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: is its own supertrait
+//
+// Traits that name each other as supertraits have nothing to stand on (#179).
+// The checker reports the cycle instead of recursing through it.
+trait A = B;
+trait B = A;
+trait Needs = A {}
+struct S {}
+impl Needs for S {}
+i32 main() { return 0; }

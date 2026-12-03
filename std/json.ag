@@ -1025,7 +1025,7 @@ impl ToJson for f32 { void to_json(*self, JsonWriter* out) { out.write_f64((f64)
 impl ToJson for bool { void to_json(*self, JsonWriter* out) { out.write_bool(*self); } }
 impl ToJson for str { void to_json(*self, JsonWriter* out) { out.write_string(*self); } }
 impl ToJson for String { void to_json(*self, JsonWriter* out) { out.write_string(self.to_str()); } }
-impl<T> ToJson for Optional<T> {
+impl<T{ToJson}> ToJson for Optional<T> {
     void to_json(*self, JsonWriter* out) {
         if (self.is_none()) {
             out.write_null();
@@ -1194,7 +1194,7 @@ impl FromJson for f64 {
     }
 }
 
-impl<T> FromJson for Optional<T> {
+impl<T{JsonDecode}> FromJson for Optional<T> {
     Result<Optional<T>, JsonError> from_json(JsonReader* input) {
         Optional<T> slot;
         return slot.json_decode(input);
@@ -1355,7 +1355,7 @@ impl JsonDecode for String {
     }
 }
 
-impl<T> JsonDecode for Optional<T> {
+impl<T{JsonDecode}> JsonDecode for Optional<T> {
     Result<Optional<T>, JsonError> json_decode(*self, JsonReader* input) {
         input.skip_whitespace();
         u8* bytes = (u8*)input.input;
@@ -1376,7 +1376,7 @@ impl<T> JsonDecode for Optional<T> {
     }
 }
 
-impl<T> JsonDecode for Vec<T> {
+impl<T{JsonDecode, JsonDispose}> JsonDecode for Vec<T> {
     Result<Vec<T>, JsonError> json_decode(*self, JsonReader* input) {
         Vec<T> out = Vec<T>.new();
         if (!input.begin_array()) {
@@ -1428,7 +1428,7 @@ impl<T> JsonDecode for Vec<T> {
     }
 }
 
-impl<T> ToJson for Vec<T> {
+impl<T{ToJson}> ToJson for Vec<T> {
     void to_json(*self, JsonWriter* out) {
         out.begin_array();
         i64 i = 0;
@@ -1440,7 +1440,7 @@ impl<T> ToJson for Vec<T> {
     }
 }
 
-impl<T> FromJson for Vec<T> {
+impl<T{JsonDecode, JsonDispose}> FromJson for Vec<T> {
     Result<Vec<T>, JsonError> from_json(JsonReader* input) {
         Vec<T> slot;
         return slot.json_decode(input);
@@ -1468,7 +1468,7 @@ impl JsonDispose for String {
     }
 }
 
-impl<T> JsonDispose for Optional<T> {
+impl<T{JsonDispose}> JsonDispose for Optional<T> {
     void dispose(*self) {
         if (self.is_none()) { return; }
         T inner = (*self).unwrap();
@@ -1477,7 +1477,7 @@ impl<T> JsonDispose for Optional<T> {
     }
 }
 
-impl<T> JsonDispose for Vec<T> {
+impl<T{JsonDispose}> JsonDispose for Vec<T> {
     void dispose(*self) {
         i64 i = 0;
         while (i < self.len) {

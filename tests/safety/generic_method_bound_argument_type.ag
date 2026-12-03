@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: type mismatch in argument 1: expected i64, found String
+//
+// An argument to a bound method is checked against the trait parameter's
+// type after substituting the bound's generic argument (#190).
+trait Source<X> { void put(&mut self, X value); X get(&self); }
+struct S { i64 n; }
+impl Source<i64> for S {
+    void put(&mut self, i64 value) { self.n = value; }
+    i64 get(&self) { return self.n; }
+}
+
+i64 pick<T{Source<i64>}>(&mut T t) {
+    String text = String.from_str("not an i64");
+    t.put(text);
+    return t.get();
+}
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)pick(&mut s);
+}

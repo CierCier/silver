@@ -1,0 +1,309 @@
+// Trait bound sets, rewritten on the token stream before parsing:
+//
+//   impl<T{A, B}, U> ...      =>  impl<T: A + B, U> ...
+//   ... where Item{Compare}   =>  ... where Item: Compare
+//
+// The set form is the only spelling the language accepts; `T: A` in source
+// is an error that names the set form. Later passes read the internal
+// `T: A + B` token shape. The `:` takes the span of `{` and each `+` the span
+// of its `,`, so spans stay in source order for the IDE index. Stage0 parses
+// the set form directly (prt_parser.rs `parse_generics_prefix`).
+import std.mem.vec;
+import std.string;
+import frontend.diagnostics;
+import frontend.lexer;
+import frontend.messages;
+import frontend.sync_sugar;
+
+/// The index of the `>` (or `>>`) closing the generic list opened by the `<`
+/// at `open`, or -1 when the `<` is not a type list (a comparison).
+i64 bound_list_close(Vec<Token>* tokens, i64 open) {
+    i64 angle = 0;
+    i64 brace = 0;
+    i64 paren = 0;
+    i64 i = open;
+    while (i < tokens.len()) {
+        Token* token = tokens.get_ptr(i);
+        TokenKind kind = token.kind;
+        if (kind == TokenKind.Less) { angle += 1; }
+        else if (kind == TokenKind.Greater || kind == TokenKind.RightShift) {
+            angle -= kind == TokenKind.RightShift ? 2 : 1;
+            if (angle <= 0 && brace == 0 && paren == 0) { return angle == 0 ? i : -1; }
+        } else if (kind == TokenKind.LeftBrace) {
+            // Only a bound set opens a brace here: `Name{`.
+            if (!sugar_is(tokens, sugar_previous(tokens, i), TokenKind.Identifier)) { return -1; }
+            brace += 1;
+        } else if (kind == TokenKind.RightBrace) {
+            brace -= 1;
+            if (brace < 0) { return -1; }
+        } else if (kind == TokenKind.LeftParen) { paren += 1; }
+        else if (kind == TokenKind.RightParen) {
+            paren -= 1;
+            if (paren < 0) { return -1; }
+        } else if (kind == TokenKind.Semicolon || kind == TokenKind.Question
+            || kind == TokenKind.Equal || kind == TokenKind.NotEqual
+            || kind == TokenKind.LessEqual || kind == TokenKind.GreaterEqual
+            || kind == TokenKind.And || kind == TokenKind.Or || kind == TokenKind.Eof) {
+            return -1;
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// The index of the `}` closing the bound set opened at `open`, or -1.
+i64 bound_set_close(Vec<Token>* tokens, i64 open, i64 limit) {
+    i64 depth = 0;
+    i64 i = open;
+    while (i < limit) {
+        TokenKind kind = tokens.get_ptr(i).kind;
+        if (kind == TokenKind.LeftBrace) { depth += 1; }
+        else if (kind == TokenKind.RightBrace) {
+            depth -= 1;
+            if (depth == 0) { return i; }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// Emits `: A + B` for the set `{A, B}` spanning `[open, close]`. Commas
+/// nested in a trait's own arguments (`Map<K, V>`) are kept.
+void bound_set_emit(Vec<Token>* tokens, i64 open, i64 close, Vec<Token>* out,
+                    DiagnosticBag* diagnostics) {
+    if (sugar_next(tokens, open) == close) {
+        diagnostics.error(tokens.get_ptr(open).span, String.from_str(bound_set_empty()));
+    }
+    out.push(sugar_token(TokenKind.Colon, ":", tokens.get_ptr(open).span));
+    i64 angle = 0;
+    i64 i = open + 1;
+    while (i < close) {
+        Token* token = tokens.get_ptr(i);
+        if (token.kind == TokenKind.Less) { angle += 1; }
+        else if (token.kind == TokenKind.Greater) { angle -= 1; }
+        else if (token.kind == TokenKind.RightShift) { angle -= 2; }
+        if (token.kind == TokenKind.Comma && angle == 0) {
+            out.push(sugar_token(TokenKind.Plus, "+", token.span));
+        } else {
+            out.push(sugar_copy(token));
+        }
+        i += 1;
+    }
+}
+
+/// True when the token at `name` starts a bound entry: an identifier right
+/// after the list opener or a top-level comma.
+bool bound_entry_start(Vec<Token>* tokens, i64 name, i64 opener, i64 angle) {
+    if (angle != 1 || !sugar_is(tokens, name, TokenKind.Identifier)) { return false; }
+    i64 before = sugar_previous(tokens, name);
+    return before == opener || sugar_is(tokens, before, TokenKind.Comma);
+}
+
+/// Rewrites the generic list `[open, close]`, appending to `out`.
+void bound_rewrite_list(Vec<Token>* tokens, i64 open, i64 close, Vec<Token>* out,
+                        DiagnosticBag* diagnostics) {
+    i64 angle = 0;
+    i64 i = open;
+    while (i <= close) {
+        Token* token = tokens.get_ptr(i);
+        if (token.kind == TokenKind.Less) { angle += 1; }
+        else if (token.kind == TokenKind.Greater) { angle -= 1; }
+        else if (token.kind == TokenKind.RightShift) { angle -= 2; }
+        out.push(sugar_copy(token));
+        if (bound_entry_start(tokens, i, open, angle)) {
+            i64 next = sugar_next(tokens, i);
+            if (sugar_is(tokens, next, TokenKind.LeftBrace)) {
+                i64 set_close = bound_set_close(tokens, next, close);
+                if (set_close > next) {
+                    bound_set_emit(tokens, next, set_close, out, diagnostics);
+                    i = set_close + 1;
+                    continue;
+                }
+            } else if (sugar_is(tokens, next, TokenKind.Colon)) {
+                diagnostics.error(tokens.get_ptr(next).span, String.from_str(bound_set_colon()));
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Rewrites the predicates after `where` at `start` (`X{A}, Y{B}`), appending
+/// to `out`. Returns the index of the first token after the clause.
+i64 bound_rewrite_where(Vec<Token>* tokens, i64 start, Vec<Token>* out,
+                        DiagnosticBag* diagnostics) {
+    i64 i = start;
+    while (sugar_is(tokens, i, TokenKind.Identifier) || sugar_is(tokens, i, TokenKind.Lifetime)) {
+        if (sugar_is(tokens, i, TokenKind.Lifetime)) {
+            // A lifetime predicate (`'a: 'b + 'c`) has no bound set; copy it
+            // and go on to the predicates after it.
+            i64 end = i;
+            while (end < tokens.len()) {
+                TokenKind kind = tokens.get_ptr(end).kind;
+                if (kind != TokenKind.Lifetime && kind != TokenKind.Colon
+                    && kind != TokenKind.Plus && kind != TokenKind.Comment) { break; }
+                end += 1;
+            }
+            sugar_copy_range(tokens, i, end, out);
+            i = end;
+        } else {
+            i64 next = sugar_next(tokens, i);
+            if (sugar_is(tokens, next, TokenKind.Colon)) {
+                diagnostics.error(tokens.get_ptr(next).span, String.from_str(bound_set_colon()));
+                return i;
+            }
+            if (!sugar_is(tokens, next, TokenKind.LeftBrace)) { return i; }
+            i64 set_close = bound_set_close(tokens, next, tokens.len());
+            if (set_close < 0) { return i; }
+            sugar_copy_range(tokens, i, next, out);
+            bound_set_emit(tokens, next, set_close, out, diagnostics);
+            i = set_close + 1;
+        }
+        if (!sugar_is(tokens, i, TokenKind.Comma)) { return i; }
+        out.push(sugar_copy(tokens.get_ptr(i)));
+        i = sugar_next(tokens, i);
+        if (i < 0) { return tokens.len(); }
+    }
+    return i;
+}
+
+/// True when the token at `index` can end a type written before a
+/// declared name (`i64 f<T>`, `Vec<T>* f<T>`, `u8[4] f<T>`).
+bool bound_type_end(Vec<Token>* tokens, i64 index) {
+    if (index < 0 || index >= tokens.len()) { return false; }
+    TokenKind kind = tokens.get_ptr(index).kind;
+    return kind == TokenKind.Identifier || kind == TokenKind.Greater
+        || kind == TokenKind.RightShift || kind == TokenKind.Star
+        || kind == TokenKind.RightBracket || kind == TokenKind.Void
+        || sugar_is_type_keyword(kind);
+}
+
+/// True when the `<` at `index` opens a declaration's generic list: after
+/// `impl`, after the name of a `struct`, `enum` or `trait`, or after a
+/// function or method name that follows its return type. A comparison
+/// (`f(a < b, P{..} > c)`) is never one, so it passes through unchanged.
+bool bound_list_opener(Vec<Token>* tokens, i64 index) {
+    if (!sugar_is(tokens, index, TokenKind.Less)) { return false; }
+    i64 name = sugar_previous(tokens, index);
+    if (sugar_is(tokens, name, TokenKind.Impl)) { return true; }
+    if (!sugar_is(tokens, name, TokenKind.Identifier)) { return false; }
+    i64 before = sugar_previous(tokens, name);
+    if (sugar_is(tokens, before, TokenKind.Struct) || sugar_is(tokens, before, TokenKind.Enum)
+        || sugar_is(tokens, before, TokenKind.Trait)) {
+        return true;
+    }
+    return bound_type_end(tokens, before);
+}
+
+/// The index of the `)` that closes the `(` at `open`, or -1.
+i64 bound_matching_paren(Vec<Token>* tokens, i64 open) {
+    i64 depth = 0;
+    i64 i = open;
+    while (i < tokens.len()) {
+        TokenKind kind = tokens.get_ptr(i).kind;
+        if (kind == TokenKind.LeftParen) {
+            depth += 1;
+        } else if (kind == TokenKind.RightParen) {
+            depth -= 1;
+            if (depth == 0) { return i; }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// True when the generic list closed at `close` belongs to a type
+/// declaration header, or to a function or method declaration: `(` follows,
+/// and its parameter list is followed by a body, `;` or `where`. A call such
+/// as `f(*p < b, Point{1}, c > (d))` fails the second test, since `(d)` is
+/// followed by `)`.
+bool bound_list_declares(Vec<Token>* tokens, i64 open, i64 close) {
+    i64 name = sugar_previous(tokens, open);
+    i64 before = sugar_previous(tokens, name);
+    if (sugar_is(tokens, name, TokenKind.Impl) || sugar_is(tokens, before, TokenKind.Struct)
+        || sugar_is(tokens, before, TokenKind.Enum) || sugar_is(tokens, before, TokenKind.Trait)) {
+        return true;
+    }
+    i64 params = sugar_next(tokens, close);
+    if (!sugar_is(tokens, params, TokenKind.LeftParen)) { return false; }
+    i64 params_close = bound_matching_paren(tokens, params);
+    if (params_close < 0) { return false; }
+    i64 after = sugar_next(tokens, params_close);
+    return sugar_is(tokens, after, TokenKind.LeftBrace)
+        || sugar_is(tokens, after, TokenKind.Semicolon)
+        || sugar_is_name(tokens, after, "where");
+}
+
+/// True when `stream` may hold a bound list at all, so most files skip the
+/// rewrite: some `Name{` or `Name:` directly after `<` or `,`, or a `where`.
+bool bound_sets_mentioned(TokenStream* stream) {
+    Vec<Token>* tokens = &stream.tokens;
+    i64 i = 1;
+    while (i < tokens.len()) {
+        Token* token = tokens.get_ptr(i);
+        if (token.kind == TokenKind.Identifier) {
+            if (token.text.equals("where")) { return true; }
+            i64 before = sugar_previous(tokens, i);
+            i64 next = sugar_next(tokens, i);
+            if ((sugar_is(tokens, before, TokenKind.Less) || sugar_is(tokens, before, TokenKind.Comma))
+                && (sugar_is(tokens, next, TokenKind.LeftBrace) || sugar_is(tokens, next, TokenKind.Colon))) {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// Reports the old supertrait spelling `trait X: A` (or `trait X<T>: A`);
+/// supertraits are written `trait X = A + B`.
+void bound_check_supertrait_colons(Vec<Token>* tokens, DiagnosticBag* diagnostics) {
+    i64 i = 0;
+    while (i < tokens.len()) {
+        if (sugar_is(tokens, i, TokenKind.Trait)) {
+            i64 name = sugar_next(tokens, i);
+            i64 after = sugar_next(tokens, name);
+            if (sugar_is(tokens, name, TokenKind.Identifier) && sugar_is(tokens, after, TokenKind.Less)) {
+                i64 close = bound_list_close(tokens, after);
+                after = close > after ? sugar_next(tokens, close) : -1;
+            }
+            if (sugar_is(tokens, name, TokenKind.Identifier) && sugar_is(tokens, after, TokenKind.Colon)) {
+                diagnostics.error(tokens.get_ptr(after).span, String.from_str(supertrait_colon()));
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Rewrites bound sets in `stream` to the internal `T: A + B` shape before
+/// parsing, reporting the old `T: A` spelling to `diagnostics`.
+void desugar_bound_sets(TokenStream* stream, DiagnosticBag* diagnostics) {
+    bound_check_supertrait_colons(&stream.tokens, diagnostics);
+    if (!bound_sets_mentioned(stream)) { return; }
+    Vec<Token>* tokens = &stream.tokens;
+    Vec<Token> rewritten = Vec<Token>.new();
+    i64 i = 0;
+    while (i < tokens.len()) {
+        if (bound_list_opener(tokens, i)) {
+            i64 close = bound_list_close(tokens, i);
+            if (close > i && bound_list_declares(tokens, i, close)) {
+                bound_rewrite_list(tokens, i, close, &rewritten, diagnostics);
+                i = close + 1;
+                continue;
+            }
+        }
+        Token* token = tokens.get_ptr(i);
+        rewritten.push(sugar_copy(token));
+        if (token.kind == TokenKind.Identifier && token.text.equals("where")) {
+            i64 next = sugar_next(tokens, i);
+            if (next > i) {
+                sugar_copy_range(tokens, i + 1, next, &rewritten);
+                i = bound_rewrite_where(tokens, next, &rewritten, diagnostics);
+                continue;
+            }
+        }
+        i += 1;
+    }
+    // A store through a pointer does not drop the old tokens; this local does.
+    Vec<Token> _original = move stream.tokens;
+    stream.tokens = move rewritten;
+}

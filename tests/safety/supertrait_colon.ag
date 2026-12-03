@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: supertraits are written `trait X = A + B`, not `trait X: A`
+//
+// Supertraits follow `=` and are joined with `+` (#179); the old `:`
+// spelling is rejected with a message that names the new one.
+trait Named { i64 id(&self); }
+trait Person: Named { i64 age(&self); }
+i32 main() { return 0; }

@@ -167,7 +167,7 @@ impl<T> Slice<T> {
 
 /// Accessors that return copies of elements. A copy of an owned element
 /// would be dropped twice, so these need a Copy element type.
-impl<T: Copy> Slice<T> {
+impl<T{Copy}> Slice<T> {
     /// Returns the element at index, aborting if out of bounds.
     T get(&self, i64 index) {
         if (index < 0 || index >= self.len) { abort(); }
@@ -224,7 +224,7 @@ impl<T> Ne<Slice<T>> for Slice<T> {
 }
 
 /// Lexicographic ordering using each element's Compare implementation.
-impl<T: Compare> Compare for Slice<T> {
+impl<T{Compare}> Compare for Slice<T> {
     i32 compare(&self, &Slice<T> other) {
         i64 len = self.len;
         if (other.len < len) { len = other.len; }
@@ -240,19 +240,19 @@ impl<T: Compare> Compare for Slice<T> {
     }
 }
 
-impl<T: Compare> Lt<Slice<T>> for Slice<T> {
+impl<T{Compare}> Lt<Slice<T>> for Slice<T> {
     bool __lt(&self, &Slice<T> other) { return self.compare(other) < 0; }
 }
 
-impl<T: Compare> Gt<Slice<T>> for Slice<T> {
+impl<T{Compare}> Gt<Slice<T>> for Slice<T> {
     bool __gt(&self, &Slice<T> other) { return self.compare(other) > 0; }
 }
 
-impl<T: Compare> Le<Slice<T>> for Slice<T> {
+impl<T{Compare}> Le<Slice<T>> for Slice<T> {
     bool __le(&self, &Slice<T> other) { return self.compare(other) <= 0; }
 }
 
-impl<T: Compare> Ge<Slice<T>> for Slice<T> {
+impl<T{Compare}> Ge<Slice<T>> for Slice<T> {
     bool __ge(&self, &Slice<T> other) { return self.compare(other) >= 0; }
 }
 
@@ -268,7 +268,7 @@ impl<T> Iterator for SliceIter<T> {
     }
 }
 
-impl<T: Copy> IntoIterator for Slice<T> {
+impl<T{Copy}> IntoIterator for Slice<T> {
     type Item = T;
     type IntoIter = SliceIter<T>;
     SliceIter<T> into_iter(self) {

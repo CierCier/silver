@@ -575,7 +575,7 @@ void ide_members(IdeIndex* index, SyntaxNode* item, str owner, bool methods, Sym
         SyntaxNode* params = (SyntaxNode*)0;
         SyntaxNode* body = (SyntaxNode*)0;
         // Identifiers inside `<...>` belong to type arguments or generic
-        // parameters: `void push_display<T: Display>(...)` is named `push_display`.
+        // parameters: `void push_display<T{Display}>(...)` is named `push_display`.
         i64 depth = 0;
         while (cursor != (SyntaxNode*)0 && cursor.token_kind != TokenKind.Semicolon) {
             if (cursor.kind == NodeKind.Parenthesized && params == (SyntaxNode*)0) { params = cursor; }

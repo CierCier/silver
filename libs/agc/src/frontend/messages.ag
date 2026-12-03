@@ -971,3 +971,72 @@ String c_callback_unsupported() {
 String c_function_value_unsupported() {
     return String.from_str("cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers");
 }
+
+/// Diagnostic text: "trait bounds are written as a set: `T{Trait}` or
+/// `T{A, B}`, not `T: Trait`".
+/// Diagnostic text for an impl of a trait alias.
+String trait_alias_impl(str name) {
+    String out = String.from_str("`");
+    out.push_str(name);
+    out.push_str("` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits");
+    return out;
+}
+
+/// Diagnostic text for the old supertrait spelling `trait X: A`.
+str supertrait_colon() {
+    return "supertraits are written `trait X = A + B`, not `trait X: A`";
+}
+
+str bound_set_colon() {
+    return "trait bounds are written as a set: `T{Trait}` or `T{A, B}`, not `T: Trait`";
+}
+
+/// Diagnostic text: "a bound set needs at least one trait: `T{Trait}`".
+str bound_set_empty() {
+    return "a bound set needs at least one trait: `T{Trait}`";
+}
+
+/// Diagnostic text: "cannot call method `{}` on type parameter `{}`: none of
+/// its bounds declares it; add the trait that declares it to its bound set
+/// (`{}{Trait}`)". Returns an owned string.
+String method_not_in_bounds(str param, str method) {
+    String text = String.from_str("cannot call method `");
+    text.push_str(method);
+    text.push_str("` on type parameter `");
+    text.push_str(param);
+    text.push_str("`: none of its bounds declares it; add the trait that declares it to its bound set (`");
+    text.push_str(param);
+    text.push_str("{Trait}`)");
+    return move text;
+}
+
+/// Diagnostic text for a type argument that does not meet a callee's
+/// bound (#189): "`{type}` does not implement `{missing}`, which `{callee}`
+/// requires of `{param}`". When the bound is trait alias `alias` (non-null),
+/// `{missing}` is the alias's trait the type lacks and " (through trait
+/// alias `{alias}`)" follows it. A caller's own type parameter gets "; add
+/// it to the bound set of `{type}`". Returns an owned string.
+String bound_call_unmet(str type_name, str missing, str alias, str callee, str param,
+                        bool caller_param) {
+    String text = String.from_str("`");
+    text.push_str(type_name);
+    text.push_str("` does not implement `");
+    text.push_str(missing);
+    text.push_str("`");
+    if (alias != (str)0) {
+        text.push_str(" (through trait alias `");
+        text.push_str(alias);
+        text.push_str("`)");
+    }
+    text.push_str(", which `");
+    text.push_str(callee);
+    text.push_str("` requires of `");
+    text.push_str(param);
+    text.push_str("`");
+    if (caller_param) {
+        text.push_str("; add it to the bound set of `");
+        text.push_str(type_name);
+        text.push_str("`");
+    }
+    return move text;
+}

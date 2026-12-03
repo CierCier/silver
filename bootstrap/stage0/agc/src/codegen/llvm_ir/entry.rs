@@ -2486,6 +2486,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 text.to_string(),
             ))),
             span: *span,
+            ty: Default::default(),
         };
         self.emit_method_call_expression(writer_expr, &method, &[lit_expr], true, span)?;
         Ok(())
@@ -2512,6 +2513,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         expression: Box::new(writer_expr.clone()),
                     }),
                     span: *span,
+                    ty: Default::default(),
                 }
             }
         } else {
@@ -2521,6 +2523,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expression: Box::new(writer_expr.clone()),
                 }),
                 span: *span,
+                ty: Default::default(),
             }
         };
         self.emit_method_call_expression(val_expr, &fmt_method, &[writer_arg], true, span)?;
@@ -2585,6 +2588,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 span: *span,
             })),
             span: *span,
+            ty: Default::default(),
         })
     }
 
@@ -2748,6 +2752,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     },
                 }),
                 span: val_expr.span,
+                ty: Default::default(),
             };
             self.emit_format_value(writer_expr, &field_expr, span, depth + 1)?;
         }
@@ -2854,6 +2859,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: expr.span,
                     })),
                     span: expr.span,
+                    ty: Default::default(),
                 };
                 (1, w_ident)
             }
@@ -3006,6 +3012,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: expr.span,
                     })),
                     span: expr.span,
+                    ty: Default::default(),
                 };
                 (0, w_ident)
             }
@@ -3022,6 +3029,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: expr.span,
                     })),
                     span: expr.span,
+                    ty: Default::default(),
                 };
                 (0, w)
             }
@@ -3072,6 +3080,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             text.clone(),
                         ))),
                         span: expr.span,
+                        ty: Default::default(),
                     };
                     self.emit_method_call_expression(
                         &writer_expr,
@@ -3100,6 +3109,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "\n".to_string(),
                 ))),
                 span: expr.span,
+                ty: Default::default(),
             };
             self.emit_method_call_expression(&writer_expr, &method, &[nl_expr], true, &expr.span)?;
         }
@@ -3113,6 +3123,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let zero_expr = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
                 span: expr.span,
+                ty: Default::default(),
             };
             self.emit_method_call_expression(
                 &writer_expr,

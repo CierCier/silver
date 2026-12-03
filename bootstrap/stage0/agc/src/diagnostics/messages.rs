@@ -793,3 +793,86 @@ pub fn c_function_value_unsupported() -> &'static str {
 pub fn owner_init_plan_error(detail: &str) -> String {
     format!("invalid owner initialization layout: {detail}")
 }
+
+/// A method called on a type parameter that none of its bounds declares.
+pub fn method_not_in_bounds(param: &str, method: &str, bounds: &[String], providers: &[String]) -> String {
+    let declared = if bounds.is_empty() {
+        format!("`{param}` has no bounds")
+    } else {
+        format!("the bounds of `{param}` ({{{}}}) do not declare it", bounds.join(", "))
+    };
+    let hint = match providers {
+        [] => String::new(),
+        [one] => format!("; add a bound such as `{param}{{{one}}}`"),
+        many => format!("; add a bound that declares it, one of: {}", many.join(", ")),
+    };
+    format!("cannot call method `{method}` on type parameter `{param}`: {declared}{hint}")
+}
+
+/// More than one bound declares the method called on a type parameter.
+pub fn bound_method_ambiguous(param: &str, method: &str, traits: &[String]) -> String {
+    format!(
+        "method `{method}` on `{param}` is ambiguous: it is declared by bounds {}",
+        traits.join(", ")
+    )
+}
+
+/// A bound method called with the wrong number of arguments.
+pub fn bound_method_arity(method: &str, trait_name: &str, expected: usize, found: usize) -> String {
+    format!("`{trait_name}.{method}` takes {expected} argument(s), found {found}")
+}
+
+/// A bound method argument whose type does not match the trait signature.
+pub fn bound_method_argument(method: &str, trait_name: &str, expected: &str, found: &str) -> String {
+    format!("argument to `{trait_name}.{method}` expects {expected}, found {found}")
+}
+
+/// A bound method call whose own type parameter no argument determines.
+pub fn bound_method_uninferred(method: &str, trait_name: &str, param: &str) -> String {
+    format!(
+        "cannot infer type parameter `{param}` of `{trait_name}.{method}`: no argument determines it"
+    )
+}
+
+
+/// `T{A, B` without its closing brace.
+pub fn bound_set_unterminated(param: &str) -> String {
+    format!("unterminated trait bound set for '{param}'")
+}
+
+/// A bound set entry that names no trait (`T{, A}`).
+pub fn bound_set_expected_trait(param: &str) -> String {
+    format!("expected a trait in the bound set of '{param}'")
+}
+
+/// `T{}`.
+pub fn bound_set_empty(param: &str) -> String {
+    format!("the bound set of '{param}' is empty")
+}
+
+/// The retired `T: Trait` spelling in a generic parameter list.
+pub fn bound_set_colon_form(param: &str) -> String {
+    format!(
+        "trait bounds are written as a set: `{param}{{Trait}}` or `{param}{{A, B}}`, not `{param}: Trait`"
+    )
+}
+
+/// The retired `where T: Trait` spelling.
+pub fn where_bound_set_colon_form() -> String {
+    "where-clause bounds are written as a set: `where T{Trait}`, not `where T: Trait`".to_string()
+}
+
+/// A where-clause type with no bound set after it.
+pub fn where_bound_set_missing() -> String {
+    "expected a bound set `{Trait}` after the where-clause type".to_string()
+}
+
+/// `where T{A` without its closing brace.
+pub fn where_bound_set_unterminated() -> String {
+    "unterminated where-clause bound set".to_string()
+}
+
+/// Two traits in a where-clause bound set without a comma between them.
+pub fn where_bound_set_separator() -> String {
+    "expected ',' or '}' in where-clause bound set".to_string()
+}

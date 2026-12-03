@@ -136,18 +136,21 @@ fn rewrite_expression(expression: &mut ast::Expression, cfg: &CfgSet) {
                 *expression = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(file))),
                     span: expression.span,
+                    ty: Default::default(),
                 };
             } else if name.name == "line" && args.is_empty() {
                 let line = expression.span.start_line as i128;
                 *expression = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(line))),
                     span: expression.span,
+                    ty: Default::default(),
                 };
             } else if name.name == "column" && args.is_empty() {
                 let col = expression.span.start_col as i128;
                 *expression = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(col))),
                     span: expression.span,
+                    ty: Default::default(),
                 };
             } else if name.name == "dbg"
                 && let Some(expanded) = expand_dbg(args, expression.span)
@@ -262,6 +265,7 @@ fn rewrite_expression(expression: &mut ast::Expression, cfg: &CfgSet) {
                 *expression = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Block(chosen)),
                     span: expression.span,
+                    ty: Default::default(),
                 };
             } else {
                 rewrite_block(then_branch, cfg);
@@ -370,6 +374,7 @@ fn lit_bool(value: bool, span: Span) -> ast::Expression {
     ast::Expression {
         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(value))),
         span,
+        ty: Default::default(),
     }
 }
 
@@ -391,6 +396,7 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
                 "assertion failed".to_string(),
             ))),
             span,
+            ty: Default::default(),
         },
         Some(ast::MacroArg::Expression(expr)) => (*expr).clone(),
         Some(_) => return None,
@@ -408,20 +414,24 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
                     span,
                 })),
                 span,
+                ty: Default::default(),
             }),
             arguments: vec![
                 ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(file))),
                     span,
+                    ty: Default::default(),
                 },
                 ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(line))),
                     span,
+                    ty: Default::default(),
                 },
                 message_expr,
             ],
         }),
         span,
+        ty: Default::default(),
     };
     let inner_if = ast::Expression {
         kind: Box::new(ast::ExpressionKind::If {
@@ -431,6 +441,7 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
                     operand: Box::new((*cond).clone()),
                 }),
                 span,
+                ty: Default::default(),
             }),
             then_branch: ast::Block {
                 statements: vec![ast::Statement {
@@ -442,6 +453,7 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
             else_branch: None,
         }),
         span,
+        ty: Default::default(),
     };
     let debug_cond = ast::Expression {
         kind: Box::new(ast::ExpressionKind::MacroCall {
@@ -455,6 +467,7 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
             })],
         }),
         span,
+        ty: Default::default(),
     };
     Some(ast::Expression {
         kind: Box::new(ast::ExpressionKind::If {
@@ -469,6 +482,7 @@ fn expand_assert(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> 
             else_branch: None,
         }),
         span,
+        ty: Default::default(),
     })
 }
 
@@ -541,6 +555,7 @@ fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
                                         ast::Literal::String(fmt_str),
                                     )),
                                     span,
+                                    ty: Default::default(),
                                 }),
                                 ast::MacroArg::Expression(ast::Expression {
                                     kind: Box::new(ast::ExpressionKind::Identifier(
@@ -550,10 +565,12 @@ fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
                                         },
                                     )),
                                     span,
+                                    ty: Default::default(),
                                 }),
                             ],
                         }),
                         span,
+                        ty: Default::default(),
                     }),
                     span,
                 },
@@ -565,8 +582,10 @@ fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
                                 span,
                             })),
                             span,
+                            ty: Default::default(),
                         }))),
                         span,
+                        ty: Default::default(),
                     }),
                     span,
                 },
@@ -574,6 +593,7 @@ fn expand_dbg(args: &[ast::MacroArg], span: Span) -> Option<ast::Expression> {
             span,
         })),
         span,
+        ty: Default::default(),
     })
 }
 
@@ -589,6 +609,7 @@ fn eval_cfg_call(cfg: &CfgSet, args: &[ast::MacroArg], span: Span) -> Option<ast
     let literal = |value: bool| ast::Expression {
         kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Bool(value))),
         span,
+        ty: Default::default(),
     };
     if !cfg.contains(&key) {
         return Some(literal(false));
@@ -605,6 +626,7 @@ fn eval_cfg_call(cfg: &CfgSet, args: &[ast::MacroArg], span: Span) -> Option<ast
                 span,
             })),
             span,
+            ty: Default::default(),
         });
     }
     Some(literal(true))

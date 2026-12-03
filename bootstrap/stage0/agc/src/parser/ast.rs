@@ -164,6 +164,9 @@ pub struct TraitItem {
     pub generics: Option<Generics>,
     pub super_traits: Vec<TraitBound>,
     pub items: Vec<TraitItemKind>,
+    /// `trait X = A + B;`: implemented by every type that implements all
+    /// of `super_traits`, and never implemented directly.
+    pub is_alias: bool,
 }
 
 /// Implementation block
@@ -631,6 +634,10 @@ pub struct ImplFunction {
     pub body: Block,
     /// Per-method attributes (e.g. `#[inline(always)]`, `#[cfg(...)]`).
     pub attributes: Vec<Attribute>,
+    /// Bounds the body may rely on that callers never prove: a trait
+    /// default's `where Item{Numeric}` once `Item` maps to the impl's own
+    /// parameter (checked when the default was chosen for the impl).
+    pub body_bounds: Vec<WherePredicate>,
     pub span: Span,
 }
 
@@ -742,6 +749,37 @@ pub struct FieldPattern {
 pub struct Expression {
     pub kind: Box<ExpressionKind>,
     pub span: Span,
+    /// The type the type checker resolved for this expression (#179).
+    /// Codegen reads it instead of working types out again; it is never
+    /// guessed. Clones carry it, so a monomorphized copy starts with the
+    /// generic type and the post-monomorph check overwrites it.
+    pub ty: TypeSlot,
+}
+
+/// Holds an expression's resolved type. The type checker fills it through a
+/// shared reference, so it uses interior mutability. It never takes part in
+/// AST equality.
+#[derive(Debug, Clone, Default)]
+pub struct TypeSlot(std::cell::RefCell<Option<Type>>);
+
+impl TypeSlot {
+    pub fn set(&self, ty: Type) {
+        *self.0.borrow_mut() = Some(ty);
+    }
+
+    pub fn get(&self) -> Option<Type> {
+        self.0.borrow().clone()
+    }
+
+    pub fn is_set(&self) -> bool {
+        self.0.borrow().is_some()
+    }
+}
+
+impl PartialEq for TypeSlot {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -979,4 +1017,189 @@ pub enum MacroArg {
     Item(Item),
     Literal(Literal),
     Identifier(Identifier),
+}
+
+impl Expression {
+    /// Calls `f` on each direct child expression, including those inside
+    /// nested blocks, statements, match arms and initializers. The match has
+    /// no wildcard arm on purpose: a new expression kind must say what its
+    /// children are, so no pass built on this can skip one (#172).
+    pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
+        match self.kind.as_ref() {
+            ExpressionKind::Lambda { body, .. } | ExpressionKind::Block(body) => {
+                body.for_each_expression(f)
+            }
+            ExpressionKind::Literal(_)
+            | ExpressionKind::Identifier(_)
+            | ExpressionKind::TypeName(_) => {}
+            ExpressionKind::Binary { left, right, .. } => {
+                f(left);
+                f(right);
+            }
+            ExpressionKind::Unary { operand, .. }
+            | ExpressionKind::Postfix { operand, .. }
+            | ExpressionKind::Cast {
+                expression: operand,
+                ..
+            }
+            | ExpressionKind::Move(operand)
+            | ExpressionKind::Reference {
+                expression: operand,
+                ..
+            }
+            | ExpressionKind::Launch(operand)
+            | ExpressionKind::Wait(operand)
+            | ExpressionKind::Comptime(operand)
+            | ExpressionKind::FieldAccess { object: operand, .. } => f(operand),
+            ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
+                f(function);
+                arguments.iter().for_each(|argument| f(argument));
+            }
+            ExpressionKind::MethodCall {
+                receiver,
+                arguments,
+                ..
+            } => {
+                f(receiver);
+                arguments.iter().for_each(|argument| f(argument));
+            }
+            ExpressionKind::Index { object, index } => {
+                f(object);
+                f(index);
+            }
+            ExpressionKind::Slice {
+                object,
+                start,
+                end,
+                step,
+            } => {
+                f(object);
+                for part in [start, end, step].into_iter().flatten() {
+                    f(part);
+                }
+            }
+            ExpressionKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                f(condition);
+                then_branch.for_each_expression(f);
+                if let Some(else_branch) = else_branch {
+                    else_branch.for_each_expression(f);
+                }
+            }
+            ExpressionKind::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                f(condition);
+                f(then_expr);
+                f(else_expr);
+            }
+            ExpressionKind::UnwrapOr { value, fallback } => {
+                f(value);
+                f(fallback);
+            }
+            ExpressionKind::While { condition, body } => {
+                f(condition);
+                body.for_each_expression(f);
+            }
+            ExpressionKind::ForIn { iterable, body, .. } => {
+                f(iterable);
+                body.for_each_expression(f);
+            }
+            ExpressionKind::For {
+                init,
+                condition,
+                increment,
+                body,
+            } => {
+                if let Some(initializer) = &init.initializer {
+                    f(initializer);
+                }
+                f(condition);
+                f(increment);
+                body.for_each_expression(f);
+            }
+            ExpressionKind::Match { expression, arms } => {
+                f(expression);
+                for arm in arms {
+                    if let Some(guard) = &arm.guard {
+                        f(guard);
+                    }
+                    f(&arm.body);
+                }
+            }
+            ExpressionKind::Initializer { items } => {
+                for item in items {
+                    match item {
+                        InitializerItem::Positional(value)
+                        | InitializerItem::Field { value, .. } => f(value),
+                        InitializerItem::Index { index, value } => {
+                            f(index);
+                            f(value);
+                        }
+                    }
+                }
+            }
+            ExpressionKind::Asm { inputs, .. }
+            | ExpressionKind::Array(inputs)
+            | ExpressionKind::Tuple(inputs)
+            | ExpressionKind::EnumVariant { fields: inputs, .. } => {
+                inputs.iter().for_each(|input| f(input));
+            }
+            ExpressionKind::StructLiteral { fields, .. } => {
+                fields.iter().for_each(|field| f(&field.value));
+            }
+            ExpressionKind::MacroCall { args, .. } => {
+                for arg in args {
+                    match arg {
+                        MacroArg::Expression(expression) => f(expression),
+                        MacroArg::Statement(statement) => statement.for_each_expression(f),
+                        MacroArg::Type(_)
+                        | MacroArg::Pattern(_)
+                        | MacroArg::Item(_)
+                        | MacroArg::Literal(_)
+                        | MacroArg::Identifier(_) => {}
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Block {
+    /// Calls `f` on each top-level expression of the block's statements.
+    pub fn for_each_expression<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
+        for statement in &self.statements {
+            statement.for_each_expression(f);
+        }
+    }
+}
+
+impl Statement {
+    /// Calls `f` on each top-level expression of the statement.
+    pub fn for_each_expression<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
+        match &self.kind {
+            StatementKind::Block(block) => block.for_each_expression(f),
+            StatementKind::Expression(expression) => f(expression),
+            StatementKind::Let(let_statement) => {
+                if let Some(initializer) = &let_statement.initializer {
+                    f(initializer);
+                }
+            }
+            StatementKind::Return(value) | StatementKind::Break(value) => {
+                if let Some(value) = value {
+                    f(value);
+                }
+            }
+            StatementKind::Continue => {}
+            StatementKind::Defer(inner) => inner.for_each_expression(f),
+        }
+    }
 }

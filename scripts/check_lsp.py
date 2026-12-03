@@ -856,11 +856,15 @@ class NativeLsp(unittest.TestCase):
                          [(3, "type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
+        # Methods on a type parameter come from its bounds (#179): `unused`
+        # calls one no bound declares, and `Box` lacks the bound's trait
+        # (#189).
         text = ("struct Box { i64 v; }\nstruct Bag { i64 v; }\n"
-                "impl Bag {\n i64 get(&self) { return self.v; }\n}\n"
-                "i64 call_get<T>(&T value) {\n return value.get() + value.get();\n}\n"
+                "trait Getter { i64 get(&self); }\n"
+                "impl Getter for Bag {\n i64 get(&self) { return self.v; }\n}\n"
+                "i64 call_get<T{Getter}>(&T value) {\n return value.get() + value.get();\n}\n"
                 "i64 unused<T>(T value) {\n return value.missing();\n}\n"
-                "i64 outer<U>(U value) {\n return call_get(&value);\n}\n"
+                "i64 outer<U{Getter}>(U value) {\n return call_get(&value);\n}\n"
                 "i64 shadowed<T>(T value) {\n {\n  Bag value = { .v = 3 };\n  return value.get();\n }\n}\n"
                 "i64 main() {\n Box b = { .v = 1 };\n Bag g = { .v = 2 };\n"
                 " i64 direct = call_get(&b) + call_get(&g);\n"
@@ -868,8 +872,11 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(23, "generic call requires method 'get' on type Box"),
-                          (24, "generic call requires method 'get' on type Box")])
+                         [(10, "cannot call method `missing` on type parameter `T`: none of its "
+                               "bounds declares it; add the trait that declares it to its bound "
+                               "set (`T{Trait}`)"),
+                          (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
+                          (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
 
     def test_generic_method_calls_check_arity_and_concrete_parameters(self):
         text = ("struct Box { i64 v; }\nimpl Box {\n"
