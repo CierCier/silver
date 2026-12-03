@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: cannot call method `id` on type parameter `T`: none of its bounds declares it
+//
+// An impl's implicit parameter (`impl Box<T>` without `<T>`) is a declared
+// parameter with no bounds (#192), so a method call on it needs an explicit
+// bound: `impl<T{Named}> Box<T>`.
+trait Named { i64 id(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+struct Box<T> { T value; }
+
+impl Box<T> {
+    i64 get(&self) { return self.value.id(); }
+}
+
+i32 main() {
+    Cat c = { .n = 1 };
+    Box<Cat> box = { .value = c };
+    return (i32)box.get();
+}
