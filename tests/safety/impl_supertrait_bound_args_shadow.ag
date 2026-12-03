@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: missing super trait 'Parent<X>' for trait 'Child'
+//
+// An impl parameter named like the trait's own parameter keeps its own
+// meaning: `T{Parent<X>}` with the impl's `X` is not `Parent<bool>`
+// (#194 review).
+trait Parent<X> { X get(&self); }
+trait Child<X> = Parent<X> { X other(&self); }
+
+impl<X, T{Parent<X>}> Child<bool> for T {
+    bool other(&self) { return true; }
+}
+
+i32 main() { return 0; }
