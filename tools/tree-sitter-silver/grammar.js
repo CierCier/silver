@@ -174,7 +174,9 @@ module.exports = grammar({
       optional(field('type_parameters', $.type_parameters)),
       choice(
         seq(
-          optional(seq('=', field('bounds', alias($._supertraits, $.type_bounds)))),
+          // `:` is the old spelling; the compilers reject it with a message
+          // naming `=`, and the grammar keeps it so such files still highlight.
+          optional(seq(choice('=', ':'), field('bounds', alias($._supertraits, $.type_bounds)))),
           optional($.where_clause),
           field('body', $.member_list),
         ),
