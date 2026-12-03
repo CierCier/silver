@@ -982,6 +982,16 @@ String trait_alias_impl(str name) {
     return out;
 }
 
+/// Diagnostic text: "missing super trait '{}' for trait '{}'".
+String impl_missing_supertrait(str super_trait, str trait_name) {
+    String out = String.from_str("missing super trait '");
+    out.push_str(super_trait);
+    out.push_str("' for trait '");
+    out.push_str(trait_name);
+    out.push_str("'");
+    return out;
+}
+
 /// Diagnostic text for the old supertrait spelling `trait X: A`.
 str supertrait_colon() {
     return "supertraits are written `trait X = A + B`, not `trait X: A`";

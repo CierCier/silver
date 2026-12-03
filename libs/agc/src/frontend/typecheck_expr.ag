@@ -6758,6 +6758,16 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                 if (trait_item != (SyntaxNode*)0 && bound_trait_is_alias(trait_item)) {
                     diagnostics.error(trait_name.span, trait_alias_impl(trait_name.text));
                     ok = false;
+                } else if (trait_item != (SyntaxNode*)0) {
+                    // An impl must also implement the trait's supertraits.
+                    bound_scope_clear(&symbols.types);
+                    bound_scope_collect_list(mono_impl_generics(item), &symbols.types);
+                    u32 self_type = typecheck_impl_self_type(&symbols.types, item);
+                    if (bound_check_impl_supertraits(&symbols.types, tree.root, item,
+                                                     self_type, diagnostics)) {
+                        ok = false;
+                    }
+                    bound_scope_clear(&symbols.types);
                 }
                 typecheck_impl_methods(pool, symbols, tree.root, item, cfg, diagnostics, &ok);
             }

@@ -1362,6 +1362,35 @@ bool mono_impl_matches(SyntaxNode* root, TypeTable* types, SyntaxNode* item,
     return matched;
 }
 
+/// The trait an impl implements, written with its arguments (`Show<X>`), or
+/// an empty string for an inherent impl.
+String mono_impl_trait_text(SyntaxNode* item) {
+    String trait_text = String.new();
+    SyntaxNode* cursor = item.first_child;
+    while (cursor != (SyntaxNode*)0 && cursor.token_kind != TokenKind.Impl) {
+        cursor = cursor.next_sibling;
+    }
+    cursor = cursor == (SyntaxNode*)0 ? (SyntaxNode*)0 : cursor.next_sibling;
+    if (cursor != (SyntaxNode*)0 && cursor.token_kind == TokenKind.Less) {
+        i64 angle = 0;
+        while (cursor != (SyntaxNode*)0) {
+            if (cursor.token_kind == TokenKind.Less) { angle += 1; }
+            else if (cursor.token_kind == TokenKind.Greater) { angle -= 1; }
+            else if (cursor.token_kind == TokenKind.RightShift) { angle -= 2; }
+            cursor = cursor.next_sibling;
+            if (angle <= 0) { break; }
+        }
+    }
+    while (cursor != (SyntaxNode*)0 && cursor.kind != NodeKind.Block) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.For) {
+            break;
+        }
+        append_node_tokens(cursor, &trait_text);
+        cursor = cursor.next_sibling;
+    }
+    return move trait_text;
+}
+
 /// Returns true when some impl makes `type_id` implement `trait_name`.
 /// Recursion through impl bounds stops at depth 64.
 bool mono_type_implements_trait(SyntaxNode* root, TypeTable* types, u32 type_id, str trait_name, u32 depth) {
@@ -1381,30 +1410,8 @@ bool mono_type_implements_trait(SyntaxNode* root, TypeTable* types, u32 type_id,
     SyntaxNode* item = root.first_child;
     while (item != (SyntaxNode*)0) {
         if (item.kind == NodeKind.Impl) {
-            SyntaxNode* cursor = item.first_child;
-            while (cursor != (SyntaxNode*)0 && cursor.token_kind != TokenKind.Impl) {
-                cursor = cursor.next_sibling;
-            }
-            cursor = cursor == (SyntaxNode*)0 ? (SyntaxNode*)0 : cursor.next_sibling;
-            if (cursor != (SyntaxNode*)0 && cursor.token_kind == TokenKind.Less) {
-                i64 angle = 0;
-                while (cursor != (SyntaxNode*)0) {
-                    if (cursor.token_kind == TokenKind.Less) { angle += 1; }
-                    else if (cursor.token_kind == TokenKind.Greater) { angle -= 1; }
-                    else if (cursor.token_kind == TokenKind.RightShift) { angle -= 2; }
-                    cursor = cursor.next_sibling;
-                    if (angle <= 0) { break; }
-                }
-            }
-            String trait_text = String.new();
-            while (cursor != (SyntaxNode*)0 && cursor.kind != NodeKind.Block) {
-                if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.For) {
-                    break;
-                }
-                append_node_tokens(cursor, &trait_text);
-                cursor = cursor.next_sibling;
-            }
-            if (cursor != (SyntaxNode*)0 && cursor.kind != NodeKind.Block
+            String trait_text = mono_impl_trait_text(item);
+            if (trait_text.len() > 0
                 && types.get(types.parse_type_name(trait_text.to_str())).name_id == required_name) {
                 SyntaxNode* target = impl_target_identifier(item);
                 if (target != (SyntaxNode*)0 && impl_target_pointer_depth(item) == pointer_depth) {
