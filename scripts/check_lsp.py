@@ -5299,6 +5299,25 @@ class NativeLsp(unittest.TestCase):
         detached = self.session.result("textDocument/hover", self.at(uri, text, "detached"))["contents"]["value"]
         self.assertNotIn("Detached block", detached)
 
+    def test_hover_and_signature_help_spell_bound_sets(self):
+        # Bound sets read back as written (#188), not as the parser's
+        # internal `T: A + B`.
+        text = ("trait Named { i64 id(&self); }\ntrait Aged { i64 age(&self); }\n"
+                "trait Source<X> { X get(&self); }\n"
+                "i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>} {\n"
+                " return value.id() + other.get();\n}\n"
+                "struct Holder<T{Named}> { T value; }\n"
+                "i64 main() { return both(0, 0); }\n")
+        uri = self.open(text, "bound-set-hover.ag")
+        hover = self.session.result("textDocument/hover", self.at(uri, text, "both"))["contents"]["value"]
+        self.assertIn("i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>}", hover)
+        holder = self.session.result("textDocument/hover", self.at(uri, text, "Holder"))["contents"]["value"]
+        self.assertIn("Holder<T{Named}>", holder)
+        call = text.index("0, 0)")
+        signature = self.session.result("textDocument/signatureHelp",
+                                        {"textDocument": {"uri": uri}, "position": position(text, call)})
+        self.assertIn("both<T{Named, Aged}, U>", signature["signatures"][0]["label"])
+
     def test_macro_completion_and_builtin_macro_hover(self):
         text = ('macro twice(i32 v) { return v + v; }\n'
                 'i32 main() {\n'

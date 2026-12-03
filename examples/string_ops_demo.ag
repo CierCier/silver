@@ -46,7 +46,7 @@ i32 main() {
     // ── starts_with / ends_with ────────────────────────────────────────
     @println("\n=== starts_with / ends_with ===");
     {
-        String path = String.from_str("/home/cier/projects/silver/main.ag");
+        String path = String.from_str("/home/user/projects/silver/main.ag");
         @println("  path = \"{}\"", (str)path.to_str());
         @println("  starts_with \"/home\"     -> {}", path.starts_with("/home"));
         @println("  starts_with \"/usr\"      -> {}", path.starts_with("/usr"));
