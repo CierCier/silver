@@ -8,7 +8,9 @@ use crate::parser;
 use crate::parser::ast;
 use crate::types::{Type, TypeContext, TypeLayout, parse_struct_attributes, struct_layout};
 // v12 preserves the v11 metadata layout but requires borrow-state reference ABI.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x0D";
+// v14 adds trait supertraits and trait type parameters, and writes trait
+// methods as `fn(params) -> ret`.
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x0E";
 
 #[derive(Debug, Clone)]
 pub struct ModuleArtifact {
@@ -49,6 +51,8 @@ pub struct ModuleExport {
     pub enum_backing_type: Option<String>,
     pub enum_variants: Vec<ModuleEnumVariant>,
     pub trait_items: Vec<ModuleTraitItem>,
+    /// A trait's supertraits (v14+).
+    pub super_traits: Vec<ModuleTraitRef>,
     pub const_value: Option<String>,
     pub is_mutable: bool,
     /// Owning trait for `Owner::method` exports (`None` for inherent
@@ -107,7 +111,18 @@ pub struct ModuleEnumVariant {
 #[derive(Debug, Clone)]
 pub struct ModuleTraitItem {
     pub name: String,
+    /// `fn(params) -> ret` for a method (canonical type keys, receiver
+    /// included), `associated_type` for `type Item;`.
     pub signature: String,
+}
+
+/// One supertrait edge of an exported trait (`trait Child<X> = Parent<X,
+/// Item = X>`), with its arguments as canonical type keys.
+#[derive(Debug, Clone)]
+pub struct ModuleTraitRef {
+    pub name: String,
+    pub generics: Vec<String>,
+    pub assoc_bindings: Vec<(String, String)>,
 }
 
 impl ExportKind {
@@ -304,6 +319,19 @@ impl ModuleArtifact {
                 write_string(&mut out, &item.name)?;
                 write_string(&mut out, &item.signature)?;
             }
+            write_len(&mut out, export.super_traits.len())?;
+            for super_ref in &export.super_traits {
+                write_string(&mut out, &super_ref.name)?;
+                write_len(&mut out, super_ref.generics.len())?;
+                for arg in &super_ref.generics {
+                    write_string(&mut out, arg)?;
+                }
+                write_len(&mut out, super_ref.assoc_bindings.len())?;
+                for (name, ty) in &super_ref.assoc_bindings {
+                    write_string(&mut out, name)?;
+                    write_string(&mut out, ty)?;
+                }
+            }
             write_optional_string(&mut out, export.const_value.as_deref())?;
             out.push(export.is_mutable as u8);
             write_optional_string(&mut out, export.impl_trait.as_deref())?;
@@ -436,6 +464,27 @@ impl ModuleArtifact {
                     signature: read_string(bytes, &mut cursor)?,
                 });
             }
+            let super_traits_len = read_len(bytes, &mut cursor)? as usize;
+            let mut super_traits = Vec::with_capacity(super_traits_len);
+            for _ in 0..super_traits_len {
+                let name = read_string(bytes, &mut cursor)?;
+                let generics_len = read_len(bytes, &mut cursor)? as usize;
+                let mut generics = Vec::with_capacity(generics_len);
+                for _ in 0..generics_len {
+                    generics.push(read_string(bytes, &mut cursor)?);
+                }
+                let bindings_len = read_len(bytes, &mut cursor)? as usize;
+                let mut assoc_bindings = Vec::with_capacity(bindings_len);
+                for _ in 0..bindings_len {
+                    let binding = read_string(bytes, &mut cursor)?;
+                    assoc_bindings.push((binding, read_string(bytes, &mut cursor)?));
+                }
+                super_traits.push(ModuleTraitRef {
+                    name,
+                    generics,
+                    assoc_bindings,
+                });
+            }
             let const_value = read_optional_string(bytes, &mut cursor)?;
             let is_mutable = read_u8(bytes, &mut cursor)? != 0;
             let impl_trait = read_optional_string(bytes, &mut cursor)?;
@@ -454,6 +503,7 @@ impl ModuleArtifact {
                 enum_backing_type,
                 enum_variants,
                 trait_items,
+                super_traits,
                 const_value,
                 is_mutable,
                 thread_safe,
@@ -794,6 +844,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value: None,
                     is_mutable: false,
                     thread_safe: false,
@@ -832,6 +883,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value: None,
                     is_mutable: false,
                     thread_safe: false,
@@ -904,6 +956,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value: None,
                     is_mutable: false,
                     thread_safe: attrs.safe,
@@ -959,6 +1012,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: Some(Type::Primitive(backing_type.clone()).canonical_key()),
                     enum_variants: variants,
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value: None,
                     is_mutable: false,
                     thread_safe: false,
@@ -985,7 +1039,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                                 .canonical_key();
                             ModuleTraitItem {
                                 name: func.name.name.clone(),
-                                signature: format!("{ret}({params})"),
+                                signature: format!("fn({params}) -> {ret}"),
                             }
                         }
                         ast::TraitItemKind::AssociatedType(assoc) => ModuleTraitItem {
@@ -1008,11 +1062,44 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                         }
                     })
                     .collect::<Vec<_>>();
+                // Declaration order: a bound's arguments pair with these by position.
+                let type_params = t
+                    .generics
+                    .iter()
+                    .flat_map(|generics| &generics.params)
+                    .filter_map(|param| match param {
+                        ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                let super_traits = t
+                    .super_traits
+                    .iter()
+                    .filter_map(|bound| {
+                        let trait_ref = &bound.trait_ref;
+                        Some(ModuleTraitRef {
+                            name: trait_ref.path.last()?.name.clone(),
+                            generics: trait_ref
+                                .generics
+                                .iter()
+                                .flatten()
+                                .map(|arg| Type::from_ast(arg).canonical_key())
+                                .collect(),
+                            assoc_bindings: trait_ref
+                                .assoc_bindings
+                                .iter()
+                                .map(|(name, ty)| {
+                                    (name.name.clone(), Type::from_ast(ty).canonical_key())
+                                })
+                                .collect(),
+                        })
+                    })
+                    .collect();
                 exports.push(ModuleExport {
                     kind: ExportKind::Trait,
                     name: t.name.name.clone(),
                     signature: format!("trait[{} items]", items.len()),
-                    type_params: Vec::new(),
+                    type_params,
                     link_name: None,
                     abi: None,
                     is_variadic: false,
@@ -1022,6 +1109,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: items,
+                    super_traits,
                     const_value: None,
                     is_mutable: false,
                     thread_safe: false,
@@ -1058,6 +1146,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value,
                     is_mutable,
                     thread_safe: false,
@@ -1096,6 +1185,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                         enum_backing_type: None,
                         enum_variants: Vec::new(),
                         trait_items: Vec::new(),
+                        super_traits: Vec::new(),
                         const_value: None,
                         is_mutable: false,
                         thread_safe: false,
@@ -1119,6 +1209,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                         enum_backing_type: None,
                         enum_variants: Vec::new(),
                         trait_items: Vec::new(),
+                        super_traits: Vec::new(),
                         const_value: None,
                         is_mutable: true,
                         thread_safe: false,
@@ -1142,6 +1233,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     enum_backing_type: None,
                     enum_variants: Vec::new(),
                     trait_items: Vec::new(),
+                    super_traits: Vec::new(),
                     const_value: None,
                     is_mutable: false,
                     thread_safe: false,
@@ -1216,6 +1308,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                         enum_backing_type: None,
                         enum_variants: Vec::new(),
                         trait_items: Vec::new(),
+                        super_traits: Vec::new(),
                         const_value: None,
                         is_mutable: false,
                         thread_safe: false,

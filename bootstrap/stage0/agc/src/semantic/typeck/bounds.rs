@@ -31,7 +31,8 @@ pub(super) struct BoundTraitSig {
     /// Associated type names (`type Item;`), which a bound binds by name.
     assoc_types: Vec<String>,
     methods: HashMap<String, BoundMethodSig>,
-    super_traits: Vec<ast::TraitRef>,
+    /// Supertrait edges as written, over this trait's parameters and `Self`.
+    super_traits: Vec<DeclaredBound>,
 }
 
 /// One bound of a type parameter: the trait and its written arguments.
@@ -110,6 +111,25 @@ fn declared_bound(bound: &ast::TraitBound) -> Option<DeclaredBound> {
     })
 }
 
+/// An imported supertrait edge. If an argument's key does not parse, the
+/// edge keeps no arguments, as if it were written without them.
+fn imported_bound(super_ref: &crate::module_artifact::ModuleTraitRef) -> DeclaredBound {
+    DeclaredBound {
+        trait_name: super_ref.name.clone(),
+        generics: super_ref
+            .generics
+            .iter()
+            .map(|key| Type::from_canonical_key(key))
+            .collect::<Result<_, _>>()
+            .unwrap_or_default(),
+        assoc_bindings: super_ref
+            .assoc_bindings
+            .iter()
+            .filter_map(|(name, key)| Some((name.clone(), Type::from_canonical_key(key).ok()?)))
+            .collect(),
+    }
+}
+
 impl TypeChecker {
     /// Records every trait's method signatures, local and imported.
     pub(super) fn collect_bound_trait_sigs(&mut self, program: &ast::Program) {
@@ -120,10 +140,13 @@ impl TypeChecker {
                 }
                 let mut sig = BoundTraitSig {
                     type_params: export.type_params.clone(),
+                    super_traits: export.super_traits.iter().map(imported_bound).collect(),
                     ..BoundTraitSig::default()
                 };
                 for item in &export.trait_items {
-                    if let Ok((params, ret)) =
+                    if item.signature == "associated_type" {
+                        sig.assoc_types.push(item.name.clone());
+                    } else if let Ok((params, ret)) =
                         crate::types::parse_canonical_function_signature(&item.signature)
                     {
                         sig.methods
@@ -151,7 +174,7 @@ impl TypeChecker {
                 super_traits: trait_item
                     .super_traits
                     .iter()
-                    .map(|bound| bound.trait_ref.clone())
+                    .filter_map(declared_bound)
                     .collect(),
                 ..BoundTraitSig::default()
             };
@@ -320,29 +343,19 @@ impl TypeChecker {
         let known = |ty: &Type| !type_mentions_vars(ty, &unbound);
         sig.super_traits
             .iter()
-            .filter_map(|super_ref| {
-                let name = super_ref.path.last()?;
-                let written: Vec<Type> = super_ref
-                    .generics
+            .map(|edge| DeclaredBound {
+                trait_name: edge.trait_name.clone(),
+                generics: if edge.generics.iter().all(known) {
+                    edge.generics.iter().map(|ty| ty.substitute(&mapping)).collect()
+                } else {
+                    Vec::new()
+                },
+                assoc_bindings: edge
+                    .assoc_bindings
                     .iter()
-                    .flatten()
-                    .map(Type::from_ast)
-                    .collect();
-                Some(DeclaredBound {
-                    trait_name: name.name.clone(),
-                    generics: if written.iter().all(known) {
-                        written.iter().map(|ty| ty.substitute(&mapping)).collect()
-                    } else {
-                        Vec::new()
-                    },
-                    assoc_bindings: super_ref
-                        .assoc_bindings
-                        .iter()
-                        .map(|(n, ty)| (n.name.clone(), Type::from_ast(ty)))
-                        .filter(|(_, ty)| known(ty))
-                        .map(|(n, ty)| (n, ty.substitute(&mapping)))
-                        .collect(),
-                })
+                    .filter(|(_, ty)| known(ty))
+                    .map(|(n, ty)| (n.clone(), ty.substitute(&mapping)))
+                    .collect(),
             })
             .collect()
     }
