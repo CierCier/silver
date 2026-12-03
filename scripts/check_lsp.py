@@ -1567,10 +1567,12 @@ class NativeLsp(unittest.TestCase):
                  " wait launch peek(&state.count);\n wait launch peek(&state.data);\n return 0;\n}\n",
                  [("launch argument of type &i64* is not Send: raw pointer types are not Send: move owned "
                    "values (Box/Vec) or pass a Channel across threads", 5)]),
-                # A generic body that locks its `T` needs a shared argument.
+                # A generic body that locks its `T` needs a bound and a shared argument.
                 ("import std.sync;\nvoid touch<T>(&T value) { lock value { } }\ni64 main() {\n i64 plain = 1;\n"
                  " touch(&plain);\n return 0;\n}\n",
-                 [("`value` is `i64`, not shared: declare it `shared i64` to lock it", 1)]),
+                 [("cannot call method `lock` on type parameter `T`: none of its bounds declares it; "
+                   "add the trait that declares it to its bound set (`T{Trait}`)", 1),
+                  ("`value` is `i64`, not shared: declare it `shared i64` to lock it", 1)]),
                 # A reference parameter takes only its own pointee type.
                 ("import std.sync;\nvoid bump(&shared i64 c) { lock c { c += 1; } }\ni64 main() {\n i64 plain = 0;\n"
                  " bump(&plain);\n return 0;\n}\n",

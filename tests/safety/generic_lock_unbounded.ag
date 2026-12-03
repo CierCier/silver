@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: cannot call method `lock` on type parameter `T`: none of its bounds declares it
+//
+// `lock value { }` lowers to `value.lock()`, and that call follows the bounds
+// rule too (#191): an unbounded `T` is rejected at the definition.
+i64 pick<T>(T value) {
+    lock value {
+        return 0;
+    }
+}
+
+i32 main() {
+    return 0;
+}
