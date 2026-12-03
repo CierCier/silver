@@ -5307,12 +5307,20 @@ class NativeLsp(unittest.TestCase):
                 "i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>} {\n"
                 " return value.id() + other.get();\n}\n"
                 "struct Holder<T{Named}> { T value; }\n"
+                "struct Pair<T{Named, Aged}, U> { T first; U second; }\n"
+                "i64 second_of(Pair<i64, bool> pair) { return pair.second ? 1 : 0; }\n"
                 "i64 main() { return both(0, 0); }\n")
         uri = self.open(text, "bound-set-hover.ag")
         hover = self.session.result("textDocument/hover", self.at(uri, text, "both"))["contents"]["value"]
         self.assertIn("i64 both<T{Named, Aged}, U>(&T value, U other) where U{Source<i64>}", hover)
         holder = self.session.result("textDocument/hover", self.at(uri, text, "Holder"))["contents"]["value"]
         self.assertIn("Holder<T{Named}>", holder)
+        # A comma inside a bound set does not split the parameter list, so
+        # the field still takes the receiver's second argument.
+        field = text.index("pair.second") + len("pair.")
+        second = self.session.result("textDocument/hover",
+                                     {"textDocument": {"uri": uri}, "position": position(text, field)})
+        self.assertIn("bool second", second["contents"]["value"])
         call = text.index("0, 0)")
         signature = self.session.result("textDocument/signatureHelp",
                                         {"textDocument": {"uri": uri}, "position": position(text, call)})
