@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: argument count mismatch: expected 0, found 1
+//
+// A bound method's arity comes from the trait signature (#190). `id` takes
+// only `&self`, so the extra argument is rejected at the definition.
+trait Named { i64 id(&self); }
+struct Cat { i64 n; }
+impl Named for Cat { i64 id(&self) { return self.n; } }
+
+i64 pick<T{Named}>(T a) { return a.id(1); }
+
+i32 main() {
+    Cat c = { .n = 1 };
+    return (i32)pick(c);
+}

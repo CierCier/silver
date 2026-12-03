@@ -177,6 +177,11 @@ struct TypeTable {
     Vec<u32> scope_bound_params;
     Vec<u32> scope_bound_traits;
     Vec<u32> scope_bound_texts;
+    /// Associated-type bindings of those bounds (`Item = T`): the parameter
+    /// they constrain, the associated name, and the interned type text.
+    Vec<u32> scope_bound_assoc_params;
+    Vec<u32> scope_bound_assoc_names;
+    Vec<u32> scope_bound_assoc_texts;
     /// While a generic call's body is rechecked with the call's argument
     /// types: the callee's type parameters from `probe_type_start`, and its
     /// parameters' names and declared (generic) types from
@@ -292,6 +297,9 @@ impl TypeTable {
         table.scope_bound_params = Vec<u32>.new();
         table.scope_bound_traits = Vec<u32>.new();
         table.scope_bound_texts = Vec<u32>.new();
+        table.scope_bound_assoc_params = Vec<u32>.new();
+        table.scope_bound_assoc_names = Vec<u32>.new();
+        table.scope_bound_assoc_texts = Vec<u32>.new();
         table.probe_type_params = Vec<u32>.new();
         table.probe_param_names = Vec<u32>.new();
         table.probe_param_types = Vec<u32>.new();
@@ -348,6 +356,9 @@ impl TypeTable {
         copy.scope_bound_params = Vec<u32>.new();
         copy.scope_bound_traits = Vec<u32>.new();
         copy.scope_bound_texts = Vec<u32>.new();
+        copy.scope_bound_assoc_params = Vec<u32>.new();
+        copy.scope_bound_assoc_names = Vec<u32>.new();
+        copy.scope_bound_assoc_texts = Vec<u32>.new();
         copy.probe_type_params = Vec<u32>.new();
         copy.probe_param_names = Vec<u32>.new();
         copy.probe_param_types = Vec<u32>.new();
@@ -382,6 +393,13 @@ impl TypeTable {
             copy.scope_bound_params.push(self.scope_bound_params.get(i));
             copy.scope_bound_traits.push(self.scope_bound_traits.get(i));
             copy.scope_bound_texts.push(self.scope_bound_texts.get(i));
+            i += 1;
+        }
+        i = 0;
+        while (i < self.scope_bound_assoc_params.len()) {
+            copy.scope_bound_assoc_params.push(self.scope_bound_assoc_params.get(i));
+            copy.scope_bound_assoc_names.push(self.scope_bound_assoc_names.get(i));
+            copy.scope_bound_assoc_texts.push(self.scope_bound_assoc_texts.get(i));
             i += 1;
         }
         return move copy;
