@@ -16,6 +16,8 @@ pub struct TraitRegistry {
     traits: HashMap<String, TraitDef>,
     local_types: HashMap<String, Span>,
     trait_names: HashSet<String>,
+    /// Trait aliases from cached imports and the names of their traits.
+    imported_aliases: HashMap<String, Vec<String>>,
 }
 
 #[derive(Debug, Clone)]
@@ -320,7 +322,9 @@ impl TraitRegistry {
             let trait_def = match self.traits.get(&trait_name) {
                 Some(def) => def,
                 None => {
-                    if !self.trait_names.contains(&trait_name) {
+                    if self.imported_aliases.contains_key(&trait_name) {
+                        errors.push(alias_impl_error(&trait_name, trait_ref.span));
+                    } else if !self.trait_names.contains(&trait_name) {
                         errors.push(TraitError {
                             message: format!("unknown trait '{}'", trait_key),
                             span: trait_ref.span,
@@ -330,13 +334,7 @@ impl TraitRegistry {
                 }
             };
             if trait_def.is_alias {
-                errors.push(TraitError {
-                    message: format!(
-                        "`{}` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits",
-                        trait_def.name
-                    ),
-                    span: trait_ref.span,
-                });
+                errors.push(alias_impl_error(&trait_def.name, trait_ref.span));
                 continue;
             }
 
@@ -1067,16 +1065,10 @@ impl TraitRegistry {
         if let Some(def) = self.traits.get(trait_name)
             && def.is_alias
         {
-            if visiting.iter().any(|name| name == trait_name) {
-                return false;
-            }
-            visiting.push(trait_name.to_string());
-            let holds = def
-                .super_traits
-                .iter()
-                .all(|name| self.has_impl(name, ty, program, copy, visiting));
-            visiting.pop();
-            return holds;
+            return self.alias_holds(trait_name, &def.super_traits, ty, program, copy, visiting);
+        }
+        if let Some(supers) = self.imported_aliases.get(trait_name) {
+            return self.alias_holds(trait_name, supers, ty, program, copy, visiting);
         }
         let self_key = type_key(ty);
         for item in &program.items {
@@ -1098,6 +1090,27 @@ impl TraitRegistry {
         false
     }
 
+    /// Whether `ty` meets each trait of alias `alias`.
+    fn alias_holds(
+        &self,
+        alias: &str,
+        supers: &[String],
+        ty: &Type,
+        program: &ast::Program,
+        copy: &mut CopyCheck,
+        visiting: &mut Vec<String>,
+    ) -> bool {
+        if visiting.iter().any(|name| name == alias) {
+            return false;
+        }
+        visiting.push(alias.to_string());
+        let holds = supers
+            .iter()
+            .all(|name| self.has_impl(name, ty, program, copy, visiting));
+        visiting.pop();
+        holds
+    }
+
     fn is_local_type(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => {
@@ -1114,6 +1127,15 @@ impl TraitRegistry {
 
 fn is_foreign_trait(trait_ref: &ast::TraitRef) -> bool {
     trait_ref.path.len() > 1
+}
+
+fn alias_impl_error(alias: &str, span: Span) -> TraitError {
+    TraitError {
+        message: format!(
+            "`{alias}` is a trait alias and cannot be implemented directly; a type implements it by implementing each of its traits"
+        ),
+        span,
+    }
 }
 
 fn trait_path_key(path: &[ast::Identifier]) -> String {
@@ -1141,6 +1163,12 @@ pub fn validate_traits_with_imports(
 ) -> Vec<TraitError> {
     let (mut registry, mut errors) = TraitRegistry::collect(program);
     registry.trait_names.extend(imported_traits.iter().cloned());
+    for export in imported_modules.iter().flat_map(|module| &module.exports) {
+        if export.is_trait() && export.is_alias {
+            let supers = export.super_traits.iter().map(|edge| edge.name.clone()).collect();
+            registry.imported_aliases.insert(export.name.clone(), supers);
+        }
+    }
     errors.extend(registry.validate_impls(program, imported_modules));
     sort_trait_errors(&mut errors);
     errors

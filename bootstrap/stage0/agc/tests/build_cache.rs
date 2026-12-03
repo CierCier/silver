@@ -217,7 +217,8 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
         "trait Parent<Y> { Y get(&self); }\n\
          trait Child<X> = Parent<X> { i64 cid(&self); }\n\
          trait Items { type Item; Item next_item(&self); }\n\
-         trait Wrap<X> = Items<Item = X> { i64 wrap(&self); }\n",
+         trait Wrap<X> = Items<Item = X> { i64 wrap(&self); }\n\
+         trait Pair = Child<i64> + Wrap<i64>;\n",
     );
     project.write(
         "main.ag",
@@ -229,10 +230,25 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
          impl Wrap<i64> for S { i64 wrap(&self) { return 3; } }\n\
          i64 inherited<T{Child<i64>}>(&T v) { return v.get() + v.cid(); }\n\
          i64 bound_item<T{Wrap<i64>}>(&T v) { return v.next_item() + v.wrap(); }\n\
-         i32 main() {\n    S s = { .x = 4 };\n    return (i32)(inherited(&s) + bound_item(&s));\n}\n",
+         i64 through_alias<T{Pair}>(&T v) { return v.get() + v.wrap(); }\n\
+         i32 main() {\n    S s = { .x = 4 };\n    \
+         return (i32)(inherited(&s) + bound_item(&s) + through_alias(&s));\n}\n",
     );
     let build = project.cached(&[]);
     assert!(build.success, "{}", build.stderr);
+
+    // An imported alias is still never implemented directly.
+    project.write(
+        "main.ag",
+        "import helper;\nstruct S { i64 x; }\nimpl Pair for S { }\ni32 main() { return 0; }\n",
+    );
+    let build = project.cached(&[]);
+    assert!(!build.success);
+    assert!(
+        build.stderr.contains("`Pair` is a trait alias and cannot be implemented directly"),
+        "{}",
+        build.stderr
+    );
 }
 
 #[test]
