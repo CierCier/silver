@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: S
+//
+// An inherent impl does not make a struct meet a bound naming that struct
+// (#194 review).
+struct S { i64 n; }
+impl S { i64 get(&self) { return self.n; } }
+
+i64 accept<T{S}>(T value) { return 0; }
+
+i32 main() {
+    S s = { .n = 1 };
+    return (i32)accept(s);
+}

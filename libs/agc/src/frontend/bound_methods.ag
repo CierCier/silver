@@ -630,41 +630,72 @@ SyntaxNode* bound_impl_trait_name(SyntaxNode* impl_item) {
     return (SyntaxNode*)0;
 }
 
-/// True when trait `name` is `wanted` or reaches it through its
-/// supertraits. `visited` ends searches that revisit a trait.
-bool bound_trait_reaches(SyntaxNode* root, str name, str wanted, Vec<str>* visited) {
-    if (strcmp(name, wanted) == 0) { return true; }
-    i64 seen = 0;
-    while (seen < visited.len()) {
-        if (strcmp(visited.get(seen), name) == 0) { return false; }
-        seen += 1;
+/// True when trait `have` (resolved, with its arguments) is `want_name`
+/// with the arguments of `want`, directly or through its supertraits read
+/// with the trait's parameters bound to `have`'s arguments and `Self` to
+/// `self_type`. A `want` written without arguments matches on the name.
+bool bound_trait_type_reaches(TypeTable* types, SyntaxNode* root, u32 have, str want_name,
+                              u32 want, u32 self_type, u32 depth) {
+    if (depth > 16) { return false; }
+    TypeEntry* entry = types.get(have);
+    if (entry.kind != TypeKind.Named) { return false; }
+    str name = types.names.get(entry.name_id);
+    u32 args_at = entry.inner;
+    i64 arg_count = entry.count;
+    if (strcmp(name, want_name) == 0) {
+        TypeEntry* wanted = types.get(want);
+        if (wanted.kind != TypeKind.Named || wanted.count == 0) { return true; }
+        return have == want;
     }
-    visited.push(name);
     SyntaxNode* trait_item = find_item_by_name(root, NodeKind.Trait, name);
     if (trait_item == (SyntaxNode*)0) { return false; }
-    Vec<str> supers = Vec<str>.new();
-    bound_trait_supers(trait_item, &supers);
+    Vec<u32> params = Vec<u32>.new();
+    SyntaxNode* trait_name = item_identifier(trait_item);
+    if (trait_name != (SyntaxNode*)0) {
+        mono_collect_generic_parameters(trait_name.next_sibling, types, &params);
+    }
+    i64 before = types.subst.len();
+    types.push_subst(types.names.intern("Self"), self_type);
+    i64 k = 0;
+    while (k < params.len() && k < arg_count) {
+        types.push_subst(params.get(k), types.type_args.get(args_at + (u32)k));
+        k += 1;
+    }
+    params.drop();
+    Vec<u32> names = Vec<u32>.new();
+    Vec<u32> texts = Vec<u32>.new();
+    bound_trait_super_texts(trait_item, types, &names, &texts);
     bool found = false;
     i64 i = 0;
-    while (!found && i < supers.len()) {
-        found = bound_trait_reaches(root, supers.get(i), wanted, visited);
+    while (!found && i < texts.len()) {
+        u32 super_type = types.resolve_subst(types.parse_type_name(types.names.get(texts.get(i))));
+        found = bound_trait_type_reaches(types, root, super_type, want_name, want, self_type,
+                                         depth + 1);
         i += 1;
     }
-    supers.drop();
+    names.drop();
+    texts.drop();
+    types.pop_subst(types.subst.len() - before);
     return found;
 }
 
 /// True when a bound of `param`, a declared parameter of the body being
-/// checked, is `trait_name` or has it as a supertrait.
-bool bound_param_has_trait(TypeTable* types, SyntaxNode* root, u32 param, str trait_name) {
+/// checked, is `trait_name` written `trait_text` (its arguments compared,
+/// #194 review) or has it as a supertrait. The bound rows are written in
+/// the body's own names, so they are read without the substitutions in
+/// force; `trait_text` is read under them.
+bool bound_param_has_trait(TypeTable* types, SyntaxNode* root, u32 param, str trait_name,
+                           str trait_text) {
+    u32 want = types.resolve_subst(types.parse_type_name(trait_text));
+    u32 self_type = types.get_named(types.names.get(param));
     bool found = false;
     i64 i = 0;
     while (!found && i < types.scope_bound_params.len()) {
         u32 trait_id = types.scope_bound_traits.get(i);
-        if (types.scope_bound_params.get(i) == param && trait_id != 0) {
-            Vec<str> visited = Vec<str>.new();
-            found = bound_trait_reaches(root, types.names.get(trait_id), trait_name, &visited);
-            visited.drop();
+        u32 text_id = types.scope_bound_texts.get(i);
+        if (types.scope_bound_params.get(i) == param && trait_id != 0 && text_id != 0) {
+            u32 have = types.parse_type_name(types.names.get(text_id));
+            found = bound_trait_type_reaches(types, root, have, trait_name, want, self_type, 0);
         }
         i += 1;
     }
@@ -720,7 +751,7 @@ str bound_unmet_trait(TypeTable* types, SyntaxNode* root, u32 owner, str trait_n
     if (entry.kind == TypeKind.Unknown || entry.kind == TypeKind.TypeParam) { return (str)0; }
     if (entry.kind == TypeKind.Named && entry.count == 0
         && bound_scope_declares(types, entry.name_id)) {
-        return bound_param_has_trait(types, root, entry.name_id, trait_name)
+        return bound_param_has_trait(types, root, entry.name_id, trait_name, trait_text)
             ? (str)0 : trait_name;
     }
     return mono_type_implements_trait(root, types, owner, trait_text, depth) ? (str)0 : trait_name;
@@ -762,10 +793,14 @@ bool bound_check_impl_supertraits(TypeTable* types, SyntaxNode* root, SyntaxNode
     bool missing = false;
     i64 i = 0;
     while (i < names.len()) {
+        str super_name = types.names.get(names.get(i));
         str super_text = types.names.get(texts.get(i));
-        if (bound_unmet_trait(types, root, self_type, types.names.get(names.get(i)),
-                              super_text, 0) != (str)0) {
-            diagnostics.error(trait_name.span, impl_missing_supertrait(super_text, trait_name.text));
+        str unmet = bound_unmet_trait(types, root, self_type, super_name, super_text, 0);
+        if (unmet != (str)0) {
+            // Through an alias, name the trait the alias needs that is
+            // missing; a direct supertrait keeps its written arguments.
+            str shown = strcmp(unmet, super_name) == 0 ? super_text : unmet;
+            diagnostics.error(trait_name.span, impl_missing_supertrait(shown, trait_name.text));
             missing = true;
         }
         i += 1;

@@ -6764,6 +6764,8 @@ bool typecheck_expressions_scoped(AstPool* pool, SymbolTable* symbols, SyntaxTre
                     // An impl must also implement the trait's supertraits.
                     bound_scope_clear(&symbols.types);
                     bound_scope_collect_list(mono_impl_generics(item), &symbols.types);
+                    bound_scope_collect_where(mono_impl_generics(item), bound_item_block(item),
+                                              &symbols.types);
                     u32 self_type = typecheck_impl_self_type(&symbols.types, item);
                     if (bound_check_impl_supertraits(&symbols.types, tree.root, item,
                                                      self_type, diagnostics)) {

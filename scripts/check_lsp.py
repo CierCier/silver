@@ -2067,10 +2067,11 @@ class NativeLsp(unittest.TestCase):
                 'i32 unbox(Box<i32> value, i32 fallback) { return fallback; }\n'
                 'i32 apply(i32(i32, i32) operation, i32 value) { return value; }\n'
                 'i32 tagged(str value = "😀", i32 tail) { return tail; }\n'
+                'i32 picked(i32 first = true ? 1 : 2 + 3, i32 second) { return second; }\n'
                 'i32 empty() { return 0; }\n'
                 'i32 main() { Point point; Box<i32> boxed; '
                 'add(add(1, 2), point.plus(3)); choose<i32>(4, 5); '
-                'unbox(boxed, 6); apply(add, 7); tagged("", 8); '
+                'unbox(boxed, 6); apply(add, 7); tagged("", 8); picked(1, 9); '
                 'point.read(); add(((1 + 2)), 3); return empty(); }\n')
         uri = (self.root / 'signature-labels.ag').as_uri()
         cases = [
@@ -2081,6 +2082,7 @@ class NativeLsp(unittest.TestCase):
             ('6);', 'unbox', ['Box<i32> value', 'i32 fallback'], 1),
             ('7);', 'apply', ['i32(i32, i32)operation', 'i32 value'], 1),
             ('8);', 'tagged', ['str value', 'i32 tail'], 1),
+            ('9);', 'picked', ['i32 first', 'i32 second'], 1),
             ('1 + 2', 'add', ['i32 left', 'i32 right'], 0),
             ('point.read()', 'read', [], 0),
             ('empty();', 'empty', [], 0),
@@ -2107,6 +2109,9 @@ class NativeLsp(unittest.TestCase):
                         signature = result['signatures'][0]
                         label = signature['label']
                         self.assertIn(name + ('<T>' if name == 'choose' else '') + '(', label)
+                        if name == 'picked':
+                            # A conditional's `:` in editor input is no bound set.
+                            self.assertNotIn('{', label)
                         self.assertEqual(signature['documentation']['kind'], 'markdown')
                         self.assertEqual(result['activeParameter'], active)
                         labels = [item['label'] for item in signature['parameters']]

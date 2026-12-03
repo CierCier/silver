@@ -180,9 +180,8 @@ String binding_parameter_type_text(Binding* binding) {
         String text = String.new();
         SyntaxNode* cursor = start;
         while (cursor != (SyntaxNode*)0 && cursor != end) {
-            if (cursor.token_kind != TokenKind.DotDotDot
-                && cursor.token_kind != TokenKind.Lifetime) {
-                append_node_tokens(cursor, &text);
+            if (cursor.token_kind != TokenKind.DotDotDot) {
+                binding_append_type_tokens(cursor, &text);
             }
             cursor = cursor.next_sibling;
         }
@@ -199,13 +198,31 @@ String binding_parameter_type_text(Binding* binding) {
     SyntaxNode* cursor = binding.type_start;
     while (cursor != (SyntaxNode*)0 && cursor != binding.type_end) {
         if (cursor.kind != NodeKind.Token
-            || (cursor.token_kind != TokenKind.Const && cursor.token_kind != TokenKind.Mut
-                && cursor.token_kind != TokenKind.Lifetime)) {
-            append_node_tokens(cursor, &text);
+            || (cursor.token_kind != TokenKind.Const && cursor.token_kind != TokenKind.Mut)) {
+            binding_append_type_tokens(cursor, &text);
         }
         cursor = cursor.next_sibling;
     }
     return move text;
+}
+
+/// Appends `node`'s tokens like `append_node_tokens`, leaving out every
+/// lifetime, also inside groups (`i64(&'a W)` reads as `i64(&W)`).
+void binding_append_type_tokens(SyntaxNode* node, String* out) {
+    if (node == (SyntaxNode*)0) { return; }
+    if (node.kind == NodeKind.Token) {
+        if (node.token_kind != TokenKind.Lifetime) { append_node_tokens(node, out); }
+        return;
+    }
+    if (node.kind == NodeKind.Parenthesized) { out.push_str("("); }
+    if (node.kind == NodeKind.Bracket) { out.push_str("["); }
+    SyntaxNode* child = node.first_child;
+    while (child != (SyntaxNode*)0) {
+        binding_append_type_tokens(child, out);
+        child = child.next_sibling;
+    }
+    if (node.kind == NodeKind.Parenthesized) { out.push_str(")"); }
+    if (node.kind == NodeKind.Bracket) { out.push_str("]"); }
 }
 
 /// Returns the sibling before `node`, or null.
