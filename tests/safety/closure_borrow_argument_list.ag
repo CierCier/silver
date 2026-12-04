@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot borrow 'x' as mutable because it is already borrowed as shared
+//
+// A lambda passed as an argument keeps its captures borrowed until the whole
+// argument list is evaluated, even past a nested call (#217).
+i64 id(i64 a) { return a; }
+i64 run<F{i64(i64)}>(F f, i64 n, &mut i64 m) { *m += n; return f(n); }
+
+i32 main() {
+    i64 x = 1;
+    return (i32)run((i64 v) => v + x, id(0), &mut x);
+}

@@ -1,0 +1,22 @@
+// safety: compile-pass
+//
+// The adapter holding the lambda's loan on `seen` is used for the last
+// time in `it.sum()`, so `seen` is free again afterwards (#217). A lambda
+// passed to a call whose result does not keep it borrows only for the call.
+import std.iter;
+import std.mem.vec;
+
+i64 apply<F{i64(i64)}>(F f, i64 x) { return f(x); }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 seen = 0;
+    let it = v.iter().map((x) => { seen += 1; return x; });
+    i64 total = it.sum();
+    seen += 10;
+    i64 once = apply((i64 x) => { seen += 1; return x; }, 4);
+    seen += 1;
+    v.drop();
+    return (i32)(total + seen + once);
+}

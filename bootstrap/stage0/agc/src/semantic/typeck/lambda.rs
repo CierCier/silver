@@ -18,6 +18,9 @@ pub(super) struct LambdaState {
     items: Vec<ast::Item>,
     callable_types: HashSet<String>,
     method_receivers: HashMap<ExprKey, ast::Expression>,
+    /// Lambda arguments whose parameter is a callable-bound type parameter
+    /// (#217): they may capture, since they become their own type.
+    callable_arguments: HashSet<ExprKey>,
     checked_types: HashMap<ExprKey, Type>,
     binding_origins: HashMap<ExprKey, (usize, Type)>,
 }
@@ -508,7 +511,7 @@ impl TypeChecker {
             .iter()
             .map(|parameter| Type::from_ast(&parameter.param_type))
             .collect();
-        let mut name = format!("__silver_lambda_{}_{}", span.file, span.start);
+        let mut name = format!("{}{}_{}", crate::semantic::LAMBDA_TYPE_PREFIX, span.file, span.start);
         if span.expansion != 0 {
             name = format!("{name}_m{}", span.expansion);
         }
@@ -598,7 +601,9 @@ impl TypeChecker {
                 return_type: Box::new(return_type),
             };
         }
-        if matches!(expected, Some(Type::Function { .. })) {
+        if matches!(expected, Some(Type::Function { .. }))
+            && !self.lambdas.callable_arguments.contains(&key(span))
+        {
             self.error(msg::capturing_lambda_not_function_pointer(), span);
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
@@ -845,6 +850,86 @@ impl TypeChecker {
             },
         );
         closure_type
+    }
+
+    /// Lets the lambda at `span` capture although its context gives it a
+    /// function type: the context is a callable bound (#217).
+    pub(super) fn allow_capturing_argument(&mut self, span: Span) {
+        self.lambdas.callable_arguments.insert(key(span));
+    }
+
+    /// The call signature of a value of type `ty`, as a function type, and
+    /// whether it can be called only once. Function values and lambda types
+    /// are callable; anything else is not.
+    pub(super) fn callable_signature(&self, ty: &Type) -> Option<(Type, bool)> {
+        match ty {
+            Type::Function { .. } => Some((ty.clone(), false)),
+            Type::Named { path, generics } if generics.is_empty() && path.len() == 1 => {
+                let name = &path[0];
+                if !self.lambdas.callable_types.contains(name) {
+                    return None;
+                }
+                let symbol = self.methods.get(&(name.clone(), "__call".to_string()))?.first()?;
+                let signature = self.method_symbols.get(symbol)?;
+                let once = matches!(
+                    signature.source_method.method_kind,
+                    ast::MethodKind::InstanceValue
+                );
+                Some((
+                    Type::Function {
+                        params: signature.params.iter().skip(1).cloned().collect(),
+                        return_type: Box::new(signature.return_type.clone()),
+                    },
+                    once,
+                ))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a value of type `ty` holds a lambda that borrows captures,
+    /// and whether any of those borrows is mutable: `Some(false)` for shared
+    /// borrows only. A call that takes such a lambda and returns it inside
+    /// its result (`map` returning `MapIter<.., F>`) passes the borrows on
+    /// to the result (#217).
+    pub(super) fn lambda_borrows_in(&self, ty: &Type) -> Option<bool> {
+        let mut found: Option<bool> = None;
+        self.collect_lambda_borrows(ty, &mut found, 0);
+        found
+    }
+
+    fn collect_lambda_borrows(&self, ty: &Type, found: &mut Option<bool>, depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        match ty {
+            Type::Named { path, generics } => {
+                if generics.is_empty()
+                    && path.len() == 1
+                    && self.lambdas.callable_types.contains(&path[0])
+                    && let Some(definition) = self.struct_defs.get(&path[0])
+                {
+                    for field in definition.fields.values() {
+                        if let Type::Reference { is_mutable, .. } = field {
+                            *found = Some(found.unwrap_or(false) || *is_mutable);
+                        }
+                    }
+                }
+                for generic in generics {
+                    self.collect_lambda_borrows(generic, found, depth + 1);
+                }
+            }
+            Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
+                self.collect_lambda_borrows(inner, found, depth + 1);
+            }
+            _ => {}
+        }
+    }
+
+    /// Whether `ty` is a lambda's generated type.
+    pub(super) fn is_lambda_type(&self, ty: &Type) -> bool {
+        matches!(ty, Type::Named { path, generics }
+            if generics.is_empty() && path.len() == 1 && self.lambdas.callable_types.contains(&path[0]))
     }
 
     pub(super) fn check_lambda_call(

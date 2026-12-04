@@ -255,6 +255,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
         }
 
+        // A callable-bound value (`f(x)` or `(self.f)(x)` with `F{U(T)}`)
+        // whose instance is a lambda calls that lambda's `__call` (#217).
+        if !matches!(function_expr.kind.as_ref(), ast::ExpressionKind::Identifier(identifier)
+                if self.lookup_storage(&identifier.name).is_none())
+            && let Some(ty) = self.resolve_receiver_type(function_expr)
+            && let ast::TypeKind::Named(named) = ty.kind.as_ref()
+            && named.path.len() == 1
+            && named.path[0].name.starts_with(crate::semantic::LAMBDA_TYPE_PREFIX)
+        {
+            let method = ast::Identifier {
+                name: "__call".to_string(),
+                span: *span,
+            };
+            return self.emit_method_call_expression(function_expr, &method, arguments, allow_void, span);
+        }
+
         let (fn_name, explicit_generics) = match function_expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(identifier) => (identifier.name.clone(), None),
             ast::ExpressionKind::TypeName(ty) => {

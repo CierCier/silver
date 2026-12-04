@@ -263,6 +263,22 @@ impl TypeChecker {
         }
     }
 
+    /// The function type a callable bound gives the type parameter `ty`
+    /// (`F` in `F{Out(Item)}`), when it has one (#217).
+    pub(super) fn callable_bound_of(&self, ty: &Type) -> Option<Type> {
+        let Type::Named { path, generics } = ty else {
+            return None;
+        };
+        if path.len() != 1 || !generics.is_empty() {
+            return None;
+        }
+        self.current_bounds.get(&path[0])?.iter().find_map(|bound| {
+            (bound.trait_name == crate::traits::BUILTIN_CALLABLE)
+                .then(|| bound.generics.first().cloned())
+                .flatten()
+        })
+    }
+
     /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
     pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
         match ty {
