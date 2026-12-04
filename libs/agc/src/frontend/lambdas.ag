@@ -1275,7 +1275,12 @@ impl LambdaLowering {
         }
         append_child(self.root, generated);
         record_item(self.symbols, self.diagnostics, generated);
-        self.symbols.set_type(name, self.symbols.types.get_function(result, &parameter_types));
+        u32 signature_type = self.symbols.types.get_function(result, &parameter_types);
+        self.symbols.set_type(name, signature_type);
+        if (!captures.is_empty()) {
+            self.symbols.types.lambda_types.push(value_type);
+            self.symbols.types.lambda_signatures.push(signature_type);
+        }
         self.type_local_binding(function, head, value_type);
         lambda_replace_range(parent, head, end, replacement);
         self.changed = true;

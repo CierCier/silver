@@ -60,6 +60,18 @@ bool mono_type_is_concrete(LLVMOpaqueContext* raw_ctx, TypeTable* types, u32 id,
         if (strcmp(name, "Task") == 0 && entry.count == 1) { return true; }
         return LLVMGetTypeByName2(raw_ctx, name) != (LLVMOpaqueType*)0;
     }
+    // A function value's type, bound to a callable-bound parameter (#217):
+    // its result and parameters.
+    if (entry.kind == TypeKind.Function) {
+        i64 i = 0;
+        while (i <= entry.count) {
+            if (!mono_type_is_concrete(raw_ctx, types, types.type_args.get(entry.inner + (u32)i), depth + 1)) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
     return false;
 }
 

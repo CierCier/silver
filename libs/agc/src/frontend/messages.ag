@@ -1148,3 +1148,9 @@ str loss_reason_float_narrowing() { return "narrowing can round the value"; }
 
 /// Conversion reason: "a float to integer conversion truncates the fraction".
 str loss_reason_float_to_int() { return "a float to integer conversion truncates the fraction"; }
+
+/// Diagnostic text for a function type inside a callable bound's own
+/// signature (`F{void(i64(i64))}`), which callable bounds do not take yet.
+str callable_bound_nested_function() {
+    return "a callable bound's parameters and result cannot be function types; name the inner callable with its own bound";
+}
