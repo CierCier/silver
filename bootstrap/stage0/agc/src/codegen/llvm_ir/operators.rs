@@ -701,6 +701,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ) && ((lhs.get_type().is_pointer_type()
                     && rhs.get_type().is_int_type())
                     || (lhs.get_type().is_int_type() && rhs.get_type().is_pointer_type()));
+                // Mixed widths meet at the wider operand's type, which decides
+                // the signedness: `u8 a < i16 b` compares signed (#214).
+                let wider_operand = if lhs.get_type().is_int_type() && rhs.get_type().is_int_type() {
+                    let lhs_w = lhs.get_type().into_int_type().get_bit_width();
+                    let rhs_w = rhs.get_type().into_int_type().get_bit_width();
+                    match lhs_w.cmp(&rhs_w) {
+                        std::cmp::Ordering::Greater => Some(left),
+                        std::cmp::Ordering::Less => Some(right),
+                        std::cmp::Ordering::Equal => None,
+                    }
+                } else {
+                    None
+                };
                 if !is_ptr_arith && rhs.get_type() != lhs.get_type() {
                     if lhs.get_type().is_int_type() && rhs.get_type().is_int_type() {
                         // Mixed-width integer comparison (e.g. `buf[i] ==
@@ -750,7 +763,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         rhs = self.cast_value_to_basic_type(rhs, lhs.get_type(), &right.span)?;
                     }
                 }
-                let is_unsigned = self.expression_is_unsigned(left);
+                let is_unsigned = match wider_operand {
+                    Some(operand) => self.expression_is_unsigned(operand),
+                    None => self.expression_is_unsigned(left),
+                };
                 self.emit_binary_values(&lhs, operator, &rhs, whole_expr, is_unsigned)
             }
         }

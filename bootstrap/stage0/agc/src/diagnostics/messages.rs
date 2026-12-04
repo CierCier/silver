@@ -906,3 +906,16 @@ pub fn constant_does_not_fit(value: i128, ty: impl Display) -> String {
 pub fn pattern_does_not_fit(value: &str, ty: impl Display) -> String {
     format!("integer pattern {value} does not fit the scrutinee type {ty}")
 }
+
+pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Display) -> String {
+    format!("; argument {position} is {value}, which does not fit in type {ty}")
+}
+
+/// `note` is a `lossy_conversion_note`, which starts with "; ".
+pub fn argument_conversion_hint(position: usize, note: &str) -> String {
+    format!("; argument {position}: {}", note.trim_start_matches("; "))
+}
+
+pub fn constant_overflows(ty: impl Display) -> String {
+    format!("constant expression overflows: its value does not fit in type {ty}")
+}

@@ -2484,8 +2484,8 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
     Some(ty)
 }
 
-/// The type of `int op float` arithmetic is the float (#214); the left
-/// operand alone would name the integer. Uses the checker's recorded type
+/// The type of `int op float` and `f32 op f64` arithmetic is the recorded
+/// float (#214); the left operand alone would name the narrower type. Uses the checker's recorded type
 /// only for that case, so other operators keep their existing resolution.
 fn mixed_float_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Option<ast::Type> {
     let is_float = |ty: &ast::Type| {
@@ -2507,7 +2507,7 @@ fn mixed_float_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Opt
     };
     if let Some(recorded) = expr.ty.get()
         && is_float(&recorded)
-        && left_ty.as_ref().is_some_and(is_int)
+        && left_ty.as_ref().is_some_and(|ty| is_int(ty) || is_float(ty))
     {
         return Some(recorded);
     }

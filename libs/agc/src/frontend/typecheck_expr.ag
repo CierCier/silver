@@ -778,16 +778,13 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
         // Their value is not known while checking (a generic layout resolves
         // later), so they take only integer types of 32 bits or more, as in
         // stage0; a narrower one needs a cast (#214).
-        if (type_is_numeric_or_char(expected) && expected != TYPE_I64
-            && (expected == TYPE_CHAR || scalar_integer_bits(expected) < 32)) {
-            String message = String.from_str("type mismatch: expected ");
-            message.push_str(types.type_name(expected));
-            message.push_str(", found i64");
-            String note = lossy_conversion_note("i64", types.type_name(expected),
-                scalar_conversion_loss(TYPE_I64, expected));
-            message.push_str(note.to_str());
-            note.drop();
-            diagnostics.error(expr.span, move message);
+        bool narrow_integer = scalar_integer_bits(expected) > 0
+            && (expected == TYPE_CHAR || scalar_integer_bits(expected) < 32);
+        bool lossy_float = scalar_float_mantissa(expected) > 0
+            && scalar_conversion_loss(TYPE_I64, expected) != (str)0;
+        if (narrow_integer || lossy_float) {
+            diagnostics.error(expr.span, layout_constant_too_narrow(
+                expr.kind == ExprKind.SizeOf ? "size" : "align", types.type_name(expected)));
             *ok = false;
         }
         return;
@@ -840,10 +837,14 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (expr.kind != ExprKind.Literal) { return; }
     str text = symbols.names.get(expr.inner0);
     u128 magnitude = (u128)0;
-    // Char, string and float patterns are not integer text.
-    if (!typecheck_parse_int_literal(text, &magnitude)) { return; }
-    bool fits = true;
-    if (type_is_unsigned_integer(scrutinee)) {
+    bool parsed = typecheck_parse_int_literal(text, &magnitude);
+    // Char, string and float patterns are not integer text; digits that do
+    // not parse overflow u128 and fit nothing.
+    if (!parsed && !typecheck_text_is_integer_digits(text)) { return; }
+    bool fits = parsed;
+    if (!parsed) {
+        fits = false;
+    } else if (type_is_unsigned_integer(scrutinee)) {
         fits = (!negated || magnitude == (u128)0)
             && (bits == 128 || magnitude < ((u128)1 << (u128)bits));
     } else {
@@ -853,6 +854,21 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (fits) { return; }
     diagnostics.error(span, pattern_does_not_fit(negated, text, types.type_name(scrutinee)));
     *ok = false;
+}
+
+/// True when `text` is decimal digits (and `_`) only, like an integer
+/// literal too large to parse.
+bool typecheck_text_is_integer_digits(str text) {
+    if (text == (str)0) { return false; }
+    i64 len = strlen(text);
+    if (len == 0) { return false; }
+    i64 i = 0;
+    while (i < len) {
+        u8 c = (u8)text[i];
+        if ((c < (u8)'0' || c > (u8)'9') && c != (u8)'_') { return false; }
+        i += 1;
+    }
+    return true;
 }
 
 /// True when an integer magnitude is exactly representable with a
@@ -869,66 +885,96 @@ bool typecheck_magnitude_fits_mantissa(u128 magnitude, i64 mantissa) {
     return bits <= mantissa;
 }
 
-/// Bound on the operands `typecheck_constant_value` folds, so i128
-/// arithmetic on them cannot overflow.
-i128 typecheck_constant_limit() {
-    return (i128)1 << (i128)62;
-}
+/// `typecheck_constant_value` results: not a literal-only integer
+/// expression, a folded value, or a value beyond i128.
+i64 CONST_NONE() { return 0; }
+i64 CONST_VALUE() { return 1; }
+i64 CONST_OVERFLOW() { return 2; }
 
 /// Folds a literal-only integer expression (`200 + 100`, `-(1 << 8)`) into
-/// `out`. False when it is not one, or an operand is too large to fold.
-bool typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, i128* out) {
-    if (expr_id == 0) { return false; }
+/// `out`, with overflow checks so a value beyond i128 is reported, never
+/// wrapped.
+i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, i128* out) {
+    if (expr_id == 0) { return CONST_NONE(); }
     AstExpr* expr = pool.get_expr(expr_id);
-    i128 limit = typecheck_constant_limit();
+    i128 max = (i128)170141183460469231731687303715884105727;
     if (expr.kind == ExprKind.Literal) {
-        if (!type_is_integer(expr.inferred_type)) { return false; }
+        if (!type_is_integer(expr.inferred_type)) { return CONST_NONE(); }
         u128 magnitude = (u128)0;
+        // Above i128::MAX only a u128 holds it; its leaf check covers that.
         if (!typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude)
-            || magnitude > (u128)limit) {
-            return false;
+            || magnitude > (u128)max) {
+            return CONST_NONE();
         }
         *out = (i128)magnitude;
-        return true;
+        return CONST_VALUE();
     }
     if (expr.kind == ExprKind.Unary) {
         i128 inner = (i128)0;
-        if (!typecheck_constant_value(pool, symbols, expr.inner0, &inner)) { return false; }
-        if (expr.aux == (u32)TokenKind.Minus) { *out = -inner; return true; }
-        if (expr.aux == (u32)TokenKind.Plus) { *out = inner; return true; }
-        return false;
+        i64 status = typecheck_constant_value(pool, symbols, expr.inner0, &inner);
+        if (status != CONST_VALUE()) { return status; }
+        if (expr.aux == (u32)TokenKind.Minus) { *out = -inner; return CONST_VALUE(); }
+        if (expr.aux == (u32)TokenKind.Plus) { *out = inner; return CONST_VALUE(); }
+        return CONST_NONE();
     }
-    if (expr.kind != ExprKind.Binary) { return false; }
+    if (expr.kind != ExprKind.Binary) { return CONST_NONE(); }
     i128 l = (i128)0;
     i128 r = (i128)0;
-    if (!typecheck_constant_value(pool, symbols, expr.inner0, &l)
-        || !typecheck_constant_value(pool, symbols, expr.inner1, &r)) {
-        return false;
+    i64 left_status = typecheck_constant_value(pool, symbols, expr.inner0, &l);
+    i64 right_status = typecheck_constant_value(pool, symbols, expr.inner1, &r);
+    if (left_status == CONST_NONE() || right_status == CONST_NONE()) { return CONST_NONE(); }
+    if (left_status == CONST_OVERFLOW() || right_status == CONST_OVERFLOW()) {
+        return CONST_OVERFLOW();
     }
-    if (l > limit || l < -limit || r > limit || r < -limit) { return false; }
     u32 op = expr.aux;
-    if (op == (u32)TokenKind.Plus) { *out = l + r; return true; }
-    if (op == (u32)TokenKind.Minus) { *out = l - r; return true; }
-    if (op == (u32)TokenKind.Star) { *out = l * r; return true; }
+    i128 min = -max - (i128)1;
+    if (op == (u32)TokenKind.Plus) {
+        if ((r > (i128)0 && l > max - r) || (r < (i128)0 && l < min - r)) { return CONST_OVERFLOW(); }
+        *out = l + r;
+        return CONST_VALUE();
+    }
+    if (op == (u32)TokenKind.Minus) {
+        if ((r < (i128)0 && l > max + r) || (r > (i128)0 && l < min + r)) { return CONST_OVERFLOW(); }
+        *out = l - r;
+        return CONST_VALUE();
+    }
+    if (op == (u32)TokenKind.Star) {
+        if (l != (i128)0 && r != (i128)0) {
+            // Operands are in -max..max (no i128::MIN reaches here unless
+            // folded), so magnitudes compare without overflow.
+            if (l == min || r == min) { return CONST_OVERFLOW(); }
+            i128 la = l < (i128)0 ? -l : l;
+            i128 ra = r < (i128)0 ? -r : r;
+            if (la > max / ra) { return CONST_OVERFLOW(); }
+        }
+        *out = l * r;
+        return CONST_VALUE();
+    }
     if (op == (u32)TokenKind.Slash || op == (u32)TokenKind.Percent) {
-        if (r == (i128)0) { return false; }
+        // Division by zero is not a value; leave it to the backend.
+        if (r == (i128)0) { return CONST_NONE(); }
+        if (l == min && r == (i128)-1) { return CONST_OVERFLOW(); }
         *out = op == (u32)TokenKind.Slash ? l / r : l % r;
-        return true;
+        return CONST_VALUE();
     }
     if (op == (u32)TokenKind.LeftShift) {
-        if (r < (i128)0 || r > (i128)64) { return false; }
+        if (r < (i128)0) { return CONST_NONE(); }
+        if (l == (i128)0) { *out = (i128)0; return CONST_VALUE(); }
+        if (r > (i128)126) { return CONST_OVERFLOW(); }
+        i128 la = l < (i128)0 ? -l : l;
+        if (l == min || la > (max >> r)) { return CONST_OVERFLOW(); }
         *out = l << r;
-        return true;
+        return CONST_VALUE();
     }
     if (op == (u32)TokenKind.RightShift) {
-        if (r < (i128)0 || r > (i128)127) { return false; }
-        *out = l >> r;
-        return true;
+        if (r < (i128)0) { return CONST_NONE(); }
+        *out = l >> (r > (i128)127 ? (i128)127 : r);
+        return CONST_VALUE();
     }
-    if (op == (u32)TokenKind.BitwiseAnd) { *out = l & r; return true; }
-    if (op == (u32)TokenKind.BitwiseOr) { *out = l | r; return true; }
-    if (op == (u32)TokenKind.BitwiseXor) { *out = l ^ r; return true; }
-    return false;
+    if (op == (u32)TokenKind.BitwiseAnd) { *out = l & r; return CONST_VALUE(); }
+    if (op == (u32)TokenKind.BitwiseOr) { *out = l | r; return CONST_VALUE(); }
+    if (op == (u32)TokenKind.BitwiseXor) { *out = l ^ r; return CONST_VALUE(); }
+    return CONST_NONE();
 }
 
 /// True when the folded integer `value` converts to `expected` without loss.
@@ -939,11 +985,13 @@ bool typecheck_constant_fits(u32 expected, i128 value) {
         return value >= (i128)0 && value <= (i128)0x10FFFF
             && (value < (i128)0xD800 || value > (i128)0xDFFF);
     }
+    // Folded values are within i128, so only 128-bit types skip the bound
+    // (a u128 still needs a non-negative value).
     if (bits > 0 && type_is_unsigned_integer(expected)) {
-        return value >= (i128)0 && (bits >= 64 || value < ((i128)1 << (i128)bits));
+        return value >= (i128)0 && (bits == 128 || value < ((i128)1 << (i128)bits));
     }
     if (bits > 0) {
-        if (bits >= 64) { return true; }
+        if (bits == 128) { return true; }
         i128 limit = (i128)1 << (i128)(bits - 1);
         return value >= -limit && value < limit;
     }
@@ -961,6 +1009,12 @@ void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* ty
                               u32 expr_id, u32 expected, DiagnosticBag* diagnostics, bool* ok) {
     if (!expr_is_literal(pool, expr_id)) { return; }
     AstExpr* expr = pool.get_expr(expr_id);
+    // `flag ? 256 : 1`: each branch must fit the destination.
+    if (expr.kind == ExprKind.Ternary) {
+        typecheck_literal_range(pool, symbols, types, expr.inner1, expected, diagnostics, ok);
+        typecheck_literal_range(pool, symbols, types, expr.aux, expected, diagnostics, ok);
+        return;
+    }
     if (expr.kind == ExprKind.Binary && typecheck_is_arithmetic_operator(expr.aux)) {
         bool before = *ok;
         typecheck_literal_range(pool, symbols, types, expr.inner0, expected, diagnostics, ok);
@@ -973,7 +1027,13 @@ void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* ty
     }
     if (!type_is_numeric_or_char(expected)) { return; }
     i128 value = (i128)0;
-    if (!typecheck_constant_value(pool, symbols, expr_id, &value)) { return; }
+    i64 status = typecheck_constant_value(pool, symbols, expr_id, &value);
+    if (status == CONST_NONE()) { return; }
+    if (status == CONST_OVERFLOW()) {
+        diagnostics.error(expr.span, constant_overflows(types.type_name(expected)));
+        *ok = false;
+        return;
+    }
     if (typecheck_constant_fits(expected, value)) { return; }
     diagnostics.error(expr.span, constant_does_not_fit(value, types.type_name(expected)));
     *ok = false;
@@ -1101,9 +1161,11 @@ u32 typecheck_binary_numeric_type(AstPool* pool, SymbolTable* symbols, TypeTable
         typecheck_literal_range(pool, symbols, types, lhs_id, rhs, diagnostics, ok);
         return rhs;
     }
+    // A literal operand that could not take the other type (`0.5 + x`)
+    // still needs the typed operand to widen without loss, in either order.
     u32 common = common_numeric_type(lhs, rhs);
-    if (lhs_literal || scalar_conversion_is_lossless(lhs, common)
-            && scalar_conversion_is_lossless(rhs, common)) {
+    if ((lhs_literal || scalar_conversion_is_lossless(lhs, common))
+            && (rhs_literal || scalar_conversion_is_lossless(rhs, common))) {
         return common;
     }
     diagnostics.error(span, mixed_numeric_operands(types.type_name(lhs), types.type_name(rhs)));
@@ -4760,6 +4822,20 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 // u8 parameter is an error, not 44 (#214).
                 typecheck_literal_range(pool, symbols, types, arg_id, parameter_type,
                                         diagnostics, ok);
+                // A C function's fixed parameters take scalars by the same
+                // lossless rule as any call, as in stage0 (#214).
+                if (direct_c_call && !expr_is_literal(pool, arg_id)
+                    && scalar_conversion_loss(types.resolve_subst(actual_type),
+                                              types.resolve_subst(parameter_type)) != (str)0) {
+                    String message = String.from_str("type mismatch: expected ");
+                    message.push_str(types.type_name(parameter_type));
+                    message.push_str(", found ");
+                    message.push_str(types.type_name(actual_type));
+                    typecheck_push_conversion_hint(&message, root, types, actual_type,
+                                                   parameter_type);
+                    diagnostics.error(pool.get_expr(arg_id).span, move message);
+                    *ok = false;
+                }
                 typecheck_char_pointer_argument(types, parameter_type, actual_type,
                     pool.get_expr(arg_id).span, diagnostics, ok);
                 if (parameter_kind == TypeKind.Pointer) { pool.mutable_borrows.set((i64)arg_id); }
@@ -6875,11 +6951,10 @@ bool const_eval_binary(u32 op, ConstOperand lhs, ConstOperand rhs, u32 context,
     u32 type_id = typed != TYPE_UNKNOWN ? typed : (compares ? TYPE_UNKNOWN : context);
     i64 l = const_eval_wrap(lhs.value, type_id);
     i64 r = const_eval_wrap(rhs.value, type_id);
-    // Like the runtime operation, an unsigned operand on either side makes
-    // compares, division and right shifts unsigned, on the result width's
-    // bit patterns; the result keeps its own type.
-    bool is_unsigned = type_id == TYPE_BOOL || type_is_unsigned_integer(type_id)
-        || type_is_unsigned_integer(lhs.type_id) || type_is_unsigned_integer(rhs.type_id);
+    // The common type both operands widen to decides whether compares,
+    // division and right shifts are unsigned: `u8 1 < i16 -1` is a signed
+    // compare after the lossless widening (#214).
+    bool is_unsigned = type_id == TYPE_BOOL || type_is_unsigned_integer(type_id);
     i64 width = const_eval_bits(type_id);
     if (is_unsigned && width > 0 && width < 64) {
         i64 mask = ((i64)1 << width) - 1;

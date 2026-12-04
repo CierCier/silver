@@ -2813,21 +2813,20 @@ impl TypeChecker {
                                 params.iter().zip(arg_types.iter()).enumerate()
                             {
                                 self.capture_argument(&arguments[i], param_ty);
-                                // Integer literals narrow to the parameter type
-                                // when the value fits (overflow otherwise).
-                                let literal_ok = Self::literal_integer_value(&arguments[i])
-                                    .is_some_and(|value| {
-                                        matches!(param_ty, Type::Primitive(prim)
-                                            if Self::integer_value_fits(value, prim))
-                                    });
-                                if !literal_ok
-                                    && !self.is_assignable(param_ty, arg_ty)
-                                    && !self.is_implicitly_castable(arg_ty, param_ty)
+                                // A literal argument fills the parameter when
+                                // its value fits, as in a named call (#214).
+                                if !self.is_assignable(param_ty, arg_ty)
+                                    && !self.is_argument_castable(Some(&arguments[i]), arg_ty, param_ty)
                                 {
+                                    let hint = self.argument_rejection_hint(
+                                        std::slice::from_ref(&arguments[i]),
+                                        std::slice::from_ref(arg_ty),
+                                        std::slice::from_ref(param_ty),
+                                    );
                                     self.error(
                                         format!(
-                                            "mismatched argument type for parameter {}: expected {}, got {}",
-                                            i, param_ty, arg_ty
+                                            "mismatched argument type for parameter {}: expected {}, got {}{}",
+                                            i, param_ty, arg_ty, hint
                                         ),
                                         arguments[i].span,
                                     );
@@ -4602,8 +4601,23 @@ impl TypeChecker {
                     })
                 })
                 .collect();
+            // With one plain candidate of the right arity, say which
+            // argument does not convert and how to fix it (#214).
+            let hint = match candidate_ids.as_slice() {
+                [only] => match self.function_symbols.get(only) {
+                    Some(c) if c.type_params.is_empty() && c.params.len() == arg_types.len() => {
+                        let params = c.params.clone();
+                        self.argument_rejection_hint(arguments, &arg_types, &params)
+                    }
+                    _ => String::new(),
+                },
+                _ => String::new(),
+            };
             self.error(
-                msg::no_matching_overload(&ident.name, &arg_desc, &candidates, ""),
+                format!(
+                    "{}{hint}",
+                    msg::no_matching_overload(&ident.name, &arg_desc, &candidates, "")
+                ),
                 span,
             );
             return (Type::Unknown, arg_types);
@@ -5799,37 +5813,56 @@ impl TypeChecker {
     /// Value of a literal-only integer expression (`200 + 100`, `-(1 << 8)`),
     /// or None when the expression is not one or leaves the i128 range.
     fn const_literal_value(expr: &ast::Expression) -> Option<i128> {
+        Self::const_literal_eval(expr)?.ok()
+    }
+
+    /// Folds a literal-only integer expression: None when it is not one,
+    /// `Some(Err(()))` when the exact value leaves the i128 range.
+    fn const_literal_eval(expr: &ast::Expression) -> Option<Result<i128, ()>> {
         use ast::BinaryOperator as B;
         match expr.kind.as_ref() {
-            // Magnitudes above i128::MAX are stored wrapped (negative).
-            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => (*n >= 0).then_some(*n),
+            // Magnitudes above i128::MAX are stored wrapped (negative) and
+            // only fill a u128, whose leaf check covers them.
+            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => (*n >= 0).then_some(Ok(*n)),
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Minus,
                 operand,
-            } => Self::const_literal_value(operand)?.checked_neg(),
+            } => Some(Self::const_literal_eval(operand)?.and_then(|v| v.checked_neg().ok_or(()))),
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Plus,
                 operand,
-            } => Self::const_literal_value(operand),
+            } => Self::const_literal_eval(operand),
             ast::ExpressionKind::Binary { left, operator, right } => {
-                let l = Self::const_literal_value(left)?;
-                let r = Self::const_literal_value(right)?;
-                match operator {
+                let l = Self::const_literal_eval(left)?;
+                let r = Self::const_literal_eval(right)?;
+                let (Ok(l), Ok(r)) = (l, r) else {
+                    return Some(Err(()));
+                };
+                let value = match operator {
                     B::Add => l.checked_add(r),
                     B::Subtract => l.checked_sub(r),
                     B::Multiply => l.checked_mul(r),
+                    // Division by zero is not a value; leave it to codegen.
+                    B::Divide if r == 0 => return None,
+                    B::Modulo if r == 0 => return None,
                     B::Divide => l.checked_div(r),
                     B::Modulo => l.checked_rem(r),
-                    B::LeftShift => u32::try_from(r)
-                        .ok()
-                        .filter(|shift| *shift < 127)
-                        .and_then(|shift| l.checked_mul(1i128 << shift)),
-                    B::RightShift => u32::try_from(r).ok().map(|shift| l >> shift.min(127)),
+                    B::LeftShift => match u32::try_from(r) {
+                        Ok(shift) if shift < 127 => l.checked_mul(1i128 << shift),
+                        Ok(_) if l == 0 => Some(0),
+                        Ok(_) => None,
+                        Err(_) => return None,
+                    },
+                    B::RightShift => match u32::try_from(r) {
+                        Ok(shift) => Some(l >> shift.min(127)),
+                        Err(_) => return None,
+                    },
                     B::BitwiseAnd => Some(l & r),
                     B::BitwiseOr => Some(l | r),
                     B::BitwiseXor => Some(l ^ r),
-                    _ => None,
-                }
+                    _ => return None,
+                };
+                Some(value.ok_or(()))
             }
             _ => None,
         }
@@ -5869,10 +5902,13 @@ impl TypeChecker {
         let Type::Primitive(prim) = ty else {
             return;
         };
-        if let Some(value) = Self::const_literal_value(expr)
-            && !Self::const_value_fits(prim, value)
-        {
-            self.error(msg::constant_does_not_fit(value, ty), expr.span);
+        match Self::const_literal_eval(expr) {
+            Some(Ok(value)) if !Self::const_value_fits(prim, value) => {
+                self.error(msg::constant_does_not_fit(value, ty), expr.span);
+            }
+            // The exact value is beyond every integer type.
+            Some(Err(())) => self.error(msg::constant_overflows(ty), expr.span),
+            _ => {}
         }
     }
 
@@ -7538,6 +7574,36 @@ impl TypeChecker {
             }
         }
         self.is_implicitly_castable(from, to)
+    }
+
+    /// Names the first argument that does not convert to its parameter, with
+    /// the reason and the cast that fixes it; empty when none is found.
+    fn argument_rejection_hint(
+        &self,
+        arguments: &[ast::Expression],
+        arg_types: &[Type],
+        params: &[Type],
+    ) -> String {
+        for (index, ((argument, arg_ty), param)) in
+            arguments.iter().zip(arg_types).zip(params).enumerate()
+        {
+            if self.is_assignable(param, arg_ty)
+                || self.is_argument_castable(Some(argument), arg_ty, param)
+            {
+                continue;
+            }
+            if Self::is_context_typed_literal(argument)
+                && let Some(value) = Self::const_literal_value(argument)
+            {
+                return msg::argument_value_does_not_fit(index + 1, value, param);
+            }
+            let note = self.lossy_conversion_note(arg_ty, param);
+            if !note.is_empty() {
+                return msg::argument_conversion_hint(index + 1, &note);
+            }
+            return String::new();
+        }
+        String::new()
     }
 
     /// Explains why `from` does not convert to `to` implicitly when both are

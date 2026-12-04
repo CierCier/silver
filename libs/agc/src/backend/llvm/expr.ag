@@ -4365,7 +4365,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         }
         str text = ctx.names.get(expr.inner0);
         LLVMOpaqueType* ty = llvm_lower_type(ctx.ctx, ctx.types, expr.inferred_type);
-        if (expr.inferred_type == TYPE_CHAR) {
+        // A number literal that took a `char` operand's type (`c + 1`) keeps
+        // its numeric value; only quoted text is a character.
+        if (expr.inferred_type == TYPE_CHAR && strlen(text) > 0 && text[0] == (u8)39) {
             return LLVMConstInt(ty, (u64)parse_char_literal(text), 0);
         }
         i64 n = parse_int_literal(text);
@@ -4969,6 +4971,12 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         bool is_unsigned = (l_kind == (u32)12 || r_kind == (u32)12 || llvm_type_is_unsigned(ctx.types, op_ty_id));
         if (!is_unsigned) {
             is_unsigned = llvm_type_is_unsigned(ctx.types, r_type_id);
+        }
+        // Mixed widths meet at the wider operand's type, which decides the
+        // signedness: `u8 a < i16 b` widens `a` and compares signed (#214).
+        if (lty != rty && l_kind == (u32)8 && r_kind == (u32)8) {
+            u32 wider = LLVMGetIntTypeWidth(lty) > LLVMGetIntTypeWidth(rty) ? l_type_id : r_type_id;
+            is_unsigned = llvm_type_is_unsigned(ctx.types, wider);
         }
 
         if (op == (u32)TokenKind.Plus) { return LLVMBuildAdd(ctx.builder, lhs, rhs, "add"); }
