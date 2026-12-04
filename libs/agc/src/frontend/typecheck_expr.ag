@@ -5216,8 +5216,11 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     // A named function passed for a callable bound binds the
                     // bound's parameters through its signature (#217).
                     AstExpr* arg_expr = pool.get_expr(arg_id);
-                    if (arg_type == TYPE_UNKNOWN && generic_callee
-                        && arg_expr.kind == ExprKind.Var) {
+                    // The symbol may carry the function's result type, so
+                    // recover the signature for any non-local name.
+                    if (generic_callee && arg_expr.kind == ExprKind.Var
+                        && env.lookup(arg_expr.aux) == TYPE_UNKNOWN
+                        && types.get(types.resolve_subst(arg_type)).kind != TypeKind.Function) {
                         SyntaxNode* value_function = find_function_by_name(root,
                             symbols.names.get(arg_expr.aux));
                         if (value_function != (SyntaxNode*)0

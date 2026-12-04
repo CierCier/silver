@@ -1345,8 +1345,9 @@ Adapters (`map`, `filter`, `filter_map`, `enumerate`, `zip`, `chain`,
 value and return a new one that a `for` loop also accepts. Consumers
 (`count`, `sum`, `product`, `fold`, `reduce`, `min`, `max`, `min_by`,
 `max_by`, `find`, `position`, `any`, `all`, `last`, `nth`, `for_each`,
-`collect`) take it by value too. Callbacks are function values: named
-functions or lambdas without captures. `filter`, `find`, `position`,
+`collect`) take it by value too. Callbacks take callable bounds, so a named
+function or any lambda with the right signature works, including one that
+captures locals (one that moves a capture out is rejected). `filter`, `find`, `position`,
 `take_while` and `skip_while` borrow each element (`bool(&Item)`), so they
 work on owned elements. `zip` pairs this iterator with another of any item
 type, yielding `Zipped<A, B>` (fields `a`, `b`); `zip3` and `zip4` take two or

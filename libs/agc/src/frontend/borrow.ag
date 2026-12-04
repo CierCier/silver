@@ -3959,9 +3959,17 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     // argument (a capturing lambda's environment, #217) lives
                     // only as long as the argument; a call that returns it
                     // forwards the loan to the result's holder below.
+                    // It stays active to the end of that argument list, so a
+                    // later argument (even after a nested call) conflicts.
+                    i64 literal_release = -1;
                     if (persistent && strlen(aggregate_holder) == 0
                         && borrow_in_argument_literal(node)) {
-                        persistent = false;
+                        SyntaxNode* arguments = node.parent.parent;
+                        literal_release = i;
+                        while (literal_release + 1 < leaves.len()
+                            && borrow_node_within(leaves.get(literal_release + 1), arguments)) {
+                            literal_release += 1;
+                        }
                     }
                     persistent = persistent || strlen(aggregate_holder) > 0;
                     str stored_holder = persistent ? "" : borrow_stored_argument_holder(
@@ -4049,6 +4057,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                         else {
                             release_index = i;
                         }
+                    }
+                    if (literal_release >= 0) {
+                        holder_id = (u32)0;
+                        release_index = literal_release;
                     }
                     if (persistent && i >= 2 && borrow_text_equals(leaves.get(i - 1).text, "=")
                         && borrow_is_global(tree, symbols, leaves.get(i - 2).text)) {
