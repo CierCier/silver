@@ -1700,6 +1700,7 @@ impl TypeChecker {
         self.expression_depth += 1;
         let ty = self.check_expr_inner(expr, expected);
         self.expression_depth -= 1;
+        self.check_const_expression_fits(expr, &ty);
         if ty != Type::Unknown {
             expr.ty.set(ty.to_ast());
         }
@@ -3808,6 +3809,22 @@ impl TypeChecker {
                                     | (ast::PrimitiveType::Str, ast::Literal::String(_)) => true,
                                     _ => false,
                                 };
+                                // An integer pattern must fit the scrutinee,
+                                // or a truncated compare picks the wrong arm.
+                                if ok
+                                    && let ast::Literal::Integer(n) = lit
+                                    && !(if *n < 0 {
+                                        matches!(prim, ast::PrimitiveType::U128)
+                                    } else {
+                                        Self::const_value_fits(prim, *n)
+                                    })
+                                {
+                                    let shown = if *n < 0 { (*n as u128).to_string() } else { n.to_string() };
+                                    self.error(
+                                        msg::pattern_does_not_fit(&shown, &scrutinee_ty),
+                                        arm.pattern.span,
+                                    );
+                                }
                                 if !ok {
                                     self.error(
                                         format!(
@@ -3910,7 +3927,7 @@ impl TypeChecker {
                         if Self::is_layout_macro(expr)
                             && ty != Type::Unknown
                             && let Some(Type::Primitive(prim)) = expected
-                            && Self::integer_layout(prim).is_some()
+                            && Self::layout_macro_adopts(prim)
                         {
                             return expected.cloned().unwrap_or(ty);
                         }
@@ -5643,14 +5660,10 @@ impl TypeChecker {
             // A literal fills a float exactly when the mantissa holds it, and
             // a char when it is a Unicode scalar value (#214).
             if let Some((mantissa, _)) = Self::float_layout(prim) {
-                let exact = mantissa >= 128 || magnitude <= (1u128 << mantissa);
+                let exact = Self::magnitude_fits_mantissa(magnitude, mantissa);
                 if !exact {
                     self.error(
-                        format!(
-                            "integer literal {}{magnitude} is not exactly representable in {}",
-                            if negated { "-" } else { "" },
-                            expected_ty
-                        ),
+                        msg::integer_literal_not_exact(negated, magnitude, expected_ty),
                         *span,
                     );
                 }
@@ -5770,6 +5783,96 @@ impl TypeChecker {
                 _ => None,
             },
             _ => None,
+        }
+    }
+
+    /// True when an integer magnitude is exactly representable with a
+    /// `mantissa`-bit significand. Trailing zero bits go to the exponent, so
+    /// 2^25 fits f32 while 2^24 + 1 does not (#214).
+    fn magnitude_fits_mantissa(magnitude: u128, mantissa: u32) -> bool {
+        if magnitude == 0 {
+            return true;
+        }
+        128 - magnitude.leading_zeros() - magnitude.trailing_zeros() <= mantissa
+    }
+
+    /// Value of a literal-only integer expression (`200 + 100`, `-(1 << 8)`),
+    /// or None when the expression is not one or leaves the i128 range.
+    fn const_literal_value(expr: &ast::Expression) -> Option<i128> {
+        use ast::BinaryOperator as B;
+        match expr.kind.as_ref() {
+            // Magnitudes above i128::MAX are stored wrapped (negative).
+            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => (*n >= 0).then_some(*n),
+            ast::ExpressionKind::Unary {
+                operator: ast::UnaryOperator::Minus,
+                operand,
+            } => Self::const_literal_value(operand)?.checked_neg(),
+            ast::ExpressionKind::Unary {
+                operator: ast::UnaryOperator::Plus,
+                operand,
+            } => Self::const_literal_value(operand),
+            ast::ExpressionKind::Binary { left, operator, right } => {
+                let l = Self::const_literal_value(left)?;
+                let r = Self::const_literal_value(right)?;
+                match operator {
+                    B::Add => l.checked_add(r),
+                    B::Subtract => l.checked_sub(r),
+                    B::Multiply => l.checked_mul(r),
+                    B::Divide => l.checked_div(r),
+                    B::Modulo => l.checked_rem(r),
+                    B::LeftShift => u32::try_from(r)
+                        .ok()
+                        .filter(|shift| *shift < 127)
+                        .and_then(|shift| l.checked_mul(1i128 << shift)),
+                    B::RightShift => u32::try_from(r).ok().map(|shift| l >> shift.min(127)),
+                    B::BitwiseAnd => Some(l & r),
+                    B::BitwiseOr => Some(l | r),
+                    B::BitwiseXor => Some(l ^ r),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// True when the integer `value` converts to `prim` without loss.
+    fn const_value_fits(prim: &ast::PrimitiveType, value: i128) -> bool {
+        if let Some(max) = Self::unsigned_prim_max(prim) {
+            return value >= 0 && value as u128 <= max;
+        }
+        if let Some((min, max)) = Self::signed_prim_range(prim) {
+            return value >= min && value <= max;
+        }
+        if let Some((mantissa, _)) = Self::float_layout(prim) {
+            return Self::magnitude_fits_mantissa(value.unsigned_abs(), mantissa);
+        }
+        if matches!(prim, ast::PrimitiveType::Char) {
+            return (0..=0x10FFFF).contains(&value) && !(0xD800..=0xDFFF).contains(&value);
+        }
+        true
+    }
+
+    /// Range-checks a compound literal-only expression (`200 + 100`) against
+    /// the type it took from its context. Leaf literals are checked when
+    /// typed; this catches results and intermediate values that wrap (#214).
+    fn check_const_expression_fits(&mut self, expr: &ast::Expression, ty: &Type) {
+        let compound = match expr.kind.as_ref() {
+            ast::ExpressionKind::Binary { .. } => true,
+            ast::ExpressionKind::Unary { operand, .. } => {
+                !matches!(operand.kind.as_ref(), ast::ExpressionKind::Literal(_))
+            }
+            _ => false,
+        };
+        if !compound || !Self::is_context_typed_literal(expr) {
+            return;
+        }
+        let Type::Primitive(prim) = ty else {
+            return;
+        };
+        if let Some(value) = Self::const_literal_value(expr)
+            && !Self::const_value_fits(prim, value)
+        {
+            self.error(msg::constant_does_not_fit(value, ty), expr.span);
         }
     }
 
@@ -6129,7 +6232,7 @@ impl TypeChecker {
     pub(crate) fn can_coerce_to_slice(&self, found: &Type, expected_elem: &Type) -> bool {
         match found {
             Type::Slice { element } => {
-                self.is_assignable(expected_elem, element)
+                self.slice_element_matches(expected_elem, element)
                     || (Self::is_byte_element(expected_elem) && Self::is_byte_element(element))
             }
             Type::Primitive(ast::PrimitiveType::Str) => Self::is_byte_element(expected_elem),
@@ -6137,7 +6240,7 @@ impl TypeChecker {
                 if path.last().map(|s| s.as_str()) == Some("String") && generics.is_empty() {
                     Self::is_byte_element(expected_elem)
                 } else if path.last().map(|s| s.as_str()) == Some("Vec") && generics.len() == 1 {
-                    self.is_assignable(expected_elem, &generics[0])
+                    self.slice_element_matches(expected_elem, &generics[0])
                         || (Self::is_byte_element(expected_elem) && Self::is_byte_element(&generics[0]))
                 } else {
                     false
@@ -6151,11 +6254,21 @@ impl TypeChecker {
                 }
             }
             Type::Array { element, .. } => {
-                self.is_assignable(expected_elem, element)
+                self.slice_element_matches(expected_elem, element)
                     || (Self::is_byte_element(expected_elem) && Self::is_byte_element(element))
             }
             _ => false,
         }
+    }
+
+    /// True when a view of `found` elements can be read as `expected`
+    /// elements without copying. Scalars must match exactly: widening one
+    /// value is lossless, but a view reuses the same bytes (#214).
+    fn slice_element_matches(&self, expected: &Type, found: &Type) -> bool {
+        if let (Type::Primitive(e), Type::Primitive(f)) = (expected, found) {
+            return e == f;
+        }
+        self.is_assignable(expected, found)
     }
 
     fn is_assignable(&self, expected: &Type, found: &Type) -> bool {
@@ -7408,6 +7521,16 @@ impl TypeChecker {
         {
             let is_int = |p: &ast::PrimitiveType| Self::integer_layout(p).is_some();
             let is_float = |p: &ast::PrimitiveType| Self::float_layout(p).is_some();
+            // The value must fit the parameter: `f(200 + 100)` does not
+            // fill a u8, nor does `f(16777217)` an f32.
+            if let Some(value) = Self::const_literal_value(arg)
+                && !Self::const_value_fits(to_p, value)
+            {
+                return false;
+            }
+            if Self::is_layout_macro(arg) && !Self::layout_macro_adopts(to_p) {
+                return self.is_implicitly_castable(from, to);
+            }
             if (is_int(from_p) && (is_int(to_p) || is_float(to_p)))
                 || (is_float(from_p) && is_float(to_p))
             {
@@ -7430,16 +7553,10 @@ impl TypeChecker {
             if from == to {
                 return String::new();
             }
-            return format!(
-                "; enums and integers convert only explicitly, write `({})value`",
-                to
-            );
+            return msg::enum_integer_conversion_note(to);
         }
         match Self::scalar_conversion_loss(&from_p, &to_p) {
-            Some(Some(reason)) => format!(
-                "; implicit conversion from {} to {} is not allowed because {}, write `({})value`",
-                from, to, reason, to
-            ),
+            Some(Some(reason)) => msg::lossy_conversion_note(from, to, reason),
             _ => String::new(),
         }
     }
@@ -7890,11 +8007,7 @@ impl TypeChecker {
 
     /// Error text for numeric operands that have no lossless common type.
     fn mixed_operands_message(left: &Type, right: &Type) -> String {
-        format!(
-            "mixed numeric operands {} and {}: neither converts to the other without loss, \
-             convert one explicitly with a `(T)value` cast",
-            left, right
-        )
+        msg::mixed_numeric_operands(left, right)
     }
 
     /// True when `expr` is a number or char literal, optionally negated:
@@ -7946,6 +8059,37 @@ impl TypeChecker {
         }
     }
 
+    /// True when `@size`/`@align` may take the integer type `prim` from the
+    /// context. Their value is not known while checking (a generic layout is
+    /// resolved later), so only types of 32 bits or more qualify; a narrower
+    /// one needs an explicit cast (#214).
+    fn layout_macro_adopts(prim: &ast::PrimitiveType) -> bool {
+        !matches!(prim, ast::PrimitiveType::Char)
+            && Self::integer_layout(prim).is_some_and(|(bits, _)| bits >= 32)
+    }
+
+    /// True when a context-typed literal may take the operand type `ty`: a
+    /// fractional literal never becomes an integer, so `x + 0.5` with an
+    /// i32 `x` is f64 arithmetic, not `x + 0` (#214).
+    fn literal_can_adopt(literal: &ast::Expression, ty: &Type) -> bool {
+        let is_float = matches!(ty, Type::Primitive(p) if Self::float_layout(p).is_some());
+        is_float || !Self::contains_float_literal(literal)
+    }
+
+    fn contains_float_literal(expr: &ast::Expression) -> bool {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Literal(ast::Literal::Float(_) | ast::Literal::Complex(..)) => true,
+            ast::ExpressionKind::Unary { operand, .. } => Self::contains_float_literal(operand),
+            ast::ExpressionKind::Binary { left, right, .. } => {
+                Self::contains_float_literal(left) || Self::contains_float_literal(right)
+            }
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                Self::contains_float_literal(then_expr) || Self::contains_float_literal(else_expr)
+            }
+            _ => false,
+        }
+    }
+
     /// True for `@size(T)` and `@align(T)`.
     fn is_layout_macro(expr: &ast::Expression) -> bool {
         matches!(expr.kind.as_ref(), ast::ExpressionKind::MacroCall { name, .. }
@@ -7988,7 +8132,9 @@ impl TypeChecker {
         if right_literal && !left_literal {
             let left_ty = self.check_expr(left, expected);
             let operand = self.deref_primitive_operand(left_ty.clone());
-            let hint = if self.numeric_type(&operand).is_some() {
+            let hint = if self.numeric_type(&operand).is_some()
+                && Self::literal_can_adopt(right, &operand)
+            {
                 Some(&operand)
             } else {
                 expected
@@ -7999,7 +8145,9 @@ impl TypeChecker {
         if left_literal && !right_literal {
             let right_ty = self.check_expr(right, expected);
             let operand = self.deref_primitive_operand(right_ty.clone());
-            let hint = if self.numeric_type(&operand).is_some() {
+            let hint = if self.numeric_type(&operand).is_some()
+                && Self::literal_can_adopt(left, &operand)
+            {
                 Some(&operand)
             } else {
                 expected
@@ -8302,7 +8450,12 @@ impl TypeChecker {
             }
             BitwiseAnd | BitwiseOr | BitwiseXor | LeftShift | RightShift => {
                 if self.is_integer_type(left) && self.is_integer_type(right) {
-                    return Some(left.clone());
+                    // A shift keeps its left type; the others need a
+                    // lossless common type, as in a concrete body (#214).
+                    if matches!(op, LeftShift | RightShift) {
+                        return Some(left.clone());
+                    }
+                    return self.common_numeric_type(left, right);
                 }
                 self.operator_overload_probe(left, right, op, span)
             }

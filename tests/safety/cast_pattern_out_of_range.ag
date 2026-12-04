@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: integer pattern 4294967297 does not fit the scrutinee type i32
+//
+// A truncated pattern would match 1 and pick the wrong arm (#214).
+i32 main() {
+    i32 value = 1;
+    return match value { 4294967297: 10, _: 20 };
+}

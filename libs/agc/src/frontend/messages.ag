@@ -1050,3 +1050,48 @@ String bound_call_unmet(str type_name, str missing, str alias, str callee, str p
     }
     return move text;
 }
+
+/// Diagnostic text: "mixed numeric operands {} and {}: neither converts to
+/// the other without loss, convert one explicitly with a `(T)value` cast"
+/// (#214). Returns an owned string.
+String mixed_numeric_operands(str left, str right) {
+    return @format("mixed numeric operands {} and {}: neither converts to the other without loss, convert one explicitly with a `(T)value` cast", left, right);
+}
+
+/// Note appended to a type mismatch: "; implicit conversion from {} to {}
+/// is not allowed because {}, write `({})value`" (#214). Returns an owned
+/// string.
+String lossy_conversion_note(str from, str to, str reason) {
+    return @format("; implicit conversion from {} to {} is not allowed because {}, write `({})value`", from, to, reason, to);
+}
+
+/// Note appended to a type mismatch between a unit enum and an integer:
+/// "; enums and integers convert only explicitly, write `({})value`" (#214).
+/// Returns an owned string.
+String enum_integer_conversion_note(str to) {
+    return @format("; enums and integers convert only explicitly, write `({})value`", to);
+}
+
+/// Diagnostic text: "integer literal {}{} does not fit in type {}", or "is
+/// not exactly representable in {}" for a float target (#214). Returns an
+/// owned string.
+String integer_literal_out_of_range(bool negated, str text, str type_name, bool float_target) {
+    str sign = negated ? "-" : "";
+    if (float_target) {
+        return @format("integer literal {}{} is not exactly representable in {}", sign, text, type_name);
+    }
+    return @format("integer literal {}{} does not fit in type {}", sign, text, type_name);
+}
+
+/// Diagnostic text: "constant expression evaluates to {}, which does not
+/// fit in type {}" (#214). Returns an owned string.
+String constant_does_not_fit(i128 value, str type_name) {
+    return @format("constant expression evaluates to {}, which does not fit in type {}", value, type_name);
+}
+
+/// Diagnostic text: "integer pattern {}{} does not fit the scrutinee type
+/// {}" (#214). Returns an owned string.
+String pattern_does_not_fit(bool negated, str text, str type_name) {
+    str sign = negated ? "-" : "";
+    return @format("integer pattern {}{} does not fit the scrutinee type {}", sign, text, type_name);
+}

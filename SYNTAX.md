@@ -964,8 +964,17 @@ i64 bits = (i64)flag;     // explicit: a bool is 1 or 0 only through a cast
 Integer literals, and literal-only expressions such as `-1` or `1 << 4`,
 take the type the context expects when their value fits it: `u8 b = 200`,
 `f64 x = 2` and `b + 1` (the literal takes `b`'s type) need no cast, while
-`u8 b = 300` is an error. `@size(T)` and `@align(T)` behave the same way and
-are `i64` without a context.
+`u8 b = 300` is an error. The check covers every place a literal takes its
+type: declarations, assignments, returns, call arguments (`take_byte(1 << 8)`
+is an error for a `u8` parameter), the other operand of an operator
+(`b == 256`), ternary branches and integer `match` patterns. A literal-only
+expression is checked as a whole, so `u8 n = 200 + 100` is an error although
+each operand fits. A float takes an integer literal only when it holds it
+exactly (`f32 x = 16777217` is an error, `f32 x = 33554432` is 2^25 and
+fits). A fractional literal never takes an integer type: with an `i32 x`,
+`x + 0.5` is `f64`. `@size(T)` and `@align(T)` are `i64` without a context
+and take an integer type of 32 bits or more from it; a narrower one needs a
+cast (`(u8)@size(T)`), since the layout may only be known later.
 
 Arithmetic, bitwise and comparison operators on two different numeric types
 use the type both operands widen to without loss (`i32 + i64` is `i64`). When

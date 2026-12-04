@@ -651,7 +651,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { peel_primitive_reference(self.resolve_argument_type(left)) }
+                } else {
+                    let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
+                    mixed_float_result(expr, left_ty)
+                }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2142,7 +2145,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { peel_primitive_reference(self.resolve_receiver_type(left)) }
+                } else {
+                    let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
+                    mixed_float_result(expr, left_ty)
+                }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2476,4 +2482,34 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
         return Some((*reference.inner).clone());
     }
     Some(ty)
+}
+
+/// The type of `int op float` arithmetic is the float (#214); the left
+/// operand alone would name the integer. Uses the checker's recorded type
+/// only for that case, so other operators keep their existing resolution.
+fn mixed_float_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Option<ast::Type> {
+    let is_float = |ty: &ast::Type| {
+        matches!(
+            ty.kind.as_ref(),
+            ast::TypeKind::Primitive(
+                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
+            )
+        )
+    };
+    let is_int = |ty: &ast::Type| {
+        use ast::PrimitiveType as P;
+        matches!(
+            ty.kind.as_ref(),
+            ast::TypeKind::Primitive(
+                P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128
+            )
+        )
+    };
+    if let Some(recorded) = expr.ty.get()
+        && is_float(&recorded)
+        && left_ty.as_ref().is_some_and(is_int)
+    {
+        return Some(recorded);
+    }
+    left_ty
 }

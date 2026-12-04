@@ -224,23 +224,17 @@ void typecheck_push_conversion_hint(String* message, SyntaxNode* root, TypeTable
     bool expected_scalar = type_is_numeric_or_char(expected) || expected == TYPE_BOOL;
     if ((actual_enum || expected_enum) && (actual_enum || actual_scalar)
         && (expected_enum || expected_scalar) && actual != expected) {
-        message.push_str("; enums and integers convert only explicitly, write `(");
-        message.push_str(types.type_name(expected));
-        message.push_str(")value`");
+        String note = enum_integer_conversion_note(types.type_name(expected));
+        message.push_str(note.to_str());
+        note.drop();
         return;
     }
     if (!actual_scalar || !expected_scalar) { return; }
     str reason = scalar_conversion_loss(actual, expected);
     if (reason == (str)0) { return; }
-    message.push_str("; implicit conversion from ");
-    message.push_str(types.type_name(actual));
-    message.push_str(" to ");
-    message.push_str(types.type_name(expected));
-    message.push_str(" is not allowed because ");
-    message.push_str(reason);
-    message.push_str(", write `(");
-    message.push_str(types.type_name(expected));
-    message.push_str(")value`");
+    String note = lossy_conversion_note(types.type_name(actual), types.type_name(expected), reason);
+    message.push_str(note.to_str());
+    note.drop();
 }
 
 /// Parses a literal index in any integer radix; returns -1 when malformed.
@@ -775,14 +769,37 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     expected = types.resolve_subst(expected);
     AstExpr* expr = pool.get_expr(expr_id);
     bool negated = false;
-    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus) {
+    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus
+        && pool.get_expr(expr.inner0).kind == ExprKind.Literal) {
         negated = true;
         expr = pool.get_expr(expr.inner0);
     }
-    if (expr.kind != ExprKind.Literal || !type_is_integer(expr.inferred_type)) { return; }
+    if (expr.kind == ExprKind.SizeOf || expr.kind == ExprKind.AlignOf) {
+        // Their value is not known while checking (a generic layout resolves
+        // later), so they take only integer types of 32 bits or more, as in
+        // stage0; a narrower one needs a cast (#214).
+        if (type_is_numeric_or_char(expected) && expected != TYPE_I64
+            && (expected == TYPE_CHAR || scalar_integer_bits(expected) < 32)) {
+            String message = String.from_str("type mismatch: expected ");
+            message.push_str(types.type_name(expected));
+            message.push_str(", found i64");
+            String note = lossy_conversion_note("i64", types.type_name(expected),
+                scalar_conversion_loss(TYPE_I64, expected));
+            message.push_str(note.to_str());
+            note.drop();
+            diagnostics.error(expr.span, move message);
+            *ok = false;
+        }
+        return;
+    }
+    if (expr.kind != ExprKind.Literal) {
+        typecheck_constant_range(pool, symbols, types, expr_id, expected, diagnostics, ok);
+        return;
+    }
+    if (!type_is_integer(expr.inferred_type)) { return; }
     u128 magnitude = (u128)0;
-    if (!typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude)) { return; }
-    bool fits = true;
+    bool parsed = typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude);
+    bool fits = parsed;
     i64 bits = scalar_integer_bits(expected);
     i64 mantissa = scalar_float_mantissa(expected);
     if (expected == TYPE_CHAR) {
@@ -794,17 +811,171 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
         u128 limit = (u128)1 << (u128)(bits - 1);
         fits = negated ? magnitude <= limit : magnitude < limit;
     } else if (mantissa > 0) {
-        fits = magnitude <= ((u128)1 << (u128)mantissa);
+        fits = typecheck_magnitude_fits_mantissa(magnitude, mantissa);
     } else {
         return;
     }
+    if (!parsed) { fits = false; }
     if (fits) { return; }
-    String message = String.from_str("integer literal ");
-    if (negated) { message.push_str("-"); }
-    message.push_str(symbols.names.get(expr.inner0));
-    message.push_str(mantissa > 0 ? " is not exactly representable in " : " does not fit in type ");
-    message.push_str(types.type_name(expected));
-    diagnostics.error(pool.get_expr(expr_id).span, move message);
+    diagnostics.error(pool.get_expr(expr_id).span, integer_literal_out_of_range(
+        negated, symbols.names.get(expr.inner0), types.type_name(expected), mantissa > 0));
+    *ok = false;
+}
+
+/// Reports an integer literal pattern that does not fit integer scrutinee
+/// type `scrutinee`: a truncated compare would pick the wrong arm (#214).
+void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* types,
+                             u32 literal_id, u32 scrutinee, Span span,
+                             DiagnosticBag* diagnostics, bool* ok) {
+    if (literal_id == 0) { return; }
+    scrutinee = types.resolve_subst(scrutinee);
+    i64 bits = scalar_integer_bits(scrutinee);
+    if (bits == 0 || scrutinee == TYPE_CHAR) { return; }
+    AstExpr* expr = pool.get_expr(literal_id);
+    bool negated = false;
+    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus) {
+        negated = true;
+        expr = pool.get_expr(expr.inner0);
+    }
+    if (expr.kind != ExprKind.Literal) { return; }
+    str text = symbols.names.get(expr.inner0);
+    u128 magnitude = (u128)0;
+    // Char, string and float patterns are not integer text.
+    if (!typecheck_parse_int_literal(text, &magnitude)) { return; }
+    bool fits = true;
+    if (type_is_unsigned_integer(scrutinee)) {
+        fits = (!negated || magnitude == (u128)0)
+            && (bits == 128 || magnitude < ((u128)1 << (u128)bits));
+    } else {
+        u128 limit = (u128)1 << (u128)(bits - 1);
+        fits = negated ? magnitude <= limit : magnitude < limit;
+    }
+    if (fits) { return; }
+    diagnostics.error(span, pattern_does_not_fit(negated, text, types.type_name(scrutinee)));
+    *ok = false;
+}
+
+/// True when an integer magnitude is exactly representable with a
+/// `mantissa`-bit significand: trailing zero bits go to the exponent, so 2^25
+/// fits f32 while 2^24 + 1 does not (#214).
+bool typecheck_magnitude_fits_mantissa(u128 magnitude, i64 mantissa) {
+    if (magnitude == (u128)0) { return true; }
+    while ((magnitude & (u128)1) == (u128)0) { magnitude = magnitude >> (u128)1; }
+    i64 bits = 0;
+    while (magnitude != (u128)0) {
+        magnitude = magnitude >> (u128)1;
+        bits += 1;
+    }
+    return bits <= mantissa;
+}
+
+/// Bound on the operands `typecheck_constant_value` folds, so i128
+/// arithmetic on them cannot overflow.
+i128 typecheck_constant_limit() {
+    return (i128)1 << (i128)62;
+}
+
+/// Folds a literal-only integer expression (`200 + 100`, `-(1 << 8)`) into
+/// `out`. False when it is not one, or an operand is too large to fold.
+bool typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, i128* out) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    i128 limit = typecheck_constant_limit();
+    if (expr.kind == ExprKind.Literal) {
+        if (!type_is_integer(expr.inferred_type)) { return false; }
+        u128 magnitude = (u128)0;
+        if (!typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude)
+            || magnitude > (u128)limit) {
+            return false;
+        }
+        *out = (i128)magnitude;
+        return true;
+    }
+    if (expr.kind == ExprKind.Unary) {
+        i128 inner = (i128)0;
+        if (!typecheck_constant_value(pool, symbols, expr.inner0, &inner)) { return false; }
+        if (expr.aux == (u32)TokenKind.Minus) { *out = -inner; return true; }
+        if (expr.aux == (u32)TokenKind.Plus) { *out = inner; return true; }
+        return false;
+    }
+    if (expr.kind != ExprKind.Binary) { return false; }
+    i128 l = (i128)0;
+    i128 r = (i128)0;
+    if (!typecheck_constant_value(pool, symbols, expr.inner0, &l)
+        || !typecheck_constant_value(pool, symbols, expr.inner1, &r)) {
+        return false;
+    }
+    if (l > limit || l < -limit || r > limit || r < -limit) { return false; }
+    u32 op = expr.aux;
+    if (op == (u32)TokenKind.Plus) { *out = l + r; return true; }
+    if (op == (u32)TokenKind.Minus) { *out = l - r; return true; }
+    if (op == (u32)TokenKind.Star) { *out = l * r; return true; }
+    if (op == (u32)TokenKind.Slash || op == (u32)TokenKind.Percent) {
+        if (r == (i128)0) { return false; }
+        *out = op == (u32)TokenKind.Slash ? l / r : l % r;
+        return true;
+    }
+    if (op == (u32)TokenKind.LeftShift) {
+        if (r < (i128)0 || r > (i128)64) { return false; }
+        *out = l << r;
+        return true;
+    }
+    if (op == (u32)TokenKind.RightShift) {
+        if (r < (i128)0 || r > (i128)127) { return false; }
+        *out = l >> r;
+        return true;
+    }
+    if (op == (u32)TokenKind.BitwiseAnd) { *out = l & r; return true; }
+    if (op == (u32)TokenKind.BitwiseOr) { *out = l | r; return true; }
+    if (op == (u32)TokenKind.BitwiseXor) { *out = l ^ r; return true; }
+    return false;
+}
+
+/// True when the folded integer `value` converts to `expected` without loss.
+bool typecheck_constant_fits(u32 expected, i128 value) {
+    i64 bits = scalar_integer_bits(expected);
+    i64 mantissa = scalar_float_mantissa(expected);
+    if (expected == TYPE_CHAR) {
+        return value >= (i128)0 && value <= (i128)0x10FFFF
+            && (value < (i128)0xD800 || value > (i128)0xDFFF);
+    }
+    if (bits > 0 && type_is_unsigned_integer(expected)) {
+        return value >= (i128)0 && (bits >= 64 || value < ((i128)1 << (i128)bits));
+    }
+    if (bits > 0) {
+        if (bits >= 64) { return true; }
+        i128 limit = (i128)1 << (i128)(bits - 1);
+        return value >= -limit && value < limit;
+    }
+    if (mantissa > 0) {
+        u128 magnitude = value < (i128)0 ? (u128)(-value) : (u128)value;
+        return typecheck_magnitude_fits_mantissa(magnitude, mantissa);
+    }
+    return true;
+}
+
+/// Range-checks a compound literal-only expression (`200 + 100`) and each
+/// compound operand inside it against `expected`, the type it computes in,
+/// so a value that would wrap is an error (#214).
+void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* types,
+                              u32 expr_id, u32 expected, DiagnosticBag* diagnostics, bool* ok) {
+    if (!expr_is_literal(pool, expr_id)) { return; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Binary && typecheck_is_arithmetic_operator(expr.aux)) {
+        bool before = *ok;
+        typecheck_literal_range(pool, symbols, types, expr.inner0, expected, diagnostics, ok);
+        if (expr.aux != (u32)TokenKind.LeftShift && expr.aux != (u32)TokenKind.RightShift) {
+            typecheck_literal_range(pool, symbols, types, expr.inner1, expected, diagnostics, ok);
+        }
+        if (before && !*ok) { return; }
+    } else if (expr.kind != ExprKind.Unary) {
+        return;
+    }
+    if (!type_is_numeric_or_char(expected)) { return; }
+    i128 value = (i128)0;
+    if (!typecheck_constant_value(pool, symbols, expr_id, &value)) { return; }
+    if (typecheck_constant_fits(expected, value)) { return; }
+    diagnostics.error(expr.span, constant_does_not_fit(value, types.type_name(expected)));
     *ok = false;
 }
 
@@ -869,7 +1040,8 @@ u32 numeric_rank(u32 id) {
 /// Returns the wider of two numeric types by rank, or the known one.
 u32 common_numeric_type(u32 left, u32 right) {
     if (left == right) { return left; }
-    if (type_is_numeric(left) && type_is_numeric(right)) {
+    // `char` takes part so `b == c` and `c == b` meet at the same type.
+    if (type_is_numeric_or_char(left) && type_is_numeric_or_char(right)) {
         return numeric_rank(left) >= numeric_rank(right) ? left : right;
     }
     return left != TYPE_UNKNOWN ? left : right;
@@ -890,13 +1062,19 @@ void typecheck_adopt_operand_type(AstPool* pool, u32 literal_id, u32 other) {
     }
 }
 
+/// True unless a float literal of type `literal` would take the integer
+/// type `other` (#214).
+bool typecheck_literal_can_adopt(u32 literal, u32 other) {
+    return !type_is_float(literal) || type_is_float(other);
+}
+
 /// The type of numeric binary expression `lhs op rhs` (#214). A literal
 /// operand takes the other operand's type. Mixed operands meet only at a
 /// type both widen to without loss: `i32 + i64` is `i64`, while `i32 + u32`
 /// and `i64 * f64` are errors that ask for a cast. A shift has its left
 /// operand's type.
-u32 typecheck_binary_numeric_type(AstPool* pool, TypeTable* types, Span span, u32 op,
-                                  u32 lhs_id, u32 rhs_id, u32 lhs, u32 rhs,
+u32 typecheck_binary_numeric_type(AstPool* pool, SymbolTable* symbols, TypeTable* types,
+                                  Span span, u32 op, u32 lhs_id, u32 rhs_id, u32 lhs, u32 rhs,
                                   DiagnosticBag* diagnostics, bool* ok) {
     if (!type_is_numeric_or_char(lhs) || !type_is_numeric_or_char(rhs)) {
         return common_numeric_type(lhs, rhs);
@@ -909,12 +1087,18 @@ u32 typecheck_binary_numeric_type(AstPool* pool, TypeTable* types, Span span, u3
         if (rhs_literal) { typecheck_adopt_operand_type(pool, rhs_id, lhs); }
         return lhs;
     }
-    if (rhs_literal && !lhs_literal) {
+    // A fractional literal never becomes an integer: `x + 0.5` with an i32
+    // `x` meets at f64 below, it is not `x + 0`.
+    if (rhs_literal && !lhs_literal && typecheck_literal_can_adopt(rhs, lhs)) {
         typecheck_adopt_operand_type(pool, rhs_id, lhs);
+        // The literal now computes in `lhs`: `b == 256` with a u8 `b` would
+        // compare a truncated value.
+        typecheck_literal_range(pool, symbols, types, rhs_id, lhs, diagnostics, ok);
         return lhs;
     }
-    if (lhs_literal && !rhs_literal) {
+    if (lhs_literal && !rhs_literal && typecheck_literal_can_adopt(lhs, rhs)) {
         typecheck_adopt_operand_type(pool, lhs_id, rhs);
+        typecheck_literal_range(pool, symbols, types, lhs_id, rhs, diagnostics, ok);
         return rhs;
     }
     u32 common = common_numeric_type(lhs, rhs);
@@ -922,13 +1106,7 @@ u32 typecheck_binary_numeric_type(AstPool* pool, TypeTable* types, Span span, u3
             && scalar_conversion_is_lossless(rhs, common)) {
         return common;
     }
-    String message = String.from_str("mixed numeric operands ");
-    message.push_str(types.type_name(lhs));
-    message.push_str(" and ");
-    message.push_str(types.type_name(rhs));
-    message.push_str(": neither converts to the other without loss, "
-                     "convert one explicitly with a `(T)value` cast");
-    diagnostics.error(span, move message);
+    diagnostics.error(span, mixed_numeric_operands(types.type_name(lhs), types.type_name(rhs)));
     *ok = false;
     // Already reported: the unknown type suppresses follow-on mismatches.
     return TYPE_UNKNOWN;
@@ -4255,12 +4433,12 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             // a lossless common type, so `-1 < u` is never a C-style
             // unsigned comparison (#214).
             if (op != (u32)TokenKind.And && op != (u32)TokenKind.Or) {
-                typecheck_binary_numeric_type(pool, types, expr.span, op, lhs_id, rhs_id,
+                typecheck_binary_numeric_type(pool, symbols, types, expr.span, op, lhs_id, rhs_id,
                                               lhs, rhs, diagnostics, ok);
             }
             inferred = TYPE_BOOL;
         } else {
-            inferred = typecheck_binary_numeric_type(pool, types, expr.span, op, lhs_id, rhs_id,
+            inferred = typecheck_binary_numeric_type(pool, symbols, types, expr.span, op, lhs_id, rhs_id,
                                                      lhs, rhs, diagnostics, ok);
         }
     } else if (expr.kind == ExprKind.Block) {
@@ -4311,10 +4489,12 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         } else if (inferred == TYPE_UNKNOWN && then_literal && type_is_numeric_or_char(else_type)
                    && types_match_value(types, else_type, then_type, true)) {
             typecheck_adopt_operand_type(pool, expr.inner1, else_type);
+            typecheck_literal_range(pool, symbols, types, expr.inner1, else_type, diagnostics, ok);
             inferred = else_type;
         } else if (inferred == TYPE_UNKNOWN && else_literal && type_is_numeric_or_char(then_type)
                    && types_match_value(types, then_type, else_type, true)) {
             typecheck_adopt_operand_type(pool, expr.aux, then_type);
+            typecheck_literal_range(pool, symbols, types, expr.aux, then_type, diagnostics, ok);
             inferred = then_type;
         }
         if (inferred == TYPE_UNKNOWN) {
@@ -4472,6 +4652,9 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     String message = String.from_str("type mismatch: literal pattern on enum scrutinee");
                     diagnostics.error(arm.span, move message);
                     *ok = false;
+                } else {
+                    typecheck_pattern_range(pool, symbols, types, arm.literal_id, scrut_type,
+                                            arm.span, diagnostics, ok);
                 }
             }
             i64 locked_mark = pool.locked_bindings.len();
@@ -4573,6 +4756,10 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 u32 actual_type = infer_expr(pool, types, symbols, root, env, arg_id, diagnostics, ok);
                 actual_type = typecheck_adopt_literal_target(pool, types, symbols, root, arg_id,
                     actual_type, parameter_type, diagnostics, ok);
+                // A literal argument must fit its parameter: `f(300)` for a
+                // u8 parameter is an error, not 44 (#214).
+                typecheck_literal_range(pool, symbols, types, arg_id, parameter_type,
+                                        diagnostics, ok);
                 typecheck_char_pointer_argument(types, parameter_type, actual_type,
                     pool.get_expr(arg_id).span, diagnostics, ok);
                 if (parameter_kind == TypeKind.Pointer) { pool.mutable_borrows.set((i64)arg_id); }
@@ -4740,6 +4927,8 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                         u32 arg_expr_id = pool.args.get((i64)expr.inner1 + i);
                         u32 actual_arg_type = typecheck_adopt_literal_target(pool, types,
                             symbols, root, arg_expr_id, arg_types.get(i), expected_arg_type, diagnostics, ok);
+                        typecheck_literal_range(pool, symbols, types, arg_expr_id,
+                                                expected_arg_type, diagnostics, ok);
                         typecheck_char_pointer_argument(types, expected_arg_type, actual_arg_type,
                             pool.get_expr(arg_expr_id).span, diagnostics, ok);
                         TypeEntry* expected_entry = types.get(expected_arg_type);
@@ -5017,6 +5206,8 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     expr.inner1, static_method, parameter_index, (bool*)0);
                 u32 arg_type = typecheck_adopt_literal_target(pool, types, symbols, root,
                     arg_id, pool.get_expr(arg_id).inferred_type, expected_arg_type, diagnostics, ok);
+                typecheck_literal_range(pool, symbols, types, arg_id, expected_arg_type,
+                                        diagnostics, ok);
                 typecheck_char_pointer_argument(types, expected_arg_type, arg_type,
                     pool.get_expr(arg_id).span, diagnostics, ok);
                 AstExpr* argument = pool.get_expr(arg_id);

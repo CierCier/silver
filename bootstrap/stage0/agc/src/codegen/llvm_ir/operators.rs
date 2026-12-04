@@ -730,6 +730,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 )?
                                 .as_basic_value_enum();
                         }
+                    } else if lhs.get_type().is_int_type() && rhs.get_type().is_float_type() {
+                        // Integer with float (`x + 0.5`): the checker typed
+                        // the result as the float, so convert the integer
+                        // side instead of truncating the float (#214).
+                        let unsigned = self.expression_is_unsigned(left);
+                        lhs = self.int_operand_to_float(lhs, rhs.get_type(), unsigned, &left.span)?;
+                    } else if lhs.get_type().is_float_type() && rhs.get_type().is_int_type() {
+                        let unsigned = self.expression_is_unsigned(right);
+                        rhs = self.int_operand_to_float(rhs, lhs.get_type(), unsigned, &right.span)?;
+                    } else if lhs.get_type().is_float_type()
+                        && rhs.get_type().is_float_type()
+                        && lhs.get_type().into_float_type().get_bit_width()
+                            < rhs.get_type().into_float_type().get_bit_width()
+                    {
+                        // Float widening (f32 with f64) goes to the wider one.
+                        lhs = self.cast_value_to_basic_type(lhs, rhs.get_type(), &left.span)?;
                     } else {
                         rhs = self.cast_value_to_basic_type(rhs, lhs.get_type(), &right.span)?;
                     }
@@ -738,6 +754,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_binary_values(&lhs, operator, &rhs, whole_expr, is_unsigned)
             }
         }
+    }
+
+    /// Converts an integer operand to the float type of the other operand,
+    /// honouring its signedness (`u32 + 0.5` must not read a large value as
+    /// negative).
+    fn int_operand_to_float(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        float_ty: BasicTypeEnum<'ctx>,
+        unsigned: bool,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let int_val = value.into_int_value();
+        if unsigned && int_val.get_type().get_bit_width() < 128 {
+            return self
+                .builder
+                .build_unsigned_int_to_float(int_val, float_ty.into_float_type(), "cast.u2f")
+                .map(|v| v.as_basic_value_enum())
+                .map_err(|e| CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span));
+        }
+        self.cast_value_to_basic_type(value, float_ty, span)
     }
 
     /// `*operand` when `operand` is a reference to a number, `char` or `bool`,
