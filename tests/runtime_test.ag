@@ -106,7 +106,7 @@ i32 main() {
     {
         LifetimeDispatchHolder holder;
         holder.value = 47;
-        i64 index = 0;
+        i16 index = 0;
         &i64 borrowed = holder.borrowed_value(index);
         assert_eq_i64(47, *borrowed,
             "converted method call keeps a live receiver borrow");

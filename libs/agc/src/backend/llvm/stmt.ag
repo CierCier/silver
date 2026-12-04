@@ -149,7 +149,7 @@ void llvm_emit_compound_assignment(LlvmContext* ctx, u32 stmt_id) {
     if (captured_target == 0) {
         ctx.note_unresolved("compound-target", "expression");
     } else {
-        u32 value_id = ctx.pool.add_binary(binary.aux, captured_target, binary.inner1, binary.span);
+        u32 value_id = ctx.pool.add_binary((TokenKind)binary.aux, captured_target, binary.inner1, binary.span);
         ctx.pool.get_expr(value_id).inferred_type = target_type;
         u32 assignment = ctx.pool.add_stmt_assign(captured_target, value_id, statement.span);
         llvm_emit_stmt(ctx, assignment);

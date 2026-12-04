@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: implicit conversion from f64 to i64 is not allowed because a float to integer conversion truncates the fraction
+//
+// Passing an f64 where an i64 is expected would drop the fraction (#214).
+i64 whole(f64 value) {
+    i64 result = value;
+    return result;
+}
+
+i32 main() { return (i32)whole(1.5); }

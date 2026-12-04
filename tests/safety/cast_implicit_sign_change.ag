@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: implicit conversion from i32 to u32 is not allowed because a negative value changes sign
+//
+// A negative i32 has no u32 value, so the conversion needs a cast (#214).
+u32 to_unsigned(i32 value) {
+    return value;
+}
+
+i32 main() { return (i32)to_unsigned(1); }

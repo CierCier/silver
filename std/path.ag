@@ -241,8 +241,8 @@ String percent_encode_path(str text) {
 
 /// Returns the uppercase hex digit for `v` in 0..15.
 u8 hex_upper(i32 v) {
-    if (v < 10) { return (u8)((u32)48 + v); }
-    return (u8)((u32)65 + v - 10);
+    if (v < 10) { return (u8)(48 + v); }
+    return (u8)(65 + v - 10);
 }
 
 /// Convert a file:// URI to a plain path. Returns None for non-file schemes

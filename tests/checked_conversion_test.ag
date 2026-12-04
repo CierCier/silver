@@ -23,7 +23,8 @@ impl<T{TryFrom<i128>}> Converter<T> {
     i64 describe_text<U{Describes<String>}>(&self, &U value) { return value.describe(); }
 }
 
-// Unit enums and integers convert implicitly through the enum's tag.
+// Unit enums and integers convert through the enum's tag, only with an
+// explicit cast (#214).
 enum Ordinal { First; Second; Third; }
 enum Offset { Minus = -2; Plus = 2; }
 struct OrdinalBox { Ordinal ordinal; }
@@ -38,10 +39,10 @@ struct Window { Extent extent; u8 depth; }
 impl OrdinalBox {
     void set(*self, Ordinal ordinal) { self.ordinal = ordinal; }
 }
-i64 ordinal_code(Ordinal ordinal) { return ordinal; }
+i64 ordinal_code(Ordinal ordinal) { return (i64)ordinal; }
 i64 widen(i64 value) { return value; }
-Ordinal ordinal_from(i64 raw) { return raw; }
-i64 offset_code(Offset offset) { return offset; }
+Ordinal ordinal_from(i64 raw) { return (Ordinal)raw; }
+i64 offset_code(Offset offset) { return (i64)offset; }
 
 // Global initializers are constants in positional, struct-element, and
 // designated forms, each converted to the declared type.
@@ -95,16 +96,16 @@ i32 main() {
     assert_true(invalid.is_err(), "codepoint overflow rejected");
 
     u32 raw = 2;
-    assert_eq_i64(2, ordinal_code(raw), "integer argument becomes a unit enum tag");
-    assert_eq_i64(2, widen(Ordinal.Third), "unit enum argument becomes an integer");
+    assert_eq_i64(2, ordinal_code((Ordinal)raw), "integer argument becomes a unit enum tag");
+    assert_eq_i64(2, widen((i64)Ordinal.Third), "unit enum argument becomes an integer");
     assert_eq_i64(1, (i64)ordinal_from(1), "returned integer becomes a unit enum");
     OrdinalBox box = { .ordinal = Ordinal.First };
     i8 two = 2;
-    box.set(two);
+    box.set((Ordinal)two);
     assert_eq_i64(2, (i64)box.ordinal, "method argument becomes a unit enum tag");
     i8 minus = -2;
-    assert_eq_i64(-2, offset_code(minus), "negative integer keeps its sign as a tag");
-    assert_eq_i64(-2, widen(Offset.Minus), "negative tag widens with its sign");
+    assert_eq_i64(-2, offset_code((Offset)minus), "negative integer keeps its sign as a tag");
+    assert_eq_i64(-2, widen((i64)Offset.Minus), "negative tag widens with its sign");
 
     Window window = { { 3, 4 }, 1 };
     assert_eq_i64(3, window.extent.start, "positional initializer fills fields in order");

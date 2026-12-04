@@ -940,7 +940,7 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
         return TYPE_I64;
     }
     if (expr.kind == ExprKind.AlignOf) {
-        return TYPE_U64;
+        return TYPE_I64;
     }
     if (expr.kind == ExprKind.Hash) {
         return TYPE_I64;
@@ -1180,7 +1180,7 @@ bool llvm_place_has_computed_array_index(LlvmContext* ctx, u32 expr_id) {
         if (expr.kind == ExprKind.Index) {
             u32 base_type = ctx.types.resolve_subst(llvm_expr_type(ctx, expr.inner0));
             if (base_type == TYPE_UNKNOWN || base_type == 0) { return false; }
-            u32 base_kind = ctx.types.get(base_type).kind;
+            u32 base_kind = (u32)ctx.types.get(base_type).kind;
             if (base_kind == TypeKind.Array) {
                 if (ctx.pool.get_expr(expr.inner1).kind != ExprKind.Literal) { return true; }
             } else if (base_kind != TypeKind.Tuple) {
@@ -4767,6 +4767,11 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 } else {
                     rhs = LLVMBuildSIToFP(ctx.builder, rhs, LLVMTypeOf(lhs), "sitofp_r");
                 }
+            } else if (l_kind == (u32)2 && r_kind == (u32)3) {
+                // `f32 + f64` widens the f32 operand (#214).
+                lhs = LLVMBuildFPExt(ctx.builder, lhs, LLVMTypeOf(rhs), "fpext_l");
+            } else if (l_kind == (u32)3 && r_kind == (u32)2) {
+                rhs = LLVMBuildFPExt(ctx.builder, rhs, LLVMTypeOf(lhs), "fpext_r");
             }
             if (op == (u32)TokenKind.Plus) { return LLVMBuildFAdd(ctx.builder, lhs, rhs, "fadd"); }
             if (op == (u32)TokenKind.Minus) { return LLVMBuildFSub(ctx.builder, lhs, rhs, "fsub"); }
@@ -6251,6 +6256,12 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 return LLVMBuildFPToUI(ctx.builder, val, to_llvm_type, "fptoui");
             }
             return LLVMBuildFPToSI(ctx.builder, val, to_llvm_type, "fptosi");
+        }
+        // An integer becomes a unit enum's tag, extended by its own sign:
+        // `(Offset)minus` with an `i8` -2 is the tag -2, not 254.
+        if (v_kind == (u32)8 && t_kind == (u32)10) {
+            return llvm_convert_unit_enum(ctx, val, to_llvm_type,
+                                          llvm_type_is_signed(ctx.types, from_type));
         }
         if (v_kind == (u32)10 && t_kind == (u32)8) {
             LLVMOpaqueValue* tag_val = LLVMBuildExtractValue(ctx.builder, val, 0, "enum_tag");

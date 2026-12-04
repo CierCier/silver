@@ -403,7 +403,7 @@ i32 main() {
         DropSpy value;
         value.val = 42;
         values.push(move value);
-        let take = () => [values, 7];
+        let take = () => [values, (i32)7];
         let [received, tag] = take();
         assert_eq_i64(1, received.len(), "lambda tuple retains its element");
         assert_eq_i32(7, tag, "lambda tuple retains its tag");

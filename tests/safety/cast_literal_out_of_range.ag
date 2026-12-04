@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: integer literal 300 does not fit in type u8
+//
+// A literal takes the type the context expects, but only when its value
+// fits: 300 would wrap to 44 in a u8 (#214).
+i32 main() {
+    u8 byte = 300;
+    return (i32)byte;
+}

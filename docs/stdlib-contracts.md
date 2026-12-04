@@ -80,12 +80,12 @@ i32 main() {
 
 This is an integer conversion API. It does not promise checked floating-point
 conversion or accept the whole `u128` range. Convert an integer source to `i128`
-before calling it. Floating-point arguments can undergo the language's ordinary
-implicit conversion before the method runs, losing information already.
+before calling it. A floating-point argument needs an explicit `(i128)` cast,
+which truncates before the method runs.
 
-The current language permits implicit conversions among numeric and boolean
-primitives, including narrowing. Assignment, arguments, and returns can trigger
-them. User-declared `cast` implementations also participate in implicit
+Implicit numeric conversions are lossless only (#214): narrowing, sign changes,
+float to integer, and conversions to or from `bool` need an explicit cast.
+User-declared `cast` implementations also participate in implicit
 conversion. `(T)value` requests an explicit cast, without an overflow result.
 `TryFrom` is a separate opt-in contract and never runs implicitly.
 Calls and trait bounds inside ordinary casts are still validated.

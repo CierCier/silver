@@ -24,8 +24,9 @@ const i32 WIDENED_SUM = NARROW_TERM + WIDE_BASE;
 const bool LITERALS_EQUAL = (1 + 1) == 2;
 const i32 MINUS_ONE = -1;
 const u32 PLUS_ONE = 1;
-const bool MIXED_SIGN_LESS = MINUS_ONE < PLUS_ONE;
-const bool MIXED_SIGN_GREATER = PLUS_ONE > MINUS_ONE;
+// Mixed signedness compares only through a cast to a common type (#214).
+const bool MIXED_SIGN_LESS = MINUS_ONE < (i64)PLUS_ONE;
+const bool MIXED_SIGN_GREATER = (i64)PLUS_ONE > MINUS_ONE;
 const u8 BYTE_ZERO = 0;
 const bool MIXED_SUM_NEGATIVE = (MINUS_ONE + BYTE_ZERO) < (i32)0;
 const u8 BYTE_MAX = 255;
@@ -53,15 +54,25 @@ i32 main() {
         assert_true(LITERALS_EQUAL, "literal arithmetic inside a comparison");
         i32 minus_one = MINUS_ONE;
         u32 plus_one = PLUS_ONE;
-        assert_true(MIXED_SIGN_LESS == (minus_one < plus_one),
+        assert_true(MIXED_SIGN_LESS == (minus_one < (i64)plus_one),
                     "mixed-sign constant comparison matches runtime");
-        assert_true(MIXED_SIGN_GREATER == (plus_one > minus_one),
+        assert_true(MIXED_SIGN_GREATER == ((i64)plus_one > minus_one),
                     "mixed-sign constant comparison matches runtime (reversed)");
         u8 byte_zero = BYTE_ZERO;
         assert_true(MIXED_SUM_NEGATIVE == ((minus_one + byte_zero) < (i32)0),
                     "mixed-sign constant sum keeps its runtime type");
         assert_eq_i32(0, BYTE_COMPLEMENT, "u8 complement happens before widening");
         assert_eq_i64(128, (i64)HALF_OF_LITERAL, "literal division happens before the u8 cast");
+        // A bool converts to 1 or 0, never -1 (#214).
+        bool truth = minus_one < 0;
+        assert_eq_i64(1, (i64)truth, "true casts to 1");
+        assert_eq_i32(1, (i32)(byte_zero == 0), "a comparison casts to 1");
+        assert_true((f64)truth == 1.0, "true casts to 1.0");
+        // Lossless widening stays implicit; literals take the operand's type.
+        u8 top_byte = 255;
+        u16 widened = top_byte;
+        i32 promoted = widened + 1;
+        assert_eq_i32(256, promoted, "u8 widens through u16 to i32 without sign extension");
     }
 
 

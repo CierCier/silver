@@ -941,6 +941,40 @@ qualified/function type, or an implemented `cast` block when the parser cannot
 disambiguate it. The `cast` declaration form defines a user conversion; it is
 not a prefix cast operator.
 
+#### Implicit conversions
+
+A scalar converts implicitly only when no value can change (#214), as in Zig:
+
+| Implicit | Needs a `(T)value` cast |
+| --- | --- |
+| Widening with the same signedness (`u8` → `u32`, `i16` → `i64`) | Narrowing (`i64` → `i32`) |
+| Unsigned to a strictly wider signed type (`u8` → `i16`, `u32` → `i64`) | Signed to unsigned, or unsigned to the same-width signed type |
+| Integer to a float whose mantissa holds every value (`i32` → `f64`, `u16` → `f32`) | `i64` → `f64`, float to integer |
+| Float widening (`f32` → `f64` → `f80`), real to complex | Float narrowing, complex to real |
+| `u8`/`u16` → `char` | `char` → `u8`, any other integer → `char` |
+|  | Anything to or from `bool`, a unit enum to or from an integer or another enum |
+
+```silver
+u8 byte = 200;
+i32 wide = byte;          // implicit: every u8 fits an i32
+u8 back = (u8)wide;       // explicit: an i32 may not fit a u8
+i64 bits = (i64)flag;     // explicit: a bool is 1 or 0 only through a cast
+```
+
+Integer literals, and literal-only expressions such as `-1` or `1 << 4`,
+take the type the context expects when their value fits it: `u8 b = 200`,
+`f64 x = 2` and `b + 1` (the literal takes `b`'s type) need no cast, while
+`u8 b = 300` is an error. `@size(T)` and `@align(T)` behave the same way and
+are `i64` without a context.
+
+Arithmetic, bitwise and comparison operators on two different numeric types
+use the type both operands widen to without loss (`i32 + i64` is `i64`). When
+there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
+error until one operand is cast, so `-1 < 1u` never becomes an unsigned
+comparison. A shift has its left operand's type.
+A user `cast` block also converts implicitly, in one step: conversions never
+chain.
+
 ### Compile-Time (`comptime`) Expressions
 
 ```silver
@@ -1763,8 +1797,9 @@ invalid Unicode scalars with U+FFFD. `BufWriter.write_u8` writes a raw byte.
 ### Checked conversions and hardware DMA
 
 `std.convert.TryFrom<i128>` provides explicit checked integer narrowing and
-Unicode scalar conversion through `Result`. It does not change the language's
-permissive implicit numeric conversions or ordinary casts.
+Unicode scalar conversion through `Result`. Implicit conversions never narrow
+(see "Implicit conversions"), and an ordinary `(T)value` cast truncates or
+wraps without a check.
 
 On Linux, `std.dma.DmaBuffer` owns a DMA-BUF descriptor, supports explicit
 DMA-heap allocation and fd import, and brackets scoped CPU access with kernel

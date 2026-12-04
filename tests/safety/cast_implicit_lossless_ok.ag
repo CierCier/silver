@@ -1,0 +1,29 @@
+// safety: compile-pass
+//
+// Pairs with the cast_implicit_* cases: conversions that cannot change a
+// value stay implicit (#214). Literals and `@size` take the type the context
+// expects.
+enum Level { Low; High; }
+
+i64 widen(i32 value) { return value; }
+
+i32 main() {
+    u8 byte = 200;
+    u16 half = byte;
+    i32 signed_wide = half;
+    i64 total = widen(signed_wide) + byte;
+    f64 ratio = signed_wide;
+    f32 small = byte;
+    char letter = byte;
+    u8 next = byte + 1;
+    u64 size = @size(i64);
+    i8 negative = -128;
+    f64 two = 2;
+    bool mixed = negative < (i32)half;
+    i64 level = (i64)Level.High;
+    bool flag = true;
+    i64 flag_bits = (i64)flag;
+    if (total + level + flag_bits + (i64)size + (i64)next < 0 || !mixed) { return 1; }
+    if (ratio + small + two < 0.0 || letter == 'x') { return 2; }
+    return 0;
+}

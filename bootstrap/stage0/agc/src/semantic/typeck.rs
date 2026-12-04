@@ -1461,7 +1461,11 @@ impl TypeChecker {
                 if !self.is_assignable(&declared, &init_type)
                     && !self.is_implicitly_castable(&init_type, &declared)
                 {
-                    self.error(msg::type_mismatch(&declared, &init_type), init.span);
+                    self.error(
+                        msg::type_mismatch(&declared, &init_type)
+                            + &self.lossy_conversion_note(&init_type, &declared),
+                        init.span,
+                    );
                 }
             }
 
@@ -1544,7 +1548,11 @@ impl TypeChecker {
                         } else if !self.is_assignable(&expected, &found)
                             && !self.is_implicitly_castable(&found, &expected)
                         {
-                            self.error(msg::return_type_mismatch(&expected, &found), expr.span);
+                            self.error(
+                                msg::return_type_mismatch(&expected, &found)
+                                    + &self.lossy_conversion_note(&found, &expected),
+                                expr.span,
+                            );
                         }
                     }
                     None => {
@@ -1936,9 +1944,9 @@ impl TypeChecker {
                 | ast::BinaryOperator::Multiply
                 | ast::BinaryOperator::Divide
                 | ast::BinaryOperator::Modulo => {
-                    let numeric_expected = expected.filter(|ty| self.is_numeric_type(ty));
-                    let left_ty = self.check_expr(left, numeric_expected);
-                    let right_ty = self.check_expr(right, numeric_expected);
+                    let numeric_expected = expected.filter(|ty| self.is_numeric_type(ty)).cloned();
+                    let (left_ty, right_ty) =
+                        self.check_binary_operands(left, right, numeric_expected.as_ref());
                     let left_ty = self.deref_primitive_operand(left_ty);
                     let right_ty = self.deref_primitive_operand(right_ty);
                     // Pointer arithmetic: p + i, i + p, p - i (str is a byte
@@ -1951,6 +1959,10 @@ impl TypeChecker {
                         && let Some(common) = self.common_numeric_type(&left_ty, &right_ty)
                     {
                         return common;
+                    }
+                    if self.is_numeric_type(&left_ty) && self.is_numeric_type(&right_ty) {
+                        self.error(Self::mixed_operands_message(&left_ty, &right_ty), expr.span);
+                        return Type::Unknown;
                     }
 
                     if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
@@ -1978,8 +1990,7 @@ impl TypeChecker {
                 | ast::BinaryOperator::Greater
                 | ast::BinaryOperator::LessEqual
                 | ast::BinaryOperator::GreaterEqual => {
-                    let left_ty = self.check_expr(left, None);
-                    let right_ty = self.check_expr(right, None);
+                    let (left_ty, right_ty) = self.check_binary_operands(left, right, None);
                     // `==` and `!=` on two references compare addresses.
                     let identity = matches!(
                         operator,
@@ -2006,14 +2017,11 @@ impl TypeChecker {
                         return Type::Primitive(ast::PrimitiveType::Bool);
                     }
                     if self.is_numeric_type(&left_ty) && self.is_numeric_type(&right_ty) {
+                        // Mixed operands need a lossless common type, as in
+                        // arithmetic, so `i32 -1 < u32 1` never silently
+                        // becomes an unsigned comparison (#214).
                         if self.common_numeric_type(&left_ty, &right_ty).is_none() {
-                            self.error(
-                                format!(
-                                    "comparison operands must be compatible, got {} and {}",
-                                    left_ty, right_ty
-                                ),
-                                expr.span,
-                            );
+                            self.error(Self::mixed_operands_message(&left_ty, &right_ty), expr.span);
                         }
                         return Type::Primitive(ast::PrimitiveType::Bool);
                     }
@@ -2090,8 +2098,9 @@ impl TypeChecker {
                 | ast::BinaryOperator::BitwiseXor
                 | ast::BinaryOperator::LeftShift
                 | ast::BinaryOperator::RightShift => {
-                    let left_ty = self.check_expr(left, None);
-                    let right_ty = self.check_expr(right, None);
+                    let numeric_expected = expected.filter(|ty| self.is_numeric_type(ty)).cloned();
+                    let (left_ty, right_ty) =
+                        self.check_binary_operands(left, right, numeric_expected.as_ref());
                     let left_ty = self.deref_primitive_operand(left_ty);
                     let right_ty = self.deref_primitive_operand(right_ty);
                     if self.is_integer_type(&left_ty) && self.is_integer_type(&right_ty) {
@@ -2101,9 +2110,11 @@ impl TypeChecker {
                         ) {
                             return left_ty;
                         }
-                        return self
-                            .common_numeric_type(&left_ty, &right_ty)
-                            .unwrap_or(left_ty);
+                        if let Some(common) = self.common_numeric_type(&left_ty, &right_ty) {
+                            return common;
+                        }
+                        self.error(Self::mixed_operands_message(&left_ty, &right_ty), expr.span);
+                        return Type::Unknown;
                     }
 
                     if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
@@ -2145,7 +2156,8 @@ impl TypeChecker {
                         self.error(msg::shared_value_outside_lock(&name), expr.span);
                     } else if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
                         self.error(
-                            msg::assignment_type_mismatch(&left_ty, &right_ty),
+                            msg::assignment_type_mismatch(&left_ty, &right_ty)
+                                + &self.lossy_conversion_note(&right_ty, &left_ty),
                             expr.span,
                         );
                     }
@@ -2176,7 +2188,9 @@ impl TypeChecker {
                 | ast::BinaryOperator::LeftShiftAssign
                 | ast::BinaryOperator::RightShiftAssign => {
                     let left_ty = self.check_expr(left, None);
-                    let right_ty = self.check_expr(right, None);
+                    let operand = self.deref_primitive_operand(left_ty.clone());
+                    let target = self.numeric_type(&operand).is_some().then_some(&operand);
+                    let right_ty = self.check_expr(right, target);
                     // Check mutability of assignment target
                     if let ast::ExpressionKind::Identifier(ident) = left.kind.as_ref()
                         && let Some((_, is_mut)) = self.lookup(&ident.name)
@@ -2196,7 +2210,8 @@ impl TypeChecker {
                         if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty)
                         {
                             self.error(
-                                msg::assignment_type_mismatch(&left_ty, &right_ty),
+                                msg::assignment_type_mismatch(&left_ty, &right_ty)
+                                + &self.lossy_conversion_note(&right_ty, &left_ty),
                                 expr.span,
                             );
                         }
@@ -2252,8 +2267,7 @@ impl TypeChecker {
                     left_ty
                 }
                 ast::BinaryOperator::Range => {
-                    let left_ty = self.check_expr(left, None);
-                    let right_ty = self.check_expr(right, None);
+                    let (left_ty, right_ty) = self.check_range_bounds(left, right);
                     if !self.is_integer_type(&left_ty) || !self.is_integer_type(&right_ty) {
                         self.error(
                             format!(
@@ -2286,8 +2300,24 @@ impl TypeChecker {
                         condition.span,
                     );
                 }
-                let then_ty = self.check_expr(then_expr, expected);
-                let else_ty = self.check_expr(else_expr, expected);
+                // A literal branch takes the other branch's type (#214).
+                let (then_ty, else_ty) = if expected.is_none()
+                    && Self::is_context_typed_literal(else_expr)
+                    && !Self::is_context_typed_literal(then_expr)
+                {
+                    let then_ty = self.check_expr(then_expr, None);
+                    let hint = self.numeric_type(&then_ty).is_some().then(|| then_ty.clone());
+                    (then_ty, self.check_expr(else_expr, hint.as_ref()))
+                } else if expected.is_none()
+                    && Self::is_context_typed_literal(then_expr)
+                    && !Self::is_context_typed_literal(else_expr)
+                {
+                    let else_ty = self.check_expr(else_expr, None);
+                    let hint = self.numeric_type(&else_ty).is_some().then(|| else_ty.clone());
+                    (self.check_expr(then_expr, hint.as_ref()), else_ty)
+                } else {
+                    (self.check_expr(then_expr, expected), self.check_expr(else_expr, expected))
+                };
                 if then_ty == else_ty {
                     then_ty
                 } else if let Some(exp) = expected {
@@ -3177,7 +3207,7 @@ impl TypeChecker {
                                 &object_ty,
                                 "__index_get",
                                 &[index_ty],
-                                None,
+                                Some(std::slice::from_ref(&**index)),
                                 MethodCallStyle::Instance,
                                 None,
                                 object.span,
@@ -3249,7 +3279,7 @@ impl TypeChecker {
                             &object_ty,
                             "__index_get",
                             &[index_ty],
-                            None,
+                            Some(std::slice::from_ref(&**index)),
                             MethodCallStyle::Instance,
                             None,
                             object.span,
@@ -3514,7 +3544,14 @@ impl TypeChecker {
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
-                let scrutinee_ty = self.check_expr(expression, None);
+                // A literal scrutinee has its natural type (i32, then i64),
+                // not the i128 literal default, so `match 3 { n: n }` binds
+                // an i32 that widens implicitly (#214).
+                let scrutinee_ty = if Self::literal_integer_value(expression).is_some() {
+                    self.check_expr_with_literal_naturals(expression)
+                } else {
+                    self.check_expr(expression, None)
+                };
                 if let Some(function) = &self.current_function {
                     let span = expression.span;
                     self.scrutinee_types
@@ -3867,6 +3904,16 @@ impl TypeChecker {
                 match crate::builtin_macros::handle_typeck(&name.name, self, expr, args) {
                     Some(ty) => {
                         self.record_macro_operand_types(args);
+                        // `@size`/`@align` are compile-time constants: like an
+                        // integer literal they take the integer type the
+                        // context expects (#214).
+                        if Self::is_layout_macro(expr)
+                            && ty != Type::Unknown
+                            && let Some(Type::Primitive(prim)) = expected
+                            && Self::integer_layout(prim).is_some()
+                        {
+                            return expected.cloned().unwrap_or(ty);
+                        }
                         ty
                     }
                     None => {
@@ -3916,8 +3963,7 @@ impl TypeChecker {
                         operator: ast::BinaryOperator::Range,
                         right,
                     } => {
-                        let left_ty = self.check_expr(left, None);
-                        let right_ty = self.check_expr(right, None);
+                        let (left_ty, right_ty) = self.check_range_bounds(left, right);
                         if !self.is_integer_type(&left_ty) || !self.is_integer_type(&right_ty) {
                             self.error(
                                 format!(
@@ -4356,7 +4402,7 @@ impl TypeChecker {
                             }
                             mapping = inferred_mapping;
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                             score += 1;
                             mapping = inferred_mapping;
                             matched = true;
@@ -4369,7 +4415,7 @@ impl TypeChecker {
                                 score += 1;
                             }
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                             score += 1;
                             matched = true;
                         }
@@ -4408,7 +4454,7 @@ impl TypeChecker {
                                 }
                                 mapping = inferred_mapping;
                                 matched = true;
-                            } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                            } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                                 score += 1;
                                 mapping = inferred_mapping;
                                 matched = true;
@@ -4421,7 +4467,7 @@ impl TypeChecker {
                                     score += 1;
                                 }
                                 matched = true;
-                            } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                            } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                                 score += 1;
                                 matched = true;
                             }
@@ -4476,7 +4522,7 @@ impl TypeChecker {
                             }
                             mapping = inferred_mapping;
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                             score += 1;
                             mapping = inferred_mapping;
                             matched = true;
@@ -4491,7 +4537,7 @@ impl TypeChecker {
                                 score += 1;
                             }
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(Some(&arguments[i]), arg_ty, &substituted) {
                             score += 1;
                             matched = true;
                         }
@@ -5017,7 +5063,7 @@ impl TypeChecker {
                             }
                             mapping = inferred_mapping;
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(i)), arg_ty, &substituted) {
                             score += 1;
                             mapping = inferred_mapping;
                             matched = true;
@@ -5030,7 +5076,7 @@ impl TypeChecker {
                                 score += 1;
                             }
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(i)), arg_ty, &substituted) {
                             score += 1;
                             matched = true;
                         }
@@ -5072,7 +5118,7 @@ impl TypeChecker {
                                 }
                                 mapping = inferred_mapping;
                                 matched = true;
-                            } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                            } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(i)), arg_ty, &substituted) {
                                 score += 1;
                                 mapping = inferred_mapping;
                                 matched = true;
@@ -5085,7 +5131,7 @@ impl TypeChecker {
                                     score += 1;
                                 }
                                 matched = true;
-                            } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                            } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(i)), arg_ty, &substituted) {
                                 score += 1;
                                 matched = true;
                             }
@@ -5183,7 +5229,7 @@ impl TypeChecker {
                             }
                             mapping = inferred_mapping;
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(param_offset)), arg_ty, &substituted) {
                             score += 1;
                             mapping = inferred_mapping;
                             matched = true;
@@ -5211,7 +5257,7 @@ impl TypeChecker {
                                 score += 1;
                             }
                             matched = true;
-                        } else if self.is_implicitly_castable(arg_ty, &substituted) {
+                        } else if self.is_argument_castable(arg_exprs.and_then(|exprs| exprs.get(param_offset)), arg_ty, &substituted) {
                             score += 1;
                             matched = true;
                         }
@@ -5461,7 +5507,11 @@ impl TypeChecker {
             if !self.is_assignable(&declared, &init_type)
                 && !self.is_implicitly_castable(&init_type, &declared)
             {
-                self.error(msg::type_mismatch(&declared, &init_type), init.span);
+                self.error(
+                        msg::type_mismatch(&declared, &init_type)
+                            + &self.lossy_conversion_note(&init_type, &declared),
+                        init.span,
+                    );
             }
         }
     }
@@ -5584,7 +5634,35 @@ impl TypeChecker {
                         format!("{magnitude}")
                     };
                     self.error(
-                        format!("integer literal {shown} does not fit in type {:?}", prim),
+                        format!("integer literal {shown} does not fit in type {expected_ty}"),
+                        *span,
+                    );
+                }
+                return expected_ty.clone();
+            }
+            // A literal fills a float exactly when the mantissa holds it, and
+            // a char when it is a Unicode scalar value (#214).
+            if let Some((mantissa, _)) = Self::float_layout(prim) {
+                let exact = mantissa >= 128 || magnitude <= (1u128 << mantissa);
+                if !exact {
+                    self.error(
+                        format!(
+                            "integer literal {}{magnitude} is not exactly representable in {}",
+                            if negated { "-" } else { "" },
+                            expected_ty
+                        ),
+                        *span,
+                    );
+                }
+                return expected_ty.clone();
+            }
+            if matches!(prim, ast::PrimitiveType::Char) {
+                if negated || magnitude > 0x10FFFF || (0xD800..=0xDFFF).contains(&magnitude) {
+                    self.error(
+                        format!(
+                            "integer literal {}{magnitude} is not a Unicode scalar value",
+                            if negated { "-" } else { "" }
+                        ),
                         *span,
                     );
                 }
@@ -5614,7 +5692,7 @@ impl TypeChecker {
                         format!("{magnitude}")
                     };
                     self.error(
-                        format!("integer literal {shown} does not fit in type {:?}", prim),
+                        format!("integer literal {shown} does not fit in type {expected_ty}"),
                         *span,
                     );
                 }
@@ -6204,18 +6282,10 @@ impl TypeChecker {
         if view_compatible {
             return true;
         }
-        if let (Type::Primitive(expected_p), Type::Primitive(found_p)) = (expected, found) {
-            // 8-bit byte and char types are mutually assignable:
-            // char <-> u8, char <-> i8, u8 <-> i8
-            if matches!(
-                (expected_p, found_p),
-                (
-                    ast::PrimitiveType::Char | ast::PrimitiveType::U8 | ast::PrimitiveType::I8,
-                    ast::PrimitiveType::Char | ast::PrimitiveType::U8 | ast::PrimitiveType::I8
-                )
-            ) {
-                return true;
-            }
+        if let (Type::Primitive(expected_p), Type::Primitive(found_p)) = (expected, found)
+            && let Some(loss) = Self::scalar_conversion_loss(found_p, expected_p)
+        {
+            return loss.is_none();
         }
         if let (Type::Tuple(expected_items), Type::Tuple(found_items)) = (expected, found) {
             if expected_items.len() == found_items.len()
@@ -6227,13 +6297,7 @@ impl TypeChecker {
                 return true;
             }
         }
-        match (
-            self.enum_backing_type(expected),
-            self.enum_backing_type(found),
-        ) {
-            (Some(expected_backing), Some(found_backing)) => expected_backing == found_backing,
-            _ => false,
-        }
+        false
     }
 
     fn infer_type_params(
@@ -6498,7 +6562,7 @@ impl TypeChecker {
             None => {
                 // Could be a generic type parameter — defer to codegen
                 if matches!(inner_expr.kind.as_ref(), ast::ExpressionKind::Identifier(_)) {
-                    return Type::Primitive(ast::PrimitiveType::U64);
+                    return Type::Primitive(ast::PrimitiveType::I64);
                 }
                 self.error(
                     "cannot determine size: argument is not a known type name or variable"
@@ -6510,10 +6574,10 @@ impl TypeChecker {
         };
         let layout = self.type_ctx.layout_of(&sized_ty);
         if layout.size.is_some() {
-            Type::Primitive(ast::PrimitiveType::U64)
+            Type::Primitive(ast::PrimitiveType::I64)
         } else if matches!(&sized_ty, Type::Named { .. }) {
             // Generic type param like T — will be resolved during monomorphization
-            Type::Primitive(ast::PrimitiveType::U64)
+            Type::Primitive(ast::PrimitiveType::I64)
         } else {
             self.error(
                 format!("cannot determine size of type {}", sized_ty),
@@ -6541,7 +6605,7 @@ impl TypeChecker {
             None => {
                 // Could be a generic type parameter — defer to codegen
                 if matches!(inner_expr.kind.as_ref(), ast::ExpressionKind::Identifier(_)) {
-                    return Type::Primitive(ast::PrimitiveType::U64);
+                    return Type::Primitive(ast::PrimitiveType::I64);
                 }
                 self.error(
                     "cannot determine alignment: argument is not a known type name or variable"
@@ -6553,10 +6617,10 @@ impl TypeChecker {
         };
         let layout = self.type_ctx.layout_of(&aligned_ty);
         if layout.align.is_some() {
-            Type::Primitive(ast::PrimitiveType::U64)
+            Type::Primitive(ast::PrimitiveType::I64)
         } else if matches!(&aligned_ty, Type::Named { .. }) {
             // Generic type param like T — will be resolved during monomorphization
-            Type::Primitive(ast::PrimitiveType::U64)
+            Type::Primitive(ast::PrimitiveType::I64)
         } else {
             self.error(
                 format!("cannot determine alignment of type {}", aligned_ty),
@@ -7014,14 +7078,13 @@ impl TypeChecker {
         if Self::void_compatible(from, to) {
             return true;
         }
-        if let (Some(from_backing), Some(to_backing)) =
-            (self.enum_backing_type(from), self.enum_backing_type(to))
+        // A unit enum and an integer (or another enum) convert only with
+        // `as`: an integer may name no variant (#214).
+        if self.enum_backing_type(from).is_some()
+            && self.enum_backing_type(to).is_some()
             && (!matches!(from, Type::Primitive(_)) || !matches!(to, Type::Primitive(_)))
         {
-            return self.is_implicitly_castable(
-                &Type::Primitive(from_backing),
-                &Type::Primitive(to_backing),
-            );
+            return from == to;
         }
         if from == to {
             return true;
@@ -7029,12 +7092,12 @@ impl TypeChecker {
         if matches!(from, Type::Unknown) || matches!(to, Type::Unknown) {
             return true;
         }
-        // Numeric and bool primitives are implicitly castable to each other
+        // Scalars convert implicitly only when no value can change (#214):
+        // widening, never narrowing, sign change, float to int or to bool.
         if let (Type::Primitive(from_p), Type::Primitive(to_p)) = (from, to)
-            && Self::is_numeric_or_bool_primitive(from_p)
-            && Self::is_numeric_or_bool_primitive(to_p)
+            && let Some(loss) = Self::scalar_conversion_loss(from_p, to_p)
         {
-            return true;
+            return loss.is_none();
         }
         // User-defined casts
         if self
@@ -7235,6 +7298,149 @@ impl TypeChecker {
                 }
             }
             _ => false,
+        }
+    }
+
+    /// Bit width and signedness of an integer primitive (`char` is a
+    /// 21-bit Unicode scalar held in 32 bits; it counts as unsigned 32).
+    fn integer_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+        use ast::PrimitiveType as P;
+        Some(match p {
+            P::I8 => (8, true),
+            P::I16 => (16, true),
+            P::I32 => (32, true),
+            P::I64 => (64, true),
+            P::I128 => (128, true),
+            P::U8 => (8, false),
+            P::U16 => (16, false),
+            P::U32 | P::Char => (32, false),
+            P::U64 => (64, false),
+            P::U128 => (128, false),
+            _ => return None,
+        })
+    }
+
+    /// Mantissa bits (including the implicit bit) of a real or complex
+    /// float primitive, used to decide which integers it holds exactly.
+    fn float_layout(p: &ast::PrimitiveType) -> Option<(u32, bool)> {
+        use ast::PrimitiveType as P;
+        Some(match p {
+            P::F32 => (24, false),
+            P::F64 => (53, false),
+            P::F80 => (64, false),
+            P::C32 => (24, true),
+            P::C64 => (53, true),
+            P::C80 => (64, true),
+            _ => return None,
+        })
+    }
+
+    /// Classifies an implicit conversion between scalar primitives (#214).
+    /// `None`: not a scalar pair. `Some(None)`: lossless, so it is implicit.
+    /// `Some(Some(reason))`: the value can change, so it needs `as`.
+    fn scalar_conversion_loss(
+        from: &ast::PrimitiveType,
+        to: &ast::PrimitiveType,
+    ) -> Option<Option<&'static str>> {
+        use ast::PrimitiveType as P;
+        if !Self::is_numeric_or_bool_primitive(from) || !Self::is_numeric_or_bool_primitive(to) {
+            return None;
+        }
+        if from == to {
+            return Some(None);
+        }
+        if matches!(to, P::Bool) {
+            return Some(Some("a conversion to bool tests for zero"));
+        }
+        if matches!(from, P::Bool) {
+            return Some(Some("bool has no implicit numeric value"));
+        }
+        if matches!(to, P::Char) && !matches!(from, P::U8 | P::U16) {
+            return Some(Some("not every value is a Unicode scalar value"));
+        }
+        if let (Some((from_bits, from_signed)), Some((to_bits, to_signed))) =
+            (Self::integer_layout(from), Self::integer_layout(to))
+        {
+            return Some(if from_signed && !to_signed {
+                Some("a negative value changes sign")
+            } else if from_signed == to_signed && to_bits >= from_bits
+                || !from_signed && to_signed && to_bits > from_bits
+            {
+                None
+            } else if !from_signed && to_signed && to_bits == from_bits {
+                Some("a large value changes sign")
+            } else {
+                Some("narrowing can truncate the value")
+            });
+        }
+        if let (Some((from_bits, from_signed)), Some((mantissa, _))) =
+            (Self::integer_layout(from), Self::float_layout(to))
+        {
+            let value_bits = if from_signed { from_bits - 1 } else { from_bits };
+            return Some(if value_bits <= mantissa {
+                None
+            } else {
+                Some("the float cannot hold every value of the integer exactly")
+            });
+        }
+        if let (Some((from_mantissa, from_complex)), Some((to_mantissa, to_complex))) =
+            (Self::float_layout(from), Self::float_layout(to))
+        {
+            return Some(if from_complex && !to_complex {
+                Some("a complex to real conversion drops the imaginary part")
+            } else if to_mantissa >= from_mantissa {
+                None
+            } else {
+                Some("narrowing can round the value")
+            });
+        }
+        // Float to integer (or char).
+        Some(Some("a float to integer conversion truncates the fraction"))
+    }
+
+    /// Like `is_implicitly_castable`, for a call argument: a context-typed
+    /// literal (`f(1)`, `f('a')`) fills any numeric parameter it fits, as in
+    /// a `let`. Integer range checks happen before this (#214).
+    fn is_argument_castable(&self, arg: Option<&ast::Expression>, from: &Type, to: &Type) -> bool {
+        if let Some(arg) = arg
+            && Self::is_context_typed_literal(arg)
+            && let (Type::Primitive(from_p), Type::Primitive(to_p)) = (from, to)
+        {
+            let is_int = |p: &ast::PrimitiveType| Self::integer_layout(p).is_some();
+            let is_float = |p: &ast::PrimitiveType| Self::float_layout(p).is_some();
+            if (is_int(from_p) && (is_int(to_p) || is_float(to_p)))
+                || (is_float(from_p) && is_float(to_p))
+            {
+                return true;
+            }
+        }
+        self.is_implicitly_castable(from, to)
+    }
+
+    /// Explains why `from` does not convert to `to` implicitly when both are
+    /// scalars and the conversion could change the value, naming the `as`
+    /// fix (#214). Empty when the pair is not a lossy scalar conversion.
+    fn lossy_conversion_note(&self, from: &Type, to: &Type) -> String {
+        let (Some(from_p), Some(to_p)) = (self.enum_backing_type(from), self.enum_backing_type(to))
+        else {
+            return String::new();
+        };
+        let is_enum = |ty: &Type| !matches!(ty, Type::Primitive(_));
+        if is_enum(from) || is_enum(to) {
+            if from == to {
+                return String::new();
+            }
+            return format!(
+                "; enums and integers convert only explicitly, write `({})value`",
+                to
+            );
+        }
+        match Self::scalar_conversion_loss(&from_p, &to_p) {
+            Some(Some(reason)) => format!(
+                "; implicit conversion from {} to {} is not allowed because {}, write `({})value`",
+                from, to, reason, to
+            ),
+            _ => String::new(),
         }
     }
 
@@ -7669,11 +7875,139 @@ impl TypeChecker {
         if left_prim == right_prim {
             return Some(Type::Primitive(left_prim));
         }
-        if Self::numeric_rank(&left_prim) >= Self::numeric_rank(&right_prim) {
-            Some(Type::Primitive(left_prim))
+        let common = if Self::numeric_rank(&left_prim) >= Self::numeric_rank(&right_prim) {
+            left_prim.clone()
         } else {
-            Some(Type::Primitive(right_prim))
+            right_prim.clone()
+        };
+        // Mixed operands meet only at a type both widen to without loss
+        // (#214): `i32 + u32` and `i64 * f64` need an explicit `as`.
+        let lossless = |p: &ast::PrimitiveType| {
+            Self::scalar_conversion_loss(p, &common).is_none_or(|loss| loss.is_none())
+        };
+        (lossless(&left_prim) && lossless(&right_prim)).then_some(Type::Primitive(common))
+    }
+
+    /// Error text for numeric operands that have no lossless common type.
+    fn mixed_operands_message(left: &Type, right: &Type) -> String {
+        format!(
+            "mixed numeric operands {} and {}: neither converts to the other without loss, \
+             convert one explicitly with a `(T)value` cast",
+            left, right
+        )
+    }
+
+    /// True when `expr` is a number or char literal, optionally negated:
+    /// its type comes from the context, like Zig's comptime literals.
+    fn is_context_typed_literal(expr: &ast::Expression) -> bool {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Literal(
+                ast::Literal::Integer(_) | ast::Literal::Float(_) | ast::Literal::Char(_),
+            ) => true,
+            ast::ExpressionKind::Unary {
+                operator:
+                    ast::UnaryOperator::Minus | ast::UnaryOperator::Plus | ast::UnaryOperator::BitwiseNot,
+                operand,
+            } => Self::is_context_typed_literal(operand),
+            ast::ExpressionKind::MacroCall { .. } => Self::is_layout_macro(expr),
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                Self::is_context_typed_literal(then_expr) && Self::is_context_typed_literal(else_expr)
+            }
+            ast::ExpressionKind::Binary { left, operator, right }
+                if !matches!(
+                    operator,
+                    ast::BinaryOperator::Assign
+                        | ast::BinaryOperator::Equal
+                        | ast::BinaryOperator::NotEqual
+                        | ast::BinaryOperator::Less
+                        | ast::BinaryOperator::Greater
+                        | ast::BinaryOperator::LessEqual
+                        | ast::BinaryOperator::GreaterEqual
+                        | ast::BinaryOperator::LogicalAnd
+                        | ast::BinaryOperator::LogicalOr
+                        | ast::BinaryOperator::Range
+                ) && !matches!(
+                    operator,
+                    ast::BinaryOperator::AddAssign
+                        | ast::BinaryOperator::SubtractAssign
+                        | ast::BinaryOperator::MultiplyAssign
+                        | ast::BinaryOperator::DivideAssign
+                        | ast::BinaryOperator::ModuloAssign
+                        | ast::BinaryOperator::BitwiseAndAssign
+                        | ast::BinaryOperator::BitwiseOrAssign
+                        | ast::BinaryOperator::BitwiseXorAssign
+                        | ast::BinaryOperator::LeftShiftAssign
+                        | ast::BinaryOperator::RightShiftAssign
+                ) =>
+            {
+                Self::is_context_typed_literal(left) && Self::is_context_typed_literal(right)
+            }
+            _ => false,
         }
+    }
+
+    /// True for `@size(T)` and `@align(T)`.
+    fn is_layout_macro(expr: &ast::Expression) -> bool {
+        matches!(expr.kind.as_ref(), ast::ExpressionKind::MacroCall { name, .. }
+            if name.name == "size" || name.name == "align")
+    }
+
+    /// Checks the bounds of `lo..hi`. A literal bound takes the other
+    /// bound's type; two literals take their natural type (i32, then i64),
+    /// as in stage1, not the i128 literal default (#214).
+    fn check_range_bounds(
+        &mut self,
+        left: &ast::Expression,
+        right: &ast::Expression,
+    ) -> (Type, Type) {
+        let natural = Self::literal_integer_value(left)
+            .zip(Self::literal_integer_value(right))
+            .map(|(lo, hi)| {
+                let lo = Self::literal_natural_type(lo);
+                let hi = Self::literal_natural_type(hi);
+                Type::Primitive(if Self::numeric_rank(&lo) >= Self::numeric_rank(&hi) {
+                    lo
+                } else {
+                    hi
+                })
+            });
+        self.check_binary_operands(left, right, natural.as_ref())
+    }
+
+    /// Checks the operands of a binary operator. A literal operand takes the
+    /// other operand's numeric type (`x + 1`, `b == 'a'`), so it never forces
+    /// a wider or mixed type (#214). Other operands see `expected`.
+    fn check_binary_operands(
+        &mut self,
+        left: &ast::Expression,
+        right: &ast::Expression,
+        expected: Option<&Type>,
+    ) -> (Type, Type) {
+        let left_literal = Self::is_context_typed_literal(left);
+        let right_literal = Self::is_context_typed_literal(right);
+        if right_literal && !left_literal {
+            let left_ty = self.check_expr(left, expected);
+            let operand = self.deref_primitive_operand(left_ty.clone());
+            let hint = if self.numeric_type(&operand).is_some() {
+                Some(&operand)
+            } else {
+                expected
+            };
+            let right_ty = self.check_expr(right, hint);
+            return (left_ty, right_ty);
+        }
+        if left_literal && !right_literal {
+            let right_ty = self.check_expr(right, expected);
+            let operand = self.deref_primitive_operand(right_ty.clone());
+            let hint = if self.numeric_type(&operand).is_some() {
+                Some(&operand)
+            } else {
+                expected
+            };
+            let left_ty = self.check_expr(left, hint);
+            return (left_ty, right_ty);
+        }
+        (self.check_expr(left, expected), self.check_expr(right, expected))
     }
 
     fn resolve_operator_overload(

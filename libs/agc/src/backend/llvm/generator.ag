@@ -1562,7 +1562,7 @@ impl LlvmGenerator {
                 f += 1;
             }
             LLVMStructSetBody(def.llvm_type, field_tys.data, (u32)field_tys.len(),
-                              (u32)(def.packed ? 1 : 0));
+                              def.packed ? 1 : 0);
             field_tys.drop();
             s_idx += 1;
         }

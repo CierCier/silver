@@ -117,7 +117,7 @@ i32 run_jar_case(u16 port, i32 connections) {
     // Join before reading the server's status.
     wait server_handle;
     if (failure != 0) { return failure; }
-    if (g_status != 0) { return g_status; }
+    if (g_status != 0) { return (i32)g_status; }
     return 0;
 }
 

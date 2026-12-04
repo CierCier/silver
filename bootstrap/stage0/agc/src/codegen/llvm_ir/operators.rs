@@ -1647,11 +1647,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         match (value, target) {
+            // A bool (`i1`) widens with zero extension: `true` is 1, not -1.
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty))
+                if int_val.get_type().get_bit_width() == 1 =>
+            {
+                self.builder
+                    .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.b2i")
+                    .map(|v| v.as_basic_value_enum())
+                    .map_err(|e| {
+                        CodegenError::with_span(format!("integer cast failed: {e}"), *span)
+                    })
+            }
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty)) => self
                 .builder
                 .build_int_cast(int_val, int_ty, "cast.i2i")
                 .map(|v| v.as_basic_value_enum())
                 .map_err(|e| CodegenError::with_span(format!("integer cast failed: {e}"), *span)),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty))
+                if int_val.get_type().get_bit_width() == 1 =>
+            {
+                self.builder
+                    .build_unsigned_int_to_float(int_val, float_ty, "cast.b2f")
+                    .map(|v| v.as_basic_value_enum())
+                    .map_err(|e| {
+                        CodegenError::with_span(format!("int-to-float cast failed: {e}"), *span)
+                    })
+            }
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => self
                 .builder
                 .build_signed_int_to_float(int_val, float_ty, "cast.i2f")

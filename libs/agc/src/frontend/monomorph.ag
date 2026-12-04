@@ -1479,7 +1479,7 @@ String sanitize_name(str s) {
     i64 i = 0;
     bool last_underscore = false;
     while (i < len) {
-        char ch = s[i];
+        u8 ch = s[i];
         bool is_alnum = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9');
         if (is_alnum) {
             out.push(ch);
