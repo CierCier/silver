@@ -46,6 +46,10 @@ i64 offset_code(Offset offset) { return (i64)offset; }
 // A literal argument rules out an overload that cannot hold it (#214).
 i64 pick(u8 _value) { return 1; }
 i64 pick(u16 _value) { return 2; }
+i64 pick_rest(u8... _values) { return 1; }
+i64 pick_rest(u16... _values) { return 2; }
+i64 pick_wide(u64 _value) { return 1; }
+i64 pick_wide(u128 _value) { return 2; }
 
 // Global initializers are constants in positional, struct-element, and
 // designated forms, each converted to the declared type.
@@ -163,5 +167,9 @@ i32 main() {
     assert_eq_i64(240, (i64)low_mask, "~ flips the bits in the destination type");
     assert_eq_i64(1, pick((u8)200), "a u8 argument picks the u8 overload");
     assert_eq_i64(2, pick(300), "a literal past u8 picks the u16 overload");
+    assert_eq_i64(2, pick_rest(1, 300), "a variadic literal past u8 picks the u16 overload");
+    bool past_i128 = high_byte > (u8)0;
+    assert_eq_i64(2, pick_wide(past_i128 ? 170141183460469231731687303715884105728 : 1),
+                  "a literal past i128 picks the u128 overload");
     return done();
 }

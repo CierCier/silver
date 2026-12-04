@@ -795,13 +795,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(sig) = signature else {
             return false;
         };
-        arguments.iter().zip(sig.params.iter().skip(skip)).any(|(argument, param)| {
+        // A typed variadic `u8... xs` packs its trailing arguments into a
+        // slice of u8, so they are checked against the element type.
+        let fixed = if sig.is_slice_variadic { sig.params.len().saturating_sub(1) } else { sig.params.len() };
+        let rest_element = sig
+            .params
+            .last()
+            .filter(|_| sig.is_slice_variadic)
+            .and_then(|rest| match rest.kind.as_ref() {
+                ast::TypeKind::Slice(slice) => Some(slice.element_type.as_ref()),
+                _ => None,
+            });
+        arguments.iter().enumerate().any(|(index, argument)| {
+            let position = skip + index;
+            let param = if position < fixed { sig.params.get(position) } else { rest_element };
+            let Some(param) = param else {
+                return false;
+            };
             matches!(param.kind.as_ref(), ast::TypeKind::Primitive(prim)
                 if crate::semantic::typeck::TypeChecker::is_context_typed_literal(argument)
-                    && matches!(
-                        crate::semantic::typeck::TypeChecker::const_literal_misfit(argument, prim),
-                        Some(Some(_))
-                    ))
+                    // Some(_) is any misfit, including one past i128, as
+                    // the checker's `is_argument_castable` reads it.
+                    && crate::semantic::typeck::TypeChecker::const_literal_misfit(argument, prim)
+                        .is_some())
         })
     }
 
