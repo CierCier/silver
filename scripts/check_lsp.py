@@ -1947,7 +1947,7 @@ class NativeLsp(unittest.TestCase):
         helper_path = self.root / "gauge.ag"
         helper_path.write_text(disk)
         helper_uri = helper_path.as_uri()
-        text = ('import gauge;\ni32 main() {\n Gauge gauge;\n'
+        text = ('import gauge;\ni64 main() {\n Gauge gauge;\n'
                 ' let read = (&Gauge item) => item.read();\n return read(&gauge);\n}\n')
         uri = (self.root / "imported-lambda.ag").as_uri()
         document = {"textDocument": {"uri": uri}}

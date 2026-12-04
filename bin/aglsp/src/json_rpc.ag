@@ -270,7 +270,7 @@ bool read_header_line(ByteStream* stream, String* line, i32* stopping) {
             return true;
         }
         if (b != 13) { // skip \r
-            line.push((char)b);
+            line.push((u8)b);
         }
         if (line.len() > 8192) { return false; }
     }
