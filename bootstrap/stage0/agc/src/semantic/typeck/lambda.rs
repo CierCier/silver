@@ -887,6 +887,45 @@ impl TypeChecker {
         }
     }
 
+    /// Whether a value of type `ty` holds a lambda that borrows captures,
+    /// and whether any of those borrows is mutable: `Some(false)` for shared
+    /// borrows only. A call that takes such a lambda and returns it inside
+    /// its result (`map` returning `MapIter<.., F>`) passes the borrows on
+    /// to the result (#217).
+    pub(super) fn lambda_borrows_in(&self, ty: &Type) -> Option<bool> {
+        let mut found: Option<bool> = None;
+        self.collect_lambda_borrows(ty, &mut found, 0);
+        found
+    }
+
+    fn collect_lambda_borrows(&self, ty: &Type, found: &mut Option<bool>, depth: usize) {
+        if depth > 32 {
+            return;
+        }
+        match ty {
+            Type::Named { path, generics } => {
+                if generics.is_empty()
+                    && path.len() == 1
+                    && self.lambdas.callable_types.contains(&path[0])
+                    && let Some(definition) = self.struct_defs.get(&path[0])
+                {
+                    for field in definition.fields.values() {
+                        if let Type::Reference { is_mutable, .. } = field {
+                            *found = Some(found.unwrap_or(false) || *is_mutable);
+                        }
+                    }
+                }
+                for generic in generics {
+                    self.collect_lambda_borrows(generic, found, depth + 1);
+                }
+            }
+            Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
+                self.collect_lambda_borrows(inner, found, depth + 1);
+            }
+            _ => {}
+        }
+    }
+
     /// Whether `ty` is a lambda's generated type.
     pub(super) fn is_lambda_type(&self, ty: &Type) -> bool {
         matches!(ty, Type::Named { path, generics }

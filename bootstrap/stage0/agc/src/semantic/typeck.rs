@@ -4702,13 +4702,19 @@ impl TypeChecker {
         }
 
         let (_, return_type, mapping, candidate) = &best_matches[0];
+        let lambda_carriers = self.lambda_carrier_parameters(&candidate.params, mapping, return_type);
         self.resolved_callables.insert(
             (span.file, span.start, span.end, span.expansion),
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(candidate.source.name.span, false),
-                returns_reference: matches!(return_type, Type::Reference { .. }),
-                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. }),
-                reference_parameters: reference_parameter_indices(&candidate.params, false),
+                returns_reference: matches!(return_type, Type::Reference { .. })
+                    || lambda_carriers.is_some(),
+                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. })
+                    || lambda_carriers.as_ref().is_some_and(|(mutable, _)| *mutable),
+                reference_parameters: lambda_carriers
+                    .as_ref()
+                    .map(|(_, indices)| indices.clone())
+                    .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
             },
         );
@@ -5552,13 +5558,19 @@ impl TypeChecker {
         }
 
         let (_, return_type, mapping, candidate) = &best_matches[0];
+        let lambda_carriers = self.lambda_carrier_parameters(&candidate.params, mapping, return_type);
         self.resolved_callables.insert(
             (span.file, span.start, span.end, span.expansion),
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(candidate.source_method.name.span, true),
-                returns_reference: matches!(return_type, Type::Reference { .. }),
-                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. }),
-                reference_parameters: reference_parameter_indices(&candidate.params, false),
+                returns_reference: matches!(return_type, Type::Reference { .. })
+                    || lambda_carriers.is_some(),
+                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. })
+                    || lambda_carriers.as_ref().is_some_and(|(mutable, _)| *mutable),
+                reference_parameters: lambda_carriers
+                    .as_ref()
+                    .map(|(_, indices)| indices.clone())
+                    .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
             },
         );
@@ -6400,11 +6412,12 @@ impl TypeChecker {
                         continue;
                     };
                     let expected = Type::from_ast(signature);
+                    // A signature that does not fit leaves the mapping as is;
+                    // the bound check then reports the mismatch.
                     let mut inferred = mapping.clone();
-                    if !self.infer_type_params(&expected, &found, type_params, &mut inferred) {
-                        return false;
+                    if self.infer_type_params(&expected, &found, type_params, &mut inferred) {
+                        *mapping = inferred;
                     }
-                    *mapping = inferred;
                     continue;
                 }
                 if bound.trait_ref.assoc_bindings.is_empty() {
@@ -6536,6 +6549,28 @@ impl TypeChecker {
             }
         }
         ok
+    }
+
+    /// When a call returns a borrowing lambda inside its result (`map`
+    /// storing its `F` in `MapIter`), the parameters that bring such a
+    /// lambda in, and whether any of its borrows is mutable. The borrow
+    /// checker then lets the result inherit those arguments' borrows (#217).
+    fn lambda_carrier_parameters(
+        &self,
+        params: &[Type],
+        mapping: &HashMap<String, Type>,
+        return_type: &Type,
+    ) -> Option<(bool, Vec<usize>)> {
+        let returned = self.lambda_borrows_in(return_type)?;
+        let indices: Vec<usize> = params
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| {
+                self.lambda_borrows_in(&self.substitute_type(param, mapping)).is_some()
+            })
+            .map(|(index, _)| index)
+            .collect();
+        (!indices.is_empty()).then_some((returned, indices))
     }
 
     fn record_function_monomorph(
