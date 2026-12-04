@@ -1208,8 +1208,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             ))?;
                             let name = format!("method.recv.owner.{}", self.temp_counter);
                             self.temp_counter += 1;
-                            let identifier = ast::Identifier { name, span: receiver.span };
-                            self.register_owner_state(&identifier, ty, temp, true)?;
+                            let identifier = ast::Identifier { name: name.clone(), span: receiver.span };
+                            if self.register_owner_state(&identifier, ty, temp, true)? {
+                                // As in `spill_owned_value`: the receiver may be built on
+                                // only some paths (`a && f().len() == 0`), so its
+                                // block-exit cleanup runs only where it was built.
+                                let flag = self.create_entry_drop_flag(function_ctx, &format!("{name}.built"))?;
+                                self.builder
+                                    .build_store(flag, self.context.bool_type().const_int(1, false))
+                                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                                if let Some(entry) = self.defers.last_mut().and_then(|scope| scope.last_mut()) {
+                                    entry.flag = Some(flag);
+                                }
+                            }
                             let state = self.owner_node_for_storage(temp)
                                 .unwrap_or_else(|| self.initialized_reference_state());
                             self.build_reference(temp, state)?

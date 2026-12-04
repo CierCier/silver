@@ -6,13 +6,13 @@
 # Steps, in order:
 #   1. build the bootstrap workspace (stage0 agc, agsm, Rust FFI)
 #   2. Rust tests for the workspace
-#   3. stdlib suite with stage0, natively and for the other Linux
-#      architecture under qemu user mode
+#   3. stdlib suite with stage0, natively and (on Linux hosts) for the
+#      other Linux architecture under qemu user mode
 #   4. build stage1 with stage0, then the stdlib and safety suites with
 #      stage1, stage1's checker over the wasm32 suite, the stdlib suite for
-#      the other Linux architecture under qemu user mode, the language server
-#      with stage1, and stage2 (stage1 building itself). The safety suite runs
-#      on stage1 only, the strict checker (#112).
+#      the other Linux architecture under qemu user mode (on Linux hosts),
+#      the language server with stage1, and stage2 (stage1 building itself).
+#      The safety suite runs on stage1 only, the strict checker (#112).
 #   5. build the native language server, then the LSP protocol suite
 #
 # Every step runs even after a failure, except those that need a failed build.
@@ -83,7 +83,11 @@ case "$(uname -m)" in
   *) cross_target="" ;;
 esac
 cross_qemu="qemu-${cross_target%%-*}"
-if [[ -z "$cross_target" ]]; then
+if [[ "$(uname -s)" != "Linux" ]]; then
+  # qemu user mode runs foreign Linux binaries on a Linux kernel only.
+  printf '\n==> stdlib suite (cross, qemu) (not applicable: needs a Linux host)\n'
+  results+=("n/a   stdlib suite (cross, qemu) (needs a Linux host)")
+elif [[ -z "$cross_target" ]]; then
   skip "stdlib suite (cross, qemu)" "no cross target for $(uname -m)"
 elif ! command -v "$cross_qemu" > /dev/null; then
   skip "stdlib suite ($cross_target)" "$cross_qemu not found"
@@ -99,7 +103,10 @@ if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$sta
     python3 tests/run_safety_tests.py --jobs "$jobs" --compiler "$stage1"
   step "wasm32 check (stage1)" \
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target wasm32-wasip1 --check-only
-  if [[ -n "$cross_target" ]] && command -v "$cross_qemu" > /dev/null; then
+  if [[ "$(uname -s)" != "Linux" ]]; then
+    printf '\n==> stdlib suite (stage1, cross, qemu) (not applicable: needs a Linux host)\n'
+    results+=("n/a   stdlib suite (stage1, cross, qemu) (needs a Linux host)")
+  elif [[ -n "$cross_target" ]] && command -v "$cross_qemu" > /dev/null; then
     step "stdlib suite (stage1, $cross_target)" \
       python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target "$cross_target"
   else

@@ -140,15 +140,15 @@ i32 main() {
         assert_eq_i64(-2, rm.unwrap_err(), "missing program reports -ENOENT");
     }
 
-    if (@cfg(os.linux)) {
-        if (linux_process_checks() != 0) { return 1; }
+    if (@cfg(os.linux) || @cfg(os.macos)) {
+        if (posix_process_checks() != 0) { return 1; }
     }
     return done();
 }
 
-/// Linux-only coverage: /usr/bin/env children and fork-based abort checks.
-#[cfg(os.linux)]
-i32 linux_process_checks() {
+if (@cfg(os.linux) || @cfg(os.macos)) {
+/// POSIX coverage: /usr/bin/env children and fork-based abort checks.
+i32 posix_process_checks() {
     // 2. Command spawn and wait: success case
     Command cmd_true = Command.new("/usr/bin/env");
     cmd_true.arg("sh");
@@ -192,23 +192,28 @@ i32 linux_process_checks() {
     assert_true(r4.is_ok(), "exec of nonexistent binary spawns and exits 127");
     assert_eq_i32(127, r4.unwrap().exit_code(), "nonexistent binary exits 127");
 
-    test_start("abort backtrace names the faulting line");
-    Vec<String> self_argv = args();
-    String frame = String.from_str("trace_fault_site at process_test.ag:");
-    u32 fault_line = trace_fault_site(false);
-    frame.push_display(&fault_line);
-    frame.push_str(" (");
-    // The path and the frame are arguments, so no quoting can break them.
-    Command cmd_trace = Command.new("/usr/bin/env");
-    cmd_trace.arg("sh");
-    cmd_trace.arg("-c");
-    cmd_trace.arg("\"$1\" --child-backtrace 2>&1 | grep -qF -- \"$2\"");
-    cmd_trace.arg("sh");
-    cmd_trace.arg(self_argv.get_ptr(0).to_str());
-    cmd_trace.arg(frame.to_str());
-    Result<ExitStatus, i64> trace_status = cmd_trace.status();
-    assert_true(trace_status.is_ok(), "spawn the backtrace child");
-    assert_eq_i32(0, trace_status.unwrap().exit_code(), "the frame names the abort line");
+    // Exact lines come from the debug line table the compiler extracts
+    // from the ELF object it emits; Mach-O objects carry none yet, so macOS
+    // traces name each function's first line instead.
+    if (@cfg(os.linux)) {
+        test_start("abort backtrace names the faulting line");
+        Vec<String> self_argv = args();
+        String frame = String.from_str("trace_fault_site at process_test.ag:");
+        u32 fault_line = trace_fault_site(false);
+        frame.push_display(&fault_line);
+        frame.push_str(" (");
+        // The path and the frame are arguments, so no quoting can break them.
+        Command cmd_trace = Command.new("/usr/bin/env");
+        cmd_trace.arg("sh");
+        cmd_trace.arg("-c");
+        cmd_trace.arg("\"$1\" --child-backtrace 2>&1 | grep -qF -- \"$2\"");
+        cmd_trace.arg("sh");
+        cmd_trace.arg(self_argv.get_ptr(0).to_str());
+        cmd_trace.arg(frame.to_str());
+        Result<ExitStatus, i64> trace_status = cmd_trace.status();
+        assert_true(trace_status.is_ok(), "spawn the backtrace child");
+        assert_eq_i32(0, trace_status.unwrap().exit_code(), "the frame names the abort line");
+    }
 
     test_start("compound target failure stops evaluation");
     for (i32 mode = 0; mode < 2; mode = mode + 1) {
@@ -266,4 +271,5 @@ i32 linux_process_checks() {
         if (status.termsig() != 6) { return 1; }
     }
     return 0;
+}
 }

@@ -147,8 +147,21 @@ CfgSet linux_defaults() {
     return set;
 }
 
-/// The target triple of the current native build, or null for the
-/// x86_64 Linux defaults. Set once before any lowering, then only read.
+/// Returns the default key set for a debug build on the host this compiler
+/// runs on: macOS arm64, else the Linux x86_64 defaults.
+CfgSet host_defaults() {
+    if (@cfg(os.macos)) {
+        CfgSet set = CfgSet.new();
+        set.add("debug");
+        set.add("arch.aarch64");
+        set.add("os.macos");
+        return set;
+    }
+    return linux_defaults();
+}
+
+/// The target triple of the current native build, or null for the host
+/// defaults. Set once before any lowering, then only read.
 str g_cfg_lowering_target;
 
 /// Makes expression lowering evaluate `@cfg` arch/os keys for `triple`,
@@ -157,14 +170,23 @@ void cfg_set_lowering_target(str triple) {
     g_cfg_lowering_target = triple;
 }
 
-/// Returns the key set expression lowering folds `@cfg` against: the Linux
+/// Returns the key set expression lowering folds `@cfg` against: the host
 /// defaults, retargeted to the native build's triple when one is set.
 CfgSet cfg_lowering_defaults() {
-    CfgSet set = linux_defaults();
+    CfgSet set = host_defaults();
     if (g_cfg_lowering_target != (str)0) {
         cfg_apply_target(&set, g_cfg_lowering_target);
     }
     return move set;
+}
+
+/// Removes the host default `key` when it is not `target_key` and was not
+/// set explicitly, so a target replaces whichever host the defaults came
+/// from.
+void cfg_drop_default(CfgSet* self, str key, str target_key) {
+    if (strcmp(key, target_key) != 0 && !self.is_explicit(key)) {
+        self.remove(key);
+    }
 }
 
 /// Returns true when `part` equals `word`.
@@ -203,15 +225,16 @@ void cfg_apply_target(CfgSet* self, str triple) {
     Optional<str> first = parts.next();
     if (first.is_some()) {
         str arch = first.unwrap();
-        if (!cfg_part_equals(arch, "x86_64")) {
-            if (!self.is_explicit("arch.x86_64")) {
-                self.remove("arch.x86_64");
-            }
-            String key = String.from_str("arch.");
-            key.push_str(arch);
-            self.add(key.to_str());
-            key.drop();
+        // LLVM spells Apple's 64-bit ARM `arm64`; std gates on `aarch64`.
+        if (cfg_part_equals(arch, "arm64")) {
+            arch = "aarch64";
         }
+        String key = String.from_str("arch.");
+        key.push_str(arch);
+        cfg_drop_default(self, "arch.x86_64", key.to_str());
+        cfg_drop_default(self, "arch.aarch64", key.to_str());
+        self.add(key.to_str());
+        key.drop();
     }
     Vec<String> seen = Vec<String>.new();
     while (true) {
@@ -222,8 +245,19 @@ void cfg_apply_target(CfgSet* self, str triple) {
         seen.push(String.from_str(item.unwrap()));
     }
     str os = (str)0;
-    i64 i = 0;
+    // Apple triples carry a version (`arm64-apple-darwin25.1.0`,
+    // `arm64-apple-macosx15.0`); all of them are `os.macos`.
+    i64 i = 1;
     while (i < seen.len()) {
+        str part = seen.get_ptr(i).to_str();
+        if (cfg_part_starts_with(part, "darwin") || cfg_part_starts_with(part, "macos")) {
+            os = "macos";
+            break;
+        }
+        i += 1;
+    }
+    i = 0;
+    while (os == (str)0 && i < seen.len()) {
         str part = seen.get_ptr(i).to_str();
         if (cfg_part_equals(part, "linux") || cfg_part_equals(part, "darwin")
             || cfg_part_equals(part, "macos") || cfg_part_equals(part, "windows")
@@ -256,15 +290,12 @@ void cfg_apply_target(CfgSet* self, str triple) {
         }
         os = vendor.to_str();
     }
-    if (!cfg_part_equals(os, "linux")) {
-        if (!self.is_explicit("os.linux")) {
-            self.remove("os.linux");
-        }
-        String key = String.from_str("os.");
-        key.push_str(os);
-        self.add(key.to_str());
-        key.drop();
-    }
+    String os_key = String.from_str("os.");
+    os_key.push_str(os);
+    cfg_drop_default(self, "os.linux", os_key.to_str());
+    cfg_drop_default(self, "os.macos", os_key.to_str());
+    self.add(os_key.to_str());
+    os_key.drop();
     vendor.drop();
     seen.drop();
     owned.drop();
@@ -648,38 +679,45 @@ void cfg_collect_live_leaves_at(SyntaxNode* node, CfgSet* cfg, Vec<SyntaxNode*>*
             continue;
         }
         if (child.kind == NodeKind.Token && cfg_node_text(child, "if")) {
-            leaves.push(child);
-            SyntaxNode* condition = child.next_sibling;
-            SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
-            if (condition != (SyntaxNode*)0 && !cfg_is_cfg_call(condition)) {
-                cfg_collect_live_leaves_at(condition, cfg, leaves, depth + 1);
-            }
-            if (then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
-                if (value != 0) {
+            // Walk the whole `if .. else if .. else` chain: once a cfg test
+            // holds, later branches are dead. Runtime conditions (value 2)
+            // keep every branch live.
+            SyntaxNode* link = child;
+            bool open = true;
+            child = (SyntaxNode*)0;
+            while (link != (SyntaxNode*)0) {
+                leaves.push(link);
+                SyntaxNode* condition = link.next_sibling;
+                SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
+                if (condition != (SyntaxNode*)0 && !cfg_is_cfg_call(condition)) {
+                    cfg_collect_live_leaves_at(condition, cfg, leaves, depth + 1);
+                }
+                if (then_block == (SyntaxNode*)0 || then_block.kind != NodeKind.Block) {
+                    child = then_block == (SyntaxNode*)0 ? condition : then_block.next_sibling;
+                    break;
+                }
+                i64 value = cfg_condition_value(condition, cfg);
+                if (open && value != 0) {
                     cfg_collect_live_leaves_at(then_block, cfg, leaves, depth + 1);
                 }
+                if (value == 1) {
+                    open = false;
+                }
                 SyntaxNode* else_token = then_block.next_sibling;
-                if (else_token != (SyntaxNode*)0 && cfg_node_text(else_token, "else")) {
-                    SyntaxNode* else_tail = else_token.next_sibling;
-                    if (value != 1 && else_tail != (SyntaxNode*)0 && else_tail.kind == NodeKind.Block) {
-                        cfg_collect_live_leaves_at(else_tail, cfg, leaves, depth + 1);
-                    }
-                    if (else_tail != (SyntaxNode*)0) {
-                        child = else_tail;
-                    } else {
-                        child = else_token;
-                    }
-                    if (child != (SyntaxNode*)0) {
-                        child = child.next_sibling;
-                    }
+                if (else_token == (SyntaxNode*)0 || !cfg_node_text(else_token, "else")) {
+                    child = else_token;
+                    break;
+                }
+                SyntaxNode* tail = else_token.next_sibling;
+                if (tail != (SyntaxNode*)0 && cfg_node_text(tail, "if")) {
+                    link = tail;
                     continue;
                 }
-            }
-            if (then_block != (SyntaxNode*)0) {
-                child = then_block.next_sibling;
-            } else {
-                child = child.next_sibling;
+                if (open && tail != (SyntaxNode*)0 && tail.kind == NodeKind.Block) {
+                    cfg_collect_live_leaves_at(tail, cfg, leaves, depth + 1);
+                }
+                child = tail == (SyntaxNode*)0 ? (SyntaxNode*)0 : tail.next_sibling;
+                break;
             }
             continue;
         }
