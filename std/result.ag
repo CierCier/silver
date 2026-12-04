@@ -74,7 +74,7 @@ impl Result<T, E> {
     }
 
     /// Consume this result, transforming only its success payload.
-    Result<U, E> map<U>(self, U(T) transform) {
+    Result<U, E> map<U, F{U(T)}>(self, F transform) {
         return match self {
             Ok(move value) : Ok(transform(move value)),
             Err(move error) : Err(move error)
@@ -82,7 +82,7 @@ impl Result<T, E> {
     }
 
     /// Consume this result, transforming only its error payload.
-    Result<T, F> map_err<F>(self, F(E) transform) {
+    Result<T, E2> map_err<E2, F{E2(E)}>(self, F transform) {
         return match self {
             Ok(move value) : Ok(move value),
             Err(move error) : Err(transform(move error))
@@ -90,7 +90,7 @@ impl Result<T, E> {
     }
 
     /// Consume this result and run the next fallible operation on success.
-    Result<U, E> and_then<U>(self, Result<U, E>(T) next) {
+    Result<U, E> and_then<U, F{Result<U, E>(T)}>(self, F next) {
         return match self {
             Ok(move value) : next(move value),
             Err(move error) : Err(move error)

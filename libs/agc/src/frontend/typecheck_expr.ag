@@ -1618,7 +1618,8 @@ void typecheck_infer_type_args(TypeTable* types, CalleeTypeArgs* args, u32 decla
 /// arguments win; otherwise non-literal arguments bind them structurally,
 /// since a literal adapts to its parameter. Unbound parameters stay
 /// unknown so the checker never compares a bare `T`.
-CalleeTypeArgs typecheck_callee_type_args(AstPool* pool, TypeTable* types, SyntaxNode* callee,
+CalleeTypeArgs typecheck_callee_type_args(AstPool* pool, TypeTable* types, SyntaxNode* root,
+                                          SyntaxNode* callee,
                                           AstExpr* call, Vec<Binding>* parameters,
                                           Vec<u32>* argument_types) {
     CalleeTypeArgs args = { .params = Vec<u32>.new(), .bound = Vec<u32>.new() };
@@ -1649,6 +1650,12 @@ CalleeTypeArgs typecheck_callee_type_args(AstPool* pool, TypeTable* types, Synta
                 argument_types.get(i), 0);
         }
         i += 1;
+    }
+    // Parameters only a bound names: `T` and `U` in `F{U(T)}` come from the
+    // argument's call signature (#217), `Item = T` from an impl.
+    if (!explicit_args && args.params.len() > 0 && id.next_sibling != (SyntaxNode*)0) {
+        mono_infer_assoc_bindings(root, types, id.next_sibling.next_sibling,
+            binding_function_parameters(callee), &args.params, &args.bound);
     }
     types.pop_subst(args.params.len());
     return move args;
@@ -5203,12 +5210,26 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 Vec<u32> arg_types = Vec<u32>.new();
                 i64 arg_index = 0;
                 while (arg_index < (i64)args_count) {
-                    arg_types.push(infer_expr(pool, types, symbols, root, env,
-                        pool.args.get((i64)expr.inner1 + arg_index), diagnostics, ok));
+                    u32 arg_id = pool.args.get((i64)expr.inner1 + arg_index);
+                    u32 arg_type = infer_expr(pool, types, symbols, root, env, arg_id,
+                        diagnostics, ok);
+                    // A named function passed for a callable bound binds the
+                    // bound's parameters through its signature (#217).
+                    AstExpr* arg_expr = pool.get_expr(arg_id);
+                    if (arg_type == TYPE_UNKNOWN && generic_callee
+                        && arg_expr.kind == ExprKind.Var) {
+                        SyntaxNode* value_function = find_function_by_name(root,
+                            symbols.names.get(arg_expr.aux));
+                        if (value_function != (SyntaxNode*)0
+                            && !typecheck_is_generic_function(value_function)) {
+                            arg_type = typecheck_function_value_type(types, value_function);
+                        }
+                    }
+                    arg_types.push(arg_type);
                     arg_index += 1;
                 }
                 CalleeTypeArgs type_args = typecheck_callee_type_args(
-                    pool, types, callee_fn, expr, &params, &arg_types);
+                    pool, types, root, callee_fn, expr, &params, &arg_types);
                 if (generic_callee) { inferred = type_args.resolve(types, ret_type); }
                 // A mismatched count would otherwise fall back to inference
                 // and ignore the written type arguments.
