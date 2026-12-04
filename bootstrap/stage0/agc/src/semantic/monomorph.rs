@@ -2398,6 +2398,13 @@ impl MethodCallRewrite<'_> {
     }
 
     fn receiver_type(&self, receiver: &ast::Expression, scope: &BareCallScope) -> Option<Type> {
+        // Typeck records every receiver's type, and cloned instance bodies
+        // carry it substituted. Re-deriving it here lost the type of calls in
+        // lowered lambda bodies, whose spans also sit inside the enclosing
+        // function (#210).
+        if let Some(ty) = receiver.ty.get() {
+            return Some(Type::from_ast(&ty));
+        }
         match receiver.kind.as_ref() {
             ast::ExpressionKind::TypeName(ty) => Some(Type::from_ast(ty)),
             ast::ExpressionKind::Cast { target_type, .. } => Some(Type::from_ast(target_type)),

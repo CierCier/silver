@@ -86,6 +86,28 @@ impl Type {
             }
         }
     }
+
+    /// True when any part of the type is still unknown.
+    pub fn contains_unknown(&self) -> bool {
+        match self {
+            Type::Unknown => true,
+            Type::Primitive(_) | Type::Unit | Type::Never => false,
+            Type::Named { generics, .. } => generics.iter().any(Self::contains_unknown),
+            Type::Reference { inner, .. }
+            | Type::Pointer { inner, .. }
+            | Type::Slice { element: inner }
+            | Type::Task(inner)
+            | Type::Optional { inner }
+            | Type::Array {
+                element: inner, ..
+            } => inner.contains_unknown(),
+            Type::Tuple(items) => items.iter().any(Self::contains_unknown),
+            Type::Function {
+                params,
+                return_type,
+            } => params.iter().any(Self::contains_unknown) || return_type.contains_unknown(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

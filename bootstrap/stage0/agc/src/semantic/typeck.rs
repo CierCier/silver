@@ -189,6 +189,9 @@ pub struct TypeChecker {
     volatile_vars: Vec<HashSet<String>>,
     volatile_globals: HashSet<String>,
     current_return: Option<Type>,
+    /// The type a method-chain receiver must produce for the calls after it,
+    /// set just before that receiver is checked (#210).
+    chain_expectation: Option<ChainExpectation>,
     current_type_params: HashSet<String>,
     /// Declared bounds of the type parameters in scope (`T{A, B}`, `where`).
     current_bounds: HashMap<String, Vec<bounds::DeclaredBound>>,
@@ -379,6 +382,17 @@ struct EnumDef {
 enum MethodCallStyle {
     Instance,
     Static,
+}
+
+/// A method call followed by `calls` (name, argument count, style), whose
+/// last result must have type `expected`: `.map(f)` in
+/// `Vec<Vec<i64>> v = it.map(f).collect();` has calls `[collect]` and expects
+/// `Vec<Vec<i64>>`, which fixes `map`'s `Out` before `f`'s body is checked.
+#[derive(Debug, Clone)]
+struct ChainExpectation {
+    target: Span,
+    calls: Vec<(String, usize, MethodCallStyle)>,
+    expected: Type,
 }
 
 impl TypeChecker {
@@ -2915,13 +2929,38 @@ impl TypeChecker {
                 arguments,
             } => {
                 let style = self.method_call_style(receiver);
+                // What this call's result must become: its own expected type,
+                // or the one the calls chained after it pass back (#210).
+                let chain = match self.chain_expectation.take() {
+                    Some(pending) if pending.target == expr.span => Some(pending),
+                    _ => expected
+                        .filter(|ty| !ty.contains_unknown())
+                        .map(|ty| ChainExpectation {
+                            target: expr.span,
+                            calls: Vec::new(),
+                            expected: ty.clone(),
+                        }),
+                };
                 let receiver_ty = if let ast::ExpressionKind::Identifier(ident) = receiver.kind.as_ref()
                     && style == MethodCallStyle::Static
                     && self.current_type_params.contains(&ident.name)
                 {
                     Type::Named { path: vec![ident.name.clone()], generics: Vec::new() }
                 } else {
-                    self.check_expr(receiver, None)
+                    if let Some(chain) = &chain
+                        && matches!(receiver.kind.as_ref(), ast::ExpressionKind::MethodCall { .. })
+                    {
+                        let mut calls = vec![(method.name.clone(), arguments.len(), style)];
+                        calls.extend(chain.calls.iter().cloned());
+                        self.chain_expectation = Some(ChainExpectation {
+                            target: receiver.span,
+                            calls,
+                            expected: chain.expected.clone(),
+                        });
+                    }
+                    let ty = self.check_expr(receiver, None);
+                    self.chain_expectation = None;
+                    ty
                 };
                 // `Task<T>` is builtin; `started()` is its only method.
                 if let Type::Task(_) = &receiver_ty {
@@ -3068,6 +3107,7 @@ impl TypeChecker {
                     arguments,
                     style,
                     expected,
+                    chain.as_ref(),
                     expr.span,
                 )
             }
@@ -3769,6 +3809,18 @@ impl TypeChecker {
                                     | (ast::PrimitiveType::Bool, ast::Literal::Bool(_))
                                     | (ast::PrimitiveType::Char, ast::Literal::Char(_))
                                     | (ast::PrimitiveType::Str, ast::Literal::String(_)) => true,
+                                    // A byte converts losslessly to `char`, so a
+                                    // `char` pattern matches a `u8` holding its
+                                    // value; one above U+00FF never could (#210).
+                                    (ast::PrimitiveType::U8, ast::Literal::Char(ch)) => {
+                                        if u32::from(*ch) > 0xFF {
+                                            self.error(
+                                                msg::char_pattern_outside_byte(*ch),
+                                                arm.pattern.span,
+                                            );
+                                        }
+                                        true
+                                    }
                                     _ => false,
                                 };
                                 if !ok {
@@ -3959,6 +4011,7 @@ impl TypeChecker {
                             &method_ident,
                             &[],
                             MethodCallStyle::Instance,
+                            None,
                             None,
                             iterable.span,
                         );
@@ -4646,21 +4699,24 @@ impl TypeChecker {
         arguments: &[ast::Expression],
         style: MethodCallStyle,
         expected: Option<&Type>,
+        chain: Option<&ChainExpectation>,
         span: Span,
     ) -> Type {
         // A lambda with untyped parameters takes them from the method's
         // function-type parameter once the receiver fixes its types
-        // (`v.iter().filter((x) => ...)` types `x` as `&i64`).
+        // (`v.iter().filter((x) => ...)` types `x` as `&i64`), and its return
+        // type from what the chain expects (`map`'s `Out`, #210).
         if !self.is_current_type_param(receiver_ty) {
             for (index, argument) in arguments.iter().enumerate() {
                 if let ast::ExpressionKind::Lambda { parameters, .. } = argument.kind.as_ref()
-                    && parameters.iter().any(|p| p.type_annotation.is_none())
+                    && (parameters.iter().any(|p| p.type_annotation.is_none()) || chain.is_some())
                     && let Some(expected_fn) = self.lambda_argument_expectation(
                         receiver_ty,
                         &method.name,
                         index,
                         arguments.len(),
                         style,
+                        chain,
                     )
                 {
                     self.check_expr(argument, Some(&expected_fn));
@@ -4771,6 +4827,7 @@ impl TypeChecker {
         index: usize,
         arg_count: usize,
         style: MethodCallStyle,
+        chain: Option<&ChainExpectation>,
     ) -> Option<Type> {
         let key = (self.method_key(receiver_ty), name.to_string());
         let candidate_ids = self.methods.get(&key)?;
@@ -4803,6 +4860,9 @@ impl TypeChecker {
                 &mut mapping,
             ) {
                 continue;
+            }
+            if let Some(chain) = chain {
+                self.solve_from_chain(candidate, receiver_ty, chain, &mut mapping);
             }
             let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty);
             let Type::Function {
@@ -4840,6 +4900,125 @@ impl TypeChecker {
             match &found {
                 Some(previous) if *previous != expected => return None,
                 _ => found = Some(expected),
+            }
+        }
+        found
+    }
+
+    /// Binds `candidate`'s own type parameters that the receiver leaves open
+    /// (`map`'s `Out`) from what the chain expects: each open parameter
+    /// becomes a placeholder, the chained calls' declared result types are
+    /// applied to it, and the result is matched against the expected type.
+    /// A parameter that cannot be solved stays open for the arguments to
+    /// decide; nothing is guessed.
+    fn solve_from_chain(
+        &self,
+        candidate: &MethodSig,
+        receiver_ty: &Type,
+        chain: &ChainExpectation,
+        mapping: &mut HashMap<String, Type>,
+    ) {
+        let open: Vec<&String> = candidate
+            .type_params
+            .iter()
+            .filter(|param| !mapping.contains_key(*param))
+            .collect();
+        if open.is_empty() {
+            return;
+        }
+        let mut placeholders: Vec<String> = Vec::new();
+        let mut with_placeholders = mapping.clone();
+        for param in &open {
+            let placeholder = format!("?{param}");
+            with_placeholders.insert(
+                (*param).clone(),
+                Type::Named { path: vec![placeholder.clone()], generics: Vec::new() },
+            );
+            placeholders.push(placeholder);
+        }
+        let returned = self.substitute_self_type(&candidate.return_type, receiver_ty);
+        let mut result = self.substitute_type(&returned, &with_placeholders);
+        for (depth, (name, arg_count, style)) in chain.calls.iter().enumerate() {
+            let Some(next) =
+                self.chained_result_type(&result, name, *arg_count, *style, depth, &mut placeholders)
+            else {
+                return;
+            };
+            result = next;
+        }
+        let mut solved = HashMap::default();
+        if !self.infer_type_params(&result, &chain.expected, &placeholders, &mut solved) {
+            return;
+        }
+        for param in open {
+            if let Some(ty) = solved.get(&format!("?{param}"))
+                && !ty.contains_unknown()
+            {
+                mapping.insert(param.clone(), ty.clone());
+            }
+        }
+    }
+
+    /// The declared result type of `receiver_ty.name(..)` with `arg_count`
+    /// arguments, when every such candidate agrees on it. The candidate's own
+    /// open type parameters become placeholders (pushed to `placeholders`)
+    /// that match anything.
+    fn chained_result_type(
+        &self,
+        receiver_ty: &Type,
+        name: &str,
+        arg_count: usize,
+        style: MethodCallStyle,
+        depth: usize,
+        placeholders: &mut Vec<String>,
+    ) -> Option<Type> {
+        let key = (self.method_key(receiver_ty), name.to_string());
+        let candidate_ids = self.methods.get(&key)?;
+        let owner_ty = Self::method_owner_type(receiver_ty);
+        let mut found: Option<Type> = None;
+        for candidate_id in candidate_ids {
+            let candidate = self.method_symbols.get(candidate_id)?;
+            let is_instance =
+                !matches!(candidate.source_method.method_kind, ast::MethodKind::Static);
+            if is_instance != (style == MethodCallStyle::Instance) {
+                continue;
+            }
+            let offset = usize::from(is_instance);
+            if candidate.params.len() != arg_count + offset
+                || candidate.source_method.parameters.iter().any(|p| p.is_variadic)
+            {
+                continue;
+            }
+            let mut mapping = HashMap::default();
+            let target_owner = match &candidate.owner {
+                Type::Reference { .. } | Type::Pointer { .. } => receiver_ty,
+                _ => owner_ty,
+            };
+            if !self.infer_type_params(
+                &candidate.owner,
+                target_owner,
+                &candidate.type_params,
+                &mut mapping,
+            ) {
+                continue;
+            }
+            for param in &candidate.type_params {
+                if !mapping.contains_key(param) {
+                    let placeholder = format!("?{depth}{param}");
+                    mapping.insert(
+                        param.clone(),
+                        Type::Named { path: vec![placeholder.clone()], generics: Vec::new() },
+                    );
+                    if !placeholders.contains(&placeholder) {
+                        placeholders.push(placeholder);
+                    }
+                }
+            }
+            let returned = self.substitute_self_type(&candidate.return_type, receiver_ty);
+            let result = self.substitute_type(&returned, &mapping);
+            match &found {
+                Some(previous) if *previous != result => return None,
+                _ => found = Some(result),
             }
         }
         found

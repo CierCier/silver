@@ -55,6 +55,9 @@ struct TypeEnv {
     u32 expected_return;
     u32 launched_call;
     CfgSet* cfg;
+    /// Set while lambda lowering types a body, before function symbols carry
+    /// a type: a function named as a value is then typed by its signature.
+    bool function_values;
 }
 
 impl TypeEnv {
@@ -66,6 +69,7 @@ impl TypeEnv {
         env.expected_return = TYPE_UNKNOWN;
         env.launched_call = 0;
         env.cfg = (CfgSet*)0;
+        env.function_values = false;
         return move env;
     }
 
@@ -76,6 +80,7 @@ impl TypeEnv {
         env.expression_depth = self.expression_depth;
         env.expected_return = self.expected_return;
         env.cfg = self.cfg;
+        env.function_values = self.function_values;
         i64 i = 0;
         while (i < self.locals.len()) {
             env.locals.push(self.locals.get(i));
@@ -3796,6 +3801,15 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 *ok = false;
             }
             inferred = symbols.get_type(var_name);
+        }
+        if (inferred == TYPE_UNKNOWN && env.function_values) {
+            // Lambda lowering types bodies before function symbols carry a
+            // type; a function named as a value is its signature there, so
+            // `s.iter().map(to_num)` in a lambda body binds `Out` (#210).
+            SyntaxNode* value_function = find_function_by_name(root, symbols.names.get(expr.aux));
+            if (value_function != (SyntaxNode*)0 && !typecheck_is_generic_function(value_function)) {
+                inferred = typecheck_function_value_type(types, value_function);
+            }
         }
         if (inferred == TYPE_UNKNOWN) {
             str var_name = symbols.names.get(expr.aux);
