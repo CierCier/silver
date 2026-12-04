@@ -228,6 +228,13 @@ bool mono_infer_free_function_args(LlvmContext* ctx, str base, u32 value_arg_cou
             &param_ids, &inferred, numeric_literals.get(i));
         i += 1;
     }
+    // Parameters only a bound names: `T` and `U` in `F{U(T)}` come from the
+    // inferred `F`'s call signature, and `Item = T` bindings from impls.
+    if (matched) {
+        SyntaxNode* generics = template.name_node.next_sibling;
+        matched = mono_infer_assoc_bindings(ctx.root, ctx.types, generics.next_sibling,
+            template.params_node, &param_ids, &inferred);
+    }
     i = 0;
     while (matched && i < inferred.len()) {
         u32 inferred_id = inferred.get(i);

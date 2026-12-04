@@ -5603,7 +5603,11 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             && mono_resolve_generic_method(pool, root, types, receiver_type, method_name,
                 expr.inner1, static_method, &generic_template, &generic_params,
                 &generic_args, &generic_failure) && generic_failure.len() > 0) {
-            diagnostics.error(expr.span, generic_failure.clone());
+            // A receiver chain can be checked more than once; report a
+            // failed generic call a single time.
+            if (!diagnostics.has_error(expr.span, generic_failure.to_str())) {
+                diagnostics.error(expr.span, generic_failure.clone());
+            }
             *ok = false;
         }
         generic_failure.drop();

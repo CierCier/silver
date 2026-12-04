@@ -1154,3 +1154,20 @@ str loss_reason_float_to_int() { return "a float to integer conversion truncates
 str callable_bound_nested_function() {
     return "a callable bound's parameters and result cannot be function types; name the inner callable with its own bound";
 }
+
+/// Diagnostic text: a call-once lambda passed for a callable bound (#217).
+String callable_bound_call_once(str bound) {
+    return @format("this lambda can be called only once because it moves a capture out; a callable bound `{}` may call it many times", bound);
+}
+
+/// Diagnostic text: a callable whose signature differs from its callable
+/// bound (#217).
+String callable_bound_mismatch(str bound, str found) {
+    return @format("callable of type `{}` does not match the callable bound `{}`", found, bound);
+}
+
+/// Diagnostic text: a value that is not callable passed for a callable
+/// bound (#217).
+String callable_bound_not_callable(str bound, str found) {
+    return @format("`{}` is not callable; the callable bound `{}` takes a function or a lambda", found, bound);
+}
