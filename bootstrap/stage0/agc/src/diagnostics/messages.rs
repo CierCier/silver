@@ -932,3 +932,21 @@ pub fn constant_too_many_branches(ty: impl Display) -> String {
         "constant expression has too many `?:` branches to range-check against type {ty}; split it into parts stored in separate variables"
     )
 }
+
+/// A call-once lambda (one that moves a capture out) passed where a callable
+/// bound asks for repeated calls (#217).
+pub fn callable_bound_call_once(bound: &impl std::fmt::Display) -> String {
+    format!(
+        "this lambda can be called only once because it moves a capture out; a callable bound `{bound}` may call it many times"
+    )
+}
+
+/// A callable whose signature differs from its callable bound (#217).
+pub fn callable_bound_mismatch(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
+    format!("callable of type `{found}` does not match the callable bound `{bound}`")
+}
+
+/// A value that is not callable passed for a callable bound (#217).
+pub fn callable_bound_not_callable(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
+    format!("`{found}` is not callable; the callable bound `{bound}` takes a function or a lambda")
+}

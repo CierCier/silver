@@ -46,8 +46,8 @@ trait Iterator {
     Optional<Item> next(*self);
 
     /// Yields `f(x)` for each element.
-    MapIter<Self, Item, Out> map<Out>(self, Out(Item) f) {
-        MapIter<Self, Item, Out> m = { .inner = move self, .f = f };
+    MapIter<Self, Item, Out, F> map<Out, F{Out(Item)}>(self, F f) {
+        MapIter<Self, Item, Out, F> m = { .inner = move self, .f = move f };
         return m;
     }
 
@@ -390,26 +390,25 @@ impl<T> IntoIterator for RevIter<T> {
 }
 
 /// Yields `f(x)` for each element of the wrapped iterator.
-struct MapIter<I, T, U> {
+struct MapIter<I, T, U, F> {
     I inner;
-    U (T) f;
+    F f;
 }
 
-impl<I{Iterator<Item = T>}, T, U> Iterator for MapIter<I, T, U> {
+impl<I{Iterator<Item = T>}, T, U, F{U(T)}> Iterator for MapIter<I, T, U, F> {
     type Item = U;
     Optional<U> next(*self) {
         Optional<T> o = self.inner.next();
         if (o.is_none()) { return None; }
         T v = o.unwrap();
-        U (T) ff = self.f;
-        return Some(ff(v));
+        return Some((self.f)(v));
     }
 }
 
-impl<I, T, U> IntoIterator for MapIter<I, T, U> {
+impl<I, T, U, F> IntoIterator for MapIter<I, T, U, F> {
     type Item = U;
-    type IntoIter = MapIter<I, T, U>;
-    MapIter<I, T, U> into_iter(self) {
+    type IntoIter = MapIter<I, T, U, F>;
+    MapIter<I, T, U, F> into_iter(self) {
         return self;
     }
 }
@@ -937,10 +936,8 @@ f64 iter_product_f64<I{Iterator<Item = f64>}>(I* iter) {
 
 /// Wraps a copy of `*iter` in a mapping adapter. The adapter shares the
 /// source's state, so advance only the adapter afterwards.
-MapIter<I, T, U> iter_map<I, T, U>(I* iter, U (T) f) {
-    MapIter<I, T, U> m;
-    m.inner = *iter;
-    m.f = f;
+MapIter<I, T, U, F> iter_map<I, T, U, F{U(T)}>(I* iter, F f) {
+    MapIter<I, T, U, F> m = { .inner = *iter, .f = move f };
     return m;
 }
 

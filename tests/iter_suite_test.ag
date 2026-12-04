@@ -130,7 +130,7 @@ i32 main() {
 
         // map
         SliceIter<i64> map_base = sl.iter();
-        MapIter<SliceIter<i64>, i64, i64> mapped = iter_map<SliceIter<i64>, i64, i64>(&map_base, double_val);
+        MapIter<SliceIter<i64>, i64, i64, i64(i64)> mapped = iter_map<SliceIter<i64>, i64, i64, i64(i64)>(&map_base, double_val);
         assert_eq_i64(42, iter_sum_i64<MapIter<SliceIter<i64>, i64, i64>>(&mapped), "map(double) sum is 42");
 
         // filter
