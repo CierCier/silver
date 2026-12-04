@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: bool
+//
+// A C function's fixed parameter takes `true` only through a cast, like a
+// bool variable does (#214).
+extern "C" { i32 putchar(i32 c); }
+i32 main() {
+    putchar(true);
+    return 0;
+}

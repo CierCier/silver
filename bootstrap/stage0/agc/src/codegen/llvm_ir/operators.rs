@@ -701,6 +701,47 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ) && ((lhs.get_type().is_pointer_type()
                     && rhs.get_type().is_int_type())
                     || (lhs.get_type().is_int_type() && rhs.get_type().is_pointer_type()));
+                // A shift keeps the value's type and signedness: the amount
+                // takes the value's width, so `i8 x >> u16 n` stays an
+                // arithmetic i8 shift (#214).
+                let is_shift = matches!(
+                    operator,
+                    ast::BinaryOperator::LeftShift | ast::BinaryOperator::RightShift
+                );
+                if is_shift
+                    && lhs.get_type().is_int_type()
+                    && rhs.get_type().is_int_type()
+                    && lhs.get_type() != rhs.get_type()
+                {
+                    rhs = self
+                        .builder
+                        .build_int_cast_sign_flag(
+                            rhs.into_int_value(),
+                            lhs.get_type().into_int_type(),
+                            false,
+                            "shift.amount",
+                        )
+                        .map_err(|e| {
+                            CodegenError::with_span(format!("shift amount cast failed: {e}"), right.span)
+                        })?
+                        .as_basic_value_enum();
+                }
+                // Mixed widths meet at the wider operand's type, which decides
+                // the signedness: `u8 a < i16 b` compares signed (#214).
+                let wider_operand = if !is_shift
+                    && lhs.get_type().is_int_type()
+                    && rhs.get_type().is_int_type()
+                {
+                    let lhs_w = lhs.get_type().into_int_type().get_bit_width();
+                    let rhs_w = rhs.get_type().into_int_type().get_bit_width();
+                    match lhs_w.cmp(&rhs_w) {
+                        std::cmp::Ordering::Greater => Some(left),
+                        std::cmp::Ordering::Less => Some(right),
+                        std::cmp::Ordering::Equal => None,
+                    }
+                } else {
+                    None
+                };
                 if !is_ptr_arith && rhs.get_type() != lhs.get_type() {
                     if lhs.get_type().is_int_type() && rhs.get_type().is_int_type() {
                         // Mixed-width integer comparison (e.g. `buf[i] ==
@@ -730,14 +771,54 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 )?
                                 .as_basic_value_enum();
                         }
+                    } else if lhs.get_type().is_int_type() && rhs.get_type().is_float_type() {
+                        // Integer with float (`x + 0.5`): the checker typed
+                        // the result as the float, so convert the integer
+                        // side instead of truncating the float (#214).
+                        let unsigned = self.expression_is_unsigned(left);
+                        lhs = self.int_operand_to_float(lhs, rhs.get_type(), unsigned, &left.span)?;
+                    } else if lhs.get_type().is_float_type() && rhs.get_type().is_int_type() {
+                        let unsigned = self.expression_is_unsigned(right);
+                        rhs = self.int_operand_to_float(rhs, lhs.get_type(), unsigned, &right.span)?;
+                    } else if lhs.get_type().is_float_type()
+                        && rhs.get_type().is_float_type()
+                        && lhs.get_type().into_float_type().get_bit_width()
+                            < rhs.get_type().into_float_type().get_bit_width()
+                    {
+                        // Float widening (f32 with f64) goes to the wider one.
+                        lhs = self.cast_value_to_basic_type(lhs, rhs.get_type(), &left.span)?;
                     } else {
                         rhs = self.cast_value_to_basic_type(rhs, lhs.get_type(), &right.span)?;
                     }
                 }
-                let is_unsigned = self.expression_is_unsigned(left);
+                let is_unsigned = match wider_operand {
+                    Some(operand) => self.expression_is_unsigned(operand),
+                    None => self.expression_is_unsigned(left),
+                };
                 self.emit_binary_values(&lhs, operator, &rhs, whole_expr, is_unsigned)
             }
         }
+    }
+
+    /// Converts an integer operand to the float type of the other operand,
+    /// honouring its signedness (`u32 + 0.5` must not read a large value as
+    /// negative).
+    fn int_operand_to_float(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        float_ty: BasicTypeEnum<'ctx>,
+        unsigned: bool,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let int_val = value.into_int_value();
+        if unsigned && int_val.get_type().get_bit_width() < 128 {
+            return self
+                .builder
+                .build_unsigned_int_to_float(int_val, float_ty.into_float_type(), "cast.u2f")
+                .map(|v| v.as_basic_value_enum())
+                .map_err(|e| CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span));
+        }
+        self.cast_value_to_basic_type(value, float_ty, span)
     }
 
     /// `*operand` when `operand` is a reference to a number, `char` or `bool`,
@@ -1647,11 +1728,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         match (value, target) {
+            // A bool (`i1`) widens with zero extension: `true` is 1, not -1.
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty))
+                if int_val.get_type().get_bit_width() == 1 =>
+            {
+                self.builder
+                    .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.b2i")
+                    .map(|v| v.as_basic_value_enum())
+                    .map_err(|e| {
+                        CodegenError::with_span(format!("integer cast failed: {e}"), *span)
+                    })
+            }
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty)) => self
                 .builder
                 .build_int_cast(int_val, int_ty, "cast.i2i")
                 .map(|v| v.as_basic_value_enum())
                 .map_err(|e| CodegenError::with_span(format!("integer cast failed: {e}"), *span)),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty))
+                if int_val.get_type().get_bit_width() == 1 =>
+            {
+                self.builder
+                    .build_unsigned_int_to_float(int_val, float_ty, "cast.b2f")
+                    .map(|v| v.as_basic_value_enum())
+                    .map_err(|e| {
+                        CodegenError::with_span(format!("int-to-float cast failed: {e}"), *span)
+                    })
+            }
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => self
                 .builder
                 .build_signed_int_to_float(int_val, float_ty, "cast.i2f")

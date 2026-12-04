@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: u8
+//
+// A literal argument must fit its parameter, as in a `let` (#214).
+i32 take(u8 byte) { return (i32)byte; }
+
+i32 main() {
+    return take(300);
+}

@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: does not fit in type i64
+//
+// The folded value is checked against the full destination range, 64-bit
+// types included: 2^62 + 2^62 is 2^63, one past i64's maximum (#214).
+i32 main() {
+    i64 big = 4611686018427387904 + 4611686018427387904;
+    return (i32)(big & 1);
+}

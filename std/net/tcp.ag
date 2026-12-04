@@ -182,7 +182,7 @@ impl TcpStream {
         if (self.invalid()) { return false; }
         i32 val = on ? 1 : 0;
         Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, TcpOption.NODELAY, (void*)&val, 4);
+            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.NODELAY, (void*)&val, 4);
         return r.is_ok();
     }
 
@@ -191,7 +191,7 @@ impl TcpStream {
         if (self.invalid()) { return false; }
         i32 val = on ? 1 : 0;
         Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, TcpOption.QUICKACK, (void*)&val, 4);
+            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.QUICKACK, (void*)&val, 4);
         return r.is_ok();
     }
 
@@ -200,7 +200,7 @@ impl TcpStream {
         if (self.invalid()) { return false; }
         i32 val = on ? 1 : 0;
         Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, TcpOption.CORK, (void*)&val, 4);
+            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.CORK, (void*)&val, 4);
         return r.is_ok();
     }
 

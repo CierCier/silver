@@ -941,6 +941,56 @@ qualified/function type, or an implemented `cast` block when the parser cannot
 disambiguate it. The `cast` declaration form defines a user conversion; it is
 not a prefix cast operator.
 
+#### Implicit conversions
+
+A scalar converts implicitly only when no value can change (#214), as in Zig:
+
+| Implicit | Needs a `(T)value` cast |
+| --- | --- |
+| Widening with the same signedness (`u8` → `u32`, `i16` → `i64`) | Narrowing (`i64` → `i32`) |
+| Unsigned to a strictly wider signed type (`u8` → `i16`, `u32` → `i64`) | Signed to unsigned, or unsigned to the same-width signed type |
+| Integer to a float whose mantissa holds every value (`i32` → `f64`, `u16` → `f32`) | `i64` → `f64`, float to integer |
+| Float widening (`f32` → `f64` → `f80`), real to complex | Float narrowing, complex to real |
+| `u8`/`u16` → `char` | `char` → `u8`, any other integer → `char` |
+|  | Anything to or from `bool`, a unit enum to or from an integer or another enum |
+
+```silver
+u8 byte = 200;
+i32 wide = byte;          // implicit: every u8 fits an i32
+u8 back = (u8)wide;       // explicit: an i32 may not fit a u8
+i64 bits = (i64)flag;     // explicit: a bool is 1 or 0 only through a cast
+```
+
+Integer literals, and literal-only expressions such as `-1` or `1 << 4`,
+take the type the context expects when their value fits it: `u8 b = 200`,
+`f64 x = 2` and `b + 1` (the literal takes `b`'s type) need no cast, while
+`u8 b = 300` is an error. The check covers every place a literal takes its
+type: declarations, assignments, returns, call arguments (`take_byte(1 << 8)`
+is an error for a `u8` parameter), the other operand of an operator
+(`b == 256`), ternary branches and integer `match` patterns. A literal-only
+expression is checked as a whole, so `u8 n = 200 + 100` is an error although
+each operand fits. Every value a `?:` inside it can select is checked, so
+`u8 n = (flag ? 200 : 1) + 100` is an error too. The arithmetic is exact over
+the whole 128-bit ranges (`u128` holds `2^126 + 2^126`), and `~v` flips the
+bits of `v` in the destination type, so `u8 m = ~0x0F` is `0xF0` while
+`~300` is an error. A literal argument also rules out an overload whose
+parameter cannot hold it: with `f(u8)` and `f(u16)`, `f(300)` calls
+`f(u16)`. A float takes an integer literal only when it holds it
+exactly (`f32 x = 16777217` is an error, `f32 x = 33554432` is 2^25 and
+fits). A fractional literal never takes an integer type: with an `i32 x`,
+`x + 0.5` is `f64`. `@size(T)` and `@align(T)` are `i64` without a context
+and take an integer type of 32 bits or more from it; a narrower one needs a
+cast (`(u8)@size(T)`), since the layout may only be known later.
+
+Arithmetic, bitwise and comparison operators on two different numeric types
+use the type both operands widen to without loss (`i32 + i64` is `i64`). When
+there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
+error until one operand is cast, so `-1 < 1u` never becomes an unsigned
+comparison. A shift has its left operand's type and signedness, whatever the
+amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
+A user `cast` block also converts implicitly, in one step: conversions never
+chain.
+
 ### Compile-Time (`comptime`) Expressions
 
 ```silver
@@ -1776,8 +1826,9 @@ invalid Unicode scalars with U+FFFD. `BufWriter.write_u8` writes a raw byte.
 ### Checked conversions and hardware DMA
 
 `std.convert.TryFrom<i128>` provides explicit checked integer narrowing and
-Unicode scalar conversion through `Result`. It does not change the language's
-permissive implicit numeric conversions or ordinary casts.
+Unicode scalar conversion through `Result`. Implicit conversions never narrow
+(see "Implicit conversions"), and an ordinary `(T)value` cast truncates or
+wraps without a check.
 
 On Linux, `std.dma.DmaBuffer` owns a DMA-BUF descriptor, supports explicit
 DMA-heap allocation and fd import, and brackets scoped CPU access with kernel

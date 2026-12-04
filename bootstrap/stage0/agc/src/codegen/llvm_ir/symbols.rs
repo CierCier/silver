@@ -651,7 +651,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { peel_primitive_reference(self.resolve_argument_type(left)) }
+                } else {
+                    let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
+                    numeric_binary_result(expr, left, left_ty)
+                }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2142,7 +2145,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
                     })
-                } else { peel_primitive_reference(self.resolve_receiver_type(left)) }
+                } else {
+                    let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
+                    numeric_binary_result(expr, left, left_ty)
+                }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
                 ast::UnaryOperator::Not => Some(ast::Type {
@@ -2476,4 +2482,50 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
         return Some((*reference.inner).clone());
     }
     Some(ty)
+}
+
+/// The type of numeric arithmetic is the checker's recorded result (#214):
+/// the left operand alone names the narrower type of `int op float`,
+/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. Other
+/// operands (pointers, user types) keep their existing resolution.
+fn numeric_binary_result(
+    expr: &ast::Expression,
+    left: &ast::Expression,
+    left_ty: Option<ast::Type>,
+) -> Option<ast::Type> {
+    let is_float = |ty: &ast::Type| {
+        matches!(
+            ty.kind.as_ref(),
+            ast::TypeKind::Primitive(
+                ast::PrimitiveType::F32 | ast::PrimitiveType::F64 | ast::PrimitiveType::F80
+            )
+        )
+    };
+    let is_int = |ty: &ast::Type| {
+        use ast::PrimitiveType as P;
+        matches!(
+            ty.kind.as_ref(),
+            ast::TypeKind::Primitive(
+                P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128
+            )
+        )
+    };
+    let Some(recorded) = expr.ty.get() else {
+        return left_ty;
+    };
+    // A float result wins over an integer, a narrower float, or an
+    // unresolved left operand.
+    if is_float(&recorded) && left_ty.as_ref().is_none_or(|ty| is_int(ty) || is_float(ty)) {
+        return Some(recorded);
+    }
+    // A mixed-width integer result (`u8 + i16` is i16) wins over a resolved
+    // integer left operand. Literal-only operations keep the left type: the
+    // literal is emitted at that type.
+    if is_int(&recorded)
+        && left_ty.as_ref().is_some_and(is_int)
+        && !matches!(left.kind.as_ref(), ast::ExpressionKind::Literal(_))
+    {
+        return Some(recorded);
+    }
+    left_ty
 }

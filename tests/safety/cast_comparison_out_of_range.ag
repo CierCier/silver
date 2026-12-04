@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: integer literal 256 does not fit in type u8
+//
+// A literal compared with a u8 takes the u8 type, so it must fit it: a
+// truncated 256 would compare equal to 0 (#214).
+i32 main() {
+    u8 byte = 0;
+    if (byte == 256) { return 1; }
+    return 0;
+}

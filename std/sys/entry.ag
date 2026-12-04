@@ -320,7 +320,7 @@ if (@cfg(os.linux) && @cfg(arch.aarch64)) {
     /// blob reads the return from %rax the same way, so any main signature
     /// (i32/i64/void) links and runs.
     i32 __silver_call_main() {
-        return asm("
+        return (i32)asm("
         sub $$32, %rsp
         call main
         add $$32, %rsp

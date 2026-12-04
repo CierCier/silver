@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: constant expression evaluates to 300, which does not fit in type u8
+//
+// A literal-only expression is range-checked as a whole: each operand fits
+// a u8, but the sum would wrap to 44 (#214).
+i32 main() {
+    u8 byte = 200 + 100;
+    return (i32)byte;
+}

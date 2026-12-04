@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: mixed numeric operands i32 and u32
+//
+// i32 and u32 have no common type that holds every value of both, so the
+// sum needs one operand cast first (#214).
+i64 total(i32 signed_part, u32 unsigned_part) {
+    i64 sum = signed_part + unsigned_part;
+    return sum;
+}
+
+i32 main() { return (i32)total(1, 2); }

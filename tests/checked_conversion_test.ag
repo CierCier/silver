@@ -23,7 +23,8 @@ impl<T{TryFrom<i128>}> Converter<T> {
     i64 describe_text<U{Describes<String>}>(&self, &U value) { return value.describe(); }
 }
 
-// Unit enums and integers convert implicitly through the enum's tag.
+// Unit enums and integers convert through the enum's tag, only with an
+// explicit cast (#214).
 enum Ordinal { First; Second; Third; }
 enum Offset { Minus = -2; Plus = 2; }
 struct OrdinalBox { Ordinal ordinal; }
@@ -38,10 +39,10 @@ struct Window { Extent extent; u8 depth; }
 impl OrdinalBox {
     void set(*self, Ordinal ordinal) { self.ordinal = ordinal; }
 }
-i64 ordinal_code(Ordinal ordinal) { return ordinal; }
+i64 ordinal_code(Ordinal ordinal) { return (i64)ordinal; }
 i64 widen(i64 value) { return value; }
-Ordinal ordinal_from(i64 raw) { return raw; }
-i64 offset_code(Offset offset) { return offset; }
+Ordinal ordinal_from(i64 raw) { return (Ordinal)raw; }
+i64 offset_code(Offset offset) { return (i64)offset; }
 
 // Global initializers are constants in positional, struct-element, and
 // designated forms, each converted to the declared type.
@@ -95,16 +96,16 @@ i32 main() {
     assert_true(invalid.is_err(), "codepoint overflow rejected");
 
     u32 raw = 2;
-    assert_eq_i64(2, ordinal_code(raw), "integer argument becomes a unit enum tag");
-    assert_eq_i64(2, widen(Ordinal.Third), "unit enum argument becomes an integer");
+    assert_eq_i64(2, ordinal_code((Ordinal)raw), "integer argument becomes a unit enum tag");
+    assert_eq_i64(2, widen((i64)Ordinal.Third), "unit enum argument becomes an integer");
     assert_eq_i64(1, (i64)ordinal_from(1), "returned integer becomes a unit enum");
     OrdinalBox box = { .ordinal = Ordinal.First };
     i8 two = 2;
-    box.set(two);
+    box.set((Ordinal)two);
     assert_eq_i64(2, (i64)box.ordinal, "method argument becomes a unit enum tag");
     i8 minus = -2;
-    assert_eq_i64(-2, offset_code(minus), "negative integer keeps its sign as a tag");
-    assert_eq_i64(-2, widen(Offset.Minus), "negative tag widens with its sign");
+    assert_eq_i64(-2, offset_code((Offset)minus), "negative integer keeps its sign as a tag");
+    assert_eq_i64(-2, widen((i64)Offset.Minus), "negative tag widens with its sign");
 
     Window window = { { 3, 4 }, 1 };
     assert_eq_i64(3, window.extent.start, "positional initializer fills fields in order");
@@ -137,5 +138,25 @@ i32 main() {
     assert_eq_i64(200, (i64)stored, "u8 widens without sign extension when stored");
     u16 high_half = 60000;
     assert_eq_i64(60000, widen(high_half), "u16 widens without sign extension as an argument");
+
+    // A shift keeps its left operand's type and signedness (#214).
+    i8 shifted_value = -2;
+    u16 count = 1;
+    assert_eq_i64(-1, (i64)(shifted_value >> count), "i8 >> u16 stays an arithmetic shift");
+    u8 small = 1;
+    assert_eq_i64(-4, (i64)-8 >> small, "i64 >> u8 stays an arithmetic shift");
+    // `u8 + i16` is an i16, so its result compares signed.
+    u8 one = 1;
+    i16 minus_two = -2;
+    assert_eq_i64(1, (one + minus_two) < (i16)0 ? 1 : 0, "u8 + i16 compares as i16");
+    // Literal-only constants fold exactly across the 128-bit ranges.
+    u128 top_bit = 85070591730234615865843651857942052864 + 85070591730234615865843651857942052864;
+    assert_eq_i64(1, top_bit == (u128)1 << (u128)127 ? 1 : 0, "a u128 sum reaching 2^127 fits");
+    i128 min = 2 * -85070591730234615865843651857942052864;
+    assert_eq_i64(-2, (i64)(min >> (i128)126), "a product equal to i128::MIN fits");
+    u128 near_max = 340282366920938463463374607431768211455 - 1;
+    assert_eq_i64(1, (i64)(near_max >> (u128)127), "u128::MAX - 1 keeps its high bits");
+    u8 low_mask = ~0x0F;
+    assert_eq_i64(240, (i64)low_mask, "~ flips the bits in the destination type");
     return done();
 }

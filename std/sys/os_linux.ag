@@ -422,7 +422,7 @@ i64 sys_is_tty(i64 fd) {
         dummy[i] = (u8)0;
         i += 1;
     }
-    return sys_ioctl(fd, 0x5401, (i64)&dummy[0]) == 0; // TCGETS probes
+    return (i64)(sys_ioctl(fd, 0x5401, (i64)&dummy[0]) == 0); // TCGETS probes
 }
 
 /// Put `fd` into raw (cfmakeraw-equivalent) mode, saving the previous

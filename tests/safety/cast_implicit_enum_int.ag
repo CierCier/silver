@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: enums and integers convert only explicitly
+//
+// An integer may name no variant of `Level`, so it becomes one only through
+// an explicit cast (#214).
+enum Level { Low; High; }
+
+Level level_from(i64 raw) {
+    return raw;
+}
+
+i32 main() { return (i32)level_from(1); }

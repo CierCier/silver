@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: integer literal 300 does not fit in type u8
+//
+// `~v` flips the bits of v in the destination type, so v itself must fit:
+// `u8 m = ~0x0F` is 0xF0, while `~300` names no u8 value (#214).
+i32 main() {
+    u8 m = ~0x0F;
+    u8 n = ~300;
+    return (i32)m + (i32)n;
+}

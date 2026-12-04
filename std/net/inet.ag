@@ -37,7 +37,7 @@ impl SockAddrIn {
         SockAddrIn sa;
         sa.sin_family = (u16)AddressFamily.INET;
         sa.sin_port = hton16(port);
-        sa.sin_addr = (u32)ntoh32(inet_addr(addr_str));
+        sa.sin_addr = ntoh32((u32)inet_addr(addr_str));
         sa.sin_zero_1 = (u32)0;
         sa.sin_zero_2 = (u32)0;
         return sa;

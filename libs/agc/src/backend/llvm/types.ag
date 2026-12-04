@@ -47,7 +47,7 @@ LLVMOpaqueValue* llvm_callable_build(LlvmContext* ctx, LLVMOpaqueValue* internal
 
 /// Returns the type id of field `field_index` of struct `struct_name`, or
 /// `TYPE_UNKNOWN`.
-u64 llvm_struct_field_type(SyntaxNode* root, str struct_name, i64 field_index, TypeTable* types) {
+u32 llvm_struct_field_type(SyntaxNode* root, str struct_name, i64 field_index, TypeTable* types) {
     SyntaxNode* item = find_item_by_name(root, NodeKind.Struct, struct_name);
     if (item == (SyntaxNode*)0) {
         return TYPE_UNKNOWN;

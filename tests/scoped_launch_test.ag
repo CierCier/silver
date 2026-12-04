@@ -105,7 +105,7 @@ i64 twice(i64 value) {
 }
 
 i64 level_code(Level level) {
-    return level;
+    return (i64)level;
 }
 
 i64 leave_early(bool early) {
@@ -228,10 +228,11 @@ i64 main() {
     if (storage != 4000) { return 13; }
 
     // 10. Launch arguments convert like direct call arguments.
-    Task<i64> tagged = launch twice(Level.High);
+    i32 narrow = 2;
+    Task<i64> tagged = launch twice(narrow);
     if (wait tagged != 4) { return 17; }
     i64 ordinal = 2;
-    Task<i64> coded = launch level_code(ordinal);
+    Task<i64> coded = launch level_code((Level)ordinal);
     if (wait coded != 2) { return 18; }
 
     out.drop();

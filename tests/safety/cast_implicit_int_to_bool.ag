@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: implicit conversion from i64 to bool is not allowed because a conversion to bool tests for zero
+//
+// An integer is not a bool: write the comparison, or cast (#214).
+bool any(i64 count) {
+    bool result = count;
+    return result;
+}
+
+i32 main() { return any(3) ? 0 : 1; }

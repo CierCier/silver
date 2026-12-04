@@ -13,5 +13,5 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(1);
     i64 b = v.get(pick(zero(), grow(&mut v)));
-    return b;
+    return (i32)b;
 }

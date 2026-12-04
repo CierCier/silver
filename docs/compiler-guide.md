@@ -490,9 +490,14 @@ The checker rejects these invalid core forms with a source diagnostic:
 | Globals | Initializers that do not convert to the declared type. Bodies read a global with its declared type, so `str s = g_count;` fails for an `i64 g_count`. |
 | Returns | Values that do not convert to the return type, and `return;` in a function with a resolved non-void return type. |
 
-Implicit conversions follow stage0. Numeric, `char`, and `bool` primitives
-convert to each other. Unit enums (enums without payloads) convert to and from
-integers, `char`, `bool`, and other unit enums. Array and tuple elements take
+Implicit conversions follow stage0 and the lossless rules in SYNTAX.md
+("Implicit conversions", #214): `scalar_conversion_loss` in `typecheck_expr.ag`
+names why a scalar conversion could change a value, and the diagnostic names
+the `(T)value` fix. Unit enums (enums without payloads) and integers convert
+only through a cast. Literals take the context's type (`types_match_value`),
+`typecheck_literal_range` rejects one that does not fit, and
+`typecheck_binary_numeric_type` gives a literal operand the other operand's
+type and rejects mixed operands without a lossless common type. Array and tuple elements take
 these conversions but not a user `cast` block, because element stores do not
 run one. A user `cast` block also converts
 implicitly, and `&r` of a reference `r` reborrows through it. Overload selection

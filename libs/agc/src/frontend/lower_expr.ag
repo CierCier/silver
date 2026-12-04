@@ -3759,7 +3759,7 @@ impl ExprLowerer {
                 u32 rhs_id = self.lower_sequence(assign_node.next_sibling, end);
                 u32 bin_id = self.pool.add_binary(base_op, target_id, rhs_id, assign_node.span);
                 u32 id = self.pool.add_stmt_assign(target_id, bin_id, start.span);
-                self.pool.get_stmt(id).aux = base_op;
+                self.pool.get_stmt(id).aux = (u32)base_op;
                 stmt_ids.push(id);
                 return;
             }

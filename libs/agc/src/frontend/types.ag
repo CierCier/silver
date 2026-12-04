@@ -717,7 +717,7 @@ impl TypeTable {
         }
         TypeEntry entry;
         entry.kind = TypeKind.Named;
-        entry.inner = self.type_args.len();
+        entry.inner = (u32)self.type_args.len();
         entry.name_id = name_id;
         entry.count = args.len();
         entry.is_mut = false;

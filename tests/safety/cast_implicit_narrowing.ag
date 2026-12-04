@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: implicit conversion from i64 to i32 is not allowed because narrowing can truncate the value
+//
+// An i64 does not fit an i32: the conversion can drop the high bits, so it
+// needs an explicit `(i32)` cast (#214).
+i32 narrow(i64 wide) {
+    i32 value = wide;
+    return value;
+}
+
+i32 main() { return narrow(5); }

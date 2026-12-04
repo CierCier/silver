@@ -664,7 +664,7 @@ i64 sys_lseek(i64 fd, i64 off, i64 whence) {
     i64 h = win_fd_handle(fd);
     i32 high = (i32)(off >> 32);
     i32 low = (i32)off;
-    i32 method = WIN_FILE_BEGIN;
+    u32 method = WIN_FILE_BEGIN;
     if (whence == 1) { method = WIN_FILE_CURRENT; }
     else if (whence == 2) { method = WIN_FILE_END; }
     i32 res = win_SetFilePointer(h, low, &high, method);
@@ -2179,7 +2179,7 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
 /// True (1) when `fd` is a console, 0 otherwise.
 i64 sys_is_tty(i64 fd) {
     u32 mode = 0;
-    return win_GetConsoleMode(win_fd_handle(fd), &mode) != 0;
+    return (i64)(win_GetConsoleMode(win_fd_handle(fd), &mode) != 0);
 }
 
 /// Put `fd` into raw mode, saving the previous console input mode (DWORD,

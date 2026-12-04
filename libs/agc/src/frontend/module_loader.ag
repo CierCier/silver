@@ -1240,12 +1240,15 @@ void load_source_module(ModuleLoader* loader, DiagnosticBag* diagnostics, str pa
     imports.drop();
     if (loader.declarations != (ImportedDeclarations*)0) {
         // Method bounds and trait impls must outlive the imported token text.
+        // Globals come along so imported method bodies see their declared
+        // types instead of an unknown type (#214).
         item_index = 0;
         while (item_index < active_items.len()) {
             SyntaxNode* item = active_items.get(item_index);
             if (item.kind == NodeKind.Struct || item.kind == NodeKind.Enum
                 || item.kind == NodeKind.Trait || item.kind == NodeKind.Impl
-                || item.kind == NodeKind.TypeAlias || item.kind == NodeKind.Extern) {
+                || item.kind == NodeKind.TypeAlias || item.kind == NodeKind.Extern
+                || item.kind == NodeKind.Global) {
                 append_child(loader.declarations.root, item);
             }
             item_index += 1;

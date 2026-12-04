@@ -883,3 +883,52 @@ pub fn where_bound_set_unterminated() -> String {
 pub fn where_bound_set_separator() -> String {
     "expected ',' or '}' in where-clause bound set".to_string()
 }
+
+// Implicit conversions (#214).
+
+pub fn mixed_numeric_operands(left: impl Display, right: impl Display) -> String {
+    format!(
+        "mixed numeric operands {left} and {right}: neither converts to the other without loss, \
+         convert one explicitly with a `(T)value` cast"
+    )
+}
+
+pub fn lossy_conversion_note(from: impl Display, to: impl Display, reason: &str) -> String {
+    format!("; implicit conversion from {from} to {to} is not allowed because {reason}, write `({to})value`")
+}
+
+pub fn enum_integer_conversion_note(to: impl Display) -> String {
+    format!("; enums and integers convert only explicitly, write `({to})value`")
+}
+
+pub fn integer_literal_not_exact(negated: bool, magnitude: u128, ty: impl Display) -> String {
+    let sign = if negated { "-" } else { "" };
+    format!("integer literal {sign}{magnitude} is not exactly representable in {ty}")
+}
+
+pub fn constant_does_not_fit(value: i128, ty: impl Display) -> String {
+    format!("constant expression evaluates to {value}, which does not fit in type {ty}")
+}
+
+pub fn pattern_does_not_fit(value: &str, ty: impl Display) -> String {
+    format!("integer pattern {value} does not fit the scrutinee type {ty}")
+}
+
+pub fn argument_value_does_not_fit(position: usize, value: i128, ty: impl Display) -> String {
+    format!("; argument {position} is {value}, which does not fit in type {ty}")
+}
+
+/// `note` is a `lossy_conversion_note`, which starts with "; ".
+pub fn argument_conversion_hint(position: usize, note: &str) -> String {
+    format!("; argument {position}: {}", note.trim_start_matches("; "))
+}
+
+pub fn constant_overflows(ty: impl Display) -> String {
+    format!("constant expression overflows: its value does not fit in type {ty}")
+}
+
+pub fn constant_too_many_branches(ty: impl Display) -> String {
+    format!(
+        "constant expression has too many `?:` branches to range-check against type {ty}; cast it explicitly"
+    )
+}
