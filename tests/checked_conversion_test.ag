@@ -138,5 +138,25 @@ i32 main() {
     assert_eq_i64(200, (i64)stored, "u8 widens without sign extension when stored");
     u16 high_half = 60000;
     assert_eq_i64(60000, widen(high_half), "u16 widens without sign extension as an argument");
+
+    // A shift keeps its left operand's type and signedness (#214).
+    i8 shifted_value = -2;
+    u16 count = 1;
+    assert_eq_i64(-1, (i64)(shifted_value >> count), "i8 >> u16 stays an arithmetic shift");
+    u8 small = 1;
+    assert_eq_i64(-4, (i64)-8 >> small, "i64 >> u8 stays an arithmetic shift");
+    // `u8 + i16` is an i16, so its result compares signed.
+    u8 one = 1;
+    i16 minus_two = -2;
+    assert_eq_i64(1, (one + minus_two) < (i16)0 ? 1 : 0, "u8 + i16 compares as i16");
+    // Literal-only constants fold exactly across the 128-bit ranges.
+    u128 top_bit = 85070591730234615865843651857942052864 + 85070591730234615865843651857942052864;
+    assert_eq_i64(1, top_bit == (u128)1 << (u128)127 ? 1 : 0, "a u128 sum reaching 2^127 fits");
+    i128 min = 2 * -85070591730234615865843651857942052864;
+    assert_eq_i64(-2, (i64)(min >> (i128)126), "a product equal to i128::MIN fits");
+    u128 near_max = 340282366920938463463374607431768211455 - 1;
+    assert_eq_i64(1, (i64)(near_max >> (u128)127), "u128::MAX - 1 keeps its high bits");
+    u8 low_mask = ~0x0F;
+    assert_eq_i64(240, (i64)low_mask, "~ flips the bits in the destination type");
     return done();
 }

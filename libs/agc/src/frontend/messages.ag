@@ -1108,3 +1108,43 @@ String layout_constant_too_narrow(str which, str type_name) {
 String constant_overflows(str type_name) {
     return @format("constant expression overflows: its value does not fit in type {}", type_name);
 }
+
+/// Diagnostic text: "constant expression has too many `?:` branches to
+/// range-check against type {}; cast it explicitly" (#214). Returns an owned
+/// string.
+String constant_too_many_branches(str type_name) {
+    return @format("constant expression has too many `?:` branches to range-check against type {}; cast it explicitly", type_name);
+}
+
+// Reasons an implicit scalar conversion is refused, for
+// `scalar_conversion_loss` (#214).
+
+/// Conversion reason: "a conversion to bool tests for zero".
+str loss_reason_to_bool() { return "a conversion to bool tests for zero"; }
+
+/// Conversion reason: "bool has no implicit numeric value".
+str loss_reason_from_bool() { return "bool has no implicit numeric value"; }
+
+/// Conversion reason: "not every value is a Unicode scalar value".
+str loss_reason_to_char() { return "not every value is a Unicode scalar value"; }
+
+/// Conversion reason: "a negative value changes sign".
+str loss_reason_negative_sign() { return "a negative value changes sign"; }
+
+/// Conversion reason: "a large value changes sign".
+str loss_reason_large_sign() { return "a large value changes sign"; }
+
+/// Conversion reason: "narrowing can truncate the value".
+str loss_reason_int_narrowing() { return "narrowing can truncate the value"; }
+
+/// Conversion reason: "the float cannot hold every value of the integer exactly".
+str loss_reason_int_to_float() { return "the float cannot hold every value of the integer exactly"; }
+
+/// Conversion reason: "a complex to real conversion drops the imaginary part".
+str loss_reason_complex_to_real() { return "a complex to real conversion drops the imaginary part"; }
+
+/// Conversion reason: "narrowing can round the value".
+str loss_reason_float_narrowing() { return "narrowing can round the value"; }
+
+/// Conversion reason: "a float to integer conversion truncates the fraction".
+str loss_reason_float_to_int() { return "a float to integer conversion truncates the fraction"; }

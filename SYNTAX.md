@@ -969,7 +969,13 @@ type: declarations, assignments, returns, call arguments (`take_byte(1 << 8)`
 is an error for a `u8` parameter), the other operand of an operator
 (`b == 256`), ternary branches and integer `match` patterns. A literal-only
 expression is checked as a whole, so `u8 n = 200 + 100` is an error although
-each operand fits. A float takes an integer literal only when it holds it
+each operand fits. Every value a `?:` inside it can select is checked, so
+`u8 n = (flag ? 200 : 1) + 100` is an error too. The arithmetic is exact over
+the whole 128-bit ranges (`u128` holds `2^126 + 2^126`), and `~v` flips the
+bits of `v` in the destination type, so `u8 m = ~0x0F` is `0xF0` while
+`~300` is an error. A literal argument also rules out an overload whose
+parameter cannot hold it: with `f(u8)` and `f(u16)`, `f(300)` calls
+`f(u16)`. A float takes an integer literal only when it holds it
 exactly (`f32 x = 16777217` is an error, `f32 x = 33554432` is 2^25 and
 fits). A fractional literal never takes an integer type: with an `i32 x`,
 `x + 0.5` is `f64`. `@size(T)` and `@align(T)` are `i64` without a context
@@ -980,7 +986,8 @@ Arithmetic, bitwise and comparison operators on two different numeric types
 use the type both operands widen to without loss (`i32 + i64` is `i64`). When
 there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
 error until one operand is cast, so `-1 < 1u` never becomes an unsigned
-comparison. A shift has its left operand's type.
+comparison. A shift has its left operand's type and signedness, whatever the
+amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
 A user `cast` block also converts implicitly, in one step: conversions never
 chain.
 

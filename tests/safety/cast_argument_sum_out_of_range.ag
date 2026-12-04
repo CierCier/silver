@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: constant expression evaluates to 300, which does not fit in type u8
+//
+// A literal-only argument is folded and range-checked against its parameter,
+// so `take(200 + 100)` is an error, not 44 (#214).
+i32 take(u8 value) { return (i32)value; }
+i32 main() {
+    return take(200 + 100);
+}

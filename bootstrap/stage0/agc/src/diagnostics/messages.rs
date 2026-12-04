@@ -919,3 +919,9 @@ pub fn argument_conversion_hint(position: usize, note: &str) -> String {
 pub fn constant_overflows(ty: impl Display) -> String {
     format!("constant expression overflows: its value does not fit in type {ty}")
 }
+
+pub fn constant_too_many_branches(ty: impl Display) -> String {
+    format!(
+        "constant expression has too many `?:` branches to range-check against type {ty}; cast it explicitly"
+    )
+}

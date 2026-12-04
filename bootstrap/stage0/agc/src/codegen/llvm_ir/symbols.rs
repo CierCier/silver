@@ -653,7 +653,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     })
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
-                    mixed_float_result(expr, left_ty)
+                    numeric_binary_result(expr, left, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
@@ -2147,7 +2147,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     })
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
-                    mixed_float_result(expr, left_ty)
+                    numeric_binary_result(expr, left, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
@@ -2484,10 +2484,15 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
     Some(ty)
 }
 
-/// The type of `int op float` and `f32 op f64` arithmetic is the recorded
-/// float (#214); the left operand alone would name the narrower type. Uses the checker's recorded type
-/// only for that case, so other operators keep their existing resolution.
-fn mixed_float_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Option<ast::Type> {
+/// The type of numeric arithmetic is the checker's recorded result (#214):
+/// the left operand alone names the narrower type of `int op float`,
+/// `f32 op f64` and `u8 op i16`, and nothing when it is unresolved. Other
+/// operands (pointers, user types) keep their existing resolution.
+fn numeric_binary_result(
+    expr: &ast::Expression,
+    left: &ast::Expression,
+    left_ty: Option<ast::Type>,
+) -> Option<ast::Type> {
     let is_float = |ty: &ast::Type| {
         matches!(
             ty.kind.as_ref(),
@@ -2505,9 +2510,20 @@ fn mixed_float_result(expr: &ast::Expression, left_ty: Option<ast::Type>) -> Opt
             )
         )
     };
-    if let Some(recorded) = expr.ty.get()
-        && is_float(&recorded)
-        && left_ty.as_ref().is_some_and(|ty| is_int(ty) || is_float(ty))
+    let Some(recorded) = expr.ty.get() else {
+        return left_ty;
+    };
+    // A float result wins over an integer, a narrower float, or an
+    // unresolved left operand.
+    if is_float(&recorded) && left_ty.as_ref().is_none_or(|ty| is_int(ty) || is_float(ty)) {
+        return Some(recorded);
+    }
+    // A mixed-width integer result (`u8 + i16` is i16) wins over a resolved
+    // integer left operand. Literal-only operations keep the left type: the
+    // literal is emitted at that type.
+    if is_int(&recorded)
+        && left_ty.as_ref().is_some_and(is_int)
+        && !matches!(left.kind.as_ref(), ast::ExpressionKind::Literal(_))
     {
         return Some(recorded);
     }

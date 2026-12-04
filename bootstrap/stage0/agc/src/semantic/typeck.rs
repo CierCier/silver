@@ -2822,11 +2822,12 @@ impl TypeChecker {
                                         std::slice::from_ref(&arguments[i]),
                                         std::slice::from_ref(arg_ty),
                                         std::slice::from_ref(param_ty),
+                                        i,
                                     );
                                     self.error(
                                         format!(
                                             "mismatched argument type for parameter {}: expected {}, got {}{}",
-                                            i, param_ty, arg_ty, hint
+                                            i + 1, param_ty, arg_ty, hint
                                         ),
                                         arguments[i].span,
                                     );
@@ -2913,7 +2914,7 @@ impl TypeChecker {
                                 self.error(
                                     format!(
                                         "mismatched argument type for parameter {}: expected {}, got {}",
-                                        i, param_ty, arg_ty
+                                        i + 1, param_ty, arg_ty
                                     ),
                                     arguments[i].span,
                                 );
@@ -4607,7 +4608,7 @@ impl TypeChecker {
                 [only] => match self.function_symbols.get(only) {
                     Some(c) if c.type_params.is_empty() && c.params.len() == arg_types.len() => {
                         let params = c.params.clone();
-                        self.argument_rejection_hint(arguments, &arg_types, &params)
+                        self.argument_rejection_hint(arguments, &arg_types, &params, 0)
                     }
                     _ => String::new(),
                 },
@@ -5810,62 +5811,148 @@ impl TypeChecker {
         128 - magnitude.leading_zeros() - magnitude.trailing_zeros() <= mantissa
     }
 
-    /// Value of a literal-only integer expression (`200 + 100`, `-(1 << 8)`),
-    /// or None when the expression is not one or leaves the i128 range.
-    fn const_literal_value(expr: &ast::Expression) -> Option<i128> {
-        Self::const_literal_eval(expr)?.ok()
+    /// Every value a literal-only integer expression (`200 + 100`,
+    /// `-(1 << 8)`, `(flag ? 200 : 1) + 100`) can take, one per `?:` branch
+    /// combination. None when it is not one; `Some(Err(Overflow))` when a
+    /// value leaves the u128 magnitude range; `Some(Err(TooManyBranches))`
+    /// when it has more branch combinations than are checked (#214).
+    fn const_literal_values(expr: &ast::Expression) -> Option<Result<Vec<ConstInt>, ConstFoldError>> {
+        let mut values = Vec::new();
+        let mut choices: u64 = 0;
+        let mut limit: u64 = 1;
+        while choices < limit {
+            let mut ternaries = 0u32;
+            let value = Self::const_literal_eval(expr, choices, &mut ternaries)?;
+            match value {
+                Ok(value) => values.push(value),
+                Err(()) => return Some(Err(ConstFoldError::Overflow)),
+            }
+            if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
+                return Some(Err(ConstFoldError::TooManyBranches));
+            }
+            limit = limit.max(1u64 << ternaries);
+            choices += 1;
+        }
+        Some(Ok(values))
     }
 
-    /// Folds a literal-only integer expression: None when it is not one,
-    /// `Some(Err(()))` when the exact value leaves the i128 range.
-    fn const_literal_eval(expr: &ast::Expression) -> Option<Result<i128, ()>> {
+    /// The first value of a literal-only expression that does not fit
+    /// `prim`, as an i128 when it has one, or None when every value fits or
+    /// the expression is not literal-only.
+    fn const_literal_misfit(expr: &ast::Expression, prim: &ast::PrimitiveType) -> Option<Option<i128>> {
+        match Self::const_literal_values(expr)? {
+            Ok(values) => values
+                .into_iter()
+                .find(|value| !Self::const_int_fits(prim, *value))
+                .map(ConstInt::to_i128),
+            Err(_) => Some(None),
+        }
+    }
+
+    /// Folds a literal-only integer expression exactly, taking at each `?:`
+    /// with a non-literal condition the branch bit `choices` holds for it
+    /// (numbered in visiting order through `ternaries`). None when it is not
+    /// one, `Some(Err(()))` when the value leaves the u128 magnitude range.
+    fn const_literal_eval(
+        expr: &ast::Expression,
+        choices: u64,
+        ternaries: &mut u32,
+    ) -> Option<Result<ConstInt, ()>> {
         use ast::BinaryOperator as B;
         match expr.kind.as_ref() {
-            // Magnitudes above i128::MAX are stored wrapped (negative) and
-            // only fill a u128, whose leaf check covers them.
-            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => (*n >= 0).then_some(Ok(*n)),
+            // Magnitudes above i128::MAX are stored wrapped; the bits are the
+            // magnitude.
+            ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => {
+                Some(Ok(ConstInt::new(false, *n as u128)))
+            }
+            ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
+                let take_then = match condition.kind.as_ref() {
+                    ast::ExpressionKind::Literal(ast::Literal::Bool(b)) => *b,
+                    _ => {
+                        let index = *ternaries;
+                        *ternaries += 1;
+                        index < 64 && (choices >> index) & 1 == 1
+                    }
+                };
+                let branch = if take_then { then_expr } else { else_expr };
+                Self::const_literal_eval(branch, choices, ternaries)
+            }
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Minus,
                 operand,
-            } => Some(Self::const_literal_eval(operand)?.and_then(|v| v.checked_neg().ok_or(()))),
+            } => Some(Self::const_literal_eval(operand, choices, ternaries)?.map(ConstInt::negate)),
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Plus,
                 operand,
-            } => Self::const_literal_eval(operand),
+            } => Self::const_literal_eval(operand, choices, ternaries),
             ast::ExpressionKind::Binary { left, operator, right } => {
-                let l = Self::const_literal_eval(left)?;
-                let r = Self::const_literal_eval(right)?;
+                let l = Self::const_literal_eval(left, choices, ternaries)?;
+                let r = Self::const_literal_eval(right, choices, ternaries)?;
                 let (Ok(l), Ok(r)) = (l, r) else {
                     return Some(Err(()));
                 };
                 let value = match operator {
-                    B::Add => l.checked_add(r),
-                    B::Subtract => l.checked_sub(r),
-                    B::Multiply => l.checked_mul(r),
+                    B::Add => l.add(r),
+                    B::Subtract => l.add(r.negate()),
+                    B::Multiply => l.mag.checked_mul(r.mag).map(|mag| ConstInt::new(l.neg != r.neg, mag)),
                     // Division by zero is not a value; leave it to codegen.
-                    B::Divide if r == 0 => return None,
-                    B::Modulo if r == 0 => return None,
-                    B::Divide => l.checked_div(r),
-                    B::Modulo => l.checked_rem(r),
-                    B::LeftShift => match u32::try_from(r) {
-                        Ok(shift) if shift < 127 => l.checked_mul(1i128 << shift),
-                        Ok(_) if l == 0 => Some(0),
-                        Ok(_) => None,
-                        Err(_) => return None,
-                    },
-                    B::RightShift => match u32::try_from(r) {
-                        Ok(shift) => Some(l >> shift.min(127)),
-                        Err(_) => return None,
-                    },
-                    B::BitwiseAnd => Some(l & r),
-                    B::BitwiseOr => Some(l | r),
-                    B::BitwiseXor => Some(l ^ r),
+                    B::Divide | B::Modulo if r.mag == 0 => return None,
+                    // Both truncate toward zero; a remainder takes the
+                    // dividend's sign.
+                    B::Divide => Some(ConstInt::new(l.neg != r.neg, l.mag / r.mag)),
+                    B::Modulo => Some(ConstInt::new(l.neg, l.mag % r.mag)),
+                    B::LeftShift if r.neg => return None,
+                    B::LeftShift if l.mag == 0 => Some(l),
+                    B::LeftShift => u32::try_from(r.mag)
+                        .ok()
+                        .filter(|shift| *shift < 128 && l.mag.leading_zeros() >= *shift)
+                        .map(|shift| ConstInt::new(l.neg, l.mag << shift)),
+                    B::RightShift if r.neg => return None,
+                    B::RightShift => Some(l.shift_right(r.mag)),
+                    B::BitwiseAnd | B::BitwiseOr | B::BitwiseXor => {
+                        let apply = |a: u128, b: u128| match operator {
+                            B::BitwiseAnd => a & b,
+                            B::BitwiseOr => a | b,
+                            _ => a ^ b,
+                        };
+                        if !l.neg && !r.neg {
+                            Some(ConstInt::new(false, apply(l.mag, r.mag)))
+                        } else {
+                            // A negative operand works in two's complement,
+                            // which i128 holds for every integer type's values.
+                            match (l.to_i128(), r.to_i128()) {
+                                (Some(a), Some(b)) => {
+                                    Some(ConstInt::from_i128(apply(a as u128, b as u128) as i128))
+                                }
+                                _ => None,
+                            }
+                        }
+                    }
                     _ => return None,
                 };
                 Some(value.ok_or(()))
             }
             _ => None,
         }
+    }
+
+    /// True when the folded `value` converts to `prim` without loss.
+    fn const_int_fits(prim: &ast::PrimitiveType, value: ConstInt) -> bool {
+        if let Some(max) = Self::unsigned_prim_max(prim) {
+            return !value.neg && value.mag <= max;
+        }
+        if Self::signed_prim_range(prim).is_some() {
+            return value.to_i128().is_some_and(|v| Self::const_value_fits(prim, v));
+        }
+        if let Some((mantissa, _)) = Self::float_layout(prim) {
+            return Self::magnitude_fits_mantissa(value.mag, mantissa);
+        }
+        if matches!(prim, ast::PrimitiveType::Char) {
+            return !value.neg
+                && value.mag <= 0x10FFFF
+                && !(0xD800..=0xDFFF).contains(&value.mag);
+        }
+        true
     }
 
     /// True when the integer `value` converts to `prim` without loss.
@@ -5902,13 +5989,22 @@ impl TypeChecker {
         let Type::Primitive(prim) = ty else {
             return;
         };
-        match Self::const_literal_eval(expr) {
-            Some(Ok(value)) if !Self::const_value_fits(prim, value) => {
-                self.error(msg::constant_does_not_fit(value, ty), expr.span);
+        match Self::const_literal_values(expr) {
+            Some(Ok(values)) => {
+                if let Some(value) = values.into_iter().find(|v| !Self::const_int_fits(prim, *v)) {
+                    match value.to_i128() {
+                        Some(value) => self.error(msg::constant_does_not_fit(value, ty), expr.span),
+                        // Past i128 the value fits no type but u128.
+                        None => self.error(msg::constant_overflows(ty), expr.span),
+                    }
+                }
             }
             // The exact value is beyond every integer type.
-            Some(Err(())) => self.error(msg::constant_overflows(ty), expr.span),
-            _ => {}
+            Some(Err(ConstFoldError::Overflow)) => self.error(msg::constant_overflows(ty), expr.span),
+            Some(Err(ConstFoldError::TooManyBranches)) => {
+                self.error(msg::constant_too_many_branches(ty), expr.span)
+            }
+            None => {}
         }
     }
 
@@ -6301,10 +6397,20 @@ impl TypeChecker {
     /// elements without copying. Scalars must match exactly: widening one
     /// value is lossless, but a view reuses the same bytes (#214).
     fn slice_element_matches(&self, expected: &Type, found: &Type) -> bool {
-        if let (Type::Primitive(e), Type::Primitive(f)) = (expected, found) {
-            return e == f;
+        // A view reuses the elements in place, so every scalar inside them
+        // must already have the expected representation (#214).
+        match (expected, found) {
+            (Type::Primitive(e), Type::Primitive(f)) => e == f,
+            (Type::Tuple(e), Type::Tuple(f)) => {
+                e.len() == f.len()
+                    && e.iter().zip(f).all(|(e, f)| self.slice_element_matches(e, f))
+            }
+            (
+                Type::Array { element: e, size: es },
+                Type::Array { element: f, size: fs },
+            ) => es == fs && self.slice_element_matches(e, f),
+            _ => self.is_assignable(expected, found),
         }
-        self.is_assignable(expected, found)
     }
 
     fn is_assignable(&self, expected: &Type, found: &Type) -> bool {
@@ -7559,9 +7665,7 @@ impl TypeChecker {
             let is_float = |p: &ast::PrimitiveType| Self::float_layout(p).is_some();
             // The value must fit the parameter: `f(200 + 100)` does not
             // fill a u8, nor does `f(16777217)` an f32.
-            if let Some(value) = Self::const_literal_value(arg)
-                && !Self::const_value_fits(to_p, value)
-            {
+            if Self::const_literal_misfit(arg, to_p).is_some() {
                 return false;
             }
             if Self::is_layout_macro(arg) && !Self::layout_macro_adopts(to_p) {
@@ -7578,11 +7682,14 @@ impl TypeChecker {
 
     /// Names the first argument that does not convert to its parameter, with
     /// the reason and the cast that fixes it; empty when none is found.
+    /// Positions count from `position_base` + 1, so a one-argument slice
+    /// still names its place in the call.
     fn argument_rejection_hint(
         &self,
         arguments: &[ast::Expression],
         arg_types: &[Type],
         params: &[Type],
+        position_base: usize,
     ) -> String {
         for (index, ((argument, arg_ty), param)) in
             arguments.iter().zip(arg_types).zip(params).enumerate()
@@ -7593,13 +7700,14 @@ impl TypeChecker {
                 continue;
             }
             if Self::is_context_typed_literal(argument)
-                && let Some(value) = Self::const_literal_value(argument)
+                && let Type::Primitive(param_prim) = param
+                && let Some(Some(value)) = Self::const_literal_misfit(argument, param_prim)
             {
-                return msg::argument_value_does_not_fit(index + 1, value, param);
+                return msg::argument_value_does_not_fit(position_base + index + 1, value, param);
             }
             let note = self.lossy_conversion_note(arg_ty, param);
             if !note.is_empty() {
-                return msg::argument_conversion_hint(index + 1, &note);
+                return msg::argument_conversion_hint(position_base + index + 1, &note);
             }
             return String::new();
         }
@@ -10911,3 +11019,70 @@ mod tests {
         assert!(!type_errors_in(rejected).is_empty(), "sink(p) should be rejected");
     }
 }
+
+/// A folded literal-only integer as sign and magnitude, so every value from
+/// -u128::MAX to u128::MAX is exact: a u128 sum such as 2^127 fits, and
+/// i128::MIN is an ordinary negative value (#214).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ConstInt {
+    neg: bool,
+    mag: u128,
+}
+
+impl ConstInt {
+    /// A folded value; zero is never negative.
+    fn new(neg: bool, mag: u128) -> Self {
+        ConstInt { neg: neg && mag != 0, mag }
+    }
+
+    fn negate(self) -> Self {
+        ConstInt::new(!self.neg, self.mag)
+    }
+
+    fn from_i128(value: i128) -> Self {
+        ConstInt::new(value < 0, value.unsigned_abs())
+    }
+
+    /// The value as an i128, when it is in range.
+    fn to_i128(self) -> Option<i128> {
+        if self.neg {
+            0i128.checked_sub_unsigned(self.mag)
+        } else {
+            i128::try_from(self.mag).ok()
+        }
+    }
+
+    /// Exact `self + other`; None past the u128 magnitude range.
+    fn add(self, other: Self) -> Option<Self> {
+        if self.neg == other.neg {
+            return self.mag.checked_add(other.mag).map(|mag| ConstInt::new(self.neg, mag));
+        }
+        Some(if self.mag >= other.mag {
+            ConstInt::new(self.neg, self.mag - other.mag)
+        } else {
+            ConstInt::new(other.neg, other.mag - self.mag)
+        })
+    }
+
+    /// Exact `self >> shift`, flooring like an arithmetic shift.
+    fn shift_right(self, shift: u128) -> Self {
+        if shift >= 128 {
+            return ConstInt::new(self.neg, u128::from(self.neg));
+        }
+        let quotient = self.mag >> shift;
+        let inexact = quotient << shift != self.mag;
+        ConstInt::new(self.neg, quotient + u128::from(self.neg && inexact))
+    }
+}
+
+/// Why a literal-only expression has no checked value set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConstFoldError {
+    /// A value leaves the u128 magnitude range.
+    Overflow,
+    /// More `?:` branch combinations than `CONST_MAX_CHOICES`.
+    TooManyBranches,
+}
+
+/// Most `?:` branch combinations one literal-only expression is checked over.
+const CONST_MAX_CHOICES: u64 = 4096;

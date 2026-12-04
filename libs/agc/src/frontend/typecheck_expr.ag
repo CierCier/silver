@@ -167,41 +167,41 @@ str scalar_conversion_loss(u32 actual, u32 expected) {
     bool actual_scalar = type_is_numeric_or_char(actual) || actual == TYPE_BOOL;
     bool expected_scalar = type_is_numeric_or_char(expected) || expected == TYPE_BOOL;
     if (!actual_scalar || !expected_scalar || actual == expected) { return (str)0; }
-    if (expected == TYPE_BOOL) { return "a conversion to bool tests for zero"; }
-    if (actual == TYPE_BOOL) { return "bool has no implicit numeric value"; }
+    if (expected == TYPE_BOOL) { return loss_reason_to_bool(); }
+    if (actual == TYPE_BOOL) { return loss_reason_from_bool(); }
     if (expected == TYPE_CHAR && actual != TYPE_U8 && actual != TYPE_U16) {
-        return "not every value is a Unicode scalar value";
+        return loss_reason_to_char();
     }
     i64 actual_bits = scalar_integer_bits(actual);
     i64 expected_bits = scalar_integer_bits(expected);
     bool actual_signed = type_is_signed_integer(actual);
     bool expected_signed = type_is_signed_integer(expected);
     if (actual_bits > 0 && expected_bits > 0) {
-        if (actual_signed && !expected_signed) { return "a negative value changes sign"; }
+        if (actual_signed && !expected_signed) { return loss_reason_negative_sign(); }
         if (actual_signed == expected_signed && expected_bits >= actual_bits) { return (str)0; }
         if (!actual_signed && expected_signed && expected_bits > actual_bits) { return (str)0; }
         if (!actual_signed && expected_signed && expected_bits == actual_bits) {
-            return "a large value changes sign";
+            return loss_reason_large_sign();
         }
-        return "narrowing can truncate the value";
+        return loss_reason_int_narrowing();
     }
     i64 expected_mantissa = scalar_float_mantissa(expected);
     if (actual_bits > 0 && expected_mantissa > 0) {
         i64 value_bits = actual_signed ? actual_bits - 1 : actual_bits;
         if (value_bits <= expected_mantissa) { return (str)0; }
-        return "the float cannot hold every value of the integer exactly";
+        return loss_reason_int_to_float();
     }
     i64 actual_mantissa = scalar_float_mantissa(actual);
     if (actual_mantissa > 0 && expected_mantissa > 0) {
         bool actual_complex = actual >= TYPE_C32 && actual <= TYPE_C80;
         bool expected_complex = expected >= TYPE_C32 && expected <= TYPE_C80;
         if (actual_complex && !expected_complex) {
-            return "a complex to real conversion drops the imaginary part";
+            return loss_reason_complex_to_real();
         }
         if (expected_mantissa >= actual_mantissa) { return (str)0; }
-        return "narrowing can round the value";
+        return loss_reason_float_narrowing();
     }
-    return "a float to integer conversion truncates the fraction";
+    return loss_reason_float_to_int();
 }
 
 /// True when scalar `actual` converts to scalar `expected` without a cast.
@@ -886,120 +886,322 @@ bool typecheck_magnitude_fits_mantissa(u128 magnitude, i64 mantissa) {
 }
 
 /// `typecheck_constant_value` results: not a literal-only integer
-/// expression, a folded value, or a value beyond i128.
+/// expression, a folded value, or a value beyond the u128 magnitude range.
 i64 CONST_NONE() { return 0; }
 i64 CONST_VALUE() { return 1; }
 i64 CONST_OVERFLOW() { return 2; }
 
-/// Folds a literal-only integer expression (`200 + 100`, `-(1 << 8)`) into
-/// `out`, with overflow checks so a value beyond i128 is reported, never
-/// wrapped.
-i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, i128* out) {
+/// A folded literal-only integer as sign and magnitude, so every value from
+/// -u128::MAX to u128::MAX is exact: a u128 sum such as 2^127 fits, and
+/// i128::MIN is an ordinary negative value (#214).
+struct TypecheckConstInt {
+    bool neg;
+    u128 mag;
+}
+
+/// Builds a folded value; zero is never negative.
+TypecheckConstInt typecheck_const_int(bool neg, u128 mag) {
+    TypecheckConstInt value;
+    value.neg = neg && mag != (u128)0;
+    value.mag = mag;
+    return value;
+}
+
+/// The magnitude of i128::MIN, 2^127.
+u128 typecheck_i128_min_magnitude() { return (u128)1 << (u128)127; }
+
+/// True when `value` is in the i128 range.
+bool typecheck_const_in_i128(TypecheckConstInt value) {
+    u128 limit = typecheck_i128_min_magnitude();
+    return value.neg ? value.mag <= limit : value.mag < limit;
+}
+
+/// `value` as an i128; it must be in range.
+i128 typecheck_const_to_i128(TypecheckConstInt value) {
+    if (value.neg) {
+        return value.mag == typecheck_i128_min_magnitude()
+            ? (i128)value.mag : -(i128)value.mag;
+    }
+    return (i128)value.mag;
+}
+
+/// The folded form of an i128.
+TypecheckConstInt typecheck_const_from_i128(i128 value) {
+    if (value >= (i128)0) { return typecheck_const_int(false, (u128)value); }
+    i128 min = -(i128)170141183460469231731687303715884105727 - (i128)1;
+    if (value == min) { return typecheck_const_int(true, typecheck_i128_min_magnitude()); }
+    return typecheck_const_int(true, (u128)(-value));
+}
+
+/// Exact `a + b`; false when the magnitude passes u128::MAX.
+bool typecheck_const_add(TypecheckConstInt a, TypecheckConstInt b, TypecheckConstInt* out) {
+    if (a.neg == b.neg) {
+        if (a.mag > ~(u128)0 - b.mag) { return false; }
+        *out = typecheck_const_int(a.neg, a.mag + b.mag);
+        return true;
+    }
+    *out = a.mag >= b.mag ? typecheck_const_int(a.neg, a.mag - b.mag)
+                          : typecheck_const_int(b.neg, b.mag - a.mag);
+    return true;
+}
+
+/// Exact `value >> shift` with an arithmetic (floor) shift for negatives.
+TypecheckConstInt typecheck_const_shift_right(TypecheckConstInt value, u128 shift) {
+    if (shift >= (u128)128) {
+        return value.neg ? typecheck_const_int(true, (u128)1) : typecheck_const_int(false, (u128)0);
+    }
+    u128 quotient = value.mag >> shift;
+    if (value.neg && (quotient << shift) != value.mag) {
+        quotient += (u128)1;
+    }
+    return typecheck_const_int(value.neg, quotient);
+}
+
+/// Picks the branch a `?:` takes while folding: a literal condition takes
+/// its own branch; any other condition takes the branch bit `choices` holds
+/// for it, numbered in visiting order through `ternaries`.
+u32 typecheck_const_ternary_branch(AstPool* pool, SymbolTable* symbols, AstExpr* expr,
+                                   u64 choices, i64* ternaries) {
+    AstExpr* cond = pool.get_expr(expr.inner0);
+    if (cond.kind == ExprKind.Literal && cond.inferred_type == TYPE_BOOL) {
+        str text = symbols.names.get(cond.inner0);
+        if (strcmp(text, "true") == 0) { return expr.inner1; }
+        if (strcmp(text, "false") == 0) { return expr.aux; }
+    }
+    i64 index = *ternaries;
+    *ternaries += 1;
+    bool take_then = index < 64 && ((choices >> (u64)index) & (u64)1) != (u64)0;
+    return take_then ? expr.inner1 : expr.aux;
+}
+
+/// Folds a literal-only integer expression (`200 + 100`, `-(1 << 8)`,
+/// `(flag ? 200 : 1) + 100`) into `out`, exactly: a value past the u128
+/// magnitude range is reported, never wrapped. A `?:` takes the branches
+/// `choices` selects (see typecheck_const_ternary_branch).
+i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u32 expected,
+                             u64 choices, i64* ternaries, TypecheckConstInt* out) {
     if (expr_id == 0) { return CONST_NONE(); }
     AstExpr* expr = pool.get_expr(expr_id);
-    i128 max = (i128)170141183460469231731687303715884105727;
     if (expr.kind == ExprKind.Literal) {
         if (!type_is_integer(expr.inferred_type)) { return CONST_NONE(); }
         u128 magnitude = (u128)0;
-        // Above i128::MAX only a u128 holds it; its leaf check covers that.
-        if (!typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude)
-            || magnitude > (u128)max) {
+        // Above u128::MAX the leaf check reports the literal itself.
+        if (!typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude)) {
             return CONST_NONE();
         }
-        *out = (i128)magnitude;
+        *out = typecheck_const_int(false, magnitude);
         return CONST_VALUE();
     }
+    if (expr.kind == ExprKind.Ternary) {
+        u32 branch = typecheck_const_ternary_branch(pool, symbols, expr, choices, ternaries);
+        return typecheck_constant_value(pool, symbols, branch, expected, choices, ternaries, out);
+    }
     if (expr.kind == ExprKind.Unary) {
-        i128 inner = (i128)0;
-        i64 status = typecheck_constant_value(pool, symbols, expr.inner0, &inner);
+        TypecheckConstInt inner = typecheck_const_int(false, (u128)0);
+        i64 status = typecheck_constant_value(pool, symbols, expr.inner0, expected, choices, ternaries, &inner);
         if (status != CONST_VALUE()) { return status; }
-        if (expr.aux == (u32)TokenKind.Minus) { *out = -inner; return CONST_VALUE(); }
+        if (expr.aux == (u32)TokenKind.Minus) {
+            *out = typecheck_const_int(!inner.neg, inner.mag);
+            return CONST_VALUE();
+        }
         if (expr.aux == (u32)TokenKind.Plus) { *out = inner; return CONST_VALUE(); }
+        // `~v` flips the bits of v in the destination type, so v must fit
+        // it: `u8 m = ~0x0F` is 0xF0, while `~300` has no u8 value.
+        if (expr.aux == (u32)TokenKind.BitwiseNot) {
+            i64 bits = scalar_integer_bits(expected);
+            if (bits <= 0) { return CONST_NONE(); }
+            if (!typecheck_constant_fits(expected, inner)) { return CONST_OVERFLOW(); }
+            if (type_is_unsigned_integer(expected)) {
+                u128 mask = bits == 128 ? ~(u128)0 : ((u128)1 << (u128)bits) - (u128)1;
+                *out = typecheck_const_int(false, mask - inner.mag);
+                return CONST_VALUE();
+            }
+            // Two's complement: ~v is -v - 1.
+            typecheck_const_add(typecheck_const_int(!inner.neg, inner.mag),
+                                typecheck_const_int(true, (u128)1), out);
+            return CONST_VALUE();
+        }
         return CONST_NONE();
     }
     if (expr.kind != ExprKind.Binary) { return CONST_NONE(); }
-    i128 l = (i128)0;
-    i128 r = (i128)0;
-    i64 left_status = typecheck_constant_value(pool, symbols, expr.inner0, &l);
-    i64 right_status = typecheck_constant_value(pool, symbols, expr.inner1, &r);
+    TypecheckConstInt l = typecheck_const_int(false, (u128)0);
+    TypecheckConstInt r = typecheck_const_int(false, (u128)0);
+    i64 left_status = typecheck_constant_value(pool, symbols, expr.inner0, expected, choices, ternaries, &l);
+    i64 right_status = typecheck_constant_value(pool, symbols, expr.inner1, expected, choices, ternaries, &r);
     if (left_status == CONST_NONE() || right_status == CONST_NONE()) { return CONST_NONE(); }
     if (left_status == CONST_OVERFLOW() || right_status == CONST_OVERFLOW()) {
         return CONST_OVERFLOW();
     }
     u32 op = expr.aux;
-    i128 min = -max - (i128)1;
+    u128 all_ones = ~(u128)0;
     if (op == (u32)TokenKind.Plus) {
-        if ((r > (i128)0 && l > max - r) || (r < (i128)0 && l < min - r)) { return CONST_OVERFLOW(); }
-        *out = l + r;
-        return CONST_VALUE();
+        return typecheck_const_add(l, r, out) ? CONST_VALUE() : CONST_OVERFLOW();
     }
     if (op == (u32)TokenKind.Minus) {
-        if ((r < (i128)0 && l > max + r) || (r > (i128)0 && l < min + r)) { return CONST_OVERFLOW(); }
-        *out = l - r;
-        return CONST_VALUE();
+        return typecheck_const_add(l, typecheck_const_int(!r.neg, r.mag), out)
+            ? CONST_VALUE() : CONST_OVERFLOW();
     }
     if (op == (u32)TokenKind.Star) {
-        if (l != (i128)0 && r != (i128)0) {
-            // Operands are in -max..max (no i128::MIN reaches here unless
-            // folded), so magnitudes compare without overflow.
-            if (l == min || r == min) { return CONST_OVERFLOW(); }
-            i128 la = l < (i128)0 ? -l : l;
-            i128 ra = r < (i128)0 ? -r : r;
-            if (la > max / ra) { return CONST_OVERFLOW(); }
-        }
-        *out = l * r;
+        if (l.mag != (u128)0 && r.mag > all_ones / l.mag) { return CONST_OVERFLOW(); }
+        *out = typecheck_const_int(l.neg != r.neg, l.mag * r.mag);
         return CONST_VALUE();
     }
     if (op == (u32)TokenKind.Slash || op == (u32)TokenKind.Percent) {
         // Division by zero is not a value; leave it to the backend.
-        if (r == (i128)0) { return CONST_NONE(); }
-        if (l == min && r == (i128)-1) { return CONST_OVERFLOW(); }
-        *out = op == (u32)TokenKind.Slash ? l / r : l % r;
+        if (r.mag == (u128)0) { return CONST_NONE(); }
+        // Both truncate toward zero; a remainder takes the dividend's sign.
+        *out = op == (u32)TokenKind.Slash
+            ? typecheck_const_int(l.neg != r.neg, l.mag / r.mag)
+            : typecheck_const_int(l.neg, l.mag % r.mag);
         return CONST_VALUE();
     }
     if (op == (u32)TokenKind.LeftShift) {
-        if (r < (i128)0) { return CONST_NONE(); }
-        if (l == (i128)0) { *out = (i128)0; return CONST_VALUE(); }
-        if (r > (i128)126) { return CONST_OVERFLOW(); }
-        i128 la = l < (i128)0 ? -l : l;
-        if (l == min || la > (max >> r)) { return CONST_OVERFLOW(); }
-        *out = l << r;
+        if (r.neg) { return CONST_NONE(); }
+        if (l.mag == (u128)0) { *out = l; return CONST_VALUE(); }
+        if (r.mag >= (u128)128 || (r.mag > (u128)0 && (l.mag >> ((u128)128 - r.mag)) != (u128)0)) {
+            return CONST_OVERFLOW();
+        }
+        *out = typecheck_const_int(l.neg, l.mag << r.mag);
         return CONST_VALUE();
     }
     if (op == (u32)TokenKind.RightShift) {
-        if (r < (i128)0) { return CONST_NONE(); }
-        *out = l >> (r > (i128)127 ? (i128)127 : r);
+        if (r.neg) { return CONST_NONE(); }
+        *out = typecheck_const_shift_right(l, r.mag);
         return CONST_VALUE();
     }
-    if (op == (u32)TokenKind.BitwiseAnd) { *out = l & r; return CONST_VALUE(); }
-    if (op == (u32)TokenKind.BitwiseOr) { *out = l | r; return CONST_VALUE(); }
-    if (op == (u32)TokenKind.BitwiseXor) { *out = l ^ r; return CONST_VALUE(); }
+    if (op == (u32)TokenKind.BitwiseAnd || op == (u32)TokenKind.BitwiseOr
+        || op == (u32)TokenKind.BitwiseXor) {
+        if (!l.neg && !r.neg) {
+            u128 bits = op == (u32)TokenKind.BitwiseAnd ? l.mag & r.mag
+                : op == (u32)TokenKind.BitwiseOr ? l.mag | r.mag : l.mag ^ r.mag;
+            *out = typecheck_const_int(false, bits);
+            return CONST_VALUE();
+        }
+        // A negative operand works in two's complement, which i128 holds
+        // for every value an integer type can take.
+        if (!typecheck_const_in_i128(l) || !typecheck_const_in_i128(r)) { return CONST_OVERFLOW(); }
+        i128 a = typecheck_const_to_i128(l);
+        i128 b = typecheck_const_to_i128(r);
+        i128 bits = op == (u32)TokenKind.BitwiseAnd ? a & b
+            : op == (u32)TokenKind.BitwiseOr ? a | b : a ^ b;
+        *out = typecheck_const_from_i128(bits);
+        return CONST_VALUE();
+    }
     return CONST_NONE();
 }
 
+/// Checks that argument `arg_id` of a C function call fills a fixed scalar
+/// parameter by the lossless rule, as in stage0 (#214). Only a number
+/// literal that can take the parameter type is exempt (its value is range
+/// checked separately); `true` is not.
+void typecheck_c_scalar_argument(AstPool* pool, SyntaxNode* root, TypeTable* types, u32 arg_id,
+                                 u32 actual_type, u32 parameter_type,
+                                 DiagnosticBag* diagnostics, bool* ok) {
+    u32 actual = types.resolve_subst(actual_type);
+    u32 parameter = types.resolve_subst(parameter_type);
+    bool adopting_literal = expr_is_number_literal(pool, arg_id)
+        && type_is_numeric_or_char(parameter)
+        && typecheck_literal_can_adopt(actual, parameter);
+    if (adopting_literal || scalar_conversion_loss(actual, parameter) == (str)0) { return; }
+    String message = String.from_str("type mismatch: expected ");
+    message.push_str(types.type_name(parameter_type));
+    message.push_str(", found ");
+    message.push_str(types.type_name(actual_type));
+    typecheck_push_conversion_hint(&message, root, types, actual_type, parameter_type);
+    diagnostics.error(pool.get_expr(arg_id).span, move message);
+    *ok = false;
+}
+
+/// Checks the fixed arguments of a call to C extern `name`, whose parameter
+/// types come from its declaration: literal ranges and the lossless scalar
+/// rule (#214). A variadic tail keeps C's default promotions.
+void typecheck_c_extern_arguments(AstPool* pool, TypeTable* types, SymbolTable* symbols,
+                                  SyntaxNode* root, TypeEnv* env, AstExpr* expr, str name,
+                                  DiagnosticBag* diagnostics, bool* ok) {
+    i64 i = 0;
+    while (i < (i64)expr.aux) {
+        u32 arg_id = pool.args.get((i64)expr.inner1 + i);
+        u32 parameter_type = item_c_extern_parameter_type_id(types, root, name, i);
+        if (parameter_type == TYPE_UNKNOWN) { return; }
+        u32 actual_type = infer_expr(pool, types, symbols, root, env, arg_id, diagnostics, ok);
+        typecheck_literal_range(pool, symbols, types, arg_id, parameter_type, diagnostics, ok);
+        if (actual_type != TYPE_UNKNOWN) {
+            typecheck_c_scalar_argument(pool, root, types, arg_id, actual_type, parameter_type,
+                                        diagnostics, ok);
+        }
+        i += 1;
+    }
+}
+
 /// True when the folded integer `value` converts to `expected` without loss.
-bool typecheck_constant_fits(u32 expected, i128 value) {
+bool typecheck_constant_fits(u32 expected, TypecheckConstInt value) {
     i64 bits = scalar_integer_bits(expected);
     i64 mantissa = scalar_float_mantissa(expected);
     if (expected == TYPE_CHAR) {
-        return value >= (i128)0 && value <= (i128)0x10FFFF
-            && (value < (i128)0xD800 || value > (i128)0xDFFF);
+        return !value.neg && value.mag <= (u128)0x10FFFF
+            && (value.mag < (u128)0xD800 || value.mag > (u128)0xDFFF);
     }
-    // Folded values are within i128, so only 128-bit types skip the bound
-    // (a u128 still needs a non-negative value).
     if (bits > 0 && type_is_unsigned_integer(expected)) {
-        return value >= (i128)0 && (bits == 128 || value < ((i128)1 << (i128)bits));
+        return !value.neg && (bits == 128 || value.mag < ((u128)1 << (u128)bits));
     }
     if (bits > 0) {
-        if (bits == 128) { return true; }
-        i128 limit = (i128)1 << (i128)(bits - 1);
-        return value >= -limit && value < limit;
+        u128 limit = (u128)1 << (u128)(bits - 1);
+        return value.neg ? value.mag <= limit : value.mag < limit;
     }
     if (mantissa > 0) {
-        u128 magnitude = value < (i128)0 ? (u128)(-value) : (u128)value;
-        return typecheck_magnitude_fits_mantissa(magnitude, mantissa);
+        return typecheck_magnitude_fits_mantissa(value.mag, mantissa);
     }
     return true;
+}
+
+/// Most `?:` branch combinations one literal-only expression is checked
+/// over; past this the expression asks for an explicit cast instead.
+u64 TYPECHECK_CONST_MAX_CHOICES() { return (u64)4096; }
+
+/// `typecheck_constant_check` verdicts: every value fits (or the expression
+/// is not literal-only), a value that does not fit (in `*bad`, within i128),
+/// a value past every integer type, or too many `?:` combinations to check.
+i64 CONST_FITS() { return 0; }
+i64 CONST_MISFIT() { return 1; }
+i64 CONST_BEYOND() { return 2; }
+i64 CONST_TOO_MANY_BRANCHES() { return 3; }
+
+/// Folds literal-only `expr_id` for every `?:` branch combination, so each
+/// value it can take is checked against `expected` (`(flag ? 200 : 1) + 100`
+/// reaches 300) (#214).
+i64 typecheck_constant_check(AstPool* pool, SymbolTable* symbols, u32 expr_id, u32 expected,
+                             TypecheckConstInt* bad) {
+    if (!type_is_numeric_or_char(expected)) { return CONST_FITS(); }
+    u64 choices = (u64)0;
+    u64 limit = (u64)1;
+    while (choices < limit) {
+        TypecheckConstInt value = typecheck_const_int(false, (u128)0);
+        i64 ternaries = 0;
+        i64 status = typecheck_constant_value(pool, symbols, expr_id, expected, choices,
+                                              &ternaries, &value);
+        if (status == CONST_NONE()) { return CONST_FITS(); }
+        if (status == CONST_OVERFLOW()) { return CONST_BEYOND(); }
+        if (!typecheck_constant_fits(expected, value)) {
+            *bad = value;
+            return typecheck_const_in_i128(value) ? CONST_MISFIT() : CONST_BEYOND();
+        }
+        if (ternaries >= 64 || ((u64)1 << (u64)ternaries) > TYPECHECK_CONST_MAX_CHOICES()) {
+            return CONST_TOO_MANY_BRANCHES();
+        }
+        u64 reached = (u64)1 << (u64)ternaries;
+        if (reached > limit) { limit = reached; }
+        choices += (u64)1;
+    }
+    return CONST_FITS();
+}
+
+/// True when literal argument `arg_id` can fill `expected`: every value it
+/// can take fits. Overload choice uses it, so `f(300)` picks `f(u16)` over
+/// `f(u8)` (#214).
+bool typecheck_literal_fits(AstPool* pool, SymbolTable* symbols, u32 arg_id, u32 expected) {
+    if (!expr_is_number_literal(pool, arg_id)) { return true; }
+    TypecheckConstInt bad = typecheck_const_int(false, (u128)0);
+    return typecheck_constant_check(pool, symbols, arg_id, expected, &bad) == CONST_FITS();
 }
 
 /// Range-checks a compound literal-only expression (`200 + 100`) and each
@@ -1024,18 +1226,24 @@ void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* ty
         if (before && !*ok) { return; }
     } else if (expr.kind != ExprKind.Unary) {
         return;
+    } else if (expr.aux == (u32)TokenKind.BitwiseNot) {
+        // `~v` needs v itself to fit: `u8 n = ~300` names no u8 bits.
+        bool before = *ok;
+        typecheck_literal_range(pool, symbols, types, expr.inner0, expected, diagnostics, ok);
+        if (before && !*ok) { return; }
     }
     if (!type_is_numeric_or_char(expected)) { return; }
-    i128 value = (i128)0;
-    i64 status = typecheck_constant_value(pool, symbols, expr_id, &value);
-    if (status == CONST_NONE()) { return; }
-    if (status == CONST_OVERFLOW()) {
+    TypecheckConstInt bad = typecheck_const_int(false, (u128)0);
+    i64 verdict = typecheck_constant_check(pool, symbols, expr_id, expected, &bad);
+    if (verdict == CONST_FITS()) { return; }
+    if (verdict == CONST_MISFIT()) {
+        diagnostics.error(expr.span, constant_does_not_fit(typecheck_const_to_i128(bad),
+                                                           types.type_name(expected)));
+    } else if (verdict == CONST_TOO_MANY_BRANCHES()) {
+        diagnostics.error(expr.span, constant_too_many_branches(types.type_name(expected)));
+    } else {
         diagnostics.error(expr.span, constant_overflows(types.type_name(expected)));
-        *ok = false;
-        return;
     }
-    if (typecheck_constant_fits(expected, value)) { return; }
-    diagnostics.error(expr.span, constant_does_not_fit(value, types.type_name(expected)));
     *ok = false;
 }
 
@@ -1782,6 +1990,12 @@ SyntaxNode* typecheck_resolve_free_function(AstPool* pool, TypeTable* types,
                 u32 actual = actual_types.get(p);
                 u32 arg_id = pool.args.get((i64)call.inner1 + p);
                 bool literal = expr_is_literal(pool, arg_id);
+                // A literal whose value does not fit rules the candidate out.
+                if (literal && !typecheck_literal_fits(pool, symbols, arg_id,
+                                                       types.resolve_subst(expected))) {
+                    matches = false;
+                    break;
+                }
                 bool direct = typecheck_call_argument_matches(types, expected, actual, literal);
                 bool tuple = !direct && typecheck_tuple_literal_fits(pool, root, types, expected, arg_id);
                 bool converts = !direct && !tuple
@@ -4822,19 +5036,9 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 // u8 parameter is an error, not 44 (#214).
                 typecheck_literal_range(pool, symbols, types, arg_id, parameter_type,
                                         diagnostics, ok);
-                // A C function's fixed parameters take scalars by the same
-                // lossless rule as any call, as in stage0 (#214).
-                if (direct_c_call && !expr_is_literal(pool, arg_id)
-                    && scalar_conversion_loss(types.resolve_subst(actual_type),
-                                              types.resolve_subst(parameter_type)) != (str)0) {
-                    String message = String.from_str("type mismatch: expected ");
-                    message.push_str(types.type_name(parameter_type));
-                    message.push_str(", found ");
-                    message.push_str(types.type_name(actual_type));
-                    typecheck_push_conversion_hint(&message, root, types, actual_type,
-                                                   parameter_type);
-                    diagnostics.error(pool.get_expr(arg_id).span, move message);
-                    *ok = false;
+                if (direct_c_call) {
+                    typecheck_c_scalar_argument(pool, root, types, arg_id, actual_type,
+                                                parameter_type, diagnostics, ok);
                 }
                 typecheck_char_pointer_argument(types, parameter_type, actual_type,
                     pool.get_expr(arg_id).span, diagnostics, ok);
@@ -4888,6 +5092,12 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                                                     &types.scope_type_params, 0))) {
             diagnostics.error(expr.span, not_callable(symbols.names.get(callee.aux)));
             *ok = false;
+        }
+        // A C extern declared in source has no function type here, so its
+        // fixed parameters come from the declaration (#214).
+        if (direct_c_call && callable_kind != TypeKind.Function) {
+            typecheck_c_extern_arguments(pool, types, symbols, root, env, expr,
+                                         symbols.names.get(callee.aux), diagnostics, ok);
         }
         if (callee.kind == ExprKind.Var && !local_callee) {
             str callee_name = symbols.names.get(callee.aux);

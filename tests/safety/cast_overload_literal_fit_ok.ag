@@ -1,0 +1,9 @@
+// safety: compile-pass
+//
+// A literal argument rules out an overload whose parameter cannot hold its
+// value, so `pick(300)` takes `pick(u16)` instead of being ambiguous (#214).
+i32 pick(u8 _value) { return 1; }
+i32 pick(u16 _value) { return 2; }
+i32 main() {
+    return pick(300) == 2 ? 0 : 1;
+}

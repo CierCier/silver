@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: constant expression evaluates to 300, which does not fit in type u8
+//
+// Every value a `?:` operand can select must fit after the arithmetic:
+// `flag ? 200 : 1` plus 100 reaches 300 (#214).
+i32 main(i32 argc) {
+    bool flag = argc > 1;
+    u8 n = (flag ? 200 : 1) + 100;
+    return (i32)n;
+}

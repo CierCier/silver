@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: Slice<[i16, i16]>
+//
+// A slice view reuses the elements in place, so tuple elements must already
+// have the expected representation: `[u8, u8]` items are not `[i16, i16]`
+// (#214).
+import std.mem;
+i64 total(Slice<[i16, i16]> items) { return items.len(); }
+i32 main() {
+    Vec<[u8, u8]> v = Vec<[u8, u8]>.new();
+    i64 n = total(v);
+    v.drop();
+    return (i32)n;
+}

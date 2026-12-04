@@ -4943,6 +4943,35 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 }
             }
         }
+        // A shift keeps the value's type and signedness: the amount takes
+        // the value's width, so `i8 x >> u16 n` stays an arithmetic i8
+        // shift (#214).
+        bool is_shift = op == (u32)TokenKind.LeftShift || op == (u32)TokenKind.RightShift;
+        if (is_shift && l_kind == (u32)8 && r_kind == (u32)8) {
+            // The checker's result type wins when it is wider: a literal
+            // value takes the amount's type (`1 << n` with an i64 n).
+            u32 shift_type = ctx.types.resolve_subst(expr.inferred_type);
+            if (type_is_integer(shift_type)) {
+                LLVMOpaqueType* shift_ty = llvm_lower_type(ctx.ctx, ctx.types, shift_type);
+                if (LLVMGetIntTypeWidth(shift_ty) > LLVMGetIntTypeWidth(lty)) {
+                    lhs = llvm_type_is_signed(ctx.types, l_type_id)
+                        ? LLVMBuildSExt(ctx.builder, lhs, shift_ty, "shift_value_sext")
+                        : LLVMBuildZExt(ctx.builder, lhs, shift_ty, "shift_value_zext");
+                    lty = shift_ty;
+                    l_type_id = shift_type;
+                }
+            }
+            if (LLVMGetIntTypeWidth(rty) < LLVMGetIntTypeWidth(lty)) {
+                rhs = LLVMBuildZExt(ctx.builder, rhs, lty, "shift_amount");
+            } else if (LLVMGetIntTypeWidth(rty) > LLVMGetIntTypeWidth(lty)) {
+                rhs = LLVMBuildTrunc(ctx.builder, rhs, lty, "shift_amount");
+            }
+            if (op == (u32)TokenKind.LeftShift) { return LLVMBuildShl(ctx.builder, lhs, rhs, "shl"); }
+            if (llvm_type_is_unsigned(ctx.types, l_type_id)) {
+                return LLVMBuildLShr(ctx.builder, lhs, rhs, "lshr");
+            }
+            return LLVMBuildAShr(ctx.builder, lhs, rhs, "ashr");
+        }
         if (lty != rty) {
             if (l_kind == (u32)8 && r_kind == (u32)8) {
                 u32 l_width = LLVMGetIntTypeWidth(lty);
