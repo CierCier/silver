@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: (i32)
+//
+// `@size` and `@align` fill an integer of 64 bits or more without a cast. A
+// narrower one needs `(i32)@size(T)`, since the layout may only be known
+// later and a narrower type could not hold every size (#214).
+i32 main() {
+    i32 n = @size(i64);
+    return n;
+}

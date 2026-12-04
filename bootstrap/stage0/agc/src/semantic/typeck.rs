@@ -5992,19 +5992,28 @@ impl TypeChecker {
 
     /// Every value a literal-only integer expression (`200 + 100`,
     /// `-(1 << 8)`, `(flag ? 200 : 1) + 100`) can take, one per `?:` branch
-    /// combination. None when it is not one; `Some(Err(Overflow))` when a
-    /// value leaves the u128 magnitude range; `Some(Err(TooManyBranches))`
-    /// when it has more branch combinations than are checked (#214).
-    fn const_literal_values(expr: &ast::Expression) -> Option<Result<Vec<ConstInt>, ConstFoldError>> {
+    /// combination that has one. None when it is not one; `Some(Err(Overflow))`
+    /// when a value leaves the u128 magnitude range; `Some(Err(TooManyBranches))`
+    /// when it has more branch combinations than are checked (#214). `prim`
+    /// is the type it computes in, which `~v` needs.
+    fn const_literal_values(
+        expr: &ast::Expression,
+        prim: Option<&ast::PrimitiveType>,
+    ) -> Option<Result<Vec<ConstInt>, ConstFoldError>> {
         let mut values = Vec::new();
         let mut choices: u64 = 0;
         let mut limit: u64 = 1;
         while choices < limit {
             let mut ternaries = 0u32;
-            let value = Self::const_literal_eval(expr, choices, &mut ternaries)?;
+            let value = Self::const_literal_eval(expr, prim, choices, &mut ternaries)?;
             match value {
                 Ok(value) => values.push(value),
-                Err(()) => return Some(Err(ConstFoldError::Overflow)),
+                Err(ConstStop::Overflow) => return Some(Err(ConstFoldError::Overflow)),
+                // `~300` for a u8: the operand is the value that misfits.
+                Err(ConstStop::Misfit(value)) => values.push(value),
+                // `200 / (flag ? 1 : 0) + 100` has no value when flag is
+                // false, but still reaches 300 when it is true.
+                Err(ConstStop::Undefined) => {}
             }
             if ternaries >= 64 || (1u64 << ternaries) > CONST_MAX_CHOICES {
                 return Some(Err(ConstFoldError::TooManyBranches));
@@ -6018,8 +6027,11 @@ impl TypeChecker {
     /// The first value of a literal-only expression that does not fit
     /// `prim`, as an i128 when it has one, or None when every value fits or
     /// the expression is not literal-only.
-    fn const_literal_misfit(expr: &ast::Expression, prim: &ast::PrimitiveType) -> Option<Option<i128>> {
-        match Self::const_literal_values(expr)? {
+    pub(crate) fn const_literal_misfit(
+        expr: &ast::Expression,
+        prim: &ast::PrimitiveType,
+    ) -> Option<Option<i128>> {
+        match Self::const_literal_values(expr, Some(prim))? {
             Ok(values) => values
                 .into_iter()
                 .find(|value| !Self::const_int_fits(prim, *value))
@@ -6031,18 +6043,27 @@ impl TypeChecker {
     /// Folds a literal-only integer expression exactly, taking at each `?:`
     /// with a non-literal condition the branch bit `choices` holds for it
     /// (numbered in visiting order through `ternaries`). None when it is not
-    /// one, `Some(Err(()))` when the value leaves the u128 magnitude range.
+    /// one; `Some(Err(Overflow))` when the value leaves the u128 magnitude
+    /// range; `Some(Err(Misfit(v)))` when a `~v` operand does not fit
+    /// `prim`; `Some(Err(Undefined))`
+    /// when this combination has no value (a division by zero).
     fn const_literal_eval(
         expr: &ast::Expression,
+        prim: Option<&ast::PrimitiveType>,
         choices: u64,
         ternaries: &mut u32,
-    ) -> Option<Result<ConstInt, ()>> {
+    ) -> Option<Result<ConstInt, ConstStop>> {
         use ast::BinaryOperator as B;
         match expr.kind.as_ref() {
             // Magnitudes above i128::MAX are stored wrapped; the bits are the
             // magnitude.
             ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => {
                 Some(Ok(ConstInt::new(false, *n as u128)))
+            }
+            // `@size`/`@align` have no value until layout; the other `?:`
+            // selections are still checked.
+            ast::ExpressionKind::MacroCall { .. } if Self::is_layout_macro(expr) => {
+                Some(Err(ConstStop::Undefined))
             }
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
                 let take_then = match condition.kind.as_ref() {
@@ -6054,39 +6075,56 @@ impl TypeChecker {
                     }
                 };
                 let branch = if take_then { then_expr } else { else_expr };
-                Self::const_literal_eval(branch, choices, ternaries)
+                Self::const_literal_eval(branch, prim, choices, ternaries)
             }
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Minus,
                 operand,
-            } => Some(Self::const_literal_eval(operand, choices, ternaries)?.map(ConstInt::negate)),
+            } => Some(Self::const_literal_eval(operand, prim, choices, ternaries)?.map(ConstInt::negate)),
             ast::ExpressionKind::Unary {
                 operator: ast::UnaryOperator::Plus,
                 operand,
-            } => Self::const_literal_eval(operand, choices, ternaries),
+            } => Self::const_literal_eval(operand, prim, choices, ternaries),
+            // `~v` flips the bits of v in the destination type, so v must
+            // fit it: `u8 m = ~0x0F` is 0xF0, while `~300` has no u8 value.
+            ast::ExpressionKind::Unary {
+                operator: ast::UnaryOperator::BitwiseNot,
+                operand,
+            } => {
+                let prim = prim.filter(|p| Self::integer_layout(p).is_some())?;
+                let value = Self::const_literal_eval(operand, Some(prim), choices, ternaries)?;
+                Some(value.and_then(|v| Self::const_bitwise_not(prim, v).ok_or(ConstStop::Misfit(v))))
+            }
             ast::ExpressionKind::Binary { left, operator, right } => {
-                let l = Self::const_literal_eval(left, choices, ternaries)?;
-                let r = Self::const_literal_eval(right, choices, ternaries)?;
-                let (Ok(l), Ok(r)) = (l, r) else {
-                    return Some(Err(()));
+                let l = Self::const_literal_eval(left, prim, choices, ternaries)?;
+                let r = Self::const_literal_eval(right, prim, choices, ternaries)?;
+                let (l, r) = match (l, r) {
+                    (Ok(l), Ok(r)) => (l, r),
+                    (Err(ConstStop::Overflow), _) | (_, Err(ConstStop::Overflow)) => {
+                        return Some(Err(ConstStop::Overflow));
+                    }
+                    (Err(misfit @ ConstStop::Misfit(_)), _) | (_, Err(misfit @ ConstStop::Misfit(_))) => {
+                        return Some(Err(misfit));
+                    }
+                    _ => return Some(Err(ConstStop::Undefined)),
                 };
                 let value = match operator {
                     B::Add => l.add(r),
                     B::Subtract => l.add(r.negate()),
                     B::Multiply => l.mag.checked_mul(r.mag).map(|mag| ConstInt::new(l.neg != r.neg, mag)),
                     // Division by zero is not a value; leave it to codegen.
-                    B::Divide | B::Modulo if r.mag == 0 => return None,
+                    B::Divide | B::Modulo if r.mag == 0 => return Some(Err(ConstStop::Undefined)),
                     // Both truncate toward zero; a remainder takes the
                     // dividend's sign.
                     B::Divide => Some(ConstInt::new(l.neg != r.neg, l.mag / r.mag)),
                     B::Modulo => Some(ConstInt::new(l.neg, l.mag % r.mag)),
-                    B::LeftShift if r.neg => return None,
+                    B::LeftShift if r.neg => return Some(Err(ConstStop::Undefined)),
                     B::LeftShift if l.mag == 0 => Some(l),
                     B::LeftShift => u32::try_from(r.mag)
                         .ok()
                         .filter(|shift| *shift < 128 && l.mag.leading_zeros() >= *shift)
                         .map(|shift| ConstInt::new(l.neg, l.mag << shift)),
-                    B::RightShift if r.neg => return None,
+                    B::RightShift if r.neg => return Some(Err(ConstStop::Undefined)),
                     B::RightShift => Some(l.shift_right(r.mag)),
                     B::BitwiseAnd | B::BitwiseOr | B::BitwiseXor => {
                         let apply = |a: u128, b: u128| match operator {
@@ -6109,10 +6147,22 @@ impl TypeChecker {
                     }
                     _ => return None,
                 };
-                Some(value.ok_or(()))
+                Some(value.ok_or(ConstStop::Overflow))
             }
             _ => None,
         }
+    }
+
+    /// `~value` in integer type `prim`, or None when `value` does not fit it.
+    fn const_bitwise_not(prim: &ast::PrimitiveType, value: ConstInt) -> Option<ConstInt> {
+        if !Self::const_int_fits(prim, value) {
+            return None;
+        }
+        if let Some(max) = Self::unsigned_prim_max(prim) {
+            return Some(ConstInt::new(false, max - value.mag));
+        }
+        // Two's complement: ~v is -v - 1.
+        value.negate().add(ConstInt::new(true, 1))
     }
 
     /// True when the folded `value` converts to `prim` without loss.
@@ -6168,7 +6218,7 @@ impl TypeChecker {
         let Type::Primitive(prim) = ty else {
             return;
         };
-        match Self::const_literal_values(expr) {
+        match Self::const_literal_values(expr, Some(prim)) {
             Some(Ok(values)) => {
                 if let Some(value) = values.into_iter().find(|v| !Self::const_int_fits(prim, *v)) {
                     match value.to_i128() {
@@ -8365,7 +8415,7 @@ impl TypeChecker {
 
     /// True when `expr` is a number or char literal, optionally negated:
     /// its type comes from the context, like Zig's comptime literals.
-    fn is_context_typed_literal(expr: &ast::Expression) -> bool {
+    pub(crate) fn is_context_typed_literal(expr: &ast::Expression) -> bool {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(
                 ast::Literal::Integer(_) | ast::Literal::Float(_) | ast::Literal::Char(_),
@@ -8414,11 +8464,12 @@ impl TypeChecker {
 
     /// True when `@size`/`@align` may take the integer type `prim` from the
     /// context. Their value is not known while checking (a generic layout is
-    /// resolved later), so only types of 32 bits or more qualify; a narrower
-    /// one needs an explicit cast (#214).
+    /// resolved later, and stage1 learns it only from LLVM), so only 64-bit
+    /// and wider types qualify: those hold every size and alignment. A
+    /// narrower one needs an explicit cast, never a silent truncation (#214).
     fn layout_macro_adopts(prim: &ast::PrimitiveType) -> bool {
         !matches!(prim, ast::PrimitiveType::Char)
-            && Self::integer_layout(prim).is_some_and(|(bits, _)| bits >= 32)
+            && Self::integer_layout(prim).is_some_and(|(bits, _)| bits >= 64)
     }
 
     /// True when a context-typed literal may take the operand type `ty`: a
@@ -10938,6 +10989,47 @@ mod tests {
         errors.into_iter().map(|error| error.message).collect()
     }
 
+    /// Literal-only arguments and initializers are range-checked on every
+    /// `?:` selection that has a value, `~v` folds in the parameter type,
+    /// and a literal picks the overload that holds it (#214).
+    #[test]
+    fn literal_ranges_cover_ternaries_bitwise_not_and_overloads() {
+        let prelude = "bool flag() { return true; }\n\
+             i32 take(u8 v) { return (i32)v; }\n\
+             i32 pick(u8 v) { return 1; }\n\
+             i32 pick(u16 v) { return 2; }\n";
+        let errors = |body: &str| type_errors_in(&format!("{prelude}i32 main() {{\nbool f = flag();\n{body}\nreturn 0;\n}}\n"));
+        let fits = |body: &str| {
+            let found = errors(body);
+            assert!(found.is_empty(), "{body}: {found:?}");
+        };
+        let rejects = |body: &str, needle: &str| {
+            let found = errors(body);
+            assert!(found.iter().any(|m| m.contains(needle)), "{body}: {found:?}");
+        };
+        rejects("take(f ? 200 : 300);", "300");
+        fits("take(f ? 200 : 100);");
+        rejects("take(~300);", "300");
+        fits("take(~0x0F);");
+        rejects("u8 n = 200 / (f ? 1 : 0) + 100;", "300");
+        fits("u8 n = 200 / (f ? 1 : 0) + 50;");
+        rejects("u64 n = (f ? 18446744073709551615 : @size(i32)) + 1;", "u64");
+        fits("i32 p = pick(300);");
+    }
+
+    /// A slice view reuses elements in place, so a tuple or array element
+    /// must match exactly: `[u8, u8]` items are not `[i16, i16]` (#214).
+    #[test]
+    fn slice_views_need_exact_tuple_elements() {
+        use super::{Type, ast};
+        let checker = TypeChecker::new();
+        let prim = |p| Type::Primitive(p);
+        let pair = |p: ast::PrimitiveType| Type::Tuple(vec![prim(p.clone()), prim(p)]);
+        let narrow = Type::Slice { element: Box::new(pair(ast::PrimitiveType::U8)) };
+        assert!(!checker.can_coerce_to_slice(&narrow, &pair(ast::PrimitiveType::I16)));
+        assert!(checker.can_coerce_to_slice(&narrow, &pair(ast::PrimitiveType::U8)));
+    }
+
     /// Literal arguments past the fixed parameters still get a type: the
     /// typed-variadic element type, or the natural width for a C variadic
     /// (#179).
@@ -11261,6 +11353,18 @@ enum ConstFoldError {
     Overflow,
     /// More `?:` branch combinations than `CONST_MAX_CHOICES`.
     TooManyBranches,
+}
+
+/// Why one `?:` combination of a literal-only expression has no value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConstStop {
+    /// The value leaves the u128 magnitude range.
+    Overflow,
+    /// The operand of a `~v` does not fit the destination type.
+    Misfit(ConstInt),
+    /// No value on this combination: a division by zero, a negative shift
+    /// or a layout macro. The other combinations are still checked.
+    Undefined,
 }
 
 /// Most `?:` branch combinations one literal-only expression is checked over.

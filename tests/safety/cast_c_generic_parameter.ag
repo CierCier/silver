@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: 300
+//
+// The comma inside `Pair<i32, i32>` does not split a C parameter, so the
+// literal is still range-checked against the `u8` after it (#214).
+struct Pair<A, B> { A a; B b; }
+extern "C" { i32 odd_fn(Pair<i32, i32> p, u8 x); }
+i32 main() {
+    Pair<i32, i32> pair = {1, 2};
+    odd_fn(pair, 300);
+    return 0;
+}

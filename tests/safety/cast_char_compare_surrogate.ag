@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: 55296
+//
+// An integer literal compared with a `char` must be a Unicode scalar value;
+// 0xD800 is a surrogate (#214).
+i32 main() {
+    char c = 'a';
+    return c == 55296 ? 1 : 0;
+}

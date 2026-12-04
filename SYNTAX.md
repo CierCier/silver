@@ -970,7 +970,10 @@ is an error for a `u8` parameter), the other operand of an operator
 (`b == 256`), ternary branches and integer `match` patterns. A literal-only
 expression is checked as a whole, so `u8 n = 200 + 100` is an error although
 each operand fits. Every value a `?:` inside it can select is checked, so
-`u8 n = (flag ? 200 : 1) + 100` is an error too. The arithmetic is exact over
+`u8 n = (flag ? 200 : 1) + 100` is an error too, as is
+`u8 n = 200 / (flag ? 1 : 0) + 100` (a selection that divides by zero is
+skipped, the others are checked). Up to 4096 combinations are checked; past
+that, split the expression into parts held in variables. The arithmetic is exact over
 the whole 128-bit ranges (`u128` holds `2^126 + 2^126`), and `~v` flips the
 bits of `v` in the destination type, so `u8 m = ~0x0F` is `0xF0` while
 `~300` is an error. A literal argument also rules out an overload whose
@@ -979,8 +982,9 @@ parameter cannot hold it: with `f(u8)` and `f(u16)`, `f(300)` calls
 exactly (`f32 x = 16777217` is an error, `f32 x = 33554432` is 2^25 and
 fits). A fractional literal never takes an integer type: with an `i32 x`,
 `x + 0.5` is `f64`. `@size(T)` and `@align(T)` are `i64` without a context
-and take an integer type of 32 bits or more from it; a narrower one needs a
-cast (`(u8)@size(T)`), since the layout may only be known later.
+and take an integer type of 64 bits or more from it; a narrower one needs a
+cast (`(i32)@size(T)`), since the layout may only be known later and a
+narrower type could not hold every size.
 
 Arithmetic, bitwise and comparison operators on two different numeric types
 use the type both operands widen to without loss (`i32 + i64` is `i64`). When
