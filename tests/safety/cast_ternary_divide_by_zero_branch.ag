@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: 300
+//
+// A `?:` selection that divides by zero has no value, but the others are
+// still checked: with `f` true this is 200 / 1 + 100 (#214).
+bool flag() { return true; }
+i32 main() {
+    bool f = flag();
+    u8 n = 200 / (f ? 1 : 0) + 100;
+    return (i32)n;
+}

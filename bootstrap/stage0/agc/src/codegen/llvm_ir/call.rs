@@ -784,6 +784,43 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         true
     }
 
+    /// True when a literal argument's value does not fit its parameter in
+    /// `signature`, as `300` does not fit a `u8`.
+    /// Parameters before `skip` (a method receiver) take no argument.
+    fn literal_argument_misfits(
+        signature: Option<&FunctionSig>,
+        arguments: &[ast::Expression],
+        skip: usize,
+    ) -> bool {
+        let Some(sig) = signature else {
+            return false;
+        };
+        // A typed variadic `u8... xs` packs its trailing arguments into a
+        // slice of u8, so they are checked against the element type.
+        let fixed = if sig.is_slice_variadic { sig.params.len().saturating_sub(1) } else { sig.params.len() };
+        let rest_element = sig
+            .params
+            .last()
+            .filter(|_| sig.is_slice_variadic)
+            .and_then(|rest| match rest.kind.as_ref() {
+                ast::TypeKind::Slice(slice) => Some(slice.element_type.as_ref()),
+                _ => None,
+            });
+        arguments.iter().enumerate().any(|(index, argument)| {
+            let position = skip + index;
+            let param = if position < fixed { sig.params.get(position) } else { rest_element };
+            let Some(param) = param else {
+                return false;
+            };
+            matches!(param.kind.as_ref(), ast::TypeKind::Primitive(prim)
+                if crate::semantic::typeck::TypeChecker::is_context_typed_literal(argument)
+                    // Some(_) is any misfit, including one past i128, as
+                    // the checker's `is_argument_castable` reads it.
+                    && crate::semantic::typeck::TypeChecker::const_literal_misfit(argument, prim)
+                        .is_some())
+        })
+    }
+
     /// Resolve the LLVM symbol for a direct call to a (non-generic) free
     /// function. Single-signature names resolve through the plain-name
     /// fallback (extern, #[link_name], imported, and un-overloaded functions
@@ -833,6 +870,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 continue;
             }
             if slice_variadic && arguments.len() < declared.saturating_sub(1) {
+                continue;
+            }
+            // The checker ruled out a candidate whose parameter cannot hold
+            // a literal argument (`pick(300)` is not `pick(u8)`), so the
+            // arity fallback must not pick it either (#214).
+            if Self::literal_argument_misfits(signature.as_ref(), arguments, 0) {
                 continue;
             }
             if variadic
@@ -956,6 +999,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             if variadic || arity_matches {
                 let offset = if receiver_is_type { 0 } else { 1 };
+                // As for free functions: the checker ruled out a method
+                // whose parameter cannot hold a literal argument (#214).
+                if Self::literal_argument_misfits(signature.as_ref(), arguments, offset) {
+                    continue;
+                }
                 if variadic
                     || slice_variadic
                     || self.argument_types_match(signature.as_ref(), arguments, offset)

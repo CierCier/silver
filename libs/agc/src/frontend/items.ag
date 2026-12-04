@@ -432,6 +432,21 @@ bool item_is_scalar_pointer_text(String* text) {
         || text.equals("char*") || text.equals("void*");
 }
 
+/// Steps the `<...>` depth over parameter-list node `node` and returns true
+/// when it is a comma that separates parameters, so the comma inside
+/// `Pair<i32, i32>` does not end a parameter.
+bool item_parameter_separator(SyntaxNode* node, i64* depth) {
+    if (node.kind != NodeKind.Token) { return false; }
+    if (node.token_kind == TokenKind.Less) {
+        *depth += 1;
+    } else if (node.token_kind == TokenKind.Greater) {
+        *depth -= 1;
+    } else if (node.token_kind == TokenKind.RightShift) {
+        *depth -= 2;
+    }
+    return node.token_kind == TokenKind.Comma && *depth <= 0;
+}
+
 /// Returns true when C extern `function_name` may return a pointer into the
 /// storage that argument `index` points at. Behind a scalar pointer, a
 /// non-address result holds no address, and a typed pointer result of the
@@ -447,14 +462,15 @@ bool item_c_extern_may_return_argument(SyntaxNode* root, str function_name, i64 
     if (signature.parameter_list == (SyntaxNode*)0) { return false; }
     SyntaxNode* start = signature.parameter_list.first_child;
     i64 position = 0;
+    i64 depth = 0;
     while (start != (SyntaxNode*)0 && position < index) {
-        if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Comma) { position += 1; }
+        if (item_parameter_separator(start, &depth)) { position += 1; }
         start = start.next_sibling;
     }
     SyntaxNode* end = start;
     SyntaxNode* last = (SyntaxNode*)0;
-    while (end != (SyntaxNode*)0
-           && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Comma)) {
+    depth = 0;
+    while (end != (SyntaxNode*)0 && !item_parameter_separator(end, &depth)) {
         last = end;
         end = end.next_sibling;
     }
@@ -489,8 +505,9 @@ u32 item_c_extern_parameter_type_id(TypeTable* types, SyntaxNode* root, str func
     if (signature.parameter_list == (SyntaxNode*)0) { return TYPE_UNKNOWN; }
     SyntaxNode* start = signature.parameter_list.first_child;
     i64 position = 0;
+    i64 depth = 0;
     while (start != (SyntaxNode*)0 && position < index) {
-        if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Comma) { position += 1; }
+        if (item_parameter_separator(start, &depth)) { position += 1; }
         start = start.next_sibling;
     }
     if (start == (SyntaxNode*)0
@@ -499,8 +516,8 @@ u32 item_c_extern_parameter_type_id(TypeTable* types, SyntaxNode* root, str func
     }
     SyntaxNode* end = start;
     SyntaxNode* last = (SyntaxNode*)0;
-    while (end != (SyntaxNode*)0
-           && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Comma)) {
+    depth = 0;
+    while (end != (SyntaxNode*)0 && !item_parameter_separator(end, &depth)) {
         last = end;
         end = end.next_sibling;
     }

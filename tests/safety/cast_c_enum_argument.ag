@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: enums and integers convert only explicitly
+//
+// A unit enum fills a C function's integer parameter only through a cast,
+// like any other integer slot (#214).
+enum Code { Other; Letter; }
+extern "C" { i32 putchar(i32 c); }
+i32 main() {
+    putchar(Code.Letter);
+    return 0;
+}

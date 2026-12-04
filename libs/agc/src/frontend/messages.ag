@@ -1097,10 +1097,10 @@ String pattern_does_not_fit(bool negated, str text, str type_name) {
 }
 
 /// Diagnostic text: "`@{}` gives an i64 whose value is only known once the
-/// layout is: it fills an integer of 32 bits or more, or a float that holds
+/// layout is: it fills an integer of 64 bits or more, or a float that holds
 /// every i64; write `({})@{}(T)`" (#214). Returns an owned string.
 String layout_constant_too_narrow(str which, str type_name) {
-    return @format("`@{}` gives an i64 whose value is only known once the layout is: it fills an integer of 32 bits or more, or a float that holds every i64; write `({})@{}(T)`", which, type_name, which);
+    return @format("`@{}` gives an i64 whose value is only known once the layout is: it fills an integer of 64 bits or more, or a float that holds every i64; write `({})@{}(T)`", which, type_name, which);
 }
 
 /// Diagnostic text: "constant expression overflows: its value does not fit
@@ -1113,7 +1113,7 @@ String constant_overflows(str type_name) {
 /// range-check against type {}; cast it explicitly" (#214). Returns an owned
 /// string.
 String constant_too_many_branches(str type_name) {
-    return @format("constant expression has too many `?:` branches to range-check against type {}; cast it explicitly", type_name);
+    return @format("constant expression has too many `?:` branches to range-check against type {}; split it into parts stored in separate variables", type_name);
 }
 
 // Reasons an implicit scalar conversion is refused, for

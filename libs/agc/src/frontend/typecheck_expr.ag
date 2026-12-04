@@ -780,11 +780,12 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
         expr = pool.get_expr(expr.inner0);
     }
     if (expr.kind == ExprKind.SizeOf || expr.kind == ExprKind.AlignOf) {
-        // Their value is not known while checking (a generic layout resolves
-        // later), so they take only integer types of 32 bits or more, as in
-        // stage0; a narrower one needs a cast (#214).
+        // Their value is known only to the backend (LLVM lays types out, and
+        // a generic layout resolves later), so they take only 64-bit and
+        // wider integer types, which hold any size, as in stage0; a narrower
+        // one needs a cast instead of a silent truncation (#214).
         bool narrow_integer = scalar_integer_bits(expected) > 0
-            && (expected == TYPE_CHAR || scalar_integer_bits(expected) < 32);
+            && (expected == TYPE_CHAR || scalar_integer_bits(expected) < 64);
         bool lossy_float = scalar_float_mantissa(expected) > 0
             && scalar_conversion_loss(TYPE_I64, expected) != (str)0;
         if (narrow_integer || lossy_float) {
@@ -891,10 +892,13 @@ bool typecheck_magnitude_fits_mantissa(u128 magnitude, i64 mantissa) {
 }
 
 /// `typecheck_constant_value` results: not a literal-only integer
-/// expression, a folded value, or a value beyond the u128 magnitude range.
+/// expression, a folded value, a value beyond the u128 magnitude range, or
+/// no value on this `?:` combination (a division by zero, a negative shift
+/// or a layout macro), which leaves the other combinations to check.
 i64 CONST_NONE() { return 0; }
 i64 CONST_VALUE() { return 1; }
 i64 CONST_OVERFLOW() { return 2; }
+i64 CONST_UNDEFINED() { return 3; }
 
 /// A folded literal-only integer as sign and magnitude, so every value from
 /// -u128::MAX to u128::MAX is exact: a u128 sum such as 2^127 fits, and
@@ -997,6 +1001,9 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
         *out = typecheck_const_int(false, magnitude);
         return CONST_VALUE();
     }
+    // `@size`/`@align` have no value until the backend lays types out; the
+    // other `?:` selections are still checked.
+    if (expr.kind == ExprKind.SizeOf || expr.kind == ExprKind.AlignOf) { return CONST_UNDEFINED(); }
     if (expr.kind == ExprKind.Ternary) {
         u32 branch = typecheck_const_ternary_branch(pool, symbols, expr, choices, ternaries);
         return typecheck_constant_value(pool, symbols, branch, expected, choices, ternaries, out);
@@ -1037,6 +1044,9 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
     if (left_status == CONST_OVERFLOW() || right_status == CONST_OVERFLOW()) {
         return CONST_OVERFLOW();
     }
+    if (left_status == CONST_UNDEFINED() || right_status == CONST_UNDEFINED()) {
+        return CONST_UNDEFINED();
+    }
     u32 op = expr.aux;
     u128 all_ones = ~(u128)0;
     if (op == (u32)TokenKind.Plus) {
@@ -1053,7 +1063,7 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
     }
     if (op == (u32)TokenKind.Slash || op == (u32)TokenKind.Percent) {
         // Division by zero is not a value; leave it to the backend.
-        if (r.mag == (u128)0) { return CONST_NONE(); }
+        if (r.mag == (u128)0) { return CONST_UNDEFINED(); }
         // Both truncate toward zero; a remainder takes the dividend's sign.
         *out = op == (u32)TokenKind.Slash
             ? typecheck_const_int(l.neg != r.neg, l.mag / r.mag)
@@ -1061,7 +1071,7 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
         return CONST_VALUE();
     }
     if (op == (u32)TokenKind.LeftShift) {
-        if (r.neg) { return CONST_NONE(); }
+        if (r.neg) { return CONST_UNDEFINED(); }
         if (l.mag == (u128)0) { *out = l; return CONST_VALUE(); }
         if (r.mag >= (u128)128 || (r.mag > (u128)0 && (l.mag >> ((u128)128 - r.mag)) != (u128)0)) {
             return CONST_OVERFLOW();
@@ -1070,7 +1080,7 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
         return CONST_VALUE();
     }
     if (op == (u32)TokenKind.RightShift) {
-        if (r.neg) { return CONST_NONE(); }
+        if (r.neg) { return CONST_UNDEFINED(); }
         *out = typecheck_const_shift_right(l, r.mag);
         return CONST_VALUE();
     }
@@ -1104,14 +1114,19 @@ void typecheck_c_scalar_argument(AstPool* pool, SyntaxNode* root, TypeTable* typ
                                  DiagnosticBag* diagnostics, bool* ok) {
     u32 actual = types.resolve_subst(actual_type);
     u32 parameter = types.resolve_subst(parameter_type);
+    if (actual == parameter) { return; }
     bool adopting_literal = expr_is_number_literal(pool, arg_id)
         && type_is_numeric_or_char(parameter)
         && typecheck_literal_can_adopt(actual, parameter);
-    if (adopting_literal || scalar_conversion_loss(actual, parameter) == (str)0) { return; }
-    String message = String.from_str("type mismatch: expected ");
-    message.push_str(types.type_name(parameter_type));
-    message.push_str(", found ");
-    message.push_str(types.type_name(actual_type));
+    // A unit enum is not a number here either: `putchar(Code.Letter)`
+    // needs `(i32)Code.Letter`.
+    bool enum_side = typecheck_is_unit_enum(root, types, actual)
+        || typecheck_is_unit_enum(root, types, parameter);
+    if (!enum_side
+        && (adopting_literal || scalar_conversion_loss(actual, parameter) == (str)0)) {
+        return;
+    }
+    String message = type_mismatch(types.type_name(parameter_type), types.type_name(actual_type));
     typecheck_push_conversion_hint(&message, root, types, actual_type, parameter_type);
     diagnostics.error(pool.get_expr(arg_id).span, move message);
     *ok = false;
@@ -1160,7 +1175,7 @@ bool typecheck_constant_fits(u32 expected, TypecheckConstInt value) {
 }
 
 /// Most `?:` branch combinations one literal-only expression is checked
-/// over; past this the expression asks for an explicit cast instead.
+/// over; past this the expression must be split into parts held in variables.
 u64 TYPECHECK_CONST_MAX_CHOICES() { return (u64)4096; }
 
 /// `typecheck_constant_check` verdicts: every value fits (or the expression
@@ -1186,7 +1201,9 @@ i64 typecheck_constant_check(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
                                               &ternaries, &value);
         if (status == CONST_NONE()) { return CONST_FITS(); }
         if (status == CONST_OVERFLOW()) { return CONST_BEYOND(); }
-        if (!typecheck_constant_fits(expected, value)) {
+        // `200 / (flag ? 1 : 0) + 100` has no value when flag is false, but
+        // still reaches 300 when it is true.
+        if (status == CONST_VALUE() && !typecheck_constant_fits(expected, value)) {
             *bad = value;
             return typecheck_const_in_i128(value) ? CONST_MISFIT() : CONST_BEYOND();
         }
@@ -1363,15 +1380,16 @@ u32 typecheck_binary_numeric_type(AstPool* pool, SymbolTable* symbols, TypeTable
     // A fractional literal never becomes an integer: `x + 0.5` with an i32
     // `x` meets at f64 below, it is not `x + 0`.
     if (rhs_literal && !lhs_literal && typecheck_literal_can_adopt(rhs, lhs)) {
-        typecheck_adopt_operand_type(pool, rhs_id, lhs);
-        // The literal now computes in `lhs`: `b == 256` with a u8 `b` would
-        // compare a truncated value.
+        // The literal will compute in `lhs`: `b == 256` with a u8 `b` would
+        // compare a truncated value. Check it while it is still an integer,
+        // so a `char` operand rejects a surrogate such as `c == 55296`.
         typecheck_literal_range(pool, symbols, types, rhs_id, lhs, diagnostics, ok);
+        typecheck_adopt_operand_type(pool, rhs_id, lhs);
         return lhs;
     }
     if (lhs_literal && !rhs_literal && typecheck_literal_can_adopt(lhs, rhs)) {
-        typecheck_adopt_operand_type(pool, lhs_id, rhs);
         typecheck_literal_range(pool, symbols, types, lhs_id, rhs, diagnostics, ok);
+        typecheck_adopt_operand_type(pool, lhs_id, rhs);
         return rhs;
     }
     // A literal operand that could not take the other type (`0.5 + x`)
