@@ -190,3 +190,9 @@ their "why" is what the PR said and alternatives are often unknown.
 - **Why:** there is no release workflow in CI, and cloud sessions cannot push tags or create releases.
 - **Alternatives rejected:** not recorded.
 - **PR/issue:** #173
+
+## 2026-12-03: A declared result type fixes a method's open type parameters through a call chain
+- **Decision:** when a method chain has a known expected type (stage1: the chain is a whole declaration initializer or `return` value; stage0: any expected type), a method's own type parameters that the receiver leaves open (`map`'s `Out`) are solved before its lambda argument is checked. They become placeholders, the declared result types of the calls after the method are applied in order, and the result is unified with the expected type. A parameter the chain does not fix stays open for the lambda body to decide; nothing is guessed. A `u8` scrutinee also matches `char` literal patterns (above U+00FF is an error).
+- **Why:** #210: `Vec<Vec<i64>> g = text.line_slices().map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).collect()).collect();` typed the arms with the literal default (i128 in stage0, i32 in stage1) and needed casts.
+- **Alternatives rejected:** inference variables for integer literals resolved after the statement (needs patching recorded types and monomorph requests in both compilers); re-checking the receiver once the outer type is known (repeats side effects such as move tracking).
+- **PR/issue:** #210, #213
