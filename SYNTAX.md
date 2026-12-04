@@ -465,6 +465,22 @@ i64 forward<U>(&U value) { return show(value); }
 //        add it to the bound set of `U`
 ```
 
+A function type in a bound set is a callable bound: `F{Out(Item)}` means a
+value of type `F` can be called any number of times with an `Item` and returns
+an `Out`. A named function satisfies it, and so does a lambda, including one
+that captures locals. A lambda that moves a capture out can run only once, so
+it is rejected. Type parameters that only the bound names (`Out` here) are
+inferred from the argument's signature (#217):
+
+```silver
+i64 twice<F{i64(i64)}>(F f, i64 x) { return f(f(x)); }
+
+i64 step = 5;
+twice((i64 x) => x + step, 1);   // 11: the lambda captures `step`
+twice(add_one, 1);               // 3: a named function works too
+// error: callable of type `bool(i64)` does not match the callable bound `i64(i64)`
+```
+
 ### Struct Definitions
 
 Fields are separated by `;` and are public by default. Prefix a field with
@@ -1046,9 +1062,9 @@ let consume = (move String value) => value.len();
 ```
 
 A lambda passed to a method takes its untyped parameters from that method's
-function-type parameter once the receiver fixes its types. `filter` takes
-`bool(&Item)`, so `x` below is `&i64`; `map` takes `Out(Item)`, so its `x` is
-`i64` and the body's type decides `Out`:
+function-type parameter or callable bound once the receiver fixes its types.
+`filter` takes `P{bool(&Item)}`, so `x` below is `&i64`; `map` takes
+`F{Out(Item)}`, so its `x` is `i64` and the body's type decides `Out`:
 
 ```silver
 i64 total = v.iter().filter((x) => x % 2 == 0).map((x) => x * 10).sum();
@@ -1100,10 +1116,26 @@ String received = take();
 ```
 
 A lambda without captures can be stored in a function pointer. A capturing
-lambda has its own generated type; use an inferred `let` binding. This initial
-implementation supports typed parameters and function-type context inference,
-including a method's function-type parameter; it does not infer an untyped
-local lambda's parameters from later calls.
+lambda has its own generated type; use an inferred `let` binding, or pass it
+where a callable bound is expected. Every std callback takes a callable bound
+(iterator adapters and consumers, `Optional.map`/`and_then`,
+`Result.map`/`map_err`/`and_then`, `Vec.sort_by_key`/`sort_by_keys`), so
+capturing lambdas work there. An adapter that stores the lambda holds its
+borrows for as long as the adapter is used:
+
+```silver
+i64 limit = 3;
+i64 seen = 0;
+i64 big = v.iter().filter((x) => x > limit).map((x) => { seen += 1; return x; }).sum();
+let it = v.iter().map((x) => x + limit);
+limit = 4;          // error: `limit` is borrowed by the lambda inside `it`
+i64 total = it.sum();
+```
+
+Untyped parameters are inferred from a function-type context or callable
+bound; an untyped local lambda's parameters are not inferred from later calls,
+and a parameter whose type depends on another argument (`fold`'s `Acc`) needs
+a written type: `v.iter().fold(0, (i64 acc, i64 x) => acc + x)`.
 Lambdas inside generic functions or impls are not supported yet. Map integration
 is outside this change.
 
