@@ -437,6 +437,10 @@ impl NameCollector {
                 self.walk_expr(start);
                 self.walk_expr(end);
             }
+            // A string pattern may compare through a type's `__eq(&self, str)`.
+            PatternKind::Literal(Literal::String(_)) => {
+                self.names.insert("__eq".to_string());
+            }
             PatternKind::Literal(_) | PatternKind::Wildcard => {}
         }
     }

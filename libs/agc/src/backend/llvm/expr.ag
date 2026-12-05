@@ -5443,6 +5443,35 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             bool always_matches = false;
             if (arm.pattern == MatchPatternKind.Wildcard || arm.pattern == MatchPatternKind.Binding) {
                 always_matches = true;
+            } else if (arm.pattern == MatchPatternKind.Literal
+                       && ctx.pool.get_expr(arm.literal_id).inferred_type == TYPE_STR
+                       && scrut_ty_id != TYPE_STR) {
+                // `Slice<u8>`, `String` and other non-enum types compare
+                // through `__eq(&self, str)`, called on the one spilled
+                // scrutinee like `scrutinee == "..."`.
+                ctx.push_scope();
+                u32 scrut_name = ctx.names.intern("__match_scrutinee");
+                ctx.add_local(scrut_name, scrut_slot, scrut_ty_id, false);
+                ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
+                u32 scrut_var_id = ctx.pool.add_var(scrut_name, arm.span);
+                ctx.pool.get_expr(scrut_var_id).inferred_type = scrut_ty_id;
+                AstExpr eq_call;
+                eq_call.kind = ExprKind.MethodCall;
+                eq_call.inner0 = scrut_var_id;
+                eq_call.inner1 = (u32)ctx.pool.args.len();
+                eq_call.aux = ctx.names.intern("__eq");
+                eq_call.span = arm.span;
+                eq_call.inferred_type = TYPE_BOOL;
+                eq_call.generic_args_start = 0;
+                eq_call.generic_args_count = 0;
+                eq_call.resolved_callee_id = 0;
+                ctx.pool.args.push((u32)1);
+                ctx.pool.args.push(arm.literal_id);
+                ctx.pool.exprs.push(move eq_call);
+                LLVMOpaqueValue* equal = llvm_emit_expr(ctx, (u32)(ctx.pool.exprs.len() - 1));
+                ctx.pop_scope();
+                if (equal == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
+                LLVMBuildCondBr(ctx.builder, equal, arm_bb, next_bb);
             } else if (arm.pattern == MatchPatternKind.Literal) {
                 AstExpr* lit = ctx.pool.get_expr(arm.literal_id);
                 str lit_text = ctx.names.get(lit.inner0);

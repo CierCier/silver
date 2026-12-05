@@ -1096,6 +1096,24 @@ String pattern_does_not_fit(bool negated, str text, str type_name) {
     return @format("integer pattern {}{} does not fit the scrutinee type {}", sign, text, type_name);
 }
 
+/// Diagnostic text: "string literal pattern cannot match type {}; it needs `str`
+/// or a type with `__eq(&self, str) -> bool`". Returns an owned string.
+String string_pattern_type_mismatch(str type_name) {
+    return @format("type mismatch: string literal pattern cannot match type {}; it needs `str` or a type with `__eq(&self, str) -> bool`", type_name);
+}
+
+/// Diagnostic text: "literal pattern cannot match type {}". Returns an owned
+/// string.
+String literal_pattern_type_mismatch(str type_name) {
+    return @format("type mismatch: literal pattern cannot match type {}", type_name);
+}
+
+/// Diagnostic text: "non-exhaustive match on string patterns: add a '_' arm".
+/// Returns an owned string.
+String non_exhaustive_string_match() {
+    return String.from_str("non-exhaustive match on string patterns: add a '_' arm");
+}
+
 /// Diagnostic text: "`@{}` gives an i64 whose value is only known once the
 /// layout is: it fills an integer of 64 bits or more, or a float that holds
 /// every i64; write `({})@{}(T)`" (#214). Returns an owned string.
