@@ -4,6 +4,7 @@ import std.intern;
 import std.mem.vec;
 import std.string;
 import frontend.ast;
+import frontend.diagnostics;
 import frontend.lexer;
 import frontend.types;
 
@@ -273,6 +274,10 @@ struct AstPool {
     Vec<u32> auto_derefs;
     /// How many `typecheck_statement` calls are active.
     i64 statement_depth;
+    /// Static sanitizer findings collected during body type checking.
+    DiagnosticBag sanitizer_diagnostics;
+    /// Forces static sanitizer checks even without `-fsanitize` (e.g. LSP).
+    bool force_sanitizer_check;
 }
 
 /// One `AstPool.locked_bindings` entry: `name_id` names locked storage, or
@@ -310,6 +315,8 @@ impl AstPool {
         pool.unsafe_propagated = false;
         pool.auto_derefs = Vec<u32>.new();
         pool.statement_depth = 0;
+        pool.sanitizer_diagnostics = DiagnosticBag.new();
+        pool.force_sanitizer_check = false;
 
         // 0: Dummy null arm
         MatchArm null_arm;

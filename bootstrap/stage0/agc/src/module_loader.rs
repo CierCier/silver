@@ -56,6 +56,8 @@ pub struct ModuleLoader {
     pub opt_level: Option<String>,
     pub debug_info: bool,
     pub leak_check: bool,
+    pub sanitize_address: bool,
+    pub sanitize_leak: bool,
     pub cfg_flags: Vec<String>,
     pub emit_mode: String,
     pub tree_shake: bool,
@@ -82,6 +84,8 @@ impl ModuleLoader {
             opt_level: None,
             debug_info: false,
             leak_check: false,
+            sanitize_address: false,
+            sanitize_leak: false,
             cfg_flags: Vec::new(),
             emit_mode: "default".to_string(),
             tree_shake: false,
@@ -139,6 +143,12 @@ impl ModuleLoader {
         }
         if self.leak_check {
             builder.add_str("leak_check");
+        }
+        if self.sanitize_address {
+            builder.add_str("sanitize_address");
+        }
+        if self.sanitize_leak {
+            builder.add_str("sanitize_leak");
         }
         if !deps.is_empty() {
             builder.add_dependencies(deps);

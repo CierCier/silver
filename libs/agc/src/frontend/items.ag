@@ -173,6 +173,59 @@ String item_attribute_string(SyntaxNode* start, SyntaxNode* end, str name) {
     return String.new();
 }
 
+/// Returns true when `function` carries `#[no_sanitize("<kind>")]` or
+/// `#[no_sanitize("all")]` (or bare `#[no_sanitize]`).
+bool item_has_no_sanitize(SyntaxNode* function, str kind) {
+    if (function == (SyntaxNode*)0) { return false; }
+    SyntaxNode* id_node = function_identifier(function);
+    SyntaxNode* cursor = function.first_child;
+    while (cursor != (SyntaxNode*)0 && cursor != id_node) {
+        SyntaxNode* bracket = (SyntaxNode*)0;
+        if (cursor.kind == NodeKind.Attribute) {
+            bracket = cursor;
+        } else if (cursor.kind == NodeKind.Token && cursor.text == "#") {
+            bracket = cursor.next_sibling;
+        }
+        if (bracket != (SyntaxNode*)0
+            && (bracket.kind == NodeKind.Attribute || bracket.kind == NodeKind.Bracket)) {
+            SyntaxNode* attribute = bracket.first_child;
+            if (attribute != (SyntaxNode*)0 && attribute.kind == NodeKind.Token
+                && strcmp(attribute.text, "no_sanitize") == 0) {
+                SyntaxNode* value = attribute.next_sibling;
+                bool saw_arg = false;
+                while (value != (SyntaxNode*)0) {
+                    SyntaxNode* literal = value.kind == NodeKind.Token
+                        ? value : value.first_child;
+                    while (literal != (SyntaxNode*)0) {
+                        if (literal.kind == NodeKind.Token
+                            && strlen(literal.text) >= 2
+                            && literal.text[0] == '"'
+                            && literal.text[strlen(literal.text) - 1] == '"') {
+                            saw_arg = true;
+                            String unescaped = unescape_string_literal(literal.text);
+                            bool matched = unescaped.equals(kind) || unescaped.equals("all");
+                            unescaped.drop();
+                            if (matched) { return true; }
+                        } else if (literal.kind == NodeKind.Token
+                            && literal.token_kind == TokenKind.Identifier) {
+                            saw_arg = true;
+                            if (strcmp(literal.text, kind) == 0 || strcmp(literal.text, "all") == 0) {
+                                return true;
+                            }
+                        }
+                        literal = literal.next_sibling;
+                    }
+                    value = value.next_sibling;
+                }
+                if (!saw_arg) { return true; }
+            }
+            if (bracket != cursor) { cursor = bracket; }
+        }
+        cursor = cursor.next_sibling;
+    }
+    return false;
+}
+
 /// Returns the function's `#[link_name("...")]`, or an empty string.
 String item_function_link_name(SyntaxNode* function) {
     SyntaxNode* id_node = function_identifier(function);

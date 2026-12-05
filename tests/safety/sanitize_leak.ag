@@ -1,0 +1,12 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: LeakSanitizer
+// stderr: Direct leak of 64 byte
+
+import std.mem.alloc;
+
+void main() {
+    i32* p = alloc<i32>(16);
+    *p = 42;
+}

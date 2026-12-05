@@ -21,6 +21,7 @@ import client_requests;
 import actions;
 import file_operations;
 import lenses;
+import sanitizer;
 
 /// All dispatcher state: documents, workspace index, client options,
 /// outstanding client requests, and the transport.
@@ -128,12 +129,14 @@ void handle_document_request(DocumentStore* store, WorkspaceIndex* index, Client
         complete_error(pending, message.id_raw.to_str(), -32602, "Invalid UTF-16 position"); return;
     }
     String name = String.new(); Span action_range = Span.synthetic();
+    String action_context_diags = String.new();
     bool actions_allowed = false; bool refactors_allowed = false;
     if (strcmp(method, "textDocument/rename") == 0 && (!json_string(params, "newName", &name) || !valid_rename(name.to_str()))) {
         complete_error(pending, message.id_raw.to_str(), -32602, "Rename requires a Silver identifier"); return;
     }
     if (strcmp(method, "textDocument/codeAction") == 0) {
         String json_range = json_field(params, "range"); String context = json_field(params, "context");
+        action_context_diags = json_field(context.to_str(), "diagnostics");
         if (!parse_document_range(doc, json_range.to_str(), &action_range)) {
             complete_error(pending, message.id_raw.to_str(), -32602, "Invalid code action parameters"); return;
         }
@@ -174,7 +177,7 @@ void handle_document_request(DocumentStore* store, WorkspaceIndex* index, Client
     else if (strcmp(method, "textDocument/documentSymbol") == 0) { result = compute_document_symbols(doc, client.hierarchical_symbols); }
     else if (strcmp(method, "textDocument/documentLink") == 0) { result = compute_document_links(store, doc, client.document_link_tooltips); }
     else if (strcmp(method, "textDocument/codeAction") == 0) {
-        result = compute_code_actions(store, doc, action_range, actions_allowed, refactors_allowed, client, pending);
+        result = compute_code_actions(store, doc, action_range, actions_allowed, refactors_allowed, action_context_diags.to_str(), client, pending);
     }
     else if (strcmp(method, "textDocument/formatting") == 0 || strcmp(method, "textDocument/rangeFormatting") == 0
         || strcmp(method, "textDocument/rangesFormatting") == 0 || strcmp(method, "textDocument/onTypeFormatting") == 0) {
@@ -285,6 +288,29 @@ void handle_open_document_command(ServerState* state, PendingMessage* pending, J
     json_array_element(arguments.to_str(), 1, &range_raw);
     if (!state.client.show_document) { complete_response(pending, id, "null"); return; }
     state.requests.show_document_request(uri.to_str(), range_raw.to_str(), id);
+}
+
+/// workspace/executeCommand: `silver.runSanitizer` runs `agc run -fsanitize=address`
+/// on the target file, publishes ASAN/LSan findings as diagnostics, and returns
+/// a summary `{ ok, exitCode, findings }`.
+void handle_run_sanitizer_command(ServerState* state, PendingMessage* pending, JsonRpcMessage* message) {
+    str params = message.params_json.to_str(); str id = message.id_raw.to_str();
+    String arguments = json_field(params, "arguments");
+    String arg0 = String.new(); String uri = String.new();
+    if (!json_array_element(arguments.to_str(), 0, &arg0) || !json_string_value(arg0.to_str(), &uri)) {
+        complete_error(pending, id, -32602, "runSanitizer requires [uri]"); return;
+    }
+    String path = document_path(uri.to_str());
+    if (path.len() == 0 || !file_exists(path.to_str())) {
+        complete_error(pending, id, -32602, "Document file not found on disk"); return;
+    }
+    i32 exit_code = 0;
+    i64 count = 0;
+    String summary = execute_run_sanitizer(path.to_str(), uri.to_str(), &state.client, &exit_code, &count);
+    if (summary.len() == 0) {
+        complete_error(pending, id, -32603, "Could not execute agc sanitizer runner"); return;
+    }
+    complete_response(pending, id, summary.to_str());
 }
 
 /// textDocument/diagnostic: answers a clean document at once. A dirty one
@@ -568,6 +594,7 @@ i32 dispatch_message(ServerState* state, PendingMessage* pending) {
                 complete_error(pending, message.id_raw.to_str(), -32602, "Missing command");
             } else if (command.equals("silver.extractVariable")) { handle_extract_command(state, pending, &message); }
             else if (command.equals("silver.openDocument")) { handle_open_document_command(state, pending, &message); }
+            else if (command.equals("silver.runSanitizer")) { handle_run_sanitizer_command(state, pending, &message); }
             else { complete_error(pending, message.id_raw.to_str(), -32602, "Unknown command"); }
         }
         else if (message.has_id) {

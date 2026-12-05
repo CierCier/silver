@@ -292,6 +292,7 @@ pub struct ManifestTarget {
     pub kind: TargetKind,
     pub source: TargetSourceSpec,
     pub is_default: bool,
+    pub sanitize: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -307,6 +308,7 @@ pub struct PackageManifest {
     pub version: String,
     pub url: Option<String>,
     pub default_target: Option<String>,
+    pub sanitize: Option<String>,
     pub targets: Vec<ManifestTarget>,
     pub dependencies: BTreeMap<String, DependencySpec>,
 }
@@ -340,6 +342,7 @@ pub struct PackageTarget {
     pub kind: TargetKind,
     pub source: ResolvedTargetSource,
     pub is_default: bool,
+    pub sanitize: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -355,6 +358,7 @@ pub struct Package {
     pub version: String,
     pub url: Option<String>,
     pub default_target: Option<String>,
+    pub sanitize: Option<String>,
     pub manifest_path: PathBuf,
     pub source: PackageSource,
     pub targets: Vec<PackageTarget>,
@@ -367,6 +371,7 @@ pub struct ResolvedTarget {
     pub kind: TargetKind,
     pub entry: PathBuf,
     pub package: PackageId,
+    pub sanitize: Option<String>,
 }
 
 /// A package dependency exposed to the compiler as a module import.
@@ -559,6 +564,10 @@ impl PackageGraph {
                 kind: target.kind,
                 entry: entry.clone(),
                 package: package_id,
+                sanitize: target
+                    .sanitize
+                    .clone()
+                    .or_else(|| self.package(package_id).and_then(|p| p.sanitize.clone())),
             }),
             ResolvedTargetSource::Manifest(child_id) => {
                 let child = self.package(*child_id).ok_or_else(|| {
@@ -676,6 +685,7 @@ pub fn parse_manifest_text(
             "default_target",
             "default-target",
             "default",
+            "sanitize",
             "bin",
             "lib",
             "test",
@@ -691,6 +701,7 @@ pub fn parse_manifest_text(
     let default_target = optional_string(table, "default_target", &manifest_path)?
         .or_else(|| optional_string(table, "default-target", &manifest_path).ok().flatten())
         .or_else(|| optional_string(table, "default", &manifest_path).ok().flatten());
+    let sanitize = optional_string(table, "sanitize", &manifest_path)?;
     let mut targets = Vec::new();
 
     for (kind, field) in [
@@ -729,11 +740,13 @@ pub fn parse_manifest_text(
                 .get("default")
                 .and_then(|v| v.as_bool())
                 .unwrap_or(false);
+            let target_sanitize = optional_string(target_table, "sanitize", &manifest_path)?;
             targets.push(ManifestTarget {
                 name: target_name.to_string(),
                 kind,
                 source,
                 is_default,
+                sanitize: target_sanitize,
             });
         }
     }
@@ -754,6 +767,7 @@ pub fn parse_manifest_text(
                                     kind: TargetKind::Test,
                                     source: TargetSourceSpec::Entry(PathBuf::from(format!("tests/{stem}.ag"))),
                                     is_default: false,
+                                    sanitize: None,
                                 });
                             }
                         }
@@ -807,6 +821,7 @@ pub fn parse_manifest_text(
         version,
         url,
         default_target,
+        sanitize,
         targets,
         dependencies,
     })
@@ -870,7 +885,7 @@ fn parse_target_source(
     let label = format!("[{}.{}]", kind.label(), target_name);
     validate_keys(
         table,
-        &["entry", "manifest", "branch", "tag", "rev", "default"],
+        &["entry", "manifest", "branch", "tag", "rev", "default", "sanitize"],
         manifest_path,
         &format!("target `{label}`"),
     )?;
@@ -1348,6 +1363,7 @@ impl PackageResolver {
             version: resolved.manifest.version.clone(),
             url: resolved.manifest.url.clone(),
             default_target: resolved.manifest.default_target.clone(),
+            sanitize: resolved.manifest.sanitize.clone(),
             manifest_path: resolved.manifest.manifest_path.clone(),
             source: resolved.source.clone(),
             targets: Vec::new(),
@@ -1433,6 +1449,7 @@ impl PackageResolver {
                 kind: target.kind,
                 source,
                 is_default: target.is_default,
+                sanitize: target.sanitize.clone(),
             });
         }
 

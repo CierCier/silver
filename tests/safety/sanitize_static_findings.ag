@@ -1,0 +1,35 @@
+// safety: compile-pass
+// flags: -fsanitize=address
+// warning: sanitizer[stack-escape]: returning raw pointer 'p' pointing to stack local 'local'
+// warning: sanitizer[bounds]: index 5 is out of bounds for fixed array of length 3
+// warning: sanitizer[null-deref]: dereferencing null raw pointer 'np'
+// warning: sanitizer[use-after-free]: use of raw pointer 'u' after it was freed
+// warning: sanitizer[double-free]: double free of raw pointer 'd'
+// warning: sanitizer[leak]: heap allocation 'leaked' is never freed or returned
+
+import std.mem.alloc;
+
+i32* bad_escape() {
+    i32 local = 7;
+    i32* p = &local;
+    return p;
+}
+
+void main() {
+    i32[3] arr = [1, 2, 3];
+    i32 oob = arr[5];
+
+    i32* np = (i32*)0;
+    i32 nv = *np;
+
+    i32* u = alloc<i32>(1);
+    free(u);
+    i32 uv = *u;
+
+    i32* d = alloc<i32>(1);
+    free(d);
+    free(d);
+
+    i32* leaked = alloc<i32>(4);
+    *leaked = 1;
+}

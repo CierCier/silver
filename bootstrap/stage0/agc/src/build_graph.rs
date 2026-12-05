@@ -1575,6 +1575,10 @@ impl<'a> ParallelGraphExecutor<'a> {
             Some(&src),
             self.loader.debug_info,
             self.loader.leak_check,
+            crate::codegen::llvm_ir::SanitizeConfig {
+                address: self.loader.sanitize_address,
+                leak: self.loader.sanitize_leak,
+            },
             false,
             Some(&node.source_path),
             Some(&ownership.init_plan),
