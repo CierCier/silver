@@ -196,3 +196,9 @@ their "why" is what the PR said and alternatives are often unknown.
 - **Why:** #210: `Vec<Vec<i64>> g = text.line_slices().map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).collect()).collect();` typed the arms with the literal default (i128 in stage0, i32 in stage1) and needed casts.
 - **Alternatives rejected:** inference variables for integer literals resolved after the statement (needs patching recorded types and monomorph requests in both compilers); re-checking the receiver once the outer type is known (repeats side effects such as move tracking).
 - **PR/issue:** #210, #213
+
+## 2026-12-05: Unparenthesized `if let`, per-arm `move [..]`, `__eq(str)` match patterns, and per-type `IntoIterator`
+- **Decision:** `if let Pat = expr { ... }` is unparenthesized (rejecting `if (let ...)`); tuple-payload moves are written `move [a, b]` per arm rather than per binding; both `if let` and nested tuple patterns desugar during parsing/lowering. String-literal `match` patterns dispatch through `bool __eq(&self, str)` on non-enum types and require an unguarded catch-all arm in stage1. Stdlib iterators implement `IntoIterator` per type (`return self;`) rather than via a blanket impl.
+- **Why:** matches Silver's existing unparenthesized `for-in`/`match`/`lock` forms, reuses existing move/drop tracking (`MatchArm.moves_payload` and `let [..]` destructuring), avoids hardcoding `Slice<u8>`/`String` in both compilers, and avoids introducing blanket trait matching + coherence checks.
+- **Alternatives rejected:** `if (let P = e)` syntax; per-binding `Some([move a, move b])`; blanket `impl<I{Iterator}> IntoIterator for I` or compiler fallback in `for-in`; hardcoding `Slice<u8>`/`String` string-match codegen.
+- **PR/issue:** pending PR on `feat/iterator-pattern-matching`

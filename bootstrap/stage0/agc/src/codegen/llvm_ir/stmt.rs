@@ -1015,6 +1015,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .ok_or_else(|| CodegenError::new("no active function for let statement"))?;
 
                 let tuple_val = self.emit_expression_value(init_expr)?;
+                self.transfer_owner_value(init_expr)?;
                 self.emit_tuple_destructuring(
                     function,
                     sub_patterns,
@@ -1213,7 +1214,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         true,
                     )?;
                 }
-                ast::PatternKind::Wildcard => {}
+                ast::PatternKind::Wildcard => {
+                    // The destructured tuple's owner is released, so an
+                    // unnamed owning element would leak; a hidden binding
+                    // (its name has spaces, so source cannot name it) drops it
+                    // at scope exit.
+                    if self.type_needs_drop_glue(&elem_ast_type, &mut Vec::new())? {
+                        let hidden = ast::Identifier {
+                            name: format!("unmoved tuple element {i}"),
+                            span: sub_pat.span,
+                        };
+                        self.bind_local_variable(
+                            function,
+                            &hidden,
+                            elem_ast_type,
+                            elem_val.get_type(),
+                            elem_val,
+                            is_mutable,
+                            is_volatile,
+                            true,
+                        )?;
+                    }
+                }
                 ast::PatternKind::Tuple(nested) => {
                     self.emit_tuple_destructuring(
                         function,
@@ -1357,6 +1379,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     CodegenError::new(format!("failed match float compare: {e}"))
                                 })?
                         }
+                        (BasicValueEnum::PointerValue(_), ast::Literal::String(s)) => {
+                            // String patterns compare via strcmp == 0.
+                            let rhs = BasicValueEnum::PointerValue(self.intern_string_literal(s)?);
+                            let cmp = self.emit_strcmp_comparison(
+                                scrutinee,
+                                &ast::BinaryOperator::Equal,
+                                rhs,
+                                &arm.pattern.span,
+                            )?;
+                            cmp.into_int_value()
+                        }
+                        (BasicValueEnum::StructValue(_), ast::Literal::String(s)) => self
+                            .emit_match_str_eq(
+                                expression,
+                                scrutinee,
+                                &scrutinee_addr,
+                                s,
+                                arm.pattern.span,
+                            )?,
                         _ => {
                             return Err(CodegenError::with_span(
                                 "unsupported match literal for scrutinee type",
@@ -1715,16 +1756,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let function = self.current_fn.ok_or_else(|| {
                     CodegenError::new("no active function for match identifier binding")
                 })?;
+                let bound_value = if guard_ran
+                    && let Some((live, _, _)) = &scrutinee_addr
+                {
+                    self.load_value(scrutinee.get_type(), *live, "match.ident.reload")
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("reload match scrutinee: {e}"),
+                                identifier.span,
+                            )
+                        })?
+                } else {
+                    scrutinee
+                };
                 let alloca =
-                    self.create_entry_alloca(function, &identifier.name, scrutinee.get_type())?;
-                self.store_value(alloca, scrutinee).map_err(|e| {
+                    self.create_entry_alloca(function, &identifier.name, bound_value.get_type())?;
+                self.store_value(alloca, bound_value).map_err(|e| {
                     CodegenError::with_span(
                         format!("failed to bind match identifier `{}`: {e}", identifier.name),
                         identifier.span,
                     )
                 })?;
 
-                let inferred = self.infer_ast_type_from_value(&scrutinee, &identifier.span);
+                let inferred = self
+                    .resolve_argument_type(expression)
+                    .unwrap_or_else(|| self.infer_ast_type_from_value(&scrutinee, &identifier.span));
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         identifier.name.clone(),

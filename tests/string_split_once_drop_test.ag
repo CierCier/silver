@@ -1,6 +1,119 @@
-// compile_flags: --no-cache
+// compile_flags: --no-cache --leak-check
 import std.test;
 import std.string;
+import std.mem.vec;
+
+i64 g_spy_drops = 0;
+i64 g_hits = 0;
+
+struct DropSpy { i64 val; }
+
+impl Drop for DropSpy {
+    void drop(*self) {
+        g_spy_drops = g_spy_drops + 1;
+    }
+}
+
+DropSpy make_spy(i64 value) {
+    DropSpy spy;
+    spy.val = value;
+    return move spy;
+}
+
+Optional<[DropSpy, DropSpy]> spy_pair() {
+    return Optional<[DropSpy, DropSpy]>.Some([make_spy(1), make_spy(2)]);
+}
+
+Optional<[[i64, i64], i64]> nested_pair() {
+    [i64, i64] inner = [1, 2];
+    [[i64, i64], i64] outer = [inner, 3];
+    return Optional<[[i64, i64], i64]>.Some(outer);
+}
+
+enum Wide { Both(i64, [i64, i64]); One(i64); }
+
+void hit(i64 weight) { g_hits = g_hits + weight; }
+
+// The Advent-of-Code shape: `if let` over a borrowed `Slice<u8>` split, with
+// `else if` and `else if let` links in the chain.
+i64 parse_rule(Slice<u8> line) {
+    if let Some([left, right]) = line.split_once("->") {
+        return left.len() * 100 + right.len();
+    } else if (line.len() == 0) {
+        return -1;
+    } else if let Some([key, _]) = line.split_once("=") {
+        return key.len();
+    } else {
+        return -2;
+    }
+}
+
+i64 pair_width(Slice<u8> line) {
+    return match line.split_once("->") {
+        Some([left, right]) : left.len() + right.len(),
+        None : 0,
+    };
+}
+
+i64 pair_value_block(Slice<u8> line) {
+    return match line.split_once("->") {
+        Some([left, right]) : {
+            i64 scaled = left.len() * 10;
+            scaled + right.len()
+        },
+        None : { return -1; },
+    };
+}
+
+void pair_statement(Slice<u8> line) {
+    match line.split_once("->") {
+        Some([left, _]) : { hit(left.len()); },
+        None : { hit(1000); },
+    }
+}
+
+i64 sum_pair(Optional<i64> value) {
+    if let Some(inner) = value {
+        return inner + 1;
+    }
+    return 0;
+}
+
+i64 literal_pair(i64 code) {
+    if let 7 = code {
+        return 70;
+    } else if let 8 = code {
+        return 80;
+    }
+    return 0;
+}
+
+i64 sum_nested(Optional<[[i64, i64], i64]> value) {
+    return match value {
+        Some([[a, b], c]) : a * 100 + b * 10 + c,
+        None : 0,
+    };
+}
+
+i64 sum_wide(Wide value) {
+    return match value {
+        Both(first, [second, third]) : first + second + third,
+        One(only) : only,
+    };
+}
+
+i64 tuple_sum() {
+    [i64, i64] pair = [3, 4];
+    i64 from_match = match pair { [a, b] : a + b };
+    i64 from_if = 0;
+    if let [a, b] = pair {
+        from_if = a * b;
+    } else {
+        from_if = -1;
+    }
+    return from_match * 100 + from_if;
+}
+
 
 i32 main() {
     String source = String.from_str("left=right");
@@ -27,5 +140,158 @@ i32 main() {
         assert_true(retained_parts.is_some(), "unextracted tuple remains present");
         retained_source.drop();
     }
+    // `if let` and `match` destructure the borrowed halves of a split.
+    {
+        String rule = String.from_str("ab->cde");
+        String empty = String.from_str("");
+        String assign = String.from_str("key=value");
+        String plain = String.from_str("plain");
+        assert_eq_i64(203, parse_rule(rule.as_slice()), "if let binds both borrowed halves");
+        assert_eq_i64(-1, parse_rule(empty.as_slice()), "else if condition link");
+        assert_eq_i64(3, parse_rule(assign.as_slice()), "else if let link with a wildcard");
+        assert_eq_i64(-2, parse_rule(plain.as_slice()), "final else link");
+        assert_eq_i64(5, pair_width(rule.as_slice()), "tuple pattern in a one-expression arm");
+        assert_eq_i64(0, pair_width(plain.as_slice()), "no split takes the other arm");
+        assert_eq_i64(23, pair_value_block(rule.as_slice()), "tuple pattern in a value block arm");
+        assert_eq_i64(-1, pair_value_block(plain.as_slice()), "a diverging block arm still returns");
+        g_hits = 0;
+        pair_statement(rule.as_slice());
+        pair_statement(plain.as_slice());
+        assert_eq_i64(1002, g_hits, "statement block arms run once each");
+        rule.drop();
+        empty.drop();
+        assign.drop();
+        plain.drop();
+    }
+    assert_eq_i64(6, sum_pair(Optional<i64>.Some(5)), "if let binds a plain payload");
+    assert_eq_i64(0, sum_pair(Optional<i64>.None), "if let without else falls through");
+    assert_eq_i64(70, literal_pair(7), "if let with a literal pattern");
+    assert_eq_i64(80, literal_pair(8), "else if let with a literal pattern");
+    assert_eq_i64(0, literal_pair(9), "unmatched literal patterns fall through");
+    assert_eq_i64(123, sum_nested(nested_pair()), "nested tuple pattern in a payload");
+    assert_eq_i64(0, sum_nested(Optional<[[i64, i64], i64]>.None), "nested pattern misses None");
+    [i64, i64] wide_tail = [2, 3];
+    assert_eq_i64(6, sum_wide(Wide.Both(1, wide_tail)), "tuple pattern beside another payload");
+    assert_eq_i64(9, sum_wide(Wide.One(9)), "other variants are unaffected");
+    assert_eq_i64(712, tuple_sum(), "bare tuple match and irrefutable if let");
+    {
+        [i64, i64] inner_pair = [1, 2];
+        [[i64, i64], i64] outer_pair = [inner_pair, 3];
+        let [[p, q], r] = outer_pair;
+        assert_eq_i64(123, p * 100 + q * 10 + r, "nested let destructuring");
+        let [[x, _], z] = outer_pair;
+        assert_eq_i64(4, x + z, "wildcard inside a nested let");
+        Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
+        [i64, i64] row_a = [1, 2];
+        [i64, i64] row_b = [3, 4];
+        rows.push(row_a);
+        rows.push(row_b);
+        i64 product_sum = 0;
+        for [left, right] in rows {
+            product_sum = product_sum + left * right;
+        }
+        assert_eq_i64(14, product_sum, "for loop destructures each item");
+    }
+
+    // `move [..]` takes the owned tuple payload; each element is dropped once.
+    {
+        String source = String.from_str("k=v");
+        Optional<[String, String]> parts = source.split_once("=");
+        if let Some(move [key, value]) = parts {
+            assert_true(key == "k", "if let move binds the first owned part");
+            assert_true(value == "v", "if let move binds the second owned part");
+        }
+        source.drop();
+    }
+    {
+        String source = String.from_str("k=v");
+        Optional<[String, String]> parts = source.split_once("=");
+        match parts {
+            Some(move [key, _]) : { assert_true(key == "k", "match move keeps the first part"); },
+            None : { assert_true(false, "split_once found the delimiter"); },
+        };
+        source.drop();
+    }
+    g_spy_drops = 0;
+    {
+        Optional<[DropSpy, DropSpy]> spies = spy_pair();
+        if let Some(move [first, second]) = spies {
+            assert_eq_i64(1, first.val, "first spy is intact");
+            assert_eq_i64(2, second.val, "second spy is intact");
+            assert_eq_i64(0, g_spy_drops, "owned elements live through the then block");
+        }
+        assert_eq_i64(2, g_spy_drops, "both elements drop once when the then block ends");
+    }
+    assert_eq_i64(2, g_spy_drops, "nothing drops again at scope exit");
+    g_spy_drops = 0;
+    {
+        Optional<[DropSpy, DropSpy]> spies = spy_pair();
+        if let Some(move [first, _]) = spies {
+            assert_eq_i64(1, first.val, "the named spy is intact");
+        }
+        assert_eq_i64(2, g_spy_drops, "the wildcard element drops once with the named one");
+    }
+    assert_eq_i64(2, g_spy_drops, "the wildcard element is not dropped twice");
+    g_spy_drops = 0;
+    {
+        Optional<[DropSpy, DropSpy]> spies = spy_pair();
+        i64 seen = 0;
+        match spies {
+            Some(move [first, second]) : { seen = first.val + second.val; },
+            None : { seen = -1; },
+        };
+        assert_eq_i64(3, seen, "match move reads both spies");
+        assert_eq_i64(2, g_spy_drops, "match arm drops both owned spies once");
+    }
+    assert_eq_i64(2, g_spy_drops, "no extra drop after the match");
+    g_spy_drops = 0;
+    {
+        Optional<[DropSpy, DropSpy]> none = Optional<[DropSpy, DropSpy]>.None;
+        if let Some(move [first, second]) = none {
+            assert_true(false, "None must not match");
+        } else {
+            hit(1);
+        }
+    }
+    assert_eq_i64(0, g_spy_drops, "an unmatched pattern drops no payload");
+
+    // Compiler-generated tuple temporaries must never shadow user variables
+    // named `__tuple_binding_0` or `__match_tuple_0`, and all-`_` patterns on
+    // a matching-arity tuple are accepted.
+    {
+        i64 __tuple_binding_0 = 42;
+        i64 __match_tuple_0 = 77;
+        [i64, i64] p = [1, 2];
+        let [a, b] = p;
+        assert_eq_i64(3, a + b, "destructuring binds tuple elements");
+        assert_eq_i64(42, __tuple_binding_0, "user __tuple_binding_0 is not shadowed");
+        assert_eq_i64(77, __match_tuple_0, "user __match_tuple_0 is not shadowed");
+
+        bool matched_wildcards = false;
+        if let [_, _] = p {
+            matched_wildcards = true;
+        }
+        assert_true(matched_wildcards, "all-wildcard tuple pattern matches a 2-tuple");
+
+        // Homogeneous bracket tuple literals (`SYNTAX.md` §4) destructure cleanly.
+        let [lx, ly] = [10, 20];
+        assert_eq_i64(30, (i64)(lx + ly), "homogeneous bracket literal destructuring");
+        let [lf, _, ll] = [1, 2, 3];
+        assert_eq_i64(4, (i64)(lf + ll), "homogeneous bracket literal with wildcard");
+        let [[na, nb], nc] = [[4, 5], 6];
+        assert_eq_i64(15, (i64)(na + nb + nc), "nested homogeneous bracket literal");
+    }
+
+    // Destructuring an owned local tuple with a wildcard (`let [_, n] = h;`)
+    // must release `h` and drop the wildcard element exactly once.
+    g_spy_drops = 0;
+    {
+        DropSpy spy = { .val = 9 };
+        [DropSpy, i64] owned_pair = [move spy, 42];
+        let [_, n] = owned_pair;
+        assert_eq_i64(42, n, "wildcard destructuring keeps named sibling");
+        assert_eq_i64(0, g_spy_drops, "wildcard element stays live until scope exit");
+    }
+    assert_eq_i64(1, g_spy_drops, "owned local wildcard destructuring drops element once");
     return done();
 }

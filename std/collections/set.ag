@@ -564,6 +564,14 @@ struct HashSetIter<K> {
     i64 capacity;
     i64 idx;
 }
+impl<K> IntoIterator for HashSetIter<K> {
+    type Item = K;
+    type IntoIter = HashSetIter<K>;
+    HashSetIter<K> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K> Iterator for HashSetIter<K> {
     type Item = K;
     Optional<K> next(*self) {
@@ -609,6 +617,14 @@ impl<K> Drop for HashSetDrain<K> {
         self.idx = 0;
     }
 }
+impl<K> IntoIterator for HashSetDrain<K> {
+    type Item = K;
+    type IntoIter = HashSetDrain<K>;
+    HashSetDrain<K> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K> Iterator for HashSetDrain<K> {
     type Item = K;
     Optional<K> next(*self) {
@@ -673,6 +689,14 @@ impl<K> Drop for HashSetIntoIter<K> {
         }
         self.capacity = 0;
         self.idx = 0;
+    }
+}
+
+impl<K> IntoIterator for HashSetIntoIter<K> {
+    type Item = K;
+    type IntoIter = HashSetIntoIter<K>;
+    HashSetIntoIter<K> into_iter(self) {
+        return self;
     }
 }
 

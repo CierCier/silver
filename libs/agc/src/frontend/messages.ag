@@ -475,10 +475,55 @@ str move_in_guarded_match_arm() {
     return "cannot move out of payload in a match arm with a guard";
 }
 
+/// Diagnostic text: "`move` cannot appear inside a tuple pattern; write
+/// `move [a, b]` to move the whole tuple". Returns static text.
+str tuple_pattern_inner_move() {
+    return "`move` cannot appear inside a tuple pattern; write `move [a, b]` to move the whole tuple";
+}
+
+/// Diagnostic text for a guard on a tuple-destructuring match arm. Returns
+/// static text.
+str tuple_pattern_guard() {
+    return "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings exist; destructure with `let [a, b] = ...;` in the arm body instead";
+}
+
+/// Diagnostic text for a top-level `move [...]` match pattern. Returns static
+/// text.
+str tuple_pattern_top_level_move() {
+    return "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`";
+}
+
+/// Diagnostic text for the parenthesized `if (let ...)` form. Returns static
+/// text.
+str if_let_parenthesized() {
+    return "`if (let ...)` is not supported; write `if let Pattern = expression { ... }` without parentheses";
+}
+
+/// Diagnostic text for a guard on an `if let` pattern. Returns static text.
+str if_let_guard() {
+    return "`if let` does not support guards; use `match`, or nest an `if` in the body";
+}
+
+/// Diagnostic text for a malformed `if let`. Returns static text.
+str if_let_malformed() {
+    return "expected `if let Pattern = expression { ... }`";
+}
+
 /// Diagnostic text: "cannot move payloads out of '{}': it borrows a payload
-/// the matched enum still owns; bind it with 'move {}' to take it". Returns
-/// an owned string.
+/// the matched enum still owns; bind it with 'move {}' to take it". Names
+/// the hidden binding of a `[a, b]` pattern as a tuple payload. Returns an
+/// owned string.
 String cannot_move_out_of_borrowed_payload(str name) {
+    str hidden_prefix = ".agc.match_tuple.";
+    bool hidden = strlen(name) >= strlen(hidden_prefix);
+    i64 index = 0;
+    while (hidden && index < strlen(hidden_prefix)) {
+        if (name[index] != hidden_prefix[index]) { hidden = false; }
+        index += 1;
+    }
+    if (hidden) {
+        return String.from_str("cannot move the elements of a tuple payload out of the matched enum: it still owns them; write `move [a, b]` to take them");
+    }
     return @format(
         "cannot move payloads out of '{}': it borrows a payload the matched enum still owns; bind it with 'move {}' to take it",
         name,
@@ -1094,6 +1139,54 @@ String constant_does_not_fit(i128 value, str type_name) {
 String pattern_does_not_fit(bool negated, str text, str type_name) {
     str sign = negated ? "-" : "";
     return @format("integer pattern {}{} does not fit the scrutinee type {}", sign, text, type_name);
+}
+
+/// Diagnostic text: "string literal pattern cannot match type {}; it needs `str`
+/// or a type with `__eq(&self, str) -> bool`". Returns an owned string.
+String string_pattern_type_mismatch(str type_name) {
+    return @format("type mismatch: string literal pattern cannot match type {}; it needs `str` or a type with `__eq(&self, str) -> bool`", type_name);
+}
+
+/// Diagnostic text: "literal pattern cannot match type {}". Returns an owned
+/// string.
+String literal_pattern_type_mismatch(str type_name) {
+    return @format("type mismatch: literal pattern cannot match type {}", type_name);
+}
+
+/// Diagnostic text: "non-exhaustive match on string patterns: add a '_' arm".
+/// Returns an owned string.
+String non_exhaustive_string_match() {
+    return String.from_str("non-exhaustive match on string patterns: add a '_' arm");
+}
+
+/// Diagnostic text: "expected ',' between tuple pattern elements".
+str tuple_pattern_missing_comma() {
+    return "expected ',' between tuple pattern elements";
+}
+
+/// Diagnostic text: "expected a non-empty tuple pattern".
+str tuple_pattern_empty() {
+    return "expected a non-empty tuple pattern";
+}
+
+/// Diagnostic text: "cannot destructure non-tuple type '{}' as a tuple pattern".
+String tuple_pattern_non_tuple(str type_name) {
+    return @format("cannot destructure non-tuple type '{}' as a tuple pattern", type_name);
+}
+
+/// Diagnostic text: "tuple pattern arity mismatch: expected {} elements, found {}".
+String tuple_pattern_arity_mismatch(i64 expected, i64 found) {
+    return @format("tuple pattern arity mismatch: expected {} elements, found {}", expected, found);
+}
+
+/// Diagnostic text: "expected '{' or 'if' after 'else'".
+str if_let_invalid_else() {
+    return "expected '{' or 'if' after 'else'";
+}
+
+/// Diagnostic text: "missing ';' for statement".
+str missing_semicolon_for_statement() {
+    return "missing ';' for statement";
 }
 
 /// Diagnostic text: "`@{}` gives an i64 whose value is only known once the

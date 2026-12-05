@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: cannot move the elements of a tuple payload out of the matched enum
+//
+// In a multi-payload variant arm `Pair(move [a, b], [c, d])`, the second
+// non-`move` tuple keeps borrowed status and must reject moving non-Copy parts.
+import std.string;
+
+enum TwoPairs {
+    Both([String, String], [String, String]);
+    Empty;
+}
+
+i32 main() {
+    TwoPairs p = TwoPairs.Both(
+        [String.from_str("a"), String.from_str("b")],
+        [String.from_str("c"), String.from_str("d")],
+    );
+    match p {
+        Both(move [a, b], [c, d]): {
+            if (a.len() + b.len() + c.len() + d.len() == 0) { return 1; }
+        },
+        Empty: {},
+    }
+    return 0;
+}

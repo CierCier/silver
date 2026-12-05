@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: non-exhaustive match on string patterns
+//
+// Without a `_` arm a `Slice<u8>` that equals no pattern leaves the match
+// without a value.
+import std.string;
+
+i32 code(Slice<u8> body) {
+    return match body {
+        "oct" : 1,
+        "bksp" : 2,
+    };
+}
+
+i32 main() {
+    String s = String.from_str("oct");
+    return code(s[:]);
+}

@@ -16,11 +16,16 @@
 //      auto-join at scope end.  Its completion is observed, and _start's
 //      join-all reaps it at process exit.
 //
+//   5. `match` on `Slice<u8>`, `String`, `str`, and a custom type with
+//      `__eq(&self, str)` against string-literal patterns, in expression and
+//      statement form (matched, fallthrough, empty, guarded, binding arms).
+//
 // Exit 0 on success; distinct non-zero codes per failure.
 
 import std.thread;
 import std.atomic;
 import std.sync;
+import std.string;
 import std.sys.entry;
 
 Mutex<i64> g_counter;   // zero-init: unlocked, value 0
@@ -46,6 +51,89 @@ i64 g_flag;
 
 void worker_flag(i64 arg) {
     __atomic_store_i64(&g_flag, 1, ATOMIC_RELEASE);
+}
+
+// Compares by first byte only, so a match proves `__eq(&self, str)` ran.
+struct Tag {
+    u8 first;
+}
+
+impl Tag {
+    bool __eq(&self, str other) {
+        return other[0] == self.first;
+    }
+}
+
+i64 slice_code(Slice<u8> body) {
+    return match body {
+        "oct" : 1,
+        "bksp" : 2,
+        "" : 3,
+        _ : 0,
+    };
+}
+
+i64 slice_guarded(Slice<u8> body, bool allow) {
+    return match body {
+        "oct", allow : 1,
+        "oct" : 2,
+        other, other.len > 3 : 3,
+        other, other.len == 2 : 4,
+        _ : 5,
+    };
+}
+
+i64 string_code(String s) {
+    return match s {
+        "oct" : 1,
+        _ : 2,
+    };
+}
+
+i64 stmt_hits;
+
+void stmt_slice(Slice<u8> body) {
+    match body {
+        "a" : { stmt_hits = stmt_hits + 1; },
+        "bc" : { stmt_hits = stmt_hits + 10; },
+        _ : { stmt_hits = stmt_hits + 100; },
+    }
+}
+
+void stmt_string(String s) {
+    match s {
+        "a" : { stmt_hits = stmt_hits + 1; },
+        _ : { stmt_hits = stmt_hits + 100; },
+    }
+}
+
+void stmt_str(str s) {
+    match s {
+        "a" : { stmt_hits = stmt_hits + 1; },
+        "bc" : { stmt_hits = stmt_hits + 10; },
+        _ : { stmt_hits = stmt_hits + 100; },
+    }
+}
+
+struct TextHolder {
+    String text;
+}
+
+bool replace_holder_text(&mut TextHolder holder) {
+    holder.text = String.from_str("replaced");
+    return false;
+}
+
+bool clear_string_guard(&mut String s) {
+    s.clear();
+    return false;
+}
+
+i64 g_text_calls = 0;
+
+str count_and_get_text() {
+    g_text_calls = g_text_calls + 1;
+    return "abc";
 }
 
 i64 main() {
@@ -94,6 +182,99 @@ i64 main() {
         if (__atomic_load_i64(&g_flag, ATOMIC_ACQUIRE) == 1) { break; }
         spins = spins + 1;
         @assert(!(spins > 500000000), "spins > 500000000");
+    }
+
+    // 5. String-literal patterns on `Slice<u8>`, `String`, `str` and a custom
+    //    `__eq(&self, str)` type.
+    String oct = String.from_str("oct");
+    Slice<u8> oct_slice = oct[:];
+    @assert(slice_code(oct_slice) == 1, "slice match oct");
+    @assert(slice_code(String.from_str("bksp")[:]) == 2, "slice match bksp");
+    @assert(slice_code(String.from_str("")[:]) == 3, "slice match empty");
+    @assert(slice_code(String.from_str("octa")[:]) == 0, "slice no prefix match");
+    @assert(slice_code(String.from_str("xyz")[:]) == 0, "slice falls to wildcard");
+    @assert(slice_guarded(oct_slice, true) == 1, "guard allows first arm");
+    @assert(slice_guarded(oct_slice, false) == 2, "guard falls to later oct arm");
+    @assert(slice_guarded(String.from_str("abcd")[:], true) == 3, "slice guarded binding");
+    @assert(slice_guarded(String.from_str("ab")[:], true) == 4, "slice binding arm");
+    @assert(slice_guarded(String.from_str("abc")[:], true) == 5, "slice wildcard after binding arm");
+
+    @assert(string_code(String.from_str("oct")) == 1, "String match oct");
+    @assert(string_code(String.from_str("octal")) == 2, "String match wildcard");
+    String padded = String.from_str("  oct  ");
+    i64 trimmed = match padded.trim() {
+        "oct" : 1,
+        _ : 2,
+    };
+    @assert(trimmed == 1, "temporary String scrutinee");
+    String still = String.from_str("oct");
+    @assert(!(match still { "oct" : false, _ : true }), "local String scrutinee stays usable");
+    @assert(still.len == 3, "local String scrutinee not consumed");
+
+    stmt_hits = 0;
+    stmt_slice(String.from_str("a")[:]);
+    stmt_slice(String.from_str("bc")[:]);
+    stmt_slice(String.from_str("zz")[:]);
+    @assert(stmt_hits == 111, "statement match on Slice<u8>");
+    stmt_hits = 0;
+    stmt_string(String.from_str("a"));
+    stmt_string(String.from_str("b"));
+    @assert(stmt_hits == 101, "statement match on String");
+    stmt_hits = 0;
+    stmt_str("a");
+    stmt_str("bc");
+    stmt_str("zz");
+    @assert(stmt_hits == 111, "statement match on str");
+
+    Tag tag = { .first = 'q' };
+    i64 tag_code = match tag {
+        "qux" : 1,
+        _ : 0,
+    };
+    @assert(tag_code == 1, "custom __eq(str) type matches");
+    Tag other_tag = { .first = 'z' };
+    @assert(match other_tag { "qux" : false, _ : true }, "custom __eq(str) type falls through");
+
+    // Guard mutating a local String scrutinee must be observed by a later
+    // identifier arm (statement and expression forms).
+    {
+        String s = String.from_str("a");
+        i64 seen = -1;
+        match s {
+            "a", clear_string_guard(&mut s) : { seen = 99; },
+            rest : { seen = rest.len; },
+        }
+        @assert(seen == 0, "statement match identifier arm sees guard mutation");
+    }
+    {
+        String s = String.from_str("a");
+        i64 seen = match s {
+            "a", clear_string_guard(&mut s) : 99,
+            rest : rest.len,
+        };
+        @assert(seen == 0, "expression match identifier arm sees guard mutation");
+    }
+    // Guard replacing a field scrutinee must be reloaded before the next
+    // string-literal arm compares against it.
+    {
+        TextHolder holder = { .text = String.from_str("old_long_value_that_allocates") };
+        i64 picked = match holder.text {
+            "old_long_value_that_allocates", replace_holder_text(&mut holder) : 1,
+            "replaced" : 2,
+            _ : 3,
+        };
+        @assert(picked == 2, "later string-literal arm reloads replaced field scrutinee");
+    }
+    // Computed str pseudo-fields (like `get_text().len`) in a guarded match
+    // must evaluate the base expression only once.
+    {
+        g_text_calls = 0;
+        i64 v = match count_and_get_text().len {
+            3, true : 10,
+            _ : 20,
+        };
+        @assert(v == 10, "guarded match on computed str.len takes matching arm");
+        @assert(g_text_calls == 1, "computed str.len scrutinee is evaluated once");
     }
     return 0;
 }

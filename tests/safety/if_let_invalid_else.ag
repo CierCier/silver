@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: expected '{' or 'if' after 'else'
+//
+// `if let ... {} else` must be followed by a block or another `if`, not a bare statement.
+i32 main() {
+    bool flag = true;
+    if let true = flag {} else return 7;
+    return 0;
+}

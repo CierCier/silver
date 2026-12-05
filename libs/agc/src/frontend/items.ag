@@ -1016,9 +1016,7 @@ bool enum_payload_type_text(SyntaxNode* root, str enum_name, str variant_name,
                 if (index == field_index) {
                     SyntaxNode* tok = part;
                     while (tok != (SyntaxNode*)0 && tok != part_end) {
-                        if (tok.kind == NodeKind.Token) {
-                            out.push_str(tok.text);
-                        }
+                        append_node_tokens(tok, out);
                         tok = tok.next_sibling;
                     }
                     return out.len > 0;

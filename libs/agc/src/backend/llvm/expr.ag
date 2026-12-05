@@ -5278,11 +5278,15 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     if (expr.kind == ExprKind.Match) {
         AstExpr* scrut_expr = ctx.pool.get_expr(expr.inner0);
         bool any_move_arm = false;
+        bool any_guarded_arm = false;
         i64 move_probe = 0;
         while (move_probe < (i64)expr.aux) {
-            if (ctx.pool.get_arm(expr.inner1 + (u32)move_probe).moves_payload) {
+            MatchArm* probe_arm = ctx.pool.get_arm(expr.inner1 + (u32)move_probe);
+            if (probe_arm.moves_payload) {
                 any_move_arm = true;
-                break;
+            }
+            if (probe_arm.guard_id != 0) {
+                any_guarded_arm = true;
             }
             move_probe += 1;
         }
@@ -5290,6 +5294,26 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             || scrut_expr.kind == ExprKind.Field
             || scrut_expr.kind == ExprKind.Index
             || (scrut_expr.kind == ExprKind.Unary && scrut_expr.aux == (u32)TokenKind.Star);
+        // Only attempt `llvm_emit_reference_place` on `Field` when the base
+        // resolves to a real struct field (not computed pseudo-fields such as
+        // `str.len` or `array.len`, where a failed place lookup would evaluate
+        // the base expression twice via the fallback below).
+        if (scrut_expr.kind == ExprKind.Field) {
+            u32 base_ty_id = ctx.types.resolve_subst(llvm_expr_type(ctx, scrut_expr.inner0));
+            TypeEntry base_entry = *ctx.types.get(base_ty_id);
+            while (base_entry.kind == TypeKind.Pointer || base_entry.kind == TypeKind.Reference) {
+                base_ty_id = ctx.types.resolve_subst(base_entry.inner);
+                base_entry = *ctx.types.get(base_ty_id);
+            }
+            if (base_entry.kind != TypeKind.Named) {
+                scrut_is_place = false;
+            } else {
+                LlvmStructDef* def = ctx.find_struct_by_str(ctx.types.type_name(base_ty_id));
+                if (def == (LlvmStructDef*)0 || ctx.find_field_index(def, scrut_expr.aux) < 0) {
+                    scrut_is_place = false;
+                }
+            }
+        }
         LlvmPlace scrut_place;
         scrut_place.data = (LLVMOpaqueValue*)0;
         scrut_place.node = (LLVMOpaqueValue*)0;
@@ -5297,7 +5321,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         scrut_place.raw = false;
         scrut_place.borrowed = false;
         LLVMOpaqueValue* scrut_val = (LLVMOpaqueValue*)0;
-        if (any_move_arm && scrut_is_place) {
+        if ((any_move_arm || any_guarded_arm) && scrut_is_place) {
             scrut_place = llvm_emit_reference_place(ctx, expr.inner0);
             if (scrut_place.data != (LLVMOpaqueValue*)0) {
                 u32 place_ty_id = scrut_place.type_id;
@@ -5443,6 +5467,35 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             bool always_matches = false;
             if (arm.pattern == MatchPatternKind.Wildcard || arm.pattern == MatchPatternKind.Binding) {
                 always_matches = true;
+            } else if (arm.pattern == MatchPatternKind.Literal
+                       && ctx.pool.get_expr(arm.literal_id).inferred_type == TYPE_STR
+                       && scrut_ty_id != TYPE_STR) {
+                // `Slice<u8>`, `String` and other non-enum types compare
+                // through `__eq(&self, str)`, called on the one spilled
+                // scrutinee like `scrutinee == "..."`.
+                ctx.push_scope();
+                u32 scrut_name = ctx.names.intern("__match_scrutinee");
+                ctx.add_local(scrut_name, scrut_slot, scrut_ty_id, false);
+                ctx.locals.get_ptr(ctx.locals.len() - 1).is_borrowed_binding = true;
+                u32 scrut_var_id = ctx.pool.add_var(scrut_name, arm.span);
+                ctx.pool.get_expr(scrut_var_id).inferred_type = scrut_ty_id;
+                AstExpr eq_call;
+                eq_call.kind = ExprKind.MethodCall;
+                eq_call.inner0 = scrut_var_id;
+                eq_call.inner1 = (u32)ctx.pool.args.len();
+                eq_call.aux = ctx.names.intern("__eq");
+                eq_call.span = arm.span;
+                eq_call.inferred_type = TYPE_BOOL;
+                eq_call.generic_args_start = 0;
+                eq_call.generic_args_count = 0;
+                eq_call.resolved_callee_id = 0;
+                ctx.pool.args.push((u32)1);
+                ctx.pool.args.push(arm.literal_id);
+                ctx.pool.exprs.push(move eq_call);
+                LLVMOpaqueValue* equal = llvm_emit_expr(ctx, (u32)(ctx.pool.exprs.len() - 1));
+                ctx.pop_scope();
+                if (equal == (LLVMOpaqueValue*)0) { return (LLVMOpaqueValue*)0; }
+                LLVMBuildCondBr(ctx.builder, equal, arm_bb, next_bb);
             } else if (arm.pattern == MatchPatternKind.Literal) {
                 AstExpr* lit = ctx.pool.get_expr(arm.literal_id);
                 str lit_text = ctx.names.get(lit.inner0);
