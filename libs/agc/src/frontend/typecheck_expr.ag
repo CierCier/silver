@@ -2613,6 +2613,33 @@ void typecheck_push_arm_bindings(AstPool* pool, MatchArm* arm, bool locked) {
     }
 }
 
+/// True when control never leaves a statement normally: it ends in a
+/// return/break/continue, or an `if` whose branches all do. A match arm that
+/// diverges has no value, so it must not constrain the match's type.
+bool typecheck_stmt_diverges(AstPool* pool, u32 stmt_id) {
+    if (stmt_id == 0) { return false; }
+    AstStmt* stmt = pool.get_stmt(stmt_id);
+    if (stmt.kind == StmtKind.Return || stmt.kind == StmtKind.Break
+        || stmt.kind == StmtKind.Continue) {
+        return true;
+    }
+    if (stmt.kind == StmtKind.Block) {
+        i64 index = 0;
+        while (index < (i64)stmt.aux) {
+            if (typecheck_stmt_diverges(pool, pool.block_stmts.get((i64)stmt.inner0 + index))) {
+                return true;
+            }
+            index += 1;
+        }
+        return false;
+    }
+    if (stmt.kind == StmtKind.If) {
+        return stmt.aux != 0 && typecheck_stmt_diverges(pool, stmt.inner1)
+            && typecheck_stmt_diverges(pool, stmt.aux);
+    }
+    return false;
+}
+
 /// The payload binding that match arm `arm` moves out of its scrutinee: a
 /// `move` binding, or an owning binding the arm yields. 0 when none.
 u32 typecheck_arm_moved_binding(AstPool* pool, TypeTable* types, SyntaxNode* root, MatchArm* arm) {
@@ -4895,6 +4922,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         bool scrut_non_enum = strlen(scrut_enum) > 0
             && find_enum_item(root, scrut_enum) == (SyntaxNode*)0;
         u32 result_type = TYPE_UNKNOWN;
+        bool result_literal = false;
         bool has_wildcard = false;
         bool has_string_pattern = false;
         bool has_unguarded_catch_all = false;
@@ -5016,10 +5044,12 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 }
             }
             u32 arm_type = TYPE_VOID;
+            bool arm_diverges = false;
             if (arm.body_stmt_id != 0) {
                 typecheck_statement(pool, types, symbols, root, &arm_env,
                                     arm_env.expected_return, arm.body_stmt_id,
                                     diagnostics, ok);
+                arm_diverges = typecheck_stmt_diverges(pool, arm.body_stmt_id);
             } else {
                 arm_type = infer_expr(pool, types, symbols, root, &arm_env,
                                       arm.value_id, diagnostics, ok);
@@ -5037,8 +5067,18 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 diagnostics.error(arm.span, move_out_of_lock(symbols.names.get(moved)));
                 *ok = false;
             }
-            if (result_type == TYPE_UNKNOWN) {
+            bool arm_literal = arm.body_stmt_id == 0 && expr_is_literal(pool, arm.value_id);
+            if (arm_diverges) {
+                // No value reaches the merge, so the arm adds no type.
+            } else if (result_type == TYPE_UNKNOWN) {
                 result_type = arm_type;
+                result_literal = arm_literal;
+            } else if (result_literal && !arm_literal && arm_type != TYPE_UNKNOWN
+                       && type_is_numeric_or_char(arm_type)
+                       && types_match_value(types, arm_type, result_type, true)) {
+                // Earlier literal arms take the first typed arm's type.
+                result_type = arm_type;
+                result_literal = false;
             } else if (arm_type != TYPE_UNKNOWN && !types_match_value(types, result_type, arm_type,
                          arm.body_stmt_id == 0 && expr_is_literal(pool, arm.value_id))) {
                 String message = String.from_str("type mismatch in match arms: ");

@@ -1672,12 +1672,21 @@ impl ExprLowerer {
             u32 body_stmt_id = 0;
             SyntaxNode* value_node = colon.next_sibling;
             SyntaxNode* block_result = (SyntaxNode*)0;
+            SyntaxNode* block_result_end = (SyntaxNode*)0;
             if (value_node != (SyntaxNode*)0 && value_node.kind == NodeKind.Block
                 && value_node != value_end) {
-                block_result = block_trailing_operand(value_node);
+                // `{ stmts; expr }` yields an unterminated final expression;
+                // `{ stmts; operand; }` yields a lone terminated operand.
+                block_result = self.match_arm_tail_start(value_node);
+                if (block_result == (SyntaxNode*)0) {
+                    block_result = block_trailing_operand(value_node);
+                    if (block_result != (SyntaxNode*)0) {
+                        block_result_end = block_result.next_sibling;
+                    }
+                }
             }
             if (block_result != (SyntaxNode*)0) {
-                // `{ stmts; operand; }` yields the operand as the arm value.
+                // The block's last expression is the arm value.
                 Vec<u32> block_stmt_ids = Vec<u32>.new();
                 self.lower_block_range(value_node.first_child, block_result, &block_stmt_ids);
                 u32 block_start = (u32)self.pool.block_stmts.len();
@@ -1688,7 +1697,7 @@ impl ExprLowerer {
                 }
                 u32 block_count = (u32)block_stmt_ids.len();
                 block_stmt_ids.drop();
-                u32 operand_id = self.lower_sequence(block_result, block_result.next_sibling);
+                u32 operand_id = self.lower_sequence(block_result, block_result_end);
                 if (operand_id != 0) {
                     value_id = self.pool.add_expr_block(block_start, block_count,
                                                         operand_id, value_node.span);
@@ -4181,6 +4190,76 @@ impl ExprLowerer {
             *next_cursor_out = next_after_then;
         }
         return self.pool.add_stmt_if(cond_id, then_stmt, else_stmt, span);
+    }
+
+    /// Returns the start of a match-arm block's final expression when it has
+    /// no `;`, or null. Splits the block into statements first: `;` ends one,
+    /// and so does the closing brace of an `if`/`while`/`for`/`defer`/`unsafe`/
+    /// `lock`/nested block or of a `match` that something follows. A final
+    /// declaration, jump, or block-ended statement is a statement, not a value.
+    SyntaxNode* match_arm_tail_start(ExprLowerer* self, SyntaxNode* block) {
+        SyntaxNode* cursor = block.first_child;
+        while (cursor != (SyntaxNode*)0) {
+            if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Semicolon) {
+                cursor = cursor.next_sibling;
+                continue;
+            }
+            SyntaxNode* start = cursor;
+            bool is_token = start.kind == NodeKind.Token;
+            bool is_match = is_token && start.token_kind == TokenKind.Match;
+            bool is_if = is_token && start.token_kind == TokenKind.If;
+            bool is_jump = is_token
+                && (start.token_kind == TokenKind.Return || start.token_kind == TokenKind.Break
+                    || start.token_kind == TokenKind.Continue || start.token_kind == TokenKind.Let);
+            bool is_named_block = is_token
+                && (start.token_kind == TokenKind.While || start.token_kind == TokenKind.For
+                    || start.token_kind == TokenKind.Defer
+                    || (start.token_kind == TokenKind.Identifier
+                        && (strcmp(start.text, "unsafe") == 0 || strcmp(start.text, "lock") == 0)));
+            if (start.kind == NodeKind.Block) {
+                cursor = start.next_sibling;
+                continue;
+            }
+            if (is_if) {
+                cursor = self.skip_if_chain(start);
+                if (cursor == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+                continue;
+            }
+            if (is_match || is_named_block) {
+                SyntaxNode* body = start.next_sibling;
+                while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block
+                    && !(body.kind == NodeKind.Token && body.token_kind == TokenKind.Semicolon)) {
+                    body = body.next_sibling;
+                }
+                if (body != (SyntaxNode*)0 && body.kind == NodeKind.Block) {
+                    if (is_match && body.next_sibling == (SyntaxNode*)0) {
+                        return start;
+                    }
+                    cursor = body.next_sibling;
+                    continue;
+                }
+            }
+            SyntaxNode* end = start;
+            SyntaxNode* assign = (SyntaxNode*)0;
+            while (end != (SyntaxNode*)0
+                && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Semicolon)) {
+                if (assign == (SyntaxNode*)0 && end.kind == NodeKind.Token
+                    && end.token_kind == TokenKind.Assign) {
+                    assign = end;
+                }
+                end = end.next_sibling;
+            }
+            if (end != (SyntaxNode*)0) {
+                cursor = end.next_sibling;
+                continue;
+            }
+            if (is_jump || is_named_block) { return (SyntaxNode*)0; }
+            if (assign != (SyntaxNode*)0 && self.is_decl_lhs(start, assign)) {
+                return (SyntaxNode*)0;
+            }
+            return start;
+        }
+        return (SyntaxNode*)0;
     }
 
     /// Lowers the statements in `[cursor, end)`.

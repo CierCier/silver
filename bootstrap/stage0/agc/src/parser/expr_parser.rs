@@ -11,9 +11,10 @@ use crate::parser::{ParseError, ast};
 /// of statements (currently only inside match-arm `{ ... }` bodies).  The
 /// PRT parser supplies its own `parse_block_reduction`; when `None` (legacy
 /// callers / unit tests) the block is emitted with an empty statement list
-/// (preserving the old behaviour).
+/// (preserving the old behaviour). The `bool` is true for a match-arm block,
+/// whose last expression may omit the `;` and yield the arm's value.
 type BlockParser<'a> =
-    Option<Box<dyn 'a + FnMut(&[LexToken], usize, usize) -> Result<ast::Block, ParseError>>>;
+    Option<Box<dyn 'a + FnMut(&[LexToken], usize, usize, bool) -> Result<ast::Block, ParseError>>>;
 
 struct ExprCursor<'a> {
     tokens: &'a [LexToken],
@@ -988,7 +989,7 @@ fn parse_lambda(cursor: &mut ExprCursor<'_>, close: usize) -> Result<ast::Expres
                 span: cursor.tokens[start].span,
             });
         };
-        let body = parser(cursor.tokens, start, end + 1)?;
+        let body = parser(cursor.tokens, start, end + 1, false)?;
         cursor.pos = end + 1;
         body
     } else {
@@ -1075,7 +1076,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         .span
                         .extend_to(&cursor.tokens[close].span);
                     let statements = if let Some(parse_block) = cursor.block_parser.as_mut() {
-                        parse_block(cursor.tokens, block_start, close + 1)?.statements
+                        parse_block(cursor.tokens, block_start, close + 1, true)?.statements
                     } else {
                         Vec::new()
                     };
