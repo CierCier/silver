@@ -129,6 +129,13 @@ bool clear_string_guard(&mut String s) {
     return false;
 }
 
+i64 g_text_calls = 0;
+
+str count_and_get_text() {
+    g_text_calls = g_text_calls + 1;
+    return "abc";
+}
+
 i64 main() {
     // 1. Guarded increments across launched tasks.
     Task<void> t0 = launch worker_inc(0);
@@ -257,6 +264,17 @@ i64 main() {
             _ : 3,
         };
         @assert(picked == 2, "later string-literal arm reloads replaced field scrutinee");
+    }
+    // Computed str pseudo-fields (like `get_text().len`) in a guarded match
+    // must evaluate the base expression only once.
+    {
+        g_text_calls = 0;
+        i64 v = match count_and_get_text().len {
+            3, true : 10,
+            _ : 20,
+        };
+        @assert(v == 10, "guarded match on computed str.len takes matching arm");
+        @assert(g_text_calls == 1, "computed str.len scrutinee is evaluated once");
     }
     return 0;
 }
