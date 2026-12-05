@@ -585,6 +585,14 @@ impl<K, V> Drop for HashMapIntoIter<K, V> {
     }
 }
 
+impl<K, V> IntoIterator for HashMapIntoIter<K, V> {
+    type Item = HashMapEntry<K, V>;
+    type IntoIter = HashMapIntoIter<K, V>;
+    HashMapIntoIter<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapIntoIter<K, V> {
     type Item = HashMapEntry<K, V>;
     /// Consuming iterator — moves each entry out (`move keys[idx]`/`move values[idx]`)
@@ -735,6 +743,14 @@ impl<K, V> HashMap<K, V> {
     }
 }
 
+impl<K, V> IntoIterator for HashMapIter<K, V> {
+    type Item = HashMapEntry<K, V>;
+    type IntoIter = HashMapIter<K, V>;
+    HashMapIter<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapIter<K, V> {
     type Item = HashMapEntry<K, V>;
     Optional<HashMapEntry<K, V>> next(*self) {
@@ -763,6 +779,14 @@ struct HashMapKeysIter<K, V> {
     i64 capacity;
     i64 idx;
 }
+impl<K, V> IntoIterator for HashMapKeysIter<K, V> {
+    type Item = K;
+    type IntoIter = HashMapKeysIter<K, V>;
+    HashMapKeysIter<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapKeysIter<K, V> {
     type Item = K;
     Optional<K> next(*self) {
@@ -788,6 +812,14 @@ struct HashMapValuesIter<K, V> {
     i64 capacity;
     i64 idx;
 }
+impl<K, V> IntoIterator for HashMapValuesIter<K, V> {
+    type Item = V;
+    type IntoIter = HashMapValuesIter<K, V>;
+    HashMapValuesIter<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapValuesIter<K, V> {
     type Item = V;
     Optional<V> next(*self) {
@@ -814,6 +846,14 @@ struct HashMapIterMut<K, V> {
     i64 capacity;
     i64 idx;
 }
+impl<K, V> IntoIterator for HashMapIterMut<K, V> {
+    type Item = V;
+    type IntoIter = HashMapIterMut<K, V>;
+    HashMapIterMut<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapIterMut<K, V> {
     type Item = V;
     Optional<V> next(*self) {
@@ -863,6 +903,14 @@ impl<K, V> Drop for HashMapDrain<K, V> {
         self.idx = 0;
     }
 }
+impl<K, V> IntoIterator for HashMapDrain<K, V> {
+    type Item = [K, V];
+    type IntoIter = HashMapDrain<K, V>;
+    HashMapDrain<K, V> into_iter(self) {
+        return self;
+    }
+}
+
 impl<K, V> Iterator for HashMapDrain<K, V> {
     type Item = [K, V];
     /// Draining iterator — moves each tuple out (`move keys[idx]`/`move values[idx]`)

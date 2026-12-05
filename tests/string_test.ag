@@ -1,12 +1,24 @@
 // Test suite for std.string - String type
 import std.test;
 import std.string;
+import std.slice;
 import std.mem.vec;
 import std.hash;
 import std.fs;
 
 void drop_vec_strings(Vec<String>* v) {
     v.drop();
+}
+
+// Number of whitespace-separated tokens in `text`, via String.split_whitespace.
+i64 whitespace_token_count(str text) {
+    String s = String.from_str(text);
+    i64 n = 0;
+    for tok in s.split_whitespace() {
+        n += 1;
+    }
+    s.drop();
+    return n;
 }
 
 u8 first_byte(&str text) {
@@ -573,6 +585,74 @@ i32 main(){
             drop_vec_strings(&mut lns);
             remove_file(tmp_path);
         }
+    }
+
+    test_start("Slice<u8> strip_prefix and strip_suffix edge cases");
+    {
+        String kv = String.from_str("key=value");
+        Slice<u8> kv_slice = kv.as_slice();
+
+        Optional<Slice<u8>> pre = kv_slice.strip_prefix("key=");
+        assert_true(pre.is_some(), "strip_prefix matches 'key='");
+        Slice<u8> pre_rest = pre.unwrap();
+        assert_true(pre_rest.equals_str("value"), "strip_prefix returns 'value'");
+
+        Optional<Slice<u8>> exact_pre = kv_slice.strip_prefix("key=value");
+        assert_true(exact_pre.is_some(), "strip_prefix exact match is Some");
+        assert_eq_i64(0, exact_pre.unwrap().len, "exact-match prefix leaves empty slice");
+
+        assert_true(kv_slice.strip_prefix("value").is_none(), "strip_prefix without match is None");
+        assert_true(kv_slice.strip_prefix("key=value!").is_none(), "strip_prefix longer than slice is None");
+        assert_true(kv_slice.strip_prefix((str)0).is_none(), "strip_prefix null prefix is None");
+
+        Optional<Slice<u8>> empty_pre = kv_slice.strip_prefix("");
+        assert_true(empty_pre.is_some(), "strip_prefix empty prefix is Some");
+        assert_eq_i64(9, empty_pre.unwrap().len, "empty prefix keeps whole slice");
+
+        Optional<Slice<u8>> suf = kv_slice.strip_suffix("value");
+        assert_true(suf.is_some(), "strip_suffix matches 'value'");
+        Slice<u8> suf_rest = suf.unwrap();
+        assert_true(suf_rest.equals_str("key="), "strip_suffix returns 'key='");
+
+        Optional<Slice<u8>> exact_suf = kv_slice.strip_suffix("key=value");
+        assert_true(exact_suf.is_some(), "strip_suffix exact match is Some");
+        assert_eq_i64(0, exact_suf.unwrap().len, "exact-match suffix leaves empty slice");
+
+        assert_true(kv_slice.strip_suffix("key").is_none(), "strip_suffix without match is None");
+        assert_true(kv_slice.strip_suffix("xkey=value!!").is_none(), "strip_suffix longer than slice is None");
+        assert_true(kv_slice.strip_suffix((str)0).is_none(), "strip_suffix null suffix is None");
+
+        Optional<Slice<u8>> empty_suf = kv_slice.strip_suffix("");
+        assert_true(empty_suf.is_some(), "strip_suffix empty suffix is Some");
+        assert_eq_i64(9, empty_suf.unwrap().len, "empty suffix keeps whole slice");
+        kv.drop();
+    }
+
+    test_start("Slice<u8> and String split_whitespace");
+    {
+        assert_eq_i64(0, whitespace_token_count(""), "empty text has no tokens");
+        assert_eq_i64(0, whitespace_token_count(" \t\n\r "), "only whitespace has no tokens");
+        assert_eq_i64(1, whitespace_token_count("single"), "text without whitespace is one token");
+        assert_eq_i64(1, whitespace_token_count("  tok \t "), "leading and trailing whitespace is skipped");
+        assert_eq_i64(5, whitespace_token_count("x\ty\nz\rw  v"), "tab, LF, CR and spaces all separate tokens");
+
+        String mixed = String.from_str("\t  alpha\r\nbeta  \tgamma\n");
+        Vec<Slice<u8>> toks = mixed.as_slice().split_whitespace().collect();
+        assert_eq_i64(3, toks.len(), "slice split_whitespace yields three tokens");
+        Slice<u8> t0 = toks.get(0);
+        Slice<u8> t1 = toks.get(1);
+        Slice<u8> t2 = toks.get(2);
+        assert_true(t0.equals_str("alpha"), "token 0 is alpha");
+        assert_true(t1.equals_str("beta"), "token 1 is beta");
+        assert_true(t2.equals_str("gamma"), "token 2 is gamma");
+        toks.drop();
+        mixed.drop();
+
+        String blank = String.from_str(" \t ");
+        Vec<Slice<u8>> none = blank.as_slice().split_whitespace().collect();
+        assert_eq_i64(0, none.len(), "blank slice yields no tokens");
+        none.drop();
+        blank.drop();
     }
 
     return done();

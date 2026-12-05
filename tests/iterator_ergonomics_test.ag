@@ -11,8 +11,13 @@
 
 import std.test;
 import std.mem.vec;
+import std.mem.memory;
 import std.string;
 import std.slice;
+import std.bytes;
+import std.map;
+import std.collections.set;
+import std.collections.deque;
 import std.iter;
 
 // Tier 1: Non-consuming iteration with vec.iter()
@@ -275,6 +280,111 @@ void test_tier5_for_in_inside_if_inside_for_in() {
     inner.drop();
 }
 
+// Tier 6: `for x in <collection iterator>` over std iterators implementing IntoIterator.
+i64 token_len(Slice<u8> token) {
+    return (i64)token.len;
+}
+
+void test_tier6_std_iterators_for_in() {
+    test_start("tier6: for-in over std iterators (IntoIterator)");
+
+    String csv = String.from_str("a,b,,c");
+    i64 token_count = 0;
+    i64 token_bytes = 0;
+    for tok in csv.split(",") {
+        token_count += 1;
+        token_bytes += strlen(tok);
+    }
+    assert_eq_i64(4, token_count, "split(',') yields 4 tokens including the empty one");
+    assert_eq_i64(3, token_bytes, "split(',') tokens total 3 bytes");
+    csv.drop();
+
+    String spaced = String.from_str("one two  three");
+    i64 part_count = 0;
+    i64 part_bytes = 0;
+    for part in spaced.split_slices(" ") {
+        part_count += 1;
+        part_bytes += (i64)part.len;
+    }
+    assert_eq_i64(4, part_count, "split_slices(' ') yields 4 slices including the empty one");
+    assert_eq_i64(11, part_bytes, "split_slices(' ') slices total 11 bytes");
+    spaced.drop();
+
+    String raw = String.from_str("hi!");
+    i64 raw_sum = 0;
+    for b in raw.bytes() {
+        raw_sum += (i64)b;
+    }
+    assert_eq_i64(104 + 105 + 33, raw_sum, "String.bytes() yields h, i, !");
+    raw.drop();
+
+    String owned = String.from_str("AB");
+    i64 owned_sum = 0;
+    for b in owned.into_iter() {
+        owned_sum += (i64)b;
+    }
+    assert_eq_i64(65 + 66, owned_sum, "String.into_iter() yields A, B");
+
+    Bytes bb = Bytes.from_str("xyz");
+    i64 bytes_sum = 0;
+    for b in bb.iter() {
+        bytes_sum += (i64)b;
+    }
+    assert_eq_i64(120 + 121 + 122, bytes_sum, "Bytes.iter() yields x, y, z");
+    bb.drop();
+
+    HashMap<i64, i64> m = HashMap<i64, i64>.new();
+    m.insert(1, 10);
+    m.insert(2, 20);
+    i64 key_sum = 0;
+    for k in m.keys() {
+        key_sum += k;
+    }
+    i64 value_sum = 0;
+    for v in m.values() {
+        value_sum += v;
+    }
+    assert_eq_i64(3, key_sum, "map.keys() yields 1 and 2");
+    assert_eq_i64(30, value_sum, "map.values() yields 10 and 20");
+    m.drop();
+
+    HashSet<i64> hs = HashSet<i64>.new();
+    hs.insert(5);
+    hs.insert(7);
+    i64 set_sum = 0;
+    for x in hs.iter() {
+        set_sum += x;
+    }
+    assert_eq_i64(12, set_sum, "set.iter() yields 5 and 7");
+    hs.drop();
+
+    Deque<i64> dq = Deque<i64>.new();
+    dq.push_back(1);
+    dq.push_back(2);
+    dq.push_back(3);
+    i64 deque_sum = 0;
+    for x in dq.iter() {
+        deque_sum += x;
+    }
+    assert_eq_i64(6, deque_sum, "deque.iter() yields 1, 2, 3");
+    dq.drop();
+
+    String words = String.from_str(" alpha\tbeta\n gamma  ");
+    i64 word_count = 0;
+    for w in words.split_whitespace() {
+        word_count += 1;
+    }
+    assert_eq_i64(3, word_count, "split_whitespace() for-in yields 3 words");
+
+    Vec<Slice<u8>> collected = words.split_whitespace().collect();
+    assert_eq_i64(3, collected.len(), "split_whitespace().collect() has 3 words");
+    Vec<i64> lens = words.split_whitespace().map(token_len).collect();
+    assert_eq_i64(14, lens.get(0) + lens.get(1) + lens.get(2), "map(token_len).collect() sums to 14 bytes");
+    lens.drop();
+    collected.drop();
+    words.drop();
+}
+
 i32 main() {
     test_tier1_vec_iter_non_consuming();
     test_tier2_borrowed_vec_iteration();
@@ -283,5 +393,6 @@ i32 main() {
     test_tier5_line_slice_bytes();
     test_tier5_u8_slice_in_range_loop();
     test_tier5_for_in_inside_if_inside_for_in();
+    test_tier6_std_iterators_for_in();
     return done();
 }

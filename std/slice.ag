@@ -288,6 +288,48 @@ impl<T> IntoIterator for SliceIter<T> {
     }
 }
 
+/// Iterator over whitespace-separated tokens of a byte slice (see `Slice<u8>.split_whitespace`).
+struct SplitWhitespaceIter {
+    u8* data;
+    i64 len;
+    i64 pos;
+}
+
+private bool is_ascii_space(u8 b) {
+    return b == (u8)' ' || b == (u8)'\t' || b == (u8)'\n' || b == (u8)'\r';
+}
+
+impl Iterator for SplitWhitespaceIter {
+    type Item = Slice<u8>;
+    Optional<Slice<u8>> next(*self) {
+        if (self.data == (u8*)0) {
+            return None;
+        }
+        while (self.pos < self.len && is_ascii_space(self.data[self.pos])) {
+            self.pos = self.pos + 1;
+        }
+        if (self.pos >= self.len) {
+            return None;
+        }
+        i64 start = self.pos;
+        while (self.pos < self.len && !is_ascii_space(self.data[self.pos])) {
+            self.pos = self.pos + 1;
+        }
+        Slice<u8> token;
+        token.data = &self.data[start];
+        token.len = self.pos - start;
+        return Some(token);
+    }
+}
+
+impl IntoIterator for SplitWhitespaceIter {
+    type Item = Slice<u8>;
+    type IntoIter = SplitWhitespaceIter;
+    SplitWhitespaceIter into_iter(self) {
+        return self;
+    }
+}
+
 impl Slice<u8> {
     /// Returns true if this byte slice equals a null-terminated C-string `text`.
     bool equals_str(&self, str text) {
@@ -421,6 +463,37 @@ impl Slice<u8> {
     /// Strips both leading and trailing whitespace.
     Slice<u8> trim(&self) {
         return self.trim_start().trim_end();
+    }
+
+    /// Returns the bytes after `prefix`, or None if it does not start with it.
+    /// A null prefix never matches; an empty prefix matches every slice.
+    Optional<Slice<u8>> strip_prefix(&self, str prefix) {
+        if (prefix == (str)0) { return None; }
+        i64 plen = strlen(prefix);
+        if (plen == 0) { return Some(*self); }
+        if (self.len < plen) { return None; }
+        if (memcmp((const void*)self.data, (const void*)prefix, plen) != 0) { return None; }
+        return Some(self.sub_slice(plen, self.len - plen));
+    }
+
+    /// Returns the bytes before `suffix`, or None if it does not end with it.
+    /// A null suffix never matches; an empty suffix matches every slice.
+    Optional<Slice<u8>> strip_suffix(&self, str suffix) {
+        if (suffix == (str)0) { return None; }
+        i64 slen = strlen(suffix);
+        if (slen == 0) { return Some(*self); }
+        if (self.len < slen) { return None; }
+        if (memcmp((const void*)&self.data[self.len - slen], (const void*)suffix, slen) != 0) { return None; }
+        return Some(self.sub_slice(0, self.len - slen));
+    }
+
+    /// Iterates non-empty runs of non-whitespace bytes (space, tab, LF, CR).
+    SplitWhitespaceIter split_whitespace(&self) {
+        SplitWhitespaceIter it;
+        it.data = self.data;
+        it.len = self.len;
+        it.pos = 0;
+        return it;
     }
 
     /// Splits slice at the first occurrence of string `delimiter`.

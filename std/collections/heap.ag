@@ -215,6 +215,14 @@ struct BinaryHeapIntoIter<T> {
     BinaryHeap<T> heap;
 }
 
+impl<T> IntoIterator for BinaryHeapIntoIter<T> {
+    type Item = T;
+    type IntoIter = BinaryHeapIntoIter<T>;
+    BinaryHeapIntoIter<T> into_iter(self) {
+        return self;
+    }
+}
+
 impl<T> Iterator for BinaryHeapIntoIter<T> {
     type Item = T;
     Optional<T> next(*self) {
