@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: cannot move the elements of a tuple payload out of the matched enum
+// error: write `move [a, b]`
+//
+// `Some([a, b])` binds a borrowed payload. Its String elements are still
+// owned by the enum, so they can only be taken with `Some(move [a, b])`.
+import std.optional;
+import std.string;
+
+i32 main() {
+    String source = String.from_str("a=b");
+    Optional<[String, String]> parts = source.split_once("=");
+    match parts {
+        Some([a, b]): { a.drop(); b.drop(); },
+        None: {},
+    };
+    source.drop();
+    return 0;
+}

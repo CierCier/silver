@@ -1,0 +1,18 @@
+// safety: compile-pass
+// no-warning: unused variable '__match_tuple
+//
+// Near miss for match_tuple_non_copy_without_move: `move [a, b]` takes the
+// owned tuple payload, and `if let` binds names for its then block.
+import std.optional;
+import std.string;
+
+i32 main() {
+    String source = String.from_str("a=b");
+    Optional<[String, String]> parts = source.split_once("=");
+    if let Some(move [left, right]) = parts {
+        left.drop();
+        right.drop();
+    }
+    source.drop();
+    return 0;
+}

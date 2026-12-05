@@ -1213,7 +1213,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         true,
                     )?;
                 }
-                ast::PatternKind::Wildcard => {}
+                ast::PatternKind::Wildcard => {
+                    // The destructured tuple's owner is released, so an
+                    // unnamed owning element would leak; a hidden binding
+                    // (its name has spaces, so source cannot name it) drops it
+                    // at scope exit.
+                    if self.type_needs_drop_glue(&elem_ast_type, &mut Vec::new())? {
+                        let hidden = ast::Identifier {
+                            name: format!("unmoved tuple element {i}"),
+                            span: sub_pat.span,
+                        };
+                        self.bind_local_variable(
+                            function,
+                            &hidden,
+                            elem_ast_type,
+                            elem_val.get_type(),
+                            elem_val,
+                            is_mutable,
+                            is_volatile,
+                            true,
+                        )?;
+                    }
+                }
                 ast::PatternKind::Tuple(nested) => {
                     self.emit_tuple_destructuring(
                         function,
@@ -1743,7 +1764,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })?;
 
-                let inferred = self.infer_ast_type_from_value(&scrutinee, &identifier.span);
+                let inferred = self
+                    .resolve_argument_type(expression)
+                    .unwrap_or_else(|| self.infer_ast_type_from_value(&scrutinee, &identifier.span));
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         identifier.name.clone(),

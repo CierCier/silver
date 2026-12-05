@@ -155,11 +155,15 @@ void lint_visit_node(
     i64 scope_start = bindings.len();
     SyntaxNode* child = node.first_child;
     SyntaxNode* previous = (SyntaxNode*)0;
+    SyntaxNode* before_previous = (SyntaxNode*)0;
     while (child != (SyntaxNode*)0) {
+        // `if let Some(x) = ...` starts a pattern, not a declaration of `Some`.
+        bool if_let = before_previous != (SyntaxNode*)0 && before_previous.kind == NodeKind.Token
+            && before_previous.token_kind == TokenKind.If;
         bool declaration = child.kind == NodeKind.Token
             && child.token_kind == TokenKind.Identifier
             && previous != (SyntaxNode*)0 && previous.kind == NodeKind.Token
-            && previous.token_kind == TokenKind.Let;
+            && previous.token_kind == TokenKind.Let && !if_let;
         if (declaration) {
             LintBinding binding;
             binding.declaration = child;
@@ -183,6 +187,7 @@ void lint_visit_node(
                 child, bindings, diagnostics, unused_variables, unused_parameters
             );
         }
+        before_previous = previous;
         previous = child;
         child = child.next_sibling;
     }
