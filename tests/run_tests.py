@@ -186,6 +186,10 @@ SANDBOX_NET_SKIP = {
     'dial_timeout_test': 'needs a blackholed address that times out (sandboxed network)',
 }
 
+SANITIZE_SKIP = {
+    'allocator_threads_test': 'uses raw Linux clone() via thread_spawn_raw, bypassing libasan pthread_create thread registration',
+}
+
 
 @dataclasses.dataclass
 class TestResult:
@@ -387,6 +391,7 @@ def check_single_test(
     services: BackgroundServices,
     target: Optional[str],
     timeout_secs: float,
+    sanitize: str = "",
 ) -> TestResult:
     """Runs only the compiler's checker (`agc check`) on one test.
 
@@ -410,6 +415,8 @@ def check_single_test(
     cmd = [str(agc_bin), "check", str(test_path), *check_flags]
     if target:
         cmd += ["--target", target]
+    if sanitize:
+        cmd += [f"-fsanitize={sanitize}"]
     t0 = time.perf_counter()
     try:
         cp = subprocess.run(cmd, cwd=str(services.root), stdout=subprocess.PIPE,
@@ -438,6 +445,7 @@ def run_single_test(
     runner: Optional[List[str]] = None,
     libdirs: Optional[List[List[str]]] = None,
     compile_timeout_secs: float = 300,
+    sanitize: str = "",
 ) -> TestResult:
     name = test_path.stem
     content = test_path.read_text(errors="replace")
@@ -470,6 +478,10 @@ def run_single_test(
             extra_flags += ["--no-cache"]
     for libdir in libdirs or []:
         extra_flags += ["-L", *libdir]
+    if sanitize:
+        # ASAN includes LeakSanitizer and conflicts with Silver's custom --leak-check.
+        extra_flags = [f for f in extra_flags if f != "--leak-check"]
+        extra_flags.append(f"-fsanitize={sanitize}")
 
     if update_worker:
         update_worker(name, "compiling")
@@ -692,6 +704,8 @@ def main():
     parser.add_argument("--libdir", action="append", default=[], help="Library search dir passed as -L to every compile (repeatable; e.g. generated Windows import libs)")
     parser.add_argument("--check-only", action="store_true",
                         help="Only run `agc check` on each test (frontend, any --target); nothing is linked or run")
+    parser.add_argument("--sanitize", type=str, default="",
+                        help="Enable sanitizers for all tests (e.g. 'address', 'leak', 'address,leak')")
     parser.add_argument("--compare", type=str, default="", help="Compare run time metrics with a baseline file")
     parser.add_argument("--skip-sandbox-net", action="store_true",
                         default=os.environ.get("SILVER_SKIP_SANDBOX_NET", "") not in ("", "0"),
@@ -837,11 +851,13 @@ def main():
                 skip_reason = CROSS_ARCH_SKIP[name]
             elif args.skip_sandbox_net and name in SANDBOX_NET_SKIP:
                 skip_reason = SANDBOX_NET_SKIP[name]
+            elif args.sanitize and name in SANITIZE_SKIP:
+                skip_reason = SANITIZE_SKIP[name]
 
             if skip_reason:
                 res = TestResult(name, "SKIP", skip_reason)
             elif args.check_only:
-                res = check_single_test(test_path, agc_bin, services, target, args.compile_timeout)
+                res = check_single_test(test_path, agc_bin, services, target, args.compile_timeout, sanitize=args.sanitize)
             else:
                 res = run_single_test(
                     test_path,
@@ -854,6 +870,7 @@ def main():
                     runner=runner,
                     libdirs=libdirs,
                     compile_timeout_secs=args.compile_timeout,
+                    sanitize=args.sanitize,
                 )
 
             with results_lock:

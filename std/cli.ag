@@ -473,6 +473,35 @@ impl CliParser {
                 continue;
             }
             i64 alias_index = self.find_alias(argument.to_str());
+            if (alias_index < 0 && argument.starts_with("-") && !argument.starts_with("--")) {
+                Optional<[String, String]> alias_split = argument.split_once("=");
+                if (alias_split.is_some()) {
+                    [String, String] pair = alias_split.unwrap();
+                    i64 eq_alias = self.find_alias(pair[0].to_str());
+                    if (eq_alias >= 0) {
+                        CliOptionSpec* alias_spec = self.options.get_ptr(eq_alias);
+                        if (alias_spec.kind == CliValueKind.Flag) {
+                            String bad = argument.clone();
+                            pair[0].drop();
+                            pair[1].drop();
+                            return Result<CliMatches, CliError>.Err(CliError.UnexpectedValue(move bad));
+                        }
+                        if (!self.can_add(&matches, eq_alias)) {
+                            String bad = argument.clone();
+                            pair[0].drop();
+                            pair[1].drop();
+                            return Result<CliMatches, CliError>.Err(CliError.RepeatedOption(move bad));
+                        }
+                        matches.options.push(cli_option_value(alias_spec.name.to_str(), pair[1].to_str(), true));
+                        pair[0].drop();
+                        pair[1].drop();
+                        i = i + 1;
+                        continue;
+                    }
+                    pair[0].drop();
+                    pair[1].drop();
+                }
+            }
             if (alias_index >= 0) {
                 CliOptionSpec* alias_spec = self.options.get_ptr(alias_index);
                 if (!self.can_add(&matches, alias_index)) {

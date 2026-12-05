@@ -674,6 +674,9 @@ extern "C" f64 c_pow(f64 base, f64 exp);
 
 #[volatile]           // never dead-code-eliminated (globaldce root)
 i32 runtime_shim() { return 0; }
+
+#[no_sanitize("address")] // skip AddressSanitizer instrumentation on this function
+i32 low_level_helper() { return 0; }
 ```
 
 `#[volatile]` on a top-level function or global keeps the item alive even
@@ -690,7 +693,8 @@ type qualifier, which makes loads/stores LLVM-volatile.
 Platform and build configuration gate through one key space:
 
 - Derived: `debug`/`release` (opt level), `arch.<arch>` / `os.<os>`
-  (target triple or host), `cpu.<feature>` (native x86_64 probe only).
+  (target triple or host), `cpu.<feature>` (native x86_64 probe only),
+  `sanitize.address` / `sanitize.leak` (`-fsanitize`).
 - Custom: `--cfg "key=val,..."` (repeatable, AND-composed).
 
 ```silver

@@ -273,6 +273,7 @@ DiagnosticBag check_snapshot_with_unsafety(SyntaxTree* source, Vec<SyntaxTree*>*
     // Expression checking chooses each launch's overload, which the borrow
     // and Send checks then judge.
     AstPool expressions = AstPool.new();
+    expressions.force_sanitizer_check = true;
     bool typed = false;
     if (diagnostics.is_empty()) {
         typecheck_expressions_scoped(&expressions, &symbols, &scratch.tree, cfg, &diagnostics, 1);
@@ -290,6 +291,7 @@ DiagnosticBag check_snapshot_with_unsafety(SyntaxTree* source, Vec<SyntaxTree*>*
         LintConfig lint = lint_config_default();
         check_lints_for_file(&scratch.tree, cfg, 1, &diagnostics, &lint);
         diagnostic_append_local(&diagnostics, &unsafe_diagnostics);
+        diagnostic_append_local(&diagnostics, &expressions.sanitizer_diagnostics);
     }
     DiagnosticBag local = DiagnosticBag.new();
     diagnostic_append_local(&local, &diagnostics);

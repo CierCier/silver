@@ -69,6 +69,7 @@ extern "C" {
 
 if (@cfg(os.linux)) {
 /// Return the caller's frame pointer so it remains valid after this helper returns.
+#[no_sanitize("address")]
 i64 bt_read_rbp() {
     if (@cfg(arch.aarch64)) {
         return asm("ldr x0, [x29]", [], []);
@@ -432,6 +433,7 @@ void bt_line_lookup(i64 fn_addr, i64 ret_addr, u8** out_file, i64* out_line) {
 
 /// Print the spilled arguments of the function whose frame pointer is
 /// `callee_rbp` (frame base = rbp) and whose start address is `fn_addr`.
+#[no_sanitize("address")]
 void bt_print_args(i64 fd, i64 callee_rbp, i64 fn_addr) {
     i64 i = 0;
     while (i < __silver_bt_args_count) {
@@ -482,6 +484,7 @@ if (@cfg(os.linux)) {
 /// the established frame pointer the args table needs.
 /// `skip` frames are omitted from the top (the walker's own frame and the
 /// abort/assert frame that invoked it).
+#[no_sanitize("address")]
 void silver_print_backtrace(i64 skip) {
     i64 fd = 2;
     bt_write_cstr(fd, (u8*)"backtrace:

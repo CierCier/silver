@@ -1,0 +1,18 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: double-free
+// stderr: previously freed at
+// stderr: fix:
+
+import std.mem.alloc;
+
+void release(i32* p) {
+    free(p);
+}
+
+void main() {
+    i32* p = alloc<i32>(2);
+    release(p);
+    release(p);
+}

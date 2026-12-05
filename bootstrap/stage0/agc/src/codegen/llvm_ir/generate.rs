@@ -14,7 +14,7 @@ use inkwell::values::{ArrayValue, AsValueRef, BasicValue};
 use llvm_sys::prelude::LLVMValueRef;
 use llvm_sys::transforms::pass_builder::LLVMRunPasses;
 
-use crate::attributes::{function_link_module, function_link_name};
+use crate::attributes::{function_has_no_sanitize, function_link_module, function_link_name};
 use crate::codegen::bt_tables::{
     BT_ARGS, BT_ARGS_COUNT, BT_LINES, BT_LINES_COUNT, BT_SECTION, BtTables,
 };
@@ -98,9 +98,10 @@ pub(crate) fn run_module_optimization_passes(
     module: &Module<'_>,
     machine: &TargetMachine,
     opt_level: Option<&str>,
+    sanitize_address: bool,
 ) -> CodegenResult<()> {
     let level = opt_level.unwrap_or("0");
-    if level == "0" {
+    if level == "0" && !sanitize_address {
         return Ok(());
     }
     // A lightweight pipeline: sroa, instcombine, reassociate, gvn, simplifycfg.
@@ -113,16 +114,21 @@ pub(crate) fn run_module_optimization_passes(
     // *verification* (a sanity check). LLVM 22 falsely trips it on `nuw` GEPs
     // from struct field access, erroring "did not reach a fixpoint"; the pass
     // itself terminates correctly, so the check is safe to disable.
-    let pipeline = if matches!(level, "3" | "s" | "z" | "fast") {
-        CString::new(
-            "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,instcombine<no-verify-fixpoint>",
-        )
+    let pipeline_str = if level == "0" {
+        "asan"
+    } else if matches!(level, "3" | "s" | "z" | "fast") {
+        if sanitize_address {
+            "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,instcombine<no-verify-fixpoint>,asan"
+        } else {
+            "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,instcombine<no-verify-fixpoint>"
+        }
+    } else if sanitize_address {
+        "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,asan"
     } else {
-        CString::new(
-            "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg",
-        )
-    }
-    .expect("pipeline CString should not contain null bytes");
+        "always-inline,sroa,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg"
+    };
+    let pipeline = CString::new(pipeline_str)
+        .expect("pipeline CString should not contain null bytes");
 
     let options = PassBuilderOptions::create();
     unsafe {
@@ -589,6 +595,97 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         count.set_linkage(inkwell::module::Linkage::LinkOnceODR);
     }
 
+    /// Emits `i32 @__silver_invoke_main()` when the module defines
+    /// `__silver_main` under `-fsanitize`, coercing `void`/`i32`/`i64`
+    /// returns cleanly to `i32`. Also emits C `main` if `std.sys.entry` was
+    /// not imported.
+    pub(crate) fn emit_sanitize_entry_thunk(&mut self) {
+        if !self.sanitize.any() {
+            return;
+        }
+        let Some(user_main) = self.module.get_function("__silver_main") else {
+            return;
+        };
+        if user_main.count_basic_blocks() == 0 {
+            return;
+        }
+        let i32_ty = self.context.i32_type();
+        let thunk_ty = i32_ty.fn_type(&[], false);
+        let invoke_fn = self
+            .module
+            .get_function("__silver_invoke_main")
+            .unwrap_or_else(|| self.module.add_function("__silver_invoke_main", thunk_ty, None));
+        if invoke_fn.count_basic_blocks() == 0 {
+            let bb = self.context.append_basic_block(invoke_fn, "entry");
+            self.builder.position_at_end(bb);
+            let call = self
+                .builder
+                .build_call(user_main, &[], "rc")
+                .expect("build_call to __silver_main should succeed");
+            let ret_val = match call.try_as_basic_value().basic() {
+                None => i32_ty.const_zero(),
+                Some(val) => {
+                    if val.is_int_value() {
+                        let iv = val.into_int_value();
+                        if iv.get_type().get_bit_width() != 32 {
+                            self.builder
+                                .build_int_cast(iv, i32_ty, "rc32")
+                                .expect("int cast for __silver_main return")
+                        } else {
+                            iv
+                        }
+                    } else {
+                        i32_ty.const_zero()
+                    }
+                }
+            };
+            let _ = self.builder.build_return(Some(&ret_val));
+        }
+        if self.module.get_function("main").is_none() {
+            let crt_main = self.module.add_function("main", thunk_ty, None);
+            let mbb = self.context.append_basic_block(crt_main, "entry");
+            self.builder.position_at_end(mbb);
+            let call = self
+                .builder
+                .build_call(invoke_fn, &[], "rc")
+                .expect("build_call to __silver_invoke_main should succeed");
+            let rc = call
+                .try_as_basic_value()
+                .basic()
+                .map(|v| v.into_int_value())
+                .unwrap_or_else(|| i32_ty.const_zero());
+            let _ = self.builder.build_return(Some(&rc));
+        }
+    }
+
+    /// Attaches `"frame-pointer"="all"` and `sanitize_address` to every
+    /// defined non-exempt function in the module before the ASAN pass runs.
+    pub(crate) fn apply_sanitize_attributes(&self) {
+        if !self.sanitize.any() {
+            return;
+        }
+        let fp_attr = self.context.create_string_attribute("frame-pointer", "all");
+        let asan_kind = Attribute::get_named_enum_kind_id("sanitize_address");
+        let asan_attr = self.context.create_enum_attribute(asan_kind, 0);
+        for function in self.module.get_functions() {
+            if function.count_basic_blocks() == 0 {
+                continue;
+            }
+            let name = function.get_name().to_string_lossy();
+            if name == "_start" {
+                continue;
+            }
+            function.add_attribute(AttributeLoc::Function, fp_attr);
+            if self.sanitize.address
+                && name != "main"
+                && name != "__silver_invoke_main"
+                && !self.no_sanitize_fns.contains(name.as_ref())
+            {
+                function.add_attribute(AttributeLoc::Function, asan_attr);
+            }
+        }
+    }
+
     pub(crate) fn eliminate_dead_functions(
         &mut self,
         machine: &inkwell::targets::TargetMachine,
@@ -596,7 +693,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let has_main = self
             .module
             .get_function("main")
-            .is_some_and(|f| f.count_basic_blocks() > 0);
+            .is_some_and(|f| f.count_basic_blocks() > 0)
+            || self
+                .module
+                .get_function("__silver_main")
+                .is_some_and(|f| f.count_basic_blocks() > 0);
         if !has_main {
             return Ok(());
         }
@@ -742,15 +843,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let keep_item = attributes.iter().any(|attr| attr.name.name == "volatile");
         let link_name = function_link_name(attributes);
-        let symbol_name = self.free_function_symbol_name(
-            &func.name.name,
-            &Self::free_signature_from_ast(
-                &func.parameters,
-                func.return_type.as_ref(),
-                func.is_variadic,
-            ),
-        );
+        let symbol_name = if link_name.is_none() && self.sanitize.any() && func.name.name == "main" {
+            "__silver_main".to_string()
+        } else {
+            self.free_function_symbol_name(
+                &func.name.name,
+                &Self::free_signature_from_ast(
+                    &func.parameters,
+                    func.return_type.as_ref(),
+                    func.is_variadic,
+                ),
+            )
+        };
         let llvm_name = link_name.unwrap_or(&symbol_name);
+        if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
+            self.no_sanitize_fns.insert(llvm_name.to_string());
+        }
 
         self.register_source_function_symbol(&func.name.name, &symbol_name);
 
@@ -883,14 +991,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let link_name = function_link_name(attributes);
-        let symbol_name = self.free_function_symbol_name(
-            &func.name.name,
-            &Self::free_signature_from_ast(
-                &func.parameters,
-                func.return_type.as_ref(),
-                func.is_variadic,
-            ),
-        );
+        let symbol_name = if link_name.is_none() && self.sanitize.any() && func.name.name == "main" {
+            "__silver_main".to_string()
+        } else {
+            self.free_function_symbol_name(
+                &func.name.name,
+                &Self::free_signature_from_ast(
+                    &func.parameters,
+                    func.return_type.as_ref(),
+                    func.is_variadic,
+                ),
+            )
+        };
         let llvm_name = link_name.unwrap_or(&symbol_name);
 
         let Some(function) = self.module.get_function(llvm_name) else {
@@ -1079,7 +1191,14 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                     function_item.return_type.as_ref(),
                     function_item.is_variadic,
                 );
-                let symbol_name = self.free_function_symbol_name(&function_item.name.name, &sig);
+                let link_name = function_link_name(&item.attributes);
+                let symbol_name = if let Some(ln) = link_name {
+                    ln.to_string()
+                } else if self.sanitize.any() && function_item.name.name == "main" {
+                    "__silver_main".to_string()
+                } else {
+                    self.free_function_symbol_name(&function_item.name.name, &sig)
+                };
                 if self.module.get_function(&symbol_name).is_some() {
                     continue;
                 }

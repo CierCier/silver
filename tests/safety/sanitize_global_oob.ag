@@ -1,0 +1,16 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: global-buffer-overflow
+// stderr: Silver Sanitizer Review
+// stderr: fix:
+
+i32[4] G_BUF = [10, 20, 30, 40];
+
+i32 read_at(i32* p, i64 idx) {
+    return p[idx];
+}
+
+void main() {
+    i32 x = read_at(&G_BUF[0], 6);
+}

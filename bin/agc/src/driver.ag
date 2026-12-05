@@ -14,6 +14,7 @@ import frontend.artifacts;
 import native_backend;
 import workspace;
 import frontend.ownership;
+import frontend.sanitizer;
 import frontend.send;
 import frontend.serialize;
 import frontend.unsafety;
@@ -453,6 +454,9 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
                 Vec<UnsafeBoundary> boundaries = Vec<UnsafeBoundary>.new();
                 unsafety_report(&check_pool, &symbols.types, &symbols, 1, lint_config.unsafe_operations,
                                 &diagnostics, &boundaries);
+                while (check_pool.sanitizer_diagnostics.items.len() > 0) {
+                    diagnostics.items.push(check_pool.sanitizer_diagnostics.items.take(0));
+                }
                 lint_config_apply_errors(lint_config, &diagnostics);
                 profiler_end_phase("safety");
             }
@@ -539,7 +543,25 @@ void collect_workspace_check_options(Vec<String>* arguments, CfgSet* cfg, Vec<St
 
 /// Runs `agc check` over every target of a workspace plan.
 i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan) {
+    SanitizerConfig sanitizer = sanitizer_config_none();
+    String san_err = String.new();
+    if (plan.sanitize.len() > 0 && !sanitizer_parse_list(&sanitizer, plan.sanitize.to_str(), true, &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    if (!sanitizer_parse_arguments(arguments, &sanitizer, &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    san_err.drop();
     CfgSet cfg = linux_defaults();
+    sanitizer_apply_cfg(&sanitizer, &cfg);
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     collect_workspace_check_options(arguments, &cfg, &include_dirs, plan, &lint_config);
@@ -570,11 +592,30 @@ i32 run_workspace_native(Vec<String>* arguments, WorkspacePlan* plan, CliMatches
         }
     }
 
+    // Prepend manifest `sanitize` before CLI arguments so explicit CLI flags
+    // (such as `-fno-sanitize=address`) override manifest defaults.
+    Vec<String> effective_args = Vec<String>.new();
+    if (plan.sanitize.len() > 0 && arguments.len() > 0) {
+        effective_args.push(arguments.get_ptr(0).clone());
+        String flag = String.from_str("-fsanitize=");
+        flag.push_str(plan.sanitize.to_str());
+        effective_args.push(move flag);
+        i64 ai = 1;
+        while (ai < arguments.len()) {
+            effective_args.push(arguments.get_ptr(ai).clone());
+            ai += 1;
+        }
+    }
+    Vec<String>* build_args = arguments;
+    if (effective_args.len() > 0) {
+        build_args = &effective_args;
+    }
     Vec<String> workspace_roots = Vec<String>.new();
     workspace_collect_roots(plan, &workspace_roots);
     i32 native_result = 0;
-    bool native_handled = native_backend_try(arguments, cli, plan.entry.to_str(), plan.target_name.to_str(), &workspace_roots, false, &native_result);
+    bool native_handled = native_backend_try(build_args, cli, plan.entry.to_str(), plan.target_name.to_str(), &workspace_roots, false, &native_result);
     workspace_roots.drop();
+    effective_args.drop();
     if (native_handled) {
         return native_result;
     }
@@ -1116,6 +1157,17 @@ i32 run_frontend() {
         return 2;
     }
     CfgSet cfg = linux_defaults();
+    SanitizerConfig sanitizer = sanitizer_config_none();
+    String san_err = String.new();
+    if (!sanitizer_parse_arguments(&arguments, &sanitizer, &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    san_err.drop();
+    sanitizer_apply_cfg(&sanitizer, &cfg);
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     i64 option = 1;

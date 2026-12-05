@@ -1,0 +1,5 @@
+// safety: compile-fail
+// flags: --static -fsanitize=address
+// error: -fsanitize cannot be combined with --static
+
+void main() {}
