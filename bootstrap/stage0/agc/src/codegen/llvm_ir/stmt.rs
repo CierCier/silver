@@ -1357,6 +1357,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     CodegenError::new(format!("failed match float compare: {e}"))
                                 })?
                         }
+                        (BasicValueEnum::PointerValue(_), ast::Literal::String(s)) => {
+                            // String patterns compare via strcmp == 0.
+                            let rhs = BasicValueEnum::PointerValue(self.intern_string_literal(s)?);
+                            let cmp = self.emit_strcmp_comparison(
+                                scrutinee,
+                                &ast::BinaryOperator::Equal,
+                                rhs,
+                                &arm.pattern.span,
+                            )?;
+                            cmp.into_int_value()
+                        }
+                        (BasicValueEnum::StructValue(_), ast::Literal::String(s)) => self
+                            .emit_match_str_eq(
+                                expression,
+                                scrutinee,
+                                &scrutinee_addr,
+                                s,
+                                arm.pattern.span,
+                            )?,
                         _ => {
                             return Err(CodegenError::with_span(
                                 "unsupported match literal for scrutinee type",

@@ -45,10 +45,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // temporary, exactly as a plain read would: resolving its place
         // evaluates the call once, and keeping that place lets the arm
         // release the field so the temporary does not drop it again.
-        let rvalue_field = moves && Self::is_rvalue_field_place(expression);
+        // A `Slice<u8>` / `String` scrutinee compared against string patterns
+        // is read in place by each arm's `__eq(&self, str)` call.
+        let str_eq = arms.iter().any(|arm| {
+            matches!(&arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_)))
+        }) && self.resolve_argument_type(expression).is_some_and(|ty| {
+            matches!(ty.kind.as_ref(), ast::TypeKind::Slice(_) | ast::TypeKind::Named(_))
+        });
+        let needs_place = moves || str_eq;
+        let rvalue_field = needs_place && Self::is_rvalue_field_place(expression);
         let place = if rvalue_field {
             Some(self.resolve_lvalue_place(expression)?)
-        } else if moves && Self::is_named_place(expression) {
+        } else if needs_place && Self::is_named_place(expression) {
             self.resolve_lvalue_place(expression).ok()
         } else {
             None
@@ -73,6 +81,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             expression.kind.as_ref(),
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
         );
+        if str_eq {
+            let owned = !dereference && self.type_needs_drop_glue(&scrutinee_ty, &mut Vec::new())?;
+            let (ptr, state) = if owned {
+                self.spill_owned_value(value, &scrutinee_ty, expression.span)?
+            } else {
+                let function = self.insertion_function()?;
+                let ptr = self.create_entry_alloca(function, "match.scrut.str", value.get_type())?;
+                self.store_value(ptr, value).map_err(|e| {
+                    CodegenError::with_span(format!("store match scrutinee: {e}"), expression.span)
+                })?;
+                (ptr, None)
+            };
+            return Ok((value, Some((ptr, scrutinee_ty, state)), None));
+        }
         let temp_state = if !dereference
             && !Self::is_named_place(expression)
             && !Self::is_rvalue_field_place(expression)
@@ -83,6 +105,45 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             None
         };
         Ok((value, None, temp_state))
+    }
+
+    /// Tests `scrutinee == "text"` through the scrutinee type's
+    /// `__eq(&self, str)`, reading the place `emit_match_scrutinee` kept so
+    /// the scrutinee expression is evaluated once for all arms.
+    pub(crate) fn emit_match_str_eq(
+        &mut self,
+        expression: &ast::Expression,
+        scrutinee: BasicValueEnum<'ctx>,
+        scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        text: &str,
+        span: Span,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let Some((ptr, ty, state)) = scrutinee_addr else {
+            return Err(CodegenError::with_span("string pattern has no scrutinee place", span));
+        };
+        let place = super::reference::ResolvedPlace {
+            ptr: *ptr,
+            ty: ty.clone(),
+            state: *state,
+            raw: state.is_none(),
+        };
+        let literal = ast::Expression {
+            kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(text.to_string()))),
+            span,
+            ty: Default::default(),
+        };
+        let method = ast::Identifier { name: "__eq".to_string(), span };
+        match self.emit_method_call_with_values(
+            expression,
+            &method,
+            std::slice::from_ref(&literal),
+            false,
+            &span,
+            Some((place, scrutinee)),
+        )? {
+            Some(BasicValueEnum::IntValue(cond)) => Ok(cond),
+            _ => Err(CodegenError::with_span("string pattern `__eq` must return bool", span)),
+        }
     }
 
     pub(crate) fn release_match_scrutinee_ownership(
@@ -3505,6 +3566,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             )?;
                             cmp.into_int_value()
                         }
+                        (BasicValueEnum::StructValue(_), ast::Literal::String(s)) => self
+                            .emit_match_str_eq(
+                                expression,
+                                scrutinee,
+                                &scrutinee_addr,
+                                s,
+                                arm.pattern.span,
+                            )?,
                         _ => {
                             return Err(CodegenError::with_span(
                                 "unsupported match literal for scrutinee type",

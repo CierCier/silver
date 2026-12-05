@@ -4012,6 +4012,22 @@ bool typecheck_impl_fits_receiver_args(SyntaxNode* root, TypeTable* types,
     return fits;
 }
 
+/// Whether non-enum type `scrutinee` has `__eq(&self, str) -> bool`, which a
+/// string-literal `match` pattern `literal_id` calls (as `scrutinee == "..."`
+/// does). The literal is queued as the call's one argument so overloads
+/// resolve against its `str` type.
+bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
+                            u32 scrutinee, u32 literal_id) {
+    u32 args_start = (u32)pool.args.len();
+    pool.args.push((u32)1);
+    pool.args.push(literal_id);
+    u32 result = typecheck_method_return_type_for_call(pool, root, types, scrutinee,
+        "__eq", 2, args_start, false);
+    u32 parameter = typecheck_method_parameter_type_for_call(pool, root, types, scrutinee,
+        "__eq", 2, args_start, false, 1, (bool*)0);
+    return result == TYPE_BOOL && types.resolve_subst(parameter) == TYPE_STR;
+}
+
 /// Returns the return type of the best-fitting `method_name` among impls of
 /// `owner_name` at `receiver_depth`, and its argument score in `*out_score`.
 /// With `check_args`, impls whose target type arguments do not fit the
@@ -4882,8 +4898,14 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 scrut_enum = types.names.get(scrut_entry.name_id);
             }
         }
+        // A named type that is not an enum (`Slice<u8>`, `String`) matches
+        // literal patterns through its `__eq`, not by variant.
+        bool scrut_non_enum = strlen(scrut_enum) > 0
+            && find_enum_item(root, scrut_enum) == (SyntaxNode*)0;
         u32 result_type = TYPE_UNKNOWN;
         bool has_wildcard = false;
+        bool has_string_pattern = false;
+        bool has_unguarded_catch_all = false;
         Vec<i64> covered = Vec<i64>.new();
         i64 arm_index = 0;
         while (arm_index < (i64)expr.aux) {
@@ -4961,12 +4983,29 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 u32 binding_name = pool.arm_bindings.get((i64)arm.bindings_start);
                 arm_env.insert(binding_name, scrut_type);
                 has_wildcard = true;
+                if (arm.guard_id == 0) { has_unguarded_catch_all = true; }
             } else if (arm.pattern == MatchPatternKind.Wildcard) {
                 has_wildcard = true;
+                if (arm.guard_id == 0) { has_unguarded_catch_all = true; }
             } else if (arm.pattern == MatchPatternKind.Literal) {
-                if (strlen(scrut_enum) > 0) {
+                bool string_pattern = arm.literal_id != 0
+                    && pool.get_expr(arm.literal_id).inferred_type == TYPE_STR;
+                if (string_pattern) { has_string_pattern = true; }
+                if (strlen(scrut_enum) > 0 && !scrut_non_enum) {
                     String message = String.from_str("type mismatch: literal pattern on enum scrutinee");
                     diagnostics.error(arm.span, move message);
+                    *ok = false;
+                } else if (scrut_non_enum) {
+                    if (!string_pattern) {
+                        diagnostics.error(arm.span, literal_pattern_type_mismatch(types.type_name(scrut_type)));
+                        *ok = false;
+                    } else if (!typecheck_match_str_eq(pool, root, types, scrut_type, arm.literal_id)) {
+                        diagnostics.error(arm.span, string_pattern_type_mismatch(types.type_name(scrut_type)));
+                        *ok = false;
+                    }
+                } else if (string_pattern && !typecheck_type_is_unresolved(types, scrut_type, 0)
+                           && types.resolve_subst(scrut_type) != TYPE_STR) {
+                    diagnostics.error(arm.span, string_pattern_type_mismatch(types.type_name(scrut_type)));
                     *ok = false;
                 } else {
                     typecheck_pattern_range(pool, symbols, types, arm.literal_id, scrut_type,
@@ -5030,6 +5069,10 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 diagnostics.error(expr.span, move message);
                 *ok = false;
             }
+        }
+        if (has_string_pattern && !has_unguarded_catch_all) {
+            diagnostics.error(expr.span, non_exhaustive_string_match());
+            *ok = false;
         }
         covered.drop();
         inferred = result_type;

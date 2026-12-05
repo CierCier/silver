@@ -3608,8 +3608,15 @@ impl TypeChecker {
                 // The shared value keeps owning a locked scrutinee's payload.
                 let locked = reads_locked_value(expression);
 
+                // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
+                // `String`) matches string-literal patterns through that
+                // overload, like a `str` value.
+                let str_eq_scrutinee = self.has_str_eq_overload(&scrutinee_ty, expression.span);
+
                 // Enum dispatch: scrutinee is a named enum type.
-                if let Type::Named { path, .. } = &scrutinee_ty {
+                if let Type::Named { path, .. } = &scrutinee_ty
+                    && !str_eq_scrutinee
+                {
                     if path.len() == 1 && self.enum_defs.contains_key(&path[0]) {
                         let enum_name = path[0].clone();
                         // For a generic enum like `Box2<i32>`, map the enum's
@@ -3801,8 +3808,13 @@ impl TypeChecker {
                         }
                         Type::Unknown
                     }
-                } else if let Type::Primitive(prim) = &scrutinee_ty
-                    && matches!(
+                } else if let Some(prim) = if str_eq_scrutinee {
+                    Some(&ast::PrimitiveType::Str)
+                } else if let Type::Primitive(prim) = &scrutinee_ty {
+                    Some(prim)
+                } else {
+                    None
+                } && matches!(
                         prim,
                         ast::PrimitiveType::I8
                             | ast::PrimitiveType::I16
@@ -8658,6 +8670,26 @@ impl TypeChecker {
             return (left_ty, right_ty);
         }
         (self.check_expr(left, expected), self.check_expr(right, expected))
+    }
+
+    /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`
+    /// overload lets `match` compare it against string-literal patterns.
+    fn has_str_eq_overload(&mut self, ty: &Type, span: Span) -> bool {
+        let candidate = match ty {
+            Type::Slice { .. } => true,
+            Type::Named { path, .. } => !(path.len() == 1 && self.enum_defs.contains_key(&path[0])),
+            _ => false,
+        };
+        candidate
+            && self.resolve_method_overload_types(
+                ty,
+                "__eq",
+                &[Type::Primitive(ast::PrimitiveType::Str)],
+                None,
+                MethodCallStyle::Instance,
+                None,
+                span,
+            ) == Some(Type::Primitive(ast::PrimitiveType::Bool))
     }
 
     fn resolve_operator_overload(

@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: string literal pattern cannot match type Plain
+//
+// A string-literal pattern calls the scrutinee type's `__eq(&self, str)`;
+// a struct without it cannot be matched against one.
+struct Plain {
+    i64 value;
+}
+
+i32 main() {
+    Plain p = { .value = 1 };
+    return match p {
+        "one" : 1,
+        _ : 0,
+    };
+}
