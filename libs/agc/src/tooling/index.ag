@@ -545,6 +545,8 @@ void ide_add_bindings(IdeIndex* index, Vec<Binding>* bindings, Span function,
         SyntaxNode* visibility = binding_visibility_scope(binding);
         Span scope = visibility == (SyntaxNode*)0 ? function : visibility.span;
         if (binding.kind == BindingKind.Parameter) { scope = function; }
+        // An `if let` pattern sits before its then block; its scope runs from the name.
+        if (binding.kind == BindingKind.IfLet) { scope.start = binding.span.start; }
         if (binding.kind == BindingKind.MatchBinding && !ide_match_binding_scope(binding, &scope)) { i += 1; continue; }
         bool counter = false;
         SyntaxNode* parameters = binding.name_node.parent;

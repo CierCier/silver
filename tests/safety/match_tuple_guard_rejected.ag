@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: a match arm with a tuple pattern cannot have a guard
+//
+// The guard runs before the arm body, which is where the tuple's bindings
+// are created, so `a` would not exist yet.
+import std.optional;
+
+i32 main() {
+    Optional<[i32, i32]> pair = Optional<[i32, i32]>.Some([1, 2]);
+    i32 out = 0;
+    match pair {
+        Some([a, b]), a > 0: { out = b; },
+        _: {},
+    };
+    return out;
+}

@@ -3961,6 +3961,72 @@ impl TypeChecker {
                     } else {
                         Type::Never
                     }
+                } else if matches!(scrutinee_ty, Type::Tuple(_)) {
+                    // A tuple scrutinee takes bindings and `_` only. A `[a, b]`
+                    // arm pattern is a hidden binding of the whole tuple that
+                    // the arm destructures, so an owning tuple would be copied.
+                    if self.type_has_drop_impl(&scrutinee_ty.to_ast()) {
+                        self.error(
+                            format!(
+                                "cannot match on tuple `{}` by value: it owns data that would be duplicated; destructure it with `let [a, b] = move tuple;`",
+                                scrutinee_ty
+                            ),
+                            expression.span,
+                        );
+                    }
+                    let mut arm_types: Vec<Type> = Vec::new();
+                    for (arm_index, arm) in arms.iter().enumerate() {
+                        self.push_scope();
+                        match &arm.pattern.kind {
+                            ast::PatternKind::Wildcard => {}
+                            ast::PatternKind::Identifier(ident) => {
+                                self.bind(&ident.name, scrutinee_ty.clone(), false, ident.span);
+                            }
+                            _ => {
+                                self.error(
+                                    format!(
+                                        "unsupported pattern in match on tuple `{}`; expected `[a, b]`, a binding, or '_'",
+                                        scrutinee_ty
+                                    ),
+                                    arm.pattern.span,
+                                );
+                            }
+                        }
+                        if let Some(guard) = &arm.guard {
+                            self.check_expr(guard, Some(&Type::Primitive(ast::PrimitiveType::Bool)));
+                        }
+                        let arm_expected = if arm_index == 0 {
+                            expected
+                        } else {
+                            arm_types.iter().find(|t| **t != Type::Never).or(expected)
+                        };
+                        arm_types.push(self.check_expr(&arm.body, arm_expected));
+                        self.pop_scope();
+                    }
+                    let non_never: Vec<&Type> =
+                        arm_types.iter().filter(|t| **t != Type::Never).collect();
+                    if let Some(first) = non_never.first() {
+                        let unified = (*first).clone();
+                        for (i, other) in arm_types.iter().enumerate().skip(1) {
+                            if other != &Type::Never
+                                && &unified != other
+                                && !Self::void_compatible(&unified, other)
+                            {
+                                self.error(
+                                    format!(
+                                        "match arm {} has type {}, expected {}",
+                                        i + 1,
+                                        other,
+                                        unified
+                                    ),
+                                    arms[i].span,
+                                );
+                            }
+                        }
+                        unified
+                    } else {
+                        Type::Never
+                    }
                 } else {
                     self.error(
                         "match expression requires an enum type or a primitive int/float/bool/char/str value".to_string(),

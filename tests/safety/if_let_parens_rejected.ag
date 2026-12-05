@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: `if (let ...)` is not supported
+//
+// `if let` takes its pattern and scrutinee without parentheses: the scrutinee
+// runs from `=` to the first block, as in `match` and `for ... in`.
+import std.optional;
+
+i32 main() {
+    Optional<i32> opt = Optional<i32>.Some(1);
+    if (let Some(x) = opt) {
+        return x;
+    }
+    return 0;
+}

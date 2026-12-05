@@ -466,6 +466,10 @@ pub fn use_of_moved_field(place: &str) -> String {
 }
 
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
+    // A `[a, b]` pattern binds the tuple payload to a hidden name.
+    if name.starts_with("__match_tuple_") {
+        return "cannot move the elements of a tuple payload out of the matched enum: it still owns them; write `move [a, b]` to take them".to_string();
+    }
     format!(
         "cannot move payloads out of '{name}': it borrows a payload the matched enum still owns; bind it with 'move {name}' to take it"
     )

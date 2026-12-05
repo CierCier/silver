@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: `move` cannot appear inside a tuple pattern
+// error: write `move [a, b]`
+//
+// Ownership moves with the whole tuple payload, so `move` goes before the
+// bracket. A per-element `move` would look like it takes one element.
+import std.optional;
+import std.string;
+
+i32 main() {
+    String source = String.from_str("a=b");
+    Optional<[String, String]> parts = source.split_once("=");
+    match parts {
+        Some([move a, move b]): { a.drop(); b.drop(); },
+        None: {},
+    };
+    source.drop();
+    return 0;
+}

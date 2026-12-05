@@ -475,10 +475,55 @@ str move_in_guarded_match_arm() {
     return "cannot move out of payload in a match arm with a guard";
 }
 
+/// Diagnostic text: "`move` cannot appear inside a tuple pattern; write
+/// `move [a, b]` to move the whole tuple". Returns static text.
+str tuple_pattern_inner_move() {
+    return "`move` cannot appear inside a tuple pattern; write `move [a, b]` to move the whole tuple";
+}
+
+/// Diagnostic text for a guard on a tuple-destructuring match arm. Returns
+/// static text.
+str tuple_pattern_guard() {
+    return "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings exist; destructure with `let [a, b] = ...;` in the arm body instead";
+}
+
+/// Diagnostic text for a top-level `move [...]` match pattern. Returns static
+/// text.
+str tuple_pattern_top_level_move() {
+    return "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`";
+}
+
+/// Diagnostic text for the parenthesized `if (let ...)` form. Returns static
+/// text.
+str if_let_parenthesized() {
+    return "`if (let ...)` is not supported; write `if let Pattern = expression { ... }` without parentheses";
+}
+
+/// Diagnostic text for a guard on an `if let` pattern. Returns static text.
+str if_let_guard() {
+    return "`if let` does not support guards; use `match`, or nest an `if` in the body";
+}
+
+/// Diagnostic text for a malformed `if let`. Returns static text.
+str if_let_malformed() {
+    return "expected `if let Pattern = expression { ... }`";
+}
+
 /// Diagnostic text: "cannot move payloads out of '{}': it borrows a payload
-/// the matched enum still owns; bind it with 'move {}' to take it". Returns
-/// an owned string.
+/// the matched enum still owns; bind it with 'move {}' to take it". Names
+/// the hidden binding of a `[a, b]` pattern as a tuple payload. Returns an
+/// owned string.
 String cannot_move_out_of_borrowed_payload(str name) {
+    str hidden_prefix = "__match_tuple_";
+    bool hidden = strlen(name) >= strlen(hidden_prefix);
+    i64 index = 0;
+    while (hidden && index < strlen(hidden_prefix)) {
+        if (name[index] != hidden_prefix[index]) { hidden = false; }
+        index += 1;
+    }
+    if (hidden) {
+        return String.from_str("cannot move the elements of a tuple payload out of the matched enum: it still owns them; write `move [a, b]` to take them");
+    }
     return @format(
         "cannot move payloads out of '{}': it borrows a payload the matched enum still owns; bind it with 'move {}' to take it",
         name,
