@@ -1342,8 +1342,10 @@ impl Iterator<RangeIter> for RangeIter {
 
 Every standard-library iterator implements `IntoIterator` (returning `self`),
 so `for` loops accept iterator expressions directly (such as
-`text.split_slices(" ")` or `text.split_whitespace()`). User-defined iterators
-must implement `IntoIterator` returning `self` to be used in `for ... in` loops:
+`text.split_slices(" ")` or `text.split_whitespace()`). Using a type in
+`for ... in` requires an `IntoIterator` implementation (whose `into_iter`
+returns its `IntoIter` associated type — either `Self` or another iterator
+type). For example, `RangeIter` can return `self`:
 
 ```silver
 impl IntoIterator for RangeIter {

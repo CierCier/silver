@@ -606,10 +606,12 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
             llvm_emit_drops_above(ctx, then_drop_mark);
         }
         ctx.pop_scope();
-        if (!ctx.is_terminated()) {
+        bool then_terminated = ctx.is_terminated();
+        if (!then_terminated) {
             LLVMBuildBr(ctx.builder, merge_bb);
         }
 
+        bool else_terminated = false;
         if (else_bb != (LLVMOpaqueBasicBlock*)0) {
             LLVMPositionBuilderAtEnd(ctx.builder, else_bb);
             ctx.push_scope();
@@ -621,12 +623,18 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
                 llvm_emit_drops_above(ctx, else_drop_mark);
             }
             ctx.pop_scope();
-            if (!ctx.is_terminated()) {
+            else_terminated = ctx.is_terminated();
+            if (!else_terminated) {
                 LLVMBuildBr(ctx.builder, merge_bb);
             }
         }
 
         LLVMPositionBuilderAtEnd(ctx.builder, merge_bb);
+        if (else_bb != (LLVMOpaqueBasicBlock*)0 && then_terminated && else_terminated) {
+            // Neither branch reaches the merge block; keep `ctx.is_terminated()`
+            // true so an enclosing diverging match arm emits no value.
+            LLVMBuildUnreachable(ctx.builder);
+        }
         return;
     }
 

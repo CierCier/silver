@@ -1755,9 +1755,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let function = self.current_fn.ok_or_else(|| {
                     CodegenError::new("no active function for match identifier binding")
                 })?;
+                let bound_value = if guard_ran
+                    && let Some((live, _, _)) = &scrutinee_addr
+                {
+                    self.load_value(scrutinee.get_type(), *live, "match.ident.reload")
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("reload match scrutinee: {e}"),
+                                identifier.span,
+                            )
+                        })?
+                } else {
+                    scrutinee
+                };
                 let alloca =
-                    self.create_entry_alloca(function, &identifier.name, scrutinee.get_type())?;
-                self.store_value(alloca, scrutinee).map_err(|e| {
+                    self.create_entry_alloca(function, &identifier.name, bound_value.get_type())?;
+                self.store_value(alloca, bound_value).map_err(|e| {
                     CodegenError::with_span(
                         format!("failed to bind match identifier `{}`: {e}", identifier.name),
                         identifier.span,

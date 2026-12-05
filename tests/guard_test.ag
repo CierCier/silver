@@ -115,6 +115,20 @@ void stmt_str(str s) {
     }
 }
 
+struct TextHolder {
+    String text;
+}
+
+bool replace_holder_text(&mut TextHolder holder) {
+    holder.text = String.from_str("replaced");
+    return false;
+}
+
+bool clear_string_guard(&mut String s) {
+    s.clear();
+    return false;
+}
+
 i64 main() {
     // 1. Guarded increments across launched tasks.
     Task<void> t0 = launch worker_inc(0);
@@ -213,5 +227,36 @@ i64 main() {
     @assert(tag_code == 1, "custom __eq(str) type matches");
     Tag other_tag = { .first = 'z' };
     @assert(match other_tag { "qux" : false, _ : true }, "custom __eq(str) type falls through");
+
+    // Guard mutating a local String scrutinee must be observed by a later
+    // identifier arm (statement and expression forms).
+    {
+        String s = String.from_str("a");
+        i64 seen = -1;
+        match s {
+            "a", clear_string_guard(&mut s) : { seen = 99; },
+            rest : { seen = rest.len; },
+        }
+        @assert(seen == 0, "statement match identifier arm sees guard mutation");
+    }
+    {
+        String s = String.from_str("a");
+        i64 seen = match s {
+            "a", clear_string_guard(&mut s) : 99,
+            rest : rest.len,
+        };
+        @assert(seen == 0, "expression match identifier arm sees guard mutation");
+    }
+    // Guard replacing a field scrutinee must be reloaded before the next
+    // string-literal arm compares against it.
+    {
+        TextHolder holder = { .text = String.from_str("old_long_value_that_allocates") };
+        i64 picked = match holder.text {
+            "old_long_value_that_allocates", replace_holder_text(&mut holder) : 1,
+            "replaced" : 2,
+            _ : 3,
+        };
+        @assert(picked == 2, "later string-literal arm reloads replaced field scrutinee");
+    }
     return 0;
 }

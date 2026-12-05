@@ -164,6 +164,13 @@ i64 classify_button(str btn, i64 base) {
     };
 }
 
+i64 diverge_if_else_arm(bool flag, bool other) {
+    return match flag {
+        true: { if (other) { return 11; } else { return 22; } },
+        _: 33,
+    };
+}
+
 i64 diverge_first(i64 n) {
     return match n {
         0: { return -1; },
@@ -950,6 +957,10 @@ i32 main() {
     assert_eq_i64(10, g_drops, "a false condition skips the arm body");
     bump_unless_zero(2, false);
     assert_eq_i64(11, g_drops, "the other arm runs its statement");
+
+    assert_eq_i64(11, diverge_if_else_arm(true, true), "diverging if/else arm returns then branch");
+    assert_eq_i64(22, diverge_if_else_arm(true, false), "diverging if/else arm returns else branch");
+    assert_eq_i64(33, diverge_if_else_arm(false, false), "non-diverging arm returns its value");
 
     return done();
 }

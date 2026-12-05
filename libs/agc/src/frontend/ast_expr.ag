@@ -222,6 +222,14 @@ String unescape_string_literal(str text) {
     return move out;
 }
 
+/// A lowered tuple-destructuring `let` statement whose initializer must be a
+/// tuple of exact arity `expected_arity` (catches all-`_` and excess-`_`
+/// patterns that emit no index reads for later slots).
+struct TupleDestructureCheck {
+    u32 stmt_id;
+    u32 expected_arity;
+}
+
 /// Arena of lowered expressions, statements, and their side tables. Id 0 of
 /// every table is a dummy entry, so 0 means "none".
 struct AstPool {
@@ -235,6 +243,12 @@ struct AstPool {
     /// The type checker's type for each `arm_bindings` slot it has typed;
     /// a slot past the end is unknown.
     Vec<u32> arm_binding_types;
+    /// `arm_bindings` slots that were lowered from a non-`move` tuple
+    /// sub-pattern `[...]` in a match arm (kept borrowed even when another
+    /// payload in the same arm has `move`).
+    BitSet borrowed_tuple_bindings;
+    /// Expected tuple arities for lowered tuple-destructuring `let` statements.
+    Vec<TupleDestructureCheck> tuple_checks;
     Vec<AstAsm> asms;
     /// Names in scope in the match arms being checked on a lock block's
     /// value: their payload bindings, which the Mutex still owns, then any
@@ -294,6 +308,8 @@ impl AstPool {
         pool.arms = Vec<MatchArm>.new();
         pool.arm_bindings = Vec<u32>.new();
         pool.arm_binding_types = Vec<u32>.new();
+        pool.borrowed_tuple_bindings = BitSet.new();
+        pool.tuple_checks = Vec<TupleDestructureCheck>.new();
         pool.locked_bindings = Vec<LockedName>.new();
         pool.asms = Vec<AstAsm>.new();
         pool.consumed = BitSet.new();
@@ -1040,6 +1056,27 @@ impl AstPool {
             return self.stmts.get_ptr(0);
         }
         return self.stmts.get_ptr((i64)id);
+    }
+
+    /// Records that `stmt_id` destructures a tuple of exact `expected_arity`.
+    void add_tuple_check(AstPool* self, u32 stmt_id, u32 expected_arity) {
+        TupleDestructureCheck entry;
+        entry.stmt_id = stmt_id;
+        entry.expected_arity = expected_arity;
+        self.tuple_checks.push(entry);
+    }
+
+    /// Returns the expected tuple arity for `stmt_id`, or 0 when none.
+    u32 find_tuple_check(AstPool* self, u32 stmt_id) {
+        i64 i = 0;
+        while (i < self.tuple_checks.len()) {
+            TupleDestructureCheck* entry = self.tuple_checks.get_ptr(i);
+            if (entry.stmt_id == stmt_id) {
+                return entry.expected_arity;
+            }
+            i += 1;
+        }
+        return 0;
     }
 
     /// Returns match arm `id`, or the id-0 dummy when out of range.

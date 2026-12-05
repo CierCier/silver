@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: expected ',' between tuple pattern elements
+//
+// Tuple patterns require commas between consecutive elements.
+i32 main() {
+    [i64, i64] p = [1, 2];
+    let [a b] = p;
+    return (i32)(a + b);
+}

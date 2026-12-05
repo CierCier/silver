@@ -4040,6 +4040,9 @@ bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
     u32 args_start = (u32)pool.args.len();
     pool.args.push((u32)1);
     pool.args.push(literal_id);
+    if (typecheck_method_has_value_receiver(root, types, scrutinee, "__eq", 2)) {
+        return false;
+    }
     u32 result = typecheck_method_return_type_for_call(pool, root, types, scrutinee,
         "__eq", 2, args_start, false);
     u32 parameter = typecheck_method_parameter_type_for_call(pool, root, types, scrutinee,
@@ -5076,9 +5079,26 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             } else if (result_literal && !arm_literal && arm_type != TYPE_UNKNOWN
                        && type_is_numeric_or_char(arm_type)
                        && types_match_value(types, arm_type, result_type, true)) {
-                // Earlier literal arms take the first typed arm's type.
+                // Earlier literal arms take the first typed arm's type and are
+                // range-checked against it so overflowing literals are rejected.
+                i64 prev = 0;
+                while (prev < arm_index) {
+                    MatchArm* prev_arm = pool.get_arm(expr.inner1 + (u32)prev);
+                    if (prev_arm.body_stmt_id == 0 && expr_is_literal(pool, prev_arm.value_id)) {
+                        typecheck_adopt_operand_type(pool, prev_arm.value_id, arm_type);
+                        typecheck_literal_range(pool, symbols, types, prev_arm.value_id,
+                                                arm_type, diagnostics, ok);
+                    }
+                    prev += 1;
+                }
                 result_type = arm_type;
                 result_literal = false;
+            } else if (!result_literal && arm_literal && result_type != TYPE_UNKNOWN
+                       && type_is_numeric_or_char(result_type)
+                       && types_match_value(types, result_type, arm_type, true)) {
+                typecheck_adopt_operand_type(pool, arm.value_id, result_type);
+                typecheck_literal_range(pool, symbols, types, arm.value_id,
+                                        result_type, diagnostics, ok);
             } else if (arm_type != TYPE_UNKNOWN && !types_match_value(types, result_type, arm_type,
                          arm.body_stmt_id == 0 && expr_is_literal(pool, arm.value_id))) {
                 String message = String.from_str("type mismatch in match arms: ");
@@ -6135,6 +6155,21 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
         u32 var_name = stmt.aux;
         if (init_id != 0) {
             u32 actual_type = infer_expr(pool, types, symbols, root, env, init_id, diagnostics, ok);
+            u32 expected_tuple_arity = pool.find_tuple_check(stmt_id);
+            if (expected_tuple_arity > 0 && actual_type != TYPE_UNKNOWN) {
+                u32 resolved_tuple = types.resolve_subst(actual_type);
+                if (!typecheck_type_is_unresolved(types, resolved_tuple, 0)) {
+                    TypeEntry* tuple_entry = types.get(resolved_tuple);
+                    if (tuple_entry.kind != TypeKind.Tuple) {
+                        diagnostics.error(stmt.span, tuple_pattern_non_tuple(types.type_name(resolved_tuple)));
+                        *ok = false;
+                    } else if (tuple_entry.count != (i64)expected_tuple_arity) {
+                        diagnostics.error(stmt.span, tuple_pattern_arity_mismatch(
+                            (i64)expected_tuple_arity, tuple_entry.count));
+                        *ok = false;
+                    }
+                }
+            }
             if (pool.get_expr(init_id).kind != ExprKind.Move) {
                 typecheck_reject_partial_drop_move(pool, types, symbols, root, env,
                                                    init_id, diagnostics, ok);

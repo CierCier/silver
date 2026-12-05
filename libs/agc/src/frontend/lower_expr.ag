@@ -1475,8 +1475,12 @@ impl ExprLowerer {
     /// records its destructuring for the arm body.
     void bind_payload_tuple(ExprLowerer* self, SyntaxNode* bracket, bool is_move,
                             Vec<PendingTuple>* pending) {
-        u32 hidden = self.fresh_name("__match_tuple_");
+        u32 hidden = self.fresh_name(".agc.match_tuple.");
+        u32 slot = (u32)self.pool.arm_bindings.len();
         self.pool.arm_bindings.push(hidden);
+        if (!is_move) {
+            self.pool.borrowed_tuple_bindings.set((i64)slot);
+        }
         self.push_pending_tuple(pending, hidden, bracket, is_move);
     }
 
@@ -1501,22 +1505,36 @@ impl ExprLowerer {
     }
 
     /// Destructures the tuple held in `temp_name` by the `[...]` pattern
-    /// `bracket`. A `_` element binds nothing but still advances the index, so
-    /// the temporary's scope exit drops it; a nested `[...]` takes its element
-    /// into a fresh temporary and recurses.
-    void lower_tuple_elements(ExprLowerer* self, SyntaxNode* bracket, u32 temp_name,
-                              Vec<u32>* stmt_ids) {
+    /// `bracket`, returning the element count (or 0 on syntax error). A `_`
+    /// element binds nothing but still advances the index, so the temporary's
+    /// scope exit drops it; a nested `[...]` takes its element into a fresh
+    /// temporary and recurses. Commas are required between elements; one
+    /// trailing comma is allowed.
+    u32 lower_tuple_elements(ExprLowerer* self, SyntaxNode* bracket, u32 temp_name,
+                             Vec<u32>* stmt_ids) {
         u32 tuple_index = 0;
+        bool expect_comma = false;
         SyntaxNode* element = bracket.first_child;
         while (element != (SyntaxNode*)0) {
             if (element.kind == NodeKind.Token && element.token_kind == TokenKind.Comma) {
+                if (!expect_comma) {
+                    self.unsupported = true;
+                    self.record_error(String.from_str(tuple_pattern_missing_comma()), element.span);
+                    return 0;
+                }
+                expect_comma = false;
                 element = element.next_sibling;
                 continue;
+            }
+            if (expect_comma) {
+                self.unsupported = true;
+                self.record_error(String.from_str(tuple_pattern_missing_comma()), element.span);
+                return 0;
             }
             if (element.kind == NodeKind.Token && element.token_kind == TokenKind.Move) {
                 self.unsupported = true;
                 self.record_error(String.from_str(tuple_pattern_inner_move()), element.span);
-                return;
+                return 0;
             }
             if (node_is_identifier(element)) {
                 if (strcmp(element.text, "_") != 0) {
@@ -1525,25 +1543,40 @@ impl ExprLowerer {
                     stmt_ids.push(self.pool.add_stmt_let(binding_name, TYPE_UNKNOWN, value, element.span));
                 }
             } else if (element.kind == NodeKind.Bracket) {
-                u32 sub_name = self.fresh_name("__tuple_sub_");
+                u32 sub_name = self.fresh_name(".agc.tuple_sub.");
                 u32 value = self.tuple_element_value(temp_name, tuple_index, element.span);
-                stmt_ids.push(self.pool.add_stmt_let(sub_name, TYPE_UNKNOWN, value, element.span));
-                self.lower_tuple_elements(element, sub_name, stmt_ids);
+                u32 sub_let = self.pool.add_stmt_let(sub_name, TYPE_UNKNOWN, value, element.span);
+                stmt_ids.push(sub_let);
+                u32 sub_count = self.lower_tuple_elements(element, sub_name, stmt_ids);
+                if (sub_count > 0) {
+                    self.pool.add_tuple_check(sub_let, sub_count);
+                }
             } else {
                 self.unsupported = true;
-                return;
+                return 0;
             }
             tuple_index += 1;
+            expect_comma = true;
             element = element.next_sibling;
         }
+        if (tuple_index == 0) {
+            self.unsupported = true;
+            self.record_error(String.from_str(tuple_pattern_empty()), bracket.span);
+            return 0;
+        }
+        return tuple_index;
     }
 
     /// `let [..] = init`: binds `init` to a temporary, then destructures it.
     void lower_tuple_destructure(ExprLowerer* self, SyntaxNode* bracket, u32 init, Span span,
                                  Vec<u32>* stmt_ids) {
-        u32 temp_name = self.fresh_name("__tuple_binding_");
-        stmt_ids.push(self.pool.add_stmt_let(temp_name, TYPE_UNKNOWN, init, span));
-        self.lower_tuple_elements(bracket, temp_name, stmt_ids);
+        u32 temp_name = self.fresh_name(".agc.tuple.");
+        u32 temp_let = self.pool.add_stmt_let(temp_name, TYPE_UNKNOWN, init, span);
+        stmt_ids.push(temp_let);
+        u32 count = self.lower_tuple_elements(bracket, temp_name, stmt_ids);
+        if (count > 0) {
+            self.pool.add_tuple_check(temp_let, count);
+        }
     }
 
     /// Emits `let [..] = [move] <hidden name>;` for each tuple sub-pattern of a
@@ -1629,7 +1662,7 @@ impl ExprLowerer {
         // name that the arm body destructures.
         if (start.kind == NodeKind.Bracket && start.next_sibling == end) {
             *kind_out = MatchPatternKind.Binding;
-            u32 hidden = self.fresh_name("__match_tuple_");
+            u32 hidden = self.fresh_name(".agc.match_tuple.");
             *bindings_start_out = (u32)self.pool.arm_bindings.len();
             self.pool.arm_bindings.push(hidden);
             *bindings_count_out = 1;
@@ -4347,6 +4380,9 @@ impl ExprLowerer {
                 else_stmt = self.lower_stmt_list_block(&chained, else_target.span);
                 chained.drop();
             } else {
+                self.unsupported = true;
+                Span err_span = else_target != (SyntaxNode*)0 ? else_target.span : after_then.span;
+                self.record_error(String.from_str(if_let_invalid_else()), err_span);
                 *next_cursor_out = after_then.next_sibling;
             }
         }
@@ -4510,7 +4546,17 @@ impl ExprLowerer {
             while (end != (SyntaxNode*)0
                 && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Semicolon)) {
                 if (assign == (SyntaxNode*)0 && end.kind == NodeKind.Token
-                    && end.token_kind == TokenKind.Assign) {
+                    && (end.token_kind == TokenKind.Assign
+                        || end.token_kind == TokenKind.PlusAssign
+                        || end.token_kind == TokenKind.MinusAssign
+                        || end.token_kind == TokenKind.StarAssign
+                        || end.token_kind == TokenKind.SlashAssign
+                        || end.token_kind == TokenKind.PercentAssign
+                        || end.token_kind == TokenKind.BitwiseAndAssign
+                        || end.token_kind == TokenKind.BitwiseOrAssign
+                        || end.token_kind == TokenKind.BitwiseXorAssign
+                        || end.token_kind == TokenKind.LeftShiftAssign
+                        || end.token_kind == TokenKind.RightShiftAssign)) {
                     assign = end;
                 }
                 end = end.next_sibling;
@@ -4520,7 +4566,13 @@ impl ExprLowerer {
                 continue;
             }
             if (is_jump || is_named_block) { return (SyntaxNode*)0; }
-            if (assign != (SyntaxNode*)0 && self.is_decl_lhs(start, assign)) {
+            if (assign != (SyntaxNode*)0) {
+                if (!self.is_decl_lhs(start, assign)) {
+                    // An unterminated assignment (`{ x = 4 }`) is not a value
+                    // expression; reject it instead of dropping `= 4`.
+                    self.unsupported = true;
+                    self.record_error(String.from_str(missing_semicolon_for_statement()), start.span);
+                }
                 return (SyntaxNode*)0;
             }
             return start;
