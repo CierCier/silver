@@ -254,5 +254,24 @@ i32 main() {
         }
     }
     assert_eq_i64(0, g_spy_drops, "an unmatched pattern drops no payload");
+
+    // Compiler-generated tuple temporaries must never shadow user variables
+    // named `__tuple_binding_0` or `__match_tuple_0`, and all-`_` patterns on
+    // a matching-arity tuple are accepted.
+    {
+        i64 __tuple_binding_0 = 42;
+        i64 __match_tuple_0 = 77;
+        [i64, i64] p = [1, 2];
+        let [a, b] = p;
+        assert_eq_i64(3, a + b, "destructuring binds tuple elements");
+        assert_eq_i64(42, __tuple_binding_0, "user __tuple_binding_0 is not shadowed");
+        assert_eq_i64(77, __match_tuple_0, "user __match_tuple_0 is not shadowed");
+
+        bool matched_wildcards = false;
+        if let [_, _] = p {
+            matched_wildcards = true;
+        }
+        assert_true(matched_wildcards, "all-wildcard tuple pattern matches a 2-tuple");
+    }
     return done();
 }

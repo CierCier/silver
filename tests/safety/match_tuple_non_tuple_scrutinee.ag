@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: cannot destructure non-tuple type 'i32' as a tuple pattern
+//
+// All-wildcard bracket patterns must still check that the scrutinee is a tuple.
+i32 main() {
+    i32 n = 7;
+    if let [_, _] = n {
+        return 1;
+    }
+    return 0;
+}

@@ -1246,10 +1246,11 @@ impl MoveFlow {
                 FlowLocal local;
                 local.name_id = self.pool.arm_bindings.get((i64)slot);
                 local.place = -1;
-                local.borrowed_payload = !arm.moves_payload
+                bool borrowed_tuple = self.pool.borrowed_tuple_bindings.test((i64)slot);
+                local.borrowed_payload = (borrowed_tuple || !arm.moves_payload)
                     && (arm.pattern == MatchPatternKind.Variant
                         || arm.pattern == MatchPatternKind.Binding);
-                if (arm.moves_payload) { local.place = self.binding_place(slot, local.name_id); }
+                if (arm.moves_payload && !borrowed_tuple) { local.place = self.binding_place(slot, local.name_id); }
                 if (local.place >= 0) {
                     self.set_tree(state, local.place, FlowInit.Init, FlowCause.Declared, arm.span);
                 }

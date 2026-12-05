@@ -5284,11 +5284,15 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     if (expr.kind == ExprKind.Match) {
         AstExpr* scrut_expr = ctx.pool.get_expr(expr.inner0);
         bool any_move_arm = false;
+        bool any_guarded_arm = false;
         i64 move_probe = 0;
         while (move_probe < (i64)expr.aux) {
-            if (ctx.pool.get_arm(expr.inner1 + (u32)move_probe).moves_payload) {
+            MatchArm* probe_arm = ctx.pool.get_arm(expr.inner1 + (u32)move_probe);
+            if (probe_arm.moves_payload) {
                 any_move_arm = true;
-                break;
+            }
+            if (probe_arm.guard_id != 0) {
+                any_guarded_arm = true;
             }
             move_probe += 1;
         }
@@ -5303,7 +5307,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         scrut_place.raw = false;
         scrut_place.borrowed = false;
         LLVMOpaqueValue* scrut_val = (LLVMOpaqueValue*)0;
-        if (any_move_arm && scrut_is_place) {
+        if ((any_move_arm || any_guarded_arm) && scrut_is_place) {
             scrut_place = llvm_emit_reference_place(ctx, expr.inner0);
             if (scrut_place.data != (LLVMOpaqueValue*)0) {
                 u32 place_ty_id = scrut_place.type_id;

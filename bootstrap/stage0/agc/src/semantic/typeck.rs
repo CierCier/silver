@@ -1380,6 +1380,29 @@ impl TypeChecker {
         self.pop_scope();
     }
 
+    fn block_diverges(block: &ast::Block) -> bool {
+        block.statements.iter().any(Self::stmt_diverges)
+    }
+
+    fn stmt_diverges(stmt: &ast::Statement) -> bool {
+        match &stmt.kind {
+            ast::StatementKind::Return(_)
+            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Continue => true,
+            ast::StatementKind::Block(block) => Self::block_diverges(block),
+            ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
+                ast::ExpressionKind::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                } => Self::block_diverges(then_branch) && Self::block_diverges(else_branch),
+                ast::ExpressionKind::Block(block) => Self::block_diverges(block),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn check_block_value(&mut self, block: &ast::Block, expected: Option<&Type>) -> Type {
         if block.statements.is_empty() {
             return Type::Unit;
@@ -1390,7 +1413,14 @@ impl TypeChecker {
         }
         let last = &block.statements[block.statements.len() - 1];
         let ty = match &last.kind {
-            ast::StatementKind::Expression(expr) => self.check_expr(expr, expected),
+            ast::StatementKind::Expression(expr) => {
+                let expr_ty = self.check_expr(expr, expected);
+                if Self::stmt_diverges(last) {
+                    Type::Never
+                } else {
+                    expr_ty
+                }
+            }
             // Diverging statements — control flow never reaches the merge point.
             ast::StatementKind::Return(_)
             | ast::StatementKind::Break(_)
@@ -1400,7 +1430,11 @@ impl TypeChecker {
             }
             _ => {
                 self.check_statement(last);
-                Type::Unit
+                if Self::stmt_diverges(last) {
+                    Type::Never
+                } else {
+                    Type::Unit
+                }
             }
         };
         self.pop_scope();

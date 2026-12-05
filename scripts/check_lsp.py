@@ -670,6 +670,8 @@ class NativeLsp(unittest.TestCase):
     def test_tuple_pattern_and_if_let_bindings_are_scoped_to_their_arm_or_then_block(self):
         text = ('i64 pick(Optional<[i64, [i64, i64]]> opt, i64 left) {\n'
                 ' if let Some([left, [mid, _]]) = opt {\n  return left + mid;\n } else {\n  return left;\n }\n}\n'
+                'i64 shadow(Optional<i64> x) {\n'
+                ' if let Some(x) = x {\n  return x;\n }\n return 0;\n}\n'
                 'i64 arm(Optional<[i64, i64]> opt, i64 first) {\n'
                 ' return match opt {\n  Some(move [first, second]): first + second,\n  None: first,\n };\n}\n')
         uri = self.open(text, "tuple-if-let.ag")
@@ -684,6 +686,10 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(definition("left", "return left + mid")["range"]["start"], position(text, pattern_left))
         self.assertEqual(definition("mid", "return left + mid")["range"]["start"], position(text, mid_binding))
         self.assertEqual(definition("left", "return left;")["range"]["start"], position(text, param_left))
+        param_x = text.index("x)", text.index("Optional<i64> x"))
+        pattern_x = text.index("x)", text.index("if let Some(x)"))
+        self.assertEqual(definition("x {", "= x {")["range"]["start"], position(text, param_x))
+        self.assertEqual(definition("x;", "return x;")["range"]["start"], position(text, pattern_x))
         first_binding = text.index("first", text.index("move [first"))
         param_first = text.index("first", text.index("i64 first"))
         self.assertEqual(definition("first", "first + second")["range"]["start"], position(text, first_binding))

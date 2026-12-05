@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: does not fit
+//
+// When an earlier integer-literal arm adopts a later arm's narrower numeric
+// type, it must still be range-checked against that type.
+i32 main() {
+    bool flag = true;
+    u8 byte = 1;
+    u8 res = match flag {
+        true: 300,
+        false: byte,
+    };
+    return (i32)res;
+}

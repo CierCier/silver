@@ -844,7 +844,7 @@ fn parse_match_pattern(cursor: &mut ExprCursor<'_>) -> Result<ast::Pattern, Pars
     }
 }
 
-const MATCH_TUPLE_PREFIX: &str = "__match_tuple_";
+const MATCH_TUPLE_PREFIX: &str = ".agc.match_tuple.";
 
 const TUPLE_PATTERN_GUARD_MESSAGE: &str = "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings exist; destructure with `let [a, b] = ...;` in the arm body instead";
 
