@@ -1015,6 +1015,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .ok_or_else(|| CodegenError::new("no active function for let statement"))?;
 
                 let tuple_val = self.emit_expression_value(init_expr)?;
+                self.transfer_owner_value(init_expr)?;
                 self.emit_tuple_destructuring(
                     function,
                     sub_patterns,

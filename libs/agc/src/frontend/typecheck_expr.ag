@@ -4919,6 +4919,10 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         }
     } else if (expr.kind == ExprKind.Match) {
         u32 scrut_type = infer_expr(pool, types, symbols, root, env, expr.inner0, diagnostics, ok);
+        if (scrut_type != TYPE_UNKNOWN && pool.get_expr(expr.inner0).kind == ExprKind.ArrayLit) {
+            u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0);
+            if (promoted != TYPE_UNKNOWN) { scrut_type = promoted; }
+        }
         // The shared value keeps owning a locked scrutinee's payload.
         bool locked = typecheck_reads_locked_value(pool, symbols, expr.inner0);
         str scrut_enum = "";
@@ -6174,6 +6178,38 @@ void typecheck_statement(AstPool* pool, TypeTable* types, SymbolTable* symbols,
     }
 }
 
+/// Promotes a homogeneous bracket literal (`[10, 20]`, inferred as
+/// `TypeKind.Array`) and any nested bracket-literal elements to `TypeKind.Tuple`
+/// when used in tuple-destructuring context.
+u32 typecheck_promote_bracket_literal_to_tuple(AstPool* pool, TypeTable* types, u32 expr_id) {
+    if (expr_id == 0) { return TYPE_UNKNOWN; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Move && expr.inner0 != 0) {
+        u32 inner_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0);
+        if (inner_ty != TYPE_UNKNOWN) {
+            pool.get_expr(expr_id).inferred_type = inner_ty;
+        }
+        return inner_ty;
+    }
+    if (expr.kind != ExprKind.ArrayLit) {
+        return expr.inferred_type;
+    }
+    u32 count = expr.aux;
+    u32 elems_start = expr.inner1;
+    Vec<u32> elem_types = Vec<u32>.new();
+    i64 i = 0;
+    while (i < (i64)count) {
+        u32 elem_id = pool.args.get((i64)elems_start + 1 + i);
+        u32 elem_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, elem_id);
+        elem_types.push(elem_ty);
+        i += 1;
+    }
+    u32 tuple_ty = types.get_tuple(&elem_types);
+    elem_types.drop();
+    pool.get_expr(expr_id).inferred_type = tuple_ty;
+    return tuple_ty;
+}
+
 void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* symbols,
                                  SyntaxNode* root, TypeEnv* env, u32 expected_return,
                                  u32 stmt_id, DiagnosticBag* diagnostics, bool* ok) {
@@ -6186,6 +6222,15 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
             u32 actual_type = infer_expr(pool, types, symbols, root, env, init_id, diagnostics, ok);
             u32 expected_tuple_arity = pool.find_tuple_check(stmt_id);
             if (expected_tuple_arity > 0 && actual_type != TYPE_UNKNOWN) {
+                AstExpr* init_expr = pool.get_expr(init_id);
+                if (init_expr.kind == ExprKind.ArrayLit
+                    || (init_expr.kind == ExprKind.Move && init_expr.inner0 != 0
+                        && pool.get_expr(init_expr.inner0).kind == ExprKind.ArrayLit)) {
+                    u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, init_id);
+                    if (promoted != TYPE_UNKNOWN) {
+                        actual_type = promoted;
+                    }
+                }
                 u32 resolved_tuple = types.resolve_subst(actual_type);
                 if (!typecheck_type_is_unresolved(types, resolved_tuple, 0)) {
                     TypeEntry* tuple_entry = types.get(resolved_tuple);

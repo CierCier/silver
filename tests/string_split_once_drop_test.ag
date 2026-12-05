@@ -272,6 +272,26 @@ i32 main() {
             matched_wildcards = true;
         }
         assert_true(matched_wildcards, "all-wildcard tuple pattern matches a 2-tuple");
+
+        // Homogeneous bracket tuple literals (`SYNTAX.md` §4) destructure cleanly.
+        let [lx, ly] = [10, 20];
+        assert_eq_i64(30, (i64)(lx + ly), "homogeneous bracket literal destructuring");
+        let [lf, _, ll] = [1, 2, 3];
+        assert_eq_i64(4, (i64)(lf + ll), "homogeneous bracket literal with wildcard");
+        let [[na, nb], nc] = [[4, 5], 6];
+        assert_eq_i64(15, (i64)(na + nb + nc), "nested homogeneous bracket literal");
     }
+
+    // Destructuring an owned local tuple with a wildcard (`let [_, n] = h;`)
+    // must release `h` and drop the wildcard element exactly once.
+    g_spy_drops = 0;
+    {
+        DropSpy spy = { .val = 9 };
+        [DropSpy, i64] owned_pair = [move spy, 42];
+        let [_, n] = owned_pair;
+        assert_eq_i64(42, n, "wildcard destructuring keeps named sibling");
+        assert_eq_i64(0, g_spy_drops, "wildcard element stays live until scope exit");
+    }
+    assert_eq_i64(1, g_spy_drops, "owned local wildcard destructuring drops element once");
     return done();
 }
