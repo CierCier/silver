@@ -2056,8 +2056,10 @@ impl PRT_Parser {
         // match arm `{ ... }` bodies get their statements parsed instead of
         // being silently dropped.
         let block_parser: Box<
-            dyn FnMut(&[LexToken], usize, usize) -> Result<ast::Block, ParseError>,
-        > = Box::new(|toks, s, e| self.parse_block_reduction(toks, s, e));
+            dyn FnMut(&[LexToken], usize, usize, bool) -> Result<ast::Block, ParseError>,
+        > = Box::new(|toks, s, e, value_tail| {
+            self.parse_block_reduction_impl(toks, s, e, value_tail)
+        });
         crate::parser::expr_parser::parse_expression(tokens, start, end, Some(block_parser))
     }
 
@@ -2339,6 +2341,18 @@ impl PRT_Parser {
         tokens: &[LexToken],
         start: usize,
         end: usize,
+    ) -> Result<ast::Block, ParseError> {
+        self.parse_block_reduction_impl(tokens, start, end, false)
+    }
+
+    /// `value_tail` is set for a match-arm block, whose last expression may
+    /// omit its `;` and yield the arm's value. Nested blocks stay strict.
+    fn parse_block_reduction_impl(
+        &mut self,
+        tokens: &[LexToken],
+        start: usize,
+        end: usize,
+        value_tail: bool,
     ) -> Result<ast::Block, ParseError> {
         if end <= start + 1 {
             return Err(ParseError::InvalidSyntax {
@@ -2685,6 +2699,15 @@ impl PRT_Parser {
             }
 
             let Some(semicolon) = self.find_statement_terminator(tokens, cursor, end) else {
+                if value_tail && self.is_value_tail(tokens, cursor, end - 1) {
+                    let expr = self.parse_expression_reduction(tokens, cursor, end - 1)?;
+                    let span = expr.span;
+                    statements.push(ast::Statement {
+                        kind: ast::StatementKind::Expression(expr),
+                        span,
+                    });
+                    break;
+                }
                 return Err(ParseError::InvalidSyntax {
                     message: "missing ';' for statement".to_string(),
                     span: tokens[cursor].span,
@@ -2725,6 +2748,36 @@ impl PRT_Parser {
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
     }
+    /// True when `[start, end)` is an expression, not a declaration or a
+    /// jump, so a match-arm block may end with it without a `;`.
+    fn is_value_tail(&self, tokens: &[LexToken], start: usize, end: usize) -> bool {
+        if start >= end
+            || matches!(
+                tokens[start].kind,
+                Token::Let | Token::Return | Token::Break | Token::Continue
+            )
+        {
+            return false;
+        }
+        let Some((qual_cursor, _)) = Self::consume_declaration_qualifiers(tokens, start, end)
+        else {
+            return false;
+        };
+        if qual_cursor != start {
+            return false;
+        }
+        !(self.statement_type_start_is_unambiguous(tokens, qual_cursor, end)
+            && self
+                .parse_type_prefix(tokens, qual_cursor, end)
+                .is_some_and(|(_, after_type)| {
+                    after_type < end
+                        && matches!(
+                            tokens.get(after_type).map(|t| &t.kind),
+                            Some(Token::Identifier(_))
+                        )
+                }))
+    }
+
     fn parse_import_reduction(
         &self,
         tokens: &[LexToken],

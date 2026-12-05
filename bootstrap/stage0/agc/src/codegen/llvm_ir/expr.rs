@@ -3215,6 +3215,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ///
     /// All statements except the last are emitted for side effects. The final
     /// statement must be an expression and becomes the block's result value.
+    /// A block that diverges (`return`, `break`, `continue`) yields no value:
+    /// the caller sees a terminated insertion block and skips the result, so
+    /// a placeholder is returned.
     pub(crate) fn emit_block_value(
         &mut self,
         block: &ast::Block,
@@ -3234,53 +3237,53 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         self.push_scope();
-        for statement in &block.statements[..block.statements.len() - 1] {
-            self.generate_statement(statement)?;
-            let terminated = self
-                .builder
+        let diverged = |this: &Self| {
+            this.builder
                 .get_insert_block()
                 .and_then(|bb| bb.get_terminator())
-                .is_some();
-            if terminated {
-                self.pop_scope();
-                if has_debug_scope && let Some(debug) = &mut self.debug {
-                    debug.pop_lexical_block();
+                .is_some()
+        };
+        let mut value = None;
+        for (index, statement) in block.statements.iter().enumerate() {
+            let is_last = index + 1 == block.statements.len();
+            match &statement.kind {
+                ast::StatementKind::Expression(expr) if is_last => {
+                    let yielded = self.emit_expression_value(expr)?;
+                    if !diverged(self) {
+                        self.clear_yielded_value_flags(expr)?;
+                        // Locals and temporaries of this block drop here,
+                        // except the yielded value; popping the scope alone
+                        // would leak them.
+                        self.emit_defers(1)?;
+                        value = Some(yielded);
+                    }
                 }
-                return Err(CodegenError::with_span(
-                    "value-producing block terminated before final expression",
-                    statement.span,
-                ));
+                _ => {
+                    self.generate_statement(statement)?;
+                    if is_last && !diverged(self) {
+                        self.pop_scope();
+                        if has_debug_scope && let Some(debug) = &mut self.debug {
+                            debug.pop_lexical_block();
+                        }
+                        return Err(CodegenError::with_span(
+                            "value-producing block must end with an expression",
+                            statement.span,
+                        ));
+                    }
+                }
+            }
+            if diverged(self) {
+                break;
             }
         }
-
-        let last = block.statements.last().expect("non-empty checked above");
-        let value = match &last.kind {
-            ast::StatementKind::Expression(expr) => {
-                let value = self.emit_expression_value(expr)?;
-                self.clear_yielded_value_flags(expr)?;
-                // Locals and temporaries of this block drop here, except the
-                // yielded value; popping the scope alone would leak them.
-                self.emit_defers(1)?;
-                value
-            }
-            _ => {
-                self.pop_scope();
-                if has_debug_scope && let Some(debug) = &mut self.debug {
-                    debug.pop_lexical_block();
-                }
-                return Err(CodegenError::with_span(
-                    "value-producing block must end with an expression",
-                    last.span,
-                ));
-            }
-        };
         self.pop_scope();
 
         if has_debug_scope && let Some(debug) = &mut self.debug {
             debug.pop_lexical_block();
         }
 
-        Ok(value)
+        // Control already left through the terminator; nothing reads this.
+        Ok(value.unwrap_or_else(|| self.context.i8_type().get_undef().as_basic_value_enum()))
     }
 
     /// Releases one element of a yielded aggregate. A name the checker
@@ -3993,20 +3996,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
 
             let mut arm_value = self.emit_expression_value(&arm.body)?;
-            self.clear_yielded_value_flags(&arm.body)?;
-            // Cast to first arm's type if needed (handles i32 vs i64 mismatch)
-            if let Some((first_value, _)) = incoming.first() {
-                let target_ty = first_value.get_type();
-                if arm_value.get_type() != target_ty {
-                    arm_value =
-                        self.cast_value_to_basic_type(arm_value, target_ty, &arm.body.span)?;
-                }
-            }
-            let arm_end = self
+            let arm_terminated = self
                 .builder
                 .get_insert_block()
-                .ok_or_else(|| CodegenError::new("missing match arm insertion block"))?;
-            let arm_terminated = arm_end.get_terminator().is_some();
+                .ok_or_else(|| CodegenError::new("missing match arm insertion block"))?
+                .get_terminator()
+                .is_some();
+            if !arm_terminated {
+                self.clear_yielded_value_flags(&arm.body)?;
+                // Cast to first arm's type if needed (handles i32 vs i64 mismatch)
+                if let Some((first_value, _)) = incoming.first() {
+                    let target_ty = first_value.get_type();
+                    if arm_value.get_type() != target_ty {
+                        arm_value =
+                            self.cast_value_to_basic_type(arm_value, target_ty, &arm.body.span)?;
+                    }
+                }
+            }
             if !arm_terminated {
                 self.emit_defers(1)?;
                 let arm_end = self.builder.get_insert_block()

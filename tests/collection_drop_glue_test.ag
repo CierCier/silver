@@ -130,6 +130,83 @@ bool same_reference_from_ternary_match(bool pick, &i32 left, &i32 right) {
     return (match (pick ? 1 : 2) { 1: left, _: right, }) == left;
 }
 
+struct ArmCounter { i64 n; }
+impl ArmCounter {
+    i64 doubled(&self) { return self.n * 2; }
+}
+
+i64 add_one(i64 value) { return value + 1; }
+
+// Match-arm blocks may yield their last expression without a `;`; an arm
+// may also diverge.
+i64 classify_button(str btn, i64 base) {
+    return match btn {
+        "a": {
+            let x = base * 3;
+            let y = x + 1;
+            add_one(y) * 2
+        },
+        "b": {
+            return -5;
+        },
+        "c": {
+            ArmCounter counter = { .n = base };
+            match base {
+                0: 100,
+                _: { let bumped = counter.doubled(); bumped + 1 },
+            }
+        },
+        "d": {
+            if (base > 100) { return 1000; }
+            return 2000;
+        },
+        _: 0,
+    };
+}
+
+i64 diverge_first(i64 n) {
+    return match n {
+        0: { return -1; },
+        1: { let t = n + 41; t },
+        _: 7,
+    };
+}
+
+// One local is yielded; the other drops when the arm exits.
+DropSpy pick_arm_spy(bool first) {
+    return match first {
+        true: {
+            DropSpy kept = new_drop_spy(1);
+            DropSpy discarded = new_drop_spy(2);
+            kept
+        },
+        false: new_drop_spy(3),
+    };
+}
+
+Vec<DropSpy> build_arm_vec(bool filled) {
+    return match filled {
+        true: {
+            Vec<DropSpy> values = Vec<DropSpy>.new();
+            values.push(new_drop_spy(4));
+            Vec<DropSpy> scratch = Vec<DropSpy>.new();
+            scratch.push(new_drop_spy(5));
+            values
+        },
+        false: Vec<DropSpy>.new(),
+    };
+}
+
+// A trailing `if` stays a statement in a void match.
+void add_drops(i64 amount) { g_drops = g_drops + amount; }
+
+void bump_unless_zero(i64 mode, bool flag) {
+    match mode {
+        1: { if (flag) { add_drops(10); } },
+        _: { add_drops(1); },
+    }
+}
+
 i32 main() {
     STDOUT.write_str("=== Collection Drop Glue Tests ===\n\n");
 
@@ -830,6 +907,49 @@ i32 main() {
     }
     assert_eq_i64(4, g_drops, "signed boundary payloads each drop once");
     if (g_drops != 4) { return 1; }
+
+    test_start("match arm blocks yield a tail expression without a semicolon");
+    assert_eq_i64(22, classify_button("a", 3), "locals and calls feed the yielded value");
+    assert_eq_i64(-5, classify_button("b", 3), "a diverging arm returns early");
+    assert_eq_i64(7, classify_button("c", 3), "a nested match is the arm's value");
+    assert_eq_i64(100, classify_button("c", 0), "the nested match picks its first arm");
+    assert_eq_i64(2000, classify_button("d", 3), "an if before a final return diverges");
+    assert_eq_i64(1000, classify_button("d", 300), "the early branch returns first");
+    assert_eq_i64(0, classify_button("z", 3), "the wildcard arm still yields");
+
+    assert_eq_i64(-1, diverge_first(0), "a diverging first arm returns early");
+    assert_eq_i64(42, diverge_first(1), "a later value block still yields");
+    assert_eq_i64(7, diverge_first(9), "literal arms adopt the value arm's type");
+
+    test_start("match arm value blocks drop non-yielded owned locals");
+    g_drops = 0;
+    {
+        DropSpy chosen = pick_arm_spy(true);
+        assert_eq_i64(1, chosen.val, "the yielded local is the result");
+        assert_eq_i64(1, g_drops, "only the discarded local dropped at arm exit");
+        DropSpy other = pick_arm_spy(false);
+        assert_eq_i64(1, g_drops, "the other arm drops nothing");
+    }
+    assert_eq_i64(3, g_drops, "both results drop once at scope exit");
+
+    g_drops = 0;
+    {
+        Vec<DropSpy> built = build_arm_vec(true);
+        assert_eq_i64(1, built.len(), "the yielded Vec keeps its element");
+        assert_eq_i64(1, g_drops, "the scratch Vec's element dropped at arm exit");
+        Vec<DropSpy> empty = build_arm_vec(false);
+        assert_eq_i64(0, empty.len(), "the other arm builds an empty Vec");
+    }
+    assert_eq_i64(2, g_drops, "the yielded Vec's element drops once at scope exit");
+
+    test_start("match arm statement blocks stay statements");
+    g_drops = 0;
+    bump_unless_zero(1, true);
+    assert_eq_i64(10, g_drops, "a trailing if runs inside the arm");
+    bump_unless_zero(1, false);
+    assert_eq_i64(10, g_drops, "a false condition skips the arm body");
+    bump_unless_zero(2, false);
+    assert_eq_i64(11, g_drops, "the other arm runs its statement");
 
     return done();
 }

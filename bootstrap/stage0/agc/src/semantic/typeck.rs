@@ -3763,7 +3763,7 @@ impl TypeChecker {
                             let arm_expected = if arm_index == 0 {
                                 expected
                             } else {
-                                arm_types.first()
+                                arm_types.iter().find(|t| **t != Type::Never).or(expected)
                             };
                             arm_types.push(self.check_expr(&arm.body, arm_expected));
                             // Yielding an owning payload binding would give the
@@ -3938,7 +3938,7 @@ impl TypeChecker {
                         let arm_expected = if arm_index == 0 {
                             expected
                         } else {
-                            arm_types.first()
+                            arm_types.iter().find(|t| **t != Type::Never).or(expected)
                         };
                         arm_types.push(self.check_expr(&arm.body, arm_expected));
                         self.pop_scope();
