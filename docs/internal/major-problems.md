@@ -188,3 +188,9 @@ PR) to the user, and update it in place once they approve.
 - **Root cause:** cloud session permissions.
 - **Fix / status:** Workaround. Claude builds the bundle into `releases/` in project files; cier tags and publishes.
 - **PR/issue:** #173
+
+## 2026-12-05: Leaked `NIX_CFLAGS_LINK` links stage0 against host glibc 2.44 inside `nix develop`
+- **Symptom:** `target/debug/agc` built inside `nix develop` fails to start with `libm.so.6: version 'GLIBC_2.44' not found` under the dev shell's glibc 2.42 loader.
+- **Root cause:** `NIX_CFLAGS_LINK=-L/usr/lib` leaked from the outer shell into the `nix develop` Cargo link step.
+- **Fix / status:** Workaround. Run `env -u NIX_CFLAGS_LINK nix develop -c ...` when building stage0.
+- **PR/issue:** pending PR on `feat/iterator-pattern-matching`
