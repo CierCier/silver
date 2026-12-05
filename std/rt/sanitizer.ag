@@ -1,0 +1,597 @@
+// std/rt/sanitizer.ag — In-binary AddressSanitizer DevX reporter.
+//
+// Registered via `__asan_set_error_report_callback` at program startup when
+// built with `-fsanitize=address`. Every function is allocation-free and
+// marked `#[no_sanitize("address")]` so it is safe to run inside an ASAN
+// fault report without re-entering the allocator or sanitizer shadow checks.
+import std.sys.os;
+
+if (@cfg(os.linux)) {
+
+extern "C" {
+    /// Installs an ASAN error report callback in `libasan`.
+    void __asan_set_error_report_callback(void(const u8*) callback);
+}
+
+/// Default ASAN runtime options embedded in sanitized Silver binaries.
+/// Enables LeakSanitizer when `sanitize.leak` is active (default under
+/// `-fsanitize=address`, disabled by `-fno-sanitize=leak`).
+#[no_sanitize("address")]
+str __asan_default_options() {
+    if (@cfg(sanitize.leak)) {
+        return "detect_leaks=1:halt_on_error=1:symbolize=1";
+    }
+    return "detect_leaks=0:halt_on_error=1:symbolize=1";
+}
+
+/// Internal: raw byte length of a NUL-terminated string.
+#[no_sanitize("address")]
+private i64 san_cstr_len(const u8* s) {
+    if (s == (const u8*)0) { return 0; }
+    i64 n = 0;
+    while (s[n] != (u8)0) { n = n + 1; }
+    return n;
+}
+
+/// Internal: writes raw bytes to stderr without allocating.
+#[no_sanitize("address")]
+private void san_write_bytes(const u8* ptr, i64 len) {
+    if (ptr == (const u8*)0 || len <= 0) { return; }
+    sys_write(2, (i64)ptr, len);
+}
+
+/// Internal: writes a NUL-terminated string to stderr without allocating.
+#[no_sanitize("address")]
+private void san_write_str(str s) {
+    if (s == (str)0) { return; }
+    san_write_bytes((const u8*)s, san_cstr_len((const u8*)s));
+}
+
+/// Internal: writes an i64 in decimal to stderr without allocating.
+#[no_sanitize("address")]
+private void san_write_i64(i64 value) {
+    u8 buf[24];
+    i64 n = 0;
+    if (value < 0) {
+        san_write_str("-");
+        value = 0 - value;
+    }
+    if (value == 0) {
+        buf[0] = (u8)'0';
+        n = 1;
+    } else {
+        while (value > 0 && n < 24) {
+            buf[n] = (u8)((u8)'0' + (u8)(value % 10));
+            n = n + 1;
+            value = value / 10;
+        }
+    }
+    i64 i = 0;
+    while (i < n / 2) {
+        u8 tmp = buf[i];
+        buf[i] = buf[n - 1 - i];
+        buf[n - 1 - i] = tmp;
+        i = i + 1;
+    }
+    san_write_bytes(&buf[0], n);
+}
+
+/// Internal: true when `hay[pos..]` starts with NUL-terminated `needle`.
+#[no_sanitize("address")]
+private bool san_starts_at(const u8* hay, i64 hay_len, i64 pos, str needle) {
+    const u8* n = (const u8*)needle;
+    i64 nlen = san_cstr_len(n);
+    if (nlen == 0 || pos < 0 || pos + nlen > hay_len) { return false; }
+    i64 i = 0;
+    while (i < nlen) {
+        if (hay[pos + i] != n[i]) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+/// Internal: finds first occurrence of `needle` in `hay[from..hay_len)`, or -1.
+#[no_sanitize("address")]
+private i64 san_find(const u8* hay, i64 hay_len, i64 from, str needle) {
+    const u8* n = (const u8*)needle;
+    i64 nlen = san_cstr_len(n);
+    if (nlen == 0 || from < 0) { return -1; }
+    i64 i = from;
+    while (i + nlen <= hay_len) {
+        if (san_starts_at(hay, hay_len, i, needle)) { return i; }
+        i = i + 1;
+    }
+    return -1;
+}
+
+/// Internal: copies `[start, end)` from `src` into `dst[0..cap-1]` and NUL-terminates.
+#[no_sanitize("address")]
+private i64 san_copy_slice(const u8* src, i64 start, i64 end, u8* dst, i64 cap) {
+    i64 n = end - start;
+    if (n < 0) { n = 0; }
+    if (n >= cap) { n = cap - 1; }
+    i64 i = 0;
+    while (i < n) {
+        dst[i] = src[start + i];
+        i = i + 1;
+    }
+    dst[n] = (u8)0;
+    return n;
+}
+
+/// Internal: parses a decimal integer starting at `s[pos]`.
+#[no_sanitize("address")]
+private i64 san_parse_dec(const u8* s, i64 len, i64 pos) {
+    i64 v = 0;
+    i64 i = pos;
+    while (i < len && s[i] >= (u8)'0' && s[i] <= (u8)'9') {
+        v = v * 10 + (i64)(s[i] - (u8)'0');
+        i = i + 1;
+    }
+    return v;
+}
+
+/// Internal: true when `path` is an internal runtime/allocator helper file.
+#[no_sanitize("address")]
+private bool san_is_runtime_path(const u8* path, i64 len) {
+    return san_find(path, len, 0, "std/mem/alloc.ag") >= 0
+        || san_find(path, len, 0, "std/mem/memory.ag") >= 0
+        || san_find(path, len, 0, "std/rt/sanitizer.ag") >= 0
+        || san_find(path, len, 0, "std/sys/entry.ag") >= 0;
+}
+
+/// Internal: searches `report[start..end)` for a symbolized `.ag:<line>` frame.
+/// Prefers the first non-runtime frame; falls back to the first `.ag:` frame.
+/// Writes path to `out_path` and line to `*out_line`. Returns true if found.
+#[no_sanitize("address")]
+private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
+                                  u8* out_path, i64 path_cap, i64* out_line,
+                                  u8* out_fn, i64 fn_cap) {
+    i64 fallback_start = -1;
+    i64 fallback_end = -1;
+    i64 fallback_line = 0;
+    i64 fallback_fn_start = -1;
+    i64 fallback_fn_end = -1;
+
+    i64 pos = start;
+    while (pos < end) {
+        i64 line_end = pos;
+        while (line_end < end && report[line_end] != (u8)'\n') {
+            line_end = line_end + 1;
+        }
+        // Look for stack frame lines containing " #" and ".ag:".
+        i64 hash = san_find(report, line_end, pos, " #");
+        i64 ag_pos = san_find(report, line_end, pos, ".ag:");
+        if (hash >= 0 && ag_pos > hash) {
+            // Walk back from ag_pos to whitespace to find start of file path.
+            i64 p_start = ag_pos;
+            while (p_start > pos && report[p_start - 1] != (u8)' ' && report[p_start - 1] != (u8)'(') {
+                p_start = p_start - 1;
+            }
+            i64 p_end = ag_pos + 3; // includes ".ag"
+            i64 line_num = san_parse_dec(report, line_end, ag_pos + 4);
+            // Extract function name after " in ".
+            i64 fn_s = -1;
+            i64 fn_e = -1;
+            i64 in_pos = san_find(report, p_start, hash, " in ");
+            if (in_pos >= 0) {
+                fn_s = in_pos + 4;
+                fn_e = fn_s;
+                while (fn_e < p_start && report[fn_e] != (u8)' ') {
+                    fn_e = fn_e + 1;
+                }
+            }
+            if (line_num > 0 && p_end > p_start) {
+                if (fallback_start < 0) {
+                    fallback_start = p_start;
+                    fallback_end = p_end;
+                    fallback_line = line_num;
+                    fallback_fn_start = fn_s;
+                    fallback_fn_end = fn_e;
+                }
+                if (!san_is_runtime_path(report + p_start, p_end - p_start)) {
+                    san_copy_slice(report, p_start, p_end, out_path, path_cap);
+                    *out_line = line_num;
+                    if (fn_s >= 0 && fn_e > fn_s) {
+                        san_copy_slice(report, fn_s, fn_e, out_fn, fn_cap);
+                    } else {
+                        out_fn[0] = (u8)0;
+                    }
+                    return true;
+                }
+            }
+        }
+        pos = line_end + 1;
+    }
+    if (fallback_start >= 0) {
+        san_copy_slice(report, fallback_start, fallback_end, out_path, path_cap);
+        *out_line = fallback_line;
+        if (fallback_fn_start >= 0 && fallback_fn_end > fallback_fn_start) {
+            san_copy_slice(report, fallback_fn_start, fallback_fn_end, out_fn, fn_cap);
+        } else {
+            out_fn[0] = (u8)0;
+        }
+        return true;
+    }
+    return false;
+}
+
+/// Internal: prints 3 lines of context around `target_line` from `path` and
+/// copies the faulting line into `out_line_text` for review heuristics.
+#[no_sanitize("address")]
+private bool san_print_source_snippet(const u8* path, i64 target_line, str label,
+                                      bool color, u8* out_line_text, i64 line_cap) {
+    out_line_text[0] = (u8)0;
+    if (path == (const u8*)0 || path[0] == (u8)0 || target_line <= 0) { return false; }
+    i64 fd = sys_open((i64)path, 0, 0);
+    if (fd < 0) { return false; }
+
+    u8 chunk[4096];
+    u8 line_buf[512];
+    i64 line_len = 0;
+    i64 cur_line = 1;
+    bool printed_any = false;
+
+    while (true) {
+        i64 n = sys_read(fd, (i64)&chunk[0], 4096);
+        if (n <= 0) { break; }
+        i64 i = 0;
+        while (i < n) {
+            u8 ch = chunk[i];
+            if (ch == (u8)'\n') {
+                if (cur_line >= target_line - 1 && cur_line <= target_line + 1) {
+                    if (cur_line == target_line) {
+                        san_copy_slice(&line_buf[0], 0, line_len, out_line_text, line_cap);
+                        if (color) { san_write_str("\x1b[1;31m"); }
+                        san_write_str("  > ");
+                        san_write_i64(cur_line);
+                        san_write_str(" | ");
+                        if (color) { san_write_str("\x1b[0m"); }
+                        san_write_bytes(&line_buf[0], line_len);
+                        san_write_str("\n");
+                        // Caret underline under the non-space portion of the line.
+                        i64 indent = 0;
+                        while (indent < line_len && (line_buf[indent] == (u8)' ' || line_buf[indent] == (u8)'\t')) {
+                            indent = indent + 1;
+                        }
+                        i64 span_len = line_len - indent;
+                        if (span_len < 1) { span_len = 1; }
+                        if (span_len > 60) { span_len = 60; }
+                        san_write_str("      | ");
+                        i64 s = 0;
+                        while (s < indent) { san_write_str(" "); s = s + 1; }
+                        if (color) { san_write_str("\x1b[1;31m"); }
+                        san_write_str("^");
+                        s = 1;
+                        while (s < span_len) { san_write_str("~"); s = s + 1; }
+                        if (label != (str)0 && san_cstr_len((const u8*)label) > 0) {
+                            san_write_str(" ");
+                            san_write_str(label);
+                        }
+                        if (color) { san_write_str("\x1b[0m"); }
+                        san_write_str("\n");
+                    } else {
+                        if (color) { san_write_str("\x1b[2m"); }
+                        san_write_str("    ");
+                        san_write_i64(cur_line);
+                        san_write_str(" | ");
+                        san_write_bytes(&line_buf[0], line_len);
+                        san_write_str("\n");
+                        if (color) { san_write_str("\x1b[0m"); }
+                    }
+                    printed_any = true;
+                }
+                cur_line = cur_line + 1;
+                line_len = 0;
+                if (cur_line > target_line + 1) { break; }
+            } else if (ch != (u8)'\r') {
+                if (line_len < 511) {
+                    line_buf[line_len] = ch;
+                    line_len = line_len + 1;
+                }
+            }
+            i = i + 1;
+        }
+        if (cur_line > target_line + 1) { break; }
+    }
+    // Handle final line without trailing newline.
+    if (line_len > 0 && cur_line == target_line && !printed_any) {
+        san_copy_slice(&line_buf[0], 0, line_len, out_line_text, line_cap);
+        if (color) { san_write_str("\x1b[1;31m"); }
+        san_write_str("  > ");
+        san_write_i64(cur_line);
+        san_write_str(" | ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_bytes(&line_buf[0], line_len);
+        san_write_str("\n");
+        printed_any = true;
+    }
+    sys_close(fd);
+    return printed_any;
+}
+
+/// Internal: emits a Silver-specific code review and concrete fix suggestion
+/// based on the ASAN error kind, variable name, and offending source line.
+#[no_sanitize("address")]
+private void san_print_review_and_fix(const u8* kind, i64 kind_len,
+                                      const u8* var_name, i64 var_len,
+                                      const u8* src_line, i64 src_len,
+                                      bool color) {
+    if (color) { san_write_str("\x1b[1;33m"); }
+    san_write_str("review: ");
+    if (color) { san_write_str("\x1b[0m"); }
+
+    if (san_find(kind, kind_len, 0, "stack-buffer-overflow") >= 0) {
+        san_write_str("Out-of-bounds access on stack buffer");
+        if (var_len > 0) {
+            san_write_str(" '");
+            san_write_bytes(var_name, var_len);
+            san_write_str("'");
+        }
+        san_write_str(". Reading or writing past a fixed array corrupts neighboring stack locals or return addresses.\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        if (san_find(src_line, src_len, 0, "[") >= 0) {
+            san_write_str("Guard the index (`if (idx >= 0 && idx < len)`) before indexing, or slice the array into a bounds-checked `Slice<T>` / `Vec<T>`.\n");
+        } else {
+            san_write_str("Verify the byte count passed to pointer/memory operations fits within `@size` of the stack buffer.\n");
+        }
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "heap-buffer-overflow") >= 0) {
+        san_write_str("Out-of-bounds access on a heap allocation. A raw pointer write or read crossed the allocation's boundary into the ASAN redzone.\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        if (san_find(src_line, src_len, 0, "memcpy") >= 0 || san_find(src_line, src_len, 0, "memset") >= 0) {
+            san_write_str("Ensure the copy/fill byte length does not exceed the allocated capacity (remember `@size(T) * count`).\n");
+        } else {
+            san_write_str("Prefer `Vec<T>` / `Slice<T>` for bounds-checked indexing, or validate `index >= 0 && index < capacity` before indexing raw pointers.\n");
+        }
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "global-buffer-overflow") >= 0) {
+        san_write_str("Out-of-bounds access on a global or static variable");
+        if (var_len > 0) {
+            san_write_str(" '");
+            san_write_bytes(var_name, var_len);
+            san_write_str("'");
+        }
+        san_write_str(".\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Check the index against the global array's declared length before accessing it.\n");
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "heap-use-after-free") >= 0) {
+        san_write_str("Dangling heap pointer dereference: memory was already released by `free()` or a `Drop` destructor before this access.\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Keep ownership in `Box<T>`, `Vec<T>`, or `Arc<T>` instead of caching raw pointers across frees/reallocations, or clear the pointer to `(T*)0` right after `free()`.\n");
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "stack-use-after-return") >= 0
+        || san_find(kind, kind_len, 0, "stack-use-after-scope") >= 0) {
+        san_write_str("Pointer outlived the stack frame or block scope of the local variable it pointed to.\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Return the value directly (with `move`), allocate it on the heap via `Box<T>.new(...)`, or take a caller-owned `&mut T` reference instead of returning `&local`.\n");
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "double-free") >= 0) {
+        san_write_str("The same heap allocation was freed twice, which corrupts allocator metadata.\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Assign `ptr = (T*)0;` immediately after `free(ptr);`, or let a single `defer free(ptr);` / `Box<T>` own cleanup. Remember struct fields drop automatically after `Drop.drop`.\n");
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "not malloc") >= 0) {
+        san_write_str("`free()` was called on a pointer that did not come from the heap allocator (e.g. a stack local, global, string literal, or interior pointer).\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Only pass the exact base pointer returned by `alloc`/`malloc` to `free()`. Never free `&local`, string literals, or `ptr + offset`.\n");
+        return;
+    }
+
+    if (san_find(kind, kind_len, 0, "SEGV") >= 0) {
+        san_write_str("Invalid memory access (most commonly dereferencing a null `(T*)0` or uninitialized raw pointer).\n");
+        if (color) { san_write_str("\x1b[1;32m"); }
+        san_write_str("fix:    ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_str("Check `if (ptr != (T*)0)` before dereferencing raw pointers, or represent absent values with `Optional<T>`.\n");
+        return;
+    }
+
+    san_write_str("AddressSanitizer detected a memory safety violation at runtime.\n");
+    if (color) { san_write_str("\x1b[1;32m"); }
+    san_write_str("fix:    ");
+    if (color) { san_write_str("\x1b[0m"); }
+    san_write_str("Inspect pointer lifetimes, allocation bounds, and aliasing at the highlighted Silver line above.\n");
+}
+
+/// ASAN error-report callback: parses the sanitizer report, pinpoints the
+/// exact Silver `.ag` source lines (fault, free, alloc), and prints a review
+/// and fix recommendation straight to stderr.
+#[no_sanitize("address")]
+void __silver_asan_report_cb(const u8* report) {
+    if (report == (const u8*)0) { return; }
+    i64 len = san_cstr_len(report);
+    if (len == 0) { return; }
+    bool color = sys_is_tty(2) != 0;
+
+    // 1. Extract error kind after "ERROR: AddressSanitizer: ".
+    u8 kind[128];
+    kind[0] = (u8)0;
+    i64 kind_len = 0;
+    i64 err_pos = san_find(report, len, 0, "ERROR: AddressSanitizer: ");
+    if (err_pos >= 0) {
+        i64 k_start = err_pos + 25;
+        i64 k_end = k_start;
+        while (k_end < len && report[k_end] != (u8)'\n' && report[k_end] != (u8)'(') {
+            if (san_starts_at(report, len, k_end, " on ")) { break; }
+            k_end = k_end + 1;
+        }
+        while (k_end > k_start && report[k_end - 1] == (u8)' ') { k_end = k_end - 1; }
+        kind_len = san_copy_slice(report, k_start, k_end, &kind[0], 128);
+    }
+    if (kind_len == 0) {
+        kind_len = san_copy_slice((const u8*)"memory-error", 0, 12, &kind[0], 128);
+    }
+
+    // 2. Extract access summary ("READ of size N" / "WRITE of size N").
+    u8 op[64];
+    op[0] = (u8)0;
+    i64 op_len = 0;
+    i64 op_pos = san_find(report, len, 0, "WRITE of size ");
+    if (op_pos < 0) { op_pos = san_find(report, len, 0, "READ of size "); }
+    if (op_pos >= 0) {
+        i64 op_end = op_pos;
+        while (op_end < len && report[op_end] != (u8)'\n' && !san_starts_at(report, len, op_end, " at ")) {
+            op_end = op_end + 1;
+        }
+        op_len = san_copy_slice(report, op_pos, op_end, &op[0], 64);
+    }
+
+    // 3. Extract overflowed stack/global variable name if present.
+    u8 var_name[128];
+    var_name[0] = (u8)0;
+    i64 var_len = 0;
+    i64 arrow = san_find(report, len, 0, "' <== Memory access");
+    if (arrow > 0) {
+        i64 v_start = arrow - 1;
+        while (v_start > 0 && report[v_start] != (u8)'\'' && report[v_start] != (u8)'\n') {
+            v_start = v_start - 1;
+        }
+        if (report[v_start] == (u8)'\'') {
+            var_len = san_copy_slice(report, v_start + 1, arrow, &var_name[0], 128);
+        }
+    } else {
+        i64 gvar = san_find(report, len, 0, "global variable '");
+        if (gvar >= 0) {
+            i64 vs = gvar + 17;
+            i64 ve = vs;
+            while (ve < len && report[ve] != (u8)'\'' && report[ve] != (u8)'\n') { ve = ve + 1; }
+            var_len = san_copy_slice(report, vs, ve, &var_name[0], 128);
+        }
+    }
+
+    // 4. Find section boundaries for primary stack, freed stack, and alloc stack.
+    i64 freed_sec = san_find(report, len, 0, "freed by thread ");
+    i64 alloc_sec = san_find(report, len, 0, "previously allocated by thread ");
+    if (alloc_sec < 0) { alloc_sec = san_find(report, len, 0, "allocated by thread "); }
+    i64 primary_end = len;
+    if (freed_sec >= 0 && freed_sec < primary_end) { primary_end = freed_sec; }
+    if (alloc_sec >= 0 && alloc_sec < primary_end) { primary_end = alloc_sec; }
+    i64 summary_sec = san_find(report, len, 0, "SUMMARY: ");
+    if (summary_sec >= 0 && summary_sec < primary_end) { primary_end = summary_sec; }
+
+    u8 fault_path[512];
+    u8 fault_fn[128];
+    i64 fault_line = 0;
+    bool has_fault = san_extract_ag_frame(report, 0, primary_end,
+        &fault_path[0], 512, &fault_line, &fault_fn[0], 128);
+
+    // 5. Render the Silver Sanitizer Review banner and source snippets.
+    san_write_str("\n");
+    if (color) { san_write_str("\x1b[1;36m"); }
+    san_write_str("=== Silver Sanitizer Review (AddressSanitizer) ===\n");
+    if (color) { san_write_str("\x1b[0m"); }
+
+    if (color) { san_write_str("\x1b[1;31m"); }
+    san_write_str("error[asan]: ");
+    if (color) { san_write_str("\x1b[0m"); }
+    san_write_bytes(&kind[0], kind_len);
+    if (op_len > 0) {
+        san_write_str(" (");
+        san_write_bytes(&op[0], op_len);
+        san_write_str(")");
+    }
+    san_write_str("\n");
+
+    u8 fault_src[512];
+    fault_src[0] = (u8)0;
+    if (has_fault) {
+        if (color) { san_write_str("\x1b[1;34m"); }
+        san_write_str(" --> ");
+        if (color) { san_write_str("\x1b[0m"); }
+        san_write_bytes(&fault_path[0], san_cstr_len(&fault_path[0]));
+        san_write_str(":");
+        san_write_i64(fault_line);
+        if (fault_fn[0] != (u8)0) {
+            san_write_str(" in `");
+            if (san_starts_at(&fault_fn[0], san_cstr_len(&fault_fn[0]), 0, "__silver_main")
+                && san_cstr_len(&fault_fn[0]) == 13) {
+                san_write_str("main");
+            } else {
+                san_write_bytes(&fault_fn[0], san_cstr_len(&fault_fn[0]));
+            }
+            san_write_str("`");
+        }
+        san_write_str("\n");
+        san_print_source_snippet(&fault_path[0], fault_line, "invalid memory access here",
+            color, &fault_src[0], 512);
+    }
+
+    if (freed_sec >= 0) {
+        i64 freed_end = (alloc_sec > freed_sec) ? alloc_sec : len;
+        u8 freed_path[512];
+        u8 freed_fn[128];
+        i64 freed_line = 0;
+        if (san_extract_ag_frame(report, freed_sec, freed_end,
+                &freed_path[0], 512, &freed_line, &freed_fn[0], 128)) {
+            if (color) { san_write_str("\x1b[1;36m"); }
+            san_write_str("note: previously freed at ");
+            if (color) { san_write_str("\x1b[0m"); }
+            san_write_bytes(&freed_path[0], san_cstr_len(&freed_path[0]));
+            san_write_str(":");
+            san_write_i64(freed_line);
+            san_write_str("\n");
+            u8 dummy[512];
+            san_print_source_snippet(&freed_path[0], freed_line, "memory freed here",
+                color, &dummy[0], 512);
+        }
+    }
+
+    if (alloc_sec >= 0) {
+        i64 alloc_end = (summary_sec > alloc_sec) ? summary_sec : len;
+        u8 alloc_path[512];
+        u8 alloc_fn[128];
+        i64 alloc_line = 0;
+        if (san_extract_ag_frame(report, alloc_sec, alloc_end,
+                &alloc_path[0], 512, &alloc_line, &alloc_fn[0], 128)) {
+            if (color) { san_write_str("\x1b[1;36m"); }
+            san_write_str("note: allocated at ");
+            if (color) { san_write_str("\x1b[0m"); }
+            san_write_bytes(&alloc_path[0], san_cstr_len(&alloc_path[0]));
+            san_write_str(":");
+            san_write_i64(alloc_line);
+            san_write_str("\n");
+            u8 dummy[512];
+            san_print_source_snippet(&alloc_path[0], alloc_line, "memory allocated here",
+                color, &dummy[0], 512);
+        }
+    }
+
+    san_print_review_and_fix(&kind[0], kind_len, &var_name[0], var_len,
+        &fault_src[0], san_cstr_len(&fault_src[0]), color);
+}
+
+/// Registers Silver's ASAN diagnostic callback with `libasan`.
+#[no_sanitize("address")]
+void __silver_asan_install() {
+    __asan_set_error_report_callback(__silver_asan_report_cb);
+}
+
+}

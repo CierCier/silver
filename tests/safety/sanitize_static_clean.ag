@@ -1,0 +1,26 @@
+// safety: compile-pass
+// flags: -fsanitize=address
+// no-warning: sanitizer[
+
+import std.mem.alloc;
+
+i32* make_heap_value() {
+    i32* p = alloc<i32>(1);
+    *p = 42;
+    return p;
+}
+
+void main() {
+    i32[3] arr = [1, 2, 3];
+    i32 ok = arr[2];
+
+    i32* scoped = alloc<i32>(2);
+    defer free(scoped);
+    *scoped = ok;
+
+    i32* owned = make_heap_value();
+    free(owned);
+    owned = alloc<i32>(1);
+    *owned = 99;
+    free(owned);
+}

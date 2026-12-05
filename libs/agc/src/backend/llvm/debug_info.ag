@@ -36,10 +36,16 @@ void llvm_debug_init(LlvmContext* ctx) {
     }
     LLVMOpaqueMetadata* unit_file = llvm_debug_file(ctx, 1);
     str producer = "agc";
+    // Under ASAN/LSan emit FullDebug compile unit metadata so libasan's built-in
+    // libbacktrace symbolizer and llvm-symbolizer both resolve exact `.ag:line`
+    // locations natively.
+    LLVMDWARFEmissionKind emission = (ctx.sanitize_address || ctx.sanitize_leak)
+        ? LLVMDWARFEmissionKind.LLVMDWARFEmissionFull
+        : LLVMDWARFEmissionKind.LLVMDWARFEmissionLineTablesOnly;
     LLVMDIBuilderCreateCompileUnit(ctx.di_builder,
         LLVMDWARFSourceLanguage.LLVMDWARFSourceLanguageC, unit_file,
         producer, (u64)strlen(producer), 0, "", 0, 0, "", 0,
-        LLVMDWARFEmissionKind.LLVMDWARFEmissionLineTablesOnly, 0, 0, 0, "", 0, "", 0);
+        emission, 0, 0, 0, "", 0, "", 0);
     ctx.di_signature = LLVMDIBuilderCreateSubroutineType(ctx.di_builder, unit_file,
         (LLVMOpaqueMetadata**)0, 0, LLVMDIFlags.LLVMDIFlagZero);
 }

@@ -48,3 +48,16 @@ str llvm_optimization_pipeline(LlvmOptimization level) {
     }
     return "always-inline,mem2reg,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg";
 }
+
+/// Returns the full LLVM pass pipeline including AddressSanitizer when enabled.
+str llvm_pass_pipeline(LlvmOptimization level, bool sanitize_address) {
+    if (!sanitize_address) { return llvm_optimization_pipeline(level); }
+    if (level == LlvmOptimization.Unspecified || level == LlvmOptimization.O0) {
+        return "asan";
+    }
+    if (level == LlvmOptimization.O3 || level == LlvmOptimization.Os
+        || level == LlvmOptimization.Oz || level == LlvmOptimization.Ofast) {
+        return "always-inline,mem2reg,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,instcombine<no-verify-fixpoint>,asan";
+    }
+    return "always-inline,mem2reg,instcombine<no-verify-fixpoint>,reassociate,gvn,simplifycfg,asan";
+}

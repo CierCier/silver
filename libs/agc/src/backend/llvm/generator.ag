@@ -136,19 +136,30 @@ bool llvm_source_is_standalone(Vec<u32>* standalone_source_ids, u32 source_file_
     return false;
 }
 
-/// Returns a free function's symbol: its link name, or its name mangled
-/// when the name is overloaded.
-String llvm_free_function_symbol(TypeTable* types, SyntaxNode* root, SyntaxNode* function) {
+/// Returns a free function's symbol: its link name, or `__silver_main` for
+/// user `main` when `sanitize_crt_main` is active (so CRT + `std.sys.entry`
+/// own the C `main` entry point), or its name mangled when overloaded.
+String llvm_free_function_symbol_for(TypeTable* types, SyntaxNode* root,
+                                     SyntaxNode* function, bool sanitize_crt_main) {
     SyntaxNode* id_node = function_identifier(function);
     String link_name = item_function_link_name(function);
     if (link_name.len() > 0) {
         return link_name;
     }
     link_name.drop();
+    if (sanitize_crt_main && strcmp(id_node.text, "main") == 0) {
+        return String.from_str("__silver_main");
+    }
     if (!typecheck_has_free_overloads(types, root, id_node.text)) {
         return String.from_str(id_node.text);
     }
     return typecheck_overloaded_free_symbol(types, id_node.text, function);
+}
+
+/// Returns a free function's symbol: its link name, or its name mangled
+/// when the name is overloaded.
+String llvm_free_function_symbol(TypeTable* types, SyntaxNode* root, SyntaxNode* function) {
+    return llvm_free_function_symbol_for(types, root, function, false);
 }
 
 /// Returns true when an earlier item already emits a body for `symbol`, so
@@ -177,7 +188,8 @@ bool llvm_has_prior_function_body(TypeTable* types, SyntaxNode* root,
             SyntaxNode* id_node = function_identifier(item);
             if (id_node != (SyntaxNode*)0
                 && strcmp(id_node.text, function_id.text) == 0) {
-                String prior_symbol = llvm_free_function_symbol(types, root, item);
+                bool crt_main = strcmp(symbol, "__silver_main") == 0;
+                String prior_symbol = llvm_free_function_symbol_for(types, root, item, crt_main);
                 bool duplicate = strcmp(prior_symbol.to_str(), symbol) == 0;
                 prior_symbol.drop();
                 if (duplicate) { return true; }
@@ -245,10 +257,92 @@ void llvm_set_naked(LLVMOpaqueContext* ctx, LLVMOpaqueValue* function) {
     LLVMAddAttributeAtIndex(function, 0xFFFFFFFF, LLVMCreateEnumAttribute(ctx, kind, 0));
 }
 
+/// Attaches the LLVM `sanitize_address` function attribute to `function`.
+void llvm_set_sanitize_address(LLVMOpaqueContext* ctx, LLVMOpaqueValue* function) {
+    str name = "sanitize_address";
+    u32 kind = LLVMGetEnumAttributeKindForName((i8*)name, (u64)strlen(name));
+    if (kind != (u32)0) {
+        LLVMAddAttributeAtIndex(function, 0xFFFFFFFF, LLVMCreateEnumAttribute(ctx, kind, 0));
+    }
+}
+
+/// Returns true when `function` was opted out of ASAN instrumentation via
+/// `#[no_sanitize("address")]`.
+bool llvm_is_no_sanitize_fn(Vec<LLVMOpaqueValue*>* exempt, LLVMOpaqueValue* function) {
+    i64 i = 0;
+    while (i < exempt.len()) {
+        if (exempt.get(i) == function) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// Attaches `sanitize_address` and `frame-pointer=all` to every defined
+/// non-exempt function in `module` so ASAN/LSan unwind cleanly through
+/// monomorphized generics and helper frames.
+void llvm_apply_sanitize_attributes(LlvmContext* ctx) {
+    if (!ctx.sanitize_address && !ctx.sanitize_leak) { return; }
+    LLVMOpaqueValue* fn = LLVMGetFirstFunction(ctx.module);
+    while (fn != (LLVMOpaqueValue*)0) {
+        if (LLVMCountBasicBlocks(fn) > 0) {
+            str name = LLVMGetValueName(fn);
+            if (strcmp(name, "_start") != 0) {
+                llvm_bt_set_frame_pointer(ctx.ctx, fn);
+                if (ctx.sanitize_address && !llvm_is_no_sanitize_fn(&ctx.no_sanitize_fns, fn)
+                    && strcmp(name, "main") != 0
+                    && strcmp(name, "__silver_invoke_main") != 0) {
+                    llvm_set_sanitize_address(ctx.ctx, fn);
+                }
+            }
+        }
+        fn = LLVMGetNextFunction(fn);
+    }
+}
+
 /// Adds a `_start` that calls `main` when the module defines `main` and no
-/// `_start` (for programs built without std's entry point).
+/// `_start` (for programs built without std's entry point). When
+/// `sanitize_crt_main` is active, emits a C `main` forwarding to
+/// `__silver_main` instead of `_start` so CRT and `libasan` initialize first.
 void llvm_emit_entry_point(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module, LLVMOpaqueBuilder* builder,
-                           LlvmTargetArch arch) {
+                           LlvmTargetArch arch, bool sanitize_crt_main) {
+    if (sanitize_crt_main) {
+        LLVMOpaqueValue* user_main = LLVMGetNamedFunction(module, "__silver_main");
+        if (user_main == (LLVMOpaqueValue*)0 || LLVMCountBasicBlocks(user_main) == 0) {
+            return;
+        }
+        LLVMOpaqueType* i32_ty = LLVMInt32TypeInContext(ctx);
+        LLVMOpaqueType* thunk_ty = LLVMFunctionType(i32_ty, (LLVMOpaqueType**)0, 0, 0);
+        LLVMOpaqueValue* invoke_fn = LLVMGetNamedFunction(module, "__silver_invoke_main");
+        if (invoke_fn == (LLVMOpaqueValue*)0) {
+            invoke_fn = LLVMAddFunction(module, "__silver_invoke_main", thunk_ty);
+        }
+        if (LLVMCountBasicBlocks(invoke_fn) == 0) {
+            LLVMOpaqueBasicBlock* bb = LLVMAppendBasicBlockInContext(ctx, invoke_fn, "entry");
+            LLVMPositionBuilderAtEnd(builder, bb);
+            LLVMOpaqueType* user_ty = LLVMGlobalGetValueType(user_main);
+            LLVMOpaqueType* ret_ty = LLVMGetReturnType(user_ty);
+            u32 ret_kind = LLVMGetTypeKind(ret_ty);
+            if (ret_kind == (u32)0) {
+                LLVMBuildCall2(builder, user_ty, user_main, (LLVMOpaqueValue**)0, 0, "");
+                LLVMBuildRet(builder, LLVMConstInt(i32_ty, 0, 0));
+            } else {
+                LLVMOpaqueValue* res = LLVMBuildCall2(builder, user_ty, user_main, (LLVMOpaqueValue**)0, 0, "rc");
+                if (ret_kind == (u32)8 && LLVMGetIntTypeWidth(ret_ty) != (u32)32) {
+                    res = LLVMBuildIntCast(builder, res, i32_ty, "rc32");
+                }
+                LLVMBuildRet(builder, res);
+            }
+        }
+        if (LLVMGetNamedFunction(module, "main") != (LLVMOpaqueValue*)0) {
+            return;
+        }
+        LLVMOpaqueValue* crt_main = LLVMAddFunction(module, "main", thunk_ty);
+        LLVMOpaqueBasicBlock* mbb = LLVMAppendBasicBlockInContext(ctx, crt_main, "entry");
+        LLVMPositionBuilderAtEnd(builder, mbb);
+        LLVMOpaqueValue* rc = LLVMBuildCall2(builder, thunk_ty, invoke_fn, (LLVMOpaqueValue**)0, 0, "rc");
+        LLVMBuildRet(builder, rc);
+        return;
+    }
     if (LLVMGetNamedFunction(module, "_start") != (LLVMOpaqueValue*)0) {
         return;
     }
@@ -1358,6 +1452,8 @@ struct LlvmGenerator {
     LLVMTargetDataRef* target_data;
     LlvmTargetArch target_arch;
     CStructAbi c_struct_abi;
+    bool sanitize_address;
+    bool sanitize_leak;
     i64 unresolved_calls;
     DiagnosticBag ownership_diagnostics;
 }
@@ -1424,6 +1520,8 @@ impl LlvmGenerator {
         LlvmGenerator g;
         g.target_arch = llvm_target_arch(triple);
         g.c_struct_abi = llvm_target_c_struct_abi(triple);
+        g.sanitize_address = false;
+        g.sanitize_leak = false;
         g.ctx = ctx;
         g.module = module;
         g.builder = builder;
@@ -1461,6 +1559,9 @@ impl LlvmGenerator {
         ctx.ownership_diagnostics = &self.ownership_diagnostics;
         ctx.target_arch = self.target_arch;
         ctx.c_struct_abi = self.c_struct_abi;
+        ctx.sanitize_address = self.sanitize_address;
+        ctx.sanitize_leak = self.sanitize_leak;
+        bool sanitize_crt_main = self.sanitize_address || self.sanitize_leak;
         if (self.target_data == (LLVMTargetDataRef*)0) {
             ctx.note_unresolved("target-layout", "native target initialization failed");
             self.unresolved_calls = ctx.unresolved_calls;
@@ -1606,7 +1707,7 @@ impl LlvmGenerator {
                 }
                 SyntaxNode* id_node = function_identifier(item);
                 if (id_node != (SyntaxNode*)0) {
-                    String fn_name = llvm_free_function_symbol(types, tree.root, item);
+                    String fn_name = llvm_free_function_symbol_for(types, tree.root, item, sanitize_crt_main);
                     u32 ret_type_id = function_return_type_id(types, item);
                     LLVMOpaqueType* ret_llvm_type = llvm_lower_type(self.ctx, types, ret_type_id);
                     Vec<Binding> params = Vec<Binding>.new();
@@ -2155,8 +2256,8 @@ impl LlvmGenerator {
                         && find_function_body(item) != (SyntaxNode*)0) {
                         SyntaxNode* id_node = function_identifier(item);
                         if (id_node != (SyntaxNode*)0) {
-                            String fn_name = llvm_free_function_symbol(types,
-                                tree.root, item);
+                            String fn_name = llvm_free_function_symbol_for(types,
+                                tree.root, item, sanitize_crt_main);
                             if (!llvm_has_prior_function_body(types, tree.root,
                                 item, fn_name.to_str(), owned_source_ids,
                                 standalone_source_ids, source_file_id, true)) {
@@ -2189,7 +2290,7 @@ impl LlvmGenerator {
                         item = item.next_sibling;
                         continue;
                     }
-                    String fn_name = llvm_free_function_symbol(types, tree.root, item);
+                    String fn_name = llvm_free_function_symbol_for(types, tree.root, item, sanitize_crt_main);
                     if (source_file_id != 0
                         && llvm_has_prior_function_body(types, tree.root, item,
                             fn_name.to_str(), owned_source_ids,
@@ -2203,6 +2304,9 @@ impl LlvmGenerator {
                         fn_name.drop();
                         item = item.next_sibling;
                         continue;
+                    }
+                    if (self.sanitize_address && item_has_no_sanitize(item, "address")) {
+                        ctx.no_sanitize_fns.push(fn_val);
                     }
                     u32 ret_type_id = function_return_type_id(types, item);
                     llvm_bt_set_frame_pointer(self.ctx, fn_val);
@@ -2566,7 +2670,7 @@ impl LlvmGenerator {
         }
 
         if (primary_source) {
-            llvm_emit_entry_point(self.ctx, self.module, self.builder, self.target_arch);
+            llvm_emit_entry_point(self.ctx, self.module, self.builder, self.target_arch, sanitize_crt_main);
         }
 
         llvm_drain_mono_queue(&ctx, types, names, pool);
@@ -2578,6 +2682,7 @@ impl LlvmGenerator {
         bt_function_records.drop();
         bt_arg_function_records.drop();
 
+        llvm_apply_sanitize_attributes(&ctx);
         llvm_debug_finish(&ctx);
         self.unresolved_calls = ctx.unresolved_calls;
         return ctx.unresolved_calls == 0 && self.ownership_diagnostics.is_empty();
@@ -2599,13 +2704,14 @@ impl LlvmGenerator {
         return true;
     }
 
-    /// Runs the optimization pipeline for `level`; no-op at O0. Writes LLVM's
-    /// error to `*out_error` on failure.
+    /// Runs the optimization and sanitizer pass pipeline for `level`; no-op at
+    /// O0 without sanitizers. Writes LLVM's error to `*out_error` on failure.
     bool optimize(LlvmGenerator* self, LlvmOptimization level, String* out_error) {
-        if (level == LlvmOptimization.Unspecified || level == LlvmOptimization.O0) { return true; }
+        str pipeline = llvm_pass_pipeline(level, self.sanitize_address);
+        if (strlen(pipeline) == 0) { return true; }
         LLVMOpaquePassBuilderOptions* options = LLVMCreatePassBuilderOptions();
         LLVMOpaqueError* error = LLVMRunPasses(self.module,
-            llvm_optimization_pipeline(level), self.target_machine, options);
+            pipeline, self.target_machine, options);
         LLVMDisposePassBuilderOptions(options);
         if (error != (LLVMOpaqueError*)0) {
             i8* message = LLVMGetErrorMessage(error);

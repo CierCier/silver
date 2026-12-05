@@ -150,11 +150,23 @@ CfgSet linux_defaults() {
 /// The target triple of the current native build, or null for the
 /// x86_64 Linux defaults. Set once before any lowering, then only read.
 str g_cfg_lowering_target;
+/// Active sanitizer cfg bits for expression lowering: bit 0 = sanitize.address,
+/// bit 1 = sanitize.leak. Set once before lowering alongside the target.
+i32 g_cfg_lowering_sanitize_bits;
 
 /// Makes expression lowering evaluate `@cfg` arch/os keys for `triple`,
 /// which must outlive every lowering.
 void cfg_set_lowering_target(str triple) {
     g_cfg_lowering_target = triple;
+}
+
+/// Makes expression lowering evaluate `@cfg(sanitize.address)` and
+/// `@cfg(sanitize.leak)`.
+void cfg_set_lowering_sanitizers(bool address, bool leak) {
+    i32 bits = 0;
+    if (address) { bits = bits | 1; }
+    if (leak) { bits = bits | 2; }
+    g_cfg_lowering_sanitize_bits = bits;
 }
 
 /// Returns the key set expression lowering folds `@cfg` against: the Linux
@@ -163,6 +175,12 @@ CfgSet cfg_lowering_defaults() {
     CfgSet set = linux_defaults();
     if (g_cfg_lowering_target != (str)0) {
         cfg_apply_target(&set, g_cfg_lowering_target);
+    }
+    if ((g_cfg_lowering_sanitize_bits & 1) != 0) {
+        set.add("sanitize.address");
+    }
+    if ((g_cfg_lowering_sanitize_bits & 2) != 0) {
+        set.add("sanitize.leak");
     }
     return move set;
 }

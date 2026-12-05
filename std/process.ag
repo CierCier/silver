@@ -288,9 +288,23 @@ impl Command {
     }
 }
 
-/// Terminate the current process immediately with an exit code.
-void exit(i32 code) {
-    sys_exit_group((i64)code);
+if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
+    extern "C" {
+        #[link_name("exit")]
+        void __asan_libc_exit(i32 code);
+    }
+
+    /// Terminate the current process with an exit code via libc `exit` so
+    /// sanitizer exit hooks (LeakSanitizer) still run.
+    #[link_name("silver_exit")]
+    void exit(i32 code) {
+        __asan_libc_exit(code);
+    }
+} else {
+    /// Terminate the current process immediately with an exit code.
+    void exit(i32 code) {
+        sys_exit_group((i64)code);
+    }
 }
 
 /// Return the process ID of the calling process.

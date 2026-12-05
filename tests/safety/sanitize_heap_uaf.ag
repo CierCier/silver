@@ -1,0 +1,20 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: heap-use-after-free
+// stderr: previously freed at
+// stderr: allocated at
+// stderr: fix:
+
+import std.mem.alloc;
+
+i32 read_at(i32* p) {
+    return *p;
+}
+
+void main() {
+    i32* p = alloc<i32>(1);
+    *p = 123;
+    free(p);
+    i32 x = read_at(p);
+}

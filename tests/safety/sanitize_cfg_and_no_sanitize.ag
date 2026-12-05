@@ -1,0 +1,15 @@
+// safety: compile-pass
+// flags: -fsanitize=address
+// no-warning: sanitizer[
+
+#[no_sanitize("address")]
+i32 raw_helper(i32 x) {
+    return x + 1;
+}
+
+i32 main() {
+    if (@cfg(sanitize.address) && @cfg(sanitize.leak)) {
+        return raw_helper(0) - 1;
+    }
+    return 1;
+}

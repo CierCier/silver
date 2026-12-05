@@ -1,0 +1,15 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: heap-buffer-overflow
+// stderr: Silver Sanitizer Review
+// stderr: allocated at
+// stderr: fix:
+
+import std.mem.alloc;
+
+void main() {
+    i32* p = alloc<i32>(4);
+    p[5] = 77;
+    free(p);
+}

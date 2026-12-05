@@ -113,6 +113,19 @@ pub(crate) struct DeferredEntry<'ctx> {
     pub(crate) flag: Option<PointerValue<'ctx>>,
 }
 
+/// Sanitizer codegen configuration for stage0 LLVM IR emission.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct SanitizeConfig {
+    pub address: bool,
+    pub leak: bool,
+}
+
+impl SanitizeConfig {
+    pub fn any(self) -> bool {
+        self.address || self.leak
+    }
+}
+
 pub struct LlvmIrGenerator<'ctx> {
     pub(crate) ownership: crate::semantic::init_plan::ProgramInitPlan,
     pub(crate) owner_function: Option<crate::semantic::init_plan::FunctionId>,
@@ -231,6 +244,8 @@ pub struct LlvmIrGenerator<'ctx> {
     /// Monotonic counter for per-launch-site trampoline function names.
     pub(crate) task_trampoline_counter: u64,
     pub(crate) leak_check: bool,
+    pub(crate) sanitize: SanitizeConfig,
+    pub(crate) no_sanitize_fns: HashSet<String>,
     /// Whether this module defines the process-global backtrace tables.
     /// Suppressed for per-module unit builds (see entry.rs emit_bt_tables).
     pub(crate) emit_bt_tables: bool,

@@ -38,6 +38,8 @@ CliParser agc_cli_parser() {
     parser.add_flag("dry-run", "", "Print the build plan without executing it", false);
     parser.add_flag("profile", "", "Print compile-time and memory profiling", false);
     parser.add_flag("leak-check", "", "Enable allocator leak and bounds checks", false);
+    parser.add_value("sanitize", "", "LIST", "Enable sanitizers: address, leak (clang-style -fsanitize=address)", true);
+    parser.add_value("no-sanitize", "", "LIST", "Disable sanitizers (clang-style -fno-sanitize=leak)", true);
     parser.add_value("cfg", "", "KEY=VALUE,...", "Set compile-time cfg values", true);
     parser.add_value("cache-dir", "", "DIR", "Set the compiler cache directory", false);
     parser.add_flag("check", "", "Check source without generating code", false);
@@ -75,6 +77,8 @@ CliParser agc_cli_parser() {
     parser.add_alias("dry-run", "-###");
     parser.add_alias("include", "--include-path");
     parser.add_alias("library-path", "--lib-path");
+    parser.add_alias("sanitize", "-fsanitize");
+    parser.add_alias("no-sanitize", "-fno-sanitize");
     parser.hide_option("static-runtime");
     parser.hide_option("init");
     parser.hide_option("check");
@@ -85,6 +89,7 @@ CliParser agc_cli_parser() {
 
     parser.add_example("agc build --manifest path/to/silver.toml --bin app -o app");
     parser.add_example("agc check src/main.ag");
+    parser.add_example("agc run -fsanitize=address src/main.ag");
     parser.add_example("agc run src/main.ag -- input.txt");
     parser.add_example("agc cache info");
     parser.add_example("agc cache prune 1G");

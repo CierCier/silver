@@ -19,6 +19,7 @@ import frontend.monomorph;
 import frontend.move_flow;
 import frontend.types;
 import frontend.unsafety;
+import frontend.sanitizer_check;
 import frontend.cfg;
 /// Nesting limit for expression type checking; deeper code reports an error.
 const u32 MAX_TYPE_CHECK_DEPTH = 256;
@@ -6800,6 +6801,16 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
         // Inferred unsafety reads the settled types (#118).
         unsafety_scan_body(pool, types, symbols, root, body, &stmt_ids, &pointer_params,
                            expected_return);
+        Vec<u32> param_name_ids = Vec<u32>.new();
+        i64 pi = 0;
+        while (pi < parameter_locals.len()) {
+            param_name_ids.push(parameter_locals.get(pi).name_id);
+            pi += 1;
+        }
+        sanitizer_check_body(pool, types, symbols, body, &param_name_ids, &stmt_ids,
+                             expected_return, cfg, pool.force_sanitizer_check,
+                             &pool.sanitizer_diagnostics);
+        param_name_ids.drop();
         if (!move_flow_check(pool, types, symbols, root, &parameter_locals, &stmt_ids,
                              diagnostics)) {
             *ok = false;

@@ -29,7 +29,9 @@ fn normalize_argv_for_clap(argv: Vec<OsString>) -> Vec<OsString> {
     // Check if a command appears after leading options. The command is
     // rewritten into the hidden flag consumed by the existing Cli parser.
     if let Some(command_index) = command_index {
-        out.extend(argv[1..command_index].iter().cloned());
+        for leading in &argv[1..command_index] {
+            push_normalized_option(&mut out, leading);
+        }
         let cmd = argv[command_index].to_str().unwrap_or("");
         if cmd == "init" {
             i = command_index + 1;
@@ -113,6 +115,16 @@ fn normalize_argv_for_clap(argv: Vec<OsString>) -> Vec<OsString> {
             out.push(OsString::from("--g0"));
         } else if arg_str == "-nc" {
             out.push(OsString::from("--no-cache"));
+        } else if let Some(val) = arg_str.strip_prefix("-fsanitize=") {
+            out.push(OsString::from(format!("--sanitize={val}")));
+        } else if let Some(val) = arg_str.strip_prefix("-fno-sanitize=") {
+            out.push(OsString::from(format!("--no-sanitize={val}")));
+        } else if arg_str == "-fsanitize" {
+            out.push(OsString::from("--sanitize"));
+            pending_option_value = true;
+        } else if arg_str == "-fno-sanitize" {
+            out.push(OsString::from("--no-sanitize"));
+            pending_option_value = true;
         } else if is_run && run_option_requires_value(arg_str) {
             out.push(arg.clone());
             pending_option_value = true;
@@ -186,6 +198,10 @@ fn command_scan_option_requires_value(arg: &str) -> bool {
             | "--target"
             | "--sysroot"
             | "--cfg"
+            | "--sanitize"
+            | "-fsanitize"
+            | "--no-sanitize"
+            | "-fno-sanitize"
             | "--cache-dir"
             | "-j"
             | "--jobs"
@@ -222,6 +238,10 @@ fn run_option_requires_value(arg: &str) -> bool {
             | "--target"
             | "--sysroot"
             | "--cfg"
+            | "--sanitize"
+            | "-fsanitize"
+            | "--no-sanitize"
+            | "-fno-sanitize"
             | "--cache-dir"
             | "-j"
             | "--jobs"
@@ -232,6 +252,25 @@ fn run_option_requires_value(arg: &str) -> bool {
 
 fn run_option_has_optional_value(arg: &str) -> bool {
     matches!(arg, "-O" | "--bin" | "--lib")
+}
+
+fn push_normalized_option(out: &mut Vec<OsString>, arg: &OsString) {
+    let arg_str = arg.to_str().unwrap_or("");
+    if let Some(val) = arg_str.strip_prefix("-fsanitize=") {
+        out.push(OsString::from(format!("--sanitize={val}")));
+    } else if let Some(val) = arg_str.strip_prefix("-fno-sanitize=") {
+        out.push(OsString::from(format!("--no-sanitize={val}")));
+    } else if arg_str == "-fsanitize" {
+        out.push(OsString::from("--sanitize"));
+    } else if arg_str == "-fno-sanitize" {
+        out.push(OsString::from("--no-sanitize"));
+    } else if arg_str == "-g0" {
+        out.push(OsString::from("--g0"));
+    } else if arg_str == "-nc" {
+        out.push(OsString::from("--no-cache"));
+    } else {
+        out.push(arg.clone());
+    }
 }
 
 fn main() {

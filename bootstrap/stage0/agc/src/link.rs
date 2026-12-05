@@ -470,17 +470,23 @@ pub(crate) fn link_exe(
         }
         LinkFlavor::WasmLd => link_exe_with_wasm_ld(plan, object_paths, dependency_paths),
         LinkFlavor::UnsupportedMinGW => Err(MINGW_UNSUPPORTED_ERR.to_string()),
-        LinkFlavor::GnuLd => link_exe_with_ld_lld(
-            plan,
-            object_paths,
-            dependency_paths,
-            native_libs,
-        )
-        .or_else(|ld_err| {
-            link_exe_with_cc(plan, object_paths, dependency_paths, native_libs).map_err(|cc_err| {
-                format!("ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}")
-            })
-        }),
+        LinkFlavor::GnuLd => {
+            if plan.sanitize_address || plan.sanitize_leak {
+                link_exe_with_cc(plan, object_paths, dependency_paths, native_libs)
+            } else {
+                link_exe_with_ld_lld(
+                    plan,
+                    object_paths,
+                    dependency_paths,
+                    native_libs,
+                )
+                .or_else(|ld_err| {
+                    link_exe_with_cc(plan, object_paths, dependency_paths, native_libs).map_err(|cc_err| {
+                        format!("ld.lld path failed: {ld_err}; fallback linker failed: {cc_err}")
+                    })
+                })
+            }
+        }
     }
 }
 
@@ -748,16 +754,24 @@ pub(crate) fn link_exe_with_cc(
     if let Some(sysroot) = &plan.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
-    if plan.debug_info {
+    let sanitizing = plan.sanitize_address || plan.sanitize_leak;
+    if plan.debug_info || sanitizing {
         link.arg("-g");
     }
-    // Silver never links libc: no CRT startup, no libc/libgcc.
-    link.arg("-nostdlib");
+    if plan.sanitize_address {
+        link.arg("-fsanitize=address");
+    } else if plan.sanitize_leak {
+        link.arg("-fsanitize=leak");
+    }
+    if !sanitizing {
+        // Silver never links libc: no CRT startup, no libc/libgcc.
+        link.arg("-nostdlib");
+    }
     let mut search_dirs = cc_library_dirs();
     search_dirs.extend(plan.lib_dirs.iter().cloned());
     if plan.static_link {
         link.arg("-static");
-    } else {
+    } else if !sanitizing {
         // External shared libraries carry their own glibc/libstdc++ deps; let
         // ld resolve them at runtime instead of demanding them at link time
         // (the `-nostdlib` above leaves them out of the link).

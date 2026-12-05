@@ -196,3 +196,9 @@ their "why" is what the PR said and alternatives are often unknown.
 - **Why:** #210: `Vec<Vec<i64>> g = text.line_slices().map((s) => s.iter().map((c) => match c { '#': 1, _: 0 }).collect()).collect();` typed the arms with the literal default (i128 in stage0, i32 in stage1) and needed casts.
 - **Alternatives rejected:** inference variables for integer literals resolved after the statement (needs patching recorded types and monomorph requests in both compilers); re-checking the receiver once the outer type is known (repeats side effects such as move tracking).
 - **PR/issue:** #210, #213
+
+## 2026-12-05: `-fsanitize` links the C runtime and libasan; default builds stay freestanding
+- **Decision:** `-fsanitize=address|leak` (CLI or `silver.toml` `sanitize`) switches a Linux build from `_start` + `-nostdlib` to CRT `main` + `cc -fsanitize=... -no-pie -g`. User `main` becomes `__silver_main` behind `__silver_invoke_main`; std switches allocator, memory shims, threads and `exit` on `@cfg(sanitize.*)`; `#[no_sanitize("address")]` opts a function out. A stage1-only static memory-safety pass and `aglsp`'s `silver.runSanitizer` share the same report format. Details: `docs/sanitizer-architecture.md`.
+- **Why:** linking `libasan` through `cc` matches the LLVM `asan` pass ABI, runs `asan.module_ctor` and LeakSanitizer through `__libc_start_main`, tracks threads via `pthread_create`, and symbolizes `.ag:line` frames from full DWARF, without a custom sanitizer runtime or any change to default binaries.
+- **Alternatives rejected:** emulating ASAN in the freestanding `--leak-check` allocator (cannot add stack or global redzones or instrument loads and stores); linking `libclang_rt.asan.a` with `-nostdlib` (not shipped in the Nix dev shell, and needs CRT and pthread initialization).
+- **PR/issue:** not filed

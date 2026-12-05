@@ -5520,7 +5520,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_execute_command_extract_variable_returns_workspace_edit(self):
         self.assertEqual(self.capabilities["workspace"]["executeCommandProvider"]["commands"],
-                         ["silver.extractVariable", "silver.openDocument"])
+                         ["silver.extractVariable", "silver.openDocument", "silver.runSanitizer"])
         text = "i32 main() { return 40 + 2; }\n"
         uri = self.open(text)
         selection = location(text, "40 + 2")
@@ -5679,6 +5679,145 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(any(m.get("method") == "window/showMessage" for m in session.notifications))
         session.respond(prompt["id"], {"title": "Reload workspace"})
         self.assertEqual(len(session.result("workspace/symbol", {"query": "prompted_marker"})), 1)
+
+    def test_static_sanitizer_diagnostics_and_quick_fixes(self):
+        repo = Path(__file__).resolve().parent.parent
+        env = self.clean_env()
+        env["SILVER_SYSROOT"] = str(repo)
+        session = Session(self.binary, self.root, env=env)
+        self.addCleanup(session.close)
+        session.result("initialize", {
+            "processId": None,
+            "rootUri": self.root.as_uri(),
+            "capabilities": {
+                "textDocument": {
+                    "publishDiagnostics": {"relatedInformation": True},
+                    "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
+                }
+            },
+        })
+        session.send("initialized", {})
+        text = (
+            "import std.mem.alloc;\n"
+            "void main() {\n"
+            "    i32[3] arr = [1, 2, 3];\n"
+            "    i32 oob = arr[5];\n"
+            "    i32* np = (i32*)0;\n"
+            "    i32 nv = *np;\n"
+            "    i32* u = alloc<i32>(1);\n"
+            "    free(u);\n"
+            "    i32 uv = *u;\n"
+            "    i32* d = alloc<i32>(1);\n"
+            "    free(d);\n"
+            "    free(d);\n"
+            "    i32* leaked = alloc<i32>(4);\n"
+            "    *leaked = 1;\n"
+            "}\n"
+        )
+        uri = self.open_in(session, text)
+        diags = session.wait_notification("textDocument/publishDiagnostics")["params"]["diagnostics"]
+        msgs = [d["message"] for d in diags]
+        for expected in (
+            "sanitizer[bounds]",
+            "sanitizer[null-deref]",
+            "sanitizer[use-after-free]",
+            "sanitizer[double-free]",
+            "sanitizer[leak]",
+        ):
+            self.assertTrue(
+                any(expected in m for m in msgs),
+                f"expected {expected} in diagnostics, got: {msgs}",
+            )
+        leak_diag = next(d for d in diags if "sanitizer[leak]" in d["message"])
+        self.assertTrue(leak_diag.get("relatedInformation"), "expected relatedInformation on leak diagnostic")
+
+        # Quick fix for leak: Add defer free(leaked);
+        leak_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": leak_diag["range"],
+            "context": {"diagnostics": [leak_diag], "only": ["quickfix"]},
+        })
+        leak_fix = next((a for a in leak_actions if "defer free(leaked)" in a["title"]), None)
+        self.assertIsNotNone(leak_fix, f"expected defer free quickfix, got: {leak_actions}")
+        applied_leak = apply_edits(text, leak_fix["edit"]["changes"][uri])
+        self.assertIn("    defer free(leaked);\n", applied_leak)
+
+        # Quick fix for double-free: Remove duplicate free(d)
+        df_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"])
+        df_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": df_diag["range"],
+            "context": {"diagnostics": [df_diag], "only": ["quickfix"]},
+        })
+        df_fix = next((a for a in df_actions if "Remove duplicate free(d)" in a["title"]), None)
+        self.assertIsNotNone(df_fix, f"expected remove duplicate free quickfix, got: {df_actions}")
+        applied_df = apply_edits(text, df_fix["edit"]["changes"][uri])
+        self.assertEqual(applied_df.count("free(d);"), 1)
+
+        # Quick fix for null-deref: Guard 'np' against null
+        nd_diag = next(d for d in diags if "sanitizer[null-deref]" in d["message"])
+        nd_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": nd_diag["range"],
+            "context": {"diagnostics": [nd_diag], "only": ["quickfix"]},
+        })
+        nd_fix = next((a for a in nd_actions if "Guard 'np' against null" in a["title"]), None)
+        self.assertIsNotNone(nd_fix, f"expected null guard quickfix, got: {nd_actions}")
+        applied_nd = apply_edits(text, nd_fix["edit"]["changes"][uri])
+        self.assertIn("if ((i64)np != 0)", applied_nd)
+
+    def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
+        repo = Path(__file__).resolve().parent.parent
+        agc_path = os.environ.get("SILVER_AGC")
+        if not agc_path:
+            candidate = repo / "target" / "debug" / "agc"
+            if candidate.is_file():
+                agc_path = str(candidate)
+        if not agc_path or not Path(agc_path).is_file():
+            self.skipTest("no agc binary available for silver.runSanitizer test")
+
+        env = self.clean_env()
+        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_AGC"] = agc_path
+        session = Session(self.binary, self.root, env=env)
+        self.addCleanup(session.close)
+        session.result("initialize", {
+            "processId": None,
+            "rootUri": self.root.as_uri(),
+            "capabilities": {
+                "textDocument": {"publishDiagnostics": {"relatedInformation": True}},
+            },
+        })
+        session.send("initialized", {})
+        buggy = self.root / "asan_lsp_uaf.ag"
+        buggy.write_text(
+            "import std.mem.alloc;\n"
+            "i32 read_at(i32* p) { return *p; }\n"
+            "void main() {\n"
+            "    i32* p = alloc<i32>(1);\n"
+            "    *p = 7;\n"
+            "    free(p);\n"
+            "    i32 _x = read_at(p);\n"
+            "}\n"
+        )
+        uri = buggy.as_uri()
+        result = session.result("workspace/executeCommand", {
+            "command": "silver.runSanitizer",
+            "arguments": [uri],
+        })
+        self.assertFalse(result["ok"], f"expected sanitizer failure, got: {result}")
+        self.assertGreaterEqual(result["findings"], 1)
+        published = [
+            m["params"] for m in session.notifications
+            if m.get("method") == "textDocument/publishDiagnostics"
+            and m.get("params", {}).get("uri") == uri
+        ]
+        self.assertTrue(published, "expected publishDiagnostics from silver.runSanitizer")
+        diags = published[-1]["diagnostics"]
+        self.assertTrue(
+            any(d.get("source") == "silver-asan" and "heap-use-after-free" in d.get("message", "") for d in diags),
+            f"expected silver-asan heap-use-after-free diagnostic, got: {diags}",
+        )
 
 
 if __name__ == "__main__":
