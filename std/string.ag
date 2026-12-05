@@ -832,6 +832,11 @@ impl String {
         String second = self.substr(idx + delim_len, self.len - (idx + delim_len));
         return Some([move first, move second]);
     }
+    /// Iterates whitespace-separated tokens as borrowed slices of this string.
+    SplitWhitespaceIter split_whitespace(&self) {
+        return self.as_slice().split_whitespace();
+    }
+
     /// Returns a copy without `prefix` when it starts the string, else a copy.
     String strip_prefix(&self, str prefix) {
         if (self.starts_with(prefix)) {
@@ -1057,6 +1062,14 @@ struct SplitIter {
     i64 token_cap;
 }
 
+impl IntoIterator for SplitIter {
+    type Item = str;
+    type IntoIter = SplitIter;
+    SplitIter into_iter(self) {
+        return self;
+    }
+}
+
 impl Iterator for SplitIter {
     type Item = str;
     Optional<str> next(*self) {
@@ -1133,6 +1146,14 @@ struct SplitSliceIter {
     str delim;
     i64 delim_len;
     bool done;
+}
+
+impl IntoIterator for SplitSliceIter {
+    type Item = Slice<u8>;
+    type IntoIter = SplitSliceIter;
+    SplitSliceIter into_iter(self) {
+        return self;
+    }
 }
 
 impl Iterator for SplitSliceIter {
@@ -1231,6 +1252,14 @@ struct StringBytesIter {
     i64 idx;
 }
 
+impl IntoIterator for StringBytesIter {
+    type Item = u8;
+    type IntoIter = StringBytesIter;
+    StringBytesIter into_iter(self) {
+        return self;
+    }
+}
+
 impl Iterator for StringBytesIter {
     type Item = u8;
     Optional<u8> next(*self) {
@@ -1249,6 +1278,14 @@ struct StringIntoIter {
     i64 len;
     i64 capacity;
     i64 idx;
+}
+
+impl IntoIterator for StringIntoIter {
+    type Item = u8;
+    type IntoIter = StringIntoIter;
+    StringIntoIter into_iter(self) {
+        return self;
+    }
 }
 
 impl Iterator for StringIntoIter {
