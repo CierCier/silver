@@ -452,6 +452,7 @@ fn elf_object_is_well_formed(bytes: &[u8]) -> bool {
 /// indices). The 96-section cap applies to PE images, not objects: one
 /// COMDAT section per generic instance routinely exceeds it.
 const COFF_MAX_SECTIONS: usize = 0xFEFF;
+const COFF_SCN_CNT_UNINITIALIZED_DATA: u32 = 0x80;
 
 /// `ANON_OBJECT_HEADER_BIGOBJ` class id: what LLVM writes for objects past
 /// the regular section limit (`/bigobj`).
@@ -512,7 +513,12 @@ fn coff_object_is_well_formed(bytes: &[u8]) -> bool {
         };
         let size = read_u32_at(section, 16, true).unwrap_or(u32::MAX) as usize;
         let offset = read_u32_at(section, 20, true).unwrap_or(u32::MAX) as usize;
-        size == 0 || range_fits(bytes, offset, size)
+        let flags = read_u32_at(section, 36, true).unwrap_or(0);
+        // An object's `.bss` records its memory size in SizeOfRawData but has
+        // no bytes in the file.
+        size == 0
+            || flags & COFF_SCN_CNT_UNINITIALIZED_DATA != 0
+            || range_fits(bytes, offset, size)
     })
 }
 
@@ -1289,6 +1295,27 @@ mod tests {
         assert!(section_count > 96, "fixture must exceed 96 sections");
         assert!(object_bytes_are_well_formed(&object));
         assert!(!object_bytes_are_well_formed(&object[..object.len() / 2]));
+    }
+
+    #[test]
+    fn coff_bss_larger_than_the_file_is_well_formed() {
+        Target::initialize_x86(&InitializationConfig::default());
+        let machine = crate::codegen::llvm_ir::entry::create_target_machine(
+            "x86_64-pc-windows-msvc",
+            OptimizationLevel::None,
+        )
+        .unwrap();
+        let context = Context::create();
+        let module = context.create_module("bss");
+        let array = context.i8_type().array_type(1 << 20);
+        let global = module.add_global(array, None, "zeroed");
+        global.set_initializer(&array.const_zero());
+        let buffer = machine
+            .write_to_memory_buffer(&module, FileType::Object)
+            .unwrap();
+        let object = crate::codegen::llvm_ir::entry::object_bytes(&buffer);
+        assert!(object.len() < 1 << 20, "fixture's .bss must outgrow the file");
+        assert!(object_bytes_are_well_formed(&object));
     }
 
     #[test]
