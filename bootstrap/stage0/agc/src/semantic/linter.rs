@@ -132,8 +132,13 @@ impl<'a> Linter<'a> {
             return true;
         }
         if let Some(sf) = source_file(file_id) {
-            // Windows paths use backslashes; without this, std lints reach users.
-            let path = sf.path.replace('\\', "/");
+            // Windows paths use backslashes; without this, std lints reach
+            // users. On Unix a backslash is a filename character.
+            let path = if cfg!(windows) {
+                sf.path.replace('\\', "/")
+            } else {
+                sf.path.clone()
+            };
             !path.contains("/std/") && !path.starts_with("std/")
         } else {
             true
