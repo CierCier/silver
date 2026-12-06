@@ -515,9 +515,10 @@ fn coff_object_is_well_formed(bytes: &[u8]) -> bool {
         let offset = read_u32_at(section, 20, true).unwrap_or(u32::MAX) as usize;
         let flags = read_u32_at(section, 36, true).unwrap_or(0);
         // An object's `.bss` records its memory size in SizeOfRawData but has
-        // no bytes in the file.
+        // no bytes in the file (PointerToRawData 0). A nonzero pointer must
+        // still lie in the file, whatever the flags say.
         size == 0
-            || flags & COFF_SCN_CNT_UNINITIALIZED_DATA != 0
+            || (offset == 0 && flags & COFF_SCN_CNT_UNINITIALIZED_DATA != 0)
             || range_fits(bytes, offset, size)
     })
 }
@@ -1316,6 +1317,20 @@ mod tests {
         let object = crate::codegen::llvm_ir::entry::object_bytes(&buffer);
         assert!(object.len() < 1 << 20, "fixture's .bss must outgrow the file");
         assert!(object_bytes_are_well_formed(&object));
+
+        // The same .bss pointing into the file is out of range, not exempt.
+        let section_count = read_u16_at(&object, 2, true).unwrap() as usize;
+        let table = 20 + read_u16_at(&object, 16, true).unwrap() as usize;
+        let bss = (0..section_count)
+            .map(|index| table + index * 40)
+            .find(|&header| {
+                read_u32_at(&object, header + 36, true).unwrap() & COFF_SCN_CNT_UNINITIALIZED_DATA
+                    != 0
+            })
+            .expect("fixture has a .bss section");
+        let mut corrupt = object.clone();
+        corrupt[bss + 20..bss + 24].copy_from_slice(&1u32.to_le_bytes());
+        assert!(!object_bytes_are_well_formed(&corrupt));
     }
 
     #[test]
