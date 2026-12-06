@@ -173,13 +173,11 @@ String item_attribute_string(SyntaxNode* start, SyntaxNode* end, str name) {
     return String.new();
 }
 
-/// Returns true when `function` carries `#[no_sanitize("<kind>")]` or
-/// `#[no_sanitize("all")]` (or bare `#[no_sanitize]`).
-bool item_has_no_sanitize(SyntaxNode* function, str kind) {
-    if (function == (SyntaxNode*)0) { return false; }
-    SyntaxNode* id_node = function_identifier(function);
-    SyntaxNode* cursor = function.first_child;
-    while (cursor != (SyntaxNode*)0 && cursor != id_node) {
+/// Returns true when leading attributes in `[start, stop)` include
+/// `#[no_sanitize("<kind>")]`, `#[no_sanitize("all")]`, or bare `#[no_sanitize]`.
+bool item_prefix_has_no_sanitize(SyntaxNode* start, SyntaxNode* stop, str kind) {
+    SyntaxNode* cursor = start;
+    while (cursor != (SyntaxNode*)0 && cursor != stop) {
         SyntaxNode* bracket = (SyntaxNode*)0;
         if (cursor.kind == NodeKind.Attribute) {
             bracket = cursor;
@@ -192,38 +190,75 @@ bool item_has_no_sanitize(SyntaxNode* function, str kind) {
             if (attribute != (SyntaxNode*)0 && attribute.kind == NodeKind.Token
                 && strcmp(attribute.text, "no_sanitize") == 0) {
                 SyntaxNode* value = attribute.next_sibling;
-                bool saw_arg = false;
+                // Only truly bare `#[no_sanitize]` opts out unconditionally; any
+                // argument list must contain an exact matching string or identifier
+                // segment (so `#[no_sanitize(123)]` and `#[no_sanitize(cpu.address)]`
+                // do not accidentally disable instrumentation).
+                if (value == (SyntaxNode*)0) { return true; }
                 while (value != (SyntaxNode*)0) {
                     SyntaxNode* literal = value.kind == NodeKind.Token
                         ? value : value.first_child;
+                    i64 seg_tokens = 0;
+                    SyntaxNode* seg_node = (SyntaxNode*)0;
                     while (literal != (SyntaxNode*)0) {
-                        if (literal.kind == NodeKind.Token
-                            && strlen(literal.text) >= 2
-                            && literal.text[0] == '"'
-                            && literal.text[strlen(literal.text) - 1] == '"') {
-                            saw_arg = true;
-                            String unescaped = unescape_string_literal(literal.text);
-                            bool matched = unescaped.equals(kind) || unescaped.equals("all");
-                            unescaped.drop();
-                            if (matched) { return true; }
-                        } else if (literal.kind == NodeKind.Token
-                            && literal.token_kind == TokenKind.Identifier) {
-                            saw_arg = true;
-                            if (strcmp(literal.text, kind) == 0 || strcmp(literal.text, "all") == 0) {
-                                return true;
+                        bool is_comma = literal.kind == NodeKind.Token
+                            && literal.token_kind == TokenKind.Comma;
+                        if (is_comma) {
+                            if (seg_tokens == 1 && seg_node != (SyntaxNode*)0
+                                && seg_node.kind == NodeKind.Token) {
+                                i64 tlen = strlen(seg_node.text);
+                                if (tlen >= 2 && seg_node.text[0] == '"'
+                                    && seg_node.text[tlen - 1] == '"') {
+                                    String unescaped = unescape_string_literal(seg_node.text);
+                                    bool matched = unescaped.equals(kind) || unescaped.equals("all");
+                                    unescaped.drop();
+                                    if (matched) { return true; }
+                                } else if (seg_node.token_kind == TokenKind.Identifier) {
+                                    if (strcmp(seg_node.text, kind) == 0
+                                        || strcmp(seg_node.text, "all") == 0) {
+                                        return true;
+                                    }
+                                }
                             }
+                            seg_tokens = 0;
+                            seg_node = (SyntaxNode*)0;
+                        } else {
+                            seg_tokens += 1;
+                            if (seg_tokens == 1) { seg_node = literal; }
                         }
                         literal = literal.next_sibling;
                     }
+                    if (seg_tokens == 1 && seg_node != (SyntaxNode*)0
+                        && seg_node.kind == NodeKind.Token) {
+                        i64 tlen = strlen(seg_node.text);
+                        if (tlen >= 2 && seg_node.text[0] == '"'
+                            && seg_node.text[tlen - 1] == '"') {
+                            String unescaped = unescape_string_literal(seg_node.text);
+                            bool matched = unescaped.equals(kind) || unescaped.equals("all");
+                            unescaped.drop();
+                            if (matched) { return true; }
+                        } else if (seg_node.token_kind == TokenKind.Identifier) {
+                            if (strcmp(seg_node.text, kind) == 0
+                                || strcmp(seg_node.text, "all") == 0) {
+                                return true;
+                            }
+                        }
+                    }
                     value = value.next_sibling;
                 }
-                if (!saw_arg) { return true; }
             }
             if (bracket != cursor) { cursor = bracket; }
         }
         cursor = cursor.next_sibling;
     }
     return false;
+}
+
+/// Returns true when `function` carries `#[no_sanitize("<kind>")]` or
+/// `#[no_sanitize("all")]` (or bare `#[no_sanitize]`).
+bool item_has_no_sanitize(SyntaxNode* function, str kind) {
+    if (function == (SyntaxNode*)0) { return false; }
+    return item_prefix_has_no_sanitize(function.first_child, function_identifier(function), kind);
 }
 
 /// Returns the function's `#[link_name("...")]`, or an empty string.

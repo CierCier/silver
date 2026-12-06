@@ -1,18 +1,30 @@
-// bin/aglsp/src/sanitizer.ag — LSP sanitizer quick fixes and `silver.runSanitizer`.
+// bin/aglsp/src/sanitizer.ag — LSP sanitizer quick fixes and background `silver.runSanitizer`.
+import std.atomic;
+import std.channel;
 import std.env;
 import std.fs;
 import std.mem.vec;
 import std.path;
 import std.string;
+import std.sys.errno;
 import std.sys.linux;
+import std.sys.os;
 import std.sys.entry;
+import std.time;
 import tooling.sanitizer_report;
 import capabilities;
+import diagnostics;
 import document;
 import json_rpc;
 import params;
 import positions;
+import progress;
 import transport;
+
+/// Maximum captured sanitizer stderr bytes in the LSP background runner (1 MiB).
+const i64 LSP_SANITIZER_MAX_BYTES = 1048576;
+/// Default wall-clock timeout for one `silver.runSanitizer` execution (60 s).
+const i64 LSP_SANITIZER_DEFAULT_TIMEOUT_MS = 60000;
 
 /// Extracts the first single-quoted identifier from `msg` (e.g. `'p'`).
 String san_extract_quoted_ident(str msg) {
@@ -50,6 +62,14 @@ String san_line_indent(Document* doc, i64 line_start) {
     return move indent;
 }
 
+/// Returns the start offset of the line containing `offset`.
+i64 san_line_start(Document* doc, i64 offset) {
+    i64 pos = offset;
+    if (pos > doc.text.len()) { pos = doc.text.len(); }
+    while (pos > 0 && doc.text.data[pos - 1] != (u8)'\n') { pos -= 1; }
+    return pos;
+}
+
 /// Returns the offset immediately after the newline terminating the line containing `offset`
 /// (or `doc.text.len()` on the final line).
 i64 san_line_end_including_nl(Document* doc, i64 offset) {
@@ -65,6 +85,127 @@ i64 san_line_end_no_nl(Document* doc, i64 offset) {
     while (pos < doc.text.len() && doc.text.data[pos] != (u8)'\n') { pos += 1; }
     if (pos > offset && doc.text.data[pos - 1] == (u8)'\r') { pos -= 1; }
     return pos;
+}
+
+/// True when `ch` is an identifier start byte.
+bool san_is_ident_start(u8 ch) {
+    return (ch >= (u8)'a' && ch <= (u8)'z')
+        || (ch >= (u8)'A' && ch <= (u8)'Z')
+        || ch == (u8)'_';
+}
+
+/// True when `ch` is an identifier continuation byte.
+bool san_is_ident_char(u8 ch) {
+    return san_is_ident_start(ch) || (ch >= (u8)'0' && ch <= (u8)'9');
+}
+
+/// True when every byte in `doc.text[start..end)` is horizontal whitespace.
+bool san_range_is_hspace(Document* doc, i64 start, i64 end) {
+    i64 i = start;
+    while (i < end && i < doc.text.len()) {
+        u8 ch = doc.text.data[i];
+        if (ch != (u8)' ' && ch != (u8)'\t' && ch != (u8)'\r') { return false; }
+        i += 1;
+    }
+    return true;
+}
+
+/// Scans forward from `start` for the `;` terminating the current statement,
+/// skipping string/char literals and nested `(...)`/`[...]` groups. Stops and
+/// returns -1 if an enclosing `}` is hit first.
+i64 san_find_stmt_semicolon(Document* doc, i64 start) {
+    i64 n = doc.text.len();
+    i64 i = start;
+    i64 paren = 0;
+    i64 bracket = 0;
+    while (i < n) {
+        u8 ch = doc.text.data[i];
+        if (ch == (u8)'"' || ch == (u8)'\'') {
+            u8 quote = ch;
+            i += 1;
+            while (i < n && doc.text.data[i] != quote) {
+                if (doc.text.data[i] == (u8)'\\' && i + 1 < n) { i += 2; continue; }
+                i += 1;
+            }
+            if (i < n) { i += 1; }
+            continue;
+        }
+        if (ch == (u8)'/' && i + 1 < n && doc.text.data[i + 1] == (u8)'/') {
+            while (i < n && doc.text.data[i] != (u8)'\n') { i += 1; }
+            continue;
+        }
+        if (ch == (u8)'(') { paren += 1; }
+        else if (ch == (u8)')' && paren > 0) { paren -= 1; }
+        else if (ch == (u8)'[') { bracket += 1; }
+        else if (ch == (u8)']' && bracket > 0) { bracket -= 1; }
+        else if (paren == 0 && bracket == 0) {
+            if (ch == (u8)';') { return i; }
+            if (ch == (u8)'{' || ch == (u8)'}') { return -1; }
+        }
+        i += 1;
+    }
+    return -1;
+}
+
+/// Returns true when a trimmed single-line statement `stmt` declares a variable
+/// (`let ...`, `const ...`, `static ...`, `<Type> <name> ...`) or returns a
+/// value (`return ...`), so wrapping it in `if ((i64)p != 0) { ... }` would
+/// break variable scope or return completeness.
+bool san_stmt_unsafe_to_wrap(str stmt) {
+    i64 n = strlen(stmt);
+    if (n == 0) { return true; }
+    if (stmt[n - 1] != ';') { return true; }
+    i64 i = 0;
+    while (i < n) {
+        if (stmt[i] == '{' || stmt[i] == '}' || stmt[i] == '\n') { return true; }
+        i += 1;
+    }
+    String s = String.from_str(stmt);
+    if (s.starts_with("let ") || s.starts_with("const ") || s.starts_with("static ")
+        || s.starts_with("return ") || s.starts_with("return;")
+        || s.starts_with("if ") || s.starts_with("if(")
+        || s.starts_with("while ") || s.starts_with("while(")
+        || s.starts_with("for ") || s.starts_with("for(")
+        || s.starts_with("defer ")) {
+        s.drop();
+        return true;
+    }
+    s.drop();
+
+    // Detect C-style typed declarations `<TypeSpec> <ident> ...`:
+    // e.g. `i32 nv = *np;`, `Foo* p = ...;`, `Vec<i32> xs = ...;`, `&mut T x = ...;`
+    i64 pos = 0;
+    if (pos < n && stmt[pos] == '&') {
+        pos += 1;
+        while (pos < n && (stmt[pos] == ' ' || stmt[pos] == '\t')) { pos += 1; }
+        if (pos + 4 <= n && stmt[pos] == 'm' && stmt[pos + 1] == 'u'
+            && stmt[pos + 2] == 't' && (stmt[pos + 3] == ' ' || stmt[pos + 3] == '\t')) {
+            pos += 4;
+            while (pos < n && (stmt[pos] == ' ' || stmt[pos] == '\t')) { pos += 1; }
+        }
+    }
+    if (pos < n && san_is_ident_start((u8)stmt[pos])) {
+        while (pos < n && san_is_ident_char((u8)stmt[pos])) { pos += 1; }
+        // Optional generic arguments `<...>`
+        if (pos < n && stmt[pos] == '<') {
+            i64 depth = 1;
+            pos += 1;
+            while (pos < n && depth > 0) {
+                if (stmt[pos] == '<') { depth += 1; }
+                else if (stmt[pos] == '>') { depth -= 1; }
+                pos += 1;
+            }
+        }
+        // Optional pointer suffixes `*`
+        while (pos < n && stmt[pos] == '*') { pos += 1; }
+        i64 after_type = pos;
+        while (pos < n && (stmt[pos] == ' ' || stmt[pos] == '\t')) { pos += 1; }
+        // If whitespace separates a leading type from a second identifier, it is a declaration.
+        if (pos > after_type && pos < n && san_is_ident_start((u8)stmt[pos])) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Appends one single-edit quickfix code action JSON object to `out`.
@@ -124,10 +265,7 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
         Span dspan = Span.synthetic();
         if (!parse_document_range(active, range_raw.to_str(), &dspan)) { continue; }
 
-        i64 line_start = dspan.start;
-        while (line_start > 0 && active.text.data[line_start - 1] != (u8)'\n') {
-            line_start -= 1;
-        }
+        i64 line_start = san_line_start(active, dspan.start);
         i64 line_end = san_line_end_including_nl(active, dspan.start);
         bool overlaps = selection.start <= line_end && selection.end >= line_start;
         if (!overlaps) { continue; }
@@ -136,25 +274,96 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
         String indent = san_line_indent(active, line_start);
 
         if (msg.starts_with("sanitizer[leak]") && ident.len() > 0) {
+            i64 semi = san_find_stmt_semicolon(active, dspan.start);
+            if (semi < 0) { continue; }
+            i64 semi_line_start = san_line_start(active, semi);
+            i64 semi_line_end_no_nl = san_line_end_no_nl(active, semi);
+            i64 semi_line_end_nl = san_line_end_including_nl(active, semi);
+            // Check whether only whitespace or a line comment follows `;` on the same line.
+            i64 tail = semi + 1;
+            while (tail < semi_line_end_no_nl
+                && (active.text.data[tail] == (u8)' ' || active.text.data[tail] == (u8)'\t')) {
+                tail += 1;
+            }
+            bool ends_line = tail >= semi_line_end_no_nl
+                || (tail + 1 < semi_line_end_no_nl
+                    && active.text.data[tail] == (u8)'/'
+                    && active.text.data[tail + 1] == (u8)'/');
             String title = @format("Add defer free({});", ident.to_str());
-            String insert_text = String.new();
-            bool need_nl = line_end == active.text.len()
-                && (line_end == 0 || active.text.data[line_end - 1] != (u8)'\n');
-            if (need_nl) { insert_text.push('\n'); }
-            insert_text.push_str(indent.to_str());
-            insert_text.push_str("defer free(");
-            insert_text.push_str(ident.to_str());
-            insert_text.push_str(");\n");
-            Span at = Span.synthetic();
-            at.start = line_end;
-            at.end = line_end;
-            san_append_quickfix(out, comma, active, client.versioned_edits,
-                                title.to_str(), true, at, insert_text.to_str());
+            if (ends_line) {
+                String semi_indent = san_line_indent(active, semi_line_start);
+                String insert_text = String.new();
+                bool need_nl = semi_line_end_nl == active.text.len()
+                    && (semi_line_end_nl == 0 || active.text.data[semi_line_end_nl - 1] != (u8)'\n');
+                if (need_nl) { insert_text.push('\n'); }
+                insert_text.push_str(semi_indent.to_str());
+                insert_text.push_str("defer free(");
+                insert_text.push_str(ident.to_str());
+                insert_text.push_str(");\n");
+                Span at = Span.synthetic();
+                at.start = semi_line_end_nl;
+                at.end = semi_line_end_nl;
+                san_append_quickfix(out, comma, active, client.versioned_edits,
+                                    title.to_str(), true, at, insert_text.to_str());
+            } else {
+                // Single-line block or multi-statement line (e.g.
+                // `void f() { i32* p = alloc<i32>(1); }`): insert inline right
+                // after `;` so `defer free(p);` stays inside the allocation's block.
+                String insert_text = String.from_str(" defer free(");
+                insert_text.push_str(ident.to_str());
+                insert_text.push_str(");");
+                Span at = Span.synthetic();
+                at.start = semi + 1;
+                at.end = semi + 1;
+                san_append_quickfix(out, comma, active, client.versioned_edits,
+                                    title.to_str(), true, at, insert_text.to_str());
+            }
         } else if (msg.starts_with("sanitizer[double-free]") && ident.len() > 0) {
+            if (dspan.start < 0 || dspan.end <= dspan.start || dspan.end > active.text.len()) {
+                continue;
+            }
+            // Locate the terminating `;` immediately following the duplicate `free(...)` call.
+            i64 semi = dspan.end;
+            while (semi < active.text.len()
+                && (active.text.data[semi] == (u8)' ' || active.text.data[semi] == (u8)'\t'
+                    || active.text.data[semi] == (u8)'\r' || active.text.data[semi] == (u8)'\n')) {
+                semi += 1;
+            }
+            if (semi >= active.text.len() || active.text.data[semi] != (u8)';') {
+                continue;
+            }
+            i64 stmt_start = dspan.start;
+            // Lowered Call spans may start at `(` rather than the callee identifier;
+            // include the preceding callee identifier so `free(d);` is removed cleanly.
+            if (stmt_start < active.text.len() && active.text.data[stmt_start] == (u8)'(') {
+                i64 back = stmt_start;
+                while (back > 0 && (active.text.data[back - 1] == (u8)' '
+                    || active.text.data[back - 1] == (u8)'\t')) {
+                    back -= 1;
+                }
+                while (back > 0 && san_is_ident_char(active.text.data[back - 1])) {
+                    back -= 1;
+                }
+                stmt_start = back;
+            }
+            i64 stmt_end = semi + 1;
+            i64 first_ls = san_line_start(active, stmt_start);
+            i64 last_le_no_nl = san_line_end_no_nl(active, semi);
+            i64 last_le_nl = san_line_end_including_nl(active, semi);
+            bool owns_lines = san_range_is_hspace(active, first_ls, stmt_start)
+                && san_range_is_hspace(active, stmt_end, last_le_no_nl);
             String title = @format("Remove duplicate free({})", ident.to_str());
             Span del = Span.synthetic();
-            del.start = line_start;
-            del.end = line_end;
+            if (owns_lines) {
+                del.start = first_ls;
+                del.end = last_le_nl;
+            } else {
+                del.start = stmt_start;
+                del.end = stmt_end;
+                if (del.end < last_le_no_nl && active.text.data[del.end] == (u8)' ') {
+                    del.end += 1;
+                }
+            }
             san_append_quickfix(out, comma, active, client.versioned_edits,
                                 title.to_str(), true, del, "");
         } else if (msg.starts_with("sanitizer[null-deref]") && ident.len() > 0) {
@@ -162,19 +371,21 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
             i64 code_start = line_start + indent.len();
             if (code_start < body_end) {
                 String stmt = active.text.substr(code_start, body_end - code_start);
-                String title = @format("Guard '{}' against null", ident.to_str());
-                String wrapped = String.new();
-                wrapped.push_str(indent.to_str());
-                wrapped.push_str("if ((i64)");
-                wrapped.push_str(ident.to_str());
-                wrapped.push_str(" != 0) { ");
-                wrapped.push_str(stmt.to_str());
-                wrapped.push_str(" }");
-                Span rep = Span.synthetic();
-                rep.start = line_start;
-                rep.end = body_end;
-                san_append_quickfix(out, comma, active, client.versioned_edits,
-                                    title.to_str(), false, rep, wrapped.to_str());
+                if (!san_stmt_unsafe_to_wrap(stmt.to_str())) {
+                    String title = @format("Guard '{}' against null", ident.to_str());
+                    String wrapped = String.new();
+                    wrapped.push_str(indent.to_str());
+                    wrapped.push_str("if ((i64)");
+                    wrapped.push_str(ident.to_str());
+                    wrapped.push_str(" != 0) { ");
+                    wrapped.push_str(stmt.to_str());
+                    wrapped.push_str(" }");
+                    Span rep = Span.synthetic();
+                    rep.start = line_start;
+                    rep.end = body_end;
+                    san_append_quickfix(out, comma, active, client.versioned_edits,
+                                        title.to_str(), false, rep, wrapped.to_str());
+                }
             }
         }
     }
@@ -219,6 +430,22 @@ String san_locate_agc() {
     return String.new();
 }
 
+/// Parses an optional positive millisecond timeout from `SILVER_LSP_SANITIZER_TIMEOUT_MS`.
+i64 san_timeout_ms() {
+    Optional<String> env_t = var("SILVER_LSP_SANITIZER_TIMEOUT_MS");
+    if (!env_t.is_some()) { return LSP_SANITIZER_DEFAULT_TIMEOUT_MS; }
+    String raw = env_t.unwrap();
+    i64 val = 0;
+    i64 i = 0;
+    while (i < raw.len()) {
+        u8 ch = raw.data[i];
+        if (ch < (u8)'0' || ch > (u8)'9') { return LSP_SANITIZER_DEFAULT_TIMEOUT_MS; }
+        val = val * 10 + (i64)(ch - (u8)'0');
+        i += 1;
+    }
+    return val > 0 ? val : LSP_SANITIZER_DEFAULT_TIMEOUT_MS;
+}
+
 /// Appends a 0-based LSP line range covering `line_1based` (clamped >= 0).
 void san_append_line_range(String* out, i64 line_1based) {
     i64 line0 = line_1based > 0 ? line_1based - 1 : 0;
@@ -229,25 +456,114 @@ void san_append_line_range(String* out, i64 line_1based) {
     out.push_str(",\"character\":120}}");
 }
 
-/// Runs `agc run -fsanitize=address <file_path>`, parses any ASAN/LSan reports
-/// with `sanitizer_parse_report`, publishes diagnostics for `doc_uri`, and
-/// returns a JSON summary object for `workspace/executeCommand`.
-String execute_run_sanitizer(str file_path, str doc_uri, ClientOptions* client,
-                             i32* out_exit, i64* out_count) {
-    *out_exit = -1;
-    *out_count = 0;
+/// One queued `silver.runSanitizer` job. `pending` is only polled atomically
+/// for cancellation in the worker; completion and release happen on the dispatcher.
+#[safe]
+struct SanitizerJob {
+    PendingMessage* pending;
+    String request_id;
+    String file_path;
+    String doc_uri;
+}
+
+/// Result sent from `sanitizer_worker` back to the dispatcher.
+#[safe]
+struct SanitizerJobResult {
+    PendingMessage* pending;
+    String request_id;
+    String file_path;
+    String doc_uri;
+    bool cancelled;
+    bool timed_out;
+    bool launch_failed;
+    i32 exit_code;
+    String captured_stderr;
+}
+
+/// Thread-safe channel pair between the dispatcher and the sanitizer worker.
+#[safe]
+struct SanitizerService {
+    Channel<SanitizerJob> jobs;
+    Channel<SanitizerJobResult> results;
+    Transport* transport;
+    i32 stopping;
+}
+
+impl SanitizerService {
+    SanitizerService new(Transport* transport) {
+        SanitizerService svc;
+        svc.jobs = Channel<SanitizerJob>.new();
+        svc.results = Channel<SanitizerJobResult>.new();
+        svc.transport = transport;
+        __atomic_store_i32(&svc.stopping, 0, ATOMIC_RELEASE);
+        return move svc;
+    }
+
+    void stop(SanitizerService* self) {
+        __atomic_store_i32(&self.stopping, 1, ATOMIC_RELEASE);
+        self.jobs.close();
+        self.results.close();
+    }
+}
+
+impl Drop for SanitizerService {
+    void drop(*self) {
+        self.jobs.destroy();
+        self.results.destroy();
+    }
+}
+
+/// Terminates the child process group `-pid` and reaps `pid`.
+void san_kill_and_reap_group(i64 pid) {
+    if (pid <= 0) { return; }
+    sys_kill(0 - pid, 15); // SIGTERM to process group
+    i32 raw_status = 0;
+    i64 tries = 0;
+    while (tries < 10) {
+        i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+        if (w == pid || (w < 0 && w != -EINTR)) { return; }
+        sleep_ms(10);
+        tries += 1;
+    }
+    sys_kill(0 - pid, 9); // SIGKILL to process group
+    while (true) {
+        i64 w = sys_wait4(pid, (i64)&raw_status, 0, 0);
+        if (w == -EINTR) { continue; }
+        break;
+    }
+}
+
+/// Runs `agc run -fsanitize=address <file_path>` in a child process group with
+/// cancellation and timeout polling, capturing stderr up to `LSP_SANITIZER_MAX_BYTES`.
+void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobResult* out) {
+    out.pending = job.pending;
+    out.request_id = job.request_id.clone();
+    out.file_path = job.file_path.clone();
+    out.doc_uri = job.doc_uri.clone();
+    out.cancelled = false;
+    out.timed_out = false;
+    out.launch_failed = false;
+    out.exit_code = -1;
+    out.captured_stderr = String.new();
+
+    if (request_cancelled(job.pending) || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
+        out.cancelled = true;
+        return;
+    }
 
     String agc_path = san_locate_agc();
     if (agc_path.len() == 0) {
-        return String.new();
+        out.launch_failed = true;
+        return;
     }
 
     i32 fds[2];
     if (sys_pipe((i64)&fds[0]) < 0) {
-        return String.new();
+        out.launch_failed = true;
+        return;
     }
 
-    String asan_opts = String.from_str("ASAN_OPTIONS=detect_leaks=1:symbolize=1");
+    String asan_opts = String.from_str("ASAN_OPTIONS=allocator_may_return_null=1:detect_leaks=1:symbolize=1");
     String raw_env = String.from_str("SILVER_SANITIZER_RAW=1");
     i8** parent_env = silver_envp();
     Vec<str> child_env = Vec<str>.new();
@@ -269,16 +585,18 @@ String execute_run_sanitizer(str file_path, str doc_uri, ClientOptions* client,
     child_argv.push(agc_path.to_str());
     child_argv.push("run");
     child_argv.push("-fsanitize=address");
-    child_argv.push(file_path);
+    child_argv.push(job.file_path.to_str());
     child_argv.push((str)0);
 
     i64 pid = sys_fork();
     if (pid < 0) {
         sys_close((i64)fds[0]);
         sys_close((i64)fds[1]);
-        return String.new();
+        out.launch_failed = true;
+        return;
     }
     if (pid == 0) {
+        sys_setpgid(0, 0);
         sys_close((i64)fds[0]);
         // Isolate child stdin/stdout from aglsp's JSON-RPC stdio stream so user
         // program output cannot corrupt LSP framing.
@@ -294,95 +612,376 @@ String execute_run_sanitizer(str file_path, str doc_uri, ClientOptions* client,
         sys_exit_group(127);
     }
 
+    sys_setpgid(pid, pid);
     sys_close((i64)fds[1]);
-    String captured = String.new();
+
+    i64 deadline_ms = san_timeout_ms();
+    Instant started = now();
+    bool child_reaped = false;
+    bool wait_failed = false;
+    i32 raw_status = 0;
     u8 buf[4096];
+    u8 pfd[8];
+    i32 fd_r = fds[0];
+    pfd[0] = (u8)(fd_r & 0xFF);
+    pfd[1] = (u8)((fd_r >> 8) & 0xFF);
+    pfd[2] = (u8)((fd_r >> 16) & 0xFF);
+    pfd[3] = (u8)((fd_r >> 24) & 0xFF);
+    pfd[4] = (u8)1; // POLLIN
+    pfd[5] = (u8)0;
+
     while (true) {
-        i64 n = sys_read((i64)fds[0], (i64)&buf[0], 4096);
-        if (n == -EINTR) { continue; }
-        if (n <= 0) { break; }
-        captured.push_bytes(&buf[0], n);
+        if (request_cancelled(job.pending)
+            || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
+            out.cancelled = true;
+            sys_close((i64)fds[0]);
+            if (!child_reaped) { san_kill_and_reap_group(pid); }
+            return;
+        }
+        if (started.elapsed().as_millis() >= deadline_ms) {
+            out.timed_out = true;
+            sys_close((i64)fds[0]);
+            if (!child_reaped) { san_kill_and_reap_group(pid); }
+            return;
+        }
+        pfd[6] = (u8)0;
+        pfd[7] = (u8)0;
+        i64 pr = sys_poll((i64)&pfd[0], 1, child_reaped ? 0 : 25);
+        if (pr == -EINTR) { continue; }
+        if (pr < 0) { break; }
+        if (pr > 0) {
+            i32 revents = (i32)pfd[6] | (((i32)pfd[7]) << 8);
+            if ((revents & 1) != 0) {
+                i64 n = sys_read((i64)fds[0], (i64)&buf[0], 4096);
+                if (n == -EINTR) { continue; }
+                if (n <= 0) { break; }
+                i64 avail = LSP_SANITIZER_MAX_BYTES - out.captured_stderr.len();
+                if (avail > 0) {
+                    i64 take = n < avail ? n : avail;
+                    out.captured_stderr.push_bytes(&buf[0], take);
+                }
+                continue;
+            }
+            break;
+        }
+        if (child_reaped) { break; }
+        i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+        if (w == pid) {
+            child_reaped = true;
+        } else if (w < 0 && w != -EINTR) {
+            wait_failed = true;
+            break;
+        }
     }
     sys_close((i64)fds[0]);
 
-    i32 raw_status = 0;
-    sys_wait4(pid, (i64)&raw_status, 0, 0);
-    i32 term_sig = raw_status & 0x7F;
-    i32 exit_code = term_sig == 0 ? ((raw_status >> 8) & 0xFF) : (128 + term_sig);
-    *out_exit = exit_code;
-
-    Vec<SanitizerFinding> findings = sanitizer_parse_report(captured.to_str());
-    *out_count = findings.len();
-
-    String diag_json = String.from_str("[");
-    i64 fi = 0;
-    while (fi < findings.len()) {
-        SanitizerFinding* f = findings.get_ptr(fi);
-        if (fi > 0) { diag_json.push(','); }
-        i64 line = f.line > 0 ? f.line : (f.alloc_line > 0 ? f.alloc_line : 1);
-        diag_json.push_str("{\"range\":");
-        san_append_line_range(&diag_json, line);
-        diag_json.push_str(",\"severity\":1,\"source\":\"silver-asan\",\"message\":\"");
-        String full_msg = String.new();
-        full_msg.push_str(f.kind.to_str());
-        if (f.operation.len() > 0) {
-            full_msg.push_str(" (");
-            full_msg.push_str(f.operation.to_str());
-            full_msg.push(')');
-        }
-        full_msg.push_str(": ");
-        full_msg.push_str(f.review.to_str());
-        full_msg.push_str(" Fix: ");
-        full_msg.push_str(f.fix.to_str());
-        json_escape(full_msg.to_str(), &diag_json);
-        diag_json.push('"');
-
-        bool has_freed = f.freed_file.len() > 0 && f.freed_line > 0;
-        bool has_alloc = f.alloc_file.len() > 0 && f.alloc_line > 0
-            && (f.alloc_line != f.line || !f.alloc_file.equals(f.file.to_str()));
-        if (client.related_diagnostics && (has_freed || has_alloc)) {
-            diag_json.push_str(",\"relatedInformation\":[");
-            bool rcomma = false;
-            if (has_freed) {
-                rcomma = true;
-                String rel_uri = path_to_file_uri(f.freed_file.to_str());
-                diag_json.push_str("{\"location\":{\"uri\":\"");
-                json_escape(rel_uri.to_str(), &diag_json);
-                diag_json.push_str("\",\"range\":");
-                san_append_line_range(&diag_json, f.freed_line);
-                diag_json.push_str("},\"message\":\"memory freed here\"}");
+    if (!child_reaped && !wait_failed) {
+        while (true) {
+            if (request_cancelled(job.pending)
+                || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
+                out.cancelled = true;
+                san_kill_and_reap_group(pid);
+                return;
             }
-            if (has_alloc) {
-                if (rcomma) { diag_json.push(','); }
-                String rel_uri = path_to_file_uri(f.alloc_file.to_str());
-                diag_json.push_str("{\"location\":{\"uri\":\"");
-                json_escape(rel_uri.to_str(), &diag_json);
-                diag_json.push_str("\",\"range\":");
-                san_append_line_range(&diag_json, f.alloc_line);
-                diag_json.push_str("},\"message\":\"memory allocated here\"}");
+            i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0);
+            if (w == pid) { child_reaped = true; break; }
+            if (w < 0 && w != -EINTR) { wait_failed = true; break; }
+            if (started.elapsed().as_millis() >= deadline_ms) {
+                out.timed_out = true;
+                san_kill_and_reap_group(pid);
+                return;
             }
-            diag_json.push(']');
+            sleep_ms(15);
         }
-        diag_json.push('}');
-        fi += 1;
     }
-    diag_json.push(']');
+    if (!child_reaped || wait_failed) {
+        out.launch_failed = true;
+        return;
+    }
+    i32 term_sig = raw_status & 0x7F;
+    out.exit_code = term_sig == 0 ? ((raw_status >> 8) & 0xFF) : (128 + term_sig);
+}
 
-    String pub = String.from_str("{\"uri\":\"");
-    json_escape(doc_uri, &pub);
-    pub.push_str("\",\"diagnostics\":");
-    pub.push_str(diag_json.to_str());
-    pub.push('}');
-    send_notification("textDocument/publishDiagnostics", pub.to_str());
+/// Persistent background worker executing `silver.runSanitizer` jobs off the
+/// LSP dispatcher thread.
+void sanitizer_worker(&SanitizerService service) {
+    while (true) {
+        Optional<SanitizerJob> next = service.jobs.recv();
+        if (!next.is_some()) { break; }
+        SanitizerJob job = next.unwrap();
+        SanitizerJobResult result;
+        san_execute_job(service, &job, &result);
+        service.results.send(move result);
+        service.transport.wake();
+    }
+}
 
-    String summary = String.from_str("{\"ok\":");
-    summary.push_str((exit_code == 0 && findings.len() == 0) ? "true" : "false");
-    summary.push_str(",\"exitCode\":");
-    i64 ec64 = (i64)exit_code;
-    summary.push_display(&ec64);
-    summary.push_str(",\"findings\":");
-    i64 fc = findings.len();
-    summary.push_display(&fc);
-    summary.push('}');
-    return move summary;
+/// Formats one `SanitizerFinding` into an LSP Diagnostic JSON object.
+void san_append_runtime_diag_item(String* out, SanitizerFinding* f, i64 line,
+                                  str primary_file, ClientOptions* client) {
+    out.push_str("{\"range\":");
+    san_append_line_range(out, line);
+    out.push_str(",\"severity\":1,\"source\":\"silver-asan\",\"message\":\"");
+    String full_msg = String.new();
+    full_msg.push_str(f.kind.to_str());
+    if (f.operation.len() > 0) {
+        full_msg.push_str(" (");
+        full_msg.push_str(f.operation.to_str());
+        full_msg.push(')');
+    }
+    full_msg.push_str(": ");
+    full_msg.push_str(f.review.to_str());
+    full_msg.push_str(" Fix: ");
+    full_msg.push_str(f.fix.to_str());
+    json_escape(full_msg.to_str(), out);
+    out.push('"');
+
+    bool has_freed = f.freed_file.len() > 0 && f.freed_line > 0;
+    bool has_alloc = f.alloc_file.len() > 0 && f.alloc_line > 0
+        && (f.alloc_line != line || !f.alloc_file.equals(primary_file));
+    if (client.related_diagnostics && (has_freed || has_alloc)) {
+        out.push_str(",\"relatedInformation\":[");
+        bool rcomma = false;
+        if (has_freed) {
+            rcomma = true;
+            String abs_f = absolute_document_path(f.freed_file.to_str());
+            String rel_uri = path_to_file_uri(abs_f.to_str());
+            out.push_str("{\"location\":{\"uri\":\"");
+            json_escape(rel_uri.to_str(), out);
+            out.push_str("\",\"range\":");
+            san_append_line_range(out, f.freed_line);
+            out.push_str("},\"message\":\"memory freed here\"}");
+        }
+        if (has_alloc) {
+            if (rcomma) { out.push(','); }
+            String abs_a = absolute_document_path(f.alloc_file.to_str());
+            String rel_uri = path_to_file_uri(abs_a.to_str());
+            out.push_str("{\"location\":{\"uri\":\"");
+            json_escape(rel_uri.to_str(), out);
+            out.push_str("\",\"range\":");
+            san_append_line_range(out, f.alloc_line);
+            out.push_str("},\"message\":\"memory allocated here\"}");
+        }
+        out.push(']');
+    }
+    out.push('}');
+}
+
+/// One URI bucket of formatted runtime diagnostics (`[...` without closing `]`).
+struct SanitizerUriBucket {
+    String uri;
+    String path;
+    String items_json;
+    i64 count;
+}
+
+/// Dispatcher-side manager for parked `silver.runSanitizer` requests and the
+/// URIs currently carrying `silver-asan` runtime diagnostics.
+struct SanitizerDispatcher {
+    SanitizerService* service;
+    Transport* transport;
+    Vec<PendingMessage*> parked;
+    Vec<String> published_uris;
+}
+
+impl SanitizerDispatcher {
+    SanitizerDispatcher new(SanitizerService* service, Transport* transport) {
+        SanitizerDispatcher d;
+        d.service = service;
+        d.transport = transport;
+        d.parked = Vec<PendingMessage*>.new();
+        d.published_uris = Vec<String>.new();
+        return move d;
+    }
+
+    /// True while `pending` is parked awaiting the background sanitizer worker.
+    bool holds(SanitizerDispatcher* self, PendingMessage* pending) {
+        i64 i = 0;
+        while (i < self.parked.len()) {
+            if (self.parked.get(i) == pending) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+
+    /// Parks `pending` and enqueues a background sanitizer job.
+    void submit(SanitizerDispatcher* self, PendingMessage* pending, str request_id,
+                str file_path, str doc_uri) {
+        self.parked.push(pending);
+        SanitizerJob job;
+        job.pending = pending;
+        job.request_id = String.from_str(request_id);
+        job.file_path = String.from_str(file_path);
+        job.doc_uri = String.from_str(doc_uri);
+        self.service.jobs.send(move job);
+    }
+
+    /// Marks every parked sanitizer request cancelled (used on `shutdown`).
+    void cancel_all(SanitizerDispatcher* self) {
+        i64 i = 0;
+        while (i < self.parked.len()) {
+            __atomic_store_i32(&self.parked.get(i).cancelled, 1, ATOMIC_RELEASE);
+            i += 1;
+        }
+    }
+
+    /// Removes `pending` from `parked`.
+    void unpark(SanitizerDispatcher* self, PendingMessage* pending) {
+        i64 i = 0;
+        while (i < self.parked.len()) {
+            if (self.parked.get(i) == pending) {
+                self.parked.take(i);
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    /// Applies one completed runtime sanitizer run to `store` and publishes
+    /// grouped per-URI diagnostics through the existing diagnostic owner,
+    /// preserving checker diagnostics on both failing and clean runs.
+    void apply_runtime_findings(SanitizerDispatcher* self, DocumentStore* store,
+                                ClientOptions* client, str default_path, str default_uri,
+                                Vec<SanitizerFinding>* findings) {
+        Vec<SanitizerUriBucket> buckets = Vec<SanitizerUriBucket>.new();
+        i64 fi = 0;
+        while (fi < findings.len()) {
+            SanitizerFinding* f = findings.get_ptr(fi);
+            str primary_raw = default_path;
+            i64 line = 1;
+            if (f.file.len() > 0 && f.line > 0) {
+                primary_raw = f.file.to_str();
+                line = f.line;
+            } else if (f.alloc_file.len() > 0 && f.alloc_line > 0) {
+                primary_raw = f.alloc_file.to_str();
+                line = f.alloc_line;
+            }
+            String abs_path = absolute_document_path(primary_raw);
+            String target_uri = strlen(primary_raw) > 0
+                ? path_to_file_uri(abs_path.to_str())
+                : String.from_str(default_uri);
+
+            i64 bidx = -1;
+            i64 bi = 0;
+            while (bi < buckets.len()) {
+                if (buckets.get_ptr(bi).uri.equals(target_uri.to_str())) {
+                    bidx = bi;
+                    break;
+                }
+                bi += 1;
+            }
+            if (bidx < 0) {
+                SanitizerUriBucket bucket;
+                bucket.uri = target_uri.clone();
+                bucket.path = abs_path.clone();
+                bucket.items_json = String.from_str("[");
+                bucket.count = 0;
+                buckets.push(move bucket);
+                bidx = buckets.len() - 1;
+            }
+            SanitizerUriBucket* bucket = buckets.get_ptr(bidx);
+            if (bucket.count > 0) { bucket.items_json.push(','); }
+            san_append_runtime_diag_item(&bucket.items_json, f, line, primary_raw, client);
+            bucket.count += 1;
+            fi += 1;
+        }
+
+        // Clear obsolete runtime diagnostics on previously-reported URIs that
+        // have no findings in this run, preserving their checker diagnostics.
+        i64 pi = 0;
+        while (pi < self.published_uris.len()) {
+            str prev_uri = self.published_uris.get_ptr(pi).to_str();
+            bool still_present = false;
+            i64 bi = 0;
+            while (bi < buckets.len()) {
+                if (buckets.get_ptr(bi).uri.equals(prev_uri)) {
+                    still_present = true;
+                    break;
+                }
+                bi += 1;
+            }
+            if (!still_present) {
+                Document* prev_doc = store.get(prev_uri);
+                if (prev_doc != (Document*)0) {
+                    if (install_runtime_diagnostics(prev_doc, String.new())) {
+                        publish_diagnostics(prev_doc, client);
+                    }
+                } else {
+                    publish_empty_diagnostics(prev_uri);
+                }
+            }
+            pi += 1;
+        }
+
+        // Publish each bucket under its primary URI through `diagnostics.ag`.
+        Vec<String> next_published = Vec<String>.new();
+        i64 bi = 0;
+        while (bi < buckets.len()) {
+            SanitizerUriBucket* bucket = buckets.get_ptr(bi);
+            bucket.items_json.push(']');
+            Document* doc = store.get(bucket.uri.to_str());
+            if (doc == (Document*)0 && bucket.path.len() > 0 && file_exists(bucket.path.to_str())) {
+                doc = store.load(bucket.path.to_str());
+            }
+            if (doc != (Document*)0) {
+                install_runtime_diagnostics(doc, bucket.items_json.clone());
+                publish_diagnostics(doc, client);
+            } else {
+                String pub = String.from_str("{\"uri\":\"");
+                json_escape(bucket.uri.to_str(), &pub);
+                pub.push_str("\",\"diagnostics\":");
+                pub.push_str(bucket.items_json.to_str());
+                pub.push('}');
+                send_notification("textDocument/publishDiagnostics", pub.to_str());
+            }
+            next_published.push(bucket.uri.clone());
+            bi += 1;
+        }
+        // On a clean run with no prior runtime findings on `default_uri`, ensure
+        // `default_uri`'s existing checker diagnostics remain untouched (and if
+        // `default_uri` had runtime findings, they were cleared above).
+        if (buckets.len() == 0) {
+            Document* doc = store.get(default_uri);
+            if (doc != (Document*)0 && doc.runtime_diagnostic_items.len() > 0) {
+                install_runtime_diagnostics(doc, String.new());
+                publish_diagnostics(doc, client);
+            }
+        }
+        self.published_uris = move next_published;
+    }
+
+    /// Drains finished sanitizer runs on the dispatcher thread, publishing
+    /// diagnostics and answering each parked `workspace/executeCommand` request.
+    void drain(SanitizerDispatcher* self, DocumentStore* store, ClientOptions* client, bool shutdown) {
+        while (true) {
+            Optional<SanitizerJobResult> next = self.service.results.try_recv();
+            if (!next.is_some()) { break; }
+            SanitizerJobResult res = next.unwrap();
+            self.unpark(res.pending);
+            str id = res.request_id.to_str();
+            if (shutdown || res.cancelled || request_cancelled(res.pending)) {
+                complete_error(res.pending, id, -32800, "Request cancelled");
+            } else if (res.timed_out) {
+                complete_error(res.pending, id, -32603, "Sanitizer run timed out");
+            } else if (res.launch_failed) {
+                complete_error(res.pending, id, -32603, "Could not execute agc sanitizer runner");
+            } else {
+                Vec<SanitizerFinding> findings = sanitizer_parse_report(res.captured_stderr.to_str());
+                self.apply_runtime_findings(store, client, res.file_path.to_str(),
+                                            res.doc_uri.to_str(), &findings);
+                String summary = String.from_str("{\"ok\":");
+                summary.push_str((res.exit_code == 0 && findings.len() == 0) ? "true" : "false");
+                summary.push_str(",\"exitCode\":");
+                i64 ec64 = (i64)res.exit_code;
+                summary.push_display(&ec64);
+                summary.push_str(",\"findings\":");
+                i64 fc = findings.len();
+                summary.push_display(&fc);
+                summary.push('}');
+                complete_response(res.pending, id, summary.to_str());
+            }
+            finish_progress(res.pending);
+            release_message(self.transport, res.pending);
+        }
+    }
 }

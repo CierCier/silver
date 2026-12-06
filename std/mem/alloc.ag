@@ -922,6 +922,9 @@ u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
         mem_free_impl(ptr);
         return mem_dangling(align);
     }
+    if (new_size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
+        return (u8*)0;
+    }
     if (align <= 16) {
         return (u8*)__asan_libc_realloc((void*)ptr, new_size);
     }
@@ -945,6 +948,9 @@ u8* silver_rt_alloc(i64 size, i64 align) {
 u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
     if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
     if (size <= 0) { return mem_dangling(align); }
+    if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
+        return (u8*)0;
+    }
     if (align <= 16) {
         return (u8*)__asan_libc_calloc(1, size);
     }

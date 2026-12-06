@@ -928,7 +928,7 @@ fn parse_target_source(
         return Ok(TargetSourceSpec::Entry(entry));
     }
 
-    let source = parse_manifest_source(table, manifest_path, &format!("target `{label}`"))?;
+    let source = parse_manifest_source_fields(table, manifest_path, &format!("target `{label}`"))?;
     Ok(TargetSourceSpec::Manifest(source))
 }
 
@@ -943,6 +943,14 @@ fn parse_manifest_source(
         manifest_path,
         label,
     )?;
+    parse_manifest_source_fields(table, manifest_path, label)
+}
+
+fn parse_manifest_source_fields(
+    table: &toml::Table,
+    manifest_path: &Path,
+    label: &str,
+) -> Result<ManifestSourceSpec, PackageError> {
     let manifest = string_field(table, "manifest", manifest_path, label)?;
     let selectors = parse_git_selectors(table, manifest_path, label)?;
     if let Some(url) = manifest.strip_prefix("git+") {

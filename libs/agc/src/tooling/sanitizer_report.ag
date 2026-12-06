@@ -116,9 +116,35 @@ private bool sanrep_extract_frame(const u8* text, i64 start, i64 end,
         i64 hash = sanrep_find(text, line_end, pos, " #");
         i64 ag = sanrep_find(text, line_end, pos, ".ag:");
         if (hash >= 0 && ag > hash) {
-            i64 p_start = ag;
-            while (p_start > pos && text[p_start - 1] != (u8)' ' && text[p_start - 1] != (u8)'(') {
-                p_start -= 1;
+            // Preserve embedded spaces in unquoted source paths (e.g.
+            // `/tmp/silver project/helper.ag:20:3`) by locating the ` in <fn> `
+            // boundary or `(` before `.ag:` instead of stopping at any space.
+            String fn_name = String.new();
+            i64 p_start = -1;
+            i64 in_pos = sanrep_find(text, ag, hash, " in ");
+            if (in_pos >= 0) {
+                i64 fs = in_pos + 4;
+                i64 fe = fs;
+                while (fe < ag && text[fe] != (u8)' ') { fe += 1; }
+                fn_name.push_bytes((u8*)text + fs, fe - fs);
+                i64 after_fn = fe;
+                while (after_fn < ag && text[after_fn] == (u8)' ') { after_fn += 1; }
+                if (after_fn < ag && text[after_fn] == (u8)'(') { after_fn += 1; }
+                if (after_fn <= ag) { p_start = after_fn; }
+            }
+            if (p_start < 0) {
+                i64 scan = hash + 2;
+                while (scan < ag && text[scan] != (u8)'(') { scan += 1; }
+                if (scan < ag && text[scan] == (u8)'(') {
+                    p_start = scan + 1;
+                } else {
+                    i64 cur = hash + 2;
+                    while (cur < ag && text[cur] != (u8)' ') { cur += 1; }
+                    while (cur < ag && text[cur] == (u8)' ') { cur += 1; }
+                    while (cur < ag && text[cur] != (u8)' ') { cur += 1; }
+                    while (cur < ag && text[cur] == (u8)' ') { cur += 1; }
+                    p_start = cur;
+                }
             }
             i64 p_end = ag + 3;
             i64 after_line = 0;
@@ -128,14 +154,8 @@ private bool sanrep_extract_frame(const u8* text, i64 start, i64 end,
                 col_num = sanrep_parse_int(text, line_end, after_line + 1, (i64*)0);
             }
             String file = String.new();
-            file.push_bytes((u8*)text + p_start, p_end - p_start);
-            String fn_name = String.new();
-            i64 in_pos = sanrep_find(text, p_start, hash, " in ");
-            if (in_pos >= 0) {
-                i64 fs = in_pos + 4;
-                i64 fe = fs;
-                while (fe < p_start && text[fe] != (u8)' ') { fe += 1; }
-                fn_name.push_bytes((u8*)text + fs, fe - fs);
+            if (p_start >= 0 && p_end > p_start) {
+                file.push_bytes((u8*)text + p_start, p_end - p_start);
             }
             if (line_num > 0 && file.len() > 0) {
                 if (fb_line == 0) {

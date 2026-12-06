@@ -4,23 +4,77 @@
 
 import std.mem.alloc;
 
+struct Record {
+    i32 field;
+}
+
 i32* make_heap_value() {
     i32* p = alloc<i32>(1);
     *p = 42;
     return p;
 }
 
+i32* heap_field_ptr() {
+    Record* r = alloc<Record>(1);
+    return (i32*)&r.field;
+}
+
+i32* static_local_ptr() {
+    static i32 counter = 1;
+    return (i32*)&counter;
+}
+
+void shadowed_free(void(i32*) free, i32* x) {
+    free(x);
+    free(x);
+}
+
 void main() {
     i32 arr[3] = [1, 2, 3];
     i32 ok = arr[2];
+    i32 wrapped = arr[(u8)256];
+
+    // Short-circuit null guard prevents false null-deref.
+    i32* np = (i32*)0;
+    bool safe_and = np != (i32*)0 && *np == 1;
+    bool safe_or = np == (i32*)0 || *np == 1;
+    // Double free of null is a no-op.
+    free(np);
+    free(np);
 
     i32* scoped = alloc<i32>(2);
-    defer free(scoped);
-    *scoped = ok;
+    defer {
+        if (true) {
+            free(scoped);
+        }
+    }
+    *scoped = ok + wrapped;
 
     i32* owned = make_heap_value();
     free(owned);
     owned = alloc<i32>(1);
     *owned = 99;
     free(owned);
+
+    // Match arm isolation (#15): one arm frees `t`, the next arm reads `*t`.
+    i32* t = alloc<i32>(1);
+    *t = 7;
+    match (ok) {
+        0: { free(t); },
+        _: { i32 _v = *t; free(t); },
+    };
+
+    // Block local shadowing (#14) does not leak into outer scope.
+    i32* live = alloc<i32>(1);
+    *live = 5;
+    match (ok) {
+        _: { i32* live = (i32*)0; },
+    };
+    i32 _after = *live;
+    free(live);
+
+    // Early return on null-check path does not report a leak.
+    i32* checked = alloc<i32>(1);
+    if (checked == (i32*)0) { return; }
+    free(checked);
 }

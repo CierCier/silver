@@ -59,6 +59,9 @@ struct Document {
     bool imports_dirty;
     bool diagnostics_dirty;
     String diagnostic_items;
+    // Runtime sanitizer diagnostics (`silver-asan`) composed alongside checker
+    // `diagnostic_items` by `diagnostics.ag` without being written to disk cache.
+    String runtime_diagnostic_items;
     // Inferred unsafe boundaries from the last check (#118), as
     // `offset,count,name;` entries; current with `diagnostic_items`.
     String unsafe_hints;
@@ -312,6 +315,7 @@ impl DocumentStore {
             doc.dependencies = Vec<Document*>.new();
             doc.closure = Vec<Document*>.new();
             doc.closure_epoch = -1;
+            doc.runtime_diagnostic_items = String.new();
             doc.unsafe_hints = String.new();
             self.docs.push(doc);
         } else if (doc.open && version <= doc.version) {

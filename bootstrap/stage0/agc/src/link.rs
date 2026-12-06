@@ -472,6 +472,14 @@ pub(crate) fn link_exe(
         LinkFlavor::UnsupportedMinGW => Err(MINGW_UNSUPPORTED_ERR.to_string()),
         LinkFlavor::GnuLd => {
             if plan.sanitize_address || plan.sanitize_leak {
+                if let Some(triple) = plan.target.as_deref()
+                    && crate::driver::target_is_foreign_linux_host(triple)
+                {
+                    return Err(
+                        "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
+                            .to_string(),
+                    );
+                }
                 link_exe_with_cc(plan, object_paths, dependency_paths, native_libs)
             } else {
                 link_exe_with_ld_lld(

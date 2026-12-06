@@ -643,6 +643,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         if self.module.get_function("main").is_none() {
             let crt_main = self.module.add_function("main", thunk_ty, None);
+            self.no_sanitize_fns.insert("main".to_string());
             let mbb = self.context.append_basic_block(crt_main, "entry");
             self.builder.position_at_end(mbb);
             let call = self
@@ -677,7 +678,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             function.add_attribute(AttributeLoc::Function, fp_attr);
             if self.sanitize.address
-                && name != "main"
                 && name != "__silver_invoke_main"
                 && !self.no_sanitize_fns.contains(name.as_ref())
             {
@@ -835,6 +835,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
         if func.generics.is_some() {
+            if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
+                self.no_sanitize_fns.insert(func.name.name.clone());
+            }
             return Ok(());
         }
         if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
@@ -980,6 +983,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
         if func.generics.is_some() {
+            if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
+                self.no_sanitize_fns.insert(func.name.name.clone());
+            }
             return Ok(());
         }
         if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
@@ -1627,6 +1633,9 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                     self.apply_function_linkage(function, &effective_visibility, &func.attributes);
                     Self::apply_target_feature_attributes(function, &func.attributes);
                     Self::apply_inline_always_attribute(function, &func.attributes, self.context);
+                    if self.sanitize.address && function_has_no_sanitize(&func.attributes, "address") {
+                        self.no_sanitize_fns.insert(mangled_name.clone());
+                    }
 
                     let saved_debug = self.debug.as_mut().map(|d| {
                         (

@@ -10,6 +10,8 @@ i32 raw_helper(i32 x) {
 i32 main() {
     if (@cfg(sanitize.address) && @cfg(sanitize.leak)) {
         return raw_helper(0) - 1;
+    } else {
+        // Dead branch is pruned before typeck only when both cfg keys are active.
+        return missing_sanitize_cfg_keys();
     }
-    return 1;
 }

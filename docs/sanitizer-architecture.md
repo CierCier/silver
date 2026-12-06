@@ -20,7 +20,7 @@ and `libasan`:
 | Memory intrinsics | SIMD fast paths on x86_64 | Scalar loops; libc-named shims renamed to `silver_*` |
 | Threads | Raw `clone()` with an mmapped stack | `pthread_create` + `pthread_detach` |
 | `exit` | `exit_group` syscall | libc `exit` |
-| Codegen | Line-table DWARF | Full DWARF, `frame-pointer=all`, `sanitize_address`, LLVM `asan` pass |
+| Codegen | Line-table DWARF | Full DWARF and `frame-pointer=all`; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
 | Link | `ld.lld` (or `cc -nostdlib`) | `cc -fsanitize=... -no-pie -g`, without `-nostdlib` |
 
 The static checker is independent of this switch. It runs in the stage1
@@ -53,17 +53,19 @@ Stage0: `resolve_sanitizers` in
 - `SanitizerConfig { address, leak, leak_disabled }`. `sanitizer_detect_leaks`
   is true when `leak` is set, or `address` is set and `leak_disabled` is not.
   This models "`address` implies `leak` unless `-fno-sanitize=leak`".
-- Precedence: the manifest `sanitize` value (package, then target) applies
-  first, then `-fsanitize` and `-fno-sanitize` flags in command-line order.
+- Precedence: nested manifests follow innermost-wins (`child target > child package > parent target > parent package`), and CLI `-fsanitize` / `-fno-sanitize` flags apply afterwards in exact command-line order. An explicit empty `sanitize = ""` in a manifest is rejected as a parse error in both stages.
 - Validation (`sanitizer_validate_build` in stage1, `resolve_sanitizers` in
   stage0) rejects empty sanitizer lists/tokens, unknown names (only `address`
   and `leak` are accepted), `--static`, and `--leak-check`. For builds and runs
   (everything except `agc check`), both compilers also reject non-Linux hosts,
-  non-Linux triples, and foreign Linux architectures, because the sanitized
-  link uses the host `cc` and the host `libasan`.
-- `sanitizer_apply_cfg` adds `sanitize.address` and `sanitize.leak` to the
-  `CfgSet`. Stage0 pushes the same keys into `cfg_flags`. All std branching
-  goes through these keys, so the library never reads compiler flags directly.
+  non-Linux triples, foreign Linux architectures, and foreign Linux C ABIs
+  (such as `musl` on a `gnu` host), because the sanitized link uses the host
+  `cc` and the host `libasan`.
+- `sanitizer_apply_cfg` clears and re-applies the reserved `sanitize.address`
+  and `sanitize.leak` keys after user `--cfg` processing (stage0 strips user
+  assignments to those keys before pushing the resolved ones), so `@cfg(sanitize.*)`
+  always matches codegen and runtime settings. All std branching goes through
+  these keys, so the library never reads compiler flags directly.
 - `sanitizer_append_cache_key` appends `|sanitize=...` to the stage1 object
   cache identity. Stage0 adds `sanitize_address` and `sanitize_leak` to the
   module-loader and build-graph fingerprints. Sanitized and unsanitized
@@ -99,21 +101,28 @@ File: [libs/agc/src/frontend/sanitizer_check.ag](../libs/agc/src/frontend/saniti
   `sanitize.leak` or the force flag.
 - **Model.** Each local has a `SanLocal` record with a `SanPtrState`:
   `Unknown`, `Null`, `HeapLive`, `Freed`, `StackAddr`, or `Escaped`, plus the
-  allocation, free, and origin spans for the related-site notes. Assignments
-  update state through `san_apply_rhs_state`. Branches snapshot the state and
-  join with `san_join_states`. When the paths disagree, a local that is
-  `Freed` or `Escaped` on one path becomes `Escaped`, and any other local
-  becomes `Unknown`. Only definite bugs are reported. A `defer` statement
-  marks every local it mentions as `Escaped`, so `defer free(p);` satisfies
-  the leak check. Passing a pointer to a call, storing it, or returning it
-  also marks it `Escaped`.
-- **Checks.** Constant index against a fixed array length (`bounds`); access
-  through a `Null` local or a `(T*)0` literal (`null-deref`); access through a
-  `Freed` local (`use-after-free`); `free` of a `Freed` local
-  (`double-free`); return of a `StackAddr` local (`stack-escape`); a
-  `HeapLive` non-parameter local at the end of the body (`leak`).
-- **Recognized calls.** Allocators: `alloc`, `alloc_n`, `try_alloc`,
-  `try_alloc_n`, `malloc`, `calloc`. Release: `free`.
+  allocation, free, and origin spans (and `is_static` storage duration) for
+  related-site notes. Assignments update state through `san_apply_rhs_state`
+  and warn before overwriting an unfreed `HeapLive` local. Branches, ternaries,
+  short-circuit `&&`/`||`, and match arms snapshot full local state, apply null
+  guards, isolate arm bindings, and join reachable continuations with
+  `san_join_locals` (clearing the stack origin name when `StackAddr` paths
+  disagree). Only definite bugs are reported. `defer` statements are queued and
+  applied in LIFO execution order at scope exits and early returns, so
+  `defer free(p);` satisfies leak checks (including `if` blocks inside `defer`)
+  while `defer free(p); free(p);` reports `double-free`. Passing, storing, or
+  returning a pointer value marks it `Escaped`, whereas reading a pointee
+  (`*p`, `p.field`, `p[i]`) does not.
+- **Checks.** Constant index (with exact integer cast evaluation) against a
+  fixed array length (`bounds`); access through a `Null` local or a `(T*)0`
+  literal (`null-deref`); access through a `Freed` local (`use-after-free`);
+  `free` of a `Freed` local (`double-free`, ignoring null frees); return of a
+  non-static `StackAddr` local (`stack-escape`); a `HeapLive` non-parameter
+  local on overwrite, early return, or scope exit (`leak`).
+- **Recognized calls.** Resolved non-local top-level functions with matching
+  pointer/void signatures: `alloc`, `alloc_n`, `alloc_array`, `alloc_uninit_n`,
+  `try_alloc`, `try_alloc_n`, `malloc`, `calloc`, `silver_rt_alloc`,
+  `silver_rt_alloc_zeroed`; release: `free`, `mem_free_impl`, `silver_rt_dealloc`.
 - **Message shape.** `sanitizer[<kind>]: ...` with a note at the related site
   that holds `review: ...; fix: ...`. `aglsp` keys its quick fixes on the
   `sanitizer[<kind>]` prefix.
@@ -138,9 +147,12 @@ Stage0: `codegen/llvm_ir/{mod,generate,entry}.rs`.
    `apply_sanitize_attributes`) runs over every defined function after
    generation, so monomorphized generics are covered. It adds
    `"frame-pointer"="all"` to all functions except `_start`. Under `address`
-   it adds `sanitize_address`, except to `main`, `__silver_invoke_main`, and
-   functions recorded in `no_sanitize_fns` from `#[no_sanitize("address")]`
-   or `#[no_sanitize("all")]`.
+   it adds `sanitize_address`, except to generated entry wrappers
+   (`__silver_invoke_main` and the synthetic fallback `main`) and functions,
+   methods, or generic specializations recorded in `no_sanitize_fns` from
+   `#[no_sanitize("address")]`, `#[no_sanitize("all")]`, or bare
+   `#[no_sanitize]`. Source calls and references to `main` resolve to
+   `__silver_main` when user `main` was renamed.
 4. **Debug info.** The compile unit uses `LLVMDWARFEmissionFull` instead of
    line tables only. GCC's `libasan` symbolizes through its built-in
    `libbacktrace`, which needs full DWARF to resolve `.ag:line` frames.
@@ -157,13 +169,13 @@ All branches are selected by `@cfg(sanitize.address)` or `@cfg(sanitize.leak)`.
 | File | Sanitized behavior |
 | --- | --- |
 | [std/sys/entry.ag](../std/sys/entry.ag) | Defines `__silver_crt_main` with `#[link_name("main")]` and `#[no_sanitize("address")]`. Under `address`, it installs the report callback unless `SILVER_ASAN_DRIVER=1` is in `envp`. Then it stores argc, argv, and envp, runs `__silver_cpu_init`, calls `__silver_invoke_main`, joins registered threads, flushes I/O, and returns to `__libc_start_main` so LeakSanitizer runs at exit. |
-| [std/mem/alloc.ag](../std/mem/alloc.ag) | `mem_alloc_impl` and related functions call libc through `extern "C"` declarations with `#[link_name("malloc")]` and similar. Alignment 16 or less uses `malloc`/`realloc`/`calloc`; larger alignment uses `posix_memalign` and copies on realloc using `malloc_usable_size`. Silver's own `malloc`, `calloc`, `realloc`, and `free` definitions are renamed to `silver_*` so they do not interpose on `libasan`. |
-| [std/mem/memory.ag](../std/mem/memory.ag) | Takes the scalar path instead of the x86_64 SIMD path. Wide loads can cross into a poisoned redzone and cause false reports. `memchr`, `memcmp`, `bcmp`, `strcmp`, and the other libc-named shims are renamed to `silver_*` so the `libasan` interceptors stay in effect. |
+| [std/mem/alloc.ag](../std/mem/alloc.ag) | `mem_alloc_impl` and related functions call libc through `extern "C"` declarations with `#[link_name("malloc")]` and similar, with the same overflow size bounds as the unsanitized allocator before calling `realloc`/`calloc`. Alignment 16 or less uses `malloc`/`realloc`/`calloc`; larger alignment uses `posix_memalign` and copies on realloc using `malloc_usable_size`. Silver's own `malloc`, `calloc`, `realloc`, and `free` definitions are renamed to `silver_*` so they do not interpose on `libasan`. |
+| [std/mem/memory.ag](../std/mem/memory.ag) | Takes scalar paths instead of x86_64 SIMD/inline-asm paths (including in `silver_rt_memset`, `silver_rt_memcpy`, and `silver_rt_memmove` under `sanitize.address`) so wide loads cannot cross into poisoned redzones and bulk accesses remain ASan-visible. `memchr`, `memcmp`, `bcmp`, `strcmp`, and the other libc-named shims are renamed to `silver_*` so the `libasan` interceptors stay in effect. |
 | [std/thread.ag](../std/thread.ag) | `thread_spawn_claimed` calls `pthread_create` and `pthread_detach`, so `libasan` registers the thread's stack and allocator cache. `thread_entry` returns instead of calling `thread_exit`. |
 | [std/rt/thread_registry.ag](../std/rt/thread_registry.ag) | `thread_await_exit` waits on `rec.done` instead of the `ctid` futex. The kernel does not clear `rec.ctid` for a `pthread_create` thread. |
 | [std/process.ag](../std/process.ag) | `exit` calls libc `exit` (Silver's symbol is renamed `silver_exit`), so LeakSanitizer's exit hook runs. |
 | [std/rt/backtrace.ag](../std/rt/backtrace.ag) | Frame-pointer walkers are `#[no_sanitize("address")]`. They read stack memory that ASAN may have poisoned. |
-| [std/rt/sanitizer.ag](../std/rt/sanitizer.ag) | `__silver_asan_install` registers `__silver_asan_report_cb` through `__asan_set_error_report_callback`. The callback does not allocate. It finds the first non-runtime `.ag` frame for the access, the free site, and the allocation site, then prints source snippets, carets, `review:`, and `fix:` to stderr with raw `write` calls. |
+| [std/rt/sanitizer.ag](../std/rt/sanitizer.ag) | `__silver_asan_install` registers `__silver_asan_report_cb` through `__asan_set_error_report_callback`, and exports `__asan_default_options` (`allocator_may_return_null=1`). The callback does not allocate. It finds the first non-runtime `.ag` frame (preserving spaces in file paths) for the access, the free site, and the allocation site, then prints source snippets, carets, `review:`, and `fix:` to stderr with raw `write` calls. |
 
 ## Linking
 
@@ -186,17 +198,21 @@ Stage0: [bootstrap/stage0/agc/src/link.rs](../bootstrap/stage0/agc/src/link.rs).
 `native_run_sanitized` forks the program with stderr on a pipe and stdout
 inherited. The child environment is the parent environment plus:
 
-- `ASAN_OPTIONS=<existing>:detect_leaks=0|1:symbolize=1`
+- `ASAN_OPTIONS=allocator_may_return_null=1:<existing>:detect_leaks=0|1:symbolize=1`
 - `SILVER_ASAN_DRIVER=1`, which tells `std.sys.entry` not to install the
   in-binary callback, so the review prints once.
 
-After the child exits, `sanitizer_stderr_has_report` detects an ASAN or LSan
-report. The parser in
+Ordinary stderr lines stream immediately to stderr. Only candidate sanitizer
+reports are buffered (up to 1 MiB, falling back to raw streaming on overflow),
+and polling runs alongside non-blocking `sys_wait4(..., WNOHANG)` so a detached
+descendant holding stderr open cannot hang the driver after the direct child
+exits. `sys_wait4` retries `-EINTR` and checks the returned PID before decoding
+the exit status. When a report is captured, the parser in
 [libs/agc/src/tooling/sanitizer_report.ag](../libs/agc/src/tooling/sanitizer_report.ag)
 builds `SanitizerFinding` records (kind, access, frames, free site, allocation
 site). `sanitizer_populate_review_and_fix` adds the review and fix text, and
 `sanitizer_render_findings` prints the snippets. `sanitizer_extract_user_stderr`
-keeps the program's own stderr that precedes the sanitizer banner. `-v` or `SILVER_SANITIZER_RAW=1` also
+keeps any program stderr that preceded the sanitizer banner. `-v` or `SILVER_SANITIZER_RAW=1` also
 prints the raw `libasan` output. The exit code is the child's exit code, or
 128 plus the signal number.
 
@@ -216,17 +232,22 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   publish for every open document without `-fsanitize`. The related-site note
   becomes `relatedInformation`.
 - **Quick fixes.** `append_sanitizer_quick_fixes` maps `sanitizer[leak]` to an
-  inserted `defer free(x);`, `sanitizer[double-free]` to deleting the second
-  `free(x);` line, and `sanitizer[null-deref]` to wrapping the statement in a
-  null guard. The variable name comes from the quoted identifier in the
+  inserted `defer free(x);` inside the allocation's block, `sanitizer[double-free]`
+  to deleting only the duplicate `free(x);` statement span, and
+  `sanitizer[null-deref]` to wrapping non-declaration, non-return statements in
+  a null guard. The variable name comes from the quoted identifier in the
   message.
 - **`silver.runSanitizer`.** The server advertises it in
-  `executeCommandProvider`. `execute_run_sanitizer` finds `agc` (`SILVER_AGC`,
-  a sibling binary, then `PATH`) and runs `agc run -fsanitize=address` with
-  `SILVER_SANITIZER_RAW=1` and child stdin/stdout redirected to `/dev/null`
-  (so user program output cannot corrupt LSP framing). It parses stderr with
-  `sanitizer_report.ag`, publishes the findings under source `silver-asan`, and
-  returns `{ ok, exitCode, findings }`.
+  `executeCommandProvider`. `SanitizerDispatcher` parks the request and sends
+  it to a background `sanitizer_worker` thread so the LSP dispatcher stays
+  responsive to hover, cancellation (`$/cancelRequest`), and `shutdown`. The
+  worker runs `agc run -fsanitize=address` in its own process group with
+  `SILVER_SANITIZER_RAW=1`, child stdin/stdout redirected to `/dev/null`, and a
+  bounded timeout/cancellation kill-and-reap path. On completion the dispatcher
+  parses stderr with `sanitizer_report.ag`, groups findings by primary source
+  URI, stores them in `Document.runtime_diagnostic_items` (composed with checker
+  diagnostics through `diagnostics.ag` for both push and pull reports), clears
+  obsolete runtime findings from prior runs, and returns `{ ok, exitCode, findings }`.
 
 ## Tests
 

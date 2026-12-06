@@ -35,6 +35,7 @@ struct ServerState {
     i64 trace;
     bool index_progress;
     CheckScheduler checks;
+    SanitizerDispatcher sanitizer;
     Transport* transport_ptr;
 }
 
@@ -290,9 +291,9 @@ void handle_open_document_command(ServerState* state, PendingMessage* pending, J
     state.requests.show_document_request(uri.to_str(), range_raw.to_str(), id);
 }
 
-/// workspace/executeCommand: `silver.runSanitizer` runs `agc run -fsanitize=address`
-/// on the target file, publishes ASAN/LSan findings as diagnostics, and returns
-/// a summary `{ ok, exitCode, findings }`.
+/// workspace/executeCommand: `silver.runSanitizer` enqueues `agc run -fsanitize=address`
+/// on the background sanitizer worker, keeping the dispatcher responsive to hover,
+/// cancel, and shutdown requests while it runs.
 void handle_run_sanitizer_command(ServerState* state, PendingMessage* pending, JsonRpcMessage* message) {
     str params = message.params_json.to_str(); str id = message.id_raw.to_str();
     String arguments = json_field(params, "arguments");
@@ -304,13 +305,7 @@ void handle_run_sanitizer_command(ServerState* state, PendingMessage* pending, J
     if (path.len() == 0 || !file_exists(path.to_str())) {
         complete_error(pending, id, -32602, "Document file not found on disk"); return;
     }
-    i32 exit_code = 0;
-    i64 count = 0;
-    String summary = execute_run_sanitizer(path.to_str(), uri.to_str(), &state.client, &exit_code, &count);
-    if (summary.len() == 0) {
-        complete_error(pending, id, -32603, "Could not execute agc sanitizer runner"); return;
-    }
-    complete_response(pending, id, summary.to_str());
+    state.sanitizer.submit(pending, id, path.to_str(), uri.to_str());
 }
 
 /// textDocument/diagnostic: answers a clean document at once. A dirty one
@@ -374,7 +369,7 @@ i32 dispatch_message(ServerState* state, PendingMessage* pending) {
             if (message.has_id) { complete_error(pending, message.id_raw.to_str(), -32002, "Server not initialized"); }
         } else if (strcmp(method, "shutdown") == 0 && message.has_id) {
             if (client.telemetry) { send_telemetry("{\"event\":\"shutdown\",\"server\":\"aglsp\"}"); }
-            *shutdown = true; state.checks.cancel_all(); seal_message(pending, false); send_response(message.id_raw.to_str(), "null");
+            *shutdown = true; state.checks.cancel_all(); state.sanitizer.cancel_all(); seal_message(pending, false); send_response(message.id_raw.to_str(), "null");
         } else if (message.has_id && request_cancelled(pending)) { complete_error(pending, message.id_raw.to_str(), -32800, "Request cancelled"); }
         else if (strcmp(method, "initialized") == 0) {
             begin_index_session(state);
@@ -659,6 +654,8 @@ i32 main() {
     CheckService checks = CheckService.new(&transport);
     i64 workers = check_worker_count();
     state.checks = CheckScheduler.new(&state.store, &state.client, &state.index, &checks, &transport, workers);
+    SanitizerService san_service = SanitizerService.new(&transport);
+    state.sanitizer = SanitizerDispatcher.new(&san_service, &transport);
     Task<void> reader = launch read_transport(&transport);
     if (!reader.started()) { return 1; }
     // Persistent check workers block on the job channel while idle. The first
@@ -666,6 +663,8 @@ i32 main() {
     Task<void> first = launch check_worker(&checks);
     // Stop the reader first: leaving scope joins it, and it blocks while stdin stays open.
     if (!first.started()) { transport.stop(); return 1; }
+    Task<void> san_worker = launch sanitizer_worker(&san_service);
+    if (!san_worker.started()) { transport.stop(); checks.stop(); return 1; }
     Vec<Task<void>> more = Vec<Task<void>>.new();
     for (i64 w = 1; w < workers; w += 1) { more.push(launch check_worker(&checks)); }
     i32 status = 1;
@@ -674,6 +673,7 @@ i32 main() {
         // blocked dispatcher is only safe if nothing is left to drain.
         // After `shutdown` nothing is published and no check starts.
         if (!state.shutdown) { state.checks.drain(); }
+        state.sanitizer.drain(&state.store, &state.client, state.shutdown);
         state.checks.settle();
         Optional<PendingMessage*> next = transport.messages.try_recv();
         if (!next.is_some() && transport.messages.is_closed()) {
@@ -735,14 +735,14 @@ i32 main() {
         PendingMessage* pending = next.unwrap();
         if (transport.is_wake(pending)) { transport.take_wake(); continue; }
         i32 result = dispatch_message(&state, pending);
-        // A parked diagnostic pull stays pending until its report is ready.
-        if (!state.checks.holds(pending)) {
+        // A parked diagnostic pull or background sanitizer run stays pending until ready.
+        if (!state.checks.holds(pending) && !state.sanitizer.holds(pending)) {
             finish_progress(pending);
             release_message(&transport, pending);
         }
         state.store.compact_closed();
         if (result >= 0) { status = result; break; }
     }
-    transport.stop(); checks.stop(); wait reader;
+    transport.stop(); checks.stop(); san_service.stop(); wait reader;
     return status;
 }

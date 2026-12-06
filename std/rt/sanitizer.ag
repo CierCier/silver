@@ -163,24 +163,48 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
         i64 hash = san_find(report, line_end, pos, " #");
         i64 ag_pos = san_find(report, line_end, pos, ".ag:");
         if (hash >= 0 && ag_pos > hash) {
-            // Walk back from ag_pos to whitespace to find start of file path.
-            i64 p_start = ag_pos;
-            while (p_start > pos && report[p_start - 1] != (u8)' ' && report[p_start - 1] != (u8)'(') {
-                p_start = p_start - 1;
-            }
-            i64 p_end = ag_pos + 3; // includes ".ag"
-            i64 line_num = san_parse_dec(report, line_end, ag_pos + 4);
-            // Extract function name after " in ".
+            // Locate function name and full file path (preserving embedded spaces
+            // in paths such as `/home/me/My Project/main.ag:12:3`).
             i64 fn_s = -1;
             i64 fn_e = -1;
-            i64 in_pos = san_find(report, p_start, hash, " in ");
+            i64 p_start = -1;
+            i64 in_pos = san_find(report, ag_pos, hash, " in ");
             if (in_pos >= 0) {
                 fn_s = in_pos + 4;
                 fn_e = fn_s;
-                while (fn_e < p_start && report[fn_e] != (u8)' ') {
+                while (fn_e < ag_pos && report[fn_e] != (u8)' ') {
                     fn_e = fn_e + 1;
                 }
+                i64 after_fn = fn_e;
+                while (after_fn < ag_pos && report[after_fn] == (u8)' ') {
+                    after_fn = after_fn + 1;
+                }
+                if (after_fn < ag_pos && report[after_fn] == (u8)'(') {
+                    after_fn = after_fn + 1;
+                }
+                if (after_fn <= ag_pos) {
+                    p_start = after_fn;
+                }
             }
+            if (p_start < 0) {
+                // No ` in <fn> ` prefix: prefer `(` before `.ag:`, else skip `#N <addr> `.
+                i64 scan = hash + 2;
+                while (scan < ag_pos && report[scan] != (u8)'(') {
+                    scan = scan + 1;
+                }
+                if (scan < ag_pos && report[scan] == (u8)'(') {
+                    p_start = scan + 1;
+                } else {
+                    i64 cur = hash + 2;
+                    while (cur < ag_pos && report[cur] != (u8)' ') { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] == (u8)' ') { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] != (u8)' ') { cur = cur + 1; }
+                    while (cur < ag_pos && report[cur] == (u8)' ') { cur = cur + 1; }
+                    p_start = cur;
+                }
+            }
+            i64 p_end = ag_pos + 3; // includes ".ag"
+            i64 line_num = san_parse_dec(report, line_end, ag_pos + 4);
             if (line_num > 0 && p_end > p_start) {
                 if (fallback_start < 0) {
                     fallback_start = p_start;
@@ -586,6 +610,15 @@ void __silver_asan_report_cb(const u8* report) {
 
     san_print_review_and_fix(&kind[0], kind_len, &var_name[0], var_len,
         &fault_src[0], san_cstr_len(&fault_src[0]), color);
+}
+
+/// Default ASAN runtime options: allow `try_alloc`/`try_realloc` to receive
+/// null on OOM instead of terminating (overridable via `ASAN_OPTIONS`).
+#[no_sanitize("address")]
+#[volatile]
+#[link_name("__asan_default_options")]
+str __silver_asan_default_options() {
+    return "allocator_may_return_null=1";
 }
 
 /// Registers Silver's ASAN diagnostic callback with `libasan`.

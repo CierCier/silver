@@ -239,6 +239,7 @@ if (@cfg(os.wasi)) {
 
     /// CRT entry point under LeakSanitizer: runs `__silver_main` and returns
     /// to `__libc_start_main` so LSan checks for leaked allocations at exit.
+    #[no_sanitize("address")]
     #[link_name("main")]
     i32 __silver_crt_main(i32 argc, i8** argv, i8** envp) {
         __silver_argc = argc;

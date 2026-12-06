@@ -274,9 +274,11 @@ bool workspace_visit_manifest(WorkspaceResolver* resolver, str manifest_path, Ta
         return false;
     }
     workspace_set_string(&resolver.plan.target_name, target.name);
+    // Innermost manifest wins (`child target > child package > parent target >
+    // parent package`), matching stage0's `flatten_target`.
     if (strlen(target.sanitize) > 0) {
         workspace_set_string(&resolver.plan.sanitize, target.sanitize);
-    } else if (strlen(manifest.sanitize) > 0 && resolver.plan.sanitize.len() == 0) {
+    } else if (strlen(manifest.sanitize) > 0) {
         workspace_set_string(&resolver.plan.sanitize, manifest.sanitize);
     }
     resolver.plan.target_kind = target.kind;

@@ -1322,6 +1322,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
             let lazy_fn = self.module.add_function(&instance, fn_ty, None);
             self.apply_function_linkage(lazy_fn, &ast::Visibility::Private, &[]);
+            if self.sanitize.address && self.no_sanitize_fns.contains(&fn_name) {
+                self.no_sanitize_fns.insert(instance.clone());
+            }
             bodies.push((func, instance));
         }
         // Second phase: rewrite + emit every declared body (all instances
@@ -1944,6 +1947,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 );
                 let function = self.module.add_function(&mangled_name, fn_ty, None);
                 self.apply_function_linkage(function, &func.visibility, &func.attributes);
+                if self.sanitize.address
+                    && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
+                {
+                    self.no_sanitize_fns.insert(mangled_name.clone());
+                }
 
                 let expects_ref = func
                     .parameters

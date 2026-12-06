@@ -1287,6 +1287,44 @@ String native_target_triple(CliMatches* cli) {
     return llvm_host_triple();
 }
 
+/// Extracts the Linux ABI suffix after `-linux-` (e.g. `gnu`, `musl`), or `""`
+/// when absent.
+String native_linux_abi(str triple) {
+    String t = String.from_str(triple);
+    i64 len = t.len();
+    i64 i = 0;
+    while (i + 7 <= len) {
+        if (t.data[i] == (u8)'-' && t.data[i + 1] == (u8)'l' && t.data[i + 2] == (u8)'i'
+            && t.data[i + 3] == (u8)'n' && t.data[i + 4] == (u8)'u' && t.data[i + 5] == (u8)'x'
+            && t.data[i + 6] == (u8)'-') {
+            String abi = t.substr(i + 7, len - (i + 7));
+            t.drop();
+            return move abi;
+        }
+        i += 1;
+    }
+    t.drop();
+    return String.new();
+}
+
+/// Returns true when `triple` targets a different Linux architecture or C ABI
+/// than the host, so host `cc -fsanitize=...` cannot safely link it.
+bool native_sanitizer_target_is_foreign(str triple) {
+    if (native_target_is_foreign(triple)) { return true; }
+    String target_abi = native_linux_abi(triple);
+    if (target_abi.len() == 0) {
+        target_abi.drop();
+        return false;
+    }
+    String host = llvm_host_triple();
+    String host_abi = native_linux_abi(host.to_str());
+    host.drop();
+    bool mismatch = host_abi.len() > 0 && !target_abi.equals(host_abi.to_str());
+    target_abi.drop();
+    host_abi.drop();
+    return mismatch;
+}
+
 /// Returns true when binaries for `triple` cannot run directly on the host.
 bool native_target_is_foreign(str triple) {
     String host = llvm_host_triple();
@@ -2861,12 +2899,13 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
 /// compilation (cached), and linking; for `run`, also runs the binary.
 /// Writes the exit code to `*result`. Returns false when the build could
 /// not start (no output path, unreadable source), leaving `*result` unset.
-bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path, str default_name,
+bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sanitize,
+                        str source_path, str default_name,
                         Vec<String>* extra_includes, bool module_object, i32* result) {
     LlvmOptimization optimization = LlvmOptimization.Unspecified;
     SanitizerConfig sanitizer = sanitizer_config_none();
     String san_err = String.new();
-    if (!sanitizer_parse_arguments(arguments, &sanitizer, &san_err)) {
+    if (!sanitizer_parse_cli(manifest_sanitize, cli, &sanitizer, &san_err)) {
         STDERR.write_str("agc: error: ");
         STDERR.write_str(san_err.to_str());
         STDERR.write_str("\n");
@@ -2886,7 +2925,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         *result = 2;
         return true;
     }
-    if (sanitizer_any(&sanitizer) && native_target_is_foreign(early_triple.to_str())) {
+    if (sanitizer_any(&sanitizer) && native_sanitizer_target_is_foreign(early_triple.to_str())) {
         STDERR.write_str("agc: error: -fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)\n");
         san_err.drop();
         early_triple.drop();
@@ -3040,9 +3079,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         && optimization != LlvmOptimization.O0) { cfg.set_release(); }
     String target_triple = native_target_triple(cli);
     cfg_apply_target(&cfg, target_triple.to_str());
-    sanitizer_apply_cfg(&sanitizer, &cfg);
     cfg_set_lowering_target(target_triple.to_str());
-    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     Vec<String> includes = Vec<String>.new();
     i64 ei = 0;
     while (ei < extra_includes.len()) {
@@ -3077,6 +3114,10 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str source_path
         }
         arg_idx += 1;
     }
+    // Apply derived sanitizer cfg keys after user `--cfg` flags so user cfg
+    // overrides cannot drift from codegen/runtime sanitizer settings.
+    sanitizer_apply_cfg(&sanitizer, &cfg);
+    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     // Sysroot fallback cascade (--sysroot, SILVER_SYSROOT, exe-relative, user
     // and system data dirs) so installed stage1 builds resolve std anywhere.
     Vec<String> sysroot_dirs = module_sysroot_include_dirs();
@@ -3836,7 +3877,7 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
         ai += 1;
     }
 
-    String asan_opts = String.from_str("ASAN_OPTIONS=");
+    String asan_opts = String.from_str("ASAN_OPTIONS=allocator_may_return_null=1:");
     Optional<String> existing_opts = var("ASAN_OPTIONS");
     if (existing_opts.is_some()) {
         String ex = existing_opts.unwrap();
@@ -3895,33 +3936,139 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
     }
 
     sys_close((i64)fds[1]);
-    String captured = String.new();
+    // Stream ordinary stderr as it arrives; buffer only candidate sanitizer
+    // reports up to MAX_REPORT_BYTES, falling back to raw streaming on overflow.
+    // Poll alongside WNOHANG reaping so a detached descendant that inherits
+    // stderr cannot block the parent after the direct child exits.
+    const i64 MAX_REPORT_BYTES = 1048576;
+    const i64 MAX_LINE_BYTES = 4096;
+    String line_buf = String.new();
+    String report_buf = String.new();
+    bool in_report = false;
+    bool overflowed = false;
+    bool child_reaped = false;
+    bool wait_failed = false;
+    i32 raw_status = 0;
     u8 buf[4096];
+    u8 pfd[8];
+    i32 fd_r = fds[0];
+    pfd[0] = (u8)(fd_r & 0xFF);
+    pfd[1] = (u8)((fd_r >> 8) & 0xFF);
+    pfd[2] = (u8)((fd_r >> 16) & 0xFF);
+    pfd[3] = (u8)((fd_r >> 24) & 0xFF);
+    pfd[4] = (u8)1; // POLLIN
+    pfd[5] = (u8)0;
     while (true) {
-        i64 n = sys_read((i64)fds[0], (i64)&buf[0], 4096);
-        if (n == -EINTR) { continue; }
-        if (n <= 0) { break; }
-        captured.push_bytes(&buf[0], n);
+        pfd[6] = (u8)0;
+        pfd[7] = (u8)0;
+        i64 timeout_ms = child_reaped ? 0 : 25;
+        i64 pr = sys_poll((i64)&pfd[0], 1, timeout_ms);
+        if (pr == -EINTR) { continue; }
+        if (pr < 0) { break; }
+        if (pr > 0) {
+            i32 revents = (i32)pfd[6] | (((i32)pfd[7]) << 8);
+            if ((revents & 1) != 0) {
+                i64 n = sys_read((i64)fds[0], (i64)&buf[0], 4096);
+                if (n == -EINTR) { continue; }
+                if (n <= 0) { break; }
+                if (overflowed) {
+                    STDERR.write(&buf[0], n);
+                    STDERR.flush();
+                } else if (in_report) {
+                    if (report_buf.len() + n <= MAX_REPORT_BYTES) {
+                        report_buf.push_bytes(&buf[0], n);
+                    } else {
+                        if (report_buf.len() > 0) {
+                            STDERR.write_str(report_buf.to_str());
+                            report_buf.clear();
+                        }
+                        STDERR.write(&buf[0], n);
+                        STDERR.flush();
+                        overflowed = true;
+                    }
+                } else {
+                    i64 off = 0;
+                    while (off < n) {
+                        if (in_report) {
+                            i64 rem = n - off;
+                            if (report_buf.len() + rem <= MAX_REPORT_BYTES) {
+                                report_buf.push_bytes(&buf[off], rem);
+                            } else {
+                                if (report_buf.len() > 0) {
+                                    STDERR.write_str(report_buf.to_str());
+                                    report_buf.clear();
+                                }
+                                STDERR.write(&buf[off], rem);
+                                STDERR.flush();
+                                overflowed = true;
+                            }
+                            break;
+                        }
+                        i64 nl = off;
+                        while (nl < n && buf[nl] != (u8)'\n') { nl += 1; }
+                        bool saw_nl = nl < n;
+                        i64 seg_end = saw_nl ? nl + 1 : n;
+                        line_buf.push_bytes(&buf[off], seg_end - off);
+                        off = seg_end;
+                        bool looks_like_report = line_buf.starts_with("================")
+                            || sanitizer_stderr_has_report(line_buf.to_str());
+                        if (looks_like_report) {
+                            in_report = true;
+                            report_buf.push_str(line_buf.to_str());
+                            line_buf.clear();
+                        } else if (saw_nl || line_buf.len() >= MAX_LINE_BYTES) {
+                            STDERR.write_str(line_buf.to_str());
+                            STDERR.flush();
+                            line_buf.clear();
+                        }
+                    }
+                }
+                continue;
+            }
+            // POLLHUP / POLLERR without POLLIN: EOF on stderr.
+            break;
+        }
+        // Poll timed out (pr == 0): if the direct child already exited and no
+        // more bytes are immediately readable, stop waiting on descendants.
+        if (child_reaped) { break; }
+        i64 wr = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+        if (wr == pid) {
+            child_reaped = true;
+        } else if (wr < 0 && wr != -EINTR) {
+            wait_failed = true;
+            break;
+        }
     }
     sys_close((i64)fds[0]);
 
-    i32 raw_status = 0;
-    sys_wait4(pid, (i64)&raw_status, 0, 0);
-    i32 exit_code = 0;
-    i32 term_sig = raw_status & 0x7F;
-    if (term_sig == 0) {
-        exit_code = (raw_status >> 8) & 0xFF;
-    } else {
-        exit_code = 128 + term_sig;
+    if (!child_reaped && !wait_failed) {
+        while (true) {
+            i64 wr = sys_wait4(pid, (i64)&raw_status, 0, 0);
+            if (wr == -EINTR) { continue; }
+            if (wr == pid) { child_reaped = true; break; }
+            wait_failed = true;
+            break;
+        }
     }
 
-    if (captured.len() > 0) {
-        if (sanitizer_stderr_has_report(captured.to_str())) {
-            String user_err = sanitizer_extract_user_stderr(captured.to_str());
+    if (!in_report && line_buf.len() > 0) {
+        if (sanitizer_stderr_has_report(line_buf.to_str())) {
+            in_report = true;
+            report_buf.push_str(line_buf.to_str());
+        } else {
+            STDERR.write_str(line_buf.to_str());
+            STDERR.flush();
+        }
+        line_buf.clear();
+    }
+
+    if (in_report && !overflowed && report_buf.len() > 0) {
+        if (sanitizer_stderr_has_report(report_buf.to_str())) {
+            String user_err = sanitizer_extract_user_stderr(report_buf.to_str());
             if (user_err.len() > 0) { STDERR.write_str(user_err.to_str()); }
             user_err.drop();
 
-            Vec<SanitizerFinding> findings = sanitizer_parse_report(captured.to_str());
+            Vec<SanitizerFinding> findings = sanitizer_parse_report(report_buf.to_str());
             bool color = sys_is_tty(2) != 0;
             Optional<String> raw_env = var("SILVER_SANITIZER_RAW");
             bool show_raw = verbose || raw_env.is_some() || findings.len() == 0;
@@ -3934,20 +4081,34 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
             }
             if (show_raw) {
                 STDERR.write_str("\n--- Raw Sanitizer Output ---\n");
-                STDERR.write_str(captured.to_str());
+                STDERR.write_str(report_buf.to_str());
             }
             findings.drop();
         } else {
-            STDERR.write_str(captured.to_str());
+            STDERR.write_str(report_buf.to_str());
         }
         STDERR.flush();
     }
 
-    captured.drop();
+    line_buf.drop();
+    report_buf.drop();
     child_argv.drop();
     child_env.drop();
     driver_env.drop();
     asan_opts.drop();
     run_argv.drop();
+
+    if (!child_reaped || wait_failed) {
+        STDERR.write_str("agc: error: failed to wait for sanitized process\n");
+        STDERR.flush();
+        return 2;
+    }
+    i32 exit_code = 0;
+    i32 term_sig = raw_status & 0x7F;
+    if (term_sig == 0) {
+        exit_code = (raw_status >> 8) & 0xFF;
+    } else {
+        exit_code = 128 + term_sig;
+    }
     return exit_code;
 }

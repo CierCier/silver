@@ -1,6 +1,11 @@
 // safety: compile-pass
 // flags: -fsanitize=address
 // warning: sanitizer[stack-escape]: returning raw pointer 'p' pointing to stack local 'local'
+// warning: sanitizer[stack-escape]: returning raw pointer 'ambig' pointing to a stack local
+// warning: sanitizer[leak]: heap allocation 'val_leak' is never freed or returned
+// warning: sanitizer[leak]: heap allocation 'early_leak' is never freed or returned
+// warning: sanitizer[double-free]: double free of raw pointer 'defer_df'
+// warning: sanitizer[leak]: heap allocation 'overwritten' is overwritten before being freed
 // warning: sanitizer[bounds]: index 5 is out of bounds for fixed array of length 3
 // warning: sanitizer[null-deref]: dereferencing null raw pointer 'np'
 // warning: sanitizer[use-after-free]: use of raw pointer 'u' after it was freed
@@ -15,7 +20,39 @@ i32* bad_escape() {
     return p;
 }
 
+i32* bad_branch_escape(bool flag) {
+    i32 a = 1;
+    i32 b = 2;
+    i32* ambig = &a;
+    if (flag) {
+        ambig = &b;
+    }
+    return ambig;
+}
+
+i32 leak_pointee_return() {
+    i32* val_leak = alloc<i32>(1);
+    *val_leak = 10;
+    return *val_leak;
+}
+
+void leak_early_return(bool stop) {
+    i32* early_leak = alloc<i32>(1);
+    if (stop) { return; }
+    free(early_leak);
+}
+
+void defer_double_free() {
+    i32* defer_df = alloc<i32>(1);
+    defer free(defer_df);
+    free(defer_df);
+}
+
 void main() {
+    i32* overwritten = alloc<i32>(1);
+    overwritten = alloc<i32>(1);
+    free(overwritten);
+
     i32 arr[3] = [1, 2, 3];
     i32 oob = arr[5];
 

@@ -312,7 +312,7 @@ pub struct Cli {
     pub run_mode: bool,
 
     /// Arguments to forward to the target binary in run mode
-    #[arg(long = "run-arg", value_name = "ARG", action = ArgAction::Append, hide = true)]
+    #[arg(long = "run-arg", value_name = "ARG", action = ArgAction::Append, allow_hyphen_values = true, hide = true)]
     pub run_args: Vec<String>,
 
     /// Show module dependency build graph and codegen elements
@@ -798,7 +798,26 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         cli.target.as_deref(),
         emit != EmitKind::Check,
     )?;
-    let mut cfg_flags = cli.cfg_flags;
+    // Strip reserved derived sanitizer cfg keys from user `--cfg` flags so
+    // codegen/runtime settings and `@cfg(sanitize.*)` never drift.
+    let mut cfg_flags: Vec<String> = cli
+        .cfg_flags
+        .into_iter()
+        .filter_map(|flag| {
+            let kept: Vec<&str> = flag
+                .split(',')
+                .filter(|entry| {
+                    let key = entry.split('=').next().unwrap_or("").trim();
+                    key != "sanitize.address" && key != "sanitize.leak"
+                })
+                .collect();
+            if kept.is_empty() {
+                None
+            } else {
+                Some(kept.join(","))
+            }
+        })
+        .collect();
     if sanitize_address {
         cfg_flags.push("sanitize.address".to_string());
     }
@@ -1003,7 +1022,14 @@ fn canonical_linux_arch(triple: &str) -> Option<&'static str> {
     }
 }
 
-fn target_is_foreign_linux_arch(triple: &str) -> bool {
+fn target_linux_abi(triple: &str) -> Option<&str> {
+    let lower = triple.to_ascii_lowercase();
+    let idx = lower.find("-linux-")?;
+    let abi = &triple[idx + "-linux-".len()..];
+    if abi.is_empty() { None } else { Some(abi) }
+}
+
+pub(crate) fn target_is_foreign_linux_host(triple: &str) -> bool {
     let host_arch = if cfg!(target_arch = "x86_64") {
         "x86_64"
     } else if cfg!(target_arch = "aarch64") {
@@ -1011,7 +1037,24 @@ fn target_is_foreign_linux_arch(triple: &str) -> bool {
     } else {
         return true;
     };
-    canonical_linux_arch(triple) != Some(host_arch)
+    if canonical_linux_arch(triple) != Some(host_arch) {
+        return true;
+    }
+    if let Some(target_abi) = target_linux_abi(triple) {
+        let host_abi = if cfg!(target_env = "gnu") {
+            Some("gnu")
+        } else if cfg!(target_env = "musl") {
+            Some("musl")
+        } else {
+            None
+        };
+        if let Some(host_abi) = host_abi
+            && !target_abi.eq_ignore_ascii_case(host_abi)
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[expect(
@@ -1109,7 +1152,7 @@ fn resolve_sanitizers(
                     "-fsanitize is currently supported on Linux targets only (got target '{triple}')"
                 ));
             }
-            if target_is_foreign_linux_arch(triple) {
+            if target_is_foreign_linux_host(triple) {
                 return Err(
                     "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
                         .to_string(),
@@ -3832,6 +3875,29 @@ mod sanitizer_tests {
             false,
             false,
             Some(foreign),
+            true
+        )
+        .is_err());
+        // Build mode rejects foreign Linux C ABI (e.g. musl on a glibc host).
+        let foreign_abi = if cfg!(target_env = "musl") {
+            if cfg!(target_arch = "x86_64") {
+                "x86_64-unknown-linux-gnu"
+            } else {
+                "aarch64-unknown-linux-gnu"
+            }
+        } else if cfg!(target_arch = "x86_64") {
+            "x86_64-unknown-linux-musl"
+        } else {
+            "aarch64-unknown-linux-musl"
+        };
+        assert!(resolve_sanitizers(
+            None,
+            &ops(&[(true, "address")]),
+            &[],
+            &[],
+            false,
+            false,
+            Some(foreign_abi),
             true
         )
         .is_err());

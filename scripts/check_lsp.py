@@ -5699,23 +5699,26 @@ class NativeLsp(unittest.TestCase):
         session.send("initialized", {})
         text = (
             "import std.mem.alloc;\n"
+            "void important() {}\n"
+            "void one_line() { i32* inline_p = alloc<i32>(1); }\n"
             "void main() {\n"
             "    i32 arr[3] = [1, 2, 3];\n"
             "    i32 oob = arr[5];\n"
             "    i32* np = (i32*)0;\n"
+            "    *np = 1;\n"
             "    i32 nv = *np;\n"
             "    i32* u = alloc<i32>(1);\n"
             "    free(u);\n"
             "    i32 uv = *u;\n"
             "    i32* d = alloc<i32>(1);\n"
             "    free(d);\n"
-            "    free(d);\n"
+            "    free(d); important();\n"
             "    i32* leaked = alloc<i32>(4);\n"
             "    *leaked = 1;\n"
             "}\n"
         )
         uri = self.open_in(session, text)
-        diags = session.wait_notification("textDocument/publishDiagnostics")["params"]["diagnostics"]
+        diags = session.published(uri)["diagnostics"]
         msgs = [d["message"] for d in diags]
         for expected in (
             "sanitizer[bounds]",
@@ -5728,7 +5731,7 @@ class NativeLsp(unittest.TestCase):
                 any(expected in m for m in msgs),
                 f"expected {expected} in diagnostics, got: {msgs}",
             )
-        leak_diag = next(d for d in diags if "sanitizer[leak]" in d["message"])
+        leak_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'leaked'" in d["message"])
         self.assertTrue(leak_diag.get("relatedInformation"), "expected relatedInformation on leak diagnostic")
 
         # Quick fix for leak: Add defer free(leaked);
@@ -5742,7 +5745,19 @@ class NativeLsp(unittest.TestCase):
         applied_leak = apply_edits(text, leak_fix["edit"]["changes"][uri])
         self.assertIn("    defer free(leaked);\n", applied_leak)
 
-        # Quick fix for double-free: Remove duplicate free(d)
+        # Quick fix for inline-block leak inserts inside the block before `}`.
+        inline_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'inline_p'" in d["message"])
+        inline_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": inline_diag["range"],
+            "context": {"diagnostics": [inline_diag], "only": ["quickfix"]},
+        })
+        inline_fix = next((a for a in inline_actions if "defer free(inline_p)" in a["title"]), None)
+        self.assertIsNotNone(inline_fix, f"expected inline defer free quickfix, got: {inline_actions}")
+        applied_inline = apply_edits(text, inline_fix["edit"]["changes"][uri])
+        self.assertIn("alloc<i32>(1); defer free(inline_p); }", applied_inline)
+
+        # Quick fix for double-free deletes only `free(d);`, preserving `important();`.
         df_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"])
         df_actions = session.result("textDocument/codeAction", {
             "textDocument": {"uri": uri},
@@ -5753,18 +5768,29 @@ class NativeLsp(unittest.TestCase):
         self.assertIsNotNone(df_fix, f"expected remove duplicate free quickfix, got: {df_actions}")
         applied_df = apply_edits(text, df_fix["edit"]["changes"][uri])
         self.assertEqual(applied_df.count("free(d);"), 1)
+        self.assertIn("    important();\n", applied_df)
 
-        # Quick fix for null-deref: Guard 'np' against null
-        nd_diag = next(d for d in diags if "sanitizer[null-deref]" in d["message"])
-        nd_actions = session.result("textDocument/codeAction", {
+        # Quick fix for null-deref wraps statement `*np = 1;` but does NOT wrap declaration `i32 nv = *np;`.
+        nd_diags = [d for d in diags if "sanitizer[null-deref]" in d["message"]]
+        nd_diags.sort(key=lambda d: d["range"]["start"]["line"])
+        self.assertEqual(len(nd_diags), 2, f"expected 2 null-deref diagnostics, got: {nd_diags}")
+        stmt_actions = session.result("textDocument/codeAction", {
             "textDocument": {"uri": uri},
-            "range": nd_diag["range"],
-            "context": {"diagnostics": [nd_diag], "only": ["quickfix"]},
+            "range": nd_diags[0]["range"],
+            "context": {"diagnostics": [nd_diags[0]], "only": ["quickfix"]},
         })
-        nd_fix = next((a for a in nd_actions if "Guard 'np' against null" in a["title"]), None)
-        self.assertIsNotNone(nd_fix, f"expected null guard quickfix, got: {nd_actions}")
+        nd_fix = next((a for a in stmt_actions if "Guard 'np' against null" in a["title"]), None)
+        self.assertIsNotNone(nd_fix, f"expected null guard quickfix for `*np = 1;`, got: {stmt_actions}")
         applied_nd = apply_edits(text, nd_fix["edit"]["changes"][uri])
-        self.assertIn("if ((i64)np != 0)", applied_nd)
+        self.assertIn("if ((i64)np != 0) { *np = 1; }", applied_nd)
+
+        decl_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": nd_diags[1]["range"],
+            "context": {"diagnostics": [nd_diags[1]], "only": ["quickfix"]},
+        })
+        decl_fix = next((a for a in decl_actions if "Guard 'np' against null" in a["title"]), None)
+        self.assertIsNone(decl_fix, f"must not wrap variable declaration in null guard, got: {decl_actions}")
 
     def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
         repo = Path(__file__).resolve().parent.parent

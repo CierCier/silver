@@ -428,7 +428,12 @@ bool workspace_parse_manifest_text(str manifest_path, str source, PackageManifes
                             workspace_error(error, "package manifest `sanitize` must be a string");
                             return false;
                         }
-                        manifest.sanitize = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        str parsed = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        if (strlen(parsed) == 0) {
+                            workspace_error(error, "package manifest `sanitize` must not be empty");
+                            return false;
+                        }
+                        manifest.sanitize = parsed;
                     } else {
                         workspace_error(error, "unsupported package manifest key");
                         return false;
@@ -475,7 +480,12 @@ bool workspace_parse_manifest_text(str manifest_path, str source, PackageManifes
                             workspace_error(error, "package target `sanitize` must be a string");
                             return false;
                         }
-                        target.sanitize = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        str parsed = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        if (strlen(parsed) == 0) {
+                            workspace_error(error, "package target `sanitize` must not be empty");
+                            return false;
+                        }
+                        target.sanitize = parsed;
                     } else {
                         workspace_error(error, "unsupported package target key");
                         return false;

@@ -289,7 +289,6 @@ void llvm_apply_sanitize_attributes(LlvmContext* ctx) {
             if (strcmp(name, "_start") != 0) {
                 llvm_bt_set_frame_pointer(ctx.ctx, fn);
                 if (ctx.sanitize_address && !llvm_is_no_sanitize_fn(&ctx.no_sanitize_fns, fn)
-                    && strcmp(name, "main") != 0
                     && strcmp(name, "__silver_invoke_main") != 0) {
                     llvm_set_sanitize_address(ctx.ctx, fn);
                 }
@@ -304,7 +303,8 @@ void llvm_apply_sanitize_attributes(LlvmContext* ctx) {
 /// `sanitize_crt_main` is active, emits a C `main` forwarding to
 /// `__silver_main` instead of `_start` so CRT and `libasan` initialize first.
 void llvm_emit_entry_point(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module, LLVMOpaqueBuilder* builder,
-                           LlvmTargetArch arch, bool sanitize_crt_main) {
+                           LlvmTargetArch arch, bool sanitize_crt_main,
+                           Vec<LLVMOpaqueValue*>* no_sanitize_fns) {
     if (sanitize_crt_main) {
         LLVMOpaqueValue* user_main = LLVMGetNamedFunction(module, "__silver_main");
         if (user_main == (LLVMOpaqueValue*)0 || LLVMCountBasicBlocks(user_main) == 0) {
@@ -315,6 +315,9 @@ void llvm_emit_entry_point(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module, LLV
         LLVMOpaqueValue* invoke_fn = LLVMGetNamedFunction(module, "__silver_invoke_main");
         if (invoke_fn == (LLVMOpaqueValue*)0) {
             invoke_fn = LLVMAddFunction(module, "__silver_invoke_main", thunk_ty);
+        }
+        if ((i64)no_sanitize_fns != 0) {
+            no_sanitize_fns.push(invoke_fn);
         }
         if (LLVMCountBasicBlocks(invoke_fn) == 0) {
             LLVMOpaqueBasicBlock* bb = LLVMAppendBasicBlockInContext(ctx, invoke_fn, "entry");
@@ -337,6 +340,9 @@ void llvm_emit_entry_point(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module, LLV
             return;
         }
         LLVMOpaqueValue* crt_main = LLVMAddFunction(module, "main", thunk_ty);
+        if ((i64)no_sanitize_fns != 0) {
+            no_sanitize_fns.push(crt_main);
+        }
         LLVMOpaqueBasicBlock* mbb = LLVMAppendBasicBlockInContext(ctx, crt_main, "entry");
         LLVMPositionBuilderAtEnd(builder, mbb);
         LLVMOpaqueValue* rc = LLVMBuildCall2(builder, thunk_ty, invoke_fn, (LLVMOpaqueValue**)0, 0, "rc");
@@ -441,6 +447,9 @@ void llvm_emit_entry_point(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module, LLV
 bool llvm_define_method_instance(LlvmContext* ctx, TypeTable* types, Interner* names, AstPool* pool, str struct_name, LLVMOpaqueValue* fn_val, SyntaxNode* ret_start, SyntaxNode* method_name_node, SyntaxNode* params_node, SyntaxNode* body_node, Vec<u32>* arg_ids, u32 receiver_depth) {
     if (fn_val == (LLVMOpaqueValue*)0 || LLVMCountBasicBlocks(fn_val) > 0) {
         return false;
+    }
+    if (ctx.sanitize_address && item_prefix_has_no_sanitize(ret_start, method_name_node, "address")) {
+        ctx.no_sanitize_fns.push(fn_val);
     }
     u32 self_instance_id = arg_ids.len() == 0
         ? types.parse_type_name(struct_name) : types.get_named_args(struct_name, arg_ids);
@@ -573,6 +582,9 @@ bool llvm_define_free_function_instance(LlvmContext* ctx, TypeTable* types,
                                         SyntaxNode* params_node, SyntaxNode* body_node) {
     if (fn_val == (LLVMOpaqueValue*)0 || LLVMCountBasicBlocks(fn_val) > 0) {
         return false;
+    }
+    if (ctx.sanitize_address && item_prefix_has_no_sanitize(ret_start, name_node, "address")) {
+        ctx.no_sanitize_fns.push(fn_val);
     }
     String ret_text = String.new();
     SyntaxNode* rscan = ret_start;
@@ -2549,6 +2561,9 @@ impl LlvmGenerator {
                                     LLVMOpaqueValue* fn_val = LLVMGetNamedFunction(self.module, mangled.to_str());
                                     mangled.drop();
                                     if (fn_val != (LLVMOpaqueValue*)0 && LLVMCountBasicBlocks(fn_val) == 0) {
+                                        if (self.sanitize_address && item_prefix_has_no_sanitize(ret_start, method_name_node, "address")) {
+                                            ctx.no_sanitize_fns.push(fn_val);
+                                        }
                                         llvm_bt_set_frame_pointer(self.ctx, fn_val);
                                         str emitted_name = LLVMGetValueName(fn_val);
                                         llvm_bt_record_function(self.ctx, self.module, fn_val,
@@ -2670,7 +2685,7 @@ impl LlvmGenerator {
         }
 
         if (primary_source) {
-            llvm_emit_entry_point(self.ctx, self.module, self.builder, self.target_arch, sanitize_crt_main);
+            llvm_emit_entry_point(self.ctx, self.module, self.builder, self.target_arch, sanitize_crt_main, &ctx.no_sanitize_fns);
         }
 
         llvm_drain_mono_queue(&ctx, types, names, pool);

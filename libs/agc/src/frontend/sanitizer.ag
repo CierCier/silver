@@ -1,5 +1,6 @@
 // Sanitizer configuration, flag parsing, and cfg integration.
 // Shared across the compiler driver, frontend checks, backend codegen, and tooling.
+import std.cli;
 import std.string;
 import std.mem.vec;
 import frontend.cfg;
@@ -103,6 +104,35 @@ bool sanitizer_parse_list(SanitizerConfig* config, str list, bool enable, String
     return true;
 }
 
+/// Resolves sanitizer options from an optional manifest default followed by
+/// parsed `sanitize` / `no-sanitize` occurrences in `cli.options`, preserving
+/// exact invocation order without interpreting values of other options (such
+/// as `--run-arg -fsanitize=...`) as compiler flags.
+bool sanitizer_parse_cli(str manifest_sanitize, CliMatches* cli,
+                         SanitizerConfig* config, String* error) {
+    if (strlen(manifest_sanitize) > 0) {
+        if (!sanitizer_parse_list(config, manifest_sanitize, true, error)) {
+            return false;
+        }
+    }
+    if (cli == (CliMatches*)0) { return true; }
+    i64 i = 0;
+    while (i < cli.options.len()) {
+        CliOptionValue* opt = cli.options.get_ptr(i);
+        if (opt.name.equals("sanitize")) {
+            if (!sanitizer_parse_list(config, opt.value.to_str(), true, error)) {
+                return false;
+            }
+        } else if (opt.name.equals("no-sanitize")) {
+            if (!sanitizer_parse_list(config, opt.value.to_str(), false, error)) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
 /// Parses all `-fsanitize` / `--sanitize` / `-fno-sanitize` / `--no-sanitize`
 /// flags from `arguments` in command-line order, so later flags override
 /// earlier ones (e.g. `-fsanitize=address -fno-sanitize=leak`).
@@ -172,8 +202,12 @@ bool sanitizer_parse_arguments(Vec<String>* arguments, SanitizerConfig* config, 
     return true;
 }
 
-/// Applies active sanitizer cfg keys (`sanitize.address`, `sanitize.leak`) to `cfg`.
+/// Applies active sanitizer cfg keys (`sanitize.address`, `sanitize.leak`) to
+/// `cfg`, clearing any prior user-supplied values for those reserved keys first
+/// so cfg gating always matches the resolved `SanitizerConfig`.
 void sanitizer_apply_cfg(SanitizerConfig* config, CfgSet* cfg) {
+    cfg.remove("sanitize.address");
+    cfg.remove("sanitize.leak");
     if (config.address) {
         cfg.add("sanitize.address");
     }

@@ -477,7 +477,11 @@ impl CliParser {
                 Optional<[String, String]> alias_split = argument.split_once("=");
                 if (alias_split.is_some()) {
                     [String, String] pair = alias_split.unwrap();
-                    i64 eq_alias = self.find_alias(pair[0].to_str());
+                    // Only resolve `=`-attached single-dash aliases when the prefix is
+                    // multi-character (e.g. `-fsanitize=address`), preserving existing
+                    // attached-value parsing for registered one-character short options
+                    // like `-D=debug`.
+                    i64 eq_alias = pair[0].len() > 2 ? self.find_alias(pair[0].to_str()) : -1;
                     if (eq_alias >= 0) {
                         CliOptionSpec* alias_spec = self.options.get_ptr(eq_alias);
                         if (alias_spec.kind == CliValueKind.Flag) {

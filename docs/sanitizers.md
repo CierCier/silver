@@ -114,10 +114,13 @@ sanitized binary unless `-Werror` is passed.
 Normal Silver executables are freestanding (`_start`, `-nostdlib`, Silver's own
 allocator). A sanitized build instead links the C runtime and `libasan` through
 `cc -fsanitize=... -no-pie -g`. User `main` runs behind the C `main` in
-`std/sys/entry.ag`, heap memory comes from `libasan`'s `malloc` family,
-threads start through `pthread_create`, and codegen emits full DWARF plus the
-LLVM `asan` pass. See [sanitizer-architecture.md](sanitizer-architecture.md)
-for the full design and implementation details.
+`std/sys/entry.ag`, heap memory comes from `libasan`'s `malloc` family (with
+`allocator_may_return_null=1` by default so `try_alloc`/`try_realloc` return
+null on OOM), threads start through `pthread_create`, and codegen emits full
+DWARF (plus `sanitize_address` and the LLVM `asan` pass when `address` is
+enabled; leak-only builds do not instrument memory accesses). See
+[sanitizer-architecture.md](sanitizer-architecture.md) for the full design and
+implementation details.
 
 ### Developer-experience reports, reviews, and fixes
 
@@ -147,10 +150,13 @@ review: Dangling heap pointer access: this memory was already released by `free(
 fix:    Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = (T*)0;` after `free()`.
 ```
 
-- In `agc run -fsanitize=...`, the driver captures stderr so both
-  AddressSanitizer and LeakSanitizer reports are formatted cleanly without
-  duplicating the raw dump. Pass `-v` or set `SILVER_SANITIZER_RAW=1` to also
-  print the raw `libasan` output.
+- In stage1 `agc run -fsanitize=...`, the driver streams ordinary stderr as it
+  arrives and captures sanitizer reports so both AddressSanitizer and
+  LeakSanitizer findings are formatted cleanly without duplicating the raw
+  dump. Pass `-v` or set `SILVER_SANITIZER_RAW=1` to also print the raw
+  `libasan` output. Stage0 `agc run` does not format reports in the driver: it
+  prints raw LeakSanitizer output and formats AddressSanitizer reports through
+  the in-binary callback.
 - In standalone binaries (`agc build -fsanitize=address ...`), `std/rt/sanitizer.ag`
   registers an allocation-free `__asan_set_error_report_callback` hook that
   prints the same Silver source-snippet review directly after the `libasan`
@@ -188,9 +194,10 @@ python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1 --saniti
 ## Current limits
 
 - Runtime `-fsanitize=address` and `-fsanitize=leak` builds need a Linux host
-  building for its own target (`x86_64` or `aarch64`); cross-target sanitizer
-  builds are rejected. `agc check -fsanitize=...` still runs static checks on
-  any target.
+  building for its own Linux architecture and C ABI (e.g. `x86_64-unknown-linux-gnu`
+  on an x86_64 glibc host); cross-arch and cross-ABI sanitizer builds (such as
+  `musl` on a `gnu` host) are rejected. `agc check -fsanitize=...` still runs
+  static checks on any target.
 - Code that spawns threads via raw Linux `clone()` (`thread_spawn_raw`) bypasses
   `pthread_create` and is not tracked by `libasan`; use `launch`/`wait` or
   `std.thread` under ASAN.

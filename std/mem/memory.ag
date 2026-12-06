@@ -120,7 +120,7 @@ u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
     u8* result = dst;
     i64 n = len;
     if (n >= 64) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
             i64 blocks = n / 64;
             memset_v512(dst, value, blocks);
             n = n - blocks * 64;
@@ -128,7 +128,7 @@ u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
         }
     }
     if (n >= 32) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
             i64 blocks = n / 32;
             memset_v256(dst, value, blocks);
             n = n - blocks * 32;
@@ -162,7 +162,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
     u8* result = dst;
     i64 n = len;
     if (n >= 64) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
             i64 blocks = n / 64;
             memcpy_v512(dst, src, blocks);
             n = n - blocks * 64;
@@ -171,7 +171,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
         }
     }
     if (n >= 32) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
             i64 blocks = n / 32;
             memcpy_v256(dst, src, blocks);
             n = n - blocks * 32;
@@ -180,7 +180,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
         }
     }
     if (n >= 16) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
             i64 blocks = n / 16;
             memcpy_v128(dst, src, blocks);
             n = n - blocks * 16;
@@ -286,7 +286,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
     if (d < s) {
         // Copy forward: reads stay ahead of writes. Same cascade as memcpy.
         if (n >= 64) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
                 i64 blocks = n / 64;
                 memcpy_v512(dst, src, blocks);
                 n = n - blocks * 64;
@@ -295,7 +295,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 32) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
                 i64 blocks = n / 32;
                 memcpy_v256(dst, src, blocks);
                 n = n - blocks * 32;
@@ -304,7 +304,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 16) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
                 i64 blocks = n / 16;
                 memcpy_v128(dst, src, blocks);
                 n = n - blocks * 16;
@@ -323,7 +323,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
         u8* dend = (u8*)(d + n);
         u8* send = (u8*)(s + n);
         if (n >= 64) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
                 i64 blocks = n / 64;
                 memmove_v512_back(dend, send, blocks);
                 n = n - blocks * 64;
@@ -332,7 +332,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 32) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
                 i64 blocks = n / 32;
                 memmove_v256_back(dend, send, blocks);
                 n = n - blocks * 32;
@@ -341,7 +341,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 16) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
                 i64 blocks = n / 16;
                 memmove_v128_back(dend, send, blocks);
                 n = n - blocks * 16;
