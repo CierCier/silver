@@ -215,12 +215,16 @@ pub fn build_artifact(
             .map_err(|e| ExtractError::Io(e.to_string()))?;
         let obj_path = base_dir.join(format!("{}.o", config.name));
 
-        let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
+        let compiler = c_compiler();
         let compiler_name = compiler.to_string_lossy().into_owned();
         let mut cmd = std::process::Command::new(&compiler);
-        cmd.arg("-c")
-            .arg("-fPIC")
-            .arg("-O2")
+        cmd.arg("-c");
+        // COFF code is position-independent already; clang rejects -fPIC there.
+        let windows_target = target.map_or(cfg!(windows), |t| t.contains("windows"));
+        if !windows_target {
+            cmd.arg("-fPIC");
+        }
+        cmd.arg("-O2")
             .arg("-fno-stack-protector")
             .arg("-U_FORTIFY_SOURCE")
             .arg(&stub_c_path)
@@ -1459,10 +1463,16 @@ fn parse_unary_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
     None
 }
 
+/// `$CC`, else the platform's C compiler: Windows has no `cc`, and LLVM
+/// (clang) is already required there.
+fn c_compiler() -> std::ffi::OsString {
+    std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "clang" } else { "cc" }.into())
+}
+
 fn query_compiler_include_paths() -> Vec<PathBuf> {
-    let compiler = std::env::var_os("CC").unwrap_or_else(|| "cc".into());
-    let Ok(output) = std::process::Command::new(compiler)
-        .args(["-E", "-Wp,-v", "-xc", "/dev/null"])
+    let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let Ok(output) = std::process::Command::new(c_compiler())
+        .args(["-E", "-Wp,-v", "-xc", null_device])
         .output()
     else {
         return Vec::new();

@@ -64,6 +64,10 @@ impl Project {
     fn compile(&self, compiler: &Path, cache: &[&str], args: &[&str]) -> Build {
         let output_path = self.path("out.o");
         let _ = std::fs::remove_file(&output_path);
+        // Import std from this checkout, not an installed copy (none on a
+        // fresh Windows box, possibly stale elsewhere). A project-local
+        // `std/` still wins: the project root is searched first.
+        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let output = Command::new(compiler)
             .current_dir(&self.root)
             .args([
@@ -75,6 +79,8 @@ impl Project {
                 "--no-progress",
                 "--profile",
             ])
+            .arg("-I")
+            .arg(&checkout)
             .args(cache)
             .args(args)
             .output()
