@@ -118,11 +118,15 @@ pub fn function_link_name(attributes: &[ast::Attribute]) -> Option<&str> {
     None
 }
 
-/// Returns true when `attributes` contains `#[no_sanitize(kind)]` or `#[no_sanitize("all")]`.
+/// Returns true when `attributes` contains `#[no_sanitize(kind)]`,
+/// `#[no_sanitize("all")]`, or bare `#[no_sanitize]`.
 pub fn function_has_no_sanitize(attributes: &[ast::Attribute], kind: &str) -> bool {
     for attr in attributes {
         if attr.name.name != "no_sanitize" {
             continue;
+        }
+        if attr.args.is_empty() {
+            return true;
         }
         for arg in &attr.args {
             match arg {

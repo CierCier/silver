@@ -5,7 +5,7 @@
 // stderr: Silver Sanitizer Review
 // stderr: fix:
 
-i32[4] G_BUF = [10, 20, 30, 40];
+i32 G_BUF[4] = [10, 20, 30, 40];
 
 i32 read_at(i32* p, i64 idx) {
     return p[idx];

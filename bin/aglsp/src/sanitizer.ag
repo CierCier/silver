@@ -280,6 +280,14 @@ String execute_run_sanitizer(str file_path, str doc_uri, ClientOptions* client,
     }
     if (pid == 0) {
         sys_close((i64)fds[0]);
+        // Isolate child stdin/stdout from aglsp's JSON-RPC stdio stream so user
+        // program output cannot corrupt LSP framing.
+        i64 null_fd = sys_open((i64)"/dev/null", 2, 0);
+        if (null_fd >= 0) {
+            sys_dup2(null_fd, 0);
+            sys_dup2(null_fd, 1);
+            if (null_fd > 2) { sys_close(null_fd); }
+        }
         sys_dup2((i64)fds[1], 2);
         if (fds[1] != 2) { sys_close((i64)fds[1]); }
         sys_execve((i64)agc_path.to_str(), (i64)child_argv.data, (i64)child_env.data);

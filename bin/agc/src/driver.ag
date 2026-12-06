@@ -542,7 +542,7 @@ void collect_workspace_check_options(Vec<String>* arguments, CfgSet* cfg, Vec<St
 }
 
 /// Runs `agc check` over every target of a workspace plan.
-i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan) {
+i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches* cli) {
     SanitizerConfig sanitizer = sanitizer_config_none();
     String san_err = String.new();
     if (plan.sanitize.len() > 0 && !sanitizer_parse_list(&sanitizer, plan.sanitize.to_str(), true, &san_err)) {
@@ -559,9 +559,18 @@ i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan) {
         san_err.drop();
         return 2;
     }
+    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(arguments),
+            cli.has("leak-check"), &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
     san_err.drop();
     CfgSet cfg = linux_defaults();
     sanitizer_apply_cfg(&sanitizer, &cfg);
+    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     collect_workspace_check_options(arguments, &cfg, &include_dirs, plan, &lint_config);
@@ -584,7 +593,7 @@ i32 run_workspace_native(Vec<String>* arguments, WorkspacePlan* plan, CliMatches
     if (command_index >= 0) {
         String* command = arguments.get_ptr(command_index);
         if (command.equals("check") || command.equals("c")) {
-            return run_workspace_check(arguments, plan);
+            return run_workspace_check(arguments, plan, cli);
         }
         if (command.equals("test") || command.equals("t")) {
             STDERR.write_str("agc: error: stage1 does not support the workspace test command yet\n");
@@ -1166,8 +1175,17 @@ i32 run_frontend() {
         san_err.drop();
         return 2;
     }
+    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(&arguments),
+            cli.has("leak-check"), &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
     san_err.drop();
     sanitizer_apply_cfg(&sanitizer, &cfg);
+    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     i64 option = 1;

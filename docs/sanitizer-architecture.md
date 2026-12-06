@@ -54,10 +54,13 @@ Stage0: `resolve_sanitizers` in
   is true when `leak` is set, or `address` is set and `leak_disabled` is not.
   This models "`address` implies `leak` unless `-fno-sanitize=leak`".
 - Precedence: the manifest `sanitize` value (package, then target) applies
-  first, then each `-fsanitize`, then each `-fno-sanitize`.
-- `sanitizer_validate_build` rejects `--static`, `--leak-check`, and non-Linux
-  triples. The stage1 driver also rejects a foreign target, because the
-  sanitized link uses the host `cc` and the host `libasan`.
+  first, then `-fsanitize` and `-fno-sanitize` flags in command-line order.
+- Validation (`sanitizer_validate_build` in stage1, `resolve_sanitizers` in
+  stage0) rejects empty sanitizer lists/tokens, unknown names (only `address`
+  and `leak` are accepted), `--static`, and `--leak-check`. For builds and runs
+  (everything except `agc check`), both compilers also reject non-Linux hosts,
+  non-Linux triples, and foreign Linux architectures, because the sanitized
+  link uses the host `cc` and the host `libasan`.
 - `sanitizer_apply_cfg` adds `sanitize.address` and `sanitize.leak` to the
   `CfgSet`. Stage0 pushes the same keys into `cfg_flags`. All std branching
   goes through these keys, so the library never reads compiler flags directly.
@@ -68,16 +71,18 @@ Stage0: `resolve_sanitizers` in
 
 ### Stage0 and stage1 differences
 
+Flag parsing, precedence, conflict checks, target checks, manifest inheritance,
+`#[no_sanitize]`, codegen attributes, DWARF emission, pass wiring, and linking
+match between stage0 and stage1. Only two architectural differences remain:
+
 | Behavior | Stage1 | Stage0 |
 | --- | --- | --- |
-| Accepted names | `address`, `leak`, plus aliases `asan`, `lsan`, `all`, `none` | `address`, `leak` |
-| Empty list (`-fsanitize=`) | Error | Ignored |
-| Foreign Linux target | Rejected | Accepted (only non-Linux is rejected) |
 | Static checker | Yes | No (stage1 is the reference checker) |
-| `agc run` report formatting | Driver-side (`sanitizer_report.ag`) | In-binary callback (`std/rt/sanitizer.ag`) |
+| `agc run` report formatting | Driver-side (`sanitizer_report.ag`, covers ASAN and LSan) | In-binary callback (`std/rt/sanitizer.ag`, covers ASAN) |
 
-Stage0 only needs to build sanitized programs; it does not need to match the
-stage1 checks (see `AGENTS.md`, "Which compiler checks what").
+Stage0 only needs to build sanitized programs; it does not need to duplicate
+stage1's static checks or report renderer (see `AGENTS.md`, "Which compiler
+checks what").
 
 ## Static analysis
 
@@ -218,9 +223,10 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
 - **`silver.runSanitizer`.** The server advertises it in
   `executeCommandProvider`. `execute_run_sanitizer` finds `agc` (`SILVER_AGC`,
   a sibling binary, then `PATH`) and runs `agc run -fsanitize=address` with
-  `SILVER_SANITIZER_RAW=1`. It parses the output with `sanitizer_report.ag`,
-  publishes the findings under source `silver-asan`, and returns
-  `{ ok, exitCode, findings }`.
+  `SILVER_SANITIZER_RAW=1` and child stdin/stdout redirected to `/dev/null`
+  (so user program output cannot corrupt LSP framing). It parses stderr with
+  `sanitizer_report.ag`, publishes the findings under source `silver-asan`, and
+  returns `{ ok, exitCode, findings }`.
 
 ## Tests
 

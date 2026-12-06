@@ -578,7 +578,19 @@ impl PackageGraph {
                 })?;
                 let child_target =
                     find_target(child, target.kind, None, Some(target.name.as_str()))?;
-                self.flatten_target(child.id, child_target, seen)
+                let mut resolved = self.flatten_target(child.id, child_target, seen)?;
+                if resolved.sanitize.as_deref().is_none_or(str::is_empty) {
+                    resolved.sanitize = target
+                        .sanitize
+                        .clone()
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| {
+                            self.package(package_id)
+                                .and_then(|p| p.sanitize.clone())
+                                .filter(|s| !s.is_empty())
+                        });
+                }
+                Ok(resolved)
             }
         };
 

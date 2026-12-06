@@ -33,31 +33,17 @@ bool sanitizer_detect_leaks(SanitizerConfig* config) {
     return config.leak || config.address;
 }
 
-/// Applies one sanitizer token (e.g. `address`, `leak`, `all`) to `config`.
+/// Applies one sanitizer token (`address` or `leak`) to `config`.
 /// When `enable` is false (`-fno-sanitize=...`), disables the named sanitizer.
 /// On an unknown token writes a diagnostic into `*error` and returns false.
 bool sanitizer_apply_token(SanitizerConfig* config, str token, bool enable, String* error) {
-    if (strcmp(token, "address") == 0 || strcmp(token, "asan") == 0) {
+    if (strcmp(token, "address") == 0) {
         config.address = enable;
         return true;
     }
-    if (strcmp(token, "leak") == 0 || strcmp(token, "lsan") == 0) {
+    if (strcmp(token, "leak") == 0) {
         config.leak = enable;
         config.leak_disabled = !enable;
-        return true;
-    }
-    if (strcmp(token, "all") == 0) {
-        config.address = enable;
-        config.leak = enable;
-        config.leak_disabled = !enable;
-        return true;
-    }
-    if (strcmp(token, "none") == 0) {
-        if (enable) {
-            config.address = false;
-            config.leak = false;
-            config.leak_disabled = true;
-        }
         return true;
     }
     error.clear();
@@ -229,7 +215,7 @@ bool sanitizer_validate_build(SanitizerConfig* config, str target_triple,
     }
     if (leak_check) {
         error.clear();
-        error.push_str("-fsanitize=address cannot be combined with --leak-check (AddressSanitizer includes LeakSanitizer; drop --leak-check)");
+        error.push_str("-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)");
         return false;
     }
     if (strlen(target_triple) > 0) {

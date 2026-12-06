@@ -5700,7 +5700,7 @@ class NativeLsp(unittest.TestCase):
         text = (
             "import std.mem.alloc;\n"
             "void main() {\n"
-            "    i32[3] arr = [1, 2, 3];\n"
+            "    i32 arr[3] = [1, 2, 3];\n"
             "    i32 oob = arr[5];\n"
             "    i32* np = (i32*)0;\n"
             "    i32 nv = *np;\n"
@@ -5791,9 +5791,11 @@ class NativeLsp(unittest.TestCase):
         session.send("initialized", {})
         buggy = self.root / "asan_lsp_uaf.ag"
         buggy.write_text(
+            "import std.sys.os;\n"
             "import std.mem.alloc;\n"
             "i32 read_at(i32* p) { return *p; }\n"
             "void main() {\n"
+            "    sys_write(1, (i64)\"program stdout must not break LSP framing\\n\", 40);\n"
             "    i32* p = alloc<i32>(1);\n"
             "    *p = 7;\n"
             "    free(p);\n"

@@ -95,7 +95,7 @@ type-checked bodies in the entry file for statically provable memory bugs:
 
 | Diagnostic | What it catches |
 | --- | --- |
-| `sanitizer[bounds]` | Constant out-of-bounds index on a fixed-size array (`arr[5]` on `i32[3]`). |
+| `sanitizer[bounds]` | Constant out-of-bounds index on a fixed-size array (`arr[5]` on `i32 arr[3]`). |
 | `sanitizer[null-deref]` | Dereference, field access, or index on `(T*)0` or a local known to be null. |
 | `sanitizer[use-after-free]` | Dereference, field access, or index on a raw pointer after `free(p)`. |
 | `sanitizer[double-free]` | Second `free(p)` on a raw pointer that was not reassigned. |
@@ -188,9 +188,9 @@ python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1 --saniti
 ## Current limits
 
 - Runtime `-fsanitize=address` and `-fsanitize=leak` builds need a Linux host
-  building for its own target (`x86_64` or `aarch64`); stage1 rejects
-  cross-target sanitizer builds. `agc check -fsanitize=...` still runs static
-  checks on any target.
+  building for its own target (`x86_64` or `aarch64`); cross-target sanitizer
+  builds are rejected. `agc check -fsanitize=...` still runs static checks on
+  any target.
 - Code that spawns threads via raw Linux `clone()` (`thread_spawn_raw`) bypasses
   `pthread_create` and is not tracked by `libasan`; use `launch`/`wait` or
   `std.thread` under ASAN.

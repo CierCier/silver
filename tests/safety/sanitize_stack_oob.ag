@@ -11,6 +11,6 @@ void write_past(i32* p, i64 idx) {
 }
 
 void main() {
-    i32[4] buf = [1, 2, 3, 4];
+    i32 buf[4] = [1, 2, 3, 4];
     write_past(&buf[0], 5);
 }

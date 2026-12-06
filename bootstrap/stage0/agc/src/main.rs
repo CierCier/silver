@@ -6,8 +6,7 @@
 
 use std::{env, ffi::OsString};
 
-use agc::driver::{Cli, run};
-use clap::Parser;
+use agc::driver::{parse_cli, run};
 
 // The frontend clones and drops AST nodes at a high rate; glibc malloc spent
 // about a third of an -O0 build in malloc/free/consolidate.
@@ -275,6 +274,6 @@ fn push_normalized_option(out: &mut Vec<OsString>, arg: &OsString) {
 
 fn main() {
     let argv = normalize_argv_for_clap(env::args_os().collect());
-    let cli = Cli::parse_from(argv);
+    let cli = parse_cli(argv);
     run(cli);
 }
