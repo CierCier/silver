@@ -269,10 +269,10 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   worker runs `agc run -fsanitize=address -o <private path>` in its own
   process group with `SILVER_SANITIZER_RAW=1` and child stdin/stdout
   redirected to `/dev/null`. The binary goes to a per-run path under
-  `$TMPDIR` (or `/tmp`) and is removed afterwards, so the build does not
-  write its binary to the editor's working directory. The program itself
-  still runs in that directory, so its own relative-path writes land there,
-  and a relative `TMPDIR` resolves against it.
+  `$TMPDIR` (or `/tmp`) and is removed afterwards, so the binary stays out
+  of the editor's working directory unless `TMPDIR` points there; a relative
+  `TMPDIR` resolves against that directory. The program itself still runs
+  there, so its own relative-path writes land there.
   A close-on-exec status pipe reports an `execve` failure, which completes the
   request with error `-32603`. Cancellation and timeout send SIGTERM to the
   whole group, then SIGKILL to any member alive after 100 ms, and reap the
