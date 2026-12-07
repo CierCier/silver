@@ -275,9 +275,18 @@ agc init myapp
 # Build the package or workspace in the current directory
 agc build
 
+# Run with AddressSanitizer, LeakSanitizer, and static memory checks
+agc run -fsanitize=address path/to/file.ag
+
+# Static memory-safety checks only
+agc check -fsanitize=address path/to/file.ag
+
 # Stage0: run with allocation leak tracking
 agc run path/to/file.ag --leak-check
 ```
+
+See [docs/sanitizers.md](docs/sanitizers.md) for `-fsanitize`, `silver.toml`
+configuration, `#[no_sanitize("address")]`, and `aglsp` sanitizer quick fixes.
 
 Executables default to `./a.out` (package builds to `./<target name>`), and
 `--emit-llvm -o -` streams LLVM IR to stdout.

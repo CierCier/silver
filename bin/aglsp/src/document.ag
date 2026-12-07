@@ -55,10 +55,17 @@ struct Document {
     i64 revision;
     // `DocumentStore.edit_clock` when last set or closed; orders check priority.
     i64 edit_tick;
+    // `DocumentStore.edit_clock` when the document was last opened, replaced, or
+    // closed; 0 when only its first load from disk has happened. That load reads
+    // the same file a sanitizer run did, so it does not make that run stale.
+    i64 change_tick;
     bool open;
     bool imports_dirty;
     bool diagnostics_dirty;
     String diagnostic_items;
+    // Runtime sanitizer diagnostics (`silver-asan`) composed alongside checker
+    // `diagnostic_items` by `diagnostics.ag` without being written to disk cache.
+    String runtime_diagnostic_items;
     // Inferred unsafe boundaries from the last check (#118), as
     // `offset,count,name;` entries; current with `diagnostic_items`.
     String unsafe_hints;
@@ -211,6 +218,12 @@ impl Document {
 
     /// Replaces the text, rebuilding the line index and editor analysis.
     void replace_text(Document* self, str text) {
+        // Runtime sanitizer locations refer to the text the run compiled; any
+        // change (edit, close, reopen) makes them stale. Checker items stay.
+        if (self.runtime_diagnostic_items.len() > 0 && !self.text.equals(text)) {
+            self.runtime_diagnostic_items.clear();
+            self.diagnostic_revision += 1;
+        }
         String _previous_text = move self.text;
         LspLineIndex _previous_lines = move self.lines;
         IdeIndex _previous_analysis = move self.analysis;
@@ -303,7 +316,8 @@ impl DocumentStore {
     /// dirty, and invalidates the documents that import it.
     Document* set(DocumentStore* self, str uri, str text, i64 version, bool open) {
         Document* doc = self.get(uri);
-        if (doc == (Document*)0) {
+        bool created = doc == (Document*)0;
+        if (created) {
             // Snapshot replacement takes ownership of the previous fields, even on first load.
             doc = alloc<Document>(1);
             doc.store_id = self.docs.len();
@@ -312,6 +326,7 @@ impl DocumentStore {
             doc.dependencies = Vec<Document*>.new();
             doc.closure = Vec<Document*>.new();
             doc.closure_epoch = -1;
+            doc.runtime_diagnostic_items = String.new();
             doc.unsafe_hints = String.new();
             self.docs.push(doc);
         } else if (doc.open && version <= doc.version) {
@@ -322,6 +337,7 @@ impl DocumentStore {
         doc.version = version;
         doc.revision += 1;
         self.edit_clock += 1; doc.edit_tick = self.edit_clock;
+        doc.change_tick = (created && !open) ? 0 : self.edit_clock;
         doc.open = open;
         doc.imports_dirty = true;
         doc.diagnostics_dirty = true;
@@ -414,6 +430,7 @@ impl DocumentStore {
         doc.open = false;
         doc.revision += 1;
         self.edit_clock += 1; doc.edit_tick = self.edit_clock;
+        doc.change_tick = self.edit_clock;
         doc.imports_dirty = true;
         doc.diagnostics_dirty = true;
         doc.semantic_dirty = true;

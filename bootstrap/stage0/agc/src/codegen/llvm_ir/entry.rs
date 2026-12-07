@@ -19,7 +19,7 @@ use crate::codegen::SilverGenerator;
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::llvm_ir::generate;
-use crate::codegen::llvm_ir::{FunctionSig, LlvmIrGenerator};
+use crate::codegen::llvm_ir::{FunctionSig, LlvmIrGenerator, SanitizeConfig};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::module_artifact::{ModuleArtifact, ast_type_from_canonical_key};
@@ -217,6 +217,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .unwrap_or("x86_64-unknown-linux-gnu"),
             ),
             leak_check: false,
+            sanitize: SanitizeConfig::default(),
+            no_sanitize_fns: HashSet::default(),
             emit_bt_tables: true,
             root_symbols: HashSet::default(),
             keep_items: Vec::new(),
@@ -244,6 +246,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         generator.generate_program(program)?;
+        generator.emit_sanitize_entry_thunk();
+        generator.apply_sanitize_attributes();
         generator.collect_doc_comments(program);
         generator.emit_backtrace_table();
         table.absorb_from(&generator.symbol_table);
@@ -293,6 +297,36 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         source_text: Option<&str>,
         debug_info: bool,
         leak_check: bool,
+        target_triple: Option<&str>,
+        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
+    ) -> CodegenResult<String> {
+        Self::generate_with_imports_and_table_and_source_with_sanitize(
+            program,
+            imported_modules,
+            table,
+            source_path,
+            source_text,
+            debug_info,
+            leak_check,
+            SanitizeConfig::default(),
+            target_triple,
+            ownership,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "codegen context threading; mirrors existing entry points"
+    )]
+    pub fn generate_with_imports_and_table_and_source_with_sanitize(
+        program: &ast::Program,
+        imported_modules: &[ModuleArtifact],
+        table: &mut CompilerSymbolTable,
+        source_path: Option<&std::path::Path>,
+        source_text: Option<&str>,
+        debug_info: bool,
+        leak_check: bool,
+        sanitize: SanitizeConfig,
         target_triple: Option<&str>,
         ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
     ) -> CodegenResult<String> {
@@ -383,6 +417,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rvalue_temporaries: Default::default(),
             task_trampoline_counter: 0,
             leak_check,
+            sanitize,
+            no_sanitize_fns: HashSet::default(),
             emit_bt_tables: true,
             root_symbols: HashSet::default(),
             keep_items: Vec::new(),
@@ -417,6 +453,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .set_data_layout(&machine.get_target_data().get_data_layout());
         generator.declare_imported_modules(program, imported_modules)?;
         generator.generate_program(program)?;
+        generator.emit_sanitize_entry_thunk();
+        generator.apply_sanitize_attributes();
         generator.collect_doc_comments(program);
         generator.emit_backtrace_table();
         table.absorb_from(&generator.symbol_table);
@@ -473,6 +511,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             None,
             false,
             false,
+            SanitizeConfig::default(),
             true,
             None,
             None,
@@ -563,6 +602,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         source_text: Option<&str>,
         debug_info: bool,
         leak_check: bool,
+        sanitize: SanitizeConfig,
         ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
     ) -> CodegenResult<Vec<PathBuf>> {
         Self::emit_target_file_with_imports(
@@ -577,6 +617,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_text,
             debug_info,
             leak_check,
+            sanitize,
             true,
             None,
             ownership,
@@ -588,6 +629,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// backtrace tables are process-global (only the entry-point object's
     /// copy survives linkonce dedup on ELF), and COFF has no equivalent
     /// dedup for their weak symbols, so unit objects must not define them.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "codegen context threading; mirrors existing entry points"
+    )]
     pub fn emit_object_file_with_imports_and_table_and_source_with_leak_check_and_bt(
         program: &ast::Program,
         imported_modules: &[ModuleArtifact],
@@ -613,12 +658,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_text,
             debug_info,
             leak_check,
+            SanitizeConfig::default(),
             emit_bt_tables,
             None,
             ownership,
         )
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "codegen context threading; mirrors existing entry points"
+    )]
     pub fn emit_object_file_with_inline_global_owner(
         program: &ast::Program,
         imported_modules: &[ModuleArtifact],
@@ -630,6 +680,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         source_text: Option<&str>,
         debug_info: bool,
         leak_check: bool,
+        sanitize: SanitizeConfig,
         emit_bt_tables: bool,
         inline_global_owner: Option<&Path>,
         ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
@@ -646,6 +697,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_text,
             debug_info,
             leak_check,
+            sanitize,
             emit_bt_tables,
             inline_global_owner,
             ownership,
@@ -704,6 +756,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             None,
             false,
             false,
+            SanitizeConfig::default(),
             true,
             None,
             None,
@@ -758,6 +811,40 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         leak_check: bool,
         ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
     ) -> CodegenResult<()> {
+        Self::emit_assembly_file_with_sanitize(
+            program,
+            imported_modules,
+            path,
+            target_triple,
+            opt_level,
+            table,
+            source_path,
+            source_text,
+            debug_info,
+            leak_check,
+            SanitizeConfig::default(),
+            ownership,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "codegen context threading; mirrors existing entry points"
+    )]
+    pub fn emit_assembly_file_with_sanitize(
+        program: &ast::Program,
+        imported_modules: &[ModuleArtifact],
+        path: &Path,
+        target_triple: Option<&str>,
+        opt_level: Option<&str>,
+        table: &mut CompilerSymbolTable,
+        source_path: Option<&Path>,
+        source_text: Option<&str>,
+        debug_info: bool,
+        leak_check: bool,
+        sanitize: SanitizeConfig,
+        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
+    ) -> CodegenResult<()> {
         Self::emit_target_file_with_imports(
             program,
             imported_modules,
@@ -770,6 +857,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_text,
             debug_info,
             leak_check,
+            sanitize,
             true,
             None,
             ownership,
@@ -805,6 +893,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_text,
             debug_info,
             false,
+            SanitizeConfig::default(),
             true,
             None,
             None,
@@ -829,6 +918,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         source_text: Option<&str>,
         debug_info: bool,
         leak_check: bool,
+        sanitize: SanitizeConfig,
         emit_bt_tables: bool,
         inline_global_owner: Option<&Path>,
         ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
@@ -918,6 +1008,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             rvalue_temporaries: Default::default(),
             task_trampoline_counter: 0,
             leak_check,
+            sanitize,
+            no_sanitize_fns: HashSet::default(),
             emit_bt_tables,
             root_symbols: HashSet::default(),
             keep_items: Vec::new(),
@@ -939,13 +1031,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && !crate::codegen::abi::target_is_wasm(Some(&effective_triple))
             && !effective_triple.contains("apple");
         // Split objects rely on ELF symbol semantics and on bt_tables'
-        // ELF writer for debug builds.
-        let split = split && elf && file_type == FileType::Object;
+        // ELF writer for debug builds. Disable splitting under ASAN so
+        // module-level sanitizer ctors and global redzone tables stay intact.
+        let split = split && elf && file_type == FileType::Object && !sanitize.any();
 
         if !debug_info {
             generator.emit_bt_debug_tables(&crate::codegen::bt_tables::BtTables::default());
             crate::profiler::begin_phase("codegen IR generation");
             generator.generate_program(program)?;
+            generator.emit_sanitize_entry_thunk();
             table.absorb_from(&generator.symbol_table);
             crate::profiler::end_phase("codegen IR generation");
 
@@ -963,11 +1057,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generator.finalize_debug();
             crate::profiler::end_phase("finalize debug info");
 
+            generator.apply_sanitize_attributes();
             crate::profiler::begin_phase("LLVM opt passes");
             generate::run_module_optimization_passes(
                 &generator.module,
                 &machine,
                 generate::wasm_min_opt_level(Some(&effective_triple), opt_level),
+                sanitize.address,
             )?;
             crate::profiler::end_phase("LLVM opt passes");
 
@@ -984,6 +1080,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         crate::profiler::begin_phase("codegen IR generation");
         generator.generate_program(program)?;
+        generator.emit_sanitize_entry_thunk();
         table.absorb_from(&generator.symbol_table);
         crate::profiler::end_phase("codegen IR generation");
 
@@ -1002,11 +1099,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         generator.finalize_debug();
         crate::profiler::end_phase("finalize debug info");
 
+        generator.apply_sanitize_attributes();
         crate::profiler::begin_phase("LLVM opt passes");
         generate::run_module_optimization_passes(
             &generator.module,
             &machine,
             generate::wasm_min_opt_level(Some(&effective_triple), opt_level),
+            sanitize.address,
         )?;
         crate::profiler::end_phase("LLVM opt passes");
 

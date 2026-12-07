@@ -302,6 +302,22 @@ impl CliParser {
         return -1;
     }
 
+    /// True when `argument` starts with `-x` for a registered value-taking short
+    /// option `x`, so the rest of the argument is that option's attached value.
+    bool short_takes_attached_value(&self, str argument) {
+        if (strlen(argument) < 3 || argument[0] != (u8)'-' || argument[1] == (u8)'-') { return false; }
+        i64 i = 0;
+        while (i < self.options.len()) {
+            CliOptionSpec* spec = self.options.get_ptr(i);
+            if (spec.short_name.len() == 1 && spec.short_name.to_str()[0] == argument[1]
+                && spec.kind != CliValueKind.Flag) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
     /// Returns the option index that alias `token` maps to, or -1.
     i64 find_alias(&self, str token) {
         i64 i = 0;
@@ -473,6 +489,39 @@ impl CliParser {
                 continue;
             }
             i64 alias_index = self.find_alias(argument.to_str());
+            if (alias_index < 0 && argument.starts_with("-") && !argument.starts_with("--")) {
+                Optional<[String, String]> alias_split = argument.split_once("=");
+                if (alias_split.is_some()) {
+                    [String, String] pair = alias_split.unwrap();
+                    // Resolve `-alias=value` (e.g. `-fsanitize=address`) only when no
+                    // value-taking short option claims the argument as an attached
+                    // value: with `-D` registered, `-Ddebug=1` stays `-D debug=1`.
+                    i64 eq_alias = pair[0].len() > 2 && !self.short_takes_attached_value(argument.to_str())
+                        ? self.find_alias(pair[0].to_str()) : -1;
+                    if (eq_alias >= 0) {
+                        CliOptionSpec* alias_spec = self.options.get_ptr(eq_alias);
+                        if (alias_spec.kind == CliValueKind.Flag) {
+                            String bad = argument.clone();
+                            pair[0].drop();
+                            pair[1].drop();
+                            return Result<CliMatches, CliError>.Err(CliError.UnexpectedValue(move bad));
+                        }
+                        if (!self.can_add(&matches, eq_alias)) {
+                            String bad = argument.clone();
+                            pair[0].drop();
+                            pair[1].drop();
+                            return Result<CliMatches, CliError>.Err(CliError.RepeatedOption(move bad));
+                        }
+                        matches.options.push(cli_option_value(alias_spec.name.to_str(), pair[1].to_str(), true));
+                        pair[0].drop();
+                        pair[1].drop();
+                        i = i + 1;
+                        continue;
+                    }
+                    pair[0].drop();
+                    pair[1].drop();
+                }
+            }
             if (alias_index >= 0) {
                 CliOptionSpec* alias_spec = self.options.get_ptr(alias_index);
                 if (!self.can_add(&matches, alias_index)) {

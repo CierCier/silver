@@ -162,6 +162,95 @@ if (@cfg(os.wasi)) {
         envp[count] = (i8*)0;
         __silver_envp = envp;
     }
+} else if (@cfg(os.linux) && @cfg(sanitize.address)) {
+    import std.cpu;
+    import std.thread;
+    import std.rt.sanitizer;
+
+    /// Process argument count, set once by CRT `main` before `__silver_main`.
+    i32 __silver_argc;
+    /// Process argument vector, set once by CRT `main` before `__silver_main`.
+    i8** __silver_argv;
+    /// Process environment block, set by CRT `main` and replaced by `silver_set_envp`.
+    i8** __silver_envp;
+
+    extern "C" {
+        /// Compiler-emitted thunk that invokes `__silver_main` and coerces
+        /// `void` / `i32` / `i64` returns cleanly to an `i32` exit code.
+        i32 __silver_invoke_main();
+    }
+
+    /// True when `SILVER_ASAN_DRIVER=1` is present in `envp` (set by `agc run`
+    /// when the driver itself formats sanitizer reports to avoid duplication).
+    #[no_sanitize("address")]
+    private bool __silver_env_has_driver_flag(i8** envp) {
+        if (envp == (i8**)0) { return false; }
+        str prefix = "SILVER_ASAN_DRIVER=1";
+        i64 i = 0;
+        while (envp[i] != (i8*)0) {
+            u8* entry = (u8*)envp[i];
+            i64 j = 0;
+            bool matched = true;
+            while (prefix[j] != (u8)0) {
+                if (entry[j] != (u8)prefix[j]) { matched = false; break; }
+                j = j + 1;
+            }
+            if (matched && entry[j] == (u8)0) { return true; }
+            i = i + 1;
+        }
+        return false;
+    }
+
+    /// CRT entry point under AddressSanitizer: installs Silver's ASAN diagnostic
+    /// callback (unless driven by `agc run`), captures argc/argv/envp, probes CPU
+    /// features, runs user `__silver_main`, joins threads, flushes I/O, and
+    /// returns to `__libc_start_main` so LeakSanitizer runs cleanly on exit.
+    #[no_sanitize("address")]
+    #[link_name("main")]
+    i32 __silver_crt_main(i32 argc, i8** argv, i8** envp) {
+        if (!__silver_env_has_driver_flag(envp)) {
+            __silver_asan_install();
+        }
+        __silver_argc = argc;
+        __silver_argv = argv;
+        __silver_envp = envp;
+        __silver_cpu_init();
+        i32 rc = __silver_invoke_main();
+        __silver_thread_registry_join_all();
+        __silver_flush_all();
+        return rc;
+    }
+} else if (@cfg(os.linux) && @cfg(sanitize.leak)) {
+    import std.cpu;
+    import std.thread;
+
+    /// Process argument count, set once by CRT `main` before `__silver_main`.
+    i32 __silver_argc;
+    /// Process argument vector, set once by CRT `main` before `__silver_main`.
+    i8** __silver_argv;
+    /// Process environment block, set by CRT `main` and replaced by `silver_set_envp`.
+    i8** __silver_envp;
+
+    extern "C" {
+        /// Compiler-emitted thunk that invokes `__silver_main` and coerces
+        /// `void` / `i32` / `i64` returns cleanly to an `i32` exit code.
+        i32 __silver_invoke_main();
+    }
+
+    /// CRT entry point under LeakSanitizer: runs `__silver_main` and returns
+    /// to `__libc_start_main` so LSan checks for leaked allocations at exit.
+    #[no_sanitize("address")]
+    #[link_name("main")]
+    i32 __silver_crt_main(i32 argc, i8** argv, i8** envp) {
+        __silver_argc = argc;
+        __silver_argv = argv;
+        __silver_envp = envp;
+        __silver_cpu_init();
+        i32 rc = __silver_invoke_main();
+        __silver_thread_registry_join_all();
+        __silver_flush_all();
+        return rc;
+    }
 } else {
     import std.cpu;
     import std.thread;

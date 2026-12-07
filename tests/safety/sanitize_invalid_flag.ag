@@ -1,0 +1,5 @@
+// safety: compile-fail
+// flags: -fsanitize=bogus
+// error: unknown sanitizer 'bogus'
+
+void main() {}

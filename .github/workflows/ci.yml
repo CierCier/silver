@@ -167,7 +167,8 @@ jobs:
         run: '"$STAGE1" build silver.toml --bin aglsp --no-cache -o "$RUNNER_TEMP/aglsp-stage1"'
 
       - name: Run language server suite against stage1's aglsp
-        run: python3 scripts/check_lsp.py --server "$RUNNER_TEMP/aglsp-stage1"
+        # SILVER_AGC lets the silver.runSanitizer scenario run instead of skipping.
+        run: SILVER_AGC="$STAGE1" python3 scripts/check_lsp.py --server "$RUNNER_TEMP/aglsp-stage1"
 
       - name: Build stage2 with stage1
         run: '"$STAGE1" build silver.toml --bin agc --no-cache -o "$STAGE2"'

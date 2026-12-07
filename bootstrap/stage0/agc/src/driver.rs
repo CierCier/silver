@@ -26,7 +26,7 @@ use crate::semantic::{
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{ast_tree, cfg, codegen, diagnostics, lexer, parser, profiler};
 use clap::builder::styling::{AnsiColor, Styles};
-use clap::{ArgAction, Parser, ValueEnum};
+use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
 use owo_colors::OwoColorize;
 
@@ -243,6 +243,18 @@ pub struct Cli {
     #[arg(long = "leak-check", action = ArgAction::SetTrue, help_heading = "Diagnostics")]
     leak_check: bool,
 
+    /// Enable sanitizers (comma-separated: address, leak; also -fsanitize=...)
+    #[arg(long = "sanitize", value_name = "LIST", action = ArgAction::Append, help_heading = "Diagnostics")]
+    sanitize_flags: Vec<String>,
+
+    /// Disable sanitizers (comma-separated: address, leak; also -fno-sanitize=...)
+    #[arg(long = "no-sanitize", value_name = "LIST", action = ArgAction::Append, help_heading = "Diagnostics")]
+    no_sanitize_flags: Vec<String>,
+
+    /// Command-line sanitizer enable/disable flags in exact invocation order.
+    #[arg(skip)]
+    ordered_sanitize_ops: Vec<(bool, String)>,
+
     /// Enable compile-time cfgs: --cfg "key=value,key2=value2" (repeatable).
     /// Drives #[cfg(key)] item gating and @cfg(key) folding; cpu.* keys also
     /// gate on the runtime CPU probe (see std/cpu.ag).
@@ -300,7 +312,7 @@ pub struct Cli {
     pub run_mode: bool,
 
     /// Arguments to forward to the target binary in run mode
-    #[arg(long = "run-arg", value_name = "ARG", action = ArgAction::Append, hide = true)]
+    #[arg(long = "run-arg", value_name = "ARG", action = ArgAction::Append, allow_hyphen_values = true, hide = true)]
     pub run_args: Vec<String>,
 
     /// Show module dependency build graph and codegen elements
@@ -376,6 +388,8 @@ pub(crate) struct CompilePlan {
     pub(crate) dry_run: bool,
     pub(crate) profile: bool,
     pub(crate) leak_check: bool,
+    pub(crate) sanitize_address: bool,
+    pub(crate) sanitize_leak: bool,
     pub(crate) cfg_flags: Vec<String>,
     pub(crate) cache_dir: Option<PathBuf>,
     pub(crate) no_cache: bool,
@@ -424,6 +438,12 @@ impl CompilePlan {
         }
         if self.leak_check {
             parts.push("leak_check=true".to_string());
+        }
+        if self.sanitize_address {
+            parts.push("sanitize_address=true".to_string());
+        }
+        if self.sanitize_leak {
+            parts.push("sanitize_leak=true".to_string());
         }
         if self.shared {
             parts.push("shared=true".to_string());
@@ -662,6 +682,7 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         return Err("--bin and --lib require a package directory or manifest input".to_string());
     }
 
+    let mut manifest_sanitize: Option<String> = None;
     if let Some(manifest_path) = package_candidate {
         let cache_root = match &cli.cache_dir {
             Some(path) => package::PackageResolver::with_cache_root(path.clone()),
@@ -683,6 +704,7 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         package_imports = graph.dependency_imports()?;
         package_target_kind = Some(target.kind);
         package_target_name = Some(target.name.clone());
+        manifest_sanitize = target.sanitize.clone();
         if let Some(root) = explicit_root
             && root != package_root
             && !include_dirs.contains(&root)
@@ -766,6 +788,43 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
             .unwrap_or_else(|| default_output_for(emit, &inputs, cli.target.as_deref()))
     };
 
+    let (sanitize_address, sanitize_leak) = resolve_sanitizers(
+        manifest_sanitize.as_deref(),
+        &cli.ordered_sanitize_ops,
+        &cli.sanitize_flags,
+        &cli.no_sanitize_flags,
+        cli.static_link,
+        cli.leak_check,
+        cli.target.as_deref(),
+        emit != EmitKind::Check,
+    )?;
+    // Strip reserved derived sanitizer cfg keys from user `--cfg` flags so
+    // codegen/runtime settings and `@cfg(sanitize.*)` never drift.
+    let mut cfg_flags: Vec<String> = cli
+        .cfg_flags
+        .into_iter()
+        .filter_map(|flag| {
+            let kept: Vec<&str> = flag
+                .split(',')
+                .filter(|entry| {
+                    let key = entry.split('=').next().unwrap_or("").trim();
+                    key != "sanitize.address" && key != "sanitize.leak"
+                })
+                .collect();
+            if kept.is_empty() {
+                None
+            } else {
+                Some(kept.join(","))
+            }
+        })
+        .collect();
+    if sanitize_address {
+        cfg_flags.push("sanitize.address".to_string());
+    }
+    if sanitize_leak {
+        cfg_flags.push("sanitize.leak".to_string());
+    }
+
     Ok(CompilePlan {
         emit,
         inputs,
@@ -779,11 +838,11 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         defines: cli.defines,
         lib_dirs: cli.lib_dirs,
         libs: cli.libs,
-        // DWARF by default in debug builds (no -O / -O0); stripped in release
-        // (-O1+). An explicit -g/-g0 always wins.
+        // DWARF by default in debug builds (no -O / -O0) and sanitized builds;
+        // stripped in release (-O1+). An explicit -g/-g0 always wins.
         debug_info: if cli.no_debug_info {
             false
-        } else if cli.debug_info {
+        } else if cli.debug_info || sanitize_address || sanitize_leak {
             true
         } else if crate::codegen::abi::target_is_wasm(cli.target.as_deref()) {
             // WebAssembly: DWARF is not emitted by default. The host runtime
@@ -811,7 +870,9 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         run_args: cli.run_args,
         auto_output,
         leak_check: cli.leak_check,
-        cfg_flags: cli.cfg_flags,
+        sanitize_address,
+        sanitize_leak,
+        cfg_flags,
         cache_dir: cli.cache_dir,
         no_cache: cli.no_cache,
         clean: cli.clean,
@@ -850,6 +911,8 @@ fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
     loader.opt_level = plan.opt_level.clone();
     loader.debug_info = plan.debug_info;
     loader.leak_check = plan.leak_check;
+    loader.sanitize_address = plan.sanitize_address;
+    loader.sanitize_leak = plan.sanitize_leak;
     loader.cfg_flags = plan.cfg_flags.clone();
     loader.emit_mode = format!("{:?}", plan.emit);
     loader.tree_shake = plan.tree_shake;
@@ -910,6 +973,213 @@ fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
     }
 
     loader
+}
+
+/// Parses CLI arguments and preserves the exact relative order of `--sanitize`
+/// and `--no-sanitize` flags so later options override earlier ones.
+pub fn parse_cli<I, T>(itr: I) -> Cli
+where
+    I: IntoIterator<Item = T>,
+    T: Into<std::ffi::OsString> + Clone,
+{
+    let matches = Cli::command().get_matches_from(itr);
+    let mut cli = Cli::from_arg_matches(&matches).unwrap_or_else(|e| e.exit());
+    cli.ordered_sanitize_ops = extract_ordered_sanitize_ops(&matches);
+    cli
+}
+
+fn extract_ordered_sanitize_ops(matches: &clap::ArgMatches) -> Vec<(bool, String)> {
+    let mut indexed: Vec<(usize, bool, String)> = Vec::new();
+    if let (Some(indices), Some(values)) = (
+        matches.indices_of("sanitize_flags"),
+        matches.get_many::<String>("sanitize_flags"),
+    ) {
+        for (idx, val) in indices.zip(values) {
+            indexed.push((idx, true, val.clone()));
+        }
+    }
+    if let (Some(indices), Some(values)) = (
+        matches.indices_of("no_sanitize_flags"),
+        matches.get_many::<String>("no_sanitize_flags"),
+    ) {
+        for (idx, val) in indices.zip(values) {
+            indexed.push((idx, false, val.clone()));
+        }
+    }
+    indexed.sort_by_key(|(idx, _, _)| *idx);
+    indexed
+        .into_iter()
+        .map(|(_, enable, val)| (enable, val))
+        .collect()
+}
+
+fn canonical_linux_arch(triple: &str) -> Option<&'static str> {
+    let arch = triple.split('-').next().unwrap_or("").to_ascii_lowercase();
+    match arch.as_str() {
+        "x86_64" | "amd64" => Some("x86_64"),
+        "aarch64" | "arm64" => Some("aarch64"),
+        _ => None,
+    }
+}
+
+/// Index of the `linux` OS component in a `-`-separated triple, or `None` when
+/// the OS is not Linux. Accepts `arch-vendor-linux[-env]` and
+/// `arch-linux[-env]`; a `linux` vendor or environment does not count.
+/// Mirrors stage1 `sanitizer_triple_linux_start`.
+fn triple_linux_component(parts: &[&str]) -> Option<usize> {
+    if parts.get(2) == Some(&"linux") {
+        Some(2)
+    } else if parts.get(1) == Some(&"linux") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn target_os_is_linux(triple: &str) -> bool {
+    let parts: Vec<&str> = triple.split('-').collect();
+    triple_linux_component(&parts).is_some()
+}
+
+fn target_linux_abi(triple: &str) -> Option<String> {
+    let parts: Vec<&str> = triple.split('-').collect();
+    let os = triple_linux_component(&parts)?;
+    let abi = parts[os + 1..].join("-");
+    if abi.is_empty() { None } else { Some(abi) }
+}
+
+pub(crate) fn target_is_foreign_linux_host(triple: &str) -> bool {
+    let host_arch = if cfg!(target_arch = "x86_64") {
+        "x86_64"
+    } else if cfg!(target_arch = "aarch64") {
+        "aarch64"
+    } else {
+        return true;
+    };
+    if canonical_linux_arch(triple) != Some(host_arch) {
+        return true;
+    }
+    if let Some(target_abi) = target_linux_abi(triple) {
+        let host_abi = if cfg!(target_env = "gnu") {
+            Some("gnu")
+        } else if cfg!(target_env = "musl") {
+            Some("musl")
+        } else {
+            None
+        };
+        if let Some(host_abi) = host_abi
+            && !target_abi.eq_ignore_ascii_case(host_abi)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors stage1 sanitizer_parse_arguments + sanitizer_validate_build"
+)]
+fn resolve_sanitizers(
+    manifest_sanitize: Option<&str>,
+    ordered_ops: &[(bool, String)],
+    enable_flags: &[String],
+    disable_flags: &[String],
+    static_link: bool,
+    leak_check: bool,
+    target: Option<&str>,
+    enforce_build_target: bool,
+) -> Result<(bool, bool), String> {
+    let mut address = false;
+    let mut leak = false;
+    let mut leak_disabled = false;
+
+    let mut apply_list = |list: &str, enable: bool| -> Result<(), String> {
+        if list.is_empty() {
+            return Err(if enable {
+                "-fsanitize requires a sanitizer name (supported: address, leak)".to_string()
+            } else {
+                "-fno-sanitize requires a sanitizer name (supported: address, leak)".to_string()
+            });
+        }
+        for raw in list.split(',') {
+            let token = raw.trim();
+            if token.is_empty() {
+                return Err(format!(
+                    "empty sanitizer name in '{list}'; supported sanitizers are: address, leak"
+                ));
+            }
+            match token {
+                "address" => {
+                    address = enable;
+                }
+                "leak" => {
+                    leak = enable;
+                    leak_disabled = !enable;
+                }
+                other => {
+                    return Err(format!(
+                        "unknown sanitizer '{other}'; supported sanitizers are: address, leak"
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+
+    if let Some(list) = manifest_sanitize
+        && !list.is_empty()
+    {
+        apply_list(list, true)?;
+    }
+    if !ordered_ops.is_empty() {
+        for (enable, list) in ordered_ops {
+            apply_list(list, *enable)?;
+        }
+    } else {
+        for list in enable_flags {
+            apply_list(list, true)?;
+        }
+        for list in disable_flags {
+            apply_list(list, false)?;
+        }
+    }
+
+    let detect_leaks = !leak_disabled && (leak || address);
+    if !address && !detect_leaks {
+        return Ok((false, false));
+    }
+    if static_link {
+        return Err(
+            "-fsanitize cannot be combined with --static (the sanitizer runtime requires dynamic linking)"
+                .to_string(),
+        );
+    }
+    if leak_check {
+        return Err(
+            "-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)"
+                .to_string(),
+        );
+    }
+    if enforce_build_target {
+        if !cfg!(target_os = "linux") {
+            return Err("-fsanitize is currently supported only on Linux hosts".to_string());
+        }
+        if let Some(triple) = target {
+            if !target_os_is_linux(triple) {
+                return Err(format!(
+                    "-fsanitize is currently supported on Linux targets only (got target '{triple}')"
+                ));
+            }
+            if target_is_foreign_linux_host(triple) {
+                return Err(
+                    "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok((address, detect_leaks))
 }
 
 fn module_path_from_source_path(plan: &CompilePlan, input: &Path) -> String {
@@ -1044,6 +1314,8 @@ fn build_manifest_key(plan: &CompilePlan, loader: &ModuleLoader) -> Option<Cache
         dry_run: _,
         profile: _,
         leak_check,
+        sanitize_address,
+        sanitize_leak,
         cfg_flags,
         cache_dir: _,
         no_cache: _,
@@ -1067,6 +1339,7 @@ fn build_manifest_key(plan: &CompilePlan, loader: &ModuleLoader) -> Option<Cache
          {package_target_kind:?} {package_target_name:?} {include_dirs:?} {defines:?} \
          {lib_dirs:?} {libs:?} {opt_level:?} {debug_info:?} {target:?} {sysroot:?} \
          {no_std:?} {static_runtime:?} {static_link:?} {shared:?} {leak_check:?} \
+         {sanitize_address:?} {sanitize_leak:?} \
          {cfg_flags:?} {warning_config:?} {test_harness:?} {tree_shake:?}"
     ));
     // Import resolution searches the working directory and the search dirs,
@@ -2260,7 +2533,7 @@ pub fn run(cli: Cli) {
                         module_binary_output_path(&plan.output, plan.shared, plan.target.as_deref());
                     if plan.shared {
                         let temp_object = plan.output.with_extension("module.tmp.o");
-                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_imports_and_table_and_source_with_leak_check_and_bt(
+                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
                                 &ast,
                                 &imported_modules,
                                 &temp_object,
@@ -2271,7 +2544,12 @@ pub fn run(cli: Cli) {
                                 Some(&src),
                                 plan.debug_info,
                                 plan.leak_check,
+                                codegen::llvm_ir::SanitizeConfig {
+                                    address: plan.sanitize_address,
+                                    leak: plan.sanitize_leak,
+                                },
                                 true,
+                                None,
                                 Some(&move_report.init_plan),
                             );
                         if let Err(error) = result {
@@ -2301,7 +2579,7 @@ pub fn run(cli: Cli) {
                         }
                         let _ = std::fs::remove_file(&temp_object);
                     } else {
-                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_imports_and_table_and_source_with_leak_check_and_bt(
+                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
                                 &ast,
                                 &imported_modules,
                                 &binary_output,
@@ -2312,7 +2590,12 @@ pub fn run(cli: Cli) {
                                 Some(&src),
                                 plan.debug_info,
                                 plan.leak_check,
+                                codegen::llvm_ir::SanitizeConfig {
+                                    address: plan.sanitize_address,
+                                    leak: plan.sanitize_leak,
+                                },
                                 false,
+                                None,
                                 Some(&move_report.init_plan),
                             );
                         if let Err(error) = result {
@@ -2412,7 +2695,7 @@ pub fn run(cli: Cli) {
                             if let Some(p) = &active_progress {
                                 p.on_start(stem, &root_elements);
                             }
-                            let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_imports_and_table_and_source_with_leak_check(
+                            let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
                                     &ast,
                                     &imported_modules,
                                     &plan.output,
@@ -2423,6 +2706,12 @@ pub fn run(cli: Cli) {
                                     Some(&src),
                                     plan.debug_info,
                                     plan.leak_check,
+                                    codegen::llvm_ir::SanitizeConfig {
+                                        address: plan.sanitize_address,
+                                        leak: plan.sanitize_leak,
+                                    },
+                                    true,
+                                    None,
                                     Some(&move_report.init_plan),
                                 );
                             if let Some(p) = &active_progress {
@@ -2463,7 +2752,7 @@ pub fn run(cli: Cli) {
                     } else if matches!(plan.emit, EmitKind::Asm) {
                         profiler::begin_phase("codegen");
                         let result =
-                                codegen::llvm_ir::LlvmIrGenerator::emit_assembly_file_with_imports_and_table_and_source_with_leak_check(
+                                codegen::llvm_ir::LlvmIrGenerator::emit_assembly_file_with_sanitize(
                                     &ast,
                                     &imported_modules,
                                     &plan.output,
@@ -2474,6 +2763,10 @@ pub fn run(cli: Cli) {
                                     Some(&src),
                                     plan.debug_info,
                                     plan.leak_check,
+                                    codegen::llvm_ir::SanitizeConfig {
+                                        address: plan.sanitize_address,
+                                        leak: plan.sanitize_leak,
+                                    },
                                     Some(&move_report.init_plan),
                                 );
                         profiler::end_phase("codegen");
@@ -2494,7 +2787,7 @@ pub fn run(cli: Cli) {
                         }
                     } else if matches!(plan.emit, EmitKind::LlvmIr) {
                         profiler::begin_phase("codegen");
-                        let output = codegen::llvm_ir::LlvmIrGenerator::generate_with_imports_and_table_and_source_with_leak_check(
+                        let output = codegen::llvm_ir::LlvmIrGenerator::generate_with_imports_and_table_and_source_with_sanitize(
                                 &ast,
                                 &imported_modules,
                                 &mut symbol_table,
@@ -2502,6 +2795,10 @@ pub fn run(cli: Cli) {
                                 Some(&src),
                                 plan.debug_info,
                                 plan.leak_check,
+                                codegen::llvm_ir::SanitizeConfig {
+                                    address: plan.sanitize_address,
+                                    leak: plan.sanitize_leak,
+                                },
                                 plan.target.as_deref(),
                                 Some(&move_report.init_plan),
                             );
@@ -2630,6 +2927,10 @@ pub fn run(cli: Cli) {
                                     Some(&src),
                                     plan.debug_info,
                                     plan.leak_check,
+                                    codegen::llvm_ir::SanitizeConfig {
+                                        address: plan.sanitize_address,
+                                        leak: plan.sanitize_leak,
+                                    },
                                     Some(&move_report.init_plan),
                                 );
                             if let Some(p) = &active_progress {
@@ -2811,6 +3112,18 @@ pub fn run(cli: Cli) {
                         }
                     };
                     cmd.args(&plan.run_args);
+                    if plan.sanitize_address || plan.sanitize_leak {
+                        let detect = if plan.sanitize_leak {
+                            "detect_leaks=1:symbolize=1"
+                        } else {
+                            "detect_leaks=0:symbolize=1"
+                        };
+                        let asan_opts = match env::var("ASAN_OPTIONS") {
+                            Ok(existing) if !existing.is_empty() => format!("{existing}:{detect}"),
+                            _ => detect.to_string(),
+                        };
+                        cmd.env("ASAN_OPTIONS", asan_opts);
+                    }
                     let status = cmd.status();
                     if plan.auto_output {
                         let _ = std::fs::remove_file(&plan.output);
@@ -2862,6 +3175,8 @@ struct TestTarget {
     name: String,
     path: PathBuf,
     is_source_test: bool,
+    /// Resolved manifest `sanitize` default; CLI flags apply after it.
+    sanitize: Option<String>,
 }
 
 #[derive(Debug)]
@@ -2956,15 +3271,19 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                 name: stem,
                 path,
                 is_source_test,
+                sanitize: None,
             });
         }
     } else {
         let manifest_path = root_dir.join(package::MANIFEST_FILE);
         let mut manifest_targets = std::collections::HashSet::new();
+        // Package-level default for tests discovered outside `[[target]]`.
+        let mut package_sanitize = None;
 
         if manifest_path.is_file() {
             if let Ok(mut resolver) = package::PackageResolver::new() {
                 if let Ok(graph) = resolver.resolve(&manifest_path) {
+                    package_sanitize = graph.package(graph.root()).and_then(|p| p.sanitize.clone());
                     if let Ok(resolved_tests) = graph.test_targets(graph.root()) {
                         for t in resolved_tests {
                             let canon = std::fs::canonicalize(&t.entry).unwrap_or_else(|_| t.entry.clone());
@@ -2976,6 +3295,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                                 name: t.name,
                                 path: t.entry,
                                 is_source_test,
+                                sanitize: t.sanitize,
                             });
                         }
                     }
@@ -3010,6 +3330,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                             name,
                             path,
                             is_source_test: true,
+                            sanitize: package_sanitize.clone(),
                         });
                     }
                 }
@@ -3035,6 +3356,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                                 name: stem,
                                 path,
                                 is_source_test: true,
+                                sanitize: package_sanitize.clone(),
                             });
                         }
                     }
@@ -3087,6 +3409,31 @@ fn execute_test(
     }
     if cli.leak_check {
         compile_cmd.arg("--leak-check");
+    }
+    // The child compiles a bare source path and never reads the manifest, so
+    // pass the target's manifest default first; CLI flags then override it.
+    if let Some(list) = target.sanitize.as_deref().filter(|list| !list.is_empty()) {
+        compile_cmd.arg("--sanitize");
+        compile_cmd.arg(list);
+    }
+    if !cli.ordered_sanitize_ops.is_empty() {
+        for (enable, list) in &cli.ordered_sanitize_ops {
+            compile_cmd.arg(if *enable {
+                "--sanitize"
+            } else {
+                "--no-sanitize"
+            });
+            compile_cmd.arg(list);
+        }
+    } else {
+        for san in &cli.sanitize_flags {
+            compile_cmd.arg("--sanitize");
+            compile_cmd.arg(san);
+        }
+        for nosan in &cli.no_sanitize_flags {
+            compile_cmd.arg("--no-sanitize");
+            compile_cmd.arg(nosan);
+        }
     }
     if let Some(target_triple) = &cli.target {
         compile_cmd.arg("--target");
@@ -3438,4 +3785,184 @@ fn list_available_llvm_targets() -> Vec<String> {
     }
     out.sort();
     out
+}
+
+#[cfg(test)]
+mod sanitizer_tests {
+    use super::*;
+
+    #[test]
+    fn linux_target_is_detected_by_os_component_only() {
+        assert!(target_os_is_linux("x86_64-unknown-linux-gnu"));
+        assert!(target_os_is_linux("aarch64-linux-musl"));
+        assert!(target_os_is_linux("x86_64-pc-linux"));
+        assert!(!target_os_is_linux("x86_64-unknown-freebsd-linux"));
+        assert!(!target_os_is_linux("x86_64-linuxish-freebsd"));
+        assert!(!target_os_is_linux("wasm32-wasip1"));
+        assert_eq!(target_linux_abi("x86_64-unknown-linux-gnu").as_deref(), Some("gnu"));
+        assert_eq!(target_linux_abi("x86_64-unknown-freebsd-linux"), None);
+        // The host check runs first, so the target message is Linux-only.
+        if !cfg!(target_os = "linux") {
+            return;
+        }
+        assert_eq!(
+            resolve_sanitizers(
+                None,
+                &ops(&[(true, "address")]),
+                &[],
+                &[],
+                false,
+                false,
+                Some("x86_64-unknown-freebsd-linux"),
+                true
+            ),
+            Err("-fsanitize is currently supported on Linux targets only (got target 'x86_64-unknown-freebsd-linux')".to_string())
+        );
+    }
+
+    fn ops(items: &[(bool, &str)]) -> Vec<(bool, String)> {
+        items.iter().map(|(e, s)| (*e, (*s).to_string())).collect()
+    }
+
+    #[test]
+    fn address_implies_leak_and_disable_address_clears_implied_leak() {
+        assert_eq!(
+            resolve_sanitizers(None, &ops(&[(true, "address")]), &[], &[], false, false, None, false),
+            Ok((true, true))
+        );
+        assert_eq!(
+            resolve_sanitizers(
+                Some("address"),
+                &ops(&[(false, "address")]),
+                &[],
+                &[],
+                false,
+                false,
+                None,
+                false
+            ),
+            Ok((false, false))
+        );
+        assert_eq!(
+            resolve_sanitizers(
+                None,
+                &ops(&[(true, "address"), (false, "leak")]),
+                &[],
+                &[],
+                false,
+                false,
+                None,
+                false
+            ),
+            Ok((true, false))
+        );
+    }
+
+    #[test]
+    fn interleaved_flag_order_is_preserved() {
+        let cli = parse_cli([
+            "agc",
+            "--no-sanitize=leak",
+            "--sanitize=leak",
+            "foo.ag",
+        ]);
+        assert_eq!(
+            cli.ordered_sanitize_ops,
+            ops(&[(false, "leak"), (true, "leak")])
+        );
+        assert_eq!(
+            resolve_sanitizers(
+                None,
+                &cli.ordered_sanitize_ops,
+                &cli.sanitize_flags,
+                &cli.no_sanitize_flags,
+                false,
+                false,
+                None,
+                false
+            ),
+            Ok((false, true))
+        );
+    }
+
+    #[test]
+    fn empty_and_unknown_sanitizers_fail_closed() {
+        assert!(resolve_sanitizers(None, &ops(&[(true, "")]), &[], &[], false, false, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(false, "")]), &[], &[], false, false, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(true, "address,")]), &[], &[], false, false, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(true, "asan")]), &[], &[], false, false, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(true, "all")]), &[], &[], false, false, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(true, "bogus")]), &[], &[], false, false, None, false).is_err());
+    }
+
+    #[test]
+    fn conflicts_and_target_validation_match_stage1() {
+        assert!(resolve_sanitizers(None, &ops(&[(true, "leak")]), &[], &[], false, true, None, false).is_err());
+        assert!(resolve_sanitizers(None, &ops(&[(true, "address")]), &[], &[], true, false, None, false).is_err());
+        // Check mode allows any target triple.
+        assert_eq!(
+            resolve_sanitizers(
+                None,
+                &ops(&[(true, "address")]),
+                &[],
+                &[],
+                false,
+                false,
+                Some("wasm32-wasip1"),
+                false
+            ),
+            Ok((true, true))
+        );
+        // Build mode rejects non-Linux and foreign Linux architectures.
+        assert!(resolve_sanitizers(
+            None,
+            &ops(&[(true, "address")]),
+            &[],
+            &[],
+            false,
+            false,
+            Some("wasm32-wasip1"),
+            true
+        )
+        .is_err());
+        let foreign = if cfg!(target_arch = "x86_64") {
+            "aarch64-unknown-linux-gnu"
+        } else {
+            "x86_64-unknown-linux-gnu"
+        };
+        assert!(resolve_sanitizers(
+            None,
+            &ops(&[(true, "address")]),
+            &[],
+            &[],
+            false,
+            false,
+            Some(foreign),
+            true
+        )
+        .is_err());
+        // Build mode rejects foreign Linux C ABI (e.g. musl on a glibc host).
+        let foreign_abi = if cfg!(target_env = "musl") {
+            if cfg!(target_arch = "x86_64") {
+                "x86_64-unknown-linux-gnu"
+            } else {
+                "aarch64-unknown-linux-gnu"
+            }
+        } else if cfg!(target_arch = "x86_64") {
+            "x86_64-unknown-linux-musl"
+        } else {
+            "aarch64-unknown-linux-musl"
+        };
+        assert!(resolve_sanitizers(
+            None,
+            &ops(&[(true, "address")]),
+            &[],
+            &[],
+            false,
+            false,
+            Some(foreign_abi),
+            true
+        )
+        .is_err());
+    }
 }

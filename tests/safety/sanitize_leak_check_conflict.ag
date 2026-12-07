@@ -1,0 +1,5 @@
+// safety: compile-fail
+// flags: --leak-check -fsanitize=address
+// error: -fsanitize cannot be combined with --leak-check
+
+void main() {}

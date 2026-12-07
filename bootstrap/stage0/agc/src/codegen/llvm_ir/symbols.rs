@@ -347,6 +347,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn effective_function_symbol<'a>(&'a self, source: &'a str) -> &'a str {
+        // Sanitized builds declare the user's `main` as `__silver_main` (the
+        // CRT owns `main`), so a function value `main` must name that symbol.
+        if source == "main"
+            && self.sanitize.any()
+            && !self.imported_function_links.contains_key(source)
+            && self.module.get_function("__silver_main").is_some()
+        {
+            return "__silver_main";
+        }
         self.imported_function_links
             .get(source)
             .map(String::as_str)
@@ -1235,9 +1244,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
             };
-            let Some(template) = templates
+            let Some((template, template_no_sanitize)) = templates
                 .iter()
-                .find(|t| t.parameters.len() == arg_count)
+                .find(|(t, _)| t.parameters.len() == arg_count)
                 .cloned()
             else {
                 continue;
@@ -1322,6 +1331,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
             let lazy_fn = self.module.add_function(&instance, fn_ty, None);
             self.apply_function_linkage(lazy_fn, &ast::Visibility::Private, &[]);
+            if template_no_sanitize {
+                self.no_sanitize_fns.insert(instance.clone());
+            }
             bodies.push((func, instance));
         }
         // Second phase: rewrite + emit every declared body (all instances
@@ -1944,6 +1956,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 );
                 let function = self.module.add_function(&mangled_name, fn_ty, None);
                 self.apply_function_linkage(function, &func.visibility, &func.attributes);
+                if self.sanitize.address
+                    && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
+                {
+                    self.no_sanitize_fns.insert(mangled_name.clone());
+                }
 
                 let expects_ref = func
                     .parameters

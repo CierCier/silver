@@ -860,7 +860,157 @@ i32 __silver_leak_check_report() {
     return count;
 }
 
-// -- Checked wrappers (routed through leak-check hooks when enabled) ---------
+// -- Checked wrappers (routed through ASAN/LSan or leak-check hooks) --------
+
+if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
+
+extern "C" {
+    #[link_name("malloc")]
+    void* __asan_libc_malloc(i64 size);
+    #[link_name("calloc")]
+    void* __asan_libc_calloc(i64 count, i64 size);
+    #[link_name("realloc")]
+    void* __asan_libc_realloc(void* ptr, i64 size);
+    #[link_name("free")]
+    void __asan_libc_free(void* ptr);
+    #[link_name("posix_memalign")]
+    i32 __asan_libc_posix_memalign(void** out, i64 align, i64 size);
+    #[link_name("malloc_usable_size")]
+    i64 __asan_libc_usable_size(void* ptr);
+}
+
+/// Sanitizer-backed allocation: routes heap allocations through `libasan`'s
+/// intercepted `malloc`/`posix_memalign` for redzones, quarantine, and LSan.
+u8* mem_alloc_impl(i64 size, i64 align) {
+    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
+        return (u8*)0;
+    }
+    if (size <= 0) {
+        return mem_dangling(align);
+    }
+    if (align <= 16) {
+        return (u8*)__asan_libc_malloc(size);
+    }
+    i64 req_align = align;
+    if (req_align < 8) { req_align = 8; }
+    void* out = (void*)0;
+    if (__asan_libc_posix_memalign(&out, req_align, size) != 0) {
+        return (u8*)0;
+    }
+    return (u8*)out;
+}
+
+/// Sanitizer-backed free: ignores null and size-0 sentinels, otherwise forwards
+/// to `libasan`'s intercepted `free`.
+void mem_free_impl(u8* ptr) {
+    i64 a = (i64)ptr;
+    if (a < MEM_MIN_VALID_ADDR) {
+        return;
+    }
+    __asan_libc_free((void*)ptr);
+}
+
+/// Sanitizer-backed realloc.
+u8* mem_realloc_impl(u8* ptr, i64 new_size, i64 align) {
+    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    i64 a = (i64)ptr;
+    if (a < MEM_MIN_VALID_ADDR) {
+        return mem_alloc_impl(new_size, align);
+    }
+    if (new_size <= 0) {
+        mem_free_impl(ptr);
+        return mem_dangling(align);
+    }
+    if (new_size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
+        return (u8*)0;
+    }
+    if (align <= 16) {
+        return (u8*)__asan_libc_realloc((void*)ptr, new_size);
+    }
+    i64 old_size = __asan_libc_usable_size((void*)ptr);
+    u8* fresh = mem_alloc_impl(new_size, align);
+    if (fresh == (u8*)0) { return (u8*)0; }
+    i64 copy_n = old_size < new_size ? old_size : new_size;
+    if (copy_n > 0) {
+        silver_rt_memcpy(fresh, ptr, copy_n);
+    }
+    __asan_libc_free((void*)ptr);
+    return fresh;
+}
+
+/// Allocate `size` bytes with `align` alignment.
+u8* silver_rt_alloc(i64 size, i64 align) {
+    return mem_alloc_impl(size, align);
+}
+
+/// Allocate zeroed memory under ASAN/LSan without touching any Silver header.
+u8* silver_rt_alloc_zeroed(i64 size, i64 align) {
+    if (align <= 0 || (align & (align - 1)) != 0) { return (u8*)0; }
+    if (size <= 0) { return mem_dangling(align); }
+    if (size > 9223372036854775807 - MEM_HEADER_SIZE - MEM_PAGE_SIZE - align) {
+        return (u8*)0;
+    }
+    if (align <= 16) {
+        return (u8*)__asan_libc_calloc(1, size);
+    }
+    u8* ptr = mem_alloc_impl(size, align);
+    if ((i64)ptr >= MEM_MIN_VALID_ADDR) {
+        silver_rt_memset(ptr, (u8)0, size);
+    }
+    return ptr;
+}
+
+/// Reallocate to `new_size`.
+u8* silver_rt_realloc(u8* ptr0, i64 old_size, i64 new_size, i64 align) {
+    if (new_size <= 0) {
+        silver_rt_dealloc(ptr0, old_size, align);
+        return mem_dangling(align);
+    }
+    return mem_realloc_impl(ptr0, new_size, align);
+}
+
+/// Deallocate. Null pointer or size 0 is a no-op.
+void silver_rt_dealloc(u8* ptr0, i64 size, i64 align) {
+    if ((i64)ptr0 == 0 || size <= 0) {
+        return;
+    }
+    mem_free_impl(ptr0);
+}
+
+// Rename the ELF symbols of Silver's libc-named wrappers under sanitizers so
+// they never interpose on `libasan`'s own `malloc`/`calloc`/`realloc`/`free`.
+#[link_name("silver_malloc")]
+void* malloc(i64 size) {
+    return (void*)mem_alloc_impl(size, 16);
+}
+
+#[link_name("silver_calloc")]
+void* calloc(i64 count, i64 size) {
+    if (count < 0 || size < 0) { return (void*)0; }
+    if (count > 0) {
+        if (size > 9223372036854775807 / count) {
+            return (void*)0;
+        }
+    }
+    return (void*)silver_rt_alloc_zeroed(count * size, 16);
+}
+
+#[link_name("silver_realloc")]
+void* silver_libc_realloc(void* ptr, i64 new_size) {
+    return (void*)mem_realloc_impl((u8*)ptr, new_size, 16);
+}
+
+void* realloc_bytes(void* ptr, i64 new_size) {
+    return silver_libc_realloc(ptr, new_size);
+}
+
+#[link_name("silver_free")]
+void free(void* ptr) {
+    mem_free_impl((u8*)ptr);
+}
+
+} else {
 
 /// Allocates through the leak checker when enabled, otherwise directly.
 u8* mem_alloc_impl(i64 size, i64 align) {
@@ -991,6 +1141,8 @@ void* realloc_bytes(void* ptr, i64 new_size) {
 /// pointer not from this allocator, or freeing twice, corrupts the heap.
 void free(void* ptr) {
     mem_free_impl((u8*)ptr);
+}
+
 }
 
 // -- Generic typed interface ------------------------------------------------

@@ -220,13 +220,18 @@ pub fn append_monomorphs(
     // concrete types link without requiring the library to pre-instantiate
     // them (linkonce_odr deduplicates across units).
     let mut imported_fn_templates: HashMap<String, ast::FunctionItem> = HashMap::default();
+    // `#[no_sanitize]` attributes of each chosen imported template, which the
+    // template's `FunctionItem` does not carry.
+    let mut imported_fn_no_sanitize: HashMap<String, Vec<ast::Attribute>> = HashMap::default();
     for item in &imported_generic_items {
         if let ast::ItemKind::Function(func) = &item.kind {
             if func.generics.is_some() {
                 generic_fns.insert(func.name.name.clone());
-                imported_fn_templates
-                    .entry(func.name.name.clone())
-                    .or_insert_with(|| func.clone());
+                if !imported_fn_templates.contains_key(&func.name.name) {
+                    imported_fn_templates.insert(func.name.name.clone(), func.clone());
+                    imported_fn_no_sanitize
+                        .insert(func.name.name.clone(), no_sanitize_attrs(&item.attributes));
+                }
             }
         }
     }
@@ -271,6 +276,7 @@ pub fn append_monomorphs(
             &current_requests,
             &mut generated,
             &imported_fn_templates,
+            &imported_fn_no_sanitize,
         );
         // Bare-Identifier calls to generic functions carry no explicit type
         // arguments, so the span-based passes below cannot see them. Resolve
@@ -1575,11 +1581,41 @@ fn monomorph_request_order_key(
     )
 }
 
+/// The `#[no_sanitize]` attributes of the program item that defines the
+/// generic template `source` (matched by name and signature, like
+/// `refresh_monomorph_bodies`).
+fn template_no_sanitize_attrs(
+    program: &ast::Program,
+    source: &ast::FunctionItem,
+) -> Vec<ast::Attribute> {
+    program
+        .items
+        .iter()
+        .find(|item| {
+            matches!(&item.kind, ast::ItemKind::Function(f)
+                if f.name.name == source.name.name
+                    && f.generics == source.generics
+                    && f.parameters == source.parameters
+                    && f.return_type == source.return_type)
+        })
+        .map(|item| no_sanitize_attrs(&item.attributes))
+        .unwrap_or_default()
+}
+
+fn no_sanitize_attrs(attributes: &[ast::Attribute]) -> Vec<ast::Attribute> {
+    attributes
+        .iter()
+        .filter(|attr| attr.name.name == "no_sanitize")
+        .cloned()
+        .collect()
+}
+
 fn instantiate_requests(
     program: &mut ast::Program,
     requests: &[MonomorphRequest],
     generated: &mut HashSet<String>,
     imported_fn_templates: &HashMap<String, ast::FunctionItem>,
+    imported_fn_no_sanitize: &HashMap<String, Vec<ast::Attribute>>,
 ) -> Vec<ast::Item> {
     let mut ordered_requests: Vec<_> = requests.iter().collect();
     ordered_requests.sort_by_key(|request| monomorph_request_order_key(request));
@@ -1608,9 +1644,11 @@ fn instantiate_requests(
                 // defining unit cannot pre-instantiate downstream concrete
                 // types, so the consuming unit emits the instance itself.
                 let template;
+                let mut imported_no_sanitize = None;
                 let (source, is_imported) = if *is_imported {
                     if let Some(tmpl) = imported_fn_templates.get(&source.name.name) {
                         template = tmpl.clone();
+                        imported_no_sanitize = imported_fn_no_sanitize.get(&source.name.name);
                         (&template, false)
                     } else {
                         (source.as_ref(), true)
@@ -1668,7 +1706,14 @@ fn instantiate_requests(
                         span: Span::default(),
                     }]
                 } else {
-                    vec![monomorph_instance_attr()]
+                    let mut attributes = vec![monomorph_instance_attr()];
+                    // Keep `#[no_sanitize]` on the specialization so codegen
+                    // exempts exactly this instance's emitted symbol.
+                    match imported_no_sanitize {
+                        Some(attrs) => attributes.extend(attrs.iter().cloned()),
+                        None => attributes.extend(template_no_sanitize_attrs(program, source)),
+                    }
+                    attributes
                 };
 
                 items.push(ast::Item {

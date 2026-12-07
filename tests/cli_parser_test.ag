@@ -96,5 +96,27 @@ i32 main() {
     assert_true(duplicate.is_err(), "duplicate nonrepeatable flag fails");
     CliError duplicate_error = duplicate.unwrap_err();
     assert_true(match duplicate_error { RepeatedOption(name) : name.equals("-v"), _ : false }, "duplicate error identifies second occurrence");
+
+    test_start("std.cli: -alias=value vs. attached short-option values");
+    CliParser eq_parser = CliParser.new("tool");
+    eq_parser.add_value("define", "D", "KEY", "Define a key", true);
+    eq_parser.add_flag("debug-mode", "", "Enable debug mode", false);
+    eq_parser.add_alias("debug-mode", "-Ddebug");
+    eq_parser.add_value("sanitize", "", "LIST", "Enable sanitizers", true);
+    eq_parser.add_alias("sanitize", "-fsanitize");
+    Vec<String> eq_argv = Vec<String>.new();
+    push_arg(&mut eq_argv, "tool");
+    push_arg(&mut eq_argv, "-Ddebug=1");
+    push_arg(&mut eq_argv, "-fsanitize=address");
+    Result<CliMatches, CliError> eq_result = eq_parser.parse(&eq_argv);
+    assert_true(eq_result.is_ok(), "-Ddebug=1 and -fsanitize=address parse");
+    CliMatches eq_matches = eq_result.unwrap();
+    Vec<String> defines = eq_matches.values("define");
+    assert_eq_i64(1, defines.len(), "-Ddebug=1 goes to the value-taking -D");
+    assert_true(defines.get_ptr(0).equals("debug=1"), "-D keeps the whole attached value");
+    assert_true(!eq_matches.has("debug-mode"), "-Ddebug alias does not claim -Ddebug=1");
+    Vec<String> sanitizers = eq_matches.values("sanitize");
+    assert_eq_i64(1, sanitizers.len(), "-fsanitize=address resolves through the alias");
+    assert_true(sanitizers.get_ptr(0).equals("address"), "alias value follows '='");
     return done();
 }

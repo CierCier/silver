@@ -118,6 +118,33 @@ pub fn function_link_name(attributes: &[ast::Attribute]) -> Option<&str> {
     None
 }
 
+/// Returns true when `attributes` contains `#[no_sanitize(kind)]`,
+/// `#[no_sanitize("all")]`, or bare `#[no_sanitize]`.
+pub fn function_has_no_sanitize(attributes: &[ast::Attribute], kind: &str) -> bool {
+    for attr in attributes {
+        if attr.name.name != "no_sanitize" {
+            continue;
+        }
+        if attr.args.is_empty() {
+            return true;
+        }
+        for arg in &attr.args {
+            match arg {
+                ast::AttributeArg::Literal(ast::Literal::String(s)) if s == kind || s == "all" => {
+                    return true;
+                }
+                ast::AttributeArg::Identifier(ident)
+                    if ident.name == kind || ident.name == "all" =>
+                {
+                    return true;
+                }
+                _ => {}
+            }
+        }
+    }
+    false
+}
+
 /// Extracts a `#[link_module("...")]` value from an attribute list, if present.
 ///
 /// Used with extern declarations on WebAssembly targets: the function becomes

@@ -125,7 +125,7 @@ private void thread_wait_ctid(TaskRecord* rec) {
 /// futex. Linux waits for the kernel to clear `ctid` (the thread has left its
 /// stack); other targets wait for the done flag.
 private void thread_await_exit(TaskRecord* rec) {
-    if (@cfg(os.linux)) {
+    if (@cfg(os.linux) && !@cfg(sanitize.address) && !@cfg(sanitize.leak)) {
         i64 spins = 0;
         while (true) {
             if (__atomic_load_i32(&rec.ctid, ATOMIC_ACQUIRE) == 0) {

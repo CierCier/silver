@@ -14,6 +14,7 @@ import frontend.artifacts;
 import native_backend;
 import workspace;
 import frontend.ownership;
+import frontend.sanitizer;
 import frontend.send;
 import frontend.serialize;
 import frontend.unsafety;
@@ -453,6 +454,9 @@ i32 emit_check(str path, CfgSet* cfg, Vec<String>* include_dirs, LintConfig* lin
                 Vec<UnsafeBoundary> boundaries = Vec<UnsafeBoundary>.new();
                 unsafety_report(&check_pool, &symbols.types, &symbols, 1, lint_config.unsafe_operations,
                                 &diagnostics, &boundaries);
+                while (check_pool.sanitizer_diagnostics.items.len() > 0) {
+                    diagnostics.items.push(check_pool.sanitizer_diagnostics.items.take(0));
+                }
                 lint_config_apply_errors(lint_config, &diagnostics);
                 profiler_end_phase("safety");
             }
@@ -538,11 +542,31 @@ void collect_workspace_check_options(Vec<String>* arguments, CfgSet* cfg, Vec<St
 }
 
 /// Runs `agc check` over every target of a workspace plan.
-i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan) {
+i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches* cli) {
+    SanitizerConfig sanitizer = sanitizer_config_none();
+    String san_err = String.new();
+    if (!sanitizer_parse_cli(plan.sanitize.to_str(), cli, &sanitizer, &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(arguments),
+            cli.has("leak-check"), &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    san_err.drop();
     CfgSet cfg = linux_defaults();
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     collect_workspace_check_options(arguments, &cfg, &include_dirs, plan, &lint_config);
+    sanitizer_apply_cfg(&sanitizer, &cfg);
+    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     Vec<String> sysroot_dirs = module_sysroot_include_dirs();
     i64 si = 0;
     while (si < sysroot_dirs.len()) {
@@ -562,7 +586,7 @@ i32 run_workspace_native(Vec<String>* arguments, WorkspacePlan* plan, CliMatches
     if (command_index >= 0) {
         String* command = arguments.get_ptr(command_index);
         if (command.equals("check") || command.equals("c")) {
-            return run_workspace_check(arguments, plan);
+            return run_workspace_check(arguments, plan, cli);
         }
         if (command.equals("test") || command.equals("t")) {
             STDERR.write_str("agc: error: stage1 does not support the workspace test command yet\n");
@@ -573,7 +597,7 @@ i32 run_workspace_native(Vec<String>* arguments, WorkspacePlan* plan, CliMatches
     Vec<String> workspace_roots = Vec<String>.new();
     workspace_collect_roots(plan, &workspace_roots);
     i32 native_result = 0;
-    bool native_handled = native_backend_try(arguments, cli, plan.entry.to_str(), plan.target_name.to_str(), &workspace_roots, false, &native_result);
+    bool native_handled = native_backend_try(arguments, cli, plan.sanitize.to_str(), plan.entry.to_str(), plan.target_name.to_str(), &workspace_roots, false, &native_result);
     workspace_roots.drop();
     if (native_handled) {
         return native_result;
@@ -1062,6 +1086,14 @@ i32 run_frontend() {
         String native_source = String.new();
         if (native_source_path(&cli, &native_source)) {
             if (stage1_module_emit_requested(&arguments)) {
+                // Reject bad sanitizer flags before the `.agm` is written, so a
+                // failed command never leaves a new artifact beside a stale `.o`.
+                SanitizerConfig module_sanitizer = sanitizer_config_none();
+                if (!native_resolve_sanitizer(&arguments, &cli, "", &module_sanitizer)) {
+                    native_source.drop();
+                    arguments.drop();
+                    return 2;
+                }
                 String artifact_path = stage1_module_artifact_path(&arguments, native_source.to_str());
                 String object_path = stage1_module_object_path(artifact_path.to_str());
                 i32 artifact_result = emit_source_artifact(
@@ -1077,7 +1109,7 @@ i32 run_frontend() {
                 stage1_module_object_arguments(&arguments, object_path.to_str());
                 i32 object_result = 0;
                 Vec<String> empty_includes = Vec<String>.new();
-                bool handled = native_backend_try(&arguments, &cli, native_source.to_str(), object_path.to_str(), &empty_includes, true, &object_result);
+                bool handled = native_backend_try(&arguments, &cli, "", native_source.to_str(), object_path.to_str(), &empty_includes, true, &object_result);
                 empty_includes.drop();
                 artifact_path.drop();
                 object_path.drop();
@@ -1089,7 +1121,7 @@ i32 run_frontend() {
             }
             i32 native_result = 0;
             Vec<String> empty_includes = Vec<String>.new();
-            bool handled = native_backend_try(&arguments, &cli, native_source.to_str(), "", &empty_includes, false, &native_result);
+            bool handled = native_backend_try(&arguments, &cli, "", native_source.to_str(), "", &empty_includes, false, &native_result);
             empty_includes.drop();
             if (handled) {
                 native_source.drop();
@@ -1116,6 +1148,24 @@ i32 run_frontend() {
         return 2;
     }
     CfgSet cfg = linux_defaults();
+    SanitizerConfig sanitizer = sanitizer_config_none();
+    String san_err = String.new();
+    if (!sanitizer_parse_cli("", &cli, &sanitizer, &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(&arguments),
+            cli.has("leak-check"), &san_err)) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+        san_err.drop();
+        return 2;
+    }
+    san_err.drop();
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     i64 option = 1;
@@ -1182,6 +1232,8 @@ i32 run_frontend() {
         }
         option += 1;
     }
+    sanitizer_apply_cfg(&sanitizer, &cfg);
+    cfg_set_lowering_sanitizers(sanitizer.address, sanitizer_detect_leaks(&sanitizer));
     Vec<String> sysroot_dirs = module_sysroot_include_dirs();
     i64 si = 0;
     while (si < sysroot_dirs.len()) {

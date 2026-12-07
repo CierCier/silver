@@ -1,0 +1,16 @@
+// safety: run-trap
+// flags: -fsanitize=address
+// exit: 1
+// stderr: stack-buffer-overflow
+// stderr: Silver Sanitizer Review
+// stderr: review:
+// stderr: fix:
+
+void write_past(i32* p, i64 idx) {
+    p[idx] = 99;
+}
+
+void main() {
+    i32 buf[4] = [1, 2, 3, 4];
+    write_past(&buf[0], 5);
+}

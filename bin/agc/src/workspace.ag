@@ -23,6 +23,7 @@ struct WorkspacePlan {
     String root;
     String entry;
     String target_name;
+    String sanitize;
     TargetKind target_kind;
     Vec<String> package_roots;
 }
@@ -43,6 +44,7 @@ WorkspacePlan workspace_plan_empty() {
     plan.root = String.new();
     plan.entry = String.new();
     plan.target_name = String.new();
+    plan.sanitize = String.new();
     plan.target_kind = TargetKind.Bin;
     plan.package_roots = Vec<String>.new();
     return plan;
@@ -272,6 +274,13 @@ bool workspace_visit_manifest(WorkspaceResolver* resolver, str manifest_path, Ta
         return false;
     }
     workspace_set_string(&resolver.plan.target_name, target.name);
+    // Innermost manifest wins (`child target > child package > parent target >
+    // parent package`), matching stage0's `flatten_target`.
+    if (strlen(target.sanitize) > 0) {
+        workspace_set_string(&resolver.plan.sanitize, target.sanitize);
+    } else if (strlen(manifest.sanitize) > 0) {
+        workspace_set_string(&resolver.plan.sanitize, manifest.sanitize);
+    }
     resolver.plan.target_kind = target.kind;
     if (target.has_entry) {
         String entry = String.new();
@@ -369,6 +378,7 @@ void workspace_plan_drop(WorkspacePlan* plan) {
     plan.root.drop();
     plan.entry.drop();
     plan.target_name.drop();
+    plan.sanitize.drop();
 }
 
 /// Resolves a plan from a manifest path given relative to the current
@@ -488,6 +498,8 @@ bool workspace_option_consumes_value(Vec<String>* arguments, i64 index) {
         || strcmp(option.to_str(), "--target") == 0 || strcmp(option.to_str(), "--sysroot") == 0
         || strcmp(option.to_str(), "--cfg") == 0 || strcmp(option.to_str(), "--cache-dir") == 0
         || strcmp(option.to_str(), "--manifest") == 0
+        || strcmp(option.to_str(), "-fsanitize") == 0 || strcmp(option.to_str(), "--sanitize") == 0
+        || strcmp(option.to_str(), "-fno-sanitize") == 0 || strcmp(option.to_str(), "--no-sanitize") == 0
         || strcmp(option.to_str(), "-j") == 0 || strcmp(option.to_str(), "--jobs") == 0
         || strcmp(option.to_str(), "--emit") == 0 || strcmp(option.to_str(), "--run-arg") == 0;
 }

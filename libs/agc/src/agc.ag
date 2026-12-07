@@ -11,6 +11,8 @@ import frontend.lexer;
 import frontend.module_loader;
 import frontend.names;
 import frontend.ownership;
+import frontend.sanitizer;
+import frontend.sanitizer_check;
 import frontend.send;
 import frontend.lint;
 import frontend.symbols;

@@ -120,7 +120,7 @@ u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
     u8* result = dst;
     i64 n = len;
     if (n >= 64) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
             i64 blocks = n / 64;
             memset_v512(dst, value, blocks);
             n = n - blocks * 64;
@@ -128,7 +128,7 @@ u8* silver_rt_memset(u8* dst, u8 value, i64 len) {
         }
     }
     if (n >= 32) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
             i64 blocks = n / 32;
             memset_v256(dst, value, blocks);
             n = n - blocks * 32;
@@ -162,7 +162,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
     u8* result = dst;
     i64 n = len;
     if (n >= 64) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
             i64 blocks = n / 64;
             memcpy_v512(dst, src, blocks);
             n = n - blocks * 64;
@@ -171,7 +171,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
         }
     }
     if (n >= 32) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
             i64 blocks = n / 32;
             memcpy_v256(dst, src, blocks);
             n = n - blocks * 32;
@@ -180,7 +180,7 @@ u8* silver_rt_memcpy(u8* dst, u8* src, i64 len) {
         }
     }
     if (n >= 16) {
-        if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+        if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
             i64 blocks = n / 16;
             memcpy_v128(dst, src, blocks);
             n = n - blocks * 16;
@@ -286,7 +286,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
     if (d < s) {
         // Copy forward: reads stay ahead of writes. Same cascade as memcpy.
         if (n >= 64) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
                 i64 blocks = n / 64;
                 memcpy_v512(dst, src, blocks);
                 n = n - blocks * 64;
@@ -295,7 +295,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 32) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
                 i64 blocks = n / 32;
                 memcpy_v256(dst, src, blocks);
                 n = n - blocks * 32;
@@ -304,7 +304,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 16) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
                 i64 blocks = n / 16;
                 memcpy_v128(dst, src, blocks);
                 n = n - blocks * 16;
@@ -323,7 +323,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
         u8* dend = (u8*)(d + n);
         u8* send = (u8*)(s + n);
         if (n >= 64) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx512f)) {
                 i64 blocks = n / 64;
                 memmove_v512_back(dend, send, blocks);
                 n = n - blocks * 64;
@@ -332,7 +332,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 32) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.avx2)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.avx2)) {
                 i64 blocks = n / 32;
                 memmove_v256_back(dend, send, blocks);
                 n = n - blocks * 32;
@@ -341,7 +341,7 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
             }
         }
         if (n >= 16) {
-            if (@cfg(arch.x86_64) && @cfg(cpu.sse41)) {
+            if (!@cfg(sanitize.address) && @cfg(arch.x86_64) && @cfg(cpu.sse41)) {
                 i64 blocks = n / 16;
                 memmove_v128_back(dend, send, blocks);
                 n = n - blocks * 16;
@@ -366,13 +366,14 @@ u8* silver_rt_memmove(u8* dst, u8* src, i64 len) {
 /// runtime probe needed). The pointer is aligned up to 16 first with scalar
 /// bytes so every wide read starts on a 16-byte boundary — aligned 16-byte
 /// reads never cross a page, so the scan cannot fault on a string that ends
-/// at a page edge.
+/// at a page edge. Under ASAN/LSan, stay scalar so LLVM instruments every byte
+/// without tripping over-reads into poisoned redzones.
 i64 silver_rt_strlen(str s) {
     u8* p = (u8*)s;
     if (p == (u8*)0) {
         return 0;
     }
-    if (!@cfg(arch.x86_64)) {
+    if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
         i64 n = 0;
         while (p[n] != (u8)0) {
             n = n + 1;
@@ -455,7 +456,7 @@ i64 mem_find_byte(u8* p, u8 c, i64 n) {
     if (p == (u8*)0 || n <= 0) {
         return -1;
     }
-    if (!@cfg(arch.x86_64)) {
+    if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
         i64 j = 0;
         while (j < n) {
             if (p[j] == c) {
@@ -530,7 +531,7 @@ i64 mem_find_byte_back(u8* p, u8 c, i64 n) {
     if (p == (u8*)0 || n <= 0) {
         return -1;
     }
-    if (!@cfg(arch.x86_64)) {
+    if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
         i64 j = n - 1;
         while (j >= 0) {
             if (p[j] == c) {
@@ -581,7 +582,7 @@ i64 mem_count_byte(u8* p, u8 c, i64 n) {
     if (p == (u8*)0 || n <= 0) {
         return 0;
     }
-    if (!@cfg(arch.x86_64)) {
+    if (!@cfg(arch.x86_64) || @cfg(sanitize.address) || @cfg(sanitize.leak)) {
         i64 c2 = 0;
         i64 j = 0;
         while (j < n) {
@@ -618,6 +619,73 @@ i64 mem_count_byte(u8* p, u8 c, i64 n) {
         return count;
     }
 }
+
+if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
+
+/// Standard C memchr (renamed under sanitizers so `libasan` keeps its interceptor).
+#[link_name("silver_memchr")]
+u8* memchr(const void* s, i32 c, i64 n) {
+    u8* p = (u8*)s;
+    i64 idx = mem_find_byte(p, (u8)c, n);
+    if (idx < 0) { return (u8*)0; }
+    return (u8*)((i64)p + idx);
+}
+
+#[link_name("silver_memrchr")]
+u8* memrchr(const void* s, i32 c, i64 n) {
+    u8* p = (u8*)s;
+    i64 idx = mem_find_byte_back(p, (u8)c, n);
+    if (idx < 0) { return (u8*)0; }
+    return (u8*)((i64)p + idx);
+}
+
+#[link_name("silver_memcmp")]
+i32 memcmp(const void* s1, const void* s2, i64 n) {
+    u8* p1 = (u8*)s1;
+    u8* p2 = (u8*)s2;
+    i64 j = 0;
+    while (j < n) {
+        if (p1[j] != p2[j]) { return (i32)p1[j] - (i32)p2[j]; }
+        j = j + 1;
+    }
+    return 0;
+}
+
+#[link_name("silver_bcmp")]
+i32 bcmp(const void* s1, const void* s2, i64 n) {
+    return memcmp(s1, s2, n);
+}
+
+#[link_name("silver_strcmp")]
+i32 strcmp(str s1, str s2) {
+    u8* p1 = (u8*)s1;
+    u8* p2 = (u8*)s2;
+    i64 i = 0;
+    while (p1[i] != 0 && p1[i] == p2[i]) { i += 1; }
+    return (i32)p1[i] - (i32)p2[i];
+}
+
+#[link_name("silver_memset")]
+void* memset(void* ptr, i32 value, i64 num) {
+    return (void*)silver_rt_memset((u8*)ptr, (u8)value, num);
+}
+
+#[link_name("silver_memcpy")]
+void* memcpy(void* dest, const void* src, i64 num) {
+    return (void*)silver_rt_memcpy((u8*)dest, (u8*)src, num);
+}
+
+#[link_name("silver_memmove")]
+void* memmove(void* dest, const void* src, i64 num) {
+    return (void*)silver_rt_memmove((u8*)dest, (u8*)src, num);
+}
+
+#[link_name("silver_strlen")]
+i64 strlen(str s) {
+    return silver_rt_strlen(s);
+}
+
+} else {
 
 /// Standard C memchr: returns pointer to first occurrence, or null.
 u8* memchr(const void* s, i32 c, i64 n) {
@@ -812,6 +880,8 @@ i64 strlen(str s) {
     return silver_rt_strlen(s);
 }
 
+}
+
 
 // ---------------------------------------------------------------------------
 // Pure-Silver abort — no libc dependency.
@@ -821,14 +891,23 @@ i64 strlen(str s) {
 import std.sys.os;
 import std.rt.backtrace;
 
-/// Prints a backtrace to stderr, raises SIGABRT, and exits with status 134 if
-/// the signal is caught or ignored. Never returns; no destructors or buffered
-/// output flushes run.
-void abort() {
-    // Skip abort itself so the trace starts at its caller.
-    silver_print_backtrace(1);
-    sys_kill(sys_getpid(), 6);  // SIGABRT
-    sys_exit_group(134);        // 128 + SIGABRT
+if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
+    #[link_name("silver_abort")]
+    void abort() {
+        silver_print_backtrace(1);
+        sys_kill(sys_getpid(), 6);
+        sys_exit_group(134);
+    }
+} else {
+    /// Prints a backtrace to stderr, raises SIGABRT, and exits with status 134 if
+    /// the signal is caught or ignored. Never returns; no destructors or buffered
+    /// output flushes run.
+    void abort() {
+        // Skip abort itself so the trace starts at its caller.
+        silver_print_backtrace(1);
+        sys_kill(sys_getpid(), 6);  // SIGABRT
+        sys_exit_group(134);        // 128 + SIGABRT
+    }
 }
 
 /// Called by the compiler's `@assert` expansion when a debug check fails.

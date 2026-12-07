@@ -38,12 +38,39 @@ String encode_unsafe_hints(Vec<UnsafeBoundary>* boundaries) {
     return move out;
 }
 
-/// Makes `items` the document's report, clean, under a new result id. Returns
-/// true when the report differs from the previous one.
+/// Combines a document's checker diagnostics and runtime sanitizer diagnostics
+/// into one JSON array string (`[...]`).
+String combined_diagnostics_json(Document* doc) {
+    bool has_static = doc.diagnostic_items.len() > 2;
+    bool has_runtime = doc.runtime_diagnostic_items.len() > 2;
+    if (!has_static && !has_runtime) { return String.from_str("[]"); }
+    if (!has_runtime) { return doc.diagnostic_items.clone(); }
+    if (!has_static) { return doc.runtime_diagnostic_items.clone(); }
+    // Both are `[...]` with at least one item; splice them cleanly.
+    String out = doc.diagnostic_items.substr(0, doc.diagnostic_items.len() - 1);
+    out.push(',');
+    String rt_tail = doc.runtime_diagnostic_items.substr(1, doc.runtime_diagnostic_items.len() - 1);
+    out.push_str(rt_tail.to_str());
+    return move out;
+}
+
+/// Makes `items` the document's checker report, clean, under a new result id.
+/// Preserves any active runtime sanitizer diagnostics. Returns true when the
+/// report differs from the previous one.
 bool install_diagnostics(Document* doc, String items) {
     bool changed = !doc.diagnostic_items.equals(items.to_str());
     String _previous_items = move doc.diagnostic_items;
     doc.diagnostic_items = move items; doc.diagnostics_dirty = false; doc.diagnostic_revision += 1;
+    return changed;
+}
+
+/// Installs runtime sanitizer diagnostics (`silver-asan`) on `doc` without
+/// modifying checker diagnostics, bumping `diagnostic_revision` when changed.
+bool install_runtime_diagnostics(Document* doc, String items) {
+    bool changed = !doc.runtime_diagnostic_items.equals(items.to_str());
+    String _previous = move doc.runtime_diagnostic_items;
+    doc.runtime_diagnostic_items = move items;
+    if (changed) { doc.diagnostic_revision += 1; }
     return changed;
 }
 
@@ -93,13 +120,14 @@ bool finish_file_diagnostics(Document* doc, DocumentStore* store, ClientOptions*
     return install_diagnostics(doc, move out) || hints_changed;
 }
 
-/// Sends `publishDiagnostics` with the document's current report.
+/// Sends `publishDiagnostics` with the document's combined checker + runtime report.
 void publish_diagnostics(Document* doc, ClientOptions* client) {
+    String combined = combined_diagnostics_json(doc);
     String out = String.from_str("{\"uri\":\""); json_escape(doc.uri.to_str(), &out);
     out.push('"');
-    if (client.diagnostic_versions) { out.push_str(",\"version\":"); out.push_display(&doc.version); }
+    if (client.diagnostic_versions && doc.open) { out.push_str(",\"version\":"); out.push_display(&doc.version); }
     out.push_str(",\"diagnostics\":");
-    out.push_str(doc.diagnostic_items.to_str()); out.push('}');
+    out.push_str(combined.to_str()); out.push('}');
     send_notification("textDocument/publishDiagnostics", out.to_str());
 }
 
@@ -132,7 +160,11 @@ void append_diagnostic_report(String* out, Document* doc, str previous, bool wor
     out.push_str("\"kind\":\""); out.push_str(unchanged ? "unchanged" : "full"); out.push_str("\",\"resultId\":\"");
     json_escape(id.to_str(), out); out.push('"');
     // A document answered stale before its first check has no items yet.
-    if (!unchanged) { out.push_str(",\"items\":"); out.push_str(doc.diagnostic_items.len() == 0 ? "[]" : doc.diagnostic_items.to_str()); }
+    if (!unchanged) {
+        String combined = combined_diagnostics_json(doc);
+        out.push_str(",\"items\":");
+        out.push_str(combined.to_str());
+    }
     out.push('}');
 }
 

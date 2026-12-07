@@ -247,7 +247,7 @@ ClientOptions client_options(str params) {
 String server_capabilities(ClientOptions* client) {
     String out = String.from_str("{\"capabilities\":{\"positionEncoding\":\"utf-16\",");
     out.push_str("\"workspace\":{\"workspaceFolders\":{\"supported\":true,\"changeNotifications\":true}");
-    out.push_str(",\"executeCommandProvider\":{\"commands\":[\"silver.extractVariable\",\"silver.openDocument\"]}");
+    out.push_str(",\"executeCommandProvider\":{\"commands\":[\"silver.extractVariable\",\"silver.openDocument\",\"silver.runSanitizer\"]}");
     if (client.file_operations || client.will_create || client.will_delete
         || client.did_create || client.did_rename || client.did_delete) {
         out.push_str(",\"fileOperations\":{");

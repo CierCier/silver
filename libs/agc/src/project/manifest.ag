@@ -28,6 +28,7 @@ struct ManifestTarget {
     TargetKind kind;
     str entry;
     str manifest;
+    str sanitize;
     bool has_entry;
     bool has_manifest;
     bool is_default;
@@ -46,6 +47,7 @@ struct PackageManifest {
     str version;
     str url;
     str default_target;
+    str sanitize;
     Vec<ManifestTarget> targets;
     Vec<ManifestDependency> dependencies;
 }
@@ -75,6 +77,7 @@ void workspace_manifest_init(PackageManifest* manifest, str manifest_path, str r
     manifest.version = "";
     manifest.url = "";
     manifest.default_target = "";
+    manifest.sanitize = "";
     manifest.targets = Vec<ManifestTarget>.new();
     manifest.dependencies = Vec<ManifestDependency>.new();
 }
@@ -198,6 +201,7 @@ ManifestTarget* workspace_ensure_target(PackageManifest* manifest, TargetKind ki
     target.kind = kind;
     target.entry = "";
     target.manifest = "";
+    target.sanitize = "";
     target.has_entry = false;
     target.has_manifest = false;
     target.is_default = false;
@@ -415,6 +419,21 @@ bool workspace_parse_manifest_text(str manifest_path, str source, PackageManifes
                             return false;
                         }
                         manifest.default_target = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                    } else if (workspace_slice_equals(bytes, key_start, key_end, "sanitize")) {
+                        if (strlen(manifest.sanitize) > 0) {
+                            workspace_error(error, "duplicate package manifest field `sanitize`");
+                            return false;
+                        }
+                        if (!workspace_quoted_slice(bytes, value_start, value_end)) {
+                            workspace_error(error, "package manifest `sanitize` must be a string");
+                            return false;
+                        }
+                        str parsed = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        if (strlen(parsed) == 0) {
+                            workspace_error(error, "package manifest `sanitize` must not be empty");
+                            return false;
+                        }
+                        manifest.sanitize = parsed;
                     } else {
                         workspace_error(error, "unsupported package manifest key");
                         return false;
@@ -452,6 +471,21 @@ bool workspace_parse_manifest_text(str manifest_path, str source, PackageManifes
                             workspace_error(error, "package target `default` must be a boolean");
                             return false;
                         }
+                    } else if (workspace_slice_equals(bytes, key_start, key_end, "sanitize")) {
+                        if (strlen(target.sanitize) > 0) {
+                            workspace_error(error, "duplicate package target field `sanitize`");
+                            return false;
+                        }
+                        if (!workspace_quoted_slice(bytes, value_start, value_end)) {
+                            workspace_error(error, "package target `sanitize` must be a string");
+                            return false;
+                        }
+                        str parsed = workspace_intern_bytes(manifest, bytes, value_start, value_end);
+                        if (strlen(parsed) == 0) {
+                            workspace_error(error, "package target `sanitize` must not be empty");
+                            return false;
+                        }
+                        target.sanitize = parsed;
                     } else {
                         workspace_error(error, "unsupported package target key");
                         return false;

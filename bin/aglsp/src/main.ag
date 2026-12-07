@@ -21,6 +21,7 @@ import client_requests;
 import actions;
 import file_operations;
 import lenses;
+import sanitizer;
 
 /// All dispatcher state: documents, workspace index, client options,
 /// outstanding client requests, and the transport.
@@ -34,6 +35,7 @@ struct ServerState {
     i64 trace;
     bool index_progress;
     CheckScheduler checks;
+    SanitizerDispatcher sanitizer;
     Transport* transport_ptr;
 }
 
@@ -128,12 +130,14 @@ void handle_document_request(DocumentStore* store, WorkspaceIndex* index, Client
         complete_error(pending, message.id_raw.to_str(), -32602, "Invalid UTF-16 position"); return;
     }
     String name = String.new(); Span action_range = Span.synthetic();
+    String action_context_diags = String.new();
     bool actions_allowed = false; bool refactors_allowed = false;
     if (strcmp(method, "textDocument/rename") == 0 && (!json_string(params, "newName", &name) || !valid_rename(name.to_str()))) {
         complete_error(pending, message.id_raw.to_str(), -32602, "Rename requires a Silver identifier"); return;
     }
     if (strcmp(method, "textDocument/codeAction") == 0) {
         String json_range = json_field(params, "range"); String context = json_field(params, "context");
+        action_context_diags = json_field(context.to_str(), "diagnostics");
         if (!parse_document_range(doc, json_range.to_str(), &action_range)) {
             complete_error(pending, message.id_raw.to_str(), -32602, "Invalid code action parameters"); return;
         }
@@ -174,7 +178,7 @@ void handle_document_request(DocumentStore* store, WorkspaceIndex* index, Client
     else if (strcmp(method, "textDocument/documentSymbol") == 0) { result = compute_document_symbols(doc, client.hierarchical_symbols); }
     else if (strcmp(method, "textDocument/documentLink") == 0) { result = compute_document_links(store, doc, client.document_link_tooltips); }
     else if (strcmp(method, "textDocument/codeAction") == 0) {
-        result = compute_code_actions(store, doc, action_range, actions_allowed, refactors_allowed, client, pending);
+        result = compute_code_actions(store, doc, action_range, actions_allowed, refactors_allowed, action_context_diags.to_str(), client, pending);
     }
     else if (strcmp(method, "textDocument/formatting") == 0 || strcmp(method, "textDocument/rangeFormatting") == 0
         || strcmp(method, "textDocument/rangesFormatting") == 0 || strcmp(method, "textDocument/onTypeFormatting") == 0) {
@@ -287,6 +291,23 @@ void handle_open_document_command(ServerState* state, PendingMessage* pending, J
     state.requests.show_document_request(uri.to_str(), range_raw.to_str(), id);
 }
 
+/// workspace/executeCommand: `silver.runSanitizer` enqueues `agc run -fsanitize=address`
+/// on the background sanitizer worker, keeping the dispatcher responsive to hover,
+/// cancel, and shutdown requests while it runs.
+void handle_run_sanitizer_command(ServerState* state, PendingMessage* pending, JsonRpcMessage* message) {
+    str params = message.params_json.to_str(); str id = message.id_raw.to_str();
+    String arguments = json_field(params, "arguments");
+    String arg0 = String.new(); String uri = String.new();
+    if (!json_array_element(arguments.to_str(), 0, &arg0) || !json_string_value(arg0.to_str(), &uri)) {
+        complete_error(pending, id, -32602, "runSanitizer requires [uri]"); return;
+    }
+    String path = document_path(uri.to_str());
+    if (path.len() == 0 || !file_exists(path.to_str())) {
+        complete_error(pending, id, -32602, "Document file not found on disk"); return;
+    }
+    state.sanitizer.submit(pending, id, path.to_str(), uri.to_str(), state.store.edit_clock);
+}
+
 /// textDocument/diagnostic: answers a clean document at once. A dirty one
 /// parks the request until its background check lands; the dispatcher keeps
 /// serving other messages, and a newer edit or a cancel answers it sooner.
@@ -348,7 +369,7 @@ i32 dispatch_message(ServerState* state, PendingMessage* pending) {
             if (message.has_id) { complete_error(pending, message.id_raw.to_str(), -32002, "Server not initialized"); }
         } else if (strcmp(method, "shutdown") == 0 && message.has_id) {
             if (client.telemetry) { send_telemetry("{\"event\":\"shutdown\",\"server\":\"aglsp\"}"); }
-            *shutdown = true; state.checks.cancel_all(); seal_message(pending, false); send_response(message.id_raw.to_str(), "null");
+            *shutdown = true; state.checks.cancel_all(); state.sanitizer.cancel_all(); seal_message(pending, false); send_response(message.id_raw.to_str(), "null");
         } else if (message.has_id && request_cancelled(pending)) { complete_error(pending, message.id_raw.to_str(), -32800, "Request cancelled"); }
         else if (strcmp(method, "initialized") == 0) {
             begin_index_session(state);
@@ -568,6 +589,7 @@ i32 dispatch_message(ServerState* state, PendingMessage* pending) {
                 complete_error(pending, message.id_raw.to_str(), -32602, "Missing command");
             } else if (command.equals("silver.extractVariable")) { handle_extract_command(state, pending, &message); }
             else if (command.equals("silver.openDocument")) { handle_open_document_command(state, pending, &message); }
+            else if (command.equals("silver.runSanitizer")) { handle_run_sanitizer_command(state, pending, &message); }
             else { complete_error(pending, message.id_raw.to_str(), -32602, "Unknown command"); }
         }
         else if (message.has_id) {
@@ -632,6 +654,8 @@ i32 main() {
     CheckService checks = CheckService.new(&transport);
     i64 workers = check_worker_count();
     state.checks = CheckScheduler.new(&state.store, &state.client, &state.index, &checks, &transport, workers);
+    SanitizerService san_service = SanitizerService.new(&transport);
+    state.sanitizer = SanitizerDispatcher.new(&san_service, &transport);
     Task<void> reader = launch read_transport(&transport);
     if (!reader.started()) { return 1; }
     // Persistent check workers block on the job channel while idle. The first
@@ -639,6 +663,8 @@ i32 main() {
     Task<void> first = launch check_worker(&checks);
     // Stop the reader first: leaving scope joins it, and it blocks while stdin stays open.
     if (!first.started()) { transport.stop(); return 1; }
+    Task<void> san_worker = launch sanitizer_worker(&san_service);
+    if (!san_worker.started()) { transport.stop(); checks.stop(); return 1; }
     Vec<Task<void>> more = Vec<Task<void>>.new();
     for (i64 w = 1; w < workers; w += 1) { more.push(launch check_worker(&checks)); }
     i32 status = 1;
@@ -647,6 +673,11 @@ i32 main() {
         // blocked dispatcher is only safe if nothing is left to drain.
         // After `shutdown` nothing is published and no check starts.
         if (!state.shutdown) { state.checks.drain(); }
+        if (state.sanitizer.drain(&state.store, &state.client, state.shutdown)
+            && state.client.pull_diagnostics && state.client.diagnostic_refresh) {
+            // Same coalesced refresh path as checker results.
+            state.checks.refresh_due = true;
+        }
         state.checks.settle();
         Optional<PendingMessage*> next = transport.messages.try_recv();
         if (!next.is_some() && transport.messages.is_closed()) {
@@ -708,14 +739,14 @@ i32 main() {
         PendingMessage* pending = next.unwrap();
         if (transport.is_wake(pending)) { transport.take_wake(); continue; }
         i32 result = dispatch_message(&state, pending);
-        // A parked diagnostic pull stays pending until its report is ready.
-        if (!state.checks.holds(pending)) {
+        // A parked diagnostic pull or background sanitizer run stays pending until ready.
+        if (!state.checks.holds(pending) && !state.sanitizer.holds(pending)) {
             finish_progress(pending);
             release_message(&transport, pending);
         }
         state.store.compact_closed();
         if (result >= 0) { status = result; break; }
     }
-    transport.stop(); checks.stop(); wait reader;
+    transport.stop(); checks.stop(); san_service.stop(); wait reader;
     return status;
 }

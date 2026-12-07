@@ -1,0 +1,298 @@
+// Sanitizer configuration, flag parsing, and cfg integration.
+// Shared across the compiler driver, frontend checks, backend codegen, and tooling.
+import std.cli;
+import std.string;
+import std.mem.vec;
+import frontend.cfg;
+
+/// Enabled sanitizers for a compilation or check invocation.
+struct SanitizerConfig {
+    bool address;
+    bool leak;
+    bool leak_disabled;
+}
+
+/// Returns a configuration with all sanitizers disabled.
+SanitizerConfig sanitizer_config_none() {
+    SanitizerConfig config;
+    config.address = false;
+    config.leak = false;
+    config.leak_disabled = false;
+    return config;
+}
+
+/// True when any sanitizer is enabled.
+bool sanitizer_any(SanitizerConfig* config) {
+    return config.address || config.leak;
+}
+
+/// True when LeakSanitizer should run at program exit.
+/// AddressSanitizer enables LeakSanitizer by default on Linux unless
+/// explicitly disabled with `-fno-sanitize=leak`.
+bool sanitizer_detect_leaks(SanitizerConfig* config) {
+    if (config.leak_disabled) { return false; }
+    return config.leak || config.address;
+}
+
+/// Applies one sanitizer token (`address` or `leak`) to `config`.
+/// When `enable` is false (`-fno-sanitize=...`), disables the named sanitizer.
+/// On an unknown token writes a diagnostic into `*error` and returns false.
+bool sanitizer_apply_token(SanitizerConfig* config, str token, bool enable, String* error) {
+    if (strcmp(token, "address") == 0) {
+        config.address = enable;
+        return true;
+    }
+    if (strcmp(token, "leak") == 0) {
+        config.leak = enable;
+        config.leak_disabled = !enable;
+        return true;
+    }
+    error.clear();
+    error.push_str("unknown sanitizer '");
+    error.push_str(token);
+    error.push_str("'; supported sanitizers are: address, leak");
+    return false;
+}
+
+/// Parses a comma-separated sanitizer list (`address`, `address,leak`, ...).
+/// Empty lists fail closed with an error.
+bool sanitizer_parse_list(SanitizerConfig* config, str list, bool enable, String* error) {
+    i64 len = strlen(list);
+    if (len == 0) {
+        error.clear();
+        error.push_str(enable
+            ? "-fsanitize requires a sanitizer name (supported: address, leak)"
+            : "-fno-sanitize requires a sanitizer name (supported: address, leak)");
+        return false;
+    }
+    i64 pos = 0;
+    i64 count = 0;
+    while (pos <= len) {
+        i64 end = pos;
+        while (end < len && list[end] != (u8)',') {
+            end += 1;
+        }
+        i64 start = pos;
+        while (start < end && (list[start] == (u8)' ' || list[start] == (u8)'\t')) {
+            start += 1;
+        }
+        i64 trim_end = end;
+        while (trim_end > start && (list[trim_end - 1] == (u8)' ' || list[trim_end - 1] == (u8)'\t')) {
+            trim_end -= 1;
+        }
+        if (trim_end <= start) {
+            error.clear();
+            error.push_str("empty sanitizer name in '");
+            error.push_str(list);
+            error.push_str("'; supported sanitizers are: address, leak");
+            return false;
+        }
+        String token = String.new();
+        token.push_bytes((u8*)list + start, trim_end - start);
+        bool ok = sanitizer_apply_token(config, token.to_str(), enable, error);
+        token.drop();
+        if (!ok) { return false; }
+        count += 1;
+        if (end >= len) { break; }
+        pos = end + 1;
+    }
+    if (count == 0) {
+        error.clear();
+        error.push_str("expected at least one sanitizer name (supported: address, leak)");
+        return false;
+    }
+    return true;
+}
+
+/// Resolves sanitizer options from an optional manifest default followed by
+/// parsed `sanitize` / `no-sanitize` occurrences in `cli.options`, preserving
+/// exact invocation order without interpreting values of other options (such
+/// as `--run-arg -fsanitize=...`) as compiler flags.
+bool sanitizer_parse_cli(str manifest_sanitize, CliMatches* cli,
+                         SanitizerConfig* config, String* error) {
+    if (strlen(manifest_sanitize) > 0) {
+        if (!sanitizer_parse_list(config, manifest_sanitize, true, error)) {
+            return false;
+        }
+    }
+    if (cli == (CliMatches*)0) { return true; }
+    i64 i = 0;
+    while (i < cli.options.len()) {
+        CliOptionValue* opt = cli.options.get_ptr(i);
+        if (opt.name.equals("sanitize")) {
+            if (!sanitizer_parse_list(config, opt.value.to_str(), true, error)) {
+                return false;
+            }
+        } else if (opt.name.equals("no-sanitize")) {
+            if (!sanitizer_parse_list(config, opt.value.to_str(), false, error)) {
+                return false;
+            }
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Parses all `-fsanitize` / `--sanitize` / `-fno-sanitize` / `--no-sanitize`
+/// flags from `arguments` in command-line order, so later flags override
+/// earlier ones (e.g. `-fsanitize=address -fno-sanitize=leak`).
+bool sanitizer_parse_arguments(Vec<String>* arguments, SanitizerConfig* config, String* error) {
+    i64 i = 1;
+    while (i < arguments.len()) {
+        String* arg = arguments.get_ptr(i);
+        if (arg.equals("--")) { break; }
+        if (arg.starts_with("-fsanitize=")) {
+            String value = arg.strip_prefix("-fsanitize=");
+            bool ok = sanitizer_parse_list(config, value.to_str(), true, error);
+            value.drop();
+            if (!ok) { return false; }
+            i += 1;
+            continue;
+        }
+        if (arg.starts_with("--sanitize=")) {
+            String value = arg.strip_prefix("--sanitize=");
+            bool ok = sanitizer_parse_list(config, value.to_str(), true, error);
+            value.drop();
+            if (!ok) { return false; }
+            i += 1;
+            continue;
+        }
+        if (arg.equals("-fsanitize") || arg.equals("--sanitize")) {
+            if (i + 1 >= arguments.len()) {
+                error.clear();
+                error.push_str("-fsanitize requires a value (supported: address, leak)");
+                return false;
+            }
+            if (!sanitizer_parse_list(config, arguments.get_ptr(i + 1).to_str(), true, error)) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        if (arg.starts_with("-fno-sanitize=")) {
+            String value = arg.strip_prefix("-fno-sanitize=");
+            bool ok = sanitizer_parse_list(config, value.to_str(), false, error);
+            value.drop();
+            if (!ok) { return false; }
+            i += 1;
+            continue;
+        }
+        if (arg.starts_with("--no-sanitize=")) {
+            String value = arg.strip_prefix("--no-sanitize=");
+            bool ok = sanitizer_parse_list(config, value.to_str(), false, error);
+            value.drop();
+            if (!ok) { return false; }
+            i += 1;
+            continue;
+        }
+        if (arg.equals("-fno-sanitize") || arg.equals("--no-sanitize")) {
+            if (i + 1 >= arguments.len()) {
+                error.clear();
+                error.push_str("-fno-sanitize requires a value (supported: address, leak)");
+                return false;
+            }
+            if (!sanitizer_parse_list(config, arguments.get_ptr(i + 1).to_str(), false, error)) {
+                return false;
+            }
+            i += 2;
+            continue;
+        }
+        i += 1;
+    }
+    return true;
+}
+
+/// Applies active sanitizer cfg keys (`sanitize.address`, `sanitize.leak`) to
+/// `cfg`, clearing any prior user-supplied values for those reserved keys first
+/// so cfg gating always matches the resolved `SanitizerConfig`.
+void sanitizer_apply_cfg(SanitizerConfig* config, CfgSet* cfg) {
+    cfg.remove("sanitize.address");
+    cfg.remove("sanitize.leak");
+    if (config.address) {
+        cfg.add("sanitize.address");
+    }
+    if (sanitizer_detect_leaks(config)) {
+        cfg.add("sanitize.leak");
+    }
+}
+
+/// Appends the sanitizer fingerprint to an object cache key so sanitized and
+/// unsanitized objects never collide.
+void sanitizer_append_cache_key(SanitizerConfig* config, String* key) {
+    key.push_str("|sanitize=");
+    if (config.address) { key.push_str("address,"); }
+    if (sanitizer_detect_leaks(config)) { key.push_str("leak"); }
+    if (!config.address && !sanitizer_detect_leaks(config)) { key.push_str("none"); }
+}
+
+/// Returns the clang/gcc linker flag (`-fsanitize=...`) for `config`, or "".
+String sanitizer_linker_flag(SanitizerConfig* config) {
+    String flag = String.new();
+    if (!sanitizer_any(config)) { return move flag; }
+    flag.push_str("-fsanitize=");
+    if (config.address) {
+        flag.push_str("address");
+    } else if (config.leak) {
+        flag.push_str("leak");
+    }
+    return move flag;
+}
+
+/// True when the `-`-separated component of `triple` starting at `start` is
+/// exactly `linux`.
+private bool sanitizer_component_is_linux(str triple, i64 len, i64 start) {
+    if (start <= 0 || start + 5 > len) { return false; }
+    str word = "linux";
+    i64 i = 0;
+    while (i < 5) {
+        if (triple[start + i] != word[i]) { return false; }
+        i += 1;
+    }
+    return start + 5 == len || triple[start + 5] == (u8)'-';
+}
+
+/// Returns the byte offset of the `linux` OS component of a target triple, or
+/// -1 when its OS is not Linux. Accepts `arch-vendor-linux[-env]` and
+/// `arch-linux[-env]`; a `linux` vendor or environment (for example
+/// `x86_64-unknown-freebsd-linux`) does not count.
+i64 sanitizer_triple_linux_start(str triple) {
+    i64 len = strlen(triple);
+    i64 first = -1;
+    i64 second = -1;
+    i64 i = 0;
+    while (i < len && second < 0) {
+        if (triple[i] == (u8)'-') {
+            if (first < 0) { first = i + 1; } else { second = i + 1; }
+        }
+        i += 1;
+    }
+    if (sanitizer_component_is_linux(triple, len, second)) { return second; }
+    if (sanitizer_component_is_linux(triple, len, first)) { return first; }
+    return -1;
+}
+
+/// Validates sanitizer compatibility with target, static linking, and leak-check.
+bool sanitizer_validate_build(SanitizerConfig* config, str target_triple,
+                              bool static_link, bool leak_check, String* error) {
+    if (!sanitizer_any(config)) { return true; }
+    if (static_link) {
+        error.clear();
+        error.push_str("-fsanitize cannot be combined with --static (the sanitizer runtime requires dynamic linking)");
+        return false;
+    }
+    if (leak_check) {
+        error.clear();
+        error.push_str("-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)");
+        return false;
+    }
+    if (strlen(target_triple) > 0) {
+        if (sanitizer_triple_linux_start(target_triple) < 0) {
+            error.clear();
+            error.push_str("-fsanitize is currently supported on Linux targets only (got target '");
+            error.push_str(target_triple);
+            error.push_str("')");
+            return false;
+        }
+    }
+    return true;
+}

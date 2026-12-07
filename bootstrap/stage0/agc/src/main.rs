@@ -6,8 +6,7 @@
 
 use std::{env, ffi::OsString};
 
-use agc::driver::{Cli, run};
-use clap::Parser;
+use agc::driver::{parse_cli, run};
 
 // The frontend clones and drops AST nodes at a high rate; glibc malloc spent
 // about a third of an -O0 build in malloc/free/consolidate.
@@ -29,7 +28,23 @@ fn normalize_argv_for_clap(argv: Vec<OsString>) -> Vec<OsString> {
     // Check if a command appears after leading options. The command is
     // rewritten into the hidden flag consumed by the existing Cli parser.
     if let Some(command_index) = command_index {
-        out.extend(argv[1..command_index].iter().cloned());
+        // Normalize leading option names only; copy their values verbatim so
+        // `--run-arg -fsanitize=x run ...` forwards `-fsanitize=x` unchanged.
+        // The value-skipping rule matches `find_command_index`.
+        let mut j = 1;
+        while j < command_index {
+            let leading = argv[j].to_str().unwrap_or("");
+            push_normalized_option(&mut out, &argv[j]);
+            let takes_value = command_scan_option_requires_value(leading)
+                || (command_scan_option_has_optional_value(leading)
+                    && command_scan_optional_value_is_present(&argv, j));
+            if takes_value && j + 1 < command_index {
+                out.push(argv[j + 1].clone());
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
         let cmd = argv[command_index].to_str().unwrap_or("");
         if cmd == "init" {
             i = command_index + 1;
@@ -113,6 +128,16 @@ fn normalize_argv_for_clap(argv: Vec<OsString>) -> Vec<OsString> {
             out.push(OsString::from("--g0"));
         } else if arg_str == "-nc" {
             out.push(OsString::from("--no-cache"));
+        } else if let Some(val) = arg_str.strip_prefix("-fsanitize=") {
+            out.push(OsString::from(format!("--sanitize={val}")));
+        } else if let Some(val) = arg_str.strip_prefix("-fno-sanitize=") {
+            out.push(OsString::from(format!("--no-sanitize={val}")));
+        } else if arg_str == "-fsanitize" {
+            out.push(OsString::from("--sanitize"));
+            pending_option_value = true;
+        } else if arg_str == "-fno-sanitize" {
+            out.push(OsString::from("--no-sanitize"));
+            pending_option_value = true;
         } else if is_run && run_option_requires_value(arg_str) {
             out.push(arg.clone());
             pending_option_value = true;
@@ -186,6 +211,10 @@ fn command_scan_option_requires_value(arg: &str) -> bool {
             | "--target"
             | "--sysroot"
             | "--cfg"
+            | "--sanitize"
+            | "-fsanitize"
+            | "--no-sanitize"
+            | "-fno-sanitize"
             | "--cache-dir"
             | "-j"
             | "--jobs"
@@ -222,6 +251,10 @@ fn run_option_requires_value(arg: &str) -> bool {
             | "--target"
             | "--sysroot"
             | "--cfg"
+            | "--sanitize"
+            | "-fsanitize"
+            | "--no-sanitize"
+            | "-fno-sanitize"
             | "--cache-dir"
             | "-j"
             | "--jobs"
@@ -234,8 +267,51 @@ fn run_option_has_optional_value(arg: &str) -> bool {
     matches!(arg, "-O" | "--bin" | "--lib")
 }
 
+fn push_normalized_option(out: &mut Vec<OsString>, arg: &OsString) {
+    let arg_str = arg.to_str().unwrap_or("");
+    if let Some(val) = arg_str.strip_prefix("-fsanitize=") {
+        out.push(OsString::from(format!("--sanitize={val}")));
+    } else if let Some(val) = arg_str.strip_prefix("-fno-sanitize=") {
+        out.push(OsString::from(format!("--no-sanitize={val}")));
+    } else if arg_str == "-fsanitize" {
+        out.push(OsString::from("--sanitize"));
+    } else if arg_str == "-fno-sanitize" {
+        out.push(OsString::from("--no-sanitize"));
+    } else if arg_str == "-g0" {
+        out.push(OsString::from("--g0"));
+    } else if arg_str == "-nc" {
+        out.push(OsString::from("--no-cache"));
+    } else {
+        out.push(arg.clone());
+    }
+}
+
 fn main() {
     let argv = normalize_argv_for_clap(env::args_os().collect());
-    let cli = Cli::parse_from(argv);
+    let cli = parse_cli(argv);
     run(cli);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn normalized(args: &[&str]) -> Vec<String> {
+        normalize_argv_for_clap(args.iter().map(OsString::from).collect())
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn leading_option_values_are_not_rewritten() {
+        assert_eq!(
+            normalized(&["agc", "--run-arg", "-fsanitize=example", "run", "main.ag"]),
+            ["agc", "--run-arg", "-fsanitize=example", "--run", "main.ag"]
+        );
+        assert_eq!(
+            normalized(&["agc", "-fsanitize=address", "run", "main.ag"]),
+            ["agc", "--sanitize=address", "--run", "main.ag"]
+        );
+    }
 }

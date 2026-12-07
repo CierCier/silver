@@ -1,0 +1,1480 @@
+// Static memory-safety sanitizer checks for the stage1 frontend and LSP.
+//
+// Runs on lowered, type-checked bodies (`AstPool`) to catch statically
+// provable memory bugs before execution, emitting source-pinpointed
+// diagnostics with review context and Silver-idiomatic fix suggestions:
+//   1. Constant out-of-bounds indexing on fixed arrays
+//   2. Definite null-pointer dereference / field / index
+//   3. Definite use-after-free of a freed raw pointer
+//   4. Definite double-free of a raw pointer
+//   5. Returning the address of a stack local through a raw pointer
+//   6. Direct heap allocation leak in function scope (including overwrites & early returns)
+import std.mem.vec;
+import std.string;
+import frontend.ast;
+import frontend.ast_expr;
+import frontend.cfg;
+import frontend.diagnostics;
+import frontend.lexer;
+import frontend.symbols;
+import frontend.types;
+
+/// Static pointer-lifetime state tracked per local variable inside a function.
+enum SanPtrState {
+    Unknown;
+    Null;
+    HeapLive;
+    Freed;
+    StackAddr;
+    Escaped;
+}
+
+/// Per-local static sanitizer record.
+struct SanLocal {
+    u32 name_id;
+    Span decl_span;
+    SanPtrState state;
+    Span alloc_span;
+    Span free_span;
+    u32 origin_name_id;
+    Span origin_span;
+    bool is_param;
+    bool is_static;
+}
+
+/// Function-scoped static sanitizer analysis context.
+struct SanCheckCtx {
+    AstPool* pool;
+    TypeTable* types;
+    SymbolTable* symbols;
+    DiagnosticBag* diagnostics;
+    u32 expected_return;
+    bool check_leaks;
+    bool terminated;
+    Vec<SanLocal> locals;
+    /// Pending `defer` statements, innermost last.
+    Vec<u32> defers;
+    /// `locals.len()` when each entry of `defers` was registered.
+    Vec<i64> defer_scope_lens;
+    /// Allocation sites already reported as leaked. Kept outside the per-local
+    /// state so branch joins and snapshots cannot move a warning onto a
+    /// different allocation stored in the same local.
+    Vec<Span> warned_allocs;
+    /// Locals in `[hidden_from, hidden_to)` are invisible to name lookup while
+    /// a deferred statement runs: they were declared after the defer and may
+    /// shadow the names it captured.
+    i64 hidden_from;
+    i64 hidden_to;
+    /// `locals.len()` and `defers.len()` at entry to the innermost loop, or -1
+    /// outside loops; `break` and `continue` leave the scopes above them.
+    i64 loop_locals_base;
+    i64 loop_defers_base;
+    /// True once the innermost loop's body reaches a `continue`, which runs the
+    /// `for` step; `break` and `return` skip it.
+    bool loop_continued;
+}
+
+/// Parses a signed integer literal string (decimal or 0x/0b/0o with `_`).
+bool san_parse_int_text(str text, i64* out) {
+    i64 len = strlen(text);
+    if (len == 0) { return false; }
+    i64 base = 10;
+    i64 pos = 0;
+    if (len >= 2 && text[0] == (u8)'0') {
+        if (text[1] == (u8)'x' || text[1] == (u8)'X') { base = 16; pos = 2; }
+        else if (text[1] == (u8)'b' || text[1] == (u8)'B') { base = 2; pos = 2; }
+        else if (text[1] == (u8)'o' || text[1] == (u8)'O') { base = 8; pos = 2; }
+    }
+    if (pos >= len) { return false; }
+    i64 value = 0;
+    bool saw_digit = false;
+    while (pos < len) {
+        u8 ch = (u8)text[pos];
+        if (ch == (u8)'_') { pos += 1; continue; }
+        i64 digit = -1;
+        if (ch >= (u8)'0' && ch <= (u8)'9') { digit = (i64)(ch - (u8)'0'); }
+        else if (ch >= (u8)'a' && ch <= (u8)'f') { digit = 10 + (i64)(ch - (u8)'a'); }
+        else if (ch >= (u8)'A' && ch <= (u8)'F') { digit = 10 + (i64)(ch - (u8)'A'); }
+        else { return false; }
+        if (digit >= base) { return false; }
+        if (value > (9223372036854775807 - digit) / base) { return false; }
+        value = value * base + digit;
+        saw_digit = true;
+        pos += 1;
+    }
+    if (!saw_digit) { return false; }
+    *out = value;
+    return true;
+}
+
+/// Applies Silver integer cast truncation / sign-extension to `value` for `target`.
+/// Returns false when the result cannot be represented faithfully in `i64`.
+bool san_eval_int_cast(u32 target, i64 value, i64* out) {
+    if (target == TYPE_I8) { *out = (i64)(i8)value; return true; }
+    if (target == TYPE_I16) { *out = (i64)(i16)value; return true; }
+    if (target == TYPE_I32) { *out = (i64)(i32)value; return true; }
+    if (target == TYPE_I64) { *out = value; return true; }
+    if (target == TYPE_U8) { *out = (i64)(u8)value; return true; }
+    if (target == TYPE_U16) { *out = (i64)(u16)value; return true; }
+    if (target == TYPE_U32) { *out = (i64)(u32)value; return true; }
+    if (target == TYPE_U64) {
+        if (value < 0) { return false; }
+        *out = value;
+        return true;
+    }
+    return false;
+}
+
+/// Extracts a compile-time constant i64 from `expr_id` (literals, unary `-`,
+/// integer casts with exact truncation/sign-extension). Returns false for
+/// non-constant expressions.
+bool san_const_int(SanCheckCtx* ctx, u32 expr_id, i64* out) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Literal) {
+        if (!type_is_integer(expr.inferred_type)) { return false; }
+        return san_parse_int_text(ctx.symbols.names.get(expr.inner0), out);
+    }
+    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus) {
+        i64 inner = 0;
+        if (!san_const_int(ctx, expr.inner0, &inner)) { return false; }
+        *out = 0 - inner;
+        return true;
+    }
+    if (expr.kind == ExprKind.Cast) {
+        u32 target = ctx.types.resolve_subst(expr.inferred_type);
+        if (!type_is_integer(target)) { return false; }
+        i64 inner = 0;
+        if (!san_const_int(ctx, expr.inner0, &inner)) { return false; }
+        return san_eval_int_cast(target, inner, out);
+    }
+    return false;
+}
+
+/// Extracts a compile-time boolean literal (`true` / `false`), if any.
+bool san_const_bool(SanCheckCtx* ctx, u32 expr_id, bool* out) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Literal && expr.inferred_type == TYPE_BOOL) {
+        str text = ctx.symbols.names.get(expr.inner0);
+        if (strcmp(text, "true") == 0) { *out = true; return true; }
+        if (strcmp(text, "false") == 0) { *out = false; return true; }
+    }
+    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Not) {
+        bool inner = false;
+        if (san_const_bool(ctx, expr.inner0, &inner)) {
+            *out = !inner;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// True when `type_id` resolves to a raw pointer type (`T*`).
+bool san_type_is_pointer(SanCheckCtx* ctx, u32 type_id) {
+    u32 resolved = ctx.types.resolve_subst(type_id);
+    return resolved != TYPE_UNKNOWN && (i64)resolved < ctx.types.types.len()
+        && ctx.types.get(resolved).kind == TypeKind.Pointer;
+}
+
+/// True when `expr_id` is a literal null pointer cast `(T*)0`.
+bool san_is_null_literal(SanCheckCtx* ctx, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind != ExprKind.Cast) { return false; }
+    if (!san_type_is_pointer(ctx, expr.inferred_type)) { return false; }
+    i64 val = 1;
+    return san_const_int(ctx, expr.inner0, &val) && val == 0;
+}
+
+/// Finds the latest `SanLocal` matching `name_id`, or -1.
+i64 san_find_local(SanCheckCtx* ctx, u32 name_id) {
+    i64 i = ctx.locals.len() - 1;
+    while (i >= 0) {
+        if (i >= ctx.hidden_from && i < ctx.hidden_to) {
+            i = ctx.hidden_from - 1;
+            continue;
+        }
+        if (ctx.locals.get_ptr(i).name_id == name_id) { return i; }
+        i -= 1;
+    }
+    return -1;
+}
+
+/// The site reported for a leaked local: its allocation, else its declaration.
+Span san_alloc_site(SanLocal* loc) {
+    return loc.alloc_span.is_synthetic() ? loc.decl_span : loc.alloc_span;
+}
+
+/// True when the allocation at `site` was already reported as leaked.
+bool san_alloc_warned(SanCheckCtx* ctx, Span site) {
+    i64 i = 0;
+    while (i < ctx.warned_allocs.len()) {
+        Span w = ctx.warned_allocs.get(i);
+        if (w.file == site.file && w.start == site.start && w.end == site.end) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
+/// Drops pending defers registered after the first `len` entries.
+void san_truncate_defers(SanCheckCtx* ctx, i64 len) {
+    while (ctx.defers.len() > len) {
+        ctx.defers.pop();
+        ctx.defer_scope_lens.pop();
+    }
+}
+
+/// Adds a local declaration record.
+void san_declare_local(SanCheckCtx* ctx, u32 name_id, Span decl_span,
+                       bool is_param, bool is_static) {
+    SanLocal loc;
+    loc.name_id = name_id;
+    loc.decl_span = decl_span;
+    loc.state = SanPtrState.Unknown;
+    loc.alloc_span = Span.synthetic();
+    loc.free_span = Span.synthetic();
+    loc.origin_name_id = 0;
+    loc.origin_span = Span.synthetic();
+    loc.is_param = is_param;
+    loc.is_static = is_static;
+    ctx.locals.push(loc);
+}
+
+/// Returns the base variable `name_id` if `expr_id` is a `Var` (unwrapping casts),
+/// or 0 otherwise.
+u32 san_expr_var_name(SanCheckCtx* ctx, u32 expr_id) {
+    if (expr_id == 0) { return 0; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Var) { return expr.aux; }
+    if (expr.kind == ExprKind.Cast) { return san_expr_var_name(ctx, expr.inner0); }
+    return 0;
+}
+
+/// True when `name` is a known heap-allocation function name.
+bool san_is_alloc_callee(str name) {
+    return strcmp(name, "alloc") == 0 || strcmp(name, "alloc_n") == 0
+        || strcmp(name, "alloc_array") == 0 || strcmp(name, "alloc_uninit_n") == 0
+        || strcmp(name, "try_alloc") == 0 || strcmp(name, "try_alloc_n") == 0
+        || strcmp(name, "malloc") == 0 || strcmp(name, "calloc") == 0
+        || strcmp(name, "silver_rt_alloc") == 0 || strcmp(name, "silver_rt_alloc_zeroed") == 0;
+}
+
+/// True when `name` is a known heap-free function name.
+bool san_is_free_callee(str name) {
+    return strcmp(name, "free") == 0 || strcmp(name, "mem_free_impl") == 0
+        || strcmp(name, "silver_rt_dealloc") == 0;
+}
+
+/// Returns the resolved top-level function name for a direct `Call`, or `""`
+/// when the callee is a shadowed local/parameter callable or non-function symbol.
+str san_call_function_name(SanCheckCtx* ctx, AstExpr* call_expr) {
+    if (call_expr.inner0 == 0) { return ""; }
+    AstExpr* callee = ctx.pool.get_expr(call_expr.inner0);
+    if (callee.kind != ExprKind.Var) { return ""; }
+    if (san_find_local(ctx, callee.aux) >= 0) { return ""; }
+    i64 sym_idx = ctx.symbols.find_by_name_id(callee.aux);
+    if (sym_idx < 0 || ctx.symbols.get(sym_idx).kind != SymbolKind.Function) {
+        return "";
+    }
+    return ctx.symbols.names.get(callee.aux);
+}
+
+/// True when `call_expr` resolves to a known heap-allocation function returning a pointer.
+bool san_is_alloc_call(SanCheckCtx* ctx, AstExpr* call_expr) {
+    str name = san_call_function_name(ctx, call_expr);
+    if (!san_is_alloc_callee(name)) { return false; }
+    return san_type_is_pointer(ctx, call_expr.inferred_type);
+}
+
+/// True when `call_expr` resolves to a known heap-release function with matching
+/// arity, void return, and pointer first argument.
+bool san_is_free_call(SanCheckCtx* ctx, AstExpr* call_expr) {
+    str name = san_call_function_name(ctx, call_expr);
+    if (!san_is_free_callee(name)) { return false; }
+    bool arity_ok = strcmp(name, "silver_rt_dealloc") == 0
+        ? call_expr.aux == (u32)3
+        : call_expr.aux == (u32)1;
+    if (!arity_ok || (i64)call_expr.inner1 >= ctx.pool.args.len()) { return false; }
+    u32 ret_ty = ctx.types.resolve_subst(call_expr.inferred_type);
+    if (ret_ty != TYPE_VOID && ret_ty != TYPE_UNKNOWN) { return false; }
+    u32 arg0 = ctx.pool.args.get((i64)call_expr.inner1);
+    return san_type_is_pointer(ctx, ctx.pool.get_expr(arg0).inferred_type);
+}
+
+/// True when `expr_id` is `&local` or `(T*)&local` referencing stack storage
+/// (not a parameter, static local, global, or heap pointee); writes the local's
+/// name_id and decl span (or 0 / synthetic when merged across multiple locals).
+bool san_extract_stack_addr(SanCheckCtx* ctx, u32 expr_id, u32* out_name, Span* out_span) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Cast) {
+        return san_extract_stack_addr(ctx, expr.inner0, out_name, out_span);
+    }
+    if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.BitwiseAnd) {
+        u32 inner_id = expr.inner0;
+        while (inner_id != 0) {
+            AstExpr* target = ctx.pool.get_expr(inner_id);
+            if (target.kind == ExprKind.Var) {
+                i64 idx = san_find_local(ctx, target.aux);
+                if (idx >= 0) {
+                    SanLocal* loc = ctx.locals.get_ptr(idx);
+                    if (!loc.is_param && !loc.is_static) {
+                        *out_name = target.aux;
+                        *out_span = loc.decl_span;
+                        return true;
+                    }
+                }
+                return false;
+            }
+            if (target.kind == ExprKind.Field || target.kind == ExprKind.Index) {
+                u32 base_ty = ctx.types.resolve_subst(ctx.pool.get_expr(target.inner0).inferred_type);
+                if (base_ty != TYPE_UNKNOWN && (i64)base_ty < ctx.types.types.len()) {
+                    TypeKind bk = ctx.types.get(base_ty).kind;
+                    if (bk == TypeKind.Pointer || bk == TypeKind.Reference || bk == TypeKind.Slice) {
+                        // Projection through a pointer/reference addresses the pointee,
+                        // not the local pointer slot itself: only stack-derived when the
+                        // pointer itself is known to hold a stack address.
+                        u32 base_var = san_expr_var_name(ctx, target.inner0);
+                        if (base_var != 0) {
+                            i64 bidx = san_find_local(ctx, base_var);
+                            if (bidx >= 0 && ctx.locals.get_ptr(bidx).state == SanPtrState.StackAddr) {
+                                *out_name = ctx.locals.get_ptr(bidx).origin_name_id;
+                                *out_span = ctx.locals.get_ptr(bidx).origin_span;
+                                return true;
+                            }
+                        }
+                        return false;
+                    }
+                }
+                inner_id = target.inner0;
+                continue;
+            }
+            break;
+        }
+    }
+    return false;
+}
+
+/// Marks a `HeapLive` pointer whose address is taken via `&p`, `&p.field`, or
+/// `&p[i]`. Taking `&p` itself lets the holder overwrite `p`, so a known
+/// `Null`, `Freed`, or `StackAddr` fact about `p` is dropped too.
+void san_mark_escaped_addr_base(SanCheckCtx* ctx, u32 expr_id) {
+    u32 cur = expr_id;
+    while (cur != 0) {
+        AstExpr* e = ctx.pool.get_expr(cur);
+        if (e.kind == ExprKind.Var || e.kind == ExprKind.Move) {
+            i64 idx = san_find_local(ctx, e.aux);
+            if (idx >= 0) {
+                SanLocal* local = ctx.locals.get_ptr(idx);
+                if (local.state == SanPtrState.HeapLive) {
+                    local.state = SanPtrState.Escaped;
+                } else if (cur == expr_id && (local.state == SanPtrState.Null
+                    || local.state == SanPtrState.Freed || local.state == SanPtrState.StackAddr)) {
+                    local.state = SanPtrState.Unknown;
+                }
+            }
+            return;
+        }
+        if (e.kind == ExprKind.Field || e.kind == ExprKind.Index
+            || e.kind == ExprKind.Cast
+            || (e.kind == ExprKind.Unary && e.aux == (u32)TokenKind.Star)) {
+            cur = e.inner0;
+            continue;
+        }
+        return;
+    }
+}
+
+/// Marks any `HeapLive` local whose pointer value crosses a boundary in `expr_id`
+/// as `Escaped`. Reading a pointee value (`*p`, `p.field`, `p[i]`) does not
+/// escape the pointer itself.
+void san_mark_escaped_expr(SanCheckCtx* ctx, u32 expr_id) {
+    if (expr_id == 0) { return; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    ExprKind kind = expr.kind;
+    u32 inner0 = expr.inner0;
+    u32 inner1 = expr.inner1;
+    u32 aux = expr.aux;
+    if (kind == ExprKind.Var || kind == ExprKind.Move) {
+        i64 idx = san_find_local(ctx, aux);
+        if (idx >= 0 && ctx.locals.get_ptr(idx).state == SanPtrState.HeapLive) {
+            ctx.locals.get_ptr(idx).state = SanPtrState.Escaped;
+        }
+        return;
+    }
+    if (kind == ExprKind.Unary) {
+        if (aux == (u32)TokenKind.BitwiseAnd) {
+            san_mark_escaped_addr_base(ctx, inner0);
+        }
+        // Dereferencing (`*p`) or scalar unary ops (`-`, `!`, `~`) do not
+        // transfer ownership of the pointer `p`.
+        return;
+    }
+    if (kind == ExprKind.Cast || kind == ExprKind.Launch || kind == ExprKind.Wait) {
+        san_mark_escaped_expr(ctx, inner0);
+        return;
+    }
+    if (kind == ExprKind.Binary) {
+        // Pointer arithmetic (`p + n`, `p - n`) produces a derived pointer;
+        // comparisons and boolean ops do not escape pointer ownership.
+        if (aux == (u32)TokenKind.Plus || aux == (u32)TokenKind.Minus) {
+            san_mark_escaped_expr(ctx, inner0);
+            san_mark_escaped_expr(ctx, inner1);
+        }
+        return;
+    }
+    if (kind == ExprKind.UnwrapOr) {
+        san_mark_escaped_expr(ctx, inner0);
+        san_mark_escaped_expr(ctx, inner1);
+        return;
+    }
+    if (kind == ExprKind.Slice) {
+        san_mark_escaped_expr(ctx, inner0);
+        return;
+    }
+    if (kind == ExprKind.Ternary) {
+        san_mark_escaped_expr(ctx, inner1);
+        san_mark_escaped_expr(ctx, aux);
+        return;
+    }
+    if (kind == ExprKind.Block) {
+        san_mark_escaped_expr(ctx, aux);
+        return;
+    }
+    if (kind == ExprKind.Match) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i < ctx.pool.arms.len()) {
+            MatchArm arm = ctx.pool.arms.get((i64)inner1 + i);
+            san_mark_escaped_expr(ctx, arm.value_id);
+            i += 1;
+        }
+        return;
+    }
+    if (kind == ExprKind.Call) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i < ctx.pool.args.len()) {
+            san_mark_escaped_expr(ctx, ctx.pool.args.get((i64)inner1 + i));
+            i += 1;
+        }
+        return;
+    }
+    if (kind == ExprKind.MethodCall || kind == ExprKind.ArrayLit) {
+        if (kind == ExprKind.MethodCall) { san_mark_escaped_expr(ctx, inner0); }
+        if ((i64)inner1 < ctx.pool.args.len()) {
+            i64 count = (i64)ctx.pool.args.get((i64)inner1);
+            i64 i = 0;
+            while (i < count && (i64)inner1 + 1 + i < ctx.pool.args.len()) {
+                san_mark_escaped_expr(ctx, ctx.pool.args.get((i64)inner1 + 1 + i));
+                i += 1;
+            }
+        }
+        return;
+    }
+    if (kind == ExprKind.StructLit) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i * 2 + 1 < ctx.pool.args.len()) {
+            san_mark_escaped_expr(ctx, ctx.pool.args.get((i64)inner1 + i * 2 + 1));
+            i += 1;
+        }
+    }
+}
+
+/// Snapshots the full local table for branch/match/ternary analysis.
+Vec<SanLocal> san_snapshot_locals(SanCheckCtx* ctx) {
+    Vec<SanLocal> snap = Vec<SanLocal>.with_capacity(ctx.locals.len());
+    i64 i = 0;
+    while (i < ctx.locals.len()) {
+        snap.push(ctx.locals.get(i));
+        i += 1;
+    }
+    return move snap;
+}
+
+/// Restores `ctx.locals` to `snap`.
+void san_restore_locals(SanCheckCtx* ctx, Vec<SanLocal>* snap) {
+    i64 i = 0;
+    while (i < snap.len() && i < ctx.locals.len()) {
+        ctx.locals.set(i, snap.get(i));
+        i += 1;
+    }
+}
+
+/// Copies `src` into `ctx.locals[0..limit]` (for adopting one surviving branch).
+void san_adopt_locals(SanCheckCtx* ctx, Vec<SanLocal>* src, i64 limit) {
+    i64 i = 0;
+    while (i < limit && i < src.len() && i < ctx.locals.len()) {
+        ctx.locals.set(i, src.get(i));
+        i += 1;
+    }
+}
+
+/// Joins two per-local states `a` and `b` conservatively into `*dst`.
+void san_join_one_local(SanLocal* dst, SanLocal* a, SanLocal* b) {
+    if (a.state == b.state) {
+        dst.state = a.state;
+        if (a.state == SanPtrState.StackAddr) {
+            if (a.origin_name_id != 0 && a.origin_name_id == b.origin_name_id) {
+                dst.origin_name_id = a.origin_name_id;
+                dst.origin_span = a.origin_span;
+            } else {
+                // Branches point to different stack locals: keep StackAddr
+                // without attributing a single local name.
+                dst.origin_name_id = 0;
+                dst.origin_span = Span.synthetic();
+            }
+        } else if (a.state == SanPtrState.Freed) {
+            dst.free_span = !a.free_span.is_synthetic() ? a.free_span : b.free_span;
+        } else if (a.state == SanPtrState.HeapLive) {
+            dst.alloc_span = !a.alloc_span.is_synthetic() ? a.alloc_span : b.alloc_span;
+        }
+        return;
+    }
+    if (a.state == SanPtrState.Escaped || b.state == SanPtrState.Escaped
+        || a.state == SanPtrState.Freed || b.state == SanPtrState.Freed) {
+        // Freed or escaped on one branch: do not report as definitely freed
+        // or definitely leaked after the join.
+        dst.state = SanPtrState.Escaped;
+        dst.origin_name_id = 0;
+        dst.origin_span = Span.synthetic();
+        return;
+    }
+    dst.state = SanPtrState.Unknown;
+    dst.origin_name_id = 0;
+    dst.origin_span = Span.synthetic();
+}
+
+/// Joins two branch snapshots `a` and `b` into `ctx.locals[0..limit]`.
+void san_join_locals(SanCheckCtx* ctx, Vec<SanLocal>* a, Vec<SanLocal>* b, i64 limit) {
+    i64 i = 0;
+    while (i < limit && i < a.len() && i < b.len() && i < ctx.locals.len()) {
+        SanLocal la = a.get(i);
+        SanLocal lb = b.get(i);
+        SanLocal* dst = ctx.locals.get_ptr(i);
+        san_join_one_local(dst, &la, &lb);
+        // A join keeps one allocation per local. Keep one not yet reported, so
+        // a leak reported on one branch cannot hide the other branch's leak.
+        if (dst.state == SanPtrState.HeapLive && san_alloc_warned(ctx, san_alloc_site(dst))) {
+            if (!lb.alloc_span.is_synthetic() && !san_alloc_warned(ctx, lb.alloc_span)) {
+                dst.alloc_span = lb.alloc_span;
+            } else if (!la.alloc_span.is_synthetic() && !san_alloc_warned(ctx, la.alloc_span)) {
+                dst.alloc_span = la.alloc_span;
+            }
+        }
+        i += 1;
+    }
+}
+
+/// Applies null-comparison guards from `cond_id` assuming `cond_id` evaluated to
+/// `branch_true`. Returns false when the branch is statically unreachable (e.g.
+/// `p != (T*)0` when `p` is known null).
+bool san_apply_condition_guard(SanCheckCtx* ctx, u32 cond_id, bool branch_true) {
+    if (cond_id == 0) { return true; }
+    bool const_val = false;
+    if (san_const_bool(ctx, cond_id, &const_val)) {
+        return const_val == branch_true;
+    }
+    AstExpr* cond = ctx.pool.get_expr(cond_id);
+    if (cond.kind == ExprKind.Unary && cond.aux == (u32)TokenKind.Not) {
+        return san_apply_condition_guard(ctx, cond.inner0, !branch_true);
+    }
+    if (cond.kind == ExprKind.Binary) {
+        if (cond.aux == (u32)TokenKind.And) {
+            if (branch_true) {
+                if (!san_apply_condition_guard(ctx, cond.inner0, true)) { return false; }
+                return san_apply_condition_guard(ctx, cond.inner1, true);
+            }
+            return true;
+        }
+        if (cond.aux == (u32)TokenKind.Or) {
+            if (!branch_true) {
+                if (!san_apply_condition_guard(ctx, cond.inner0, false)) { return false; }
+                return san_apply_condition_guard(ctx, cond.inner1, false);
+            }
+            return true;
+        }
+        if (cond.aux == (u32)TokenKind.NotEqual || cond.aux == (u32)TokenKind.Equal) {
+            u32 checked_var = 0;
+            if (san_is_null_literal(ctx, cond.inner1)) { checked_var = san_expr_var_name(ctx, cond.inner0); }
+            else if (san_is_null_literal(ctx, cond.inner0)) { checked_var = san_expr_var_name(ctx, cond.inner1); }
+            if (checked_var != 0) {
+                i64 idx = san_find_local(ctx, checked_var);
+                if (idx >= 0) {
+                    bool means_non_null = (cond.aux == (u32)TokenKind.NotEqual) == branch_true;
+                    SanLocal* loc = ctx.locals.get_ptr(idx);
+                    if (means_non_null) {
+                        if (loc.state == SanPtrState.Null) { return false; }
+                    } else {
+                        if (loc.state == SanPtrState.StackAddr) { return false; }
+                        loc.state = SanPtrState.Null;
+                    }
+                }
+            }
+        }
+    }
+    return true;
+}
+
+/// Returns 1 when the pointer `expr_id` is known non-null (a stack address),
+/// 0 when it is known null, and -1 otherwise. Heap results stay unknown
+/// because fallible allocators return null on failure.
+i64 san_ptr_presence(SanCheckCtx* ctx, u32 expr_id) {
+    if (expr_id == 0 || !san_type_is_pointer(ctx, ctx.pool.get_expr(expr_id).inferred_type)) {
+        return -1;
+    }
+    if (san_is_null_literal(ctx, expr_id)) { return 0; }
+    u32 stack_name = 0;
+    Span stack_span = Span.synthetic();
+    if (san_extract_stack_addr(ctx, expr_id, &stack_name, &stack_span)) { return 1; }
+    u32 name_id = san_expr_var_name(ctx, expr_id);
+    if (name_id == 0) { return -1; }
+    i64 idx = san_find_local(ctx, name_id);
+    if (idx < 0) { return -1; }
+    SanPtrState state = ctx.locals.get_ptr(idx).state;
+    if (state == SanPtrState.Null) { return 0; }
+    if (state == SanPtrState.StackAddr) { return 1; }
+    return -1;
+}
+
+/// Checks a pointer dereference, field access, or index on `ptr_expr_id` for
+/// definite null-deref or use-after-free.
+void san_check_ptr_access(SanCheckCtx* ctx, u32 ptr_expr_id, Span access_span) {
+    if (ptr_expr_id == 0 || access_span.is_synthetic()) { return; }
+    if (san_is_null_literal(ctx, ptr_expr_id)) {
+        String msg = String.from_str("sanitizer[null-deref]: dereferencing a literal null pointer");
+        String note = String.from_str("review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`");
+        ctx.diagnostics.warning_with_note(access_span, move msg, access_span, move note);
+        return;
+    }
+    u32 name_id = san_expr_var_name(ctx, ptr_expr_id);
+    if (name_id == 0) { return; }
+    i64 idx = san_find_local(ctx, name_id);
+    if (idx < 0) { return; }
+    SanLocal* loc = ctx.locals.get_ptr(idx);
+    str name = ctx.symbols.names.get(name_id);
+    if (loc.state == SanPtrState.Null) {
+        String msg = @format("sanitizer[null-deref]: dereferencing null raw pointer '{}'", name);
+        String note = @format("review: '{}' is null here and will trap with SEGV; fix: guard with `if ({} != (T*)0)` or assign a valid allocation first", name, name);
+        ctx.diagnostics.warning_with_note(access_span, move msg, loc.decl_span, move note);
+    } else if (loc.state == SanPtrState.Freed) {
+        String msg = @format("sanitizer[use-after-free]: use of raw pointer '{}' after it was freed", name);
+        String note = @format("previously freed here; fix: stop using '{}' after `free({})`, set `{} = (T*)0;`, or manage ownership with `Box<T>` / `Vec<T>`", name, name, name);
+        Span note_span = loc.free_span.is_synthetic() ? access_span : loc.free_span;
+        ctx.diagnostics.warning_with_note(access_span, move msg, note_span, move note);
+    }
+}
+
+/// Checks unfreed `HeapLive` locals at indices `>= start_idx` when leaving a
+/// scope or taking an early return.
+void san_check_leaks_from(SanCheckCtx* ctx, i64 start_idx, Span exit_span) {
+    if (!ctx.check_leaks) { return; }
+    i64 li = start_idx;
+    while (li < ctx.locals.len()) {
+        SanLocal* loc = ctx.locals.get_ptr(li);
+        Span site = san_alloc_site(loc);
+        if (!loc.is_param && loc.state == SanPtrState.HeapLive && !san_alloc_warned(ctx, site)) {
+            ctx.warned_allocs.push(site);
+            str vname = ctx.symbols.names.get(loc.name_id);
+            String msg = @format("sanitizer[leak]: heap allocation '{}' is never freed or returned", vname);
+            String note = @format("review: memory allocated here leaks when '{}' leaves scope; fix: add `defer free({});` or wrap in `Box<T>`",
+                vname, vname);
+            Span note_span = exit_span.is_synthetic() ? site : exit_span;
+            ctx.diagnostics.warning_with_note(site, move msg, note_span, move note);
+        }
+        li += 1;
+    }
+}
+
+/// Applies a deferred statement at scope exit in execution order. When
+/// `is_conditional` is true, marks `HeapLive` targets of `free(...)` as
+/// `Escaped` without reporting a definite double-free.
+void san_apply_defer_stmt(SanCheckCtx* ctx, u32 stmt_id, bool is_conditional) {
+    if (stmt_id == 0) { return; }
+    AstStmt* stmt = ctx.pool.get_stmt(stmt_id);
+    StmtKind kind = stmt.kind;
+    u32 inner0 = stmt.inner0;
+    u32 inner1 = stmt.inner1;
+    u32 aux = stmt.aux;
+    if (kind == StmtKind.Expr) {
+        AstExpr* e = ctx.pool.get_expr(inner0);
+        if (e.kind == ExprKind.Call && san_is_free_call(ctx, e)) {
+            if (!is_conditional) {
+                san_check_expr(ctx, inner0);
+            } else {
+                u32 arg0 = ctx.pool.args.get((i64)e.inner1);
+                u32 var_name = san_expr_var_name(ctx, arg0);
+                if (var_name != 0) {
+                    i64 idx = san_find_local(ctx, var_name);
+                    if (idx >= 0 && ctx.locals.get_ptr(idx).state == SanPtrState.HeapLive) {
+                        ctx.locals.get_ptr(idx).state = SanPtrState.Escaped;
+                    }
+                }
+            }
+            return;
+        }
+        san_mark_escaped_expr(ctx, inner0);
+        return;
+    }
+    if (kind == StmtKind.Block) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner0 + i < ctx.pool.block_stmts.len()) {
+            san_apply_defer_stmt(ctx, ctx.pool.block_stmts.get((i64)inner0 + i), is_conditional);
+            i += 1;
+        }
+        return;
+    }
+    if (kind == StmtKind.If) {
+        bool const_cond = false;
+        if (san_const_bool(ctx, inner0, &const_cond)) {
+            if (const_cond) {
+                san_apply_defer_stmt(ctx, inner1, is_conditional);
+            } else if (aux != 0) {
+                san_apply_defer_stmt(ctx, aux, is_conditional);
+            }
+            return;
+        }
+        i64 saved_len = ctx.locals.len();
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+        bool then_reach = san_apply_condition_guard(ctx, inner0, true);
+        if (then_reach) {
+            san_apply_defer_stmt(ctx, inner1, aux == 0 || is_conditional);
+        }
+        Vec<SanLocal> then_s = san_snapshot_locals(ctx);
+        san_restore_locals(ctx, &before);
+        bool else_reach = san_apply_condition_guard(ctx, inner0, false);
+        if (else_reach && aux != 0) {
+            san_apply_defer_stmt(ctx, aux, is_conditional);
+        }
+        Vec<SanLocal> else_s = san_snapshot_locals(ctx);
+        if (then_reach && else_reach) {
+            san_join_locals(ctx, &then_s, &else_s, saved_len);
+        } else if (then_reach) {
+            san_adopt_locals(ctx, &then_s, saved_len);
+        } else if (else_reach) {
+            san_adopt_locals(ctx, &else_s, saved_len);
+        } else {
+            san_restore_locals(ctx, &before);
+        }
+        before.drop();
+        then_s.drop();
+        else_s.drop();
+    }
+}
+
+/// Runs deferred statements down to `target_defer_len` in LIFO execution order.
+/// Each defer sees the bindings visible where it was registered: locals
+/// declared after it are hidden while it runs.
+void san_run_defers_down_to(SanCheckCtx* ctx, i64 target_defer_len) {
+    i64 saved_from = ctx.hidden_from;
+    i64 saved_to = ctx.hidden_to;
+    i64 i = ctx.defers.len() - 1;
+    while (i >= target_defer_len) {
+        ctx.hidden_from = ctx.defer_scope_lens.get(i);
+        ctx.hidden_to = ctx.locals.len();
+        san_apply_defer_stmt(ctx, ctx.defers.get(i), false);
+        i -= 1;
+    }
+    ctx.hidden_from = saved_from;
+    ctx.hidden_to = saved_to;
+}
+
+/// Inspects an expression for static sanitizer findings.
+void san_check_expr(SanCheckCtx* ctx, u32 expr_id) {
+    if (expr_id == 0) { return; }
+    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    ExprKind kind = expr.kind;
+    u32 inner0 = expr.inner0;
+    u32 inner1 = expr.inner1;
+    u32 aux = expr.aux;
+    Span span = expr.span;
+
+    if (kind == ExprKind.Unary) {
+        if (aux == (u32)TokenKind.Star) {
+            if (san_type_is_pointer(ctx, ctx.pool.get_expr(inner0).inferred_type)) {
+                san_check_ptr_access(ctx, inner0, span);
+            }
+        }
+        san_check_expr(ctx, inner0);
+        return;
+    }
+
+    if (kind == ExprKind.Field) {
+        if (san_type_is_pointer(ctx, ctx.pool.get_expr(inner0).inferred_type)) {
+            san_check_ptr_access(ctx, inner0, span);
+        }
+        san_check_expr(ctx, inner0);
+        return;
+    }
+
+    if (kind == ExprKind.Index) {
+        u32 target_ty = ctx.types.resolve_subst(ctx.pool.get_expr(inner0).inferred_type);
+        if (target_ty != TYPE_UNKNOWN && (i64)target_ty < ctx.types.types.len()) {
+            TypeEntry* te = ctx.types.get(target_ty);
+            if (te.kind == TypeKind.Pointer) {
+                san_check_ptr_access(ctx, inner0, span);
+            } else if (te.kind == TypeKind.Array && te.count > 0) {
+                i64 index_val = 0;
+                if (san_const_int(ctx, inner1, &index_val)
+                    && (index_val < 0 || index_val >= te.count)) {
+                    i64 arr_len = te.count;
+                    String msg = @format("sanitizer[bounds]: index {} is out of bounds for fixed array of length {}",
+                        index_val, arr_len);
+                    String note = @format("review: out-of-bounds indexing corrupts adjacent stack/global memory; fix: keep index within 0..{} or use `Slice<T>` / `Vec<T>` for bounds-checked access",
+                        arr_len);
+                    ctx.diagnostics.warning_with_note(span, move msg, span, move note);
+                }
+            }
+        }
+        san_check_expr(ctx, inner0);
+        san_check_expr(ctx, inner1);
+        return;
+    }
+
+    if (kind == ExprKind.Slice) {
+        if (san_type_is_pointer(ctx, ctx.pool.get_expr(inner0).inferred_type)) {
+            san_check_ptr_access(ctx, inner0, span);
+        }
+        san_check_expr(ctx, inner0);
+        san_check_expr(ctx, inner1);
+        san_check_expr(ctx, aux);
+        return;
+    }
+
+    if (kind == ExprKind.MemoryBuiltin) {
+        if ((i64)inner0 + 1 < ctx.pool.args.len()) {
+            san_check_ptr_access(ctx, ctx.pool.args.get((i64)inner0), span);
+            if (aux != (u32)MemoryBuiltinKind.Memset) {
+                san_check_ptr_access(ctx, ctx.pool.args.get((i64)inner0 + 1), span);
+            }
+        }
+        i64 i = 0;
+        while (i < 3 && (i64)inner0 + i < ctx.pool.args.len()) {
+            san_check_expr(ctx, ctx.pool.args.get((i64)inner0 + i));
+            i += 1;
+        }
+        return;
+    }
+
+    if (kind == ExprKind.Call) {
+        if (san_is_free_call(ctx, expr)) {
+            u32 arg0 = ctx.pool.args.get((i64)inner1);
+            san_check_expr(ctx, arg0);
+            u32 var_name = san_expr_var_name(ctx, arg0);
+            if (var_name != 0) {
+                i64 idx = san_find_local(ctx, var_name);
+                if (idx >= 0) {
+                    SanLocal* loc = ctx.locals.get_ptr(idx);
+                    if (loc.state == SanPtrState.Freed) {
+                        str vname = ctx.symbols.names.get(var_name);
+                        String msg = @format("sanitizer[double-free]: double free of raw pointer '{}'", vname);
+                        String note = @format("first freed here; fix: remove the duplicate `free({})`, set `{} = (T*)0;` after freeing, or use `Box<T>` / `defer free({})`",
+                            vname, vname, vname);
+                        Span note_span = loc.free_span.is_synthetic() ? span : loc.free_span;
+                        ctx.diagnostics.warning_with_note(span, move msg, note_span, move note);
+                    } else if (loc.state != SanPtrState.Null) {
+                        loc.state = SanPtrState.Freed;
+                        loc.free_span = span;
+                    }
+                }
+            }
+            return;
+        }
+        san_check_expr(ctx, inner0);
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i < ctx.pool.args.len()) {
+            u32 arg_id = ctx.pool.args.get((i64)inner1 + i);
+            san_check_expr(ctx, arg_id);
+            san_mark_escaped_expr(ctx, arg_id);
+            i += 1;
+        }
+        return;
+    }
+
+    if (kind == ExprKind.MethodCall) {
+        san_check_expr(ctx, inner0);
+        san_mark_escaped_expr(ctx, inner0);
+        if ((i64)inner1 < ctx.pool.args.len()) {
+            i64 count = (i64)ctx.pool.args.get((i64)inner1);
+            i64 i = 0;
+            while (i < count && (i64)inner1 + 1 + i < ctx.pool.args.len()) {
+                u32 arg_id = ctx.pool.args.get((i64)inner1 + 1 + i);
+                san_check_expr(ctx, arg_id);
+                san_mark_escaped_expr(ctx, arg_id);
+                i += 1;
+            }
+        }
+        return;
+    }
+
+    if (kind == ExprKind.Binary) {
+        if (aux == (u32)TokenKind.And || aux == (u32)TokenKind.Or) {
+            san_check_expr(ctx, inner0);
+            i64 saved_len = ctx.locals.len();
+            Vec<SanLocal> before = san_snapshot_locals(ctx);
+            bool need_true = aux == (u32)TokenKind.And;
+            // Path where the LHS short-circuits and the RHS is skipped.
+            bool skip_reach = san_apply_condition_guard(ctx, inner0, !need_true);
+            Vec<SanLocal> skipped = san_snapshot_locals(ctx);
+            san_restore_locals(ctx, &before);
+            bool rhs_reach = san_apply_condition_guard(ctx, inner0, need_true);
+            if (rhs_reach) {
+                san_check_expr(ctx, inner1);
+                Vec<SanLocal> after_rhs = san_snapshot_locals(ctx);
+                while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+                if (skip_reach) {
+                    san_join_locals(ctx, &skipped, &after_rhs, saved_len);
+                } else {
+                    // The RHS always runs (e.g. `true && ...`): keep its effects.
+                    san_adopt_locals(ctx, &after_rhs, saved_len);
+                }
+                after_rhs.drop();
+            } else {
+                san_adopt_locals(ctx, &skipped, saved_len);
+            }
+            skipped.drop();
+            before.drop();
+            return;
+        }
+        san_check_expr(ctx, inner0);
+        san_check_expr(ctx, inner1);
+        return;
+    }
+
+    if (kind == ExprKind.UnwrapOr) {
+        // `a ? b` evaluates `b` only when `a` is absent (null).
+        san_check_expr(ctx, inner0);
+        i64 presence = san_ptr_presence(ctx, inner0);
+        if (presence == 1) { return; }
+        if (presence == 0) {
+            san_check_expr(ctx, inner1);
+            return;
+        }
+        i64 saved_len = ctx.locals.len();
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+        san_check_expr(ctx, inner1);
+        Vec<SanLocal> after_fallback = san_snapshot_locals(ctx);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+        san_join_locals(ctx, &before, &after_fallback, saved_len);
+        before.drop();
+        after_fallback.drop();
+        return;
+    }
+
+    if (kind == ExprKind.Fprint || kind == ExprKind.DropInPlace) {
+        san_check_expr(ctx, inner0);
+        san_check_expr(ctx, inner1);
+        return;
+    }
+
+    if (kind == ExprKind.Cast || kind == ExprKind.Hash || kind == ExprKind.Launch
+        || kind == ExprKind.Wait) {
+        san_check_expr(ctx, inner0);
+        return;
+    }
+
+    if (kind == ExprKind.Ternary) {
+        san_check_expr(ctx, inner0);
+        i64 saved_len = ctx.locals.len();
+        bool saved_term = ctx.terminated;
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+        bool then_reach = san_apply_condition_guard(ctx, inner0, true);
+        bool then_term = false;
+        if (then_reach) {
+            ctx.terminated = false;
+            san_check_expr(ctx, inner1);
+            then_term = ctx.terminated;
+        }
+        Vec<SanLocal> then_s = san_snapshot_locals(ctx);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+        san_restore_locals(ctx, &before);
+
+        bool else_reach = san_apply_condition_guard(ctx, inner0, false);
+        bool else_term = false;
+        if (else_reach) {
+            ctx.terminated = false;
+            san_check_expr(ctx, aux);
+            else_term = ctx.terminated;
+        }
+        Vec<SanLocal> else_s = san_snapshot_locals(ctx);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+
+        bool then_cont = then_reach && !then_term;
+        bool else_cont = else_reach && !else_term;
+        if (then_cont && else_cont) {
+            san_join_locals(ctx, &then_s, &else_s, saved_len);
+            ctx.terminated = saved_term;
+        } else if (then_cont) {
+            san_adopt_locals(ctx, &then_s, saved_len);
+            ctx.terminated = saved_term;
+        } else if (else_cont) {
+            san_adopt_locals(ctx, &else_s, saved_len);
+            ctx.terminated = saved_term;
+        } else {
+            san_restore_locals(ctx, &before);
+            ctx.terminated = true;
+        }
+        before.drop();
+        then_s.drop();
+        else_s.drop();
+        return;
+    }
+
+    if (kind == ExprKind.StructLit) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i * 2 + 1 < ctx.pool.args.len()) {
+            u32 val_id = ctx.pool.args.get((i64)inner1 + i * 2 + 1);
+            san_check_expr(ctx, val_id);
+            san_mark_escaped_expr(ctx, val_id);
+            i += 1;
+        }
+        return;
+    }
+
+    if (kind == ExprKind.ArrayLit) {
+        if ((i64)inner1 < ctx.pool.args.len()) {
+            i64 count = (i64)ctx.pool.args.get((i64)inner1);
+            i64 i = 0;
+            while (i < count && (i64)inner1 + 1 + i < ctx.pool.args.len()) {
+                u32 elem_id = ctx.pool.args.get((i64)inner1 + 1 + i);
+                san_check_expr(ctx, elem_id);
+                san_mark_escaped_expr(ctx, elem_id);
+                i += 1;
+            }
+        }
+        return;
+    }
+
+    if (kind == ExprKind.Format) {
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i < ctx.pool.args.len()) {
+            san_check_expr(ctx, ctx.pool.args.get((i64)inner1 + i));
+            i += 1;
+        }
+        return;
+    }
+
+    if (kind == ExprKind.Block) {
+        i64 saved_len = ctx.locals.len();
+        i64 saved_defers = ctx.defers.len();
+        i64 i = 0;
+        while (i < (i64)inner1 && (i64)inner0 + i < ctx.pool.block_stmts.len()) {
+            if (ctx.terminated) { break; }
+            san_check_stmt(ctx, ctx.pool.block_stmts.get((i64)inner0 + i));
+            i += 1;
+        }
+        if (!ctx.terminated) {
+            san_check_expr(ctx, aux);
+            // Any block-local allocation returned as the block's result escapes the block.
+            if (aux != 0) {
+                san_mark_escaped_expr(ctx, aux);
+            }
+            san_run_defers_down_to(ctx, saved_defers);
+            san_check_leaks_from(ctx, saved_len, span);
+        }
+        san_truncate_defers(ctx, saved_defers);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+        return;
+    }
+
+    if (kind == ExprKind.Match) {
+        san_check_expr(ctx, inner0);
+        i64 saved_len = ctx.locals.len();
+        i64 saved_defers = ctx.defers.len();
+        bool saved_term = ctx.terminated;
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+        Vec<SanLocal> joined = Vec<SanLocal>.new();
+        bool have_joined = false;
+
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner1 + i < ctx.pool.arms.len()) {
+            MatchArm arm = ctx.pool.arms.get((i64)inner1 + i);
+            san_truncate_defers(ctx, saved_defers);
+            while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+            san_restore_locals(ctx, &before);
+            ctx.terminated = false;
+
+            // Introduce the arm's own pattern bindings scoped solely to this arm.
+            i64 b = 0;
+            while (b < (i64)arm.bindings_count
+                && (i64)arm.bindings_start + b < ctx.pool.arm_bindings.len()) {
+                u32 bind_name = ctx.pool.arm_bindings.get((i64)arm.bindings_start + b);
+                san_declare_local(ctx, bind_name, arm.span, false, false);
+                b += 1;
+            }
+            san_check_expr(ctx, arm.guard_id);
+            if (!ctx.terminated) {
+                san_check_expr(ctx, arm.value_id);
+            }
+            if (!ctx.terminated) {
+                san_check_stmt(ctx, arm.body_stmt_id);
+            }
+            if (!ctx.terminated) {
+                san_run_defers_down_to(ctx, saved_defers);
+                san_check_leaks_from(ctx, saved_len, arm.span);
+            }
+            bool arm_term = ctx.terminated;
+            san_truncate_defers(ctx, saved_defers);
+            while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+
+            if (!arm_term) {
+                if (!have_joined) {
+                    joined.drop();
+                    joined = san_snapshot_locals(ctx);
+                    have_joined = true;
+                } else {
+                    Vec<SanLocal> arm_s = san_snapshot_locals(ctx);
+                    san_join_locals(ctx, &joined, &arm_s, saved_len);
+                    joined.drop();
+                    joined = san_snapshot_locals(ctx);
+                    arm_s.drop();
+                }
+            }
+            i += 1;
+        }
+        if (have_joined) {
+            san_adopt_locals(ctx, &joined, saved_len);
+            ctx.terminated = saved_term;
+        } else {
+            san_restore_locals(ctx, &before);
+            if (aux > 0) { ctx.terminated = true; }
+        }
+        joined.drop();
+        before.drop();
+    }
+}
+
+/// Applies the static state produced by `rhs_id` to local `loc_idx`.
+void san_apply_rhs_state(SanCheckCtx* ctx, i64 loc_idx, u32 rhs_id, Span stmt_span) {
+    if (loc_idx < 0 || rhs_id == 0) { return; }
+    SanLocal* loc = ctx.locals.get_ptr(loc_idx);
+    loc.origin_name_id = 0;
+    loc.origin_span = Span.synthetic();
+    if (san_is_null_literal(ctx, rhs_id)) {
+        loc.state = SanPtrState.Null;
+        return;
+    }
+    u32 stack_name = 0;
+    Span stack_span = Span.synthetic();
+    if (san_extract_stack_addr(ctx, rhs_id, &stack_name, &stack_span)) {
+        loc.state = SanPtrState.StackAddr;
+        loc.origin_name_id = stack_name;
+        loc.origin_span = stack_span;
+        return;
+    }
+    AstExpr* rhs = ctx.pool.get_expr(rhs_id);
+    if (rhs.kind == ExprKind.Cast && rhs.inner0 != 0) {
+        rhs = ctx.pool.get_expr(rhs.inner0);
+    }
+    if (rhs.kind == ExprKind.Call && san_is_alloc_call(ctx, rhs)) {
+        loc.state = SanPtrState.HeapLive;
+        loc.alloc_span = stmt_span;
+        return;
+    }
+    u32 src_name = san_expr_var_name(ctx, rhs_id);
+    if (src_name != 0) {
+        i64 src_idx = san_find_local(ctx, src_name);
+        if (src_idx >= 0 && src_idx != loc_idx) {
+            SanLocal* src = ctx.locals.get_ptr(src_idx);
+            if (src.state == SanPtrState.HeapLive) {
+                src.state = SanPtrState.Escaped;
+            }
+            if (src.state == SanPtrState.StackAddr) {
+                loc.state = SanPtrState.StackAddr;
+                loc.origin_name_id = src.origin_name_id;
+                loc.origin_span = src.origin_span;
+                return;
+            }
+        }
+    }
+    loc.state = SanPtrState.Unknown;
+}
+
+/// Inspects a single statement and updates local pointer states.
+void san_check_stmt(SanCheckCtx* ctx, u32 stmt_id) {
+    if (stmt_id == 0 || ctx.terminated) { return; }
+    AstStmt* stmt = ctx.pool.get_stmt(stmt_id);
+    StmtKind kind = stmt.kind;
+    u32 inner0 = stmt.inner0;
+    u32 inner1 = stmt.inner1;
+    u32 aux = stmt.aux;
+    bool is_static = stmt.is_static;
+    Span span = stmt.span;
+
+    if (kind == StmtKind.Let) {
+        san_check_expr(ctx, inner1);
+        san_declare_local(ctx, aux, span, false, is_static);
+        i64 idx = ctx.locals.len() - 1;
+        san_apply_rhs_state(ctx, idx, inner1, span);
+        return;
+    }
+
+    if (kind == StmtKind.Assign) {
+        san_check_expr(ctx, inner0);
+        san_check_expr(ctx, inner1);
+        AstExpr* lhs = ctx.pool.get_expr(inner0);
+        if (lhs.kind == ExprKind.Var) {
+            i64 idx = san_find_local(ctx, lhs.aux);
+            if (idx >= 0) {
+                SanLocal* loc = ctx.locals.get_ptr(idx);
+                Span alloc_site = san_alloc_site(loc);
+                if (ctx.check_leaks && !loc.is_param && loc.state == SanPtrState.HeapLive
+                    && !san_alloc_warned(ctx, alloc_site) && san_expr_var_name(ctx, inner1) != lhs.aux) {
+                    ctx.warned_allocs.push(alloc_site);
+                    str vname = ctx.symbols.names.get(loc.name_id);
+                    String msg = @format("sanitizer[leak]: heap allocation '{}' is overwritten before being freed", vname);
+                    String note = @format("review: previous allocation at this site leaks when '{}' is reassigned; fix: call `free({})` before overwriting or use `Box<T>`",
+                        vname, vname);
+                    ctx.diagnostics.warning_with_note(span, move msg, alloc_site, move note);
+                }
+                san_apply_rhs_state(ctx, idx, inner1, span);
+            } else {
+                // Storing into a global: rhs pointer escapes.
+                san_mark_escaped_expr(ctx, inner1);
+            }
+        } else {
+            // Storing into a struct field, array element, or dereferenced pointer.
+            san_mark_escaped_expr(ctx, inner1);
+        }
+        return;
+    }
+
+    if (kind == StmtKind.Expr) {
+        san_check_expr(ctx, inner0);
+        return;
+    }
+
+    if (kind == StmtKind.Return) {
+        san_check_expr(ctx, inner0);
+        san_mark_escaped_expr(ctx, inner0);
+        if (inner0 != 0 && san_type_is_pointer(ctx, ctx.expected_return)) {
+            u32 stack_name = 0;
+            Span stack_span = Span.synthetic();
+            if (san_extract_stack_addr(ctx, inner0, &stack_name, &stack_span)) {
+                if (stack_name != 0) {
+                    str sname = ctx.symbols.names.get(stack_name);
+                    String msg = @format("sanitizer[stack-escape]: returning raw pointer to stack local '{}'", sname);
+                    String note = @format("local '{}' is destroyed when this function returns; fix: return '{}' by value or heap-allocate with `Box<T>.new(...)`",
+                        sname, sname);
+                    ctx.diagnostics.warning_with_note(span, move msg, stack_span, move note);
+                } else {
+                    String msg = String.from_str("sanitizer[stack-escape]: returning raw pointer to a stack local");
+                    String note = String.from_str("pointer targets a local variable destroyed when this function returns; fix: return the value directly or heap-allocate with `Box<T>.new(...)`");
+                    ctx.diagnostics.warning_with_note(span, move msg, span, move note);
+                }
+            } else {
+                u32 ret_var = san_expr_var_name(ctx, inner0);
+                if (ret_var != 0) {
+                    i64 idx = san_find_local(ctx, ret_var);
+                    if (idx >= 0 && ctx.locals.get_ptr(idx).state == SanPtrState.StackAddr) {
+                        SanLocal* loc = ctx.locals.get_ptr(idx);
+                        str rname = ctx.symbols.names.get(ret_var);
+                        if (loc.origin_name_id != 0) {
+                            str sname = ctx.symbols.names.get(loc.origin_name_id);
+                            String msg = @format("sanitizer[stack-escape]: returning raw pointer '{}' pointing to stack local '{}'",
+                                rname, sname);
+                            String note = @format("local '{}' is destroyed when this function returns; fix: return the value directly or allocate on the heap with `Box<T>.new(...)`",
+                                sname);
+                            ctx.diagnostics.warning_with_note(span, move msg, loc.origin_span, move note);
+                        } else {
+                            String msg = @format("sanitizer[stack-escape]: returning raw pointer '{}' pointing to a stack local", rname);
+                            String note = String.from_str("pointer targets a local variable destroyed when this function returns; fix: return the value directly or allocate on the heap with `Box<T>.new(...)`");
+                            ctx.diagnostics.warning_with_note(span, move msg, loc.decl_span, move note);
+                        }
+                    }
+                }
+            }
+        }
+        // Run all pending defers in LIFO order and check live allocations on
+        // this return path independently of later statements on other paths.
+        san_run_defers_down_to(ctx, 0);
+        san_check_leaks_from(ctx, 0, span);
+        ctx.terminated = true;
+        return;
+    }
+
+    if (kind == StmtKind.Break || kind == StmtKind.Continue) {
+        // Leaving the loop body exits every scope opened inside it: run their
+        // defers and check their allocations, but not the enclosing ones.
+        if (ctx.loop_defers_base >= 0) {
+            san_run_defers_down_to(ctx, ctx.loop_defers_base);
+            san_check_leaks_from(ctx, ctx.loop_locals_base, span);
+        }
+        if (kind == StmtKind.Continue) { ctx.loop_continued = true; }
+        ctx.terminated = true;
+        return;
+    }
+
+    if (kind == StmtKind.If) {
+        san_check_expr(ctx, inner0);
+        i64 saved_len = ctx.locals.len();
+        i64 saved_defers = ctx.defers.len();
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+
+        bool then_reach = san_apply_condition_guard(ctx, inner0, true);
+        bool then_term = false;
+        if (then_reach) {
+            ctx.terminated = false;
+            san_check_stmt(ctx, inner1);
+            then_term = ctx.terminated;
+        }
+        Vec<SanLocal> then_s = san_snapshot_locals(ctx);
+        san_truncate_defers(ctx, saved_defers);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+        san_restore_locals(ctx, &before);
+
+        bool else_reach = san_apply_condition_guard(ctx, inner0, false);
+        bool else_term = false;
+        if (else_reach) {
+            ctx.terminated = false;
+            if (aux != 0) {
+                san_check_stmt(ctx, aux);
+            }
+            else_term = ctx.terminated;
+        }
+        Vec<SanLocal> else_s = san_snapshot_locals(ctx);
+        san_truncate_defers(ctx, saved_defers);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+
+        bool then_cont = then_reach && !then_term;
+        bool else_cont = else_reach && !else_term;
+        if (then_cont && else_cont) {
+            san_join_locals(ctx, &then_s, &else_s, saved_len);
+            ctx.terminated = false;
+        } else if (then_cont) {
+            san_adopt_locals(ctx, &then_s, saved_len);
+            ctx.terminated = false;
+        } else if (else_cont) {
+            san_adopt_locals(ctx, &else_s, saved_len);
+            ctx.terminated = false;
+        } else {
+            san_restore_locals(ctx, &before);
+            ctx.terminated = true;
+        }
+        before.drop();
+        then_s.drop();
+        else_s.drop();
+        return;
+    }
+
+    if (kind == StmtKind.While) {
+        // Conservatively clear Null states before entering a loop body because
+        // loop iterations may reassign variables.
+        i64 saved_len = ctx.locals.len();
+        i64 saved_defers = ctx.defers.len();
+        Vec<SanLocal> before = san_snapshot_locals(ctx);
+        i64 li = 0;
+        while (li < ctx.locals.len()) {
+            if (ctx.locals.get_ptr(li).state == SanPtrState.Null) {
+                ctx.locals.get_ptr(li).state = SanPtrState.Unknown;
+            }
+            li += 1;
+        }
+        san_check_expr(ctx, inner0);
+        // Skip a body that can never start (`while (false)`); otherwise check
+        // it under the entry guard (`while (p != (T*)0)`).
+        if (san_apply_condition_guard(ctx, inner0, true)) {
+            i64 outer_locals_base = ctx.loop_locals_base;
+            i64 outer_defers_base = ctx.loop_defers_base;
+            bool outer_continued = ctx.loop_continued;
+            ctx.loop_locals_base = saved_len;
+            ctx.loop_defers_base = saved_defers;
+            ctx.loop_continued = false;
+            ctx.terminated = false;
+            san_check_stmt(ctx, inner1);
+            // The `for` step runs after a fallthrough or `continue`, never
+            // after `break` or `return`.
+            if (aux != 0 && (!ctx.terminated || ctx.loop_continued)) {
+                ctx.terminated = false;
+                san_check_stmt(ctx, aux);
+            }
+            ctx.loop_locals_base = outer_locals_base;
+            ctx.loop_defers_base = outer_defers_base;
+            ctx.loop_continued = outer_continued;
+        }
+        Vec<SanLocal> after_body = san_snapshot_locals(ctx);
+        san_truncate_defers(ctx, saved_defers);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+        san_join_locals(ctx, &before, &after_body, saved_len);
+        ctx.terminated = false;
+        before.drop();
+        after_body.drop();
+        return;
+    }
+
+    if (kind == StmtKind.Defer) {
+        ctx.defers.push(inner0);
+        ctx.defer_scope_lens.push(ctx.locals.len());
+        return;
+    }
+
+    if (kind == StmtKind.Block) {
+        i64 saved_len = ctx.locals.len();
+        i64 saved_defers = ctx.defers.len();
+        i64 i = 0;
+        while (i < (i64)aux && (i64)inner0 + i < ctx.pool.block_stmts.len()) {
+            if (ctx.terminated) { break; }
+            san_check_stmt(ctx, ctx.pool.block_stmts.get((i64)inner0 + i));
+            i += 1;
+        }
+        if (!ctx.terminated) {
+            san_run_defers_down_to(ctx, saved_defers);
+            san_check_leaks_from(ctx, saved_len, span);
+        }
+        san_truncate_defers(ctx, saved_defers);
+        while (ctx.locals.len() > saved_len) { ctx.locals.pop(); }
+    }
+}
+
+/// Runs static memory-safety sanitizer checks over one lowered function body.
+/// Only runs on primary-file bodies (`body.span.file == 1`) when a sanitizer
+/// cfg is active (or `force` is true, e.g. from editor diagnostics).
+void sanitizer_check_body(AstPool* pool, TypeTable* types, SymbolTable* symbols,
+                          SyntaxNode* body, Vec<u32>* param_name_ids,
+                          Vec<u32>* stmt_ids, u32 expected_return,
+                          CfgSet* cfg, bool force, DiagnosticBag* diagnostics) {
+    if (body == (SyntaxNode*)0 || body.span.file != 1) { return; }
+    bool has_addr = cfg != (CfgSet*)0 && cfg.contains("sanitize.address");
+    bool has_leak = cfg != (CfgSet*)0 && cfg.contains("sanitize.leak");
+    bool active = force || has_addr || has_leak;
+    if (!active) { return; }
+
+    SanCheckCtx ctx;
+    ctx.pool = pool;
+    ctx.types = types;
+    ctx.symbols = symbols;
+    ctx.diagnostics = diagnostics;
+    ctx.expected_return = expected_return;
+    ctx.check_leaks = force || has_leak;
+    ctx.terminated = false;
+    ctx.locals = Vec<SanLocal>.new();
+    ctx.defers = Vec<u32>.new();
+    ctx.defer_scope_lens = Vec<i64>.new();
+    ctx.warned_allocs = Vec<Span>.new();
+    ctx.hidden_from = 0;
+    ctx.hidden_to = 0;
+    ctx.loop_locals_base = -1;
+    ctx.loop_defers_base = -1;
+    ctx.loop_continued = false;
+
+    i64 p = 0;
+    while (p < param_name_ids.len()) {
+        san_declare_local(&ctx, param_name_ids.get(p), body.span, true, false);
+        p += 1;
+    }
+
+    i64 s = 0;
+    while (s < stmt_ids.len()) {
+        if (ctx.terminated) { break; }
+        san_check_stmt(&ctx, stmt_ids.get(s));
+        s += 1;
+    }
+
+    if (!ctx.terminated) {
+        san_run_defers_down_to(&ctx, 0);
+        san_check_leaks_from(&ctx, 0, body.span);
+    }
+    ctx.defers.drop();
+    ctx.defer_scope_lens.drop();
+    ctx.warned_allocs.drop();
+    ctx.locals.drop();
+}

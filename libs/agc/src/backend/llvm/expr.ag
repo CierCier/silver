@@ -27,6 +27,12 @@ import backend.llvm.c_abi;
 /// Returns function `name` as a value (declaring an import when needed),
 /// or null when unknown.
 LLVMOpaqueValue* llvm_function_value_by_name(LlvmContext* ctx, str name) {
+    if ((ctx.sanitize_address || ctx.sanitize_leak) && strcmp(name, "main") == 0) {
+        LLVMOpaqueValue* user_main = LLVMGetNamedFunction(ctx.module, "__silver_main");
+        if (user_main != (LLVMOpaqueValue*)0) {
+            return llvm_named_callable_value(ctx, user_main, name);
+        }
+    }
     LLVMOpaqueValue* function = LLVMGetNamedFunction(ctx.module, name);
     if (function != (LLVMOpaqueValue*)0) {
         return llvm_named_callable_value(ctx, function, name);
@@ -5818,7 +5824,13 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 actual_types.drop();
             }
                 if (fn_val == (LLVMOpaqueValue*)0 && expr.resolved_callee_id != 0) {
-                    fn_val = LLVMGetNamedFunction(ctx.module, ctx.names.get(expr.resolved_callee_id - 1));
+                    str resolved_name = ctx.names.get(expr.resolved_callee_id - 1);
+                    if ((ctx.sanitize_address || ctx.sanitize_leak) && strcmp(resolved_name, "main") == 0) {
+                        fn_val = LLVMGetNamedFunction(ctx.module, "__silver_main");
+                    }
+                    if (fn_val == (LLVMOpaqueValue*)0) {
+                        fn_val = LLVMGetNamedFunction(ctx.module, resolved_name);
+                    }
                 }
                 if (fn_val == (LLVMOpaqueValue*)0) {
                     String link_name = item_function_link_name_by_name(ctx.root, callee_name);
@@ -5840,7 +5852,12 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                             fn_val = LLVMGetNamedFunction(ctx.module, symbol.to_str());
                             symbol.drop();
                         } else {
-                            fn_val = LLVMGetNamedFunction(ctx.module, callee_base.to_str());
+                            if ((ctx.sanitize_address || ctx.sanitize_leak) && callee_base.equals("main")) {
+                                fn_val = LLVMGetNamedFunction(ctx.module, "__silver_main");
+                            }
+                            if (fn_val == (LLVMOpaqueValue*)0) {
+                                fn_val = LLVMGetNamedFunction(ctx.module, callee_base.to_str());
+                            }
                         }
                     }
                 }
