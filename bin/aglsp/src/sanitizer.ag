@@ -947,9 +947,10 @@ bool san_doc_matches_run(Document* doc, i64 submit_clock) {
 
 /// True when the file at absolute `path` still holds the source the run
 /// compiled: it exists, was not modified on disk after `agc` started, and any
-/// document the server holds for it matches the run. An edit within one
-/// file-timestamp tick after the start can go unnoticed; an edit before the
-/// start never counts.
+/// document the server holds for it matches the run. This compares mtimes, not
+/// the bytes `agc` read: an edit within one file-timestamp tick after the
+/// start, or one that restores the old mtime, goes unnoticed; an edit before
+/// the start never counts.
 bool san_path_matches_run(DocumentStore* store, str path, SanRunStamp* run) {
     Result<Metadata, Error> meta = metadata(path);
     if (meta.is_err()) { return false; }

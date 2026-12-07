@@ -290,9 +290,12 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   findings; their count is reported as `withheld`. A document the server first
   loads from disk during the run does not count as edited. The same check
   drops an allocation or free location in such a file from a finding's
-  related information. An edit on disk within one file-timestamp tick after
-  `agc` starts can go unnoticed. Any edit that changes a document's text also clears its runtime
-  findings. Pull clients get one `workspace/diagnostic/refresh` when findings
+  related information. The disk check compares modification times, not the
+  bytes `agc` read: for a file the editor does not hold, an edit within one
+  file-timestamp tick after `agc` starts, or one that restores the old mtime,
+  goes unnoticed. Closing that gap needs `agc` to report fingerprints of the
+  sources it compiled. Any edit that changes a document's text also clears
+  its runtime findings. Pull clients get one `workspace/diagnostic/refresh` when findings
   change. The result is `{ ok, exitCode, findings, withheld, incomplete }`.
 
 ## Tests
