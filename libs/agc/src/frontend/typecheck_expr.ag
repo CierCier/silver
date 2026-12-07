@@ -2594,6 +2594,22 @@ bool typecheck_is_locked_binding(AstPool* pool, u32 name_id) {
     return false;
 }
 
+/// The tuple check of the first arm of `match_expr` whose bare `[..]` pattern
+/// destructures the whole scrutinee, or 0 when no arm does.
+u32 typecheck_match_tuple_check(AstPool* pool, AstExpr* match_expr) {
+    i64 arm_index = 0;
+    while (arm_index < (i64)match_expr.aux) {
+        MatchArm* arm = pool.get_arm(match_expr.inner1 + (u32)arm_index);
+        if (arm.pattern == MatchPatternKind.Binding && arm.bindings_count == 1) {
+            u32 check = pool.find_tuple_check_for_source(
+                pool.arm_bindings.get((i64)arm.bindings_start));
+            if (check != 0) { return check; }
+        }
+        arm_index += 1;
+    }
+    return 0;
+}
+
 /// True when `id` reads a lock block's value or a field of it: sync_sugar
 /// lowers the value to `(*__lock_N__name)`.
 bool typecheck_reads_locked_value(AstPool* pool, SymbolTable* symbols, u32 id) {
@@ -4042,9 +4058,11 @@ bool typecheck_impl_fits_receiver_args(SyntaxNode* root, TypeTable* types,
 /// Whether non-enum type `scrutinee` has `__eq(&self, str) -> bool`, which a
 /// string-literal `match` pattern `literal_id` calls (as `scrutinee == "..."`
 /// does). The literal is queued as the call's one argument so overloads
-/// resolve against its `str` type.
+/// resolve against its `str` type. A found `__eq` then gets the call's own
+/// checks at `span`, such as its impl's bounds, reported as for the call.
 bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                            u32 scrutinee, u32 literal_id) {
+                            u32 scrutinee, u32 literal_id, Span span,
+                            DiagnosticBag* diagnostics, bool* ok) {
     u32 args_start = (u32)pool.args.len();
     pool.args.push((u32)1);
     pool.args.push(literal_id);
@@ -4055,7 +4073,12 @@ bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
         "__eq", 2, args_start, false);
     u32 parameter = typecheck_method_parameter_type_for_call(pool, root, types, scrutinee,
         "__eq", 2, args_start, false, 1, (bool*)0);
-    return result == TYPE_BOOL && types.resolve_subst(parameter) == TYPE_STR;
+    if (result != TYPE_BOOL || types.resolve_subst(parameter) != TYPE_STR) {
+        return false;
+    }
+    typecheck_method_call_target(pool, types, root, scrutinee, "__eq", args_start, false,
+                                 span, diagnostics, ok);
+    return true;
 }
 
 /// Returns the return type of the best-fitting `method_name` among impls of
@@ -4919,9 +4942,13 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         }
     } else if (expr.kind == ExprKind.Match) {
         u32 scrut_type = infer_expr(pool, types, symbols, root, env, expr.inner0, diagnostics, ok);
-        if (scrut_type != TYPE_UNKNOWN && pool.get_expr(expr.inner0).kind == ExprKind.ArrayLit) {
-            u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0);
-            if (promoted != TYPE_UNKNOWN) { scrut_type = promoted; }
+        if (scrut_type != TYPE_UNKNOWN) {
+            u32 scrut_check = typecheck_match_tuple_check(pool, expr);
+            if (scrut_check != 0) {
+                u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0,
+                                                                          scrut_check);
+                if (promoted != TYPE_UNKNOWN) { scrut_type = promoted; }
+            }
         }
         // The shared value keeps owning a locked scrutinee's payload.
         bool locked = typecheck_reads_locked_value(pool, symbols, expr.inner0);
@@ -5034,7 +5061,8 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     if (!string_pattern) {
                         diagnostics.error(arm.span, literal_pattern_type_mismatch(types.type_name(scrut_type)));
                         *ok = false;
-                    } else if (!typecheck_match_str_eq(pool, root, types, scrut_type, arm.literal_id)) {
+                    } else if (!typecheck_match_str_eq(pool, root, types, scrut_type, arm.literal_id,
+                                                       arm.span, diagnostics, ok)) {
                         diagnostics.error(arm.span, string_pattern_type_mismatch(types.type_name(scrut_type)));
                         *ok = false;
                     }
@@ -6179,13 +6207,17 @@ void typecheck_statement(AstPool* pool, TypeTable* types, SymbolTable* symbols,
 }
 
 /// Promotes a homogeneous bracket literal (`[10, 20]`, inferred as
-/// `TypeKind.Array`) and any nested bracket-literal elements to `TypeKind.Tuple`
-/// when used in tuple-destructuring context.
-u32 typecheck_promote_bracket_literal_to_tuple(AstPool* pool, TypeTable* types, u32 expr_id) {
+/// `TypeKind.Array`) to `TypeKind.Tuple` when tuple check `check_stmt`
+/// destructures it. A nested bracket-literal element is promoted only when the
+/// pattern destructures that element too, so `let [row, tag] = [[1, 2], 0];`
+/// keeps `row` an array.
+u32 typecheck_promote_bracket_literal_to_tuple(AstPool* pool, TypeTable* types, u32 expr_id,
+                                               u32 check_stmt) {
     if (expr_id == 0) { return TYPE_UNKNOWN; }
     AstExpr* expr = pool.get_expr(expr_id);
     if (expr.kind == ExprKind.Move && expr.inner0 != 0) {
-        u32 inner_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0);
+        u32 inner_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, expr.inner0,
+                                                                  check_stmt);
         if (inner_ty != TYPE_UNKNOWN) {
             pool.get_expr(expr_id).inferred_type = inner_ty;
         }
@@ -6200,7 +6232,11 @@ u32 typecheck_promote_bracket_literal_to_tuple(AstPool* pool, TypeTable* types, 
     i64 i = 0;
     while (i < (i64)count) {
         u32 elem_id = pool.args.get((i64)elems_start + 1 + i);
-        u32 elem_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, elem_id);
+        u32 sub_check = pool.find_sub_tuple_check(check_stmt, (u32)i);
+        u32 elem_ty = pool.get_expr(elem_id).inferred_type;
+        if (sub_check != 0) {
+            elem_ty = typecheck_promote_bracket_literal_to_tuple(pool, types, elem_id, sub_check);
+        }
         elem_types.push(elem_ty);
         i += 1;
     }
@@ -6226,7 +6262,8 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
                 if (init_expr.kind == ExprKind.ArrayLit
                     || (init_expr.kind == ExprKind.Move && init_expr.inner0 != 0
                         && pool.get_expr(init_expr.inner0).kind == ExprKind.ArrayLit)) {
-                    u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, init_id);
+                    u32 promoted = typecheck_promote_bracket_literal_to_tuple(pool, types, init_id,
+                                                                              stmt_id);
                     if (promoted != TYPE_UNKNOWN) {
                         actual_type = promoted;
                     }

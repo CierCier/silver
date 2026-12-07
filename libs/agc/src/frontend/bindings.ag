@@ -742,6 +742,16 @@ void collect_block_bindings(SyntaxNode* block, Vec<Binding>* bindings) {
                 collect_bracket_bindings(cursor, bindings, BindingKind.IfLet);
                 cursor = cursor.next_sibling;
             }
+            // Consume the header so the loop does not reread its `let` as a
+            // declaration; stop before the then block so it is visited next.
+            if (cursor != (SyntaxNode*)0 && cursor.kind != NodeKind.Block) {
+                while (cursor.next_sibling != (SyntaxNode*)0
+                    && cursor.next_sibling.kind != NodeKind.Block) {
+                    collect_block_bindings(cursor, bindings);
+                    cursor = cursor.next_sibling;
+                }
+                child = cursor;
+            }
         } else if (child.kind == NodeKind.Token && child.token_kind == TokenKind.For) {
             SyntaxNode* cursor = child.next_sibling;
             SyntaxNode* first = cursor;

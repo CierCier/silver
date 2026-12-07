@@ -114,6 +114,12 @@ i64 tuple_sum() {
     return from_match * 100 + from_if;
 }
 
+/// Writes `out` and returns a string a `match` compares against literals.
+String refill(String* out) {
+    *out = String.from_str("again");
+    return String.from_str("seven");
+}
+
 
 i32 main() {
     String source = String.from_str("left=right");
@@ -280,6 +286,17 @@ i32 main() {
         assert_eq_i64(4, (i64)(lf + ll), "homogeneous bracket literal with wildcard");
         let [[na, nb], nc] = [[4, 5], 6];
         assert_eq_i64(15, (i64)(na + nb + nc), "nested homogeneous bracket literal");
+    }
+
+    // A string-matched call still writes its out-parameter.
+    {
+        String filled;
+        i64 hit = match refill(&filled) {
+            "seven" : 1,
+            _ : 0,
+        };
+        assert_eq_i64(6, (i64)filled.len() + hit, "string-matched call initializes its out-parameter");
+        filled.drop();
     }
 
     // Destructuring an owned local tuple with a wildcard (`let [_, n] = h;`)

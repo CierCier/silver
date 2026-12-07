@@ -8774,22 +8774,37 @@ impl TypeChecker {
 
     /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`
     /// overload lets `match` compare it against string-literal patterns.
+    /// `span` is the scrutinee's, so the probe restores the resolution a call
+    /// scrutinee recorded there: move checking reads it for out-parameters.
     fn has_str_eq_overload(&mut self, ty: &Type, span: Span) -> bool {
         let candidate = match ty {
             Type::Slice { .. } => true,
             Type::Named { path, .. } => !(path.len() == 1 && self.enum_defs.contains_key(&path[0])),
             _ => false,
         };
-        candidate
-            && self.resolve_method_overload_types(
-                ty,
-                "__eq",
-                &[Type::Primitive(ast::PrimitiveType::Str)],
-                None,
-                MethodCallStyle::Instance,
-                None,
-                span,
-            ) == Some(Type::Primitive(ast::PrimitiveType::Bool))
+        if !candidate {
+            return false;
+        }
+        let site = (span.file, span.start, span.end, span.expansion);
+        let scrutinee_call = self.resolved_callables.get(&site).cloned();
+        let found = self.resolve_method_overload_types(
+            ty,
+            "__eq",
+            &[Type::Primitive(ast::PrimitiveType::Str)],
+            None,
+            MethodCallStyle::Instance,
+            None,
+            span,
+        ) == Some(Type::Primitive(ast::PrimitiveType::Bool));
+        match scrutinee_call {
+            Some(resolved) => {
+                self.resolved_callables.insert(site, resolved);
+            }
+            None => {
+                self.resolved_callables.remove(&site);
+            }
+        }
+        found
     }
 
     fn resolve_operator_overload(

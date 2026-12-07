@@ -1509,9 +1509,9 @@ impl ExprLowerer {
     /// element binds nothing but still advances the index, so the temporary's
     /// scope exit drops it; a nested `[...]` takes its element into a fresh
     /// temporary and recurses. Commas are required between elements; one
-    /// trailing comma is allowed.
+    /// trailing comma is allowed. `temp_let` declares `temp_name`.
     u32 lower_tuple_elements(ExprLowerer* self, SyntaxNode* bracket, u32 temp_name,
-                             Vec<u32>* stmt_ids) {
+                             u32 temp_let, Vec<u32>* stmt_ids) {
         u32 tuple_index = 0;
         bool expect_comma = false;
         SyntaxNode* element = bracket.first_child;
@@ -1547,9 +1547,9 @@ impl ExprLowerer {
                 u32 value = self.tuple_element_value(temp_name, tuple_index, element.span);
                 u32 sub_let = self.pool.add_stmt_let(sub_name, TYPE_UNKNOWN, value, element.span);
                 stmt_ids.push(sub_let);
-                u32 sub_count = self.lower_tuple_elements(element, sub_name, stmt_ids);
+                u32 sub_count = self.lower_tuple_elements(element, sub_name, sub_let, stmt_ids);
                 if (sub_count > 0) {
-                    self.pool.add_tuple_check(sub_let, sub_count);
+                    self.pool.add_tuple_check(sub_let, sub_count, temp_let, tuple_index);
                 }
             } else {
                 self.unsupported = true;
@@ -1568,14 +1568,18 @@ impl ExprLowerer {
     }
 
     /// `let [..] = init`: binds `init` to a temporary, then destructures it.
+    /// `source_name` is the hidden match-arm binding `init` reads, or 0.
     void lower_tuple_destructure(ExprLowerer* self, SyntaxNode* bracket, u32 init, Span span,
-                                 Vec<u32>* stmt_ids) {
+                                 u32 source_name, Vec<u32>* stmt_ids) {
         u32 temp_name = self.fresh_name(".agc.tuple.");
         u32 temp_let = self.pool.add_stmt_let(temp_name, TYPE_UNKNOWN, init, span);
         stmt_ids.push(temp_let);
-        u32 count = self.lower_tuple_elements(bracket, temp_name, stmt_ids);
+        u32 count = self.lower_tuple_elements(bracket, temp_name, temp_let, stmt_ids);
         if (count > 0) {
-            self.pool.add_tuple_check(temp_let, count);
+            self.pool.add_tuple_check(temp_let, count, 0, 0);
+            if (source_name != 0) {
+                self.pool.set_tuple_check_source(temp_let, source_name);
+            }
         }
     }
 
@@ -1590,7 +1594,7 @@ impl ExprLowerer {
             if (item.is_move) {
                 init = self.pool.add_move(init, span);
             }
-            self.lower_tuple_destructure(item.bracket, init, span, stmt_ids);
+            self.lower_tuple_destructure(item.bracket, init, span, item.name_id, stmt_ids);
             index += 1;
         }
     }
@@ -3794,7 +3798,7 @@ impl ExprLowerer {
                     self.unsupported = true;
                     return;
                 }
-                self.lower_tuple_destructure(pattern, init, start.span, stmt_ids);
+                self.lower_tuple_destructure(pattern, init, start.span, 0, stmt_ids);
                 return;
             }
             if (self.is_decl_lhs(start, assign_node)) {
@@ -4259,7 +4263,7 @@ impl ExprLowerer {
             if (tuple_binding) {
                 u32 item_var = self.pool.add_var(binding_name, binding.span);
                 self.lower_tuple_destructure(binding, self.pool.add_move(item_var, binding.span),
-                                             binding.span, &loop_stmts);
+                                             binding.span, 0, &loop_stmts);
             }
             loop_stmts.push(self.lower_block_stmt(body_node));
             u32 loop_body = self.lower_stmt_list_block(&loop_stmts, body_node.span);

@@ -673,7 +673,11 @@ class NativeLsp(unittest.TestCase):
                 'i64 shadow(Optional<i64> x) {\n'
                 ' if let Some(x) = x {\n  return x;\n }\n return 0;\n}\n'
                 'i64 arm(Optional<[i64, i64]> opt, i64 first) {\n'
-                ' return match opt {\n  Some(move [first, second]): first + second,\n  None: first,\n };\n}\n')
+                ' return match opt {\n  Some(move [first, second]): first + second,\n  None: first,\n };\n}\n'
+                'i64 leak([i64, i64] pair, i64 x) {\n'
+                ' if let [x, y] = pair {\n  return x + y;\n }\n return x;\n}\n'
+                'i64 chain(Optional<i64> left, Optional<i64> right) {\n'
+                ' if let Some(a) = left {\n  return a;\n } else if let Some(b) = right {\n  return b;\n }\n return 0;\n}\n')
         uri = self.open(text, "tuple-if-let.ag")
 
         def definition(word, after, offset=0):
@@ -694,6 +698,12 @@ class NativeLsp(unittest.TestCase):
         param_first = text.index("first", text.index("i64 first"))
         self.assertEqual(definition("first", "first + second")["range"]["start"], position(text, first_binding))
         self.assertEqual(definition("first", "None: first")["range"]["start"], position(text, param_first))
+        # The header's `let` is not also a declaration visible after the then block.
+        self.assertEqual(definition("x;", "return x + y;")["range"]["start"],
+                         position(text, text.index("x", text.index("pair, i64 x"))))
+        # A chained `else if let` head binds in its own then block.
+        self.assertEqual(definition("b;", "return b;")["range"]["start"],
+                         position(text, text.index("b)", text.index("if let Some(b)"))))
 
     def test_nested_match_and_guard_occurrences_keep_distinct_binding_identities(self):
         text = ('i32 classify(i32 input) { i32 value = 5; return match input {\n'

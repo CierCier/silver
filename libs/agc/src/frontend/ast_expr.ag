@@ -225,10 +225,16 @@ String unescape_string_literal(str text) {
 
 /// A lowered tuple-destructuring `let` statement whose initializer must be a
 /// tuple of exact arity `expected_arity` (catches all-`_` and excess-`_`
-/// patterns that emit no index reads for later slots).
+/// patterns that emit no index reads for later slots). A nested `[..]` records
+/// the check it is element `parent_index` of; a match arm's top-level tuple
+/// records the hidden arm binding it destructures. Bracket-literal promotion
+/// follows this shape.
 struct TupleDestructureCheck {
     u32 stmt_id;
     u32 expected_arity;
+    u32 parent_stmt;
+    u32 parent_index;
+    u32 source_name;
 }
 
 /// Arena of lowered expressions, statements, and their side tables. Id 0 of
@@ -1065,12 +1071,58 @@ impl AstPool {
         return self.stmts.get_ptr((i64)id);
     }
 
-    /// Records that `stmt_id` destructures a tuple of exact `expected_arity`.
-    void add_tuple_check(AstPool* self, u32 stmt_id, u32 expected_arity) {
+    /// Records that `stmt_id` destructures a tuple of exact `expected_arity`;
+    /// `parent_stmt` is 0 for a top-level pattern.
+    void add_tuple_check(AstPool* self, u32 stmt_id, u32 expected_arity,
+                         u32 parent_stmt, u32 parent_index) {
         TupleDestructureCheck entry;
         entry.stmt_id = stmt_id;
         entry.expected_arity = expected_arity;
+        entry.parent_stmt = parent_stmt;
+        entry.parent_index = parent_index;
+        entry.source_name = 0;
         self.tuple_checks.push(entry);
+    }
+
+    /// Marks the check on `stmt_id` as destructuring hidden arm binding `name_id`.
+    void set_tuple_check_source(AstPool* self, u32 stmt_id, u32 name_id) {
+        i64 i = 0;
+        while (i < self.tuple_checks.len()) {
+            TupleDestructureCheck* entry = self.tuple_checks.get_ptr(i);
+            if (entry.stmt_id == stmt_id) {
+                entry.source_name = name_id;
+                return;
+            }
+            i += 1;
+        }
+    }
+
+    /// Returns the check statement of the nested pattern at element `index` of
+    /// check `parent_stmt`, or 0 when that element is not destructured.
+    u32 find_sub_tuple_check(AstPool* self, u32 parent_stmt, u32 index) {
+        i64 i = 0;
+        while (i < self.tuple_checks.len()) {
+            TupleDestructureCheck* entry = self.tuple_checks.get_ptr(i);
+            if (entry.parent_stmt == parent_stmt && entry.parent_index == index) {
+                return entry.stmt_id;
+            }
+            i += 1;
+        }
+        return 0;
+    }
+
+    /// Returns the check statement that destructures hidden arm binding
+    /// `name_id`, or 0 when none does.
+    u32 find_tuple_check_for_source(AstPool* self, u32 name_id) {
+        i64 i = 0;
+        while (i < self.tuple_checks.len()) {
+            TupleDestructureCheck* entry = self.tuple_checks.get_ptr(i);
+            if (entry.source_name == name_id) {
+                return entry.stmt_id;
+            }
+            i += 1;
+        }
+        return 0;
     }
 
     /// Returns the expected tuple arity for `stmt_id`, or 0 when none.
