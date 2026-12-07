@@ -5717,6 +5717,11 @@ class NativeLsp(unittest.TestCase):
             "    Node* nd = alloc<Node>(1);\n"
             "    nd.next = (Node*)0;\n"
             "    nd = nd.next;\n"
+            "    Node* nc = alloc<Node>(1);\n"
+            "    nc.next = (Node*)0;\n"
+            "    nc = /* ; */ nc.next;\n"
+            "    i32* cp = alloc<i32>(2);\n"
+            "    cp += 1;\n"
             "}\n"
             "void two_on_line() {\n"
             "    i32* tp = (i32*)0;\n"
@@ -5790,6 +5795,16 @@ class NativeLsp(unittest.TestCase):
             "context": {"diagnostics": [nd_diag], "only": ["quickfix"]},
         })
         self.assertFalse(any("Free 'nd'" in a["title"] or "free(nd)" in a["title"] for a in nd_actions), nd_actions)
+        # The same holds when a block comment hides the read, and for a
+        # compound assignment, which reads `cp` implicitly.
+        for name in ("nc", "cp"):
+            name_diag = next(d for d in diags if "is overwritten before being freed" in d["message"] and f"'{name}'" in d["message"])
+            name_actions = session.result("textDocument/codeAction", {
+                "textDocument": {"uri": uri},
+                "range": name_diag["range"],
+                "context": {"diagnostics": [name_diag], "only": ["quickfix"]},
+            })
+            self.assertFalse(any(f"Free '{name}'" in a["title"] for a in name_actions), name_actions)
 
         # A null guard must not wrap a line holding a second statement: `extra`
         # would move into the guard's scope.

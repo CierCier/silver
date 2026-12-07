@@ -350,6 +350,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Sanitized builds declare the user's `main` as `__silver_main` (the
         // CRT owns `main`), so a function value `main` must name that symbol.
         if source == "main"
+            && self.sanitize.any()
             && !self.imported_function_links.contains_key(source)
             && self.module.get_function("__silver_main").is_some()
         {

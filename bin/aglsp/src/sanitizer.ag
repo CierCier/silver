@@ -156,6 +156,19 @@ i64 san_find_stmt_semicolon(Document* doc, i64 start) {
             while (i < n && doc.text.data[i] != (u8)'\n') { i += 1; }
             continue;
         }
+        if (ch == (u8)'/' && i + 1 < n && doc.text.data[i + 1] == (u8)'*') {
+            // Block comments nest, as in the lexer.
+            i64 depth = 1;
+            i += 2;
+            while (i < n && depth > 0) {
+                if (doc.text.data[i] == (u8)'/' && i + 1 < n && doc.text.data[i + 1] == (u8)'*') {
+                    depth += 1; i += 2;
+                } else if (doc.text.data[i] == (u8)'*' && i + 1 < n && doc.text.data[i + 1] == (u8)'/') {
+                    depth -= 1; i += 2;
+                } else { i += 1; }
+            }
+            continue;
+        }
         if (ch == (u8)'(') { paren += 1; }
         else if (ch == (u8)')' && paren > 0) { paren -= 1; }
         else if (ch == (u8)'[') { bracket += 1; }
@@ -307,11 +320,20 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
             // replacement and leave the first allocation leaked.
             i64 code_start = line_start + indent.len();
             if (dspan.start != code_start) { continue; }
-            // `p = p.next;` reads the old allocation: freeing it first would
-            // turn the leak into a use after free.
-            i64 stmt_end = san_find_stmt_semicolon(active, dspan.start);
-            if (stmt_end < 0
-                || san_range_mentions_ident(active, dspan.start + ident.len(), stmt_end, ident.to_str())) {
+            // Only a plain `x = ...;` qualifies. A compound assignment
+            // (`x += 1;`) or `x = x.next;` reads the old allocation, so
+            // freeing it first would turn the leak into a use after free.
+            i64 eq = dspan.start + ident.len();
+            while (eq < active.text.len()
+                && (active.text.data[eq] == (u8)' ' || active.text.data[eq] == (u8)'\t')) {
+                eq += 1;
+            }
+            if (eq + 1 >= active.text.len() || active.text.data[eq] != (u8)'='
+                || active.text.data[eq + 1] == (u8)'=') {
+                continue;
+            }
+            i64 stmt_end = san_find_stmt_semicolon(active, eq + 1);
+            if (stmt_end < 0 || san_range_mentions_ident(active, eq + 1, stmt_end, ident.to_str())) {
                 continue;
             }
             String title = @format("Free '{}' before overwriting", ident.to_str());

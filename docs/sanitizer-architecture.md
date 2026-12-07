@@ -126,7 +126,8 @@ File: [libs/agc/src/frontend/sanitizer_check.ag](../libs/agc/src/frontend/saniti
   (null), and adopted outright when it is definitely null. Each allocation
   site reports one `leak` per body. A `for` step is checked only when the
   body falls through or reaches a `continue`. Passing, storing, or returning a
-  pointer value marks it `Escaped`, whereas reading a pointee (`*p`,
+  live heap pointer marks it `Escaped` (a stack address keeps `StackAddr` for
+  stack-escape checks), whereas reading a pointee (`*p`,
   `p.field`, `p[i]`) does not. Taking `&p` also drops a `Null`, `Freed`, or
   `StackAddr` fact about `p`, because the holder may overwrite it.
 - **Checks.** Constant index (with exact integer cast evaluation) against a
@@ -224,8 +225,9 @@ Ordinary stderr lines stream immediately to stderr. Only candidate sanitizer
 reports are buffered (up to 1 MiB, falling back to raw streaming on overflow),
 and every poll iteration first checks `sys_wait4(..., WNOHANG)`. Once the
 program exits, stderr is read for at most 250 ms, so a descendant that keeps
-writing to the inherited pipe cannot keep `agc run` alive. `sys_wait4` retries `-EINTR` and checks the returned PID before decoding
-the exit status. When a report is captured, the parser in
+writing to the inherited pipe cannot keep `agc run` alive. `sys_wait4`
+returns `-EINTR` as is; `native_run_sanitized` retries it at each call site
+and checks the returned PID before decoding the exit status. When a report is captured, the parser in
 [libs/agc/src/tooling/sanitizer_report.ag](../libs/agc/src/tooling/sanitizer_report.ag)
 builds `SanitizerFinding` records (kind, access, frames, free site, allocation
 site). `sanitizer_populate_review_and_fix` adds the review and fix text, and
@@ -252,7 +254,8 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
 - **Quick fixes.** `append_sanitizer_quick_fixes` maps `sanitizer[leak]` to an
   inserted `defer free(x);` inside the allocation's block (an "overwritten
   before being freed" leak instead gets `free(x);` before the assignment,
-  unless the right side reads `x`, as in `x = x.next;`),
+  only for a plain `x = ...;` whose right side does not read `x`, so not for
+  `x = x.next;` or `x += 1;`),
   `sanitizer[double-free]`
   to deleting only the duplicate `free(x);` statement span (with its `defer`
   keyword when the deferred call is the duplicate), and
@@ -266,8 +269,10 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   worker runs `agc run -fsanitize=address -o <private path>` in its own
   process group with `SILVER_SANITIZER_RAW=1` and child stdin/stdout
   redirected to `/dev/null`. The binary goes to a per-run path under
-  `$TMPDIR` (or `/tmp`) and is removed afterwards, so nothing is written to
-  the editor's working directory.
+  `$TMPDIR` (or `/tmp`) and is removed afterwards, so the build does not
+  write its binary to the editor's working directory. The program itself
+  still runs in that directory, so its own relative-path writes land there,
+  and a relative `TMPDIR` resolves against it.
   A close-on-exec status pipe reports an `execve` failure, which completes the
   request with error `-32603`. Cancellation and timeout send SIGTERM to the
   whole group, then SIGKILL to any member alive after 100 ms, and reap the
