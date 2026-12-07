@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: non-exhaustive match on string patterns
+//
+// A guarded catch-all does not cover a `str` that fails its guard.
+i32 code(str word, bool allow) {
+    return match word {
+        "oct" : 1,
+        other, allow : 2,
+    };
+}
+
+i32 main() {
+    return code("oct", true);
+}

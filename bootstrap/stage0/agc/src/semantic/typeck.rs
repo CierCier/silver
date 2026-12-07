@@ -1380,6 +1380,29 @@ impl TypeChecker {
         self.pop_scope();
     }
 
+    fn block_diverges(block: &ast::Block) -> bool {
+        block.statements.iter().any(Self::stmt_diverges)
+    }
+
+    fn stmt_diverges(stmt: &ast::Statement) -> bool {
+        match &stmt.kind {
+            ast::StatementKind::Return(_)
+            | ast::StatementKind::Break(_)
+            | ast::StatementKind::Continue => true,
+            ast::StatementKind::Block(block) => Self::block_diverges(block),
+            ast::StatementKind::Expression(expr) => match expr.kind.as_ref() {
+                ast::ExpressionKind::If {
+                    then_branch,
+                    else_branch: Some(else_branch),
+                    ..
+                } => Self::block_diverges(then_branch) && Self::block_diverges(else_branch),
+                ast::ExpressionKind::Block(block) => Self::block_diverges(block),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
     fn check_block_value(&mut self, block: &ast::Block, expected: Option<&Type>) -> Type {
         if block.statements.is_empty() {
             return Type::Unit;
@@ -1390,7 +1413,14 @@ impl TypeChecker {
         }
         let last = &block.statements[block.statements.len() - 1];
         let ty = match &last.kind {
-            ast::StatementKind::Expression(expr) => self.check_expr(expr, expected),
+            ast::StatementKind::Expression(expr) => {
+                let expr_ty = self.check_expr(expr, expected);
+                if Self::stmt_diverges(last) {
+                    Type::Never
+                } else {
+                    expr_ty
+                }
+            }
             // Diverging statements — control flow never reaches the merge point.
             ast::StatementKind::Return(_)
             | ast::StatementKind::Break(_)
@@ -1400,7 +1430,11 @@ impl TypeChecker {
             }
             _ => {
                 self.check_statement(last);
-                Type::Unit
+                if Self::stmt_diverges(last) {
+                    Type::Never
+                } else {
+                    Type::Unit
+                }
             }
         };
         self.pop_scope();
@@ -3608,8 +3642,15 @@ impl TypeChecker {
                 // The shared value keeps owning a locked scrutinee's payload.
                 let locked = reads_locked_value(expression);
 
+                // A non-enum type with `__eq(&self, str) -> bool` (`Slice<u8>`,
+                // `String`) matches string-literal patterns through that
+                // overload, like a `str` value.
+                let str_eq_scrutinee = self.has_str_eq_overload(&scrutinee_ty, expression.span);
+
                 // Enum dispatch: scrutinee is a named enum type.
-                if let Type::Named { path, .. } = &scrutinee_ty {
+                if let Type::Named { path, .. } = &scrutinee_ty
+                    && !str_eq_scrutinee
+                {
                     if path.len() == 1 && self.enum_defs.contains_key(&path[0]) {
                         let enum_name = path[0].clone();
                         // For a generic enum like `Box2<i32>`, map the enum's
@@ -3756,7 +3797,7 @@ impl TypeChecker {
                             let arm_expected = if arm_index == 0 {
                                 expected
                             } else {
-                                arm_types.first()
+                                arm_types.iter().find(|t| **t != Type::Never).or(expected)
                             };
                             arm_types.push(self.check_expr(&arm.body, arm_expected));
                             // Yielding an owning payload binding would give the
@@ -3801,8 +3842,13 @@ impl TypeChecker {
                         }
                         Type::Unknown
                     }
-                } else if let Type::Primitive(prim) = &scrutinee_ty
-                    && matches!(
+                } else if let Some(prim) = if str_eq_scrutinee {
+                    Some(&ast::PrimitiveType::Str)
+                } else if let Type::Primitive(prim) = &scrutinee_ty {
+                    Some(prim)
+                } else {
+                    None
+                } && matches!(
                         prim,
                         ast::PrimitiveType::I8
                             | ast::PrimitiveType::I16
@@ -3926,7 +3972,7 @@ impl TypeChecker {
                         let arm_expected = if arm_index == 0 {
                             expected
                         } else {
-                            arm_types.first()
+                            arm_types.iter().find(|t| **t != Type::Never).or(expected)
                         };
                         arm_types.push(self.check_expr(&arm.body, arm_expected));
                         self.pop_scope();
@@ -3940,6 +3986,72 @@ impl TypeChecker {
                                 continue;
                             }
                             if &unified != other && !Self::void_compatible(&unified, other) {
+                                self.error(
+                                    format!(
+                                        "match arm {} has type {}, expected {}",
+                                        i + 1,
+                                        other,
+                                        unified
+                                    ),
+                                    arms[i].span,
+                                );
+                            }
+                        }
+                        unified
+                    } else {
+                        Type::Never
+                    }
+                } else if matches!(scrutinee_ty, Type::Tuple(_)) {
+                    // A tuple scrutinee takes bindings and `_` only. A `[a, b]`
+                    // arm pattern is a hidden binding of the whole tuple that
+                    // the arm destructures, so an owning tuple would be copied.
+                    if self.type_has_drop_impl(&scrutinee_ty.to_ast()) {
+                        self.error(
+                            format!(
+                                "cannot match on tuple `{}` by value: it owns data that would be duplicated; destructure it with `let [a, b] = move tuple;`",
+                                scrutinee_ty
+                            ),
+                            expression.span,
+                        );
+                    }
+                    let mut arm_types: Vec<Type> = Vec::new();
+                    for (arm_index, arm) in arms.iter().enumerate() {
+                        self.push_scope();
+                        match &arm.pattern.kind {
+                            ast::PatternKind::Wildcard => {}
+                            ast::PatternKind::Identifier(ident) => {
+                                self.bind(&ident.name, scrutinee_ty.clone(), false, ident.span);
+                            }
+                            _ => {
+                                self.error(
+                                    format!(
+                                        "unsupported pattern in match on tuple `{}`; expected `[a, b]`, a binding, or '_'",
+                                        scrutinee_ty
+                                    ),
+                                    arm.pattern.span,
+                                );
+                            }
+                        }
+                        if let Some(guard) = &arm.guard {
+                            self.check_expr(guard, Some(&Type::Primitive(ast::PrimitiveType::Bool)));
+                        }
+                        let arm_expected = if arm_index == 0 {
+                            expected
+                        } else {
+                            arm_types.iter().find(|t| **t != Type::Never).or(expected)
+                        };
+                        arm_types.push(self.check_expr(&arm.body, arm_expected));
+                        self.pop_scope();
+                    }
+                    let non_never: Vec<&Type> =
+                        arm_types.iter().filter(|t| **t != Type::Never).collect();
+                    if let Some(first) = non_never.first() {
+                        let unified = (*first).clone();
+                        for (i, other) in arm_types.iter().enumerate().skip(1) {
+                            if other != &Type::Never
+                                && &unified != other
+                                && !Self::void_compatible(&unified, other)
+                            {
                                 self.error(
                                     format!(
                                         "match arm {} has type {}, expected {}",
@@ -8658,6 +8770,41 @@ impl TypeChecker {
             return (left_ty, right_ty);
         }
         (self.check_expr(left, expected), self.check_expr(right, expected))
+    }
+
+    /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`
+    /// overload lets `match` compare it against string-literal patterns.
+    /// `span` is the scrutinee's, so the probe restores the resolution a call
+    /// scrutinee recorded there: move checking reads it for out-parameters.
+    fn has_str_eq_overload(&mut self, ty: &Type, span: Span) -> bool {
+        let candidate = match ty {
+            Type::Slice { .. } => true,
+            Type::Named { path, .. } => !(path.len() == 1 && self.enum_defs.contains_key(&path[0])),
+            _ => false,
+        };
+        if !candidate {
+            return false;
+        }
+        let site = (span.file, span.start, span.end, span.expansion);
+        let scrutinee_call = self.resolved_callables.get(&site).cloned();
+        let found = self.resolve_method_overload_types(
+            ty,
+            "__eq",
+            &[Type::Primitive(ast::PrimitiveType::Str)],
+            None,
+            MethodCallStyle::Instance,
+            None,
+            span,
+        ) == Some(Type::Primitive(ast::PrimitiveType::Bool));
+        match scrutinee_call {
+            Some(resolved) => {
+                self.resolved_callables.insert(site, resolved);
+            }
+            None => {
+                self.resolved_callables.remove(&site);
+            }
+        }
+        found
     }
 
     fn resolve_operator_overload(

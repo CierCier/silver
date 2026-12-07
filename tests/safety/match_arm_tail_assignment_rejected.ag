@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: missing ';' for statement
+//
+// An unterminated assignment inside a match-arm block is rejected instead of
+// dropping the `= rhs` and yielding the old left-hand value.
+i32 main() {
+    i32 x = 1;
+    bool flag = true;
+    i32 v = match flag {
+        true: { x = 4 },
+        _: 0,
+    };
+    return v;
+}

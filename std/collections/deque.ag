@@ -345,6 +345,14 @@ impl<T> Drop for DequeIter<T> {
     }
 }
 
+impl<T> IntoIterator for DequeIter<T> {
+    type Item = T;
+    type IntoIter = DequeIter<T>;
+    DequeIter<T> into_iter(self) {
+        return self;
+    }
+}
+
 impl<T> Iterator for DequeIter<T> {
     type Item = T;
     /// Move the next element out; Copy is bitwise.
@@ -357,6 +365,14 @@ impl<T> Iterator for DequeIter<T> {
             return Some(move value);
         }
         return None;
+    }
+}
+
+impl<T> IntoIterator for DequeBorrowIter<T> {
+    type Item = T;
+    type IntoIter = DequeBorrowIter<T>;
+    DequeBorrowIter<T> into_iter(self) {
+        return self;
     }
 }
 

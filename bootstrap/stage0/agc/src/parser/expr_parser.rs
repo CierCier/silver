@@ -11,9 +11,10 @@ use crate::parser::{ParseError, ast};
 /// of statements (currently only inside match-arm `{ ... }` bodies).  The
 /// PRT parser supplies its own `parse_block_reduction`; when `None` (legacy
 /// callers / unit tests) the block is emitted with an empty statement list
-/// (preserving the old behaviour).
+/// (preserving the old behaviour). The `bool` is true for a match-arm block,
+/// whose last expression may omit the `;` and yield the arm's value.
 type BlockParser<'a> =
-    Option<Box<dyn 'a + FnMut(&[LexToken], usize, usize) -> Result<ast::Block, ParseError>>>;
+    Option<Box<dyn 'a + FnMut(&[LexToken], usize, usize, bool) -> Result<ast::Block, ParseError>>>;
 
 struct ExprCursor<'a> {
     tokens: &'a [LexToken],
@@ -21,7 +22,20 @@ struct ExprCursor<'a> {
     end: usize,
     expression_depth: usize,
     block_parser: BlockParser<'a>,
+    /// `[...]` sub-patterns the current match pattern replaced by hidden
+    /// bindings; the arm (or `if let`) destructures them at the top of its body.
+    tuple_binds: Vec<TupleBind>,
 }
+
+/// A `[...]` or `move [...]` sub-pattern of a match arm. The arm pattern binds
+/// `name` in its place, and the arm body starts with `let <pattern> = [move] name;`.
+pub(crate) struct TupleBind {
+    name: String,
+    is_move: bool,
+    pattern: ast::Pattern,
+}
+
+static MATCH_TUPLE_COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl<'a> ExprCursor<'a> {
     fn current(&self) -> Option<&'a LexToken> {
@@ -697,6 +711,16 @@ fn parse_match_pattern(cursor: &mut ExprCursor<'_>) -> Result<ast::Pattern, Pars
                 span,
             })
         }
+        Token::LeftBracket => parse_tuple_bind(cursor, false),
+        Token::Move
+            if matches!(
+                cursor.tokens.get(cursor.pos + 1).map(|t| &t.kind),
+                Some(Token::LeftBracket)
+            ) =>
+        {
+            cursor.bump();
+            parse_tuple_bind(cursor, true)
+        }
         Token::Move => {
             // `move x` binding (ownership-extracting pattern).
             let span = token.span;
@@ -817,6 +841,214 @@ fn parse_match_pattern(cursor: &mut ExprCursor<'_>) -> Result<ast::Pattern, Pars
             message: "unsupported match pattern".to_string(),
             span: token.span,
         }),
+    }
+}
+
+const MATCH_TUPLE_PREFIX: &str = ".agc.match_tuple.";
+
+const TUPLE_PATTERN_GUARD_MESSAGE: &str = "a match arm with a tuple pattern cannot have a guard: the guard runs before the tuple's bindings exist; destructure with `let [a, b] = ...;` in the arm body instead";
+
+/// Parses a tuple destructuring pattern `[a, _, [b, c]]` starting at the `[`
+/// at `start`. Elements are names, `_`, or nested tuple patterns. Returns the
+/// pattern and the index after its closing `]`. `on_name` sees each bound name.
+pub(crate) fn parse_tuple_pattern(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+    on_name: &mut dyn FnMut(&str),
+) -> Result<(ast::Pattern, usize), ParseError> {
+    let open = &tokens[start];
+    let mut cursor = start + 1;
+    let mut items = Vec::new();
+    while cursor < end && !matches!(tokens[cursor].kind, Token::RightBracket) {
+        let token = &tokens[cursor];
+        match &token.kind {
+            Token::Identifier(name) if name == "_" => {
+                items.push(ast::Pattern { kind: ast::PatternKind::Wildcard, span: token.span });
+                cursor += 1;
+            }
+            Token::Identifier(name) => {
+                on_name(name);
+                items.push(ast::Pattern {
+                    kind: ast::PatternKind::Identifier(ast::Identifier {
+                        name: name.clone(),
+                        span: token.span,
+                    }),
+                    span: token.span,
+                });
+                cursor += 1;
+            }
+            Token::LeftBracket => {
+                let (nested, next) = parse_tuple_pattern(tokens, cursor, end, on_name)?;
+                items.push(nested);
+                cursor = next;
+            }
+            Token::Move => {
+                return Err(ParseError::InvalidSyntax {
+                    message: "`move` cannot appear inside a tuple pattern; write `move [a, b]` to move the whole tuple".to_string(),
+                    span: token.span,
+                });
+            }
+            _ => {
+                return Err(ParseError::InvalidSyntax {
+                    message: "expected a name, `_` or a nested `[...]` in tuple pattern".to_string(),
+                    span: token.span,
+                });
+            }
+        }
+        if cursor < end && matches!(tokens[cursor].kind, Token::Comma) {
+            cursor += 1;
+        } else if cursor >= end || !matches!(tokens[cursor].kind, Token::RightBracket) {
+            return Err(ParseError::InvalidSyntax {
+                message: "expected ',' or ']' in tuple pattern".to_string(),
+                span: tokens[cursor.min(end - 1)].span,
+            });
+        }
+    }
+    if cursor >= end || items.is_empty() {
+        return Err(ParseError::InvalidSyntax {
+            message: "expected a non-empty tuple pattern closed by ']'".to_string(),
+            span: open.span,
+        });
+    }
+    Ok((
+        ast::Pattern {
+            kind: ast::PatternKind::Tuple(items),
+            span: open.span.extend_to(&tokens[cursor].span),
+        },
+        cursor + 1,
+    ))
+}
+
+/// `[a, b]` or `move [a, b]` (cursor on the `[`) inside a match pattern:
+/// binds a hidden name here and records the destructuring for the arm body.
+fn parse_tuple_bind(cursor: &mut ExprCursor<'_>, is_move: bool) -> Result<ast::Pattern, ParseError> {
+    let start = cursor.pos;
+    let (pattern, next) = parse_tuple_pattern(cursor.tokens, start, cursor.end, &mut |_| {})?;
+    cursor.pos = next;
+    let name = format!(
+        "{MATCH_TUPLE_PREFIX}{}",
+        MATCH_TUPLE_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    );
+    let span = if is_move {
+        cursor.tokens[start - 1].span.extend_to(&pattern.span)
+    } else {
+        pattern.span
+    };
+    let ident = ast::Identifier { name: name.clone(), span };
+    cursor.tuple_binds.push(TupleBind { name, is_move, pattern });
+    Ok(ast::Pattern {
+        kind: if is_move {
+            ast::PatternKind::Move(ident)
+        } else {
+            ast::PatternKind::Identifier(ident)
+        },
+        span,
+    })
+}
+
+/// Parses `tokens[start..end]` as a whole match pattern (the `if let`
+/// pattern), returning it with the tuple destructurings it deferred.
+pub(crate) fn parse_pattern_range(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+) -> Result<(ast::Pattern, Vec<TupleBind>), ParseError> {
+    let mut cursor = ExprCursor {
+        tokens,
+        pos: start,
+        end,
+        expression_depth: 0,
+        block_parser: None,
+        tuple_binds: Vec::new(),
+    };
+    let pattern = parse_match_pattern(&mut cursor)?;
+    if cursor.pos != end {
+        let message = if matches!(tokens[cursor.pos].kind, Token::Comma) {
+            "`if let` does not support guards; use `match`, or nest an `if` in the body"
+        } else {
+            "unexpected tokens in `if let` pattern"
+        };
+        return Err(ParseError::InvalidSyntax {
+            message: message.to_string(),
+            span: tokens[cursor.pos].span,
+        });
+    }
+    if let ast::PatternKind::Move(top) = &pattern.kind
+        && top.name.starts_with(MATCH_TUPLE_PREFIX)
+    {
+        return Err(ParseError::InvalidSyntax {
+            message: "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`"
+                .to_string(),
+            span: pattern.span,
+        });
+    }
+    Ok((pattern, std::mem::take(&mut cursor.tuple_binds)))
+}
+
+/// Starts an arm body with `let [..] = [move] <hidden name>;` for each deferred
+/// tuple pattern. A block body gets the statements in place (so a diverging
+/// block stays one); any other body becomes a value block ending in it.
+pub(crate) fn attach_tuple_binds(binds: Vec<TupleBind>, body: ast::Expression) -> ast::Expression {
+    if binds.is_empty() {
+        return body;
+    }
+    let span = body.span;
+    let mut statements: Vec<ast::Statement> = binds
+        .into_iter()
+        .map(|bind| {
+            let pattern_span = bind.pattern.span;
+            let name = ast::Expression {
+                kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
+                    name: bind.name,
+                    span: pattern_span,
+                })),
+                span: pattern_span,
+                ty: Default::default(),
+            };
+            let initializer = if bind.is_move {
+                ast::Expression {
+                    kind: Box::new(ast::ExpressionKind::Move(Box::new(name))),
+                    span: pattern_span,
+                    ty: Default::default(),
+                }
+            } else {
+                name
+            };
+            ast::Statement {
+                kind: ast::StatementKind::Let(ast::LetStatement {
+                    pattern: bind.pattern,
+                    type_annotation: None,
+                    initializer: Some(initializer),
+                    is_mutable: true,
+                    is_static: false,
+                    is_volatile: false,
+                }),
+                span: pattern_span,
+            }
+        })
+        .collect();
+    let block = match *body.kind {
+        ast::ExpressionKind::Block(block) => {
+            statements.extend(block.statements);
+            ast::Block { statements, span: block.span }
+        }
+        other => {
+            statements.push(ast::Statement {
+                kind: ast::StatementKind::Expression(ast::Expression {
+                    kind: Box::new(other),
+                    span,
+                    ty: body.ty,
+                }),
+                span,
+            });
+            ast::Block { statements, span }
+        }
+    };
+    ast::Expression {
+        kind: Box::new(ast::ExpressionKind::Block(block)),
+        span,
+        ty: Default::default(),
     }
 }
 
@@ -988,7 +1220,7 @@ fn parse_lambda(cursor: &mut ExprCursor<'_>, close: usize) -> Result<ast::Expres
                 span: cursor.tokens[start].span,
             });
         };
-        let body = parser(cursor.tokens, start, end + 1)?;
+        let body = parser(cursor.tokens, start, end + 1, false)?;
         cursor.pos = end + 1;
         body
     } else {
@@ -1042,7 +1274,24 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
             let mut arms = Vec::new();
             while !matches!(cursor.current().map(|t| &t.kind), Some(Token::RightBrace)) {
                 let pattern = parse_match_pattern(cursor)?;
+                let tuple_binds = std::mem::take(&mut cursor.tuple_binds);
+                if let ast::PatternKind::Move(top) = &pattern.kind
+                    && top.name.starts_with(MATCH_TUPLE_PREFIX)
+                {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`"
+                            .to_string(),
+                        span: pattern.span,
+                    });
+                }
                 let guard = if matches!(cursor.current().map(|t| &t.kind), Some(Token::Comma)) {
+                    let comma = cursor.current().map(|t| t.span).unwrap_or(pattern.span);
+                    if !tuple_binds.is_empty() {
+                        return Err(ParseError::InvalidSyntax {
+                            message: TUPLE_PATTERN_GUARD_MESSAGE.to_string(),
+                            span: comma,
+                        });
+                    }
                     cursor.bump();
                     Some(parse_assignment(cursor)?)
                 } else {
@@ -1075,7 +1324,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         .span
                         .extend_to(&cursor.tokens[close].span);
                     let statements = if let Some(parse_block) = cursor.block_parser.as_mut() {
-                        parse_block(cursor.tokens, block_start, close + 1)?.statements
+                        parse_block(cursor.tokens, block_start, close + 1, true)?.statements
                     } else {
                         Vec::new()
                     };
@@ -1090,6 +1339,7 @@ fn parse_primary(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                 } else {
                     parse_assignment(cursor)?
                 };
+                let body = attach_tuple_binds(tuple_binds, body);
                 let arm_span = pattern.span.extend_to(&body.span);
                 arms.push(ast::MatchArm {
                     pattern,
@@ -2482,6 +2732,7 @@ pub(crate) fn parse_expression(
         end,
         expression_depth: 0,
         block_parser,
+        tuple_binds: Vec::new(),
     };
     let expr = parse_assignment(&mut cursor)?;
     if cursor.pos != end {

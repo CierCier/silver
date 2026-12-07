@@ -108,7 +108,7 @@ impl<'a> Linter<'a> {
     fn pop_scope(&mut self) {
         if let Some(scope) = self.scopes.pop() {
             for b in scope {
-                if !b.used && !b.name.starts_with('_') && self.is_user_file(b.span.file) {
+                if !b.used && !b.name.starts_with('_') && !b.name.starts_with('.') && self.is_user_file(b.span.file) {
                     if b.is_param {
                         if self.config.unused_parameters {
                             self.warnings.push(LintWarning {

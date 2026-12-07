@@ -1,0 +1,27 @@
+// safety: compile-fail
+// error: '__eq' is not available on 'Token<String>'
+//
+// A string-literal pattern calls `__eq(&self, str)`, so the method's impl
+// bounds apply as they do to `t.__eq("x")`: `impl<T{Copy}>` excludes String.
+import std.string;
+
+struct Token<T> {
+    T value;
+}
+
+impl<T{Copy}> Token<T> {
+    bool __eq(&self, str text) {
+        return strlen(text) == 1;
+    }
+}
+
+i32 by_match(Token<String>* t) {
+    return match *t {
+        "x": 1,
+        _: 0,
+    };
+}
+
+i32 main() {
+    return 0;
+}

@@ -202,3 +202,9 @@ their "why" is what the PR said and alternatives are often unknown.
 - **Why:** linking `libasan` through `cc` matches the LLVM `asan` pass ABI, runs `asan.module_ctor` and LeakSanitizer through `__libc_start_main`, tracks threads via `pthread_create`, and symbolizes `.ag:line` frames from full DWARF, without a custom sanitizer runtime or any change to default binaries.
 - **Alternatives rejected:** emulating ASAN in the freestanding `--leak-check` allocator (cannot add stack or global redzones or instrument loads and stores); linking `libclang_rt.asan.a` with `-nostdlib` (not shipped in the Nix dev shell, and needs CRT and pthread initialization).
 - **PR/issue:** #228
+
+## 2026-12-05: Unparenthesized `if let`, per-arm `move [..]`, `__eq(str)` match patterns, and per-type `IntoIterator`
+- **Decision:** `if let Pat = expr { ... }` is unparenthesized (rejecting `if (let ...)`); tuple-payload moves are written `move [a, b]` per arm rather than per binding; both `if let` and nested tuple patterns desugar during parsing/lowering. String-literal `match` patterns dispatch through `bool __eq(&self, str)` on non-enum types and require an unguarded catch-all arm in stage1. Stdlib iterators implement `IntoIterator` per type (`return self;`) rather than via a blanket impl.
+- **Why:** matches Silver's existing unparenthesized `for-in`/`match`/`lock` forms, reuses existing move/drop tracking (`MatchArm.moves_payload` and `let [..]` destructuring), avoids hardcoding `Slice<u8>`/`String` in both compilers, and avoids introducing blanket trait matching + coherence checks.
+- **Alternatives rejected:** `if (let P = e)` syntax; per-binding `Some([move a, move b])`; blanket `impl<I{Iterator}> IntoIterator for I` or compiler fallback in `for-in`; hardcoding `Slice<u8>`/`String` string-match codegen.
+- **PR/issue:** pending PR on `feat/iterator-pattern-matching`

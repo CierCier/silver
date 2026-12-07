@@ -1170,11 +1170,25 @@ clamping semantics, which differ from element indexing.
 
 ### Control Flow Expressions
 
-#### If-Else
+#### If-Else and `if let`
 
 ```silver
 if (a > b) { return a; } else { return b; }
+
+if let Some([lhs, rhs]) = body.split_once("->") {
+    use_pair(lhs, rhs);
+} else if let Some(rest) = body.strip_prefix("*") {
+    use_rest(rest);
+} else {
+    fallback();
+}
 ```
+
+`if let Pat = expr { ... }` matches `expr` against `Pat`, binding pattern
+names only inside the `then` block. It chains with `else if let`, `else if
+(cond)`, and `else`. The header is unparenthesized (`if (let ...)` is
+rejected), and the scrutinee runs up to the first top-level `{` — wrap a
+struct-literal scrutinee in parentheses.
 
 #### Loops
 
@@ -1209,7 +1223,36 @@ f64 area(Shape s) {
 Arm syntax is `pattern : value` separated by commas. Variant patterns use
 just the variant name (`Circle(r)`, `None`) — the enum type is inferred from
 the scrutinee. Patterns bind payload values (`r` in `Circle(r)`), and a
-wildcard `_` arm can be used as a catch-all:
+wildcard `_` arm can be used as a catch-all.
+
+Tuple patterns destructure tuple payloads and tuple scrutinees, including
+nested tuples and `_` wildcards (`Some([a, b])`, `Some([[a, b], _])`, `[x, y]`).
+Non-Copy tuple payloads require `move` on the tuple as a whole (`Some(move [a, b])`;
+per-element `Some([move a, move b])` is rejected). Guards are not supported on
+tuple-destructuring arms.
+
+A multi-statement match-arm block yields its final expression when that
+expression omits a trailing `;`:
+
+```silver
+return match token {
+    "oct" : {
+        let n = parse_oct(arg);
+        n * 2
+    },
+    "bksp" : 0,
+    _ : -1,
+};
+```
+
+Declarations, `return`/`break`/`continue`, and block-ended statements (`if`,
+`while`, `for`, `defer`, nested `{ ... }`) remain statements rather than tail
+expressions. Regular blocks outside `match` arms still require `;`.
+
+String-literal patterns match `str` scrutinees (by `strcmp`) as well as any
+non-enum type implementing `bool __eq(&self, str)` (such as `Slice<u8>` and
+`String`). Matches with string-literal patterns require an unguarded `_` or
+binding catch-all arm.
 
 ### Inline Assembly (`asm`)
 
@@ -1330,6 +1373,21 @@ impl Iterator<RangeIter> for RangeIter {
         }
         return Optional<i32>.none();
     }
+}
+```
+
+Every standard-library iterator implements `IntoIterator` (returning `self`),
+so `for` loops accept iterator expressions directly (such as
+`text.split_slices(" ")` or `text.split_whitespace()`). Using a type in
+`for ... in` requires an `IntoIterator` implementation (whose `into_iter`
+returns its `IntoIter` associated type — either `Self` or another iterator
+type). For example, `RangeIter` can return `self`:
+
+```silver
+impl IntoIterator for RangeIter {
+    type Item = i32;
+    type IntoIter = RangeIter;
+    RangeIter into_iter(self) { return self; }
 }
 ```
 

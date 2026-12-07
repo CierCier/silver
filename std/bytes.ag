@@ -247,6 +247,14 @@ struct BytesIter {
     i64 idx;
 }
 
+impl IntoIterator for BytesIter {
+    type Item = u8;
+    type IntoIter = BytesIter;
+    BytesIter into_iter(self) {
+        return self;
+    }
+}
+
 impl Iterator for BytesIter {
     type Item = u8;
     Optional<u8> next(*self) {
@@ -264,6 +272,14 @@ struct BytesIntoIter {
     u8* data;
     i64 len;
     i64 idx;
+}
+
+impl IntoIterator for BytesIntoIter {
+    type Item = u8;
+    type IntoIter = BytesIntoIter;
+    BytesIntoIter into_iter(self) {
+        return self;
+    }
 }
 
 impl Iterator for BytesIntoIter {

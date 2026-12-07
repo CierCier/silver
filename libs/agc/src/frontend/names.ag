@@ -305,6 +305,27 @@ bool name_starts_with(str text, str prefix) {
     return true;
 }
 
+/// Reports each `if (let ...)` under `node`: `if let` takes no parentheses.
+void reject_parenthesized_if_let(NameResolver* resolver, SyntaxNode* node) {
+    SyntaxNode* child = node.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.If
+            && child.next_sibling != (SyntaxNode*)0
+            && child.next_sibling.kind == NodeKind.Parenthesized
+            && child.next_sibling.first_child != (SyntaxNode*)0
+            && child.next_sibling.first_child.kind == NodeKind.Token
+            && child.next_sibling.first_child.token_kind == TokenKind.Let) {
+            resolver.diagnostics.error(child.next_sibling.first_child.span,
+                                       String.from_str(if_let_parenthesized()));
+            resolver.failed = true;
+        }
+        if (child.kind != NodeKind.Token) {
+            reject_parenthesized_if_let(resolver, child);
+        }
+        child = child.next_sibling;
+    }
+}
+
 /// Resolves every name used in `function`'s body, reporting unknown ones.
 void resolve_function(NameResolver* resolver, SyntaxNode* function, CfgSet* cfg) {
     resolver.locals.len = 0;
@@ -324,6 +345,7 @@ void resolve_function(NameResolver* resolver, SyntaxNode* function, CfgSet* cfg)
     }
     const_scan_children(resolver, &typed_bindings, body);
     typed_bindings.drop();
+    reject_parenthesized_if_let(resolver, body);
     Vec<SyntaxNode*> body_leaves = Vec<SyntaxNode*>.new();
     cfg_collect_live_leaves(body, cfg, &body_leaves);
 

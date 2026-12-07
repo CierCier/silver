@@ -3,6 +3,7 @@ use rustc_hash::{FxHashMap, FxHashSet as HashSet};
 use crate::lexer::{LexToken, Span, Token};
 
 use super::ast;
+use super::expr_parser;
 use super::error::ParseError;
 use super::prt_table::*;
 use crate::attributes;
@@ -18,6 +19,15 @@ struct DeclQualifiers {
 }
 
 #[allow(non_camel_case_types)]
+/// One `if` link: `binding` is `(pattern_start, eq)` for `if let`, else the
+/// parenthesized condition starts at `cond_open`.
+struct IfLink {
+    binding: Option<(usize, usize)>,
+    cond_open: usize,
+    then_open: usize,
+    then_close: usize,
+}
+
 pub struct PRT_Parser {
     source_name: Option<String>,
     grammar: GrammarSpec,
@@ -1568,33 +1578,132 @@ impl PRT_Parser {
         Ok((base_type, declarators))
     }
 
+    /// Locates one `if (cond) { ... }` or `if let Pat = expr { ... }` link
+    /// starting at the `if` token `pos`. The `if let` scrutinee runs from the
+    /// `=` to the first top-level `{`, as in `for ... in` and `match`.
+    fn if_link(&self, tokens: &[LexToken], pos: usize, end: usize) -> Result<IfLink, ParseError> {
+        let after_if = pos + 1;
+        match tokens.get(after_if).map(|t| &t.kind) {
+            Some(Token::Let) => {
+                let mut depth = 0usize;
+                let mut eq = None;
+                let mut then_open = None;
+                for (index, token) in tokens.iter().enumerate().take(end).skip(after_if + 1) {
+                    match token.kind {
+                        Token::LeftParen | Token::LeftBracket => depth += 1,
+                        Token::RightParen | Token::RightBracket => depth = depth.saturating_sub(1),
+                        Token::Assign if depth == 0 && eq.is_none() => eq = Some(index),
+                        Token::LeftBrace if depth == 0 => {
+                            then_open = Some(index);
+                            break;
+                        }
+                        _ => {}
+                    }
+                }
+                let (Some(eq), Some(then_open)) = (eq, then_open) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "expected `if let Pattern = expression { ... }`".to_string(),
+                        span: tokens[pos].span,
+                    });
+                };
+                if eq == after_if + 1 || eq + 1 == then_open {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "expected `if let Pattern = expression { ... }`".to_string(),
+                        span: tokens[pos].span,
+                    });
+                }
+                let Some(then_close) = self.find_matching_token(
+                    tokens,
+                    then_open,
+                    end,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "missing if block".to_string(),
+                        span: tokens[pos].span,
+                    });
+                };
+                Ok(IfLink { binding: Some((after_if + 1, eq)), cond_open: after_if, then_open, then_close })
+            }
+            Some(Token::LeftParen) => {
+                if matches!(tokens.get(after_if + 1).map(|t| &t.kind), Some(Token::Let)) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "`if (let ...)` is not supported; write `if let Pattern = expression { ... }` without parentheses".to_string(),
+                        span: tokens[after_if + 1].span,
+                    });
+                }
+                let Some(cond_close) = self.find_matching_token(
+                    tokens,
+                    after_if,
+                    end,
+                    Token::LeftParen,
+                    Token::RightParen,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "unterminated if condition".to_string(),
+                        span: tokens[pos].span,
+                    });
+                };
+                let then_open = cond_close + 1;
+                let Some(then_close) = self.find_matching_token(
+                    tokens,
+                    then_open,
+                    end,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "missing if block".to_string(),
+                        span: tokens[then_open.min(end - 1)].span,
+                    });
+                };
+                Ok(IfLink { binding: None, cond_open: after_if, then_open, then_close })
+            }
+            _ => Err(ParseError::InvalidSyntax {
+                message: "unterminated if condition".to_string(),
+                span: tokens[pos].span,
+            }),
+        }
+    }
+
+    /// End (exclusive) of the `if ... else if ... else { ... }` chain at `start`.
+    fn if_chain_end(&self, tokens: &[LexToken], start: usize, end: usize) -> Result<usize, ParseError> {
+        let mut pos = start;
+        loop {
+            pos = self.if_link(tokens, pos, end)?.then_close + 1;
+            if pos < end && matches!(tokens[pos].kind, Token::Else) {
+                pos += 1;
+                if pos < end && matches!(tokens[pos].kind, Token::If) {
+                    continue;
+                }
+                let Some(else_close) = self.find_matching_token(
+                    tokens,
+                    pos,
+                    end,
+                    Token::LeftBrace,
+                    Token::RightBrace,
+                ) else {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "missing else block".to_string(),
+                        span: tokens[pos.min(end - 1)].span,
+                    });
+                };
+                pos = else_close + 1;
+            }
+            return Ok(pos);
+        }
+    }
+
     fn parse_if_statement_reduction(
         &mut self,
         tokens: &[LexToken],
         start: usize,
         end: usize,
     ) -> Result<ast::Statement, ParseError> {
-        let cond_open = start + 1;
-        let Some(cond_close) =
-            self.find_matching_token(tokens, cond_open, end, Token::LeftParen, Token::RightParen)
-        else {
-            return Err(ParseError::InvalidSyntax {
-                message: "unterminated if condition".to_string(),
-                span: tokens[start].span,
-            });
-        };
-        let condition = self.parse_expression_reduction(tokens, cond_open + 1, cond_close)?;
-
-        let then_start = cond_close + 1;
-        let Some(then_end_inclusive) =
-            self.find_matching_token(tokens, then_start, end, Token::LeftBrace, Token::RightBrace)
-        else {
-            return Err(ParseError::InvalidSyntax {
-                message: "missing if block".to_string(),
-                span: tokens[then_start.min(end - 1)].span,
-            });
-        };
-        let then_end = then_end_inclusive + 1;
+        let link = self.if_link(tokens, start, end)?;
+        let then_start = link.then_open;
+        let then_end = link.then_close + 1;
         let then_branch = self.parse_block_reduction(tokens, then_start, then_end)?;
 
         let mut else_branch = None;
@@ -1605,62 +1714,7 @@ impl PRT_Parser {
             // then parse it as a unit and wrap in a block.
             if cursor < end && matches!(tokens[cursor].kind, Token::If) {
                 let chain_start = cursor;
-                // Walk through the else-if chain to find where it ends.
-                // Each link: `if (cond) { body }`
-                let mut pos = chain_start;
-                while pos < end && matches!(tokens[pos].kind, Token::If) {
-                    // condition
-                    let Some(co) = self.find_matching_token(
-                        tokens,
-                        pos + 1,
-                        end,
-                        Token::LeftParen,
-                        Token::RightParen,
-                    ) else {
-                        return Err(ParseError::InvalidSyntax {
-                            message: "unterminated if condition".to_string(),
-                            span: tokens[pos].span,
-                        });
-                    };
-                    // then block
-                    let Some(te) = self.find_matching_token(
-                        tokens,
-                        co + 1,
-                        end,
-                        Token::LeftBrace,
-                        Token::RightBrace,
-                    ) else {
-                        return Err(ParseError::InvalidSyntax {
-                            message: "missing if block".to_string(),
-                            span: tokens[pos].span,
-                        });
-                    };
-                    pos = te + 1;
-                    // Check for else / else if
-                    if pos < end && matches!(tokens[pos].kind, Token::Else) {
-                        pos += 1;
-                        if pos < end && matches!(tokens[pos].kind, Token::If) {
-                            // else if — continue the loop
-                            continue;
-                        }
-                        // plain else — find its block
-                        let Some(ee) = self.find_matching_token(
-                            tokens,
-                            pos,
-                            end,
-                            Token::LeftBrace,
-                            Token::RightBrace,
-                        ) else {
-                            return Err(ParseError::InvalidSyntax {
-                                message: "missing else block".to_string(),
-                                span: tokens[pos.min(end - 1)].span,
-                            });
-                        };
-                        pos = ee + 1;
-                    }
-                    break;
-                }
-                let chain_end = pos;
+                let chain_end = self.if_chain_end(tokens, chain_start, end)?;
                 let if_stmt = self.parse_if_statement_reduction(tokens, chain_start, chain_end)?;
                 if let ast::StatementKind::Expression(expr) = if_stmt.kind {
                     let fake_brace_span = expr.span;
@@ -1699,6 +1753,62 @@ impl PRT_Parser {
             });
         }
 
+        let span = tokens[start].span.extend_to(&tokens[end - 1].span);
+        if let Some((pattern_start, eq)) = link.binding {
+            // `if let Pat = expr { then } else { other }` is a statement-form
+            // `match expr { Pat : { then }, _ : { other } }`.
+            let (pattern, tuple_binds) = expr_parser::parse_pattern_range(tokens, pattern_start, eq)?;
+            let scrutinee = self.parse_expression_reduction(tokens, eq + 1, then_start)?;
+            let unit_tail = |mut block: ast::Block| {
+                // A trailing unit block keeps the arm a statement, so the arms
+                // agree on their type however each ends.
+                if matches!(block.statements.last().map(|s| &s.kind), Some(ast::StatementKind::Expression(_))) {
+                    let tail = block.span;
+                    block.statements.push(ast::Statement {
+                        kind: ast::StatementKind::Block(ast::Block {
+                            statements: Vec::new(),
+                            span: tail,
+                        }),
+                        span: tail,
+                    });
+                }
+                let span = block.span;
+                ast::Expression { kind: Box::new(ast::ExpressionKind::Block(block)), span, ty: Default::default() }
+            };
+            let then_body = expr_parser::attach_tuple_binds(tuple_binds, unit_tail(then_branch));
+            let else_block = else_branch.unwrap_or(ast::Block {
+                statements: Vec::new(),
+                span: tokens[end - 1].span,
+            });
+            let else_body = unit_tail(else_block);
+            let arms = vec![
+                ast::MatchArm {
+                    guard: None,
+                    span: pattern.span.extend_to(&then_body.span),
+                    pattern,
+                    body: then_body,
+                },
+                ast::MatchArm {
+                    pattern: ast::Pattern { kind: ast::PatternKind::Wildcard, span },
+                    guard: None,
+                    span: else_body.span,
+                    body: else_body,
+                },
+            ];
+            return Ok(ast::Statement {
+                kind: ast::StatementKind::Expression(ast::Expression {
+                    kind: Box::new(ast::ExpressionKind::Match {
+                        expression: Box::new(scrutinee),
+                        arms,
+                    }),
+                    span,
+                    ty: Default::default(),
+                }),
+                span,
+            });
+        }
+
+        let condition = self.parse_expression_reduction(tokens, link.cond_open + 1, link.then_open - 1)?;
         Ok(ast::Statement {
             kind: ast::StatementKind::Expression(ast::Expression {
                 kind: Box::new(ast::ExpressionKind::If {
@@ -1706,10 +1816,10 @@ impl PRT_Parser {
                     then_branch,
                     else_branch,
                 }),
-                span: tokens[start].span.extend_to(&tokens[end - 1].span),
+                span,
                 ty: Default::default(),
             }),
-            span: tokens[start].span.extend_to(&tokens[end - 1].span),
+            span,
         })
     }
 
@@ -1871,51 +1981,17 @@ impl PRT_Parser {
         let binding_token_idx: usize;
         // `for [a, b] in ...` binds each item to a hidden name and
         // destructures it at the top of the body, as `let [a, b] = item;`.
-        let mut destructure: Option<(Vec<ast::Pattern>, Span)> = None;
+        let mut destructure: Option<ast::Pattern> = None;
 
         if start + 1 < end && matches!(tokens[start + 1].kind, Token::LeftBracket) {
-            let mut cursor = start + 2;
-            let mut patterns = Vec::new();
-            while cursor < end && !matches!(tokens[cursor].kind, Token::RightBracket) {
-                let token = &tokens[cursor];
-                let Token::Identifier(name) = &token.kind else {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected identifier in for pattern".to_string(),
-                        span: token.span,
-                    });
-                };
-                patterns.push(if name == "_" {
-                    ast::Pattern { kind: ast::PatternKind::Wildcard, span: token.span }
-                } else {
-                    self.known_ident_names.insert(name.clone());
-                    ast::Pattern {
-                        kind: ast::PatternKind::Identifier(ast::Identifier {
-                            name: name.clone(),
-                            span: token.span,
-                        }),
-                        span: token.span,
-                    }
-                });
-                cursor += 1;
-                if cursor < end && matches!(tokens[cursor].kind, Token::Comma) {
-                    cursor += 1;
-                } else if cursor >= end || !matches!(tokens[cursor].kind, Token::RightBracket) {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected ',' or ']' in for pattern".to_string(),
-                        span: tokens[cursor.min(end - 1)].span,
-                    });
-                }
-            }
-            if cursor >= end || patterns.is_empty() {
-                return Err(ParseError::InvalidSyntax {
-                    message: "expected ']' after for pattern".to_string(),
-                    span: tokens[start].span,
-                });
-            }
-            let span = tokens[start + 1].span.extend_to(&tokens[cursor].span);
-            destructure = Some((patterns, span));
+            let known = &mut self.known_ident_names;
+            let (pattern, after) = expr_parser::parse_tuple_pattern(tokens, start + 1, end, &mut |name| {
+                known.insert(name.to_string());
+            })?;
+            destructure = Some(pattern);
             mode = ast::IterAccessMode::ByValue;
-            binding_token_idx = cursor;
+            // The hidden item name and spans use the closing `]`.
+            binding_token_idx = after - 1;
         } else if start + 1 < end && matches!(tokens[start + 1].kind, Token::Star) {
             mode = ast::IterAccessMode::ByPtr;
             binding_token_idx = start + 2;
@@ -2004,15 +2080,13 @@ impl PRT_Parser {
             });
         }
         let mut body = self.parse_block_reduction(tokens, body_start, body_end)?;
-        if let Some((patterns, pattern_span)) = destructure {
+        if let Some(pattern) = destructure {
+            let pattern_span = pattern.span;
             body.statements.insert(
                 0,
                 ast::Statement {
                     kind: ast::StatementKind::Let(ast::LetStatement {
-                        pattern: ast::Pattern {
-                            kind: ast::PatternKind::Tuple(patterns),
-                            span: pattern_span,
-                        },
+                        pattern,
                         type_annotation: None,
                         initializer: Some(ast::Expression {
                             kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
@@ -2056,8 +2130,10 @@ impl PRT_Parser {
         // match arm `{ ... }` bodies get their statements parsed instead of
         // being silently dropped.
         let block_parser: Box<
-            dyn FnMut(&[LexToken], usize, usize) -> Result<ast::Block, ParseError>,
-        > = Box::new(|toks, s, e| self.parse_block_reduction(toks, s, e));
+            dyn FnMut(&[LexToken], usize, usize, bool) -> Result<ast::Block, ParseError>,
+        > = Box::new(|toks, s, e, value_tail| {
+            self.parse_block_reduction_impl(toks, s, e, value_tail)
+        });
         crate::parser::expr_parser::parse_expression(tokens, start, end, Some(block_parser))
     }
 
@@ -2137,58 +2213,12 @@ impl PRT_Parser {
     ) -> Result<ast::Statement, ParseError> {
         let statement_span = tokens[start].span.extend_to(&tokens[end - 1].span);
         let (pattern, mut cursor) = if matches!(tokens.get(start + 1).map(|t| &t.kind), Some(Token::LeftBracket)) {
-            // Tuple destructuring pattern: `let [dir, num_str] = ...;`
-            let bracket_start = start + 1;
-            let mut sub_cursor = bracket_start + 1;
-            let mut patterns = Vec::new();
-            while sub_cursor < end && !matches!(tokens.get(sub_cursor).map(|t| &t.kind), Some(Token::RightBracket)) {
-                let Some(token) = tokens.get(sub_cursor) else { break; };
-                if let Token::Identifier(name) = &token.kind {
-                    let pat = if name == "_" {
-                        ast::Pattern {
-                            kind: ast::PatternKind::Wildcard,
-                            span: token.span,
-                        }
-                    } else {
-                        self.known_ident_names.insert(name.clone());
-                        ast::Pattern {
-                            kind: ast::PatternKind::Identifier(ast::Identifier {
-                                name: name.clone(),
-                                span: token.span,
-                            }),
-                            span: token.span,
-                        }
-                    };
-                    patterns.push(pat);
-                    sub_cursor += 1;
-                } else {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected identifier in tuple pattern".to_string(),
-                        span: token.span,
-                    });
-                }
-                if matches!(tokens.get(sub_cursor).map(|t| &t.kind), Some(Token::Comma)) {
-                    sub_cursor += 1;
-                } else if !matches!(tokens.get(sub_cursor).map(|t| &t.kind), Some(Token::RightBracket)) {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected ',' or ']' in tuple pattern".to_string(),
-                        span: tokens.get(sub_cursor).map(|t| t.span).unwrap_or(statement_span),
-                    });
-                }
-            }
-            if !matches!(tokens.get(sub_cursor).map(|t| &t.kind), Some(Token::RightBracket)) {
-                return Err(ParseError::InvalidSyntax {
-                    message: "expected ']' after tuple pattern".to_string(),
-                    span: tokens.get(sub_cursor).map(|t| t.span).unwrap_or(statement_span),
-                });
-            }
-            let rbracket_span = tokens[sub_cursor].span;
-            let pattern_span = tokens[bracket_start].span.extend_to(&rbracket_span);
-            sub_cursor += 1; // consume ']'
-            (ast::Pattern {
-                kind: ast::PatternKind::Tuple(patterns),
-                span: pattern_span,
-            }, sub_cursor)
+            // Tuple destructuring pattern: `let [dir, num_str] = ...;`, with
+            // nested `[...]` and `_` elements.
+            let known = &mut self.known_ident_names;
+            expr_parser::parse_tuple_pattern(tokens, start + 1, end, &mut |name| {
+                known.insert(name.to_string());
+            })?
         } else if let Some(Token::Identifier(_)) = tokens.get(start + 1).map(|t| &t.kind)
             && matches!(tokens.get(start + 2).map(|t| &t.kind), Some(Token::Comma))
         {
@@ -2340,6 +2370,18 @@ impl PRT_Parser {
         start: usize,
         end: usize,
     ) -> Result<ast::Block, ParseError> {
+        self.parse_block_reduction_impl(tokens, start, end, false)
+    }
+
+    /// `value_tail` is set for a match-arm block, whose last expression may
+    /// omit its `;` and yield the arm's value. Nested blocks stay strict.
+    fn parse_block_reduction_impl(
+        &mut self,
+        tokens: &[LexToken],
+        start: usize,
+        end: usize,
+        value_tail: bool,
+    ) -> Result<ast::Block, ParseError> {
         if end <= start + 1 {
             return Err(ParseError::InvalidSyntax {
                 message: "invalid block range".to_string(),
@@ -2355,82 +2397,7 @@ impl PRT_Parser {
             }
 
             if matches!(tokens[cursor].kind, Token::If) {
-                let cond_open = cursor + 1;
-                let Some(cond_close) = self.find_matching_token(
-                    tokens,
-                    cond_open,
-                    end,
-                    Token::LeftParen,
-                    Token::RightParen,
-                ) else {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "unterminated if condition".to_string(),
-                        span: tokens[cursor].span,
-                    });
-                };
-                let then_start = cond_close + 1;
-                let Some(then_end_inclusive) = self.find_matching_token(
-                    tokens,
-                    then_start,
-                    end,
-                    Token::LeftBrace,
-                    Token::RightBrace,
-                ) else {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "missing if block".to_string(),
-                        span: tokens[cursor].span,
-                    });
-                };
-                let mut stmt_end = then_end_inclusive + 1;
-                // Walk through else / else-if chain
-                while stmt_end < end && matches!(tokens[stmt_end].kind, Token::Else) {
-                    let else_start = stmt_end + 1;
-                    if else_start < end && matches!(tokens[else_start].kind, Token::If) {
-                        // else if — find condition and body
-                        let Some(co) = self.find_matching_token(
-                            tokens,
-                            else_start + 1,
-                            end,
-                            Token::LeftParen,
-                            Token::RightParen,
-                        ) else {
-                            return Err(ParseError::InvalidSyntax {
-                                message: "unterminated if condition".to_string(),
-                                span: tokens[else_start].span,
-                            });
-                        };
-                        let Some(te) = self.find_matching_token(
-                            tokens,
-                            co + 1,
-                            end,
-                            Token::LeftBrace,
-                            Token::RightBrace,
-                        ) else {
-                            return Err(ParseError::InvalidSyntax {
-                                message: "missing if block".to_string(),
-                                span: tokens[else_start].span,
-                            });
-                        };
-                        stmt_end = te + 1;
-                        // Continue loop to check for another else
-                    } else {
-                        // plain else — find body
-                        let Some(ee) = self.find_matching_token(
-                            tokens,
-                            else_start,
-                            end,
-                            Token::LeftBrace,
-                            Token::RightBrace,
-                        ) else {
-                            return Err(ParseError::InvalidSyntax {
-                                message: "missing else block".to_string(),
-                                span: tokens[stmt_end].span,
-                            });
-                        };
-                        stmt_end = ee + 1;
-                        break;
-                    }
-                }
+                let stmt_end = self.if_chain_end(tokens, cursor, end)?;
                 statements.push(self.parse_if_statement_reduction(tokens, cursor, stmt_end)?);
                 cursor = stmt_end;
                 continue;
@@ -2685,6 +2652,15 @@ impl PRT_Parser {
             }
 
             let Some(semicolon) = self.find_statement_terminator(tokens, cursor, end) else {
+                if value_tail && self.is_value_tail(tokens, cursor, end - 1) {
+                    let expr = self.parse_expression_reduction(tokens, cursor, end - 1)?;
+                    let span = expr.span;
+                    statements.push(ast::Statement {
+                        kind: ast::StatementKind::Expression(expr),
+                        span,
+                    });
+                    break;
+                }
                 return Err(ParseError::InvalidSyntax {
                     message: "missing ';' for statement".to_string(),
                     span: tokens[cursor].span,
@@ -2725,6 +2701,36 @@ impl PRT_Parser {
             span: tokens[start].span.extend_to(&tokens[end - 1].span),
         })
     }
+    /// True when `[start, end)` is an expression, not a declaration or a
+    /// jump, so a match-arm block may end with it without a `;`.
+    fn is_value_tail(&self, tokens: &[LexToken], start: usize, end: usize) -> bool {
+        if start >= end
+            || matches!(
+                tokens[start].kind,
+                Token::Let | Token::Return | Token::Break | Token::Continue
+            )
+        {
+            return false;
+        }
+        let Some((qual_cursor, _)) = Self::consume_declaration_qualifiers(tokens, start, end)
+        else {
+            return false;
+        };
+        if qual_cursor != start {
+            return false;
+        }
+        !(self.statement_type_start_is_unambiguous(tokens, qual_cursor, end)
+            && self
+                .parse_type_prefix(tokens, qual_cursor, end)
+                .is_some_and(|(_, after_type)| {
+                    after_type < end
+                        && matches!(
+                            tokens.get(after_type).map(|t| &t.kind),
+                            Some(Token::Identifier(_))
+                        )
+                }))
+    }
+
     fn parse_import_reduction(
         &self,
         tokens: &[LexToken],

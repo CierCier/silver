@@ -1,0 +1,20 @@
+// safety: compile-pass
+//
+// Near miss for match_tuple_non_tuple_scrutinee: a bracket literal becomes a
+// tuple only where a `[..]` pattern destructures it. A plain binding keeps an
+// array value, so it still coerces to a Slice, and a `move` literal scrutinee
+// is promoted like a `let` initializer.
+import std.slice;
+
+i64 first(Slice<i32> row) {
+    return (i64)row.len();
+}
+
+i32 main() {
+    let [row, tag] = [[10, 20], 0];
+    i64 total = first(row) + (i64)tag;
+    total = total + match [10, 20] { whole: first(whole) };
+    let [[a, b], c] = [[4, 5], 6];
+    total = total + match move [1, 2] { [x, y]: x + y } + a + b + c;
+    return (i32)total;
+}

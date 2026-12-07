@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: string literal pattern cannot match type Tag
+//
+// String-literal match patterns require `bool __eq(&self, str)`, not a by-value receiver.
+struct Tag {
+    i64 id;
+}
+
+impl Tag {
+    bool __eq(Tag self, str other) {
+        return self.id == 1 && other == "one";
+    }
+}
+
+i32 main() {
+    Tag t = { .id = 1 };
+    return match t {
+        "one": 1,
+        _: 0,
+    };
+}

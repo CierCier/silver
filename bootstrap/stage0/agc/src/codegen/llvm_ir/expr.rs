@@ -45,10 +45,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // temporary, exactly as a plain read would: resolving its place
         // evaluates the call once, and keeping that place lets the arm
         // release the field so the temporary does not drop it again.
-        let rvalue_field = moves && Self::is_rvalue_field_place(expression);
+        // A `Slice<u8>` / `String` scrutinee compared against string patterns
+        // is read in place by each arm's `__eq(&self, str)` call.
+        let str_eq = arms.iter().any(|arm| {
+            matches!(&arm.pattern.kind, ast::PatternKind::Literal(ast::Literal::String(_)))
+        }) && self.resolve_argument_type(expression).is_some_and(|ty| {
+            matches!(ty.kind.as_ref(), ast::TypeKind::Slice(_) | ast::TypeKind::Named(_))
+        });
+        let needs_place = moves || str_eq;
+        let rvalue_field = needs_place && Self::is_rvalue_field_place(expression);
         let place = if rvalue_field {
             Some(self.resolve_lvalue_place(expression)?)
-        } else if moves && Self::is_named_place(expression) {
+        } else if needs_place && Self::is_named_place(expression) {
             self.resolve_lvalue_place(expression).ok()
         } else {
             None
@@ -73,6 +81,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             expression.kind.as_ref(),
             ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
         );
+        if str_eq {
+            let owned = !dereference && self.type_needs_drop_glue(&scrutinee_ty, &mut Vec::new())?;
+            let (ptr, state) = if owned {
+                self.spill_owned_value(value, &scrutinee_ty, expression.span)?
+            } else {
+                let function = self.insertion_function()?;
+                let ptr = self.create_entry_alloca(function, "match.scrut.str", value.get_type())?;
+                self.store_value(ptr, value).map_err(|e| {
+                    CodegenError::with_span(format!("store match scrutinee: {e}"), expression.span)
+                })?;
+                (ptr, None)
+            };
+            return Ok((value, Some((ptr, scrutinee_ty, state)), None));
+        }
         let temp_state = if !dereference
             && !Self::is_named_place(expression)
             && !Self::is_rvalue_field_place(expression)
@@ -83,6 +105,45 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             None
         };
         Ok((value, None, temp_state))
+    }
+
+    /// Tests `scrutinee == "text"` through the scrutinee type's
+    /// `__eq(&self, str)`, reading the place `emit_match_scrutinee` kept so
+    /// the scrutinee expression is evaluated once for all arms.
+    pub(crate) fn emit_match_str_eq(
+        &mut self,
+        expression: &ast::Expression,
+        scrutinee: BasicValueEnum<'ctx>,
+        scrutinee_addr: &Option<(PointerValue<'ctx>, ast::Type, Option<PointerValue<'ctx>>)>,
+        text: &str,
+        span: Span,
+    ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
+        let Some((ptr, ty, state)) = scrutinee_addr else {
+            return Err(CodegenError::with_span("string pattern has no scrutinee place", span));
+        };
+        let place = super::reference::ResolvedPlace {
+            ptr: *ptr,
+            ty: ty.clone(),
+            state: *state,
+            raw: state.is_none(),
+        };
+        let literal = ast::Expression {
+            kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(text.to_string()))),
+            span,
+            ty: Default::default(),
+        };
+        let method = ast::Identifier { name: "__eq".to_string(), span };
+        match self.emit_method_call_with_values(
+            expression,
+            &method,
+            std::slice::from_ref(&literal),
+            false,
+            &span,
+            Some((place, scrutinee)),
+        )? {
+            Some(BasicValueEnum::IntValue(cond)) => Ok(cond),
+            _ => Err(CodegenError::with_span("string pattern `__eq` must return bool", span)),
+        }
     }
 
     pub(crate) fn release_match_scrutinee_ownership(
@@ -3154,6 +3215,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ///
     /// All statements except the last are emitted for side effects. The final
     /// statement must be an expression and becomes the block's result value.
+    /// A block that diverges (`return`, `break`, `continue`) yields no value:
+    /// the caller sees a terminated insertion block and skips the result, so
+    /// a placeholder is returned.
     pub(crate) fn emit_block_value(
         &mut self,
         block: &ast::Block,
@@ -3173,53 +3237,53 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         self.push_scope();
-        for statement in &block.statements[..block.statements.len() - 1] {
-            self.generate_statement(statement)?;
-            let terminated = self
-                .builder
+        let diverged = |this: &Self| {
+            this.builder
                 .get_insert_block()
                 .and_then(|bb| bb.get_terminator())
-                .is_some();
-            if terminated {
-                self.pop_scope();
-                if has_debug_scope && let Some(debug) = &mut self.debug {
-                    debug.pop_lexical_block();
+                .is_some()
+        };
+        let mut value = None;
+        for (index, statement) in block.statements.iter().enumerate() {
+            let is_last = index + 1 == block.statements.len();
+            match &statement.kind {
+                ast::StatementKind::Expression(expr) if is_last => {
+                    let yielded = self.emit_expression_value(expr)?;
+                    if !diverged(self) {
+                        self.clear_yielded_value_flags(expr)?;
+                        // Locals and temporaries of this block drop here,
+                        // except the yielded value; popping the scope alone
+                        // would leak them.
+                        self.emit_defers(1)?;
+                        value = Some(yielded);
+                    }
                 }
-                return Err(CodegenError::with_span(
-                    "value-producing block terminated before final expression",
-                    statement.span,
-                ));
+                _ => {
+                    self.generate_statement(statement)?;
+                    if is_last && !diverged(self) {
+                        self.pop_scope();
+                        if has_debug_scope && let Some(debug) = &mut self.debug {
+                            debug.pop_lexical_block();
+                        }
+                        return Err(CodegenError::with_span(
+                            "value-producing block must end with an expression",
+                            statement.span,
+                        ));
+                    }
+                }
+            }
+            if diverged(self) {
+                break;
             }
         }
-
-        let last = block.statements.last().expect("non-empty checked above");
-        let value = match &last.kind {
-            ast::StatementKind::Expression(expr) => {
-                let value = self.emit_expression_value(expr)?;
-                self.clear_yielded_value_flags(expr)?;
-                // Locals and temporaries of this block drop here, except the
-                // yielded value; popping the scope alone would leak them.
-                self.emit_defers(1)?;
-                value
-            }
-            _ => {
-                self.pop_scope();
-                if has_debug_scope && let Some(debug) = &mut self.debug {
-                    debug.pop_lexical_block();
-                }
-                return Err(CodegenError::with_span(
-                    "value-producing block must end with an expression",
-                    last.span,
-                ));
-            }
-        };
         self.pop_scope();
 
         if has_debug_scope && let Some(debug) = &mut self.debug {
             debug.pop_lexical_block();
         }
 
-        Ok(value)
+        // Control already left through the terminator; nothing reads this.
+        Ok(value.unwrap_or_else(|| self.context.i8_type().get_undef().as_basic_value_enum()))
     }
 
     /// Releases one element of a yielded aggregate. A name the checker
@@ -3358,10 +3422,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         if incoming.is_empty() {
-            return Err(CodegenError::with_span(
-                "if expression has no value-producing path",
-                *span,
-            ));
+            // Both branches diverged: leave `cont_bb` terminated with
+            // `unreachable` so an enclosing `emit_block_value` / match arm
+            // sees a terminated insertion block and skips this arm in the PHI.
+            self.builder.position_at_end(cont_bb);
+            self.builder
+                .build_unreachable()
+                .map_err(|e| CodegenError::with_span(format!("failed if unreachable: {e}"), *span))?;
+            return Ok(self.context.i8_type().get_undef().as_basic_value_enum());
         }
 
         let phi_ty = incoming[0].0.get_type();
@@ -3505,6 +3573,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             )?;
                             cmp.into_int_value()
                         }
+                        (BasicValueEnum::StructValue(_), ast::Literal::String(s)) => self
+                            .emit_match_str_eq(
+                                expression,
+                                scrutinee,
+                                &scrutinee_addr,
+                                s,
+                                arm.pattern.span,
+                            )?,
                         _ => {
                             return Err(CodegenError::with_span(
                                 "unsupported match literal for scrutinee type",
@@ -3872,9 +3948,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let function = self.current_fn.ok_or_else(|| {
                     CodegenError::new("no active function for match identifier binding")
                 })?;
+                let bound_value = if guard_ran
+                    && let Some((live, _, _)) = &scrutinee_addr
+                {
+                    self.load_value(scrutinee.get_type(), *live, "match.ident.reload")
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("reload match scrutinee: {e}"),
+                                identifier.span,
+                            )
+                        })?
+                } else {
+                    scrutinee
+                };
                 let alloca =
-                    self.create_entry_alloca(function, &identifier.name, scrutinee.get_type())?;
-                self.store_value(alloca, scrutinee).map_err(|e| {
+                    self.create_entry_alloca(function, &identifier.name, bound_value.get_type())?;
+                self.store_value(alloca, bound_value).map_err(|e| {
                     CodegenError::with_span(
                         format!("failed to bind match identifier `{}`: {e}", identifier.name),
                         identifier.span,
@@ -3924,20 +4013,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
 
             let mut arm_value = self.emit_expression_value(&arm.body)?;
-            self.clear_yielded_value_flags(&arm.body)?;
-            // Cast to first arm's type if needed (handles i32 vs i64 mismatch)
-            if let Some((first_value, _)) = incoming.first() {
-                let target_ty = first_value.get_type();
-                if arm_value.get_type() != target_ty {
-                    arm_value =
-                        self.cast_value_to_basic_type(arm_value, target_ty, &arm.body.span)?;
-                }
-            }
-            let arm_end = self
+            let arm_terminated = self
                 .builder
                 .get_insert_block()
-                .ok_or_else(|| CodegenError::new("missing match arm insertion block"))?;
-            let arm_terminated = arm_end.get_terminator().is_some();
+                .ok_or_else(|| CodegenError::new("missing match arm insertion block"))?
+                .get_terminator()
+                .is_some();
+            if !arm_terminated {
+                self.clear_yielded_value_flags(&arm.body)?;
+                // Cast to first arm's type if needed (handles i32 vs i64 mismatch)
+                if let Some((first_value, _)) = incoming.first() {
+                    let target_ty = first_value.get_type();
+                    if arm_value.get_type() != target_ty {
+                        arm_value =
+                            self.cast_value_to_basic_type(arm_value, target_ty, &arm.body.span)?;
+                    }
+                }
+            }
             if !arm_terminated {
                 self.emit_defers(1)?;
                 let arm_end = self.builder.get_insert_block()

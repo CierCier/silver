@@ -148,8 +148,19 @@ struct ExprLowerer {
     CfgSet* cfg;
     u32 macro_depth;
     u32 expected_type_id;
+    /// Numbers the hidden bindings of tuple destructuring, so nested or
+    /// synthesized patterns never share a name.
+    u32 fresh_name_count;
     String error;
     Span error_span;
+}
+
+/// A `[...]` or `move [...]` sub-pattern of a match arm. The arm pattern binds
+/// `name_id` in its place and the arm body starts by destructuring it.
+struct PendingTuple {
+    u32 name_id;
+    SyntaxNode* bracket;
+    bool is_move;
 }
 
 /// One macro call argument as a range of sibling nodes.
@@ -990,6 +1001,7 @@ impl ExprLowerer {
         lowerer.cfg = (CfgSet*)0;
         lowerer.macro_depth = 0;
         lowerer.expected_type_id = TYPE_UNKNOWN;
+        lowerer.fresh_name_count = 0;
         lowerer.error = String.new();
         lowerer.error_span = Span.synthetic();
         return move lowerer;
@@ -1447,11 +1459,152 @@ impl ExprLowerer {
         return 0;
     }
 
+    /// A fresh interned name `<prefix><n>`, unique within this lowerer.
+    u32 fresh_name(ExprLowerer* self, str prefix) {
+        String text = String.from_str(prefix);
+        String digits = String.from_i64((i64)self.fresh_name_count);
+        text.push_str(digits.to_str());
+        digits.drop();
+        self.fresh_name_count += 1;
+        u32 name = self.names.intern(text.to_str());
+        text.drop();
+        return name;
+    }
+
+    /// Binds a payload element `[...]` of a match pattern to a hidden name and
+    /// records its destructuring for the arm body.
+    void bind_payload_tuple(ExprLowerer* self, SyntaxNode* bracket, bool is_move,
+                            Vec<PendingTuple>* pending) {
+        u32 hidden = self.fresh_name(".agc.match_tuple.");
+        u32 slot = (u32)self.pool.arm_bindings.len();
+        self.pool.arm_bindings.push(hidden);
+        if (!is_move) {
+            self.pool.borrowed_tuple_bindings.set((i64)slot);
+        }
+        self.push_pending_tuple(pending, hidden, bracket, is_move);
+    }
+
+    void push_pending_tuple(ExprLowerer* self, Vec<PendingTuple>* pending, u32 name_id,
+                            SyntaxNode* bracket, bool is_move) {
+        PendingTuple item;
+        item.name_id = name_id;
+        item.bracket = bracket;
+        item.is_move = is_move;
+        pending.push(item);
+    }
+
+    /// `move temp[index]`: one element taken out of a tuple temporary.
+    u32 tuple_element_value(ExprLowerer* self, u32 temp_name, u32 index, Span span) {
+        u32 target = self.pool.add_var(temp_name, span);
+        String text = String.from_i64((i64)index);
+        u32 index_value = self.names.intern(text.to_str());
+        text.drop();
+        u32 index_expr = self.pool.add_literal_val(TYPE_I64, index_value, span);
+        u32 field = self.pool.add_index(target, index_expr, span);
+        return self.pool.add_move(field, span);
+    }
+
+    /// Destructures the tuple held in `temp_name` by the `[...]` pattern
+    /// `bracket`, returning the element count (or 0 on syntax error). A `_`
+    /// element binds nothing but still advances the index, so the temporary's
+    /// scope exit drops it; a nested `[...]` takes its element into a fresh
+    /// temporary and recurses. Commas are required between elements; one
+    /// trailing comma is allowed. `temp_let` declares `temp_name`.
+    u32 lower_tuple_elements(ExprLowerer* self, SyntaxNode* bracket, u32 temp_name,
+                             u32 temp_let, Vec<u32>* stmt_ids) {
+        u32 tuple_index = 0;
+        bool expect_comma = false;
+        SyntaxNode* element = bracket.first_child;
+        while (element != (SyntaxNode*)0) {
+            if (element.kind == NodeKind.Token && element.token_kind == TokenKind.Comma) {
+                if (!expect_comma) {
+                    self.unsupported = true;
+                    self.record_error(String.from_str(tuple_pattern_missing_comma()), element.span);
+                    return 0;
+                }
+                expect_comma = false;
+                element = element.next_sibling;
+                continue;
+            }
+            if (expect_comma) {
+                self.unsupported = true;
+                self.record_error(String.from_str(tuple_pattern_missing_comma()), element.span);
+                return 0;
+            }
+            if (element.kind == NodeKind.Token && element.token_kind == TokenKind.Move) {
+                self.unsupported = true;
+                self.record_error(String.from_str(tuple_pattern_inner_move()), element.span);
+                return 0;
+            }
+            if (node_is_identifier(element)) {
+                if (strcmp(element.text, "_") != 0) {
+                    u32 value = self.tuple_element_value(temp_name, tuple_index, element.span);
+                    u32 binding_name = self.names.intern(element.text);
+                    stmt_ids.push(self.pool.add_stmt_let(binding_name, TYPE_UNKNOWN, value, element.span));
+                }
+            } else if (element.kind == NodeKind.Bracket) {
+                u32 sub_name = self.fresh_name(".agc.tuple_sub.");
+                u32 value = self.tuple_element_value(temp_name, tuple_index, element.span);
+                u32 sub_let = self.pool.add_stmt_let(sub_name, TYPE_UNKNOWN, value, element.span);
+                stmt_ids.push(sub_let);
+                u32 sub_count = self.lower_tuple_elements(element, sub_name, sub_let, stmt_ids);
+                if (sub_count > 0) {
+                    self.pool.add_tuple_check(sub_let, sub_count, temp_let, tuple_index);
+                }
+            } else {
+                self.unsupported = true;
+                return 0;
+            }
+            tuple_index += 1;
+            expect_comma = true;
+            element = element.next_sibling;
+        }
+        if (tuple_index == 0) {
+            self.unsupported = true;
+            self.record_error(String.from_str(tuple_pattern_empty()), bracket.span);
+            return 0;
+        }
+        return tuple_index;
+    }
+
+    /// `let [..] = init`: binds `init` to a temporary, then destructures it.
+    /// `source_name` is the hidden match-arm binding `init` reads, or 0.
+    void lower_tuple_destructure(ExprLowerer* self, SyntaxNode* bracket, u32 init, Span span,
+                                 u32 source_name, Vec<u32>* stmt_ids) {
+        u32 temp_name = self.fresh_name(".agc.tuple.");
+        u32 temp_let = self.pool.add_stmt_let(temp_name, TYPE_UNKNOWN, init, span);
+        stmt_ids.push(temp_let);
+        u32 count = self.lower_tuple_elements(bracket, temp_name, temp_let, stmt_ids);
+        if (count > 0) {
+            self.pool.add_tuple_check(temp_let, count, 0, 0);
+            if (source_name != 0) {
+                self.pool.set_tuple_check_source(temp_let, source_name);
+            }
+        }
+    }
+
+    /// Emits `let [..] = [move] <hidden name>;` for each tuple sub-pattern of a
+    /// match arm, to start the arm body.
+    void lower_pending_tuples(ExprLowerer* self, Vec<PendingTuple>* pending, Vec<u32>* stmt_ids) {
+        i64 index = 0;
+        while (index < pending.len()) {
+            PendingTuple* item = pending.get_ptr(index);
+            Span span = item.bracket.span;
+            u32 init = self.pool.add_var(item.name_id, span);
+            if (item.is_move) {
+                init = self.pool.add_move(init, span);
+            }
+            self.lower_tuple_destructure(item.bracket, init, span, item.name_id, stmt_ids);
+            index += 1;
+        }
+    }
+
     /// Lowers one match arm pattern and returns its literal or binding info.
     u32 lower_match_arm_pattern(ExprLowerer* self, SyntaxNode* start, SyntaxNode* end,
                                 MatchPatternKind* kind_out, u32* variant_out,
                                 u32* bindings_start_out, u32* bindings_count_out,
-                                u32* literal_out, bool* has_move_out) {
+                                u32* literal_out, bool* has_move_out,
+                                Vec<PendingTuple>* pending) {
         *kind_out = MatchPatternKind.Wildcard;
         *variant_out = 0;
         *bindings_start_out = 0;
@@ -1509,6 +1662,23 @@ impl ExprLowerer {
             *bindings_count_out = 1;
             return 0;
         }
+        // Bare tuple pattern `[a, b]`: binds the whole tuple under a hidden
+        // name that the arm body destructures.
+        if (start.kind == NodeKind.Bracket && start.next_sibling == end) {
+            *kind_out = MatchPatternKind.Binding;
+            u32 hidden = self.fresh_name(".agc.match_tuple.");
+            *bindings_start_out = (u32)self.pool.arm_bindings.len();
+            self.pool.arm_bindings.push(hidden);
+            *bindings_count_out = 1;
+            self.push_pending_tuple(pending, hidden, start, false);
+            return 0;
+        }
+        if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Move
+            && start.next_sibling != (SyntaxNode*)0 && start.next_sibling.kind == NodeKind.Bracket) {
+            self.unsupported = true;
+            self.record_error(String.from_str(tuple_pattern_top_level_move()), start.span);
+            return 0;
+        }
         // Qualified or bare variant with optional payload: Name[.Variant][(binds)].
         SyntaxNode* cursor = start;
         SyntaxNode* variant_node = (SyntaxNode*)0;
@@ -1550,6 +1720,17 @@ impl ExprLowerer {
                 // side; the binding itself is still a plain slot copy.
                 if (bind.kind == NodeKind.Token && bind.token_kind == TokenKind.Move) {
                     *has_move_out = true;
+                    bind = bind.next_sibling;
+                    if (bind == (SyntaxNode*)0 || bind.kind != NodeKind.Bracket) { continue; }
+                    // `move [a, b]`: fall through to the tuple binding below.
+                    self.bind_payload_tuple(bind, true, pending);
+                    bindings_count += 1;
+                    bind = bind.next_sibling;
+                    continue;
+                }
+                if (bind.kind == NodeKind.Bracket) {
+                    self.bind_payload_tuple(bind, false, pending);
+                    bindings_count += 1;
                     bind = bind.next_sibling;
                     continue;
                 }
@@ -1640,9 +1821,15 @@ impl ExprLowerer {
             u32 bindings_count = 0;
             u32 literal_id = 0;
             bool arm_has_move = false;
+            Vec<PendingTuple> pending = Vec<PendingTuple>.new();
             self.lower_match_arm_pattern(cursor, head_end, &pattern_kind, &variant_id,
                                          &bindings_start, &bindings_count, &literal_id,
-                                         &arm_has_move);
+                                         &arm_has_move, &pending);
+            if (pending.len() > 0 && head_end != colon) {
+                // The guard would run before the tuple's bindings exist.
+                self.unsupported = true;
+                self.record_error(String.from_str(tuple_pattern_guard()), head_end.span);
+            }
             u32 guard_id = 0;
             SyntaxNode* guard_cursor = head_end;
             while (guard_cursor != (SyntaxNode*)0 && guard_cursor != colon) {
@@ -1672,13 +1859,23 @@ impl ExprLowerer {
             u32 body_stmt_id = 0;
             SyntaxNode* value_node = colon.next_sibling;
             SyntaxNode* block_result = (SyntaxNode*)0;
+            SyntaxNode* block_result_end = (SyntaxNode*)0;
             if (value_node != (SyntaxNode*)0 && value_node.kind == NodeKind.Block
                 && value_node != value_end) {
-                block_result = block_trailing_operand(value_node);
+                // `{ stmts; expr }` yields an unterminated final expression;
+                // `{ stmts; operand; }` yields a lone terminated operand.
+                block_result = self.match_arm_tail_start(value_node);
+                if (block_result == (SyntaxNode*)0) {
+                    block_result = block_trailing_operand(value_node);
+                    if (block_result != (SyntaxNode*)0) {
+                        block_result_end = block_result.next_sibling;
+                    }
+                }
             }
             if (block_result != (SyntaxNode*)0) {
-                // `{ stmts; operand; }` yields the operand as the arm value.
+                // The block's last expression is the arm value.
                 Vec<u32> block_stmt_ids = Vec<u32>.new();
+                self.lower_pending_tuples(&pending, &block_stmt_ids);
                 self.lower_block_range(value_node.first_child, block_result, &block_stmt_ids);
                 u32 block_start = (u32)self.pool.block_stmts.len();
                 i64 block_index = 0;
@@ -1688,21 +1885,39 @@ impl ExprLowerer {
                 }
                 u32 block_count = (u32)block_stmt_ids.len();
                 block_stmt_ids.drop();
-                u32 operand_id = self.lower_sequence(block_result, block_result.next_sibling);
+                u32 operand_id = self.lower_sequence(block_result, block_result_end);
                 if (operand_id != 0) {
                     value_id = self.pool.add_expr_block(block_start, block_count,
                                                         operand_id, value_node.span);
                 } else {
-                    body_stmt_id = self.lower_block_stmt(value_node);
+                    body_stmt_id = self.lower_block_stmt_with_tuples(value_node, &pending);
                 }
             } else if (value_node != (SyntaxNode*)0 && value_node.kind == NodeKind.Block
                 && value_node != value_end) {
                 // Block arm body: statements (typically diverging via
-                // return) instead of an expression value.
-                body_stmt_id = self.lower_block_stmt(value_node);
+                // return) instead of an expression value. Tuple destructuring
+                // goes inside the block, so a diverging block stays one.
+                body_stmt_id = self.lower_block_stmt_with_tuples(value_node, &pending);
             } else {
                 value_id = self.lower_sequence(colon.next_sibling, value_end);
+                if (pending.len() > 0 && value_id != 0) {
+                    // `Some([a, b]) : expr` becomes `{ let [a, b] = ...; expr }`.
+                    Vec<u32> tuple_stmts = Vec<u32>.new();
+                    self.lower_pending_tuples(&pending, &tuple_stmts);
+                    u32 tuple_start = (u32)self.pool.block_stmts.len();
+                    i64 tuple_index = 0;
+                    while (tuple_index < tuple_stmts.len()) {
+                        self.pool.block_stmts.push(tuple_stmts.get(tuple_index));
+                        tuple_index += 1;
+                    }
+                    u32 tuple_count = (u32)tuple_stmts.len();
+                    tuple_stmts.drop();
+                    Span tuple_span = self.pool.get_expr(value_id).span;
+                    value_id = self.pool.add_expr_block(tuple_start, tuple_count, value_id,
+                                                        tuple_span);
+                }
             }
+            pending.drop();
             MatchArm* lowered_arm = self.pool.get_arm(arms_start + arms_count);
             lowered_arm.pattern = pattern_kind;
             lowered_arm.enum_name_id = 0;
@@ -3578,60 +3793,12 @@ impl ExprLowerer {
                 && start.next_sibling != (SyntaxNode*)0
                 && start.next_sibling.kind == NodeKind.Bracket) {
                 SyntaxNode* pattern = start.next_sibling;
-                String temp_text = String.from_str("__tuple_binding_");
-                String digits = String.new();
-                i64 unique = start.span.start;
-                if (unique == 0) { digits.push((u8)'0'); }
-                while (unique > 0) {
-                    digits.push((u8)('0' + (unique % 10)));
-                    unique = unique / 10;
-                }
-                i64 digit = digits.len() - 1;
-                while (digit >= 0) {
-                    temp_text.push(digits.data[digit]);
-                    digit -= 1;
-                }
-                digits.drop();
-                u32 temp_name = self.names.intern(temp_text.to_str());
-                temp_text.drop();
                 u32 init = self.lower_sequence(assign_node.next_sibling, end);
                 if (init == 0 && assign_node.next_sibling != end) {
                     self.unsupported = true;
                     return;
                 }
-                stmt_ids.push(self.pool.add_stmt_let(temp_name, TYPE_UNKNOWN, init, start.span));
-                u32 tuple_index = 0;
-                SyntaxNode* binding = pattern.first_child;
-                while (binding != (SyntaxNode*)0) {
-                    if (node_is_identifier(binding)) {
-                        u32 target = self.pool.add_var(temp_name, binding.span);
-                        String index_text = String.new();
-                        u32 number = tuple_index;
-                        if (number == 0) { index_text.push((u8)'0'); }
-                        while (number > 0) {
-                            index_text.push((u8)('0' + (number % 10)));
-                            number = number / 10;
-                        }
-                        i64 left = 0;
-                        i64 right = index_text.len() - 1;
-                        while (left < right) {
-                            u8 swap = index_text.data[left];
-                            index_text.data[left] = index_text.data[right];
-                            index_text.data[right] = swap;
-                            left += 1;
-                            right -= 1;
-                        }
-                        u32 index_value = self.names.intern(index_text.to_str());
-                        index_text.drop();
-                        u32 index_expr = self.pool.add_literal_val(TYPE_I64, index_value, binding.span);
-                        u32 field = self.pool.add_index(target, index_expr, binding.span);
-                        field = self.pool.add_move(field, binding.span);
-                        u32 binding_name = self.names.intern(binding.text);
-                        stmt_ids.push(self.pool.add_stmt_let(binding_name, TYPE_UNKNOWN, field, binding.span));
-                        tuple_index += 1;
-                    }
-                    binding = binding.next_sibling;
-                }
+                self.lower_tuple_destructure(pattern, init, start.span, 0, stmt_ids);
                 return;
             }
             if (self.is_decl_lhs(start, assign_node)) {
@@ -3806,8 +3973,19 @@ impl ExprLowerer {
 
     /// Lowers a block into a block statement.
     u32 lower_block_stmt(ExprLowerer* self, SyntaxNode* block) {
+        Vec<PendingTuple> none = Vec<PendingTuple>.new();
+        u32 lowered = self.lower_block_stmt_with_tuples(block, &none);
+        none.drop();
+        return lowered;
+    }
+
+    /// Lowers a block statement that starts by destructuring the pending tuple
+    /// patterns of a match arm, inside the block itself.
+    u32 lower_block_stmt_with_tuples(ExprLowerer* self, SyntaxNode* block,
+                                     Vec<PendingTuple>* pending) {
         if (block == (SyntaxNode*)0) { return 0; }
         Vec<u32> inner_stmts = Vec<u32>.new();
+        self.lower_pending_tuples(pending, &inner_stmts);
         self.lower_block(block, &inner_stmts);
         u32 start = (u32)self.pool.block_stmts.len();
         i64 i = 0;
@@ -3970,8 +4148,13 @@ impl ExprLowerer {
             self.unsupported = true;
             return 0;
         }
-        if (binding == (SyntaxNode*)0 || binding.kind != NodeKind.Token
-            || !node_is_identifier(binding)) { return 0; }
+        // `for [a, b] in ...` binds each item to a hidden name and destructures
+        // it at the top of the body, as `let [a, b] = item;`.
+        bool tuple_binding = binding != (SyntaxNode*)0 && binding.kind == NodeKind.Bracket;
+        if (binding == (SyntaxNode*)0
+            || (!tuple_binding && (binding.kind != NodeKind.Token || !node_is_identifier(binding)))) {
+            return 0;
+        }
         SyntaxNode* in_node = binding.next_sibling;
         if (in_node == (SyntaxNode*)0 || in_node.kind != NodeKind.Token
             || in_node.token_kind != TokenKind.In) { return 0; }
@@ -3987,7 +4170,12 @@ impl ExprLowerer {
         if (body_node == (SyntaxNode*)0) { return 0; }
         *next_cursor_out = body_node.next_sibling;
 
-        u32 binding_name = self.names.intern(binding.text);
+        u32 binding_name = tuple_binding ? self.fresh_name("__for_item_")
+            : self.names.intern(binding.text);
+        if (tuple_binding && dotdot != (SyntaxNode*)0) {
+            self.unsupported = true;
+            return 0;
+        }
         Vec<u32> outer_stmts = Vec<u32>.new();
         if (dotdot != (SyntaxNode*)0) {
             u32 start_expr = self.lower_sequence(in_node.next_sibling, dotdot);
@@ -4072,6 +4260,11 @@ impl ExprLowerer {
             loop_stmts.push(none_if);
 
             loop_stmts.push(self.pool.add_stmt_let(binding_name, TYPE_UNKNOWN, item_value, binding.span));
+            if (tuple_binding) {
+                u32 item_var = self.pool.add_var(binding_name, binding.span);
+                self.lower_tuple_destructure(binding, self.pool.add_move(item_var, binding.span),
+                                             binding.span, 0, &loop_stmts);
+            }
             loop_stmts.push(self.lower_block_stmt(body_node));
             u32 loop_body = self.lower_stmt_list_block(&loop_stmts, body_node.span);
             loop_stmts.drop();
@@ -4092,11 +4285,25 @@ impl ExprLowerer {
         return lowered;
     }
 
+    /// The `{ ... }` block of the `if` link at `if_node`: the node after its
+    /// `(condition)`, or for `if let Pattern = expr` the first block after
+    /// `=`, as for `match` and `for ... in`.
+    SyntaxNode* if_then_block(ExprLowerer* self, SyntaxNode* if_node) {
+        SyntaxNode* head = if_node.next_sibling;
+        if (head == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+        if (head.kind == NodeKind.Token && head.token_kind == TokenKind.Let) {
+            SyntaxNode* scan = head.next_sibling;
+            while (scan != (SyntaxNode*)0 && scan.kind != NodeKind.Block) {
+                scan = scan.next_sibling;
+            }
+            return scan;
+        }
+        return head.next_sibling;
+    }
+
     /// Returns the node after an `if`/`else if`/`else` chain.
     SyntaxNode* skip_if_chain(ExprLowerer* self, SyntaxNode* if_node) {
-        SyntaxNode* cond = if_node.next_sibling;
-        if (cond == (SyntaxNode*)0) { return (SyntaxNode*)0; }
-        SyntaxNode* then_node = cond.next_sibling;
+        SyntaxNode* then_node = self.if_then_block(if_node);
         if (then_node == (SyntaxNode*)0) { return (SyntaxNode*)0; }
         SyntaxNode* after = then_node.next_sibling;
         if (after != (SyntaxNode*)0 && after.kind == NodeKind.Token && after.token_kind == TokenKind.Else) {
@@ -4112,8 +4319,116 @@ impl ExprLowerer {
         return after;
     }
 
+    /// Lowers `if let Pattern = expr { then } [else ...]` as the statement
+    /// `match expr { Pattern : { then }, _ : { else } }`.
+    u32 lower_if_let_stmt(ExprLowerer* self, SyntaxNode* if_token, SyntaxNode** next_cursor_out) {
+        SyntaxNode* let_token = if_token.next_sibling;
+        SyntaxNode* then_node = self.if_then_block(if_token);
+        *next_cursor_out = (then_node != (SyntaxNode*)0) ? then_node.next_sibling : (SyntaxNode*)0;
+        SyntaxNode* pattern_start = let_token.next_sibling;
+        SyntaxNode* eq = pattern_start;
+        while (eq != (SyntaxNode*)0 && eq != then_node
+            && !(eq.kind == NodeKind.Token && eq.token_kind == TokenKind.Assign)) {
+            eq = eq.next_sibling;
+        }
+        if (then_node == (SyntaxNode*)0 || eq == (SyntaxNode*)0 || eq == then_node
+            || eq == pattern_start || eq.next_sibling == then_node) {
+            self.unsupported = true;
+            self.record_error(String.from_str(if_let_malformed()), if_token.span);
+            return 0;
+        }
+        SyntaxNode* guard = pattern_start;
+        while (guard != eq) {
+            if (guard.kind == NodeKind.Token && guard.token_kind == TokenKind.Comma) {
+                self.unsupported = true;
+                self.record_error(String.from_str(if_let_guard()), guard.span);
+                return 0;
+            }
+            guard = guard.next_sibling;
+        }
+        Span span = if_token.span;
+        u32 scrutinee = self.lower_sequence(eq.next_sibling, then_node);
+        u32 arms_start = (u32)self.pool.arms.len();
+        self.pool.add_match_arm(MatchPatternKind.Wildcard, 0, 0, 0, 0, 0, 0, 0, 0, span);
+        self.pool.add_match_arm(MatchPatternKind.Wildcard, 0, 0, 0, 0, 0, 0, 0, 0, span);
+
+        MatchPatternKind pattern_kind = MatchPatternKind.Wildcard;
+        u32 variant_id = 0;
+        u32 bindings_start = 0;
+        u32 bindings_count = 0;
+        u32 literal_id = 0;
+        bool has_move = false;
+        Vec<PendingTuple> pending = Vec<PendingTuple>.new();
+        self.lower_match_arm_pattern(pattern_start, eq, &pattern_kind, &variant_id,
+                                     &bindings_start, &bindings_count, &literal_id,
+                                     &has_move, &pending);
+        u32 then_stmt = self.lower_block_stmt_with_tuples(then_node, &pending);
+        pending.drop();
+
+        u32 else_stmt = 0;
+        SyntaxNode* after_then = then_node.next_sibling;
+        if (after_then != (SyntaxNode*)0 && after_then.kind == NodeKind.Token
+            && after_then.token_kind == TokenKind.Else) {
+            SyntaxNode* else_target = after_then.next_sibling;
+            if (else_target != (SyntaxNode*)0 && else_target.kind == NodeKind.Block) {
+                else_stmt = self.lower_block_stmt(else_target);
+                *next_cursor_out = else_target.next_sibling;
+            } else if (else_target != (SyntaxNode*)0 && else_target.kind == NodeKind.Token
+                && else_target.token_kind == TokenKind.If) {
+                // The `_` arm body is a block holding the `else if` statement.
+                Vec<u32> chained = Vec<u32>.new();
+                u32 chained_stmt = self.lower_if_stmt(else_target, next_cursor_out);
+                if (chained_stmt != 0) {
+                    chained.push(chained_stmt);
+                }
+                else_stmt = self.lower_stmt_list_block(&chained, else_target.span);
+                chained.drop();
+            } else {
+                self.unsupported = true;
+                Span err_span = else_target != (SyntaxNode*)0 ? else_target.span : after_then.span;
+                self.record_error(String.from_str(if_let_invalid_else()), err_span);
+                *next_cursor_out = after_then.next_sibling;
+            }
+        }
+        if (else_stmt == 0) {
+            Vec<u32> empty = Vec<u32>.new();
+            else_stmt = self.lower_stmt_list_block(&empty, span);
+            empty.drop();
+        }
+
+        MatchArm* then_arm = self.pool.get_arm(arms_start);
+        then_arm.pattern = pattern_kind;
+        then_arm.enum_name_id = 0;
+        then_arm.variant_name_id = variant_id;
+        then_arm.bindings_start = bindings_start;
+        then_arm.bindings_count = bindings_count;
+        then_arm.literal_id = literal_id;
+        then_arm.guard_id = 0;
+        then_arm.value_id = 0;
+        then_arm.body_stmt_id = then_stmt;
+        then_arm.moves_payload = has_move;
+        then_arm.span = let_token.span;
+        MatchArm* else_arm = self.pool.get_arm(arms_start + 1);
+        else_arm.body_stmt_id = else_stmt;
+        else_arm.span = span;
+        u32 match_id = self.pool.add_match(scrutinee, arms_start, 2, span);
+        return self.pool.add_stmt_expr(match_id, span);
+    }
+
     /// Lowers an `if` statement chain.
     u32 lower_if_stmt(ExprLowerer* self, SyntaxNode* if_token, SyntaxNode** next_cursor_out) {
+        SyntaxNode* head = if_token.next_sibling;
+        if (head != (SyntaxNode*)0 && head.kind == NodeKind.Token && head.token_kind == TokenKind.Let) {
+            return self.lower_if_let_stmt(if_token, next_cursor_out);
+        }
+        if (head != (SyntaxNode*)0 && head.kind == NodeKind.Parenthesized
+            && head.first_child != (SyntaxNode*)0 && head.first_child.kind == NodeKind.Token
+            && head.first_child.token_kind == TokenKind.Let) {
+            self.unsupported = true;
+            self.record_error(String.from_str(if_let_parenthesized()), head.first_child.span);
+            *next_cursor_out = head.next_sibling;
+            return 0;
+        }
         SyntaxNode* cond_node = if_token.next_sibling;
         if (cond_node == (SyntaxNode*)0 || cond_node.kind != NodeKind.Parenthesized) {
             *next_cursor_out = (cond_node != (SyntaxNode*)0) ? cond_node.next_sibling : (SyntaxNode*)0;
@@ -4181,6 +4496,92 @@ impl ExprLowerer {
             *next_cursor_out = next_after_then;
         }
         return self.pool.add_stmt_if(cond_id, then_stmt, else_stmt, span);
+    }
+
+    /// Returns the start of a match-arm block's final expression when it has
+    /// no `;`, or null. Splits the block into statements first: `;` ends one,
+    /// and so does the closing brace of an `if`/`while`/`for`/`defer`/`unsafe`/
+    /// `lock`/nested block or of a `match` that something follows. A final
+    /// declaration, jump, or block-ended statement is a statement, not a value.
+    SyntaxNode* match_arm_tail_start(ExprLowerer* self, SyntaxNode* block) {
+        SyntaxNode* cursor = block.first_child;
+        while (cursor != (SyntaxNode*)0) {
+            if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Semicolon) {
+                cursor = cursor.next_sibling;
+                continue;
+            }
+            SyntaxNode* start = cursor;
+            bool is_token = start.kind == NodeKind.Token;
+            bool is_match = is_token && start.token_kind == TokenKind.Match;
+            bool is_if = is_token && start.token_kind == TokenKind.If;
+            bool is_jump = is_token
+                && (start.token_kind == TokenKind.Return || start.token_kind == TokenKind.Break
+                    || start.token_kind == TokenKind.Continue || start.token_kind == TokenKind.Let);
+            bool is_named_block = is_token
+                && (start.token_kind == TokenKind.While || start.token_kind == TokenKind.For
+                    || start.token_kind == TokenKind.Defer
+                    || (start.token_kind == TokenKind.Identifier
+                        && (strcmp(start.text, "unsafe") == 0 || strcmp(start.text, "lock") == 0)));
+            if (start.kind == NodeKind.Block) {
+                cursor = start.next_sibling;
+                continue;
+            }
+            if (is_if) {
+                cursor = self.skip_if_chain(start);
+                if (cursor == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+                continue;
+            }
+            if (is_match || is_named_block) {
+                SyntaxNode* body = start.next_sibling;
+                while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block
+                    && !(body.kind == NodeKind.Token && body.token_kind == TokenKind.Semicolon)) {
+                    body = body.next_sibling;
+                }
+                if (body != (SyntaxNode*)0 && body.kind == NodeKind.Block) {
+                    if (is_match && body.next_sibling == (SyntaxNode*)0) {
+                        return start;
+                    }
+                    cursor = body.next_sibling;
+                    continue;
+                }
+            }
+            SyntaxNode* end = start;
+            SyntaxNode* assign = (SyntaxNode*)0;
+            while (end != (SyntaxNode*)0
+                && !(end.kind == NodeKind.Token && end.token_kind == TokenKind.Semicolon)) {
+                if (assign == (SyntaxNode*)0 && end.kind == NodeKind.Token
+                    && (end.token_kind == TokenKind.Assign
+                        || end.token_kind == TokenKind.PlusAssign
+                        || end.token_kind == TokenKind.MinusAssign
+                        || end.token_kind == TokenKind.StarAssign
+                        || end.token_kind == TokenKind.SlashAssign
+                        || end.token_kind == TokenKind.PercentAssign
+                        || end.token_kind == TokenKind.BitwiseAndAssign
+                        || end.token_kind == TokenKind.BitwiseOrAssign
+                        || end.token_kind == TokenKind.BitwiseXorAssign
+                        || end.token_kind == TokenKind.LeftShiftAssign
+                        || end.token_kind == TokenKind.RightShiftAssign)) {
+                    assign = end;
+                }
+                end = end.next_sibling;
+            }
+            if (end != (SyntaxNode*)0) {
+                cursor = end.next_sibling;
+                continue;
+            }
+            if (is_jump || is_named_block) { return (SyntaxNode*)0; }
+            if (assign != (SyntaxNode*)0) {
+                if (!self.is_decl_lhs(start, assign)) {
+                    // An unterminated assignment (`{ x = 4 }`) is not a value
+                    // expression; reject it instead of dropping `= 4`.
+                    self.unsupported = true;
+                    self.record_error(String.from_str(missing_semicolon_for_statement()), start.span);
+                }
+                return (SyntaxNode*)0;
+            }
+            return start;
+        }
+        return (SyntaxNode*)0;
     }
 
     /// Lowers the statements in `[cursor, end)`.
