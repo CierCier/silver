@@ -179,7 +179,10 @@ fix:    Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keep
    `arguments: ["file:///path/to/file.ag"]`. `aglsp` runs `agc run -fsanitize=address`
    (locating `agc` via `SILVER_AGC`, a sibling `agc` binary, or `PATH`), parses
    any ASAN/LSan findings, publishes them as `silver-asan` diagnostics with
-   `relatedInformation`, and returns `{ ok, exitCode, findings }`.
+   `relatedInformation`, and returns `{ ok, exitCode, findings, withheld, incomplete }`.
+   `withheld` counts findings for documents edited since the request or whose
+   editor text differs from the saved file; `incomplete` is true when the
+   report was cut off, in which case no locations are installed.
 
 ## Running the test suites with sanitizers
 

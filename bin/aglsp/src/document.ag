@@ -214,6 +214,12 @@ impl Document {
 
     /// Replaces the text, rebuilding the line index and editor analysis.
     void replace_text(Document* self, str text) {
+        // Runtime sanitizer locations refer to the text the run compiled; any
+        // change (edit, close, reopen) makes them stale. Checker items stay.
+        if (self.runtime_diagnostic_items.len() > 0 && !self.text.equals(text)) {
+            self.runtime_diagnostic_items.clear();
+            self.diagnostic_revision += 1;
+        }
         String _previous_text = move self.text;
         LspLineIndex _previous_lines = move self.lines;
         IdeIndex _previous_analysis = move self.analysis;

@@ -1575,6 +1575,33 @@ fn monomorph_request_order_key(
     )
 }
 
+/// The `#[no_sanitize]` attributes of the program item that defines the
+/// generic template `source` (matched by name and signature, like
+/// `refresh_monomorph_bodies`).
+fn template_no_sanitize_attrs(
+    program: &ast::Program,
+    source: &ast::FunctionItem,
+) -> Vec<ast::Attribute> {
+    program
+        .items
+        .iter()
+        .find(|item| {
+            matches!(&item.kind, ast::ItemKind::Function(f)
+                if f.name.name == source.name.name
+                    && f.generics == source.generics
+                    && f.parameters == source.parameters
+                    && f.return_type == source.return_type)
+        })
+        .map(|item| {
+            item.attributes
+                .iter()
+                .filter(|attr| attr.name.name == "no_sanitize")
+                .cloned()
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn instantiate_requests(
     program: &mut ast::Program,
     requests: &[MonomorphRequest],
@@ -1668,7 +1695,11 @@ fn instantiate_requests(
                         span: Span::default(),
                     }]
                 } else {
-                    vec![monomorph_instance_attr()]
+                    let mut attributes = vec![monomorph_instance_attr()];
+                    // Keep `#[no_sanitize]` on the specialization so codegen
+                    // exempts exactly this instance's emitted symbol.
+                    attributes.extend(template_no_sanitize_attrs(program, source));
+                    attributes
                 };
 
                 items.push(ast::Item {

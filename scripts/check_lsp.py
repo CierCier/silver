@@ -5701,6 +5701,11 @@ class NativeLsp(unittest.TestCase):
             "import std.mem.alloc;\n"
             "void important() {}\n"
             "void one_line() { i32* inline_p = alloc<i32>(1); }\n"
+            "void deferred_twice() {\n"
+            "    i32* dd = alloc<i32>(1);\n"
+            "    defer free(dd);\n"
+            "    free(dd);\n"
+            "}\n"
             "void main() {\n"
             "    i32 arr[3] = [1, 2, 3];\n"
             "    i32 oob = arr[5];\n"
@@ -5758,7 +5763,7 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("alloc<i32>(1); defer free(inline_p); }", applied_inline)
 
         # Quick fix for double-free deletes only `free(d);`, preserving `important();`.
-        df_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"])
+        df_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"] and "'d'" in d["message"])
         df_actions = session.result("textDocument/codeAction", {
             "textDocument": {"uri": uri},
             "range": df_diag["range"],
@@ -5769,6 +5774,20 @@ class NativeLsp(unittest.TestCase):
         applied_df = apply_edits(text, df_fix["edit"]["changes"][uri])
         self.assertEqual(applied_df.count("free(d);"), 1)
         self.assertIn("    important();\n", applied_df)
+
+        # The deferred call is the duplicate here: removing it must also remove
+        # `defer`, or the keyword would attach to the next statement.
+        ddf_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"] and "'dd'" in d["message"])
+        ddf_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": ddf_diag["range"],
+            "context": {"diagnostics": [ddf_diag], "only": ["quickfix"]},
+        })
+        ddf_fix = next((a for a in ddf_actions if "Remove duplicate free(dd)" in a["title"]), None)
+        self.assertIsNotNone(ddf_fix, f"expected remove duplicate free(dd) quickfix, got: {ddf_actions}")
+        applied_ddf = apply_edits(text, ddf_fix["edit"]["changes"][uri])
+        self.assertIn("    i32* dd = alloc<i32>(1);\n    free(dd);\n}\n", applied_ddf)
+        self.assertNotIn("defer free(dd)", applied_ddf)
 
         # Quick fix for null-deref wraps statement `*np = 1;` but does NOT wrap declaration `i32 nv = *np;`.
         nd_diags = [d for d in diags if "sanitizer[null-deref]" in d["message"]]
@@ -5811,7 +5830,7 @@ class NativeLsp(unittest.TestCase):
             "processId": None,
             "rootUri": self.root.as_uri(),
             "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": True}},
+                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
             },
         })
         session.send("initialized", {})
@@ -5846,6 +5865,54 @@ class NativeLsp(unittest.TestCase):
             any(d.get("source") == "silver-asan" and "heap-use-after-free" in d.get("message", "") for d in diags),
             f"expected silver-asan heap-use-after-free diagnostic, got: {diags}",
         )
+        self.assertEqual(result["withheld"], 0)
+        self.assertFalse(result["incomplete"])
+
+        # Editing the file makes the runtime locations stale: the next report
+        # keeps checker diagnostics but drops the silver-asan ones.
+        text = buggy.read_text()
+        session.send("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.published(uri, 1)
+        result = session.result("workspace/executeCommand", {
+            "command": "silver.runSanitizer",
+            "arguments": [uri],
+        })
+        self.assertGreaterEqual(result["findings"], 1)
+        self.assertTrue(any(d.get("source") == "silver-asan" for d in session.diagnostics[uri]["diagnostics"]))
+        session.send("textDocument/didChange", {
+            "textDocument": {"uri": uri, "version": 2},
+            "contentChanges": [{"text": "// moved\n" + text}]})
+        after_edit = session.published(uri, 2)["diagnostics"]
+        self.assertFalse(any(d.get("source") == "silver-asan" for d in after_edit),
+                         f"stale silver-asan diagnostics survived an edit: {after_edit}")
+
+        # The run compiles the saved file, which no longer matches the editor
+        # text, so its locations are withheld instead of being installed.
+        result = session.result("workspace/executeCommand", {
+            "command": "silver.runSanitizer",
+            "arguments": [uri],
+        })
+        self.assertGreaterEqual(result["withheld"], 1, f"expected withheld findings, got: {result}")
+        self.assertFalse(any(d.get("source") == "silver-asan" for d in session.diagnostics[uri]["diagnostics"]))
+
+    def test_execute_command_run_sanitizer_reports_a_compiler_that_cannot_execute(self):
+        not_executable = self.root / "agc-not-executable"
+        not_executable.write_text("not a program\n")
+        not_executable.chmod(0o644)
+        env = self.clean_env()
+        env["SILVER_AGC"] = str(not_executable)
+        session = Session(self.binary, self.root, env=env)
+        self.addCleanup(session.close)
+        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
+        session.send("initialized", {})
+        source = self.root / "exec_failure.ag"
+        source.write_text("void main() {}\n")
+        response = session.request("workspace/executeCommand", {
+            "command": "silver.runSanitizer",
+            "arguments": [source.as_uri()],
+        })
+        self.assertEqual(response.get("error", {}).get("code"), -32603, f"expected launch error, got: {response}")
 
 
 if __name__ == "__main__":

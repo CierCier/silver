@@ -305,7 +305,7 @@ void handle_run_sanitizer_command(ServerState* state, PendingMessage* pending, J
     if (path.len() == 0 || !file_exists(path.to_str())) {
         complete_error(pending, id, -32602, "Document file not found on disk"); return;
     }
-    state.sanitizer.submit(pending, id, path.to_str(), uri.to_str());
+    state.sanitizer.submit(pending, id, path.to_str(), uri.to_str(), state.store.edit_clock);
 }
 
 /// textDocument/diagnostic: answers a clean document at once. A dirty one
@@ -673,7 +673,11 @@ i32 main() {
         // blocked dispatcher is only safe if nothing is left to drain.
         // After `shutdown` nothing is published and no check starts.
         if (!state.shutdown) { state.checks.drain(); }
-        state.sanitizer.drain(&state.store, &state.client, state.shutdown);
+        if (state.sanitizer.drain(&state.store, &state.client, state.shutdown)
+            && state.client.pull_diagnostics && state.client.diagnostic_refresh) {
+            // Same coalesced refresh path as checker results.
+            state.checks.refresh_due = true;
+        }
         state.checks.settle();
         Optional<PendingMessage*> next = transport.messages.try_recv();
         if (!next.is_some() && transport.messages.is_closed()) {

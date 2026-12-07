@@ -835,9 +835,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
         if func.generics.is_some() {
-            if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
-                self.no_sanitize_fns.insert(func.name.name.clone());
-            }
             return Ok(());
         }
         if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
@@ -983,9 +980,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
         if func.generics.is_some() {
-            if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
-                self.no_sanitize_fns.insert(func.name.name.clone());
-            }
             return Ok(());
         }
         if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
@@ -1138,10 +1132,12 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                     self.type_aliases.insert(alias.name.name.clone());
                 }
                 ast::ItemKind::Function(func) if func.generics.is_some() => {
+                    let no_sanitize = self.sanitize.address
+                        && function_has_no_sanitize(&item.attributes, "address");
                     self.generic_function_templates
                         .entry(func.name.name.clone())
                         .or_default()
-                        .push(func.clone());
+                        .push((func.clone(), no_sanitize));
                 }
                 _ => {}
             }

@@ -1022,10 +1022,29 @@ fn canonical_linux_arch(triple: &str) -> Option<&'static str> {
     }
 }
 
-fn target_linux_abi(triple: &str) -> Option<&str> {
-    let lower = triple.to_ascii_lowercase();
-    let idx = lower.find("-linux-")?;
-    let abi = &triple[idx + "-linux-".len()..];
+/// Index of the `linux` OS component in a `-`-separated triple, or `None` when
+/// the OS is not Linux. Accepts `arch-vendor-linux[-env]` and
+/// `arch-linux[-env]`; a `linux` vendor or environment does not count.
+/// Mirrors stage1 `sanitizer_triple_linux_start`.
+fn triple_linux_component(parts: &[&str]) -> Option<usize> {
+    if parts.get(2) == Some(&"linux") {
+        Some(2)
+    } else if parts.get(1) == Some(&"linux") {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn target_os_is_linux(triple: &str) -> bool {
+    let parts: Vec<&str> = triple.split('-').collect();
+    triple_linux_component(&parts).is_some()
+}
+
+fn target_linux_abi(triple: &str) -> Option<String> {
+    let parts: Vec<&str> = triple.split('-').collect();
+    let os = triple_linux_component(&parts)?;
+    let abi = parts[os + 1..].join("-");
     if abi.is_empty() { None } else { Some(abi) }
 }
 
@@ -1147,7 +1166,7 @@ fn resolve_sanitizers(
             return Err("-fsanitize is currently supported only on Linux hosts".to_string());
         }
         if let Some(triple) = target {
-            if !triple.contains("linux") {
+            if !target_os_is_linux(triple) {
                 return Err(format!(
                     "-fsanitize is currently supported on Linux targets only (got target '{triple}')"
                 ));
@@ -3756,6 +3775,31 @@ fn list_available_llvm_targets() -> Vec<String> {
 #[cfg(test)]
 mod sanitizer_tests {
     use super::*;
+
+    #[test]
+    fn linux_target_is_detected_by_os_component_only() {
+        assert!(target_os_is_linux("x86_64-unknown-linux-gnu"));
+        assert!(target_os_is_linux("aarch64-linux-musl"));
+        assert!(target_os_is_linux("x86_64-pc-linux"));
+        assert!(!target_os_is_linux("x86_64-unknown-freebsd-linux"));
+        assert!(!target_os_is_linux("x86_64-linuxish-freebsd"));
+        assert!(!target_os_is_linux("wasm32-wasip1"));
+        assert_eq!(target_linux_abi("x86_64-unknown-linux-gnu").as_deref(), Some("gnu"));
+        assert_eq!(target_linux_abi("x86_64-unknown-freebsd-linux"), None);
+        assert_eq!(
+            resolve_sanitizers(
+                None,
+                &ops(&[(true, "address")]),
+                &[],
+                &[],
+                false,
+                false,
+                Some("x86_64-unknown-freebsd-linux"),
+                true
+            ),
+            Err("-fsanitize is currently supported on Linux targets only (got target 'x86_64-unknown-freebsd-linux')".to_string())
+        );
+    }
 
     fn ops(items: &[(bool, &str)]) -> Vec<(bool, String)> {
         items.iter().map(|(e, s)| (*e, (*s).to_string())).collect()

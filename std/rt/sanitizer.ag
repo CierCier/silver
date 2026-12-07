@@ -13,15 +13,19 @@ extern "C" {
     void __asan_set_error_report_callback(void(const u8*) callback);
 }
 
-/// Default ASAN runtime options embedded in sanitized Silver binaries.
-/// Enables LeakSanitizer when `sanitize.leak` is active (default under
-/// `-fsanitize=address`, disabled by `-fno-sanitize=leak`).
+/// Default ASAN runtime options embedded in sanitized Silver binaries
+/// (`ASAN_OPTIONS` overrides them). `detect_leaks` follows `sanitize.leak`
+/// (default under `-fsanitize=address`, off with `-fno-sanitize=leak`), and
+/// `allocator_may_return_null=1` lets `try_alloc`/`try_realloc` see null on OOM
+/// instead of aborting. This must stay the only definition of the symbol.
 #[no_sanitize("address")]
-str __asan_default_options() {
+#[volatile]
+#[link_name("__asan_default_options")]
+str __silver_asan_default_options() {
     if (@cfg(sanitize.leak)) {
-        return "detect_leaks=1:halt_on_error=1:symbolize=1";
+        return "detect_leaks=1:halt_on_error=1:symbolize=1:allocator_may_return_null=1";
     }
-    return "detect_leaks=0:halt_on_error=1:symbolize=1";
+    return "detect_leaks=0:halt_on_error=1:symbolize=1:allocator_may_return_null=1";
 }
 
 /// Internal: raw byte length of a NUL-terminated string.
@@ -610,15 +614,6 @@ void __silver_asan_report_cb(const u8* report) {
 
     san_print_review_and_fix(&kind[0], kind_len, &var_name[0], var_len,
         &fault_src[0], san_cstr_len(&fault_src[0]), color);
-}
-
-/// Default ASAN runtime options: allow `try_alloc`/`try_realloc` to receive
-/// null on OOM instead of terminating (overridable via `ASAN_OPTIONS`).
-#[no_sanitize("address")]
-#[volatile]
-#[link_name("__asan_default_options")]
-str __silver_asan_default_options() {
-    return "allocator_may_return_null=1";
 }
 
 /// Registers Silver's ASAN diagnostic callback with `libasan`.

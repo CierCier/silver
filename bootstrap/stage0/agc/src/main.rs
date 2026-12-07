@@ -28,8 +28,22 @@ fn normalize_argv_for_clap(argv: Vec<OsString>) -> Vec<OsString> {
     // Check if a command appears after leading options. The command is
     // rewritten into the hidden flag consumed by the existing Cli parser.
     if let Some(command_index) = command_index {
-        for leading in &argv[1..command_index] {
-            push_normalized_option(&mut out, leading);
+        // Normalize leading option names only; copy their values verbatim so
+        // `--run-arg -fsanitize=x run ...` forwards `-fsanitize=x` unchanged.
+        // The value-skipping rule matches `find_command_index`.
+        let mut j = 1;
+        while j < command_index {
+            let leading = argv[j].to_str().unwrap_or("");
+            push_normalized_option(&mut out, &argv[j]);
+            let takes_value = command_scan_option_requires_value(leading)
+                || (command_scan_option_has_optional_value(leading)
+                    && command_scan_optional_value_is_present(&argv, j));
+            if takes_value && j + 1 < command_index {
+                out.push(argv[j + 1].clone());
+                j += 2;
+            } else {
+                j += 1;
+            }
         }
         let cmd = argv[command_index].to_str().unwrap_or("");
         if cmd == "init" {
@@ -276,4 +290,28 @@ fn main() {
     let argv = normalize_argv_for_clap(env::args_os().collect());
     let cli = parse_cli(argv);
     run(cli);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn normalized(args: &[&str]) -> Vec<String> {
+        normalize_argv_for_clap(args.iter().map(OsString::from).collect())
+            .into_iter()
+            .map(|arg| arg.into_string().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn leading_option_values_are_not_rewritten() {
+        assert_eq!(
+            normalized(&["agc", "--run-arg", "-fsanitize=example", "run", "main.ag"]),
+            ["agc", "--run-arg", "-fsanitize=example", "--run", "main.ag"]
+        );
+        assert_eq!(
+            normalized(&["agc", "-fsanitize=address", "run", "main.ag"]),
+            ["agc", "--sanitize=address", "--run", "main.ag"]
+        );
+    }
 }

@@ -302,6 +302,22 @@ impl CliParser {
         return -1;
     }
 
+    /// True when `argument` starts with `-x` for a registered value-taking short
+    /// option `x`, so the rest of the argument is that option's attached value.
+    bool short_takes_attached_value(&self, str argument) {
+        if (strlen(argument) < 3 || argument[0] != (u8)'-' || argument[1] == (u8)'-') { return false; }
+        i64 i = 0;
+        while (i < self.options.len()) {
+            CliOptionSpec* spec = self.options.get_ptr(i);
+            if (spec.short_name.len() == 1 && spec.short_name.to_str()[0] == argument[1]
+                && spec.kind != CliValueKind.Flag) {
+                return true;
+            }
+            i = i + 1;
+        }
+        return false;
+    }
+
     /// Returns the option index that alias `token` maps to, or -1.
     i64 find_alias(&self, str token) {
         i64 i = 0;
@@ -477,11 +493,11 @@ impl CliParser {
                 Optional<[String, String]> alias_split = argument.split_once("=");
                 if (alias_split.is_some()) {
                     [String, String] pair = alias_split.unwrap();
-                    // Only resolve `=`-attached single-dash aliases when the prefix is
-                    // multi-character (e.g. `-fsanitize=address`), preserving existing
-                    // attached-value parsing for registered one-character short options
-                    // like `-D=debug`.
-                    i64 eq_alias = pair[0].len() > 2 ? self.find_alias(pair[0].to_str()) : -1;
+                    // Resolve `-alias=value` (e.g. `-fsanitize=address`) only when no
+                    // value-taking short option claims the argument as an attached
+                    // value: with `-D` registered, `-Ddebug=1` stays `-D debug=1`.
+                    i64 eq_alias = pair[0].len() > 2 && !self.short_takes_attached_value(argument.to_str())
+                        ? self.find_alias(pair[0].to_str()) : -1;
                     if (eq_alias >= 0) {
                         CliOptionSpec* alias_spec = self.options.get_ptr(eq_alias);
                         if (alias_spec.kind == CliValueKind.Flag) {

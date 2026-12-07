@@ -1287,24 +1287,16 @@ String native_target_triple(CliMatches* cli) {
     return llvm_host_triple();
 }
 
-/// Extracts the Linux ABI suffix after `-linux-` (e.g. `gnu`, `musl`), or `""`
-/// when absent.
+/// Extracts the environment after the triple's `linux` OS component (e.g.
+/// `gnu`, `musl`), or `""` when absent or when the OS is not Linux.
 String native_linux_abi(str triple) {
+    i64 os_start = sanitizer_triple_linux_start(triple);
+    i64 len = strlen(triple);
+    if (os_start < 0 || os_start + 6 >= len) { return String.new(); }
     String t = String.from_str(triple);
-    i64 len = t.len();
-    i64 i = 0;
-    while (i + 7 <= len) {
-        if (t.data[i] == (u8)'-' && t.data[i + 1] == (u8)'l' && t.data[i + 2] == (u8)'i'
-            && t.data[i + 3] == (u8)'n' && t.data[i + 4] == (u8)'u' && t.data[i + 5] == (u8)'x'
-            && t.data[i + 6] == (u8)'-') {
-            String abi = t.substr(i + 7, len - (i + 7));
-            t.drop();
-            return move abi;
-        }
-        i += 1;
-    }
+    String abi = t.substr(os_start + 6, len - (os_start + 6));
     t.drop();
-    return String.new();
+    return move abi;
 }
 
 /// Returns true when `triple` targets a different Linux architecture or C ABI
@@ -2895,6 +2887,32 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
     return true;
 }
 
+/// Resolves the manifest and CLI sanitizer settings into `*sanitizer` and
+/// validates them against the target, `--static`, and `--leak-check`. Prints
+/// the error and returns false when they are invalid. Callers run this before
+/// writing any output so a rejected flag leaves no partial artifacts.
+bool native_resolve_sanitizer(Vec<String>* arguments, CliMatches* cli, str manifest_sanitize,
+                              SanitizerConfig* sanitizer) {
+    String san_err = String.new();
+    String triple = native_target_triple(cli);
+    bool ok = sanitizer_parse_cli(manifest_sanitize, cli, sanitizer, &san_err)
+        && sanitizer_validate_build(sanitizer, triple.to_str(),
+            native_static_link_requested(arguments), cli.has("leak-check"), &san_err);
+    if (ok && sanitizer_any(sanitizer) && native_sanitizer_target_is_foreign(triple.to_str())) {
+        san_err.clear();
+        san_err.push_str("-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)");
+        ok = false;
+    }
+    if (!ok) {
+        STDERR.write_str("agc: error: ");
+        STDERR.write_str(san_err.to_str());
+        STDERR.write_str("\n");
+    }
+    triple.drop();
+    san_err.drop();
+    return ok;
+}
+
 /// Builds `source_path` with the native backend: frontend, per-unit object
 /// compilation (cached), and linking; for `run`, also runs the binary.
 /// Writes the exit code to `*result`. Returns false when the build could
@@ -2904,36 +2922,10 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
                         Vec<String>* extra_includes, bool module_object, i32* result) {
     LlvmOptimization optimization = LlvmOptimization.Unspecified;
     SanitizerConfig sanitizer = sanitizer_config_none();
-    String san_err = String.new();
-    if (!sanitizer_parse_cli(manifest_sanitize, cli, &sanitizer, &san_err)) {
-        STDERR.write_str("agc: error: ");
-        STDERR.write_str(san_err.to_str());
-        STDERR.write_str("\n");
-        san_err.drop();
+    if (!native_resolve_sanitizer(arguments, cli, manifest_sanitize, &sanitizer)) {
         *result = 2;
         return true;
     }
-    String early_triple = native_target_triple(cli);
-    bool early_static = native_static_link_requested(arguments);
-    if (!sanitizer_validate_build(&sanitizer, early_triple.to_str(), early_static,
-            cli.has("leak-check"), &san_err)) {
-        STDERR.write_str("agc: error: ");
-        STDERR.write_str(san_err.to_str());
-        STDERR.write_str("\n");
-        san_err.drop();
-        early_triple.drop();
-        *result = 2;
-        return true;
-    }
-    if (sanitizer_any(&sanitizer) && native_sanitizer_target_is_foreign(early_triple.to_str())) {
-        STDERR.write_str("agc: error: -fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)\n");
-        san_err.drop();
-        early_triple.drop();
-        *result = 2;
-        return true;
-    }
-    early_triple.drop();
-    san_err.drop();
     if (cli.has("opt-level")) {
         String level = String.from_str("2");
         Optional<String> requested_level = cli.value("opt-level");

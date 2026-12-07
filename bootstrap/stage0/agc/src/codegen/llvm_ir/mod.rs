@@ -209,8 +209,9 @@ pub struct LlvmIrGenerator<'ctx> {
     /// Generic free-function templates (functions with `generics`), keyed by
     /// name. The lazy generic-impl instantiation path emits nested instances
     /// (e.g. `realloc<i64>` inside `Vec<i64>.push`) that the semantic
-    /// monomorph pass never requested.
-    pub(crate) generic_function_templates: HashMap<String, Vec<ast::FunctionItem>>,
+    /// monomorph pass never requested. The flag is true when the template has
+    /// `#[no_sanitize("address")]`, so only its own instances are exempted.
+    pub(crate) generic_function_templates: HashMap<String, Vec<(ast::FunctionItem, bool)>>,
     pub(crate) drop_trait_impl_owners: HashSet<String>,
     /// Concrete owners with an `impl Display for Owner` (populated in the
     /// pass-1 impl scan, mirroring `drop_trait_impl_owners`). The `@print`

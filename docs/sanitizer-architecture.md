@@ -60,7 +60,11 @@ Stage0: `resolve_sanitizers` in
   (everything except `agc check`), both compilers also reject non-Linux hosts,
   non-Linux triples, foreign Linux architectures, and foreign Linux C ABIs
   (such as `musl` on a `gnu` host), because the sanitized link uses the host
-  `cc` and the host `libasan`.
+  `cc` and the host `libasan`. A triple is Linux only when its OS component
+  (the third component, or the second in `arch-linux-abi` form) is exactly
+  `linux`; a vendor such as `x86_64-linuxish-none` does not match. Stage1 uses
+  `sanitizer_triple_linux_start`, stage0 `target_os_is_linux`. `agc build
+  --emit` resolves and validates the same configuration before it emits.
 - `sanitizer_apply_cfg` clears and re-applies the reserved `sanitize.address`
   and `sanitize.leak` keys after user `--cfg` processing (stage0 strips user
   assignments to those keys before pushing the resolved ones), so `@cfg(sanitize.*)`
@@ -110,9 +114,19 @@ File: [libs/agc/src/frontend/sanitizer_check.ag](../libs/agc/src/frontend/saniti
   disagree). Only definite bugs are reported. `defer` statements are queued and
   applied in LIFO execution order at scope exits and early returns, so
   `defer free(p);` satisfies leak checks (including `if` blocks inside `defer`)
-  while `defer free(p); free(p);` reports `double-free`. Passing, storing, or
-  returning a pointer value marks it `Escaped`, whereas reading a pointee
-  (`*p`, `p.field`, `p[i]`) does not.
+  while `defer free(p); free(p);` reports `double-free`. A deferred block only
+  sees locals declared before its `defer`, so a later shadowing local does not
+  capture its effects, and leaving a scope pops only that scope's defers.
+  `break` and `continue` run the defers queued inside the loop and check leaks
+  of locals declared inside it. A `while` condition guard applies before the
+  body, so `while (false)` bodies are unreachable. The right operand of
+  `&&`/`||` is joined with the short-circuit path, or adopted outright when
+  the left operand cannot short-circuit (`true && free_and_check(p)`). In
+  `value ? fallback`, the fallback is checked only when `value` can be absent
+  (null), and adopted outright when it is definitely null. Each allocation
+  site reports one `leak` per body. Passing,
+  storing, or returning a pointer value marks it `Escaped`, whereas reading a
+  pointee (`*p`, `p.field`, `p[i]`) does not.
 - **Checks.** Constant index (with exact integer cast evaluation) against a
   fixed array length (`bounds`); access through a `Null` local or a `(T*)0`
   literal (`null-deref`); access through a `Freed` local (`use-after-free`);
@@ -151,8 +165,10 @@ Stage0: `codegen/llvm_ir/{mod,generate,entry}.rs`.
    (`__silver_invoke_main` and the synthetic fallback `main`) and functions,
    methods, or generic specializations recorded in `no_sanitize_fns` from
    `#[no_sanitize("address")]`, `#[no_sanitize("all")]`, or bare
-   `#[no_sanitize]`. Source calls and references to `main` resolve to
-   `__silver_main` when user `main` was renamed.
+   `#[no_sanitize]`. A generic template's `#[no_sanitize]` applies to each of
+   its specializations, and only to those of that template (stage0 copies the
+   attribute onto specializations during monomorphization). Source calls and
+   references to `main` resolve to `__silver_main` when user `main` was renamed.
 4. **Debug info.** The compile unit uses `LLVMDWARFEmissionFull` instead of
    line tables only. GCC's `libasan` symbolizes through its built-in
    `libbacktrace`, which needs full DWARF to resolve `.ag:line` frames.
@@ -233,7 +249,8 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   becomes `relatedInformation`.
 - **Quick fixes.** `append_sanitizer_quick_fixes` maps `sanitizer[leak]` to an
   inserted `defer free(x);` inside the allocation's block, `sanitizer[double-free]`
-  to deleting only the duplicate `free(x);` statement span, and
+  to deleting only the duplicate `free(x);` statement span (with its `defer`
+  keyword when the deferred call is the duplicate), and
   `sanitizer[null-deref]` to wrapping non-declaration, non-return statements in
   a null guard. The variable name comes from the quoted identifier in the
   message.
@@ -242,12 +259,24 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   it to a background `sanitizer_worker` thread so the LSP dispatcher stays
   responsive to hover, cancellation (`$/cancelRequest`), and `shutdown`. The
   worker runs `agc run -fsanitize=address` in its own process group with
-  `SILVER_SANITIZER_RAW=1`, child stdin/stdout redirected to `/dev/null`, and a
-  bounded timeout/cancellation kill-and-reap path. On completion the dispatcher
-  parses stderr with `sanitizer_report.ag`, groups findings by primary source
-  URI, stores them in `Document.runtime_diagnostic_items` (composed with checker
-  diagnostics through `diagnostics.ag` for both push and pull reports), clears
-  obsolete runtime findings from prior runs, and returns `{ ok, exitCode, findings }`.
+  `SILVER_SANITIZER_RAW=1` and child stdin/stdout redirected to `/dev/null`.
+  A close-on-exec status pipe reports an `execve` failure, which completes the
+  request with error `-32603`. Cancellation and timeout send SIGTERM to the
+  whole group, then SIGKILL to any member alive after 100 ms, and reap the
+  leader. The run ends when `agc` exits: stderr is read for at most 250 ms
+  after that, and output from a descendant that keeps the pipe open is
+  ignored. Before a report starts only the last 8 KiB of stderr is kept; a
+  report cut off at the capture limit marks the run `incomplete` and installs
+  no locations. On completion the dispatcher parses stderr with
+  `sanitizer_report.ag`, groups findings by primary source URI, and stores
+  them in `Document.runtime_diagnostic_items` (composed with checker
+  diagnostics through `diagnostics.ag` for both push and pull reports). It
+  clears obsolete runtime findings from prior runs. A document edited after
+  the request, or whose editor text differs from the file on disk that `agc`
+  compiled, keeps no runtime findings; their count is reported as
+  `withheld`. Any edit that changes a document's text also clears its runtime
+  findings. Pull clients get one `workspace/diagnostic/refresh` when findings
+  change. The result is `{ ok, exitCode, findings, withheld, incomplete }`.
 
 ## Tests
 

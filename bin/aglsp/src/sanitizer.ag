@@ -9,6 +9,8 @@ import std.string;
 import std.sys.errno;
 import std.sys.linux;
 import std.sys.os;
+import std.sys.raw.misc;
+import std.sys.result;
 import std.sys.entry;
 import std.time;
 import tooling.sanitizer_report;
@@ -21,8 +23,15 @@ import positions;
 import progress;
 import transport;
 
-/// Maximum captured sanitizer stderr bytes in the LSP background runner (1 MiB).
+/// Maximum captured sanitizer report bytes in the LSP background runner (1 MiB).
+/// Ordinary stderr before the report does not count against it.
 const i64 LSP_SANITIZER_MAX_BYTES = 1048576;
+/// Ordinary stderr kept while waiting for a report to start, so a report
+/// banner split across reads is still detected.
+const i64 LSP_SANITIZER_PRE_REPORT_BYTES = 8192;
+/// How long the worker keeps reading stderr after `agc` exits. Descendants
+/// that still hold the pipe after this are not waited for.
+const i64 LSP_SANITIZER_DRAIN_MS = 250;
 /// Default wall-clock timeout for one `silver.runSanitizer` execution (60 s).
 const i64 LSP_SANITIZER_DEFAULT_TIMEOUT_MS = 60000;
 
@@ -346,6 +355,17 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
                 }
                 stmt_start = back;
             }
+            // For `defer free(p);` the warning spans only the deferred call;
+            // remove the `defer` keyword too so it cannot attach to the next
+            // statement.
+            i64 kw = stmt_start;
+            while (kw > 0 && (active.text.data[kw - 1] == (u8)' ' || active.text.data[kw - 1] == (u8)'\t')) {
+                kw -= 1;
+            }
+            if (kw >= 5 && active.text.substr(kw - 5, 5).equals("defer")
+                && (kw == 5 || !san_is_ident_char(active.text.data[kw - 6]))) {
+                stmt_start = kw - 5;
+            }
             i64 stmt_end = semi + 1;
             i64 first_ls = san_line_start(active, stmt_start);
             i64 last_le_no_nl = san_line_end_no_nl(active, semi);
@@ -464,6 +484,9 @@ struct SanitizerJob {
     String request_id;
     String file_path;
     String doc_uri;
+    // `DocumentStore.edit_clock` at submission; documents edited after it no
+    // longer match the source the run compiled.
+    i64 submit_clock;
 }
 
 /// Result sent from `sanitizer_worker` back to the dispatcher.
@@ -473,11 +496,17 @@ struct SanitizerJobResult {
     String request_id;
     String file_path;
     String doc_uri;
+    i64 submit_clock;
     bool cancelled;
     bool timed_out;
     bool launch_failed;
     i32 exit_code;
+    // The sanitizer report (plus a little preceding stderr), capped at
+    // `LSP_SANITIZER_MAX_BYTES`.
     String captured_stderr;
+    bool report_started;
+    // True when the report exceeded the cap and was cut off.
+    bool report_incomplete;
 }
 
 /// Thread-safe channel pair between the dispatcher and the sanitizer worker.
@@ -513,23 +542,54 @@ impl Drop for SanitizerService {
     }
 }
 
-/// Terminates the child process group `-pid` and reaps `pid`.
-void san_kill_and_reap_group(i64 pid) {
+/// Terminates the child process group `-pid` and reaps the leader `pid`
+/// unless `leader_reaped`. Members get SIGTERM and a 100 ms grace period;
+/// any member still alive then, leader or not, gets SIGKILL.
+void san_kill_and_reap_group(i64 pid, bool leader_reaped) {
     if (pid <= 0) { return; }
     sys_kill(0 - pid, 15); // SIGTERM to process group
     i32 raw_status = 0;
+    bool reaped = leader_reaped;
     i64 tries = 0;
     while (tries < 10) {
-        i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
-        if (w == pid || (w < 0 && w != -EINTR)) { return; }
+        if (!reaped) {
+            i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+            if (w == pid || (w < 0 && w != -EINTR)) { reaped = true; }
+        }
+        // kill(-pgid, 0) fails with ESRCH once no member of the group is left.
+        if (reaped && sys_kill(0 - pid, 0) < 0) { return; }
         sleep_ms(10);
         tries += 1;
     }
     sys_kill(0 - pid, 9); // SIGKILL to process group
-    while (true) {
+    while (!reaped) {
         i64 w = sys_wait4(pid, (i64)&raw_status, 0, 0);
         if (w == -EINTR) { continue; }
-        break;
+        reaped = true;
+    }
+}
+
+/// Appends `n` bytes of child stderr to `out`. Before a report starts only the
+/// last `LSP_SANITIZER_PRE_REPORT_BYTES` are kept, so noisy stderr cannot use up
+/// the report budget; once a report starts it is kept up to
+/// `LSP_SANITIZER_MAX_BYTES` and marked incomplete if cut off.
+void san_capture_stderr(SanitizerJobResult* out, u8* buf, i64 n) {
+    if (out.report_started) {
+        i64 avail = LSP_SANITIZER_MAX_BYTES - out.captured_stderr.len();
+        if (n > avail) { out.report_incomplete = true; }
+        if (avail > 0) { out.captured_stderr.push_bytes(buf, n < avail ? n : avail); }
+        return;
+    }
+    out.captured_stderr.push_bytes(buf, n);
+    if (sanitizer_stderr_has_report(out.captured_stderr.to_str())) {
+        out.report_started = true;
+        return;
+    }
+    i64 len = out.captured_stderr.len();
+    if (len > LSP_SANITIZER_PRE_REPORT_BYTES) {
+        String tail = out.captured_stderr.substr(len - LSP_SANITIZER_PRE_REPORT_BYTES,
+            LSP_SANITIZER_PRE_REPORT_BYTES);
+        out.captured_stderr = move tail;
     }
 }
 
@@ -540,11 +600,14 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
     out.request_id = job.request_id.clone();
     out.file_path = job.file_path.clone();
     out.doc_uri = job.doc_uri.clone();
+    out.submit_clock = job.submit_clock;
     out.cancelled = false;
     out.timed_out = false;
     out.launch_failed = false;
     out.exit_code = -1;
     out.captured_stderr = String.new();
+    out.report_started = false;
+    out.report_incomplete = false;
 
     if (request_cancelled(job.pending) || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
         out.cancelled = true;
@@ -588,16 +651,30 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
     child_argv.push(job.file_path.to_str());
     child_argv.push((str)0);
 
+    // Close-on-exec status pipe: a successful execve closes the write end
+    // (EOF); a failed one writes errno first. This tells a launch failure apart
+    // from a program that really exits 127.
+    i32 status_fds[2];
+    if (sys_pipe2((i64)&status_fds[0], O_CLOEXEC) < 0) {
+        sys_close((i64)fds[0]);
+        sys_close((i64)fds[1]);
+        out.launch_failed = true;
+        return;
+    }
+
     i64 pid = sys_fork();
     if (pid < 0) {
         sys_close((i64)fds[0]);
         sys_close((i64)fds[1]);
+        sys_close((i64)status_fds[0]);
+        sys_close((i64)status_fds[1]);
         out.launch_failed = true;
         return;
     }
     if (pid == 0) {
         sys_setpgid(0, 0);
         sys_close((i64)fds[0]);
+        sys_close((i64)status_fds[0]);
         // Isolate child stdin/stdout from aglsp's JSON-RPC stdio stream so user
         // program output cannot corrupt LSP framing.
         i64 null_fd = sys_open((i64)"/dev/null", 2, 0);
@@ -608,16 +685,33 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
         }
         sys_dup2((i64)fds[1], 2);
         if (fds[1] != 2) { sys_close((i64)fds[1]); }
-        sys_execve((i64)agc_path.to_str(), (i64)child_argv.data, (i64)child_env.data);
+        i64 exec_rc = sys_execve((i64)agc_path.to_str(), (i64)child_argv.data, (i64)child_env.data);
+        i32 exec_errno = (i32)(0 - exec_rc);
+        sys_write((i64)status_fds[1], (i64)&exec_errno, 4);
         sys_exit_group(127);
     }
 
     sys_setpgid(pid, pid);
     sys_close((i64)fds[1]);
+    sys_close((i64)status_fds[1]);
+    i32 exec_errno = 0;
+    i64 status_n = 0;
+    while (true) {
+        status_n = sys_read((i64)status_fds[0], (i64)&exec_errno, 4);
+        if (status_n != -EINTR) { break; }
+    }
+    sys_close((i64)status_fds[0]);
+    if (status_n > 0) {
+        sys_close((i64)fds[0]);
+        san_kill_and_reap_group(pid, false);
+        out.launch_failed = true;
+        return;
+    }
 
     i64 deadline_ms = san_timeout_ms();
     Instant started = now();
     bool child_reaped = false;
+    i64 reaped_at_ms = 0;
     bool wait_failed = false;
     i32 raw_status = 0;
     u8 buf[4096];
@@ -630,19 +724,36 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
     pfd[4] = (u8)1; // POLLIN
     pfd[5] = (u8)0;
 
+    // Completion rule: the run ends when `agc` exits. Its exit status is
+    // checked on every iteration, even while stderr stays readable, and the
+    // pipe is read for at most `LSP_SANITIZER_DRAIN_MS` afterwards; output a
+    // descendant writes later is ignored.
     while (true) {
         if (request_cancelled(job.pending)
             || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
             out.cancelled = true;
             sys_close((i64)fds[0]);
-            if (!child_reaped) { san_kill_and_reap_group(pid); }
+            san_kill_and_reap_group(pid, child_reaped);
             return;
         }
-        if (started.elapsed().as_millis() >= deadline_ms) {
+        if (!child_reaped && started.elapsed().as_millis() >= deadline_ms) {
             out.timed_out = true;
             sys_close((i64)fds[0]);
-            if (!child_reaped) { san_kill_and_reap_group(pid); }
+            san_kill_and_reap_group(pid, false);
             return;
+        }
+        if (!child_reaped) {
+            i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+            if (w == pid) {
+                child_reaped = true;
+                reaped_at_ms = started.elapsed().as_millis();
+            } else if (w < 0 && w != -EINTR) {
+                wait_failed = true;
+                break;
+            }
+        }
+        if (child_reaped && started.elapsed().as_millis() - reaped_at_ms >= LSP_SANITIZER_DRAIN_MS) {
+            break;
         }
         pfd[6] = (u8)0;
         pfd[7] = (u8)0;
@@ -654,24 +765,14 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
             if ((revents & 1) != 0) {
                 i64 n = sys_read((i64)fds[0], (i64)&buf[0], 4096);
                 if (n == -EINTR) { continue; }
+                // EOF: stop reading; an unreaped child is waited for below.
                 if (n <= 0) { break; }
-                i64 avail = LSP_SANITIZER_MAX_BYTES - out.captured_stderr.len();
-                if (avail > 0) {
-                    i64 take = n < avail ? n : avail;
-                    out.captured_stderr.push_bytes(&buf[0], take);
-                }
+                san_capture_stderr(out, &buf[0], n);
                 continue;
             }
             break;
         }
         if (child_reaped) { break; }
-        i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
-        if (w == pid) {
-            child_reaped = true;
-        } else if (w < 0 && w != -EINTR) {
-            wait_failed = true;
-            break;
-        }
     }
     sys_close((i64)fds[0]);
 
@@ -680,7 +781,7 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
             if (request_cancelled(job.pending)
                 || __atomic_load_i32(&service.stopping, ATOMIC_ACQUIRE) != 0) {
                 out.cancelled = true;
-                san_kill_and_reap_group(pid);
+                san_kill_and_reap_group(pid, false);
                 return;
             }
             i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0);
@@ -688,7 +789,7 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
             if (w < 0 && w != -EINTR) { wait_failed = true; break; }
             if (started.elapsed().as_millis() >= deadline_ms) {
                 out.timed_out = true;
-                san_kill_and_reap_group(pid);
+                san_kill_and_reap_group(pid, false);
                 return;
             }
             sleep_ms(15);
@@ -714,6 +815,18 @@ void sanitizer_worker(&SanitizerService service) {
         service.results.send(move result);
         service.transport.wake();
     }
+}
+
+/// True when `doc` still holds the source a run submitted at `submit_clock`
+/// compiled: it was not edited, closed, or reopened since, and its text equals
+/// the file on disk that `agc` read.
+bool san_doc_matches_run(Document* doc, i64 submit_clock) {
+    if (doc.edit_tick > submit_clock) { return false; }
+    if (doc.path.len() == 0) { return false; }
+    Result<String, Error> disk = String.from_file(doc.path.to_str());
+    if (disk.is_err()) { return false; }
+    String text = disk.unwrap();
+    return text.equals(doc.text.to_str());
 }
 
 /// Formats one `SanitizerFinding` into an LSP Diagnostic JSON object.
@@ -806,13 +919,14 @@ impl SanitizerDispatcher {
 
     /// Parks `pending` and enqueues a background sanitizer job.
     void submit(SanitizerDispatcher* self, PendingMessage* pending, str request_id,
-                str file_path, str doc_uri) {
+                str file_path, str doc_uri, i64 submit_clock) {
         self.parked.push(pending);
         SanitizerJob job;
         job.pending = pending;
         job.request_id = String.from_str(request_id);
         job.file_path = String.from_str(file_path);
         job.doc_uri = String.from_str(doc_uri);
+        job.submit_clock = submit_clock;
         self.service.jobs.send(move job);
     }
 
@@ -839,10 +953,15 @@ impl SanitizerDispatcher {
 
     /// Applies one completed runtime sanitizer run to `store` and publishes
     /// grouped per-URI diagnostics through the existing diagnostic owner,
-    /// preserving checker diagnostics on both failing and clean runs.
-    void apply_runtime_findings(SanitizerDispatcher* self, DocumentStore* store,
+    /// preserving checker diagnostics on both failing and clean runs. Findings
+    /// for a document whose text no longer matches what the run compiled are
+    /// withheld and counted in `*withheld`. Returns true when any document's
+    /// stored runtime diagnostics changed.
+    bool apply_runtime_findings(SanitizerDispatcher* self, DocumentStore* store,
                                 ClientOptions* client, str default_path, str default_uri,
-                                Vec<SanitizerFinding>* findings) {
+                                Vec<SanitizerFinding>* findings, i64 submit_clock,
+                                i64* withheld) {
+        bool changed = false;
         Vec<SanitizerUriBucket> buckets = Vec<SanitizerUriBucket>.new();
         i64 fi = 0;
         while (fi < findings.len()) {
@@ -904,6 +1023,7 @@ impl SanitizerDispatcher {
                 Document* prev_doc = store.get(prev_uri);
                 if (prev_doc != (Document*)0) {
                     if (install_runtime_diagnostics(prev_doc, String.new())) {
+                        changed = true;
                         publish_diagnostics(prev_doc, client);
                     }
                 } else {
@@ -920,11 +1040,18 @@ impl SanitizerDispatcher {
             SanitizerUriBucket* bucket = buckets.get_ptr(bi);
             bucket.items_json.push(']');
             Document* doc = store.get(bucket.uri.to_str());
+            if (doc != (Document*)0 && !san_doc_matches_run(doc, submit_clock)) {
+                // The run compiled an older version of this file: its line
+                // numbers would land on the wrong code.
+                *withheld += bucket.count;
+                bi += 1;
+                continue;
+            }
             if (doc == (Document*)0 && bucket.path.len() > 0 && file_exists(bucket.path.to_str())) {
                 doc = store.load(bucket.path.to_str());
             }
             if (doc != (Document*)0) {
-                install_runtime_diagnostics(doc, bucket.items_json.clone());
+                if (install_runtime_diagnostics(doc, bucket.items_json.clone())) { changed = true; }
                 publish_diagnostics(doc, client);
             } else {
                 String pub = String.from_str("{\"uri\":\"");
@@ -944,22 +1071,31 @@ impl SanitizerDispatcher {
             Document* doc = store.get(default_uri);
             if (doc != (Document*)0 && doc.runtime_diagnostic_items.len() > 0) {
                 install_runtime_diagnostics(doc, String.new());
+                changed = true;
                 publish_diagnostics(doc, client);
             }
         }
         self.published_uris = move next_published;
+        return changed;
     }
 
     /// Drains finished sanitizer runs on the dispatcher thread, publishing
     /// diagnostics and answering each parked `workspace/executeCommand` request.
-    void drain(SanitizerDispatcher* self, DocumentStore* store, ClientOptions* client, bool shutdown) {
+    /// Returns true when stored runtime diagnostics changed, so pull-model
+    /// clients need a `workspace/diagnostic/refresh`.
+    bool drain(SanitizerDispatcher* self, DocumentStore* store, ClientOptions* client, bool shutdown) {
+        bool changed = false;
         while (true) {
             Optional<SanitizerJobResult> next = self.service.results.try_recv();
             if (!next.is_some()) { break; }
             SanitizerJobResult res = next.unwrap();
             self.unpark(res.pending);
             str id = res.request_id.to_str();
-            if (shutdown || res.cancelled || request_cancelled(res.pending)) {
+            // Seal before deciding: a cancel that lands before this point
+            // suppresses publication; one that lands after is ignored, so the
+            // response always matches what was published.
+            seal_message(res.pending, true);
+            if (shutdown || res.cancelled || res.pending.completion == RequestCompletion.Cancelled) {
                 complete_error(res.pending, id, -32800, "Request cancelled");
             } else if (res.timed_out) {
                 complete_error(res.pending, id, -32603, "Sanitizer run timed out");
@@ -967,21 +1103,33 @@ impl SanitizerDispatcher {
                 complete_error(res.pending, id, -32603, "Could not execute agc sanitizer runner");
             } else {
                 Vec<SanitizerFinding> findings = sanitizer_parse_report(res.captured_stderr.to_str());
-                self.apply_runtime_findings(store, client, res.file_path.to_str(),
-                                            res.doc_uri.to_str(), &findings);
+                i64 withheld = 0;
+                // A report cut off at the cap is not a clean result: keep the
+                // previous diagnostics and say the result is incomplete.
+                if (!res.report_incomplete) {
+                    if (self.apply_runtime_findings(store, client, res.file_path.to_str(),
+                            res.doc_uri.to_str(), &findings, res.submit_clock, &withheld)) {
+                        changed = true;
+                    }
+                }
                 String summary = String.from_str("{\"ok\":");
-                summary.push_str((res.exit_code == 0 && findings.len() == 0) ? "true" : "false");
+                summary.push_str((res.exit_code == 0 && findings.len() == 0 && !res.report_incomplete) ? "true" : "false");
                 summary.push_str(",\"exitCode\":");
                 i64 ec64 = (i64)res.exit_code;
                 summary.push_display(&ec64);
                 summary.push_str(",\"findings\":");
                 i64 fc = findings.len();
                 summary.push_display(&fc);
+                summary.push_str(",\"withheld\":");
+                summary.push_display(&withheld);
+                summary.push_str(",\"incomplete\":");
+                summary.push_str(res.report_incomplete ? "true" : "false");
                 summary.push('}');
                 complete_response(res.pending, id, summary.to_str());
             }
             finish_progress(res.pending);
             release_message(self.transport, res.pending);
         }
+        return changed;
     }
 }

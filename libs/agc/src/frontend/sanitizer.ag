@@ -238,6 +238,39 @@ String sanitizer_linker_flag(SanitizerConfig* config) {
     return move flag;
 }
 
+/// True when the `-`-separated component of `triple` starting at `start` is
+/// exactly `linux`.
+private bool sanitizer_component_is_linux(str triple, i64 len, i64 start) {
+    if (start <= 0 || start + 5 > len) { return false; }
+    str word = "linux";
+    i64 i = 0;
+    while (i < 5) {
+        if (triple[start + i] != word[i]) { return false; }
+        i += 1;
+    }
+    return start + 5 == len || triple[start + 5] == (u8)'-';
+}
+
+/// Returns the byte offset of the `linux` OS component of a target triple, or
+/// -1 when its OS is not Linux. Accepts `arch-vendor-linux[-env]` and
+/// `arch-linux[-env]`; a `linux` vendor or environment (for example
+/// `x86_64-unknown-freebsd-linux`) does not count.
+i64 sanitizer_triple_linux_start(str triple) {
+    i64 len = strlen(triple);
+    i64 first = -1;
+    i64 second = -1;
+    i64 i = 0;
+    while (i < len && second < 0) {
+        if (triple[i] == (u8)'-') {
+            if (first < 0) { first = i + 1; } else { second = i + 1; }
+        }
+        i += 1;
+    }
+    if (sanitizer_component_is_linux(triple, len, second)) { return second; }
+    if (sanitizer_component_is_linux(triple, len, first)) { return first; }
+    return -1;
+}
+
 /// Validates sanitizer compatibility with target, static linking, and leak-check.
 bool sanitizer_validate_build(SanitizerConfig* config, str target_triple,
                               bool static_link, bool leak_check, String* error) {
@@ -253,10 +286,7 @@ bool sanitizer_validate_build(SanitizerConfig* config, str target_triple,
         return false;
     }
     if (strlen(target_triple) > 0) {
-        String t = String.from_str(target_triple);
-        bool is_linux = t.contains("linux");
-        t.drop();
-        if (!is_linux) {
+        if (sanitizer_triple_linux_start(target_triple) < 0) {
             error.clear();
             error.push_str("-fsanitize is currently supported on Linux targets only (got target '");
             error.push_str(target_triple);

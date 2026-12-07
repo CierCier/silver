@@ -1086,6 +1086,14 @@ i32 run_frontend() {
         String native_source = String.new();
         if (native_source_path(&cli, &native_source)) {
             if (stage1_module_emit_requested(&arguments)) {
+                // Reject bad sanitizer flags before the `.agm` is written, so a
+                // failed command never leaves a new artifact beside a stale `.o`.
+                SanitizerConfig module_sanitizer = sanitizer_config_none();
+                if (!native_resolve_sanitizer(&arguments, &cli, "", &module_sanitizer)) {
+                    native_source.drop();
+                    arguments.drop();
+                    return 2;
+                }
                 String artifact_path = stage1_module_artifact_path(&arguments, native_source.to_str());
                 String object_path = stage1_module_object_path(artifact_path.to_str());
                 i32 artifact_result = emit_source_artifact(

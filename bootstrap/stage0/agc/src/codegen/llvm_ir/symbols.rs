@@ -1235,9 +1235,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
             };
-            let Some(template) = templates
+            let Some((template, template_no_sanitize)) = templates
                 .iter()
-                .find(|t| t.parameters.len() == arg_count)
+                .find(|(t, _)| t.parameters.len() == arg_count)
                 .cloned()
             else {
                 continue;
@@ -1322,7 +1322,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             )?;
             let lazy_fn = self.module.add_function(&instance, fn_ty, None);
             self.apply_function_linkage(lazy_fn, &ast::Visibility::Private, &[]);
-            if self.sanitize.address && self.no_sanitize_fns.contains(&fn_name) {
+            if template_no_sanitize {
                 self.no_sanitize_fns.insert(instance.clone());
             }
             bodies.push((func, instance));
