@@ -459,26 +459,8 @@ bool llvm_define_method_instance(LlvmContext* ctx, TypeTable* types, Interner* n
         receiver_index += 1;
     }
     types.push_subst(types.names.intern("Self"), self_instance_id);
-    SyntaxNode* rscan = ret_start;
-    while (rscan != (SyntaxNode*)0 && rscan != method_name_node) {
-        if (rscan.kind == NodeKind.Token && rscan.text == "#") {
-            rscan = rscan.next_sibling;
-            if (rscan != (SyntaxNode*)0 && rscan.kind == NodeKind.Bracket) {
-                rscan = rscan.next_sibling;
-            }
-            continue;
-        }
-        if (rscan.kind == NodeKind.Token && (rscan.text == "private" || rscan.text == "static")) {
-            rscan = rscan.next_sibling;
-            continue;
-        }
-        break;
-    }
     String ret_str = String.new();
-    while (rscan != (SyntaxNode*)0 && rscan != method_name_node) {
-        append_node_tokens(rscan, &ret_str);
-        rscan = rscan.next_sibling;
-    }
+    mono_return_type_text(ret_start, method_name_node, &ret_str);
     u32 ret_type_id = TYPE_UNKNOWN;
     if (strcmp(ret_str.to_str(), "Self") == 0) {
         ret_type_id = self_instance_id;
@@ -587,22 +569,7 @@ bool llvm_define_free_function_instance(LlvmContext* ctx, TypeTable* types,
         ctx.no_sanitize_fns.push(fn_val);
     }
     String ret_text = String.new();
-    SyntaxNode* rscan = ret_start;
-    while (rscan != (SyntaxNode*)0 && rscan != name_node) {
-        if (rscan.kind == NodeKind.Token && rscan.text == "#") {
-            rscan = rscan.next_sibling;
-            if (rscan != (SyntaxNode*)0 && rscan.kind == NodeKind.Bracket) {
-                rscan = rscan.next_sibling;
-            }
-            continue;
-        }
-        if (rscan.kind == NodeKind.Token && (rscan.text == "private" || rscan.text == "static")) {
-            rscan = rscan.next_sibling;
-            continue;
-        }
-        append_node_tokens(rscan, &ret_text);
-        rscan = rscan.next_sibling;
-    }
+    mono_return_type_text(ret_start, name_node, &ret_text);
     u32 ret_id = types.resolve_subst(type_id_from_text(types, ret_text.to_str()));
     ret_text.drop();
     mono_ensure_child_layouts(ctx, ret_id, &ctx.generic_layout_ids);

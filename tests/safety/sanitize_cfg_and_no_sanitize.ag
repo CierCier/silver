@@ -7,9 +7,17 @@ i32 raw_helper(i32 x) {
     return x + 1;
 }
 
+// An attribute on a generic template must not be read as its return type:
+// each specialization keeps `T` and inherits `#[no_sanitize]`.
+#[no_sanitize("address")]
+T raw_identity<T>(T value) {
+    return value;
+}
+
 i32 main() {
     if (@cfg(sanitize.address) && @cfg(sanitize.leak)) {
-        return raw_helper(0) - 1;
+        i64 wide = raw_identity<i64>(1);
+        return raw_helper(raw_identity<i32>(0)) - (i32)wide;
     } else {
         // Dead branch is pruned before typeck only when both cfg keys are active.
         return missing_sanitize_cfg_keys();

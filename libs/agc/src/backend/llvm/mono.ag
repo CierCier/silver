@@ -93,6 +93,35 @@ String mono_mangle_function(str base, Vec<u32>* arg_ids, u32 value_arg_count) {
     return move mangled;
 }
 
+/// Appends the return type tokens in `[start, name)` to `out`. A template's
+/// `ret_start` is the item's first node, so leading attributes (an `Attribute`
+/// node, or `#` plus a bracket) and `private`/`static` are skipped.
+void mono_return_type_text(SyntaxNode* start, SyntaxNode* name, String* out) {
+    SyntaxNode* scan = start;
+    while (scan != (SyntaxNode*)0 && scan != name) {
+        if (scan.kind == NodeKind.Attribute) {
+            scan = scan.next_sibling;
+            continue;
+        }
+        if (scan.kind == NodeKind.Token && scan.text == "#") {
+            scan = scan.next_sibling;
+            if (scan != (SyntaxNode*)0 && scan.kind == NodeKind.Bracket) {
+                scan = scan.next_sibling;
+            }
+            continue;
+        }
+        if (scan.kind == NodeKind.Token && (scan.text == "private" || scan.text == "static")) {
+            scan = scan.next_sibling;
+            continue;
+        }
+        break;
+    }
+    while (scan != (SyntaxNode*)0 && scan != name) {
+        append_node_tokens(scan, out);
+        scan = scan.next_sibling;
+    }
+}
+
 /// Finds the generic free function `base` taking `value_arg_count`
 /// arguments and collects its type parameter names.
 bool mono_find_function_template(SyntaxNode* root, TypeTable* types, str base,
@@ -265,11 +294,7 @@ LLVMOpaqueValue* mono_ensure_free_function(LlvmContext* ctx, str base, Vec<u32>*
         i += 1;
     }
     String ret_text = String.new();
-    SyntaxNode* scan = template.ret_start;
-    while (scan != (SyntaxNode*)0 && scan != template.name_node) {
-        append_node_tokens(scan, &ret_text);
-        scan = scan.next_sibling;
-    }
+    mono_return_type_text(template.ret_start, template.name_node, &ret_text);
     u32 ret_id = ctx.types.resolve_subst(type_id_from_text(ctx.types, ret_text.to_str()));
     ret_text.drop();
     mono_ensure_child_layouts(ctx, ret_id, &ctx.generic_layout_ids);
@@ -328,27 +353,8 @@ LLVMOpaqueValue* mono_ensure_free_function(LlvmContext* ctx, str base, Vec<u32>*
 /// paths. Mirrors the Pass1 method declaration; keep in sync.
 LLVMOpaqueValue* mono_declare_specialized(LlvmContext* ctx, str base, MonoMethodTemplate* template, Vec<u32>* param_ids, Vec<u32>* arg_ids, str mangled, u32 receiver_depth, u32 receiver_args_count) {
     mono_push_method_bindings(ctx.types, param_ids, arg_ids);
-    SyntaxNode* rscan = template.ret_start;
-    SyntaxNode* method_name_node = template.name_node;
-    while (rscan != (SyntaxNode*)0 && rscan != method_name_node) {
-        if (rscan.kind == NodeKind.Token && rscan.text == "#") {
-            rscan = rscan.next_sibling;
-            if (rscan != (SyntaxNode*)0 && rscan.kind == NodeKind.Bracket) {
-                rscan = rscan.next_sibling;
-            }
-            continue;
-        }
-        if (rscan.kind == NodeKind.Token && (rscan.text == "private" || rscan.text == "static")) {
-            rscan = rscan.next_sibling;
-            continue;
-        }
-        break;
-    }
     String ret_str = String.new();
-    while (rscan != (SyntaxNode*)0 && rscan != method_name_node) {
-        append_node_tokens(rscan, &ret_str);
-        rscan = rscan.next_sibling;
-    }
+    mono_return_type_text(template.ret_start, template.name_node, &ret_str);
     Vec<u32> receiver_args = Vec<u32>.new();
     i64 ri = 0;
     while (ri < (i64)receiver_args_count) { receiver_args.push(arg_ids.get(ri)); ri += 1; }
