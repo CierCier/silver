@@ -3175,6 +3175,8 @@ struct TestTarget {
     name: String,
     path: PathBuf,
     is_source_test: bool,
+    /// Resolved manifest `sanitize` default; CLI flags apply after it.
+    sanitize: Option<String>,
 }
 
 #[derive(Debug)]
@@ -3269,15 +3271,19 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                 name: stem,
                 path,
                 is_source_test,
+                sanitize: None,
             });
         }
     } else {
         let manifest_path = root_dir.join(package::MANIFEST_FILE);
         let mut manifest_targets = std::collections::HashSet::new();
+        // Package-level default for tests discovered outside `[[target]]`.
+        let mut package_sanitize = None;
 
         if manifest_path.is_file() {
             if let Ok(mut resolver) = package::PackageResolver::new() {
                 if let Ok(graph) = resolver.resolve(&manifest_path) {
+                    package_sanitize = graph.package(graph.root()).and_then(|p| p.sanitize.clone());
                     if let Ok(resolved_tests) = graph.test_targets(graph.root()) {
                         for t in resolved_tests {
                             let canon = std::fs::canonicalize(&t.entry).unwrap_or_else(|_| t.entry.clone());
@@ -3289,6 +3295,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                                 name: t.name,
                                 path: t.entry,
                                 is_source_test,
+                                sanitize: t.sanitize,
                             });
                         }
                     }
@@ -3323,6 +3330,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                             name,
                             path,
                             is_source_test: true,
+                            sanitize: package_sanitize.clone(),
                         });
                     }
                 }
@@ -3348,6 +3356,7 @@ fn discover_tests(cli: &Cli) -> Result<Vec<TestTarget>, String> {
                                 name: stem,
                                 path,
                                 is_source_test: true,
+                                sanitize: package_sanitize.clone(),
                             });
                         }
                     }
@@ -3400,6 +3409,12 @@ fn execute_test(
     }
     if cli.leak_check {
         compile_cmd.arg("--leak-check");
+    }
+    // The child compiles a bare source path and never reads the manifest, so
+    // pass the target's manifest default first; CLI flags then override it.
+    if let Some(list) = target.sanitize.as_deref().filter(|list| !list.is_empty()) {
+        compile_cmd.arg("--sanitize");
+        compile_cmd.arg(list);
     }
     if !cli.ordered_sanitize_ops.is_empty() {
         for (enable, list) in &cli.ordered_sanitize_ops {
@@ -3786,6 +3801,10 @@ mod sanitizer_tests {
         assert!(!target_os_is_linux("wasm32-wasip1"));
         assert_eq!(target_linux_abi("x86_64-unknown-linux-gnu").as_deref(), Some("gnu"));
         assert_eq!(target_linux_abi("x86_64-unknown-freebsd-linux"), None);
+        // The host check runs first, so the target message is Linux-only.
+        if !cfg!(target_os = "linux") {
+            return;
+        }
         assert_eq!(
             resolve_sanitizers(
                 None,

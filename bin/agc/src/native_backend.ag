@@ -3930,9 +3930,14 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
     sys_close((i64)fds[1]);
     // Stream ordinary stderr as it arrives; buffer only candidate sanitizer
     // reports up to MAX_REPORT_BYTES, falling back to raw streaming on overflow.
-    // Poll alongside WNOHANG reaping so a detached descendant that inherits
-    // stderr cannot block the parent after the direct child exits.
+    // The run ends when the program exits: its status is checked on every
+    // iteration and stderr is read for at most DRAIN_MS afterwards, so a
+    // descendant that keeps writing to the inherited pipe cannot keep `agc
+    // run` alive.
     const i64 MAX_REPORT_BYTES = 1048576;
+    const i64 DRAIN_MS = 250;
+    Instant started = now();
+    i64 reaped_at_ms = 0;
     const i64 MAX_LINE_BYTES = 4096;
     String line_buf = String.new();
     String report_buf = String.new();
@@ -3951,6 +3956,17 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
     pfd[4] = (u8)1; // POLLIN
     pfd[5] = (u8)0;
     while (true) {
+        if (!child_reaped) {
+            i64 wr = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
+            if (wr == pid) {
+                child_reaped = true;
+                reaped_at_ms = started.elapsed().as_millis();
+            } else if (wr < 0 && wr != -EINTR) {
+                wait_failed = true;
+                break;
+            }
+        }
+        if (child_reaped && started.elapsed().as_millis() - reaped_at_ms >= DRAIN_MS) { break; }
         pfd[6] = (u8)0;
         pfd[7] = (u8)0;
         i64 timeout_ms = child_reaped ? 0 : 25;
@@ -4020,16 +4036,9 @@ i32 native_run_sanitized(str binary_path, Vec<String>* arguments,
             // POLLHUP / POLLERR without POLLIN: EOF on stderr.
             break;
         }
-        // Poll timed out (pr == 0): if the direct child already exited and no
-        // more bytes are immediately readable, stop waiting on descendants.
+        // Poll timed out (pr == 0): once the program has exited and nothing
+        // is immediately readable, stop waiting on descendants.
         if (child_reaped) { break; }
-        i64 wr = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
-        if (wr == pid) {
-            child_reaped = true;
-        } else if (wr < 0 && wr != -EINTR) {
-            wait_failed = true;
-            break;
-        }
     }
     sys_close((i64)fds[0]);
 

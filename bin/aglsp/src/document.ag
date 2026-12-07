@@ -55,6 +55,10 @@ struct Document {
     i64 revision;
     // `DocumentStore.edit_clock` when last set or closed; orders check priority.
     i64 edit_tick;
+    // `DocumentStore.edit_clock` when an existing document was last replaced or
+    // closed; 0 when only its first load from disk has happened. A first load
+    // reads the same file a sanitizer run did, so it does not make that run stale.
+    i64 change_tick;
     bool open;
     bool imports_dirty;
     bool diagnostics_dirty;
@@ -312,7 +316,8 @@ impl DocumentStore {
     /// dirty, and invalidates the documents that import it.
     Document* set(DocumentStore* self, str uri, str text, i64 version, bool open) {
         Document* doc = self.get(uri);
-        if (doc == (Document*)0) {
+        bool created = doc == (Document*)0;
+        if (created) {
             // Snapshot replacement takes ownership of the previous fields, even on first load.
             doc = alloc<Document>(1);
             doc.store_id = self.docs.len();
@@ -332,6 +337,7 @@ impl DocumentStore {
         doc.version = version;
         doc.revision += 1;
         self.edit_clock += 1; doc.edit_tick = self.edit_clock;
+        doc.change_tick = created ? 0 : self.edit_clock;
         doc.open = open;
         doc.imports_dirty = true;
         doc.diagnostics_dirty = true;
@@ -424,6 +430,7 @@ impl DocumentStore {
         doc.open = false;
         doc.revision += 1;
         self.edit_clock += 1; doc.edit_tick = self.edit_clock;
+        doc.change_tick = self.edit_clock;
         doc.imports_dirty = true;
         doc.diagnostics_dirty = true;
         doc.semantic_dirty = true;

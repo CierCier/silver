@@ -347,6 +347,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn effective_function_symbol<'a>(&'a self, source: &'a str) -> &'a str {
+        // Sanitized builds declare the user's `main` as `__silver_main` (the
+        // CRT owns `main`), so a function value `main` must name that symbol.
+        if source == "main"
+            && !self.imported_function_links.contains_key(source)
+            && self.module.get_function("__silver_main").is_some()
+        {
+            return "__silver_main";
+        }
         self.imported_function_links
             .get(source)
             .map(String::as_str)

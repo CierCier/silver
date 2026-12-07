@@ -5706,6 +5706,16 @@ class NativeLsp(unittest.TestCase):
             "    defer free(dd);\n"
             "    free(dd);\n"
             "}\n"
+            "void overwritten() {\n"
+            "    i32* ow = alloc<i32>(1);\n"
+            "    ow = alloc<i32>(1);\n"
+            "    free(ow);\n"
+            "}\n"
+            "void two_on_line() {\n"
+            "    i32* tp = (i32*)0;\n"
+            "    *tp = 1; i32 extra = 2;\n"
+            "    i32 again = extra;\n"
+            "}\n"
             "void main() {\n"
             "    i32 arr[3] = [1, 2, 3];\n"
             "    i32 oob = arr[5];\n"
@@ -5750,6 +5760,30 @@ class NativeLsp(unittest.TestCase):
         applied_leak = apply_edits(text, leak_fix["edit"]["changes"][uri])
         self.assertIn("    defer free(leaked);\n", applied_leak)
 
+        # An overwrite leak frees the old allocation before the assignment;
+        # `defer free(ow);` would free the replacement twice.
+        ow_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'ow'" in d["message"])
+        ow_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": ow_diag["range"],
+            "context": {"diagnostics": [ow_diag], "only": ["quickfix"]},
+        })
+        self.assertFalse(any("defer free(ow)" in a["title"] for a in ow_actions), ow_actions)
+        ow_fix = next((a for a in ow_actions if "Free 'ow' before overwriting" in a["title"]), None)
+        self.assertIsNotNone(ow_fix, f"expected free-before-overwrite quickfix, got: {ow_actions}")
+        applied_ow = apply_edits(text, ow_fix["edit"]["changes"][uri])
+        self.assertIn("    i32* ow = alloc<i32>(1);\n    free(ow);\n    ow = alloc<i32>(1);\n", applied_ow)
+
+        # A null guard must not wrap a line holding a second statement: `extra`
+        # would move into the guard's scope.
+        tp_diag = next(d for d in diags if "sanitizer[null-deref]" in d["message"] and "'tp'" in d["message"])
+        tp_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": tp_diag["range"],
+            "context": {"diagnostics": [tp_diag], "only": ["quickfix"]},
+        })
+        self.assertFalse(any("Guard 'tp'" in a["title"] for a in tp_actions), tp_actions)
+
         # Quick fix for inline-block leak inserts inside the block before `}`.
         inline_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'inline_p'" in d["message"])
         inline_actions = session.result("textDocument/codeAction", {
@@ -5790,7 +5824,7 @@ class NativeLsp(unittest.TestCase):
         self.assertNotIn("defer free(dd)", applied_ddf)
 
         # Quick fix for null-deref wraps statement `*np = 1;` but does NOT wrap declaration `i32 nv = *np;`.
-        nd_diags = [d for d in diags if "sanitizer[null-deref]" in d["message"]]
+        nd_diags = [d for d in diags if "sanitizer[null-deref]" in d["message"] and "'np'" in d["message"]]
         nd_diags.sort(key=lambda d: d["range"]["start"]["line"])
         self.assertEqual(len(nd_diags), 2, f"expected 2 null-deref diagnostics, got: {nd_diags}")
         stmt_actions = session.result("textDocument/codeAction", {
@@ -5824,6 +5858,9 @@ class NativeLsp(unittest.TestCase):
         env = self.clean_env()
         env["SILVER_SYSROOT"] = str(repo)
         env["SILVER_AGC"] = agc_path
+        run_tmp = self.root / "sanitizer-tmp"
+        run_tmp.mkdir()
+        env["TMPDIR"] = str(run_tmp)
         session = Session(self.binary, self.root, env=env)
         self.addCleanup(session.close)
         session.result("initialize", {
@@ -5841,6 +5878,9 @@ class NativeLsp(unittest.TestCase):
             "i32 read_at(i32* p) { return *p; }\n"
             "void main() {\n"
             "    sys_write(1, (i64)\"program stdout must not break LSP framing\\n\", 40);\n"
+            "    u8 nul[1];\n"
+            "    nul[0] = (u8)0;\n"
+            "    sys_write(2, (i64)&nul[0], 1); // a NUL before the report must not hide it\n"
             "    i32* p = alloc<i32>(1);\n"
             "    *p = 7;\n"
             "    free(p);\n"
@@ -5848,11 +5888,16 @@ class NativeLsp(unittest.TestCase):
             "}\n"
         )
         uri = buggy.as_uri()
+        root_before = sorted(path.name for path in self.root.iterdir())
         result = session.result("workspace/executeCommand", {
             "command": "silver.runSanitizer",
             "arguments": [uri],
         })
         self.assertFalse(result["ok"], f"expected sanitizer failure, got: {result}")
+        # The run links into a private temporary path and removes it; nothing
+        # lands in the server's working directory.
+        self.assertEqual(sorted(path.name for path in self.root.iterdir()), root_before)
+        self.assertEqual(list(run_tmp.iterdir()), [])
         self.assertGreaterEqual(result["findings"], 1)
         published = [
             m["params"] for m in session.notifications
@@ -5895,6 +5940,16 @@ class NativeLsp(unittest.TestCase):
         })
         self.assertGreaterEqual(result["withheld"], 1, f"expected withheld findings, got: {result}")
         self.assertFalse(any(d.get("source") == "silver-asan" for d in session.diagnostics[uri]["diagnostics"]))
+
+        # A program that itself exits 127 is a completed run, not a launch
+        # failure of `agc` (which reports -32603).
+        exits_127 = self.root / "exits_127.ag"
+        exits_127.write_text("i32 main() { return 127; }\n")
+        result = session.result("workspace/executeCommand", {
+            "command": "silver.runSanitizer",
+            "arguments": [exits_127.as_uri()],
+        })
+        self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
 
     def test_execute_command_run_sanitizer_reports_a_compiler_that_cannot_execute(self):
         not_executable = self.root / "agc-not-executable"

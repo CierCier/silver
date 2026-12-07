@@ -69,6 +69,9 @@ struct SanCheckCtx {
     /// outside loops; `break` and `continue` leave the scopes above them.
     i64 loop_locals_base;
     i64 loop_defers_base;
+    /// True once the innermost loop's body reaches a `continue`, which runs the
+    /// `for` step; `break` and `return` skip it.
+    bool loop_continued;
 }
 
 /// Parses a signed integer literal string (decimal or 0x/0b/0o with `_`).
@@ -353,15 +356,23 @@ bool san_extract_stack_addr(SanCheckCtx* ctx, u32 expr_id, u32* out_name, Span* 
     return false;
 }
 
-/// Marks a `HeapLive` pointer whose address is taken via `&p`, `&p.field`, or `&p[i]`.
+/// Marks a `HeapLive` pointer whose address is taken via `&p`, `&p.field`, or
+/// `&p[i]`. Taking `&p` itself lets the holder overwrite `p`, so a known
+/// `Null`, `Freed`, or `StackAddr` fact about `p` is dropped too.
 void san_mark_escaped_addr_base(SanCheckCtx* ctx, u32 expr_id) {
     u32 cur = expr_id;
     while (cur != 0) {
         AstExpr* e = ctx.pool.get_expr(cur);
         if (e.kind == ExprKind.Var || e.kind == ExprKind.Move) {
             i64 idx = san_find_local(ctx, e.aux);
-            if (idx >= 0 && ctx.locals.get_ptr(idx).state == SanPtrState.HeapLive) {
-                ctx.locals.get_ptr(idx).state = SanPtrState.Escaped;
+            if (idx >= 0) {
+                SanLocal* local = ctx.locals.get_ptr(idx);
+                if (local.state == SanPtrState.HeapLive) {
+                    local.state = SanPtrState.Escaped;
+                } else if (cur == expr_id && (local.state == SanPtrState.Null
+                    || local.state == SanPtrState.Freed || local.state == SanPtrState.StackAddr)) {
+                    local.state = SanPtrState.Unknown;
+                }
             }
             return;
         }
@@ -539,7 +550,17 @@ void san_join_locals(SanCheckCtx* ctx, Vec<SanLocal>* a, Vec<SanLocal>* b, i64 l
     while (i < limit && i < a.len() && i < b.len() && i < ctx.locals.len()) {
         SanLocal la = a.get(i);
         SanLocal lb = b.get(i);
-        san_join_one_local(ctx.locals.get_ptr(i), &la, &lb);
+        SanLocal* dst = ctx.locals.get_ptr(i);
+        san_join_one_local(dst, &la, &lb);
+        // A join keeps one allocation per local. Keep one not yet reported, so
+        // a leak reported on one branch cannot hide the other branch's leak.
+        if (dst.state == SanPtrState.HeapLive && san_alloc_warned(ctx, san_alloc_site(dst))) {
+            if (!lb.alloc_span.is_synthetic() && !san_alloc_warned(ctx, lb.alloc_span)) {
+                dst.alloc_span = lb.alloc_span;
+            } else if (!la.alloc_span.is_synthetic() && !san_alloc_warned(ctx, la.alloc_span)) {
+                dst.alloc_span = la.alloc_span;
+            }
+        }
         i += 1;
     }
 }
@@ -1278,6 +1299,7 @@ void san_check_stmt(SanCheckCtx* ctx, u32 stmt_id) {
             san_run_defers_down_to(ctx, ctx.loop_defers_base);
             san_check_leaks_from(ctx, ctx.loop_locals_base, span);
         }
+        if (kind == StmtKind.Continue) { ctx.loop_continued = true; }
         ctx.terminated = true;
         return;
     }
@@ -1353,16 +1375,21 @@ void san_check_stmt(SanCheckCtx* ctx, u32 stmt_id) {
         if (san_apply_condition_guard(ctx, inner0, true)) {
             i64 outer_locals_base = ctx.loop_locals_base;
             i64 outer_defers_base = ctx.loop_defers_base;
+            bool outer_continued = ctx.loop_continued;
             ctx.loop_locals_base = saved_len;
             ctx.loop_defers_base = saved_defers;
+            ctx.loop_continued = false;
             ctx.terminated = false;
             san_check_stmt(ctx, inner1);
-            if (aux != 0) {
+            // The `for` step runs after a fallthrough or `continue`, never
+            // after `break` or `return`.
+            if (aux != 0 && (!ctx.terminated || ctx.loop_continued)) {
                 ctx.terminated = false;
                 san_check_stmt(ctx, aux);
             }
             ctx.loop_locals_base = outer_locals_base;
             ctx.loop_defers_base = outer_defers_base;
+            ctx.loop_continued = outer_continued;
         }
         Vec<SanLocal> after_body = san_snapshot_locals(ctx);
         san_truncate_defers(ctx, saved_defers);
@@ -1427,6 +1454,7 @@ void sanitizer_check_body(AstPool* pool, TypeTable* types, SymbolTable* symbols,
     ctx.hidden_to = 0;
     ctx.loop_locals_base = -1;
     ctx.loop_defers_base = -1;
+    ctx.loop_continued = false;
 
     i64 p = 0;
     while (p < param_name_ids.len()) {

@@ -11,6 +11,9 @@
 // warning: sanitizer[use-after-free]: use of raw pointer 'u' after it was freed
 // warning: sanitizer[double-free]: double free of raw pointer 'd'
 // warning: sanitizer[leak]: heap allocation 'leaked' is never freed or returned
+// warning: sanitize_static_findings.ag:80:5: sanitizer[leak]: heap allocation 'join_rev' is never freed or returned
+// warning: sanitize_static_findings.ag:84:9: sanitizer[leak]: heap allocation 'join_rev' is never freed or returned
+// warning: sanitize_static_findings.ag:91:9: sanitizer[leak]: heap allocation 'join_fwd' is never freed or returned
 
 import std.mem.alloc;
 
@@ -69,4 +72,24 @@ void main() {
 
     i32* leaked = alloc<i32>(4);
     *leaked = 1;
+}
+
+// The branch that returns reports the first allocation. The other branch's
+// replacement must still be reported at exit, in either branch order.
+void join_after_report(bool first, bool stop) {
+    i32* join_rev = alloc<i32>(1);
+    if (first) {
+        if (stop) { return; }
+    } else {
+        join_rev = alloc<i32>(1);
+    }
+}
+
+void join_after_report_swapped(bool first, bool stop) {
+    i32* join_fwd = alloc<i32>(1);
+    if (first) {
+        join_fwd = alloc<i32>(1);
+    } else {
+        if (stop) { return; }
+    }
 }

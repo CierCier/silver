@@ -244,6 +244,41 @@ private bool san_extract_ag_frame(const u8* report, i64 start, i64 end,
     return false;
 }
 
+/// Internal: prints the faulting source line with a caret underline under its
+/// non-space text, and copies it into `out_line_text`.
+#[no_sanitize("address")]
+private void san_print_target_line(u8* line_buf, i64 line_len, i64 line, str label,
+                                   bool color, u8* out_line_text, i64 line_cap) {
+    san_copy_slice(line_buf, 0, line_len, out_line_text, line_cap);
+    if (color) { san_write_str("\x1b[1;31m"); }
+    san_write_str("  > ");
+    san_write_i64(line);
+    san_write_str(" | ");
+    if (color) { san_write_str("\x1b[0m"); }
+    san_write_bytes(line_buf, line_len);
+    san_write_str("\n");
+    i64 indent = 0;
+    while (indent < line_len && (line_buf[indent] == (u8)' ' || line_buf[indent] == (u8)'\t')) {
+        indent = indent + 1;
+    }
+    i64 span_len = line_len - indent;
+    if (span_len < 1) { span_len = 1; }
+    if (span_len > 60) { span_len = 60; }
+    san_write_str("      | ");
+    i64 s = 0;
+    while (s < indent) { san_write_str(" "); s = s + 1; }
+    if (color) { san_write_str("\x1b[1;31m"); }
+    san_write_str("^");
+    s = 1;
+    while (s < span_len) { san_write_str("~"); s = s + 1; }
+    if (label != (str)0 && san_cstr_len((const u8*)label) > 0) {
+        san_write_str(" ");
+        san_write_str(label);
+    }
+    if (color) { san_write_str("\x1b[0m"); }
+    san_write_str("\n");
+}
+
 /// Internal: prints 3 lines of context around `target_line` from `path` and
 /// copies the faulting line into `out_line_text` for review heuristics.
 #[no_sanitize("address")]
@@ -259,6 +294,7 @@ private bool san_print_source_snippet(const u8* path, i64 target_line, str label
     i64 line_len = 0;
     i64 cur_line = 1;
     bool printed_any = false;
+    bool printed_target = false;
 
     while (true) {
         i64 n = sys_read(fd, (i64)&chunk[0], 4096);
@@ -269,35 +305,9 @@ private bool san_print_source_snippet(const u8* path, i64 target_line, str label
             if (ch == (u8)'\n') {
                 if (cur_line >= target_line - 1 && cur_line <= target_line + 1) {
                     if (cur_line == target_line) {
-                        san_copy_slice(&line_buf[0], 0, line_len, out_line_text, line_cap);
-                        if (color) { san_write_str("\x1b[1;31m"); }
-                        san_write_str("  > ");
-                        san_write_i64(cur_line);
-                        san_write_str(" | ");
-                        if (color) { san_write_str("\x1b[0m"); }
-                        san_write_bytes(&line_buf[0], line_len);
-                        san_write_str("\n");
-                        // Caret underline under the non-space portion of the line.
-                        i64 indent = 0;
-                        while (indent < line_len && (line_buf[indent] == (u8)' ' || line_buf[indent] == (u8)'\t')) {
-                            indent = indent + 1;
-                        }
-                        i64 span_len = line_len - indent;
-                        if (span_len < 1) { span_len = 1; }
-                        if (span_len > 60) { span_len = 60; }
-                        san_write_str("      | ");
-                        i64 s = 0;
-                        while (s < indent) { san_write_str(" "); s = s + 1; }
-                        if (color) { san_write_str("\x1b[1;31m"); }
-                        san_write_str("^");
-                        s = 1;
-                        while (s < span_len) { san_write_str("~"); s = s + 1; }
-                        if (label != (str)0 && san_cstr_len((const u8*)label) > 0) {
-                            san_write_str(" ");
-                            san_write_str(label);
-                        }
-                        if (color) { san_write_str("\x1b[0m"); }
-                        san_write_str("\n");
+                        san_print_target_line(&line_buf[0], line_len, cur_line, label, color,
+                                              out_line_text, line_cap);
+                        printed_target = true;
                     } else {
                         if (color) { san_write_str("\x1b[2m"); }
                         san_write_str("    ");
@@ -322,16 +332,11 @@ private bool san_print_source_snippet(const u8* path, i64 target_line, str label
         }
         if (cur_line > target_line + 1) { break; }
     }
-    // Handle final line without trailing newline.
-    if (line_len > 0 && cur_line == target_line && !printed_any) {
-        san_copy_slice(&line_buf[0], 0, line_len, out_line_text, line_cap);
-        if (color) { san_write_str("\x1b[1;31m"); }
-        san_write_str("  > ");
-        san_write_i64(cur_line);
-        san_write_str(" | ");
-        if (color) { san_write_str("\x1b[0m"); }
-        san_write_bytes(&line_buf[0], line_len);
-        san_write_str("\n");
+    // The faulting line may be the last one, without a trailing newline;
+    // context lines printed before it do not count.
+    if (line_len > 0 && cur_line == target_line && !printed_target) {
+        san_print_target_line(&line_buf[0], line_len, cur_line, label, color,
+                              out_line_text, line_cap);
         printed_any = true;
     }
     sys_close(fd);

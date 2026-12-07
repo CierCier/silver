@@ -164,11 +164,16 @@ bool san_stmt_unsafe_to_wrap(str stmt) {
     i64 n = strlen(stmt);
     if (n == 0) { return true; }
     if (stmt[n - 1] != ';') { return true; }
+    // Only a line holding exactly one statement can be wrapped: a second one
+    // (`*np = 1; i32 x = 2;`) would move into the guard's scope.
+    i64 semicolons = 0;
     i64 i = 0;
     while (i < n) {
         if (stmt[i] == '{' || stmt[i] == '}' || stmt[i] == '\n') { return true; }
+        if (stmt[i] == ';') { semicolons += 1; }
         i += 1;
     }
+    if (semicolons > 1) { return true; }
     String s = String.from_str(stmt);
     if (s.starts_with("let ") || s.starts_with("const ") || s.starts_with("static ")
         || s.starts_with("return ") || s.starts_with("return;")
@@ -282,7 +287,25 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
         String ident = san_extract_quoted_ident(msg.to_str());
         String indent = san_line_indent(active, line_start);
 
-        if (msg.starts_with("sanitizer[leak]") && ident.len() > 0) {
+        if (msg.starts_with("sanitizer[leak]") && ident.len() > 0
+            && msg.contains("is overwritten before being freed")) {
+            // The warning sits on the overwriting assignment: free the old
+            // allocation just before it. `defer free(x);` there would free the
+            // replacement and leave the first allocation leaked.
+            i64 code_start = line_start + indent.len();
+            if (dspan.start != code_start) { continue; }
+            String title = @format("Free '{}' before overwriting", ident.to_str());
+            String insert_text = String.new();
+            insert_text.push_str(indent.to_str());
+            insert_text.push_str("free(");
+            insert_text.push_str(ident.to_str());
+            insert_text.push_str(");\n");
+            Span at = Span.synthetic();
+            at.start = line_start;
+            at.end = line_start;
+            san_append_quickfix(out, comma, active, client.versioned_edits,
+                                title.to_str(), true, at, insert_text.to_str());
+        } else if (msg.starts_with("sanitizer[leak]") && ident.len() > 0) {
             i64 semi = san_find_stmt_semicolon(active, dspan.start);
             if (semi < 0) { continue; }
             i64 semi_line_start = san_line_start(active, semi);
@@ -516,6 +539,8 @@ struct SanitizerService {
     Channel<SanitizerJobResult> results;
     Transport* transport;
     i32 stopping;
+    // Numbers each run's private output binary (see `san_run_output_path`).
+    i64 run_seq;
 }
 
 impl SanitizerService {
@@ -525,6 +550,7 @@ impl SanitizerService {
         svc.results = Channel<SanitizerJobResult>.new();
         svc.transport = transport;
         __atomic_store_i32(&svc.stopping, 0, ATOMIC_RELEASE);
+        svc.run_seq = 0;
         return move svc;
     }
 
@@ -574,6 +600,13 @@ void san_kill_and_reap_group(i64 pid, bool leader_reaped) {
 /// the report budget; once a report starts it is kept up to
 /// `LSP_SANITIZER_MAX_BYTES` and marked incomplete if cut off.
 void san_capture_stderr(SanitizerJobResult* out, u8* buf, i64 n) {
+    // Report detection and parsing read the capture as a C string, so a NUL
+    // the program wrote would hide everything after it.
+    i64 k = 0;
+    while (k < n) {
+        if (buf[k] == (u8)0) { buf[k] = (u8)' '; }
+        k += 1;
+    }
     if (out.report_started) {
         i64 avail = LSP_SANITIZER_MAX_BYTES - out.captured_stderr.len();
         if (n > avail) { out.report_incomplete = true; }
@@ -589,13 +622,39 @@ void san_capture_stderr(SanitizerJobResult* out, u8* buf, i64 n) {
     if (len > LSP_SANITIZER_PRE_REPORT_BYTES) {
         String tail = out.captured_stderr.substr(len - LSP_SANITIZER_PRE_REPORT_BYTES,
             LSP_SANITIZER_PRE_REPORT_BYTES);
+        // A store through `out` does not drop the old value; own it first.
+        String _previous = move out.captured_stderr;
         out.captured_stderr = move tail;
     }
 }
 
-/// Runs `agc run -fsanitize=address <file_path>` in a child process group with
-/// cancellation and timeout polling, capturing stderr up to `LSP_SANITIZER_MAX_BYTES`.
+/// Returns a binary path private to this server and run under `$TMPDIR` (or
+/// `/tmp`), so a run never writes `a.out` into the editor's working directory.
+String san_run_output_path(&SanitizerService service) {
+    i64 seq = __atomic_fetch_add_i64(&service.run_seq, 1, ATOMIC_RELAXED);
+    i64 pid = sys_getpid();
+    Optional<String> tmp = var("TMPDIR");
+    String path = tmp.is_some() ? tmp.unwrap() : String.from_str("/tmp");
+    if (path.len() == 0) { path.push_str("/tmp"); }
+    path.push_str("/silver-aglsp-sanitize-");
+    path.push_display(&pid);
+    path.push('-');
+    path.push_display(&seq);
+    return move path;
+}
+
+/// Runs one job with a private output binary and removes that binary afterwards.
 void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobResult* out) {
+    String output_path = san_run_output_path(service);
+    san_execute_job_to(service, job, out, output_path.to_str());
+    remove_file(output_path.to_str());
+}
+
+/// Runs `agc run -fsanitize=address -o <output_path> <file_path>` in a child
+/// process group with cancellation and timeout polling, capturing stderr up to
+/// `LSP_SANITIZER_MAX_BYTES`.
+void san_execute_job_to(&SanitizerService service, SanitizerJob* job, SanitizerJobResult* out,
+                        str output_path) {
     out.pending = job.pending;
     out.request_id = job.request_id.clone();
     out.file_path = job.file_path.clone();
@@ -648,6 +707,8 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
     child_argv.push(agc_path.to_str());
     child_argv.push("run");
     child_argv.push("-fsanitize=address");
+    child_argv.push("-o");
+    child_argv.push(output_path);
     child_argv.push(job.file_path.to_str());
     child_argv.push((str)0);
 
@@ -736,12 +797,8 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
             san_kill_and_reap_group(pid, child_reaped);
             return;
         }
-        if (!child_reaped && started.elapsed().as_millis() >= deadline_ms) {
-            out.timed_out = true;
-            sys_close((i64)fds[0]);
-            san_kill_and_reap_group(pid, false);
-            return;
-        }
+        // Reap before the deadline check: `agc` exiting just before the
+        // deadline is a completed run, not a timeout.
         if (!child_reaped) {
             i64 w = sys_wait4(pid, (i64)&raw_status, 1, 0); // WNOHANG
             if (w == pid) {
@@ -751,6 +808,12 @@ void san_execute_job(&SanitizerService service, SanitizerJob* job, SanitizerJobR
                 wait_failed = true;
                 break;
             }
+        }
+        if (!child_reaped && started.elapsed().as_millis() >= deadline_ms) {
+            out.timed_out = true;
+            sys_close((i64)fds[0]);
+            san_kill_and_reap_group(pid, false);
+            return;
         }
         if (child_reaped && started.elapsed().as_millis() - reaped_at_ms >= LSP_SANITIZER_DRAIN_MS) {
             break;
@@ -818,10 +881,10 @@ void sanitizer_worker(&SanitizerService service) {
 }
 
 /// True when `doc` still holds the source a run submitted at `submit_clock`
-/// compiled: it was not edited, closed, or reopened since, and its text equals
-/// the file on disk that `agc` read.
+/// compiled: it was not edited, closed, or reopened since (a first load from
+/// disk does not count), and its text equals the file on disk that `agc` read.
 bool san_doc_matches_run(Document* doc, i64 submit_clock) {
-    if (doc.edit_tick > submit_clock) { return false; }
+    if (doc.change_tick > submit_clock) { return false; }
     if (doc.path.len() == 0) { return false; }
     Result<String, Error> disk = String.from_file(doc.path.to_str());
     if (disk.is_err()) { return false; }
@@ -1044,6 +1107,9 @@ impl SanitizerDispatcher {
                 // The run compiled an older version of this file: its line
                 // numbers would land on the wrong code.
                 *withheld += bucket.count;
+                // Keep tracking a URI whose older runtime items are still
+                // stored, so a later run can clear them.
+                if (doc.runtime_diagnostic_items.len() > 0) { next_published.push(bucket.uri.clone()); }
                 bi += 1;
                 continue;
             }
@@ -1075,6 +1141,8 @@ impl SanitizerDispatcher {
                 publish_diagnostics(doc, client);
             }
         }
+        // A store through `self` does not drop the old list; own it first.
+        Vec<String> _previous = move self.published_uris;
         self.published_uris = move next_published;
         return changed;
     }

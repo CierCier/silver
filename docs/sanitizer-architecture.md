@@ -53,7 +53,7 @@ Stage0: `resolve_sanitizers` in
 - `SanitizerConfig { address, leak, leak_disabled }`. `sanitizer_detect_leaks`
   is true when `leak` is set, or `address` is set and `leak_disabled` is not.
   This models "`address` implies `leak` unless `-fno-sanitize=leak`".
-- Precedence: nested manifests follow innermost-wins (`child target > child package > parent target > parent package`), and CLI `-fsanitize` / `-fno-sanitize` flags apply afterwards in exact command-line order. An explicit empty `sanitize = ""` in a manifest is rejected as a parse error in both stages.
+- Precedence: nested manifests follow innermost-wins (`child target > child package > parent target > parent package`), and CLI `-fsanitize` / `-fno-sanitize` flags apply afterwards in exact command-line order. An explicit empty `sanitize = ""` in a manifest is rejected as a parse error in both stages. Stage0 `agc test` compiles each test from its source path, so it passes the target's resolved manifest default as `--sanitize` before the CLI flags; tests discovered outside `[test.*]` targets use the package default. Stage1 has no workspace `test` command yet.
 - Validation (`sanitizer_validate_build` in stage1, `resolve_sanitizers` in
   stage0) rejects empty sanitizer lists/tokens, unknown names (only `address`
   and `leak` are accepted), `--static`, and `--leak-check`. For builds and runs
@@ -124,9 +124,11 @@ File: [libs/agc/src/frontend/sanitizer_check.ag](../libs/agc/src/frontend/saniti
   the left operand cannot short-circuit (`true && free_and_check(p)`). In
   `value ? fallback`, the fallback is checked only when `value` can be absent
   (null), and adopted outright when it is definitely null. Each allocation
-  site reports one `leak` per body. Passing,
-  storing, or returning a pointer value marks it `Escaped`, whereas reading a
-  pointee (`*p`, `p.field`, `p[i]`) does not.
+  site reports one `leak` per body. A `for` step is checked only when the
+  body falls through or reaches a `continue`. Passing, storing, or returning a
+  pointer value marks it `Escaped`, whereas reading a pointee (`*p`,
+  `p.field`, `p[i]`) does not. Taking `&p` also drops a `Null`, `Freed`, or
+  `StackAddr` fact about `p`, because the holder may overwrite it.
 - **Checks.** Constant index (with exact integer cast evaluation) against a
   fixed array length (`bounds`); access through a `Null` local or a `(T*)0`
   literal (`null-deref`); access through a `Freed` local (`use-after-free`);
@@ -191,7 +193,7 @@ All branches are selected by `@cfg(sanitize.address)` or `@cfg(sanitize.leak)`.
 | [std/rt/thread_registry.ag](../std/rt/thread_registry.ag) | `thread_await_exit` waits on `rec.done` instead of the `ctid` futex. The kernel does not clear `rec.ctid` for a `pthread_create` thread. |
 | [std/process.ag](../std/process.ag) | `exit` calls libc `exit` (Silver's symbol is renamed `silver_exit`), so LeakSanitizer's exit hook runs. |
 | [std/rt/backtrace.ag](../std/rt/backtrace.ag) | Frame-pointer walkers are `#[no_sanitize("address")]`. They read stack memory that ASAN may have poisoned. |
-| [std/rt/sanitizer.ag](../std/rt/sanitizer.ag) | `__silver_asan_install` registers `__silver_asan_report_cb` through `__asan_set_error_report_callback`, and exports `__asan_default_options` (`allocator_may_return_null=1`). The callback does not allocate. It finds the first non-runtime `.ag` frame (preserving spaces in file paths) for the access, the free site, and the allocation site, then prints source snippets, carets, `review:`, and `fix:` to stderr with raw `write` calls. |
+| [std/rt/sanitizer.ag](../std/rt/sanitizer.ag) | `__silver_asan_install` registers `__silver_asan_report_cb` through `__asan_set_error_report_callback`, and exports the only `__asan_default_options` (`detect_leaks` from `sanitize.leak`, plus `allocator_may_return_null=1`). The callback does not allocate. It finds the first non-runtime `.ag` frame (preserving spaces in file paths) for the access, the free site, and the allocation site, then prints source snippets, carets, `review:`, and `fix:` to stderr with raw `write` calls. |
 
 ## Linking
 
@@ -220,9 +222,9 @@ inherited. The child environment is the parent environment plus:
 
 Ordinary stderr lines stream immediately to stderr. Only candidate sanitizer
 reports are buffered (up to 1 MiB, falling back to raw streaming on overflow),
-and polling runs alongside non-blocking `sys_wait4(..., WNOHANG)` so a detached
-descendant holding stderr open cannot hang the driver after the direct child
-exits. `sys_wait4` retries `-EINTR` and checks the returned PID before decoding
+and every poll iteration first checks `sys_wait4(..., WNOHANG)`. Once the
+program exits, stderr is read for at most 250 ms, so a descendant that keeps
+writing to the inherited pipe cannot keep `agc run` alive. `sys_wait4` retries `-EINTR` and checks the returned PID before decoding
 the exit status. When a report is captured, the parser in
 [libs/agc/src/tooling/sanitizer_report.ag](../libs/agc/src/tooling/sanitizer_report.ag)
 builds `SanitizerFinding` records (kind, access, frames, free site, allocation
@@ -248,18 +250,23 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   publish for every open document without `-fsanitize`. The related-site note
   becomes `relatedInformation`.
 - **Quick fixes.** `append_sanitizer_quick_fixes` maps `sanitizer[leak]` to an
-  inserted `defer free(x);` inside the allocation's block, `sanitizer[double-free]`
+  inserted `defer free(x);` inside the allocation's block (an "overwritten
+  before being freed" leak instead gets `free(x);` before the assignment),
+  `sanitizer[double-free]`
   to deleting only the duplicate `free(x);` statement span (with its `defer`
   keyword when the deferred call is the duplicate), and
-  `sanitizer[null-deref]` to wrapping non-declaration, non-return statements in
-  a null guard. The variable name comes from the quoted identifier in the
+  `sanitizer[null-deref]` to wrapping a line that holds one non-declaration,
+  non-return statement in a null guard. The variable name comes from the quoted identifier in the
   message.
 - **`silver.runSanitizer`.** The server advertises it in
   `executeCommandProvider`. `SanitizerDispatcher` parks the request and sends
   it to a background `sanitizer_worker` thread so the LSP dispatcher stays
   responsive to hover, cancellation (`$/cancelRequest`), and `shutdown`. The
-  worker runs `agc run -fsanitize=address` in its own process group with
-  `SILVER_SANITIZER_RAW=1` and child stdin/stdout redirected to `/dev/null`.
+  worker runs `agc run -fsanitize=address -o <private path>` in its own
+  process group with `SILVER_SANITIZER_RAW=1` and child stdin/stdout
+  redirected to `/dev/null`. The binary goes to a per-run path under
+  `$TMPDIR` (or `/tmp`) and is removed afterwards, so nothing is written to
+  the editor's working directory.
   A close-on-exec status pipe reports an `execve` failure, which completes the
   request with error `-32603`. Cancellation and timeout send SIGTERM to the
   whole group, then SIGKILL to any member alive after 100 ms, and reap the
@@ -274,7 +281,8 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   clears obsolete runtime findings from prior runs. A document edited after
   the request, or whose editor text differs from the file on disk that `agc`
   compiled, keeps no runtime findings; their count is reported as
-  `withheld`. Any edit that changes a document's text also clears its runtime
+  `withheld`. A document the server first loads from disk during the run
+  does not count as edited. Any edit that changes a document's text also clears its runtime
   findings. Pull clients get one `workspace/diagnostic/refresh` when findings
   change. The result is `{ ok, exitCode, findings, withheld, incomplete }`.
 
