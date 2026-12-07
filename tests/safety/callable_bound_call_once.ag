@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: this lambda can be called only once because it moves a capture out
+//
+// `map` may call its callback once per element, so a lambda that moves a
+// captured value out cannot satisfy its callable bound (#217).
+import std.iter;
+import std.mem.vec;
+import std.string;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    String name = String.from_str("x");
+    let once = (i64 x) => { String n = move name; return n.len() + x; };
+    i64 total = v.iter().map(once).sum();
+    v.drop();
+    return (i32)total;
+}

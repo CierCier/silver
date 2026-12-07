@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: does not match the callable bound `i64(i64)`
+//
+// A callable bound fixes the signature: a lambda returning bool cannot be
+// passed where `F{i64(i64)}` is required (#217).
+i64 apply<F{i64(i64)}>(F f, i64 x) { return f(x); }
+
+i32 main() {
+    i64 limit = 2;
+    return (i32)apply((i64 x) => x > limit, 4);
+}

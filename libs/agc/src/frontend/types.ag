@@ -194,6 +194,12 @@ struct TypeTable {
     /// Name ids of the generic functions whose call instances the type
     /// checker is checking right now, innermost last.
     Vec<u32> probing;
+    /// Capturing lambdas' environment types, each paired with its generated
+    /// function's type (the environment parameter first: `&Env`, `&mut Env`
+    /// or `Env` for a lambda that can be called only once). They meet
+    /// callable bounds (#217).
+    Vec<u32> lambda_types;
+    Vec<u32> lambda_signatures;
 }
 /// Computes copy/drop properties of type `id`, recursing into fields and
 /// elements up to depth 256 (deeper types report neither).
@@ -292,6 +298,8 @@ impl TypeTable {
         table.struct_type_params = Vec<u32>.new();
         table.packed_structs = Vec<u32>.new();
         table.probing = Vec<u32>.new();
+        table.lambda_types = Vec<u32>.new();
+        table.lambda_signatures = Vec<u32>.new();
         table.method_params = Vec<TypeMethodParam>.new();
         table.scope_type_params = Vec<u32>.new();
         table.scope_bound_params = Vec<u32>.new();
@@ -365,6 +373,14 @@ impl TypeTable {
         copy.probe_type_start = 0;
         copy.probe_param_start = 0;
         copy.probing = Vec<u32>.new();
+        copy.lambda_types = Vec<u32>.new();
+        copy.lambda_signatures = Vec<u32>.new();
+        i64 lambda = 0;
+        while (lambda < self.lambda_types.len()) {
+            copy.lambda_types.push(self.lambda_types.get(lambda));
+            copy.lambda_signatures.push(self.lambda_signatures.get(lambda));
+            lambda += 1;
+        }
         i64 i = 0;
         while (i < self.types.len()) { copy.types.push(self.types.get(i)); i += 1; }
         i = 0;
@@ -511,6 +527,17 @@ impl TypeTable {
     }
 
     /// Returns the interned id of a function type.
+    /// The generated function type of capturing lambda type `type_id`
+    /// (environment parameter first), or TYPE_UNKNOWN.
+    u32 lambda_signature(TypeTable* self, u32 type_id) {
+        i64 i = 0;
+        while (i < self.lambda_types.len()) {
+            if (self.lambda_types.get(i) == type_id) { return self.lambda_signatures.get(i); }
+            i += 1;
+        }
+        return TYPE_UNKNOWN;
+    }
+
     u32 get_function(TypeTable* self, u32 result_type, Vec<u32>* parameters) {
         String signature = String.from_str(self.type_name(result_type));
         signature.push((u8)'(');

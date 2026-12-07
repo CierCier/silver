@@ -1855,8 +1855,14 @@ impl<'a> BorrowChecker<'a> {
                         );
                     }
                 }
+                // A lambda bound to a local holds its capture borrows with
+                // that local as borrower; a result built from it inherits
+                // them (#217).
                 ast::ExpressionKind::Identifier(ident)
-                    if self.ref_bindings.contains_key(&ident.name) =>
+                    if self.ref_bindings.contains_key(&ident.name)
+                        || self.scopes.iter().flatten().any(|loan| {
+                            loan.borrower.as_deref() == Some(ident.name.as_str())
+                        }) =>
                 {
                     let inherited: Vec<_> = self
                         .scopes
@@ -1919,6 +1925,29 @@ impl<'a> BorrowChecker<'a> {
                         aggregate_field,
                         argument,
                     );
+                }
+                // A lambda written in the call is its environment literal:
+                // each captured borrow becomes the result's (#217).
+                ast::ExpressionKind::StructLiteral { fields, .. } => {
+                    for field in fields {
+                        let ast::ExpressionKind::Reference { expression, is_mutable } =
+                            field.value.kind.as_ref()
+                        else {
+                            continue;
+                        };
+                        let kind = if *is_mutable { BorrowKind::Exclusive } else { BorrowKind::Shared };
+                        if aggregate_field {
+                            self.register_aggregate_borrow(
+                                binding_name,
+                                borrower_path,
+                                expression,
+                                kind,
+                                field.value.span,
+                            );
+                        } else {
+                            self.register_named_borrow(binding_name, expression, kind, field.value.span);
+                        }
+                    }
                 }
                 _ => {
                     if aggregate_field {

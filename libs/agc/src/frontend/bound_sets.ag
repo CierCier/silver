@@ -68,27 +68,110 @@ i64 bound_set_close(Vec<Token>* tokens, i64 open, i64 limit) {
 }
 
 /// Emits `: A + B` for the set `{A, B}` spanning `[open, close]`. Commas
-/// nested in a trait's own arguments (`Map<K, V>`) are kept.
+/// nested in a trait's own arguments (`Map<K, V>`) or in a callable bound's
+/// parameter list (`i64(i64, i64)`) are kept. A function type written as a
+/// bound (`F{Out(Item)}`, #217) is emitted as the built-in callable trait
+/// with that type as its argument: `F: __Callable<Out(Item)>`.
 void bound_set_emit(Vec<Token>* tokens, i64 open, i64 close, Vec<Token>* out,
                     DiagnosticBag* diagnostics) {
     if (sugar_next(tokens, open) == close) {
         diagnostics.error(tokens.get_ptr(open).span, String.from_str(bound_set_empty()));
     }
     out.push(sugar_token(TokenKind.Colon, ":", tokens.get_ptr(open).span));
+    i64 entry = open + 1;
+    while (entry < close) {
+        i64 end = bound_entry_end(tokens, entry, close);
+        if (end > entry) {
+            if (bound_entry_is_callable(tokens, entry, end)) {
+                bound_callable_emit(tokens, entry, end, out, diagnostics);
+            } else {
+                sugar_copy_range(tokens, entry, end, out);
+            }
+        }
+        if (end < close) { out.push(sugar_token(TokenKind.Plus, "+", tokens.get_ptr(end).span)); }
+        entry = end + 1;
+    }
+}
+
+/// The trait a function type written as a bound stands for (#217). Source
+/// cannot name it: the set form is the only spelling of a bound.
+const str BOUND_CALLABLE_TRAIT = "__Callable";
+
+/// Emits the callable bound `R(P1, P2)` in `[start, end)` as
+/// `__Callable<R, P1, P2>`. Later passes find a declaration's parameter list
+/// as its first parenthesized group, so no parentheses stay in the generic
+/// list; a function type inside a callable bound's own signature is
+/// reported instead.
+void bound_callable_emit(Vec<Token>* tokens, i64 start, i64 end, Vec<Token>* out,
+                         DiagnosticBag* diagnostics) {
+    Span first = tokens.get_ptr(start).span;
+    out.push(sugar_token(TokenKind.Identifier, BOUND_CALLABLE_TRAIT, first));
+    out.push(sugar_token(TokenKind.Less, "<", first));
     i64 angle = 0;
-    i64 i = open + 1;
-    while (i < close) {
+    i64 paren = 0;
+    i64 i = start;
+    while (i < end) {
         Token* token = tokens.get_ptr(i);
-        if (token.kind == TokenKind.Less) { angle += 1; }
-        else if (token.kind == TokenKind.Greater) { angle -= 1; }
-        else if (token.kind == TokenKind.RightShift) { angle -= 2; }
-        if (token.kind == TokenKind.Comma && angle == 0) {
-            out.push(sugar_token(TokenKind.Plus, "+", token.span));
+        TokenKind kind = token.kind;
+        if (kind == TokenKind.Less) { angle += 1; }
+        else if (kind == TokenKind.Greater) { angle -= 1; }
+        else if (kind == TokenKind.RightShift) { angle -= 2; }
+        if (kind == TokenKind.LeftParen && angle == 0) {
+            paren += 1;
+            if (paren > 1) {
+                diagnostics.error(token.span, String.from_str(callable_bound_nested_function()));
+                return;
+            }
+            // `R()` has no parameters; `R(P)` continues the list after `R`.
+            i64 next = sugar_next(tokens, i);
+            if (!sugar_is(tokens, next, TokenKind.RightParen)) {
+                out.push(sugar_token(TokenKind.Comma, ",", token.span));
+            }
+        } else if (kind == TokenKind.RightParen && angle == 0) {
+            paren -= 1;
         } else {
             out.push(sugar_copy(token));
         }
         i += 1;
     }
+    out.push(sugar_token(TokenKind.Greater, ">", tokens.get_ptr(end - 1).span));
+}
+
+/// The index of the top-level `,` (or `close`) ending the bound entry that
+/// starts at `start`.
+i64 bound_entry_end(Vec<Token>* tokens, i64 start, i64 close) {
+    i64 angle = 0;
+    i64 paren = 0;
+    i64 i = start;
+    while (i < close) {
+        TokenKind kind = tokens.get_ptr(i).kind;
+        if (kind == TokenKind.Less) { angle += 1; }
+        else if (kind == TokenKind.Greater) { angle -= 1; }
+        else if (kind == TokenKind.RightShift) { angle -= 2; }
+        else if (kind == TokenKind.LeftParen) { paren += 1; }
+        else if (kind == TokenKind.RightParen) { paren -= 1; }
+        else if (kind == TokenKind.LeftBracket) { paren += 1; }
+        else if (kind == TokenKind.RightBracket) { paren -= 1; }
+        else if (kind == TokenKind.Comma && angle == 0 && paren == 0) { return i; }
+        i += 1;
+    }
+    return close;
+}
+
+/// True when the bound entry `[start, end)` is a function type: it has a
+/// parameter list outside any `<...>`.
+bool bound_entry_is_callable(Vec<Token>* tokens, i64 start, i64 end) {
+    i64 angle = 0;
+    i64 i = start;
+    while (i < end) {
+        TokenKind kind = tokens.get_ptr(i).kind;
+        if (kind == TokenKind.Less) { angle += 1; }
+        else if (kind == TokenKind.Greater) { angle -= 1; }
+        else if (kind == TokenKind.RightShift) { angle -= 2; }
+        else if (kind == TokenKind.LeftParen && angle == 0) { return true; }
+        i += 1;
+    }
+    return false;
 }
 
 /// True when the token at `name` starts a bound entry: an identifier right

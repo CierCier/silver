@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: cannot assign to 'seen' because it is borrowed
+//
+// The lambda borrows `seen` mutably and `map` stores the lambda in the
+// adapter `it`, so the loan lasts until `it` is last used (#217).
+import std.iter;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 seen = 0;
+    let it = v.iter().map((x) => { seen += 1; return x; });
+    seen = 5;
+    i64 total = it.sum();
+    v.drop();
+    return (i32)(total + seen);
+}

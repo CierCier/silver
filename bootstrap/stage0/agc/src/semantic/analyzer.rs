@@ -798,7 +798,10 @@ impl Analyzer {
             if path.is_empty() {
                 continue;
             }
-            if path.len() == 1 && path[0].name == crate::traits::BUILTIN_COPY {
+            if path.len() == 1
+                && (path[0].name == crate::traits::BUILTIN_COPY
+                    || path[0].name == crate::traits::BUILTIN_CALLABLE)
+            {
                 continue;
             }
             if path.len() == 1 {

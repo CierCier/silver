@@ -130,18 +130,18 @@ i32 main() {
 
         // map
         SliceIter<i64> map_base = sl.iter();
-        MapIter<SliceIter<i64>, i64, i64> mapped = iter_map<SliceIter<i64>, i64, i64>(&map_base, double_val);
-        assert_eq_i64(42, iter_sum_i64<MapIter<SliceIter<i64>, i64, i64>>(&mapped), "map(double) sum is 42");
+        MapIter<SliceIter<i64>, i64, i64, i64(i64)> mapped = iter_map(&map_base, double_val);
+        assert_eq_i64(42, iter_sum_i64(&mapped), "map(double) sum is 42");
 
         // filter
         SliceIter<i64> filter_base = sl.iter();
-        FilterIter<SliceIter<i64>, i64> filtered = iter_filter<SliceIter<i64>, i64>(&filter_base, is_even_ref);
-        assert_eq_i64(12, iter_sum_i64<FilterIter<SliceIter<i64>, i64>>(&filtered), "filter(is_even) sum is 12");
+        FilterIter<SliceIter<i64>, i64, bool(&i64)> filtered = iter_filter(&filter_base, is_even_ref);
+        assert_eq_i64(12, iter_sum_i64(&filtered), "filter(is_even) sum is 12");
 
         // filter_map
         SliceIter<i64> fmap_base = sl.iter();
-        FilterMapIter<SliceIter<i64>, i64, i64> fmapped = iter_filter_map<SliceIter<i64>, i64, i64>(&fmap_base, halve_if_even);
-        assert_eq_i64(6, iter_sum_i64<FilterMapIter<SliceIter<i64>, i64, i64>>(&fmapped), "filter_map(halve_if_even) sum is 6");
+        let fmapped = iter_filter_map(&fmap_base, halve_if_even);
+        assert_eq_i64(6, iter_sum_i64(&fmapped), "filter_map(halve_if_even) sum is 6");
 
         // take
         SliceIter<i64> take_base = sl.iter();
@@ -209,7 +209,7 @@ i32 main() {
         v.push((i64)6);
 
         SliceIter<i64> it_fold = v.iter();
-        i64 folded = iter_fold<SliceIter<i64>, i64, i64>(&it_fold, (i64)100, add_pairs);
+        i64 folded = iter_fold(&it_fold, (i64)100, add_pairs);
         assert_eq_i64(112, folded, "fold with initial 100 = 112");
 
         assert_eq_i64(8, apply_twice(2, double_val), "parameter f shadows global f");
@@ -220,22 +220,22 @@ i32 main() {
         assert_eq_i64(-1, f(1, 2), "global f is visible again after the local's scope");
 
         SliceIter<i64> it_red = v.iter();
-        i64 reduced = iter_reduce<SliceIter<i64>, i64>(&it_red, multiply_pairs);
+        i64 reduced = iter_reduce(&it_red, multiply_pairs);
         assert_eq_i64(48, reduced, "reduce(multiply) = 48");
 
         SliceIter<i64> it_any = v.iter();
-        assert_true(iter_any<SliceIter<i64>, i64>(&it_any, is_even), "any is_even is true");
+        assert_true(iter_any(&it_any, is_even), "any is_even is true");
 
         SliceIter<i64> it_all = v.iter();
-        assert_true(iter_all<SliceIter<i64>, i64>(&it_all, is_positive), "all is_positive is true");
+        assert_true(iter_all(&it_all, is_positive), "all is_positive is true");
 
         SliceIter<i64> it_find = v.iter();
-        Optional<i64> found = iter_find<SliceIter<i64>, i64>(&it_find, is_even);
+        Optional<i64> found = iter_find(&it_find, is_even);
         assert_true(found.is_some(), "find is some");
         assert_eq_i64(2, found.unwrap(), "find returned 2");
 
         SliceIter<i64> it_pos = v.iter();
-        assert_eq_i64(1, iter_position<SliceIter<i64>, i64>(&it_pos, is_four), "position of 4 is index 1");
+        assert_eq_i64(1, iter_position(&it_pos, is_four), "position of 4 is index 1");
 
         // collect into new Vec
         SliceIter<i64> it_coll = v.iter();
@@ -330,9 +330,9 @@ i32 main() {
         assert_eq_i64(4, pair.a + pair.b, "zip beside user A and B pairs 1 with 3");
 
         SliceIter<i64> it_fold = b.iter();
-        assert_eq_i64(107, iter_fold<SliceIter<i64>, i64, i64>(&it_fold, (i64)100, add_pairs), "fold calls its parameter, not user f");
+        assert_eq_i64(107, iter_fold(&it_fold, (i64)100, add_pairs), "fold calls its parameter, not user f");
         SliceIter<i64> it_red = b.iter();
-        assert_eq_i64(7, iter_reduce<SliceIter<i64>, i64>(&it_red, add_pairs), "reduce calls its parameter, not user f");
+        assert_eq_i64(7, iter_reduce(&it_red, add_pairs), "reduce calls its parameter, not user f");
 
         A user_a;
         user_a.v = 5;

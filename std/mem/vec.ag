@@ -172,7 +172,7 @@ impl Vec<T> {
     /// not a key that can be the type's minimum value).
     ///
     ///     pairs.sort_by_key((&p) => -p[1]);
-    void sort_by_key<K>(&mut self, K(&T) key) {
+    void sort_by_key<K, F{K(&T)}>(&mut self, F key) {
         if (self.data == (T*)0 || self.len <= 1) { return; }
         i64 n = self.len;
         i64 size = @size(T);
@@ -225,7 +225,7 @@ impl Vec<T> {
     /// keys, and not a key that can be the type's minimum value).
     ///
     ///     pairs.sort_by_keys((&p) => -p[1], (&p) => p[0]);
-    void sort_by_keys<K, K2>(&mut self, K(&T) primary, K2(&T) secondary) {
+    void sort_by_keys<K, K2, F{K(&T)}, G{K2(&T)}>(&mut self, F primary, G secondary) {
         if (self.data == (T*)0 || self.len <= 1) { return; }
         i64 n = self.len;
         i64 size = @size(T);

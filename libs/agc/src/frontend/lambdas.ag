@@ -7,6 +7,7 @@ import std.string;
 import frontend.ast;
 import frontend.ast_expr;
 import frontend.bindings;
+import frontend.bound_sets;
 import frontend.cfg;
 import frontend.diagnostics;
 import frontend.items;
@@ -80,6 +81,9 @@ struct LambdaLowering {
     Vec<SyntaxNode*> return_functions;
     Vec<u32> return_types;
     bool changed;
+    /// Set when the last expected type came from a callable bound
+    /// (`F{Out(Item)}`): the lambda may then capture (#217).
+    bool expected_from_bound;
 }
 
 /// Returns a copy of `node` and its subtree allocated in `pool`; with
@@ -209,6 +213,7 @@ impl LambdaLowering {
         lowering.return_functions = Vec<SyntaxNode*>.new();
         lowering.return_types = Vec<u32>.new();
         lowering.changed = false;
+        lowering.expected_from_bound = false;
         return move lowering;
     }
 
@@ -796,9 +801,21 @@ impl LambdaLowering {
         if (list != (SyntaxNode*)0 && list.kind == NodeKind.Parenthesized) {
             Vec<Binding> parameters = Vec<Binding>.new();
             collect_parameter_bindings(list, &parameters);
+            // A parameter typed by a callable-bound method parameter
+            // (`F f` with `F{Out(Item)}`) expects the bound's signature.
+            u32 bound_signature = TYPE_UNKNOWN;
             if (parameters.len() == argument_count + 1
                 && strcmp(parameters.get_ptr(0).name, "self") == 0
-                && binding_has_function_type(parameters.get_ptr(index + 1))) {
+                && !binding_has_function_type(parameters.get_ptr(index + 1))) {
+                String declared_text = binding_parameter_type_text(parameters.get_ptr(index + 1));
+                bound_signature = lambda_callable_bound_type(name.next_sibling, types,
+                    types.names.intern(declared_text.to_str()));
+                declared_text.drop();
+            }
+            if (parameters.len() == argument_count + 1
+                && strcmp(parameters.get_ptr(0).name, "self") == 0
+                && (bound_signature != TYPE_UNKNOWN
+                    || binding_has_function_type(parameters.get_ptr(index + 1)))) {
                 Vec<u32> declared = Vec<u32>.new();
                 mono_impl_type_parameters(item, types, &declared);
                 if (declared.len() == 0) {
@@ -829,7 +846,8 @@ impl LambdaLowering {
                     }
                     solved.drop();
                     String text = binding_parameter_type_text(parameters.get_ptr(index + 1));
-                    u32 parsed = types.resolve_subst(types.parse_type_name(text.to_str()));
+                    u32 parsed = types.resolve_subst(bound_signature != TYPE_UNKNOWN
+                        ? bound_signature : types.parse_type_name(text.to_str()));
                     text.drop();
                     types.pop_subst(pushed + 1 + method_params.len());
                     TypeEntry entry = *types.get(parsed);
@@ -849,7 +867,10 @@ impl LambdaLowering {
                         if (mono_mentions_type_param(types, returned, &method_params, 0)) {
                             returned = TYPE_UNKNOWN;
                         }
-                        if (fits) { result = types.get_function(returned, &fn_params); }
+                        if (fits) {
+                            result = types.get_function(returned, &fn_params);
+                            if (bound_signature != TYPE_UNKNOWN) { self.expected_from_bound = true; }
+                        }
                     }
                 }
                 names.drop();
@@ -1032,7 +1053,9 @@ impl LambdaLowering {
                              SyntaxNode* head, SyntaxNode* function,
                              str owner, TypeEnv* inherited) {
         TypeEnv outer = self.environment(function, owner, head, inherited);
+        self.expected_from_bound = false;
         u32 expected = self.expected_type(function, head, &outer);
+        bool bound_context = self.expected_from_bound;
         TypeEntry context = *self.symbols.types.get(expected);
         String name_text = @format("__silver_lambda_{}_{}", head.span.file, head.span.start);
         while (self.symbols.find(name_text.to_str()) >= 0) { name_text.push((u8)'_'); }
@@ -1178,7 +1201,7 @@ impl LambdaLowering {
         Vec<LambdaOccurrence> occurrences = Vec<LambdaOccurrence>.new();
         self.capture_occurrences(body, &outer, &locals, &captures, &occurrences);
         self.analyze_accesses(&ast, &env, &captures, &occurrences);
-        if (!captures.is_empty() && context.kind == TypeKind.Function) {
+        if (!captures.is_empty() && context.kind == TypeKind.Function && !bound_context) {
             self.diagnostics.error(head.span, lambda_capturing_function_pointer());
             return end;
         }
@@ -1275,7 +1298,12 @@ impl LambdaLowering {
         }
         append_child(self.root, generated);
         record_item(self.symbols, self.diagnostics, generated);
-        self.symbols.set_type(name, self.symbols.types.get_function(result, &parameter_types));
+        u32 signature_type = self.symbols.types.get_function(result, &parameter_types);
+        self.symbols.set_type(name, signature_type);
+        if (!captures.is_empty()) {
+            self.symbols.types.lambda_types.push(value_type);
+            self.symbols.types.lambda_signatures.push(signature_type);
+        }
         self.type_local_binding(function, head, value_type);
         lambda_replace_range(parent, head, end, replacement);
         self.changed = true;
@@ -1342,6 +1370,58 @@ impl LambdaLowering {
             cursor = cursor.next_sibling;
         }
     }
+}
+
+/// The function type a callable bound in the generic list opening at `less`
+/// gives parameter `param` (`F: __Callable<R, P..>` after bound-set
+/// desugaring, from `F{R(P..)}`, #217), unresolved; TYPE_UNKNOWN when `param`
+/// has no callable bound there.
+u32 lambda_callable_bound_type(SyntaxNode* less, TypeTable* types, u32 param) {
+    if (less == (SyntaxNode*)0 || less.token_kind != TokenKind.Less) { return TYPE_UNKNOWN; }
+    i64 depth = 0;
+    bool in_param = false;
+    SyntaxNode* cursor = less;
+    while (cursor != (SyntaxNode*)0) {
+        TokenKind kind = cursor.token_kind;
+        if (kind == TokenKind.Less) { depth += 1; }
+        else if (kind == TokenKind.Greater) { depth -= 1; }
+        else if (kind == TokenKind.RightShift) { depth -= 2; }
+        if (depth <= 0) { return TYPE_UNKNOWN; }
+        if (depth == 1 && kind == TokenKind.Comma) { in_param = false; }
+        if (depth == 1 && node_is_identifier(cursor) && cursor.next_sibling != (SyntaxNode*)0
+            && cursor.next_sibling.token_kind == TokenKind.Colon) {
+            in_param = types.names.intern(cursor.text) == param;
+        }
+        if (in_param && depth == 1 && node_is_identifier(cursor)
+            && strcmp(cursor.text, BOUND_CALLABLE_TRAIT) == 0) {
+            String text = String.new();
+            SyntaxNode* scan = cursor;
+            i64 inner = 0;
+            while (scan != (SyntaxNode*)0) {
+                append_node_tokens(scan, &text);
+                if (scan.token_kind == TokenKind.Less) { inner += 1; }
+                else if (scan.token_kind == TokenKind.Greater) { inner -= 1; }
+                else if (scan.token_kind == TokenKind.RightShift) { inner -= 2; }
+                if (inner <= 0 && scan != cursor) { break; }
+                scan = scan.next_sibling;
+            }
+            u32 bound = types.parse_type_name(text.to_str());
+            text.drop();
+            TypeEntry entry = *types.get(bound);
+            if (entry.kind != TypeKind.Named || entry.count == 0) { return TYPE_UNKNOWN; }
+            Vec<u32> parameters = Vec<u32>.new();
+            i64 p = 1;
+            while (p < entry.count) {
+                parameters.push(types.type_args.get(entry.inner + (u32)p));
+                p += 1;
+            }
+            u32 signature = types.get_function(types.type_args.get(entry.inner), &parameters);
+            parameters.drop();
+            return signature;
+        }
+        cursor = cursor.next_sibling;
+    }
+    return TYPE_UNKNOWN;
 }
 
 /// Lowers the lambdas in every cfg-active function and method. Mutates the

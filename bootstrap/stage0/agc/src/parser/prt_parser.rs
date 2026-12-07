@@ -3308,6 +3308,33 @@ impl PRT_Parser {
         })
     }
 
+    /// `F{Out(Item)}`: a function type written as a bound means "callable
+    /// like this" (#217). It is carried as the built-in callable trait with
+    /// the function type as its one argument.
+    fn parse_callable_bound_prefix(
+        &self,
+        tokens: &[LexToken],
+        start: usize,
+        end: usize,
+    ) -> Option<(ast::TraitRef, usize)> {
+        let (ty, next) = self.parse_type_prefix(tokens, start, end)?;
+        if !matches!(ty.kind.as_ref(), ast::TypeKind::Function(_)) {
+            return None;
+        }
+        Some((
+            ast::TraitRef {
+                path: vec![ast::Identifier {
+                    name: crate::traits::BUILTIN_CALLABLE.to_string(),
+                    span: tokens[start].span,
+                }],
+                generics: Some(vec![ty]),
+                assoc_bindings: Vec::new(),
+                span: tokens[start].span.extend_to(&tokens[next - 1].span),
+            },
+            next,
+        ))
+    }
+
     fn parse_trait_ref_range(
         &self,
         tokens: &[LexToken],
@@ -3319,6 +3346,11 @@ impl PRT_Parser {
                 message: "expected trait name".to_string(),
                 span: tokens.get(start).map(|t| t.span).unwrap_or_default(),
             });
+        }
+        if let Some((callable, next)) = self.parse_callable_bound_prefix(tokens, start, end)
+            && next == end
+        {
+            return Ok(callable);
         }
 
         let mut path = Vec::new();
@@ -3430,6 +3462,9 @@ impl PRT_Parser {
                 message: "expected trait name".to_string(),
                 span: Span::default(),
             });
+        }
+        if let Some(callable) = self.parse_callable_bound_prefix(tokens, start, end) {
+            return Ok(callable);
         }
         if !matches!(tokens[start].kind, Token::Identifier(_)) {
             return Err(ParseError::InvalidSyntax {
@@ -3576,12 +3611,17 @@ impl PRT_Parser {
                     let mut bound_end = cursor;
                     // Separators inside the bound's own `<...>` (as in
                     // `Iterator<Item = T>`) belong to the bound.
+                    // So do the commas of a callable bound's parameter
+                    // list (`F{i64(i64, i64)}`).
                     let mut angle = 0usize;
+                    let mut paren = 0usize;
                     while bound_end < set_close {
                         match tokens[bound_end].kind {
                             Token::Less => angle += 1,
                             Token::Greater => angle = angle.saturating_sub(1),
-                            Token::Comma if angle == 0 => break,
+                            Token::LeftParen => paren += 1,
+                            Token::RightParen => paren = paren.saturating_sub(1),
+                            Token::Comma if angle == 0 && paren == 0 => break,
                             _ => {}
                         }
                         bound_end += 1;

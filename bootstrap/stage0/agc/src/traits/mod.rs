@@ -413,6 +413,11 @@ impl TraitRegistry {
                         continue;
                     }
                     let trait_name = trait_name_from_ref(&bound.trait_ref);
+                    // A callable bound is checked by the type checker, which
+                    // knows each lambda's generated type and call mode.
+                    if trait_name == BUILTIN_CALLABLE {
+                        continue;
+                    }
                     if trait_name == BUILTIN_COPY && bound.trait_ref.generics.is_none() {
                         if !copy.holds(arg_type) {
                             errors.push(TraitError {
@@ -671,6 +676,19 @@ fn trait_name_from_ref(trait_ref: &ast::TraitRef) -> String {
 /// declaration; it is decided from the type's ownership.
 pub const BUILTIN_COPY: &str = "Copy";
 
+/// The bound a function type written as a bound stands for: `F{Out(Item)}`
+/// holds for function values and non-consuming lambdas with that signature
+/// (#217). The name cannot be written in source.
+pub const BUILTIN_CALLABLE: &str = "callable()";
+
+/// The function type of a callable bound, when `bound` is one.
+pub fn callable_bound_signature(trait_ref: &ast::TraitRef) -> Option<&ast::Type> {
+    if trait_ref.path.len() != 1 || trait_ref.path[0].name != BUILTIN_CALLABLE {
+        return None;
+    }
+    trait_ref.generics.as_ref()?.first()
+}
+
 /// The copy rule, built on first use.
 struct CopyCheck<'a> {
     program: &'a ast::Program,
@@ -776,7 +794,7 @@ fn validate_bound_trait(
         });
         return;
     }
-    if !trait_names.contains(&name) && name != BUILTIN_COPY {
+    if !trait_names.contains(&name) && name != BUILTIN_COPY && name != BUILTIN_CALLABLE {
         errors.push(TraitError {
             message: format!("unknown trait '{}'", trait_path_key(&bound.trait_ref.path)),
             span: bound.trait_ref.span,

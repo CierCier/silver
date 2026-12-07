@@ -887,7 +887,10 @@ bool bound_check_call(TypeTable* types, SyntaxNode* root, SyntaxNode* callee_fn,
             u32 owner = owners.get(k);
             str bound = types.names.get(trait_id);
             str missing = bound_unmet_trait(types, root, owner, bound, text, 0);
-            if (missing != (str)0) {
+            if (missing != (str)0 && mono_is_callable_bound(types, text)) {
+                diagnostics.error(span, mono_callable_bound_message(types, owner, text));
+                met = false;
+            } else if (missing != (str)0) {
                 TypeEntry* entry = types.get(owner);
                 bool caller_param = entry.kind == TypeKind.Named && entry.count == 0
                     && bound_scope_declares(types, entry.name_id);

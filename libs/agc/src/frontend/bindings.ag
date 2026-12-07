@@ -547,6 +547,12 @@ bool binding_lowercase_type_start(SyntaxNode* child) {
         || (child.text[0] >= (u8)'A' && child.text[0] <= (u8)'Z')) {
         return false;
     }
+    // `return x * y;` multiplies: a declaration never follows `return`.
+    SyntaxNode* before = binding_previous_sibling(child);
+    if (before != (SyntaxNode*)0 && before.kind == NodeKind.Token
+        && before.token_kind == TokenKind.Return) {
+        return false;
+    }
     SyntaxNode* next = child.next_sibling;
     if (next == (SyntaxNode*)0) {
         return false;

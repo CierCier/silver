@@ -87,6 +87,21 @@ impl DiagnosticBag {
         self.items.push(move item);
     }
 
+    /// True when the bag already holds an error at `span` reading `message`.
+    bool has_error(DiagnosticBag* self, Span span, str message) {
+        i64 i = 0;
+        while (i < self.items.len()) {
+            Diagnostic* item = self.items.get_ptr(i);
+            if (item.severity == Severity.Error && item.span.file == span.file
+                && item.span.start == span.start && item.span.end == span.end
+                && item.message.equals(message)) {
+                return true;
+            }
+            i += 1;
+        }
+        return false;
+    }
+
     /// Appends an error.
     void error(DiagnosticBag* self, Span span, String message) {
         self.push(span, Severity.Error, move message);

@@ -6,6 +6,7 @@ import frontend.ast;
 import frontend.ast_expr;
 import frontend.bindings;
 import frontend.bound_methods;
+import frontend.bound_sets;
 import frontend.items;
 import frontend.messages;
 import frontend.typecheck_expr;
@@ -471,6 +472,10 @@ bool mono_unify_free_parameter(TypeTable* types, u32 formal_id, u32 actual_id,
         return mono_unify_free_parameter(types, formal.inner, actual.inner, param_ids, inferred,
             numeric_literal);
     }
+    // An untyped numeric literal takes any concrete numeric parameter type.
+    if (numeric_literal && type_is_numeric(formal_id) && type_is_numeric(actual_id)) {
+        return true;
+    }
     if (formal.kind != actual.kind) { return false; }
     if (formal.kind == TypeKind.Pointer || formal.kind == TypeKind.Reference) {
         return mono_unify_free_parameter(types, formal.inner, actual.inner, param_ids, inferred,
@@ -770,6 +775,11 @@ bool mono_infer_assoc_bindings(SyntaxNode* root, TypeTable* types, SyntaxNode* c
                     parameter = mono_param_index(types, method_params, cursor.text);
                 } else if (depth == 1 && before_less) {
                     trait_name = cursor.text;
+                    if (parameter >= 0 && strcmp(cursor.text, BOUND_CALLABLE_TRAIT) == 0
+                        && !mono_infer_callable_bound(types, cursor, method_params, inferred,
+                            parameter)) {
+                        return false;
+                    }
                 } else if (depth == 2 && parameter >= 0 && trait_name != (str)0
                            && mono_is_assoc_binding(cursor)) {
                     u32 owner = inferred.get(parameter);
@@ -795,6 +805,53 @@ bool mono_infer_assoc_bindings(SyntaxNode* root, TypeTable* types, SyntaxNode* c
             if (depth <= 0) { break; }
         }
         cursor = next;
+    }
+    return true;
+}
+
+/// Infers the method type parameters that a callable bound names: in
+/// `map<Out, F{Out(Item)}>` (desugared to `F: __Callable<Out, Item>`), once
+/// `F` is inferred from its argument, `Out` is the result type of `F`'s call
+/// signature (#217). A bound whose argument is not callable is left for
+/// the bound check to report.
+bool mono_infer_callable_bound(TypeTable* types, SyntaxNode* bound_start,
+                               Vec<u32>* method_params, Vec<u32>* inferred,
+                               i64 parameter) {
+    u32 owner = inferred.get(parameter);
+    if (owner == TYPE_UNKNOWN) { return true; }
+    bool once = false;
+    u32 signature = mono_callable_signature(types, owner, &once);
+    if (signature == TYPE_UNKNOWN) { return true; }
+    String text = String.new();
+    i64 depth = 0;
+    SyntaxNode* token = bound_start;
+    while (token != (SyntaxNode*)0 && token.kind != NodeKind.Block) {
+        append_node_tokens(token, &text);
+        if (token.kind == NodeKind.Token) {
+            if (token.token_kind == TokenKind.Less) { depth += 1; }
+            else if (token.token_kind == TokenKind.Greater) { depth -= 1; }
+            else if (token.token_kind == TokenKind.RightShift) { depth -= 2; }
+            if (depth <= 0 && token != bound_start) { break; }
+        }
+        token = token.next_sibling;
+    }
+    // A `>>` closing the outer generic list too leaves one `>` too many.
+    if (depth < 0) { text.len -= 1; }
+    u32 bound = types.parse_type_name(text.to_str());
+    text.drop();
+    TypeEntry wanted = *types.get(bound);
+    TypeEntry found = *types.get(signature);
+    if (wanted.kind != TypeKind.Named || wanted.count != found.count + 1) { return true; }
+    i64 i = 0;
+    while (i < wanted.count) {
+        u32 formal = types.type_args.get(wanted.inner + (u32)i);
+        u32 actual = types.type_args.get(found.inner + (u32)i);
+        if (mono_mentions_type_param(types, formal, method_params, 0)
+            && !mono_unify_free_parameter(types, formal, actual, method_params, inferred,
+                false)) {
+            return false;
+        }
+        i += 1;
     }
     return true;
 }
@@ -1084,7 +1141,12 @@ void mono_check_bound_list(SyntaxNode* root, TypeTable* types, SyntaxNode* curso
                     String trait_text = mono_bound_trait_text(&cursor, end, &outer_closed);
                     bool implemented = mono_type_implements_trait(root, types, parameter,
                         trait_text.to_str(), depth + 1);
-                    if (!implemented && strcmp(trait_text.to_str(), "Copy") == 0) {
+                    if (!implemented && mono_is_callable_bound(types, trait_text.to_str())) {
+                        String message = mono_callable_bound_message(types, parameter,
+                            trait_text.to_str());
+                        failure.push_str(message.to_str());
+                        message.drop();
+                    } else if (!implemented && strcmp(trait_text.to_str(), "Copy") == 0) {
                         failure.push_str(bound_requires_copy(
                             types.type_name(types.resolve_subst(parameter))).to_str());
                     } else if (!implemented) {
@@ -1415,6 +1477,9 @@ bool mono_type_implements_trait(SyntaxNode* root, TypeTable* types, u32 type_id,
     if (strcmp(trait_name, "Copy") == 0) {
         return typecheck_type_is_copy(root, types, type_id);
     }
+    if (mono_is_callable_bound(types, trait_name)) {
+        return mono_callable_unmet(types, type_id, types.parse_type_name(trait_name)) == (str)0;
+    }
     u32 owner_type = types.resolve_subst(type_id);
     u32 required_trait = types.parse_type_name(trait_name);
     u32 required_name = types.get(required_trait).name_id;
@@ -1586,4 +1651,87 @@ impl MonomorphCollector {
     MonomorphRequest* get(MonomorphCollector* self, i64 index) {
         return self.requests.get_ptr(index);
     }
+}
+
+/// True when the bound written `trait_text` is a callable bound
+/// (`__Callable<R, P..>`, from `F{R(P..)}`, #217).
+bool mono_is_callable_bound(TypeTable* types, str trait_text) {
+    TypeEntry* entry = types.get(types.parse_type_name(trait_text));
+    return entry.kind == TypeKind.Named
+        && strcmp(types.names.get(entry.name_id), BOUND_CALLABLE_TRAIT) == 0;
+}
+
+/// The call signature of a value of type `type_id` as a function type: a
+/// function value's own type, or a capturing lambda's generated function
+/// type without its environment parameter. Writes whether the lambda can
+/// be called only once (it takes its environment by value).
+u32 mono_callable_signature(TypeTable* types, u32 type_id, bool* once) {
+    *once = false;
+    u32 resolved = types.resolve_subst(type_id);
+    TypeEntry entry = *types.get(resolved);
+    if (entry.kind == TypeKind.Function) { return resolved; }
+    u32 generated = types.lambda_signature(resolved);
+    if (generated == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
+    TypeEntry function = *types.get(generated);
+    u32 environment = types.type_args.get(function.inner + 1);
+    TypeKind environment_kind = types.get(environment).kind;
+    *once = environment_kind != TypeKind.Reference && environment_kind != TypeKind.Pointer;
+    Vec<u32> parameters = Vec<u32>.new();
+    i64 i = 1;
+    while (i < function.count) {
+        parameters.push(types.type_args.get(function.inner + 1 + (u32)i));
+        i += 1;
+    }
+    u32 signature = types.get_function(types.type_args.get(function.inner), &parameters);
+    parameters.drop();
+    return signature;
+}
+
+/// Why a value of type `type_id` does not meet the callable bound written
+/// `trait_text` (`__Callable<R, P..>`), shown in source syntax `R(P..)`.
+String mono_callable_bound_message(TypeTable* types, u32 type_id, str trait_text) {
+    u32 bound = types.resolve_subst(types.parse_type_name(trait_text));
+    TypeEntry wanted = *types.get(bound);
+    Vec<u32> parameters = Vec<u32>.new();
+    i64 i = 1;
+    while (i < wanted.count) {
+        parameters.push(types.resolve_subst(types.type_args.get(wanted.inner + (u32)i)));
+        i += 1;
+    }
+    u32 result = wanted.count > 0
+        ? types.resolve_subst(types.type_args.get(wanted.inner)) : TYPE_VOID;
+    u32 bound_signature = types.get_function(result, &parameters);
+    parameters.drop();
+    str bound_text = types.type_name(bound_signature);
+    str reason = mono_callable_unmet(types, type_id, bound);
+    bool once = false;
+    u32 signature = mono_callable_signature(types, type_id, &once);
+    if (reason != (str)0 && strcmp(reason, "call once") == 0) {
+        return callable_bound_call_once(bound_text);
+    }
+    if (signature != TYPE_UNKNOWN) {
+        return callable_bound_mismatch(bound_text, types.type_name(signature));
+    }
+    return callable_bound_not_callable(bound_text,
+        types.type_name(types.resolve_subst(type_id)));
+}
+
+/// Why a value of type `type_id` does not meet callable bound `bound`
+/// (`__Callable<R, P..>`), or null when it does.
+str mono_callable_unmet(TypeTable* types, u32 type_id, u32 bound) {
+    bool once = false;
+    u32 signature = mono_callable_signature(types, type_id, &once);
+    if (signature == TYPE_UNKNOWN) { return "not callable"; }
+    if (once) { return "call once"; }
+    TypeEntry wanted = *types.get(types.resolve_subst(bound));
+    TypeEntry found = *types.get(signature);
+    if (wanted.count != found.count + 1) { return "signature"; }
+    i64 i = 0;
+    while (i < wanted.count) {
+        u32 expected = types.resolve_subst(types.type_args.get(wanted.inner + (u32)i));
+        u32 actual = types.type_args.get(found.inner + (u32)i);
+        if (!types_match(types, expected, actual)) { return "signature"; }
+        i += 1;
+    }
+    return (str)0;
 }

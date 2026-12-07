@@ -2795,6 +2795,9 @@ impl TypeChecker {
                     } else {
                         // Type-check the function expression — may be a fn pointer variable
                         let fn_ty = self.check_expr(function, None);
+                        // A callable-bound parameter is called through its
+                        // bound (`f(x)` with `F{U(T)}`, #217).
+                        let fn_ty = self.callable_bound_of(&fn_ty).unwrap_or(fn_ty);
                         if let Type::Function {
                             params,
                             return_type,
@@ -2898,6 +2901,9 @@ impl TypeChecker {
                 } else {
                     // Type-check the function expression and try indirect call
                     let fn_ty = checked_callee.unwrap_or_else(|| self.check_expr(function, None));
+                    // A callable-bound parameter is called through its bound
+                    // (`(self.f)(x)` with `F{U(T)}`, #217).
+                    let fn_ty = self.callable_bound_of(&fn_ty).unwrap_or(fn_ty);
                     if let Type::Function {
                         params,
                         return_type,
@@ -4696,13 +4702,19 @@ impl TypeChecker {
         }
 
         let (_, return_type, mapping, candidate) = &best_matches[0];
+        let lambda_carriers = self.lambda_carrier_parameters(&candidate.params, mapping, return_type);
         self.resolved_callables.insert(
             (span.file, span.start, span.end, span.expansion),
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(candidate.source.name.span, false),
-                returns_reference: matches!(return_type, Type::Reference { .. }),
-                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. }),
-                reference_parameters: reference_parameter_indices(&candidate.params, false),
+                returns_reference: matches!(return_type, Type::Reference { .. })
+                    || lambda_carriers.is_some(),
+                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. })
+                    || lambda_carriers.as_ref().is_some_and(|(mutable, _)| *mutable),
+                reference_parameters: lambda_carriers
+                    .as_ref()
+                    .map(|(_, indices)| indices.clone())
+                    .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
             },
         );
@@ -4788,7 +4800,7 @@ impl TypeChecker {
             for (index, argument) in arguments.iter().enumerate() {
                 if let ast::ExpressionKind::Lambda { parameters, .. } = argument.kind.as_ref()
                     && (parameters.iter().any(|p| p.type_annotation.is_none()) || chain.is_some())
-                    && let Some(expected_fn) = self.lambda_argument_expectation(
+                    && let Some((expected_fn, from_bound)) = self.lambda_argument_expectation(
                         receiver_ty,
                         &method.name,
                         index,
@@ -4797,6 +4809,9 @@ impl TypeChecker {
                         chain,
                     )
                 {
+                    if from_bound {
+                        self.allow_capturing_argument(argument.span);
+                    }
                     self.check_expr(argument, Some(&expected_fn));
                 }
             }
@@ -4906,11 +4921,11 @@ impl TypeChecker {
         arg_count: usize,
         style: MethodCallStyle,
         chain: Option<&ChainExpectation>,
-    ) -> Option<Type> {
+    ) -> Option<(Type, bool)> {
         let key = (self.method_key(receiver_ty), name.to_string());
         let candidate_ids = self.methods.get(&key)?;
         let owner_ty = Self::method_owner_type(receiver_ty);
-        let mut found: Option<Type> = None;
+        let mut found: Option<(Type, bool)> = None;
         for candidate_id in candidate_ids {
             let Some(candidate) = self.method_symbols.get(candidate_id) else {
                 continue;
@@ -4943,6 +4958,26 @@ impl TypeChecker {
                 self.solve_from_chain(candidate, receiver_ty, chain, &mut mapping);
             }
             let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty);
+            // A parameter typed by a callable-bound type parameter
+            // (`F f` with `F{Out(Item)}`) expects its bound's signature (#217).
+            let bound_signature = match &param {
+                Type::Named { path, generics }
+                    if path.len() == 1
+                        && generics.is_empty()
+                        && candidate.type_params.contains(&path[0]) =>
+                {
+                    candidate
+                        .bounds
+                        .iter()
+                        .filter(|predicate| predicate.bounded == param)
+                        .flat_map(|predicate| predicate.bounds.iter())
+                        .find_map(|bound| crate::traits::callable_bound_signature(&bound.trait_ref))
+                        .map(Type::from_ast)
+                }
+                _ => None,
+            };
+            let from_bound = bound_signature.is_some();
+            let param = bound_signature.unwrap_or(param);
             let Type::Function {
                 params,
                 return_type,
@@ -4971,10 +5006,13 @@ impl TypeChecker {
             } else {
                 *return_type
             };
-            let expected = Type::Function {
-                params,
-                return_type: Box::new(return_type),
-            };
+            let expected = (
+                Type::Function {
+                    params,
+                    return_type: Box::new(return_type),
+                },
+                from_bound,
+            );
             match &found {
                 Some(previous) if *previous != expected => return None,
                 _ => found = Some(expected),
@@ -5520,13 +5558,19 @@ impl TypeChecker {
         }
 
         let (_, return_type, mapping, candidate) = &best_matches[0];
+        let lambda_carriers = self.lambda_carrier_parameters(&candidate.params, mapping, return_type);
         self.resolved_callables.insert(
             (span.file, span.start, span.end, span.expansion),
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(candidate.source_method.name.span, true),
-                returns_reference: matches!(return_type, Type::Reference { .. }),
-                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. }),
-                reference_parameters: reference_parameter_indices(&candidate.params, false),
+                returns_reference: matches!(return_type, Type::Reference { .. })
+                    || lambda_carriers.is_some(),
+                returns_mutable: matches!(return_type, Type::Reference { is_mutable: true, .. })
+                    || lambda_carriers.as_ref().is_some_and(|(mutable, _)| *mutable),
+                reference_parameters: lambda_carriers
+                    .as_ref()
+                    .map(|(_, indices)| indices.clone())
+                    .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
             },
         );
@@ -6359,6 +6403,23 @@ impl TypeChecker {
     ) -> bool {
         for predicate in bounds {
             for bound in &predicate.bounds {
+                // A callable bound's signature names type parameters only it
+                // decides (`Out` in `map<Out, F{Out(Item)}>`): they come from
+                // the call signature of the type `F` is mapped to (#217).
+                if let Some(signature) = crate::traits::callable_bound_signature(&bound.trait_ref) {
+                    let bounded = predicate.bounded.substitute(mapping);
+                    let Some((found, _)) = self.callable_signature(&bounded) else {
+                        continue;
+                    };
+                    let expected = Type::from_ast(signature);
+                    // A signature that does not fit leaves the mapping as is;
+                    // the bound check then reports the mismatch.
+                    let mut inferred = mapping.clone();
+                    if self.infer_type_params(&expected, &found, type_params, &mut inferred) {
+                        *mapping = inferred;
+                    }
+                    continue;
+                }
                 if bound.trait_ref.assoc_bindings.is_empty() {
                     continue;
                 }
@@ -6458,7 +6519,16 @@ impl TypeChecker {
                     .map(|arg| Type::from_ast(arg).substitute(mapping))
                     .collect::<Vec<_>>();
                 let has_impl = self.has_trait_impl(&trait_name, &bounded, &args, 0);
-                if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
+                if !has_impl && trait_name == crate::traits::BUILTIN_CALLABLE {
+                    let bound = args.first().cloned().unwrap_or(Type::Unknown);
+                    let message = match self.callable_signature(&bounded) {
+                        Some((_, true)) => msg::callable_bound_call_once(&bound),
+                        Some((found, false)) => msg::callable_bound_mismatch(&bound, &found),
+                        None => msg::callable_bound_not_callable(&bound, &bounded),
+                    };
+                    self.error(message, span);
+                    ok = false;
+                } else if !has_impl && trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
                     self.error(msg::bound_requires_copy(&bounded), span);
                     ok = false;
                 } else if !has_impl && let Some(missing) = self.alias_missing_trait(&trait_name, &bounded, &args) {
@@ -6479,6 +6549,28 @@ impl TypeChecker {
             }
         }
         ok
+    }
+
+    /// When a call returns a borrowing lambda inside its result (`map`
+    /// storing its `F` in `MapIter`), the parameters that bring such a
+    /// lambda in, and whether any of its borrows is mutable. The borrow
+    /// checker then lets the result inherit those arguments' borrows (#217).
+    fn lambda_carrier_parameters(
+        &self,
+        params: &[Type],
+        mapping: &HashMap<String, Type>,
+        return_type: &Type,
+    ) -> Option<(bool, Vec<usize>)> {
+        let returned = self.lambda_borrows_in(return_type)?;
+        let indices: Vec<usize> = params
+            .iter()
+            .enumerate()
+            .filter(|(_, param)| {
+                self.lambda_borrows_in(&self.substitute_type(param, mapping)).is_some()
+            })
+            .map(|(index, _)| index)
+            .collect();
+        (!indices.is_empty()).then_some((returned, indices))
     }
 
     fn record_function_monomorph(
@@ -7373,6 +7465,12 @@ impl TypeChecker {
         }
         if trait_name == crate::traits::BUILTIN_COPY && args.is_empty() {
             return self.type_is_copy(ty);
+        }
+        if trait_name == crate::traits::BUILTIN_CALLABLE {
+            return args.first().is_some_and(|bound| {
+                self.callable_signature(ty)
+                    .is_some_and(|(signature, once)| !once && signature == *bound)
+            });
         }
         if let Some((params, supers)) = self.trait_aliases.get(trait_name) {
             let mut mapping: HashMap<String, Type> =

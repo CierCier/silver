@@ -60,6 +60,18 @@ bool mono_type_is_concrete(LLVMOpaqueContext* raw_ctx, TypeTable* types, u32 id,
         if (strcmp(name, "Task") == 0 && entry.count == 1) { return true; }
         return LLVMGetTypeByName2(raw_ctx, name) != (LLVMOpaqueType*)0;
     }
+    // A function value's type, bound to a callable-bound parameter (#217):
+    // its result and parameters.
+    if (entry.kind == TypeKind.Function) {
+        i64 i = 0;
+        while (i <= entry.count) {
+            if (!mono_type_is_concrete(raw_ctx, types, types.type_args.get(entry.inner + (u32)i), depth + 1)) {
+                return false;
+            }
+            i += 1;
+        }
+        return true;
+    }
     return false;
 }
 
@@ -244,6 +256,13 @@ bool mono_infer_free_function_args(LlvmContext* ctx, str base, u32 value_arg_cou
         matched = mono_unify_free_parameter(ctx.types, formal_id, actual_types.get(i),
             &param_ids, &inferred, numeric_literals.get(i));
         i += 1;
+    }
+    // Parameters only a bound names: `T` and `U` in `F{U(T)}` come from the
+    // inferred `F`'s call signature, and `Item = T` bindings from impls.
+    if (matched) {
+        SyntaxNode* generics = template.name_node.next_sibling;
+        matched = mono_infer_assoc_bindings(ctx.root, ctx.types, generics.next_sibling,
+            template.params_node, &param_ids, &inferred);
     }
     i = 0;
     while (matched && i < inferred.len()) {

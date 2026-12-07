@@ -5750,7 +5750,19 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
 
     if (expr.kind == ExprKind.Call) {
         AstExpr* callee = ctx.pool.get_expr(expr.inner0);
+        // A capturing lambda called through a callable-bound parameter
+        // (`f(x)` with `F{U(T)}` bound to its environment type, #217).
+        if (callee.kind != ExprKind.Var || ctx.find_local(callee.aux) != (LlvmLocal*)0) {
+            u32 lambda_type = ctx.types.resolve_subst(llvm_expr_type(ctx, expr.inner0));
+            if (ctx.types.lambda_signature(lambda_type) != TYPE_UNKNOWN) {
+                return llvm_emit_lambda_value_call(ctx, expr_id, lambda_type);
+            }
+        }
         SyntaxNode* named_function = (SyntaxNode*)0;
+        // The callee instance's type arguments: parameter types are read
+        // with them, while the argument expressions keep the caller's.
+        Vec<u32> call_subst_names = Vec<u32>.new();
+        Vec<u32> call_subst_types = Vec<u32>.new();
         bool direct_named_call = false;
         if (callee.kind == ExprKind.Var && ctx.find_local(callee.aux) == (LlvmLocal*)0) {
             if (expr.resolved_callee_id != 0) {
@@ -5818,6 +5830,24 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                         &actual_types, &numeric_literals, &inferred_ids);
                 if (inferred) {
                     fn_val = mono_ensure_free_function(ctx, callee_base.to_str(), &inferred_ids, expr.aux);
+                    // The arguments are prepared against the instance's
+                    // parameter types: a callable-bound `F` bound to a
+                    // function value is a pointer, not a named type (#217).
+                    if (fn_val != (LLVMOpaqueValue*)0) {
+                        MonoMethodTemplate call_template;
+                        Vec<u32> call_params = Vec<u32>.new();
+                        if (mono_find_function_template(ctx.root, ctx.types, callee_base.to_str(),
+                                expr.aux, &call_template, &call_params)
+                            && call_params.len() == inferred_ids.len()) {
+                            i64 pi = 0;
+                            while (pi < call_params.len()) {
+                                call_subst_names.push(call_params.get(pi));
+                                call_subst_types.push(inferred_ids.get(pi));
+                                pi += 1;
+                            }
+                        }
+                        call_params.drop();
+                    }
                 }
                 inferred_ids.drop();
                 numeric_literals.drop();
@@ -5867,6 +5897,8 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             fn_val = llvm_emit_expr(ctx, expr.inner0);
         }
         if (fn_val == (LLVMOpaqueValue*)0) {
+            call_subst_names.drop();
+            call_subst_types.drop();
             if (callee.kind == ExprKind.Var) {
                 str unresolved_name = expr.resolved_callee_id != 0
                     ? ctx.names.get(expr.resolved_callee_id - 1)
@@ -5925,8 +5957,17 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             u32 arg_id = ctx.pool.args.get((i64)args_start + i);
             u32 expected_arg_type = TYPE_UNKNOWN;
             if (!indirect && callee.kind == ExprKind.Var && i < params.len()) {
+                i64 si = 0;
+                while (si < call_subst_names.len()) {
+                    ctx.types.push_subst(call_subst_names.get(si), call_subst_types.get(si));
+                    si += 1;
+                }
                 expected_arg_type = typecheck_parameter_type_id(
                     ctx.types, params.get_ptr(i));
+                if (call_subst_names.len() > 0) {
+                    expected_arg_type = ctx.types.resolve_subst(expected_arg_type);
+                    ctx.types.pop_subst(call_subst_names.len());
+                }
             } else if (indirect && i < signature_count) {
                 expected_arg_type = ctx.types.type_args.get(signature_start + 1 + (u32)i);
             }
@@ -6041,6 +6082,8 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 LLVMOpaqueType* ptr_ty = LLVMPointerTypeInContext(ctx.ctx, (u32)0);
                 fn_val = LLVMBuildIntToPtr(ctx.builder, fn_val, ptr_ty, "fn_ptr_cast");
             } else if (vk != (u32)12) {
+                call_subst_names.drop();
+                call_subst_types.drop();
                 call_target_types.drop();
                 call_arg_types.drop();
                 call_args.drop();
@@ -6083,6 +6126,8 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         str call_label = callee.kind == ExprKind.Var ? ctx.names.get(callee.aux) : "";
         llvm_prepare_call_args(ctx, fn_type, &call_args, &call_arg_types,
                               &call_target_types, call_label, c_abi_call);
+        call_subst_names.drop();
+        call_subst_types.drop();
         if (c_abi_call && item_c_extern_function_is_variadic(
                 ctx.root, ctx.names.get(callee.aux))) {
             llvm_promote_c_variadic_call_args(ctx,
@@ -7087,4 +7132,107 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     return (LLVMOpaqueValue*)0;
+}
+
+/// Calls the capturing lambda value `expr.inner0` of environment type
+/// `lambda_type`: its generated function takes the environment by reference
+/// first, then the call's arguments (#217). The type checker rejects
+/// lambdas that take their environment by value here.
+LLVMOpaqueValue* llvm_emit_lambda_value_call(LlvmContext* ctx, u32 expr_id, u32 lambda_type) {
+    AstExpr expr = *ctx.pool.get_expr(expr_id);
+    u32 signature = ctx.types.lambda_signature(lambda_type);
+    TypeEntry function = *ctx.types.get(signature);
+    str type_name = ctx.types.names.get(ctx.types.get(lambda_type).name_id);
+    // The environment type is `<function>__captures`.
+    String name = String.new();
+    i64 length = (i64)strlen(type_name) - (i64)strlen("__captures");
+    i64 c = 0;
+    while (c < length) { name.push(type_name[c]); c += 1; }
+    LLVMOpaqueValue* fn_val = LLVMGetNamedFunction(ctx.module, name.to_str());
+    if (fn_val == (LLVMOpaqueValue*)0) {
+        ctx.note_unresolved("lambda-call", name.to_str());
+        name.drop();
+        return (LLVMOpaqueValue*)0;
+    }
+    u32 environment_type = ctx.types.type_args.get(function.inner + 1);
+    Vec<LLVMOpaqueValue*> call_args = Vec<LLVMOpaqueValue*>.new();
+    Vec<u32> call_arg_types = Vec<u32>.new();
+    Vec<u32> call_target_types = Vec<u32>.new();
+    call_args.push(llvm_emit_reference_argument(ctx, expr.inner0, environment_type));
+    call_arg_types.push(environment_type);
+    call_target_types.push(environment_type);
+    Vec<LLVMOpaqueValue*> slice_temp_ptrs = Vec<LLVMOpaqueValue*>.new();
+    Vec<u32> slice_temp_types = Vec<u32>.new();
+    Vec<bool> slice_coerced = Vec<bool>.new();
+    i64 i = 0;
+    while (i < (i64)expr.aux) {
+        u32 arg_id = ctx.pool.args.get((i64)expr.inner1 + i);
+        u32 parameter_type = i + 1 < function.count
+            ? ctx.types.type_args.get(function.inner + 2 + (u32)i) : TYPE_UNKNOWN;
+        u32 actual_type = llvm_expr_type(ctx, arg_id);
+        // A Vec, array or str passed for a Slice parameter is converted as on
+        // the ordinary call path, and its temporary dropped after the call.
+        bool slice_coercion = parameter_type != TYPE_UNKNOWN && parameter_type != actual_type
+            && typecheck_slice_argument_coercion(ctx.types, parameter_type, actual_type);
+        LLVMOpaqueValue* value = (LLVMOpaqueValue*)0;
+        if (parameter_type != TYPE_UNKNOWN
+            && ctx.types.get(ctx.types.resolve_subst(parameter_type)).kind == TypeKind.Reference) {
+            value = llvm_emit_reference_argument(ctx, arg_id, parameter_type);
+        } else if (slice_coercion) {
+            LLVMOpaqueValue* temp_ptr = (LLVMOpaqueValue*)0;
+            u32 temp_type = TYPE_UNKNOWN;
+            value = llvm_emit_slice_argument(ctx, arg_id, parameter_type, &temp_ptr, &temp_type);
+            if (temp_ptr != (LLVMOpaqueValue*)0) {
+                slice_temp_ptrs.push(temp_ptr);
+                slice_temp_types.push(temp_type);
+            }
+            actual_type = parameter_type;
+        } else {
+            value = llvm_emit_expr(ctx, arg_id);
+        }
+        if (value == (LLVMOpaqueValue*)0) {
+            ctx.note_unresolved("lambda-call-arg", name.to_str());
+            name.drop();
+            call_args.drop();
+            call_arg_types.drop();
+            call_target_types.drop();
+            slice_temp_ptrs.drop();
+            slice_temp_types.drop();
+            slice_coerced.drop();
+            return (LLVMOpaqueValue*)0;
+        }
+        call_args.push(value);
+        call_arg_types.push(actual_type);
+        call_target_types.push(parameter_type);
+        slice_coerced.push(slice_coercion);
+        i += 1;
+    }
+    LLVMOpaqueType* fn_type = LLVMGlobalGetValueType(fn_val);
+    llvm_prepare_call_args(ctx, fn_type, &call_args, &call_arg_types, &call_target_types,
+                           name.to_str(), false);
+    LLVMOpaqueValue* result = LLVMBuildCall2(ctx.builder, fn_type, fn_val, call_args.data,
+                                             (u32)call_args.len(), "");
+    // By-value arguments move into the lambda; its parameters drop them.
+    i = 0;
+    while (i < (i64)expr.aux) {
+        if (!slice_coerced.get(i)) {
+            llvm_clear_transferred_arg(ctx, fn_type, i + 1,
+                ctx.pool.args.get((i64)expr.inner1 + i));
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < slice_temp_ptrs.len()) {
+        llvm_emit_value_drop_at_ptr(ctx, slice_temp_ptrs.get(i), slice_temp_types.get(i));
+        i += 1;
+    }
+    slice_temp_ptrs.drop();
+    slice_temp_types.drop();
+    slice_coerced.drop();
+    name.drop();
+    call_args.drop();
+    call_arg_types.drop();
+    call_target_types.drop();
+    if (ctx.types.type_args.get(function.inner) == TYPE_VOID) { return (LLVMOpaqueValue*)0; }
+    return result;
 }

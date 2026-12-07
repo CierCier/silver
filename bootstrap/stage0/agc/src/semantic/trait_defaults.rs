@@ -246,6 +246,17 @@ fn instantiate(
     // still relies on the bound (`sum` calls `add` on `T`), so it moves to
     // `body_bounds` over the substituted type (#179).
     let mut generics = function.generics.clone();
+    // A bound's arguments can name the trait's types too: `F{Out(Item)}`
+    // in `map` takes this impl's `Item` (#217).
+    if let Some(generics) = generics.as_mut() {
+        for param in &mut generics.params {
+            if let ast::GenericParam::Type(param) = param {
+                for bound in &mut param.bounds {
+                    substitute_trait_ref(&mut bound.trait_ref, mapping);
+                }
+            }
+        }
+    }
     let mut body_bounds = Vec::new();
     if let Some(clause) = generics.as_mut().and_then(|g| g.where_clause.as_mut()) {
         clause.predicates.retain(|predicate| {
@@ -285,5 +296,14 @@ fn instantiate(
         attributes: Vec::new(),
         body_bounds,
         span: function.span,
+    }
+}
+
+fn substitute_trait_ref(trait_ref: &mut ast::TraitRef, mapping: &HashMap<String, Type>) {
+    for arg in trait_ref.generics.iter_mut().flatten() {
+        *arg = substitute_ast_type(arg, mapping);
+    }
+    for (_, value) in &mut trait_ref.assoc_bindings {
+        *value = substitute_ast_type(value, mapping);
     }
 }
