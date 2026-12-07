@@ -9,6 +9,7 @@ import queue
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 
@@ -5711,6 +5712,12 @@ class NativeLsp(unittest.TestCase):
             "    ow = alloc<i32>(1);\n"
             "    free(ow);\n"
             "}\n"
+            "struct Node { Node* next; }\n"
+            "void walk() {\n"
+            "    Node* nd = alloc<Node>(1);\n"
+            "    nd.next = (Node*)0;\n"
+            "    nd = nd.next;\n"
+            "}\n"
             "void two_on_line() {\n"
             "    i32* tp = (i32*)0;\n"
             "    *tp = 1; i32 extra = 2;\n"
@@ -5773,6 +5780,16 @@ class NativeLsp(unittest.TestCase):
         self.assertIsNotNone(ow_fix, f"expected free-before-overwrite quickfix, got: {ow_actions}")
         applied_ow = apply_edits(text, ow_fix["edit"]["changes"][uri])
         self.assertIn("    i32* ow = alloc<i32>(1);\n    free(ow);\n    ow = alloc<i32>(1);\n", applied_ow)
+
+        # `nd = nd.next;` reads the old allocation: freeing it first would be
+        # a use after free, so no free-before-overwrite action is offered.
+        nd_diag = next(d for d in diags if "is overwritten before being freed" in d["message"] and "'nd'" in d["message"])
+        nd_actions = session.result("textDocument/codeAction", {
+            "textDocument": {"uri": uri},
+            "range": nd_diag["range"],
+            "context": {"diagnostics": [nd_diag], "only": ["quickfix"]},
+        })
+        self.assertFalse(any("Free 'nd'" in a["title"] or "free(nd)" in a["title"] for a in nd_actions), nd_actions)
 
         # A null guard must not wrap a line holding a second statement: `extra`
         # would move into the guard's scope.
@@ -5950,6 +5967,86 @@ class NativeLsp(unittest.TestCase):
             "arguments": [exits_127.as_uri()],
         })
         self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
+
+    def test_execute_command_run_sanitizer_withholds_locations_from_changed_files(self):
+        repo = Path(__file__).resolve().parent.parent
+        agc_path = os.environ.get("SILVER_AGC")
+        if not agc_path:
+            candidate = repo / "target" / "debug" / "agc"
+            if candidate.is_file():
+                agc_path = str(candidate)
+        if not agc_path or not Path(agc_path).is_file():
+            self.skipTest("no agc binary available for silver.runSanitizer test")
+
+        env = self.clean_env()
+        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_AGC"] = agc_path
+        session = Session(self.binary, self.root, env=env)
+        self.addCleanup(session.close)
+        session.result("initialize", {
+            "processId": None,
+            "rootUri": self.root.as_uri(),
+            "capabilities": {
+                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
+            },
+        })
+        session.send("initialized", {})
+        helper = self.root / "asan_cell.ag"
+        helper_text = (
+            "import std.mem.alloc;\n"
+            "i32* make_cell() {\n"
+            "    i32* p = alloc<i32>(1);\n"
+            "    *p = 7;\n"
+            "    return p;\n"
+            "}\n"
+            "void drop_cell(i32* p) { free(p); }\n"
+        )
+        helper.write_text(helper_text)
+        main = self.root / "asan_cell_main.ag"
+        main.write_text(
+            "import asan_cell;\n"
+            "i32 read_at(i32* p) { return *p; }\n"
+            "void main() {\n"
+            "    i32* p = make_cell();\n"
+            "    drop_cell(p);\n"
+            "    i32 _x = read_at(p);\n"
+            "}\n"
+        )
+        uri = main.as_uri()
+
+        def run():
+            return session.result("workspace/executeCommand", {
+                "command": "silver.runSanitizer",
+                "arguments": [uri],
+            })
+
+        def asan_related_uris():
+            diags = [d for d in session.diagnostics[uri]["diagnostics"] if d.get("source") == "silver-asan"]
+            self.assertTrue(diags, f"expected silver-asan diagnostics, got: {session.diagnostics[uri]}")
+            return {r["location"]["uri"] for d in diags for r in d.get("relatedInformation", [])}
+
+        result = run()
+        self.assertEqual(result["withheld"], 0, result)
+        self.assertIn(helper.as_uri(), asan_related_uris())
+
+        # Unsaved edits to the imported file move its lines: its allocation and
+        # free locations are dropped, the finding in the unchanged file stays.
+        session.send("textDocument/didOpen", {"textDocument": {
+            "uri": helper.as_uri(), "languageId": "silver", "version": 1,
+            "text": "// moved\n" + helper_text}})
+        session.published(helper.as_uri(), 1)
+        result = run()
+        self.assertEqual(result["withheld"], 0, result)
+        self.assertNotIn(helper.as_uri(), asan_related_uris())
+        session.send("textDocument/didClose", {"textDocument": {"uri": helper.as_uri()}})
+
+        # A file modified on disk after `agc` started may not be the source it
+        # compiled. A future mtime stands in for an edit made during the run.
+        future = time.time() + 3600
+        os.utime(main, (future, future))
+        result = run()
+        self.assertGreaterEqual(result["findings"], 1, result)
+        self.assertEqual(result["withheld"], result["findings"], result)
 
     def test_execute_command_run_sanitizer_reports_a_compiler_that_cannot_execute(self):
         not_executable = self.root / "agc-not-executable"

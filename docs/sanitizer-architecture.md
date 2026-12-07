@@ -251,7 +251,8 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   becomes `relatedInformation`.
 - **Quick fixes.** `append_sanitizer_quick_fixes` maps `sanitizer[leak]` to an
   inserted `defer free(x);` inside the allocation's block (an "overwritten
-  before being freed" leak instead gets `free(x);` before the assignment),
+  before being freed" leak instead gets `free(x);` before the assignment,
+  unless the right side reads `x`, as in `x = x.next;`),
   `sanitizer[double-free]`
   to deleting only the duplicate `free(x);` statement span (with its `defer`
   keyword when the deferred call is the duplicate), and
@@ -278,11 +279,14 @@ Files: [bin/aglsp/src/sanitizer.ag](../bin/aglsp/src/sanitizer.ag),
   `sanitizer_report.ag`, groups findings by primary source URI, and stores
   them in `Document.runtime_diagnostic_items` (composed with checker
   diagnostics through `diagnostics.ag` for both push and pull reports). It
-  clears obsolete runtime findings from prior runs. A document edited after
-  the request, or whose editor text differs from the file on disk that `agc`
-  compiled, keeps no runtime findings; their count is reported as
-  `withheld`. A document the server first loads from disk during the run
-  does not count as edited. Any edit that changes a document's text also clears its runtime
+  clears obsolete runtime findings from prior runs. A file edited in the
+  editor after the request, whose editor text differs from the file on disk,
+  or whose file was modified on disk after `agc` started, keeps no runtime
+  findings; their count is reported as `withheld`. A document the server first
+  loads from disk during the run does not count as edited. The same check
+  drops an allocation or free location in such a file from a finding's
+  related information. An edit on disk within one file-timestamp tick after
+  `agc` starts can go unnoticed. Any edit that changes a document's text also clears its runtime
   findings. Pull clients get one `workspace/diagnostic/refresh` when findings
   change. The result is `{ ok, exitCode, findings, withheld, incomplete }`.
 

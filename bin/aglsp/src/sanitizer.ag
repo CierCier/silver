@@ -108,6 +108,19 @@ bool san_is_ident_char(u8 ch) {
     return san_is_ident_start(ch) || (ch >= (u8)'0' && ch <= (u8)'9');
 }
 
+/// True when `ident` occurs as a whole identifier in `doc.text[from..to)`.
+bool san_range_mentions_ident(Document* doc, i64 from, i64 to, str ident) {
+    i64 len = strlen(ident);
+    i64 i = from;
+    while (i + len <= to) {
+        bool starts = i == 0 || !san_is_ident_char(doc.text.data[i - 1]);
+        bool ends = i + len >= doc.text.len() || !san_is_ident_char(doc.text.data[i + len]);
+        if (starts && ends && memcmp((const void*)&doc.text.data[i], (const void*)ident, len) == 0) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 /// True when every byte in `doc.text[start..end)` is horizontal whitespace.
 bool san_range_is_hspace(Document* doc, i64 start, i64 end) {
     i64 i = start;
@@ -294,6 +307,13 @@ void append_sanitizer_quick_fixes(String* out, bool* comma, Document* active,
             // replacement and leave the first allocation leaked.
             i64 code_start = line_start + indent.len();
             if (dspan.start != code_start) { continue; }
+            // `p = p.next;` reads the old allocation: freeing it first would
+            // turn the leak into a use after free.
+            i64 stmt_end = san_find_stmt_semicolon(active, dspan.start);
+            if (stmt_end < 0
+                || san_range_mentions_ident(active, dspan.start + ident.len(), stmt_end, ident.to_str())) {
+                continue;
+            }
             String title = @format("Free '{}' before overwriting", ident.to_str());
             String insert_text = String.new();
             insert_text.push_str(indent.to_str());
@@ -520,6 +540,9 @@ struct SanitizerJobResult {
     String file_path;
     String doc_uri;
     i64 submit_clock;
+    // Wall clock just before `agc` starts. A source file modified after it may
+    // differ from the text the run compiled.
+    SystemTime started;
     bool cancelled;
     bool timed_out;
     bool launch_failed;
@@ -660,6 +683,7 @@ void san_execute_job_to(&SanitizerService service, SanitizerJob* job, SanitizerJ
     out.file_path = job.file_path.clone();
     out.doc_uri = job.doc_uri.clone();
     out.submit_clock = job.submit_clock;
+    out.started = system_time_now();
     out.cancelled = false;
     out.timed_out = false;
     out.launch_failed = false;
@@ -880,6 +904,13 @@ void sanitizer_worker(&SanitizerService service) {
     }
 }
 
+/// Identifies the source a run compiled: the document store's edit clock at
+/// submission and the wall clock when `agc` started.
+struct SanRunStamp {
+    i64 submit_clock;
+    SystemTime started;
+}
+
 /// True when `doc` still holds the source a run submitted at `submit_clock`
 /// compiled: it was not edited, closed, or reopened since (a first load from
 /// disk does not count), and its text equals the file on disk that `agc` read.
@@ -892,9 +923,29 @@ bool san_doc_matches_run(Document* doc, i64 submit_clock) {
     return text.equals(doc.text.to_str());
 }
 
-/// Formats one `SanitizerFinding` into an LSP Diagnostic JSON object.
+/// True when the file at absolute `path` still holds the source the run
+/// compiled: it exists, was not modified on disk after `agc` started, and any
+/// document the server holds for it matches the run. An edit within one
+/// file-timestamp tick after the start can go unnoticed; an edit before the
+/// start never counts.
+bool san_path_matches_run(DocumentStore* store, str path, SanRunStamp* run) {
+    Result<Metadata, Error> meta = metadata(path);
+    if (meta.is_err()) { return false; }
+    Metadata m = meta.unwrap();
+    if (m.mtime_sec > run.started.ts.sec
+        || (m.mtime_sec == run.started.ts.sec && m.mtime_nsec > run.started.ts.nsec)) {
+        return false;
+    }
+    String uri = path_to_file_uri(path);
+    Document* doc = store.get(uri.to_str());
+    return doc == (Document*)0 || san_doc_matches_run(doc, run.submit_clock);
+}
+
+/// Formats one `SanitizerFinding` into an LSP Diagnostic JSON object. Drops a
+/// freed or allocated location whose file no longer matches the run.
 void san_append_runtime_diag_item(String* out, SanitizerFinding* f, i64 line,
-                                  str primary_file, ClientOptions* client) {
+                                  str primary_file, ClientOptions* client,
+                                  DocumentStore* store, SanRunStamp* run) {
     out.push_str("{\"range\":");
     san_append_line_range(out, line);
     out.push_str(",\"severity\":1,\"source\":\"silver-asan\",\"message\":\"");
@@ -912,15 +963,18 @@ void san_append_runtime_diag_item(String* out, SanitizerFinding* f, i64 line,
     json_escape(full_msg.to_str(), out);
     out.push('"');
 
-    bool has_freed = f.freed_file.len() > 0 && f.freed_line > 0;
-    bool has_alloc = f.alloc_file.len() > 0 && f.alloc_line > 0
-        && (f.alloc_line != line || !f.alloc_file.equals(primary_file));
-    if (client.related_diagnostics && (has_freed || has_alloc)) {
+    String abs_f = absolute_document_path(f.freed_file.to_str());
+    String abs_a = absolute_document_path(f.alloc_file.to_str());
+    bool has_freed = client.related_diagnostics && f.freed_file.len() > 0 && f.freed_line > 0
+        && san_path_matches_run(store, abs_f.to_str(), run);
+    bool has_alloc = client.related_diagnostics && f.alloc_file.len() > 0 && f.alloc_line > 0
+        && (f.alloc_line != line || !f.alloc_file.equals(primary_file))
+        && san_path_matches_run(store, abs_a.to_str(), run);
+    if (has_freed || has_alloc) {
         out.push_str(",\"relatedInformation\":[");
         bool rcomma = false;
         if (has_freed) {
             rcomma = true;
-            String abs_f = absolute_document_path(f.freed_file.to_str());
             String rel_uri = path_to_file_uri(abs_f.to_str());
             out.push_str("{\"location\":{\"uri\":\"");
             json_escape(rel_uri.to_str(), out);
@@ -930,7 +984,6 @@ void san_append_runtime_diag_item(String* out, SanitizerFinding* f, i64 line,
         }
         if (has_alloc) {
             if (rcomma) { out.push(','); }
-            String abs_a = absolute_document_path(f.alloc_file.to_str());
             String rel_uri = path_to_file_uri(abs_a.to_str());
             out.push_str("{\"location\":{\"uri\":\"");
             json_escape(rel_uri.to_str(), out);
@@ -1022,7 +1075,7 @@ impl SanitizerDispatcher {
     /// stored runtime diagnostics changed.
     bool apply_runtime_findings(SanitizerDispatcher* self, DocumentStore* store,
                                 ClientOptions* client, str default_path, str default_uri,
-                                Vec<SanitizerFinding>* findings, i64 submit_clock,
+                                Vec<SanitizerFinding>* findings, SanRunStamp* run,
                                 i64* withheld) {
         bool changed = false;
         Vec<SanitizerUriBucket> buckets = Vec<SanitizerUriBucket>.new();
@@ -1063,7 +1116,7 @@ impl SanitizerDispatcher {
             }
             SanitizerUriBucket* bucket = buckets.get_ptr(bidx);
             if (bucket.count > 0) { bucket.items_json.push(','); }
-            san_append_runtime_diag_item(&bucket.items_json, f, line, primary_raw, client);
+            san_append_runtime_diag_item(&bucket.items_json, f, line, primary_raw, client, store, run);
             bucket.count += 1;
             fi += 1;
         }
@@ -1103,13 +1156,20 @@ impl SanitizerDispatcher {
             SanitizerUriBucket* bucket = buckets.get_ptr(bi);
             bucket.items_json.push(']');
             Document* doc = store.get(bucket.uri.to_str());
-            if (doc != (Document*)0 && !san_doc_matches_run(doc, submit_clock)) {
+            if (!san_path_matches_run(store, bucket.path.to_str(), run)) {
                 // The run compiled an older version of this file: its line
                 // numbers would land on the wrong code.
                 *withheld += bucket.count;
-                // Keep tracking a URI whose older runtime items are still
-                // stored, so a later run can clear them.
-                if (doc.runtime_diagnostic_items.len() > 0) { next_published.push(bucket.uri.clone()); }
+                // Keep tracking a URI an earlier run published to, so a later
+                // run can still clear what it shows.
+                i64 qi = 0;
+                while (qi < self.published_uris.len()) {
+                    if (self.published_uris.get_ptr(qi).equals(bucket.uri.to_str())) {
+                        next_published.push(bucket.uri.clone());
+                        break;
+                    }
+                    qi += 1;
+                }
                 bi += 1;
                 continue;
             }
@@ -1175,8 +1235,11 @@ impl SanitizerDispatcher {
                 // A report cut off at the cap is not a clean result: keep the
                 // previous diagnostics and say the result is incomplete.
                 if (!res.report_incomplete) {
+                    SanRunStamp run;
+                    run.submit_clock = res.submit_clock;
+                    run.started = res.started;
                     if (self.apply_runtime_findings(store, client, res.file_path.to_str(),
-                            res.doc_uri.to_str(), &findings, res.submit_clock, &withheld)) {
+                            res.doc_uri.to_str(), &findings, &run, &withheld)) {
                         changed = true;
                     }
                 }

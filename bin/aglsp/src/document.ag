@@ -55,9 +55,9 @@ struct Document {
     i64 revision;
     // `DocumentStore.edit_clock` when last set or closed; orders check priority.
     i64 edit_tick;
-    // `DocumentStore.edit_clock` when an existing document was last replaced or
-    // closed; 0 when only its first load from disk has happened. A first load
-    // reads the same file a sanitizer run did, so it does not make that run stale.
+    // `DocumentStore.edit_clock` when the document was last opened, replaced, or
+    // closed; 0 when only its first load from disk has happened. That load reads
+    // the same file a sanitizer run did, so it does not make that run stale.
     i64 change_tick;
     bool open;
     bool imports_dirty;
@@ -337,7 +337,7 @@ impl DocumentStore {
         doc.version = version;
         doc.revision += 1;
         self.edit_clock += 1; doc.edit_tick = self.edit_clock;
-        doc.change_tick = created ? 0 : self.edit_clock;
+        doc.change_tick = (created && !open) ? 0 : self.edit_clock;
         doc.open = open;
         doc.imports_dirty = true;
         doc.diagnostics_dirty = true;
