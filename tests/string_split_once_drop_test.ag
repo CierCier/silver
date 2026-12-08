@@ -246,6 +246,20 @@ i32 main() {
         assert_eq_i64(2, g_spy_drops, "each row's owned element drops once");
     }
     assert_eq_i64(2, g_spy_drops, "for [..] items are not dropped again at scope exit");
+    // A wildcard element, even one nested in another tuple, still drops once.
+    g_spy_drops = 0;
+    {
+        Vec<[[DropSpy, i64], i64]> rows = Vec<[[DropSpy, i64], i64]>.new();
+        [DropSpy, i64] inner = [make_spy(1), 5];
+        [[DropSpy, i64], i64] row = [move inner, 10];
+        rows.push(move row);
+        i64 total = 0;
+        for [_, n] in rows {
+            total = total + n;
+        }
+        assert_eq_i64(10, total, "for [_, n] binds the named element");
+        assert_eq_i64(1, g_spy_drops, "the wildcard's nested owned element drops once");
+    }
     g_spy_drops = 0;
     {
         Optional<[DropSpy, DropSpy]> spies = spy_pair();
