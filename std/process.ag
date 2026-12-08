@@ -304,40 +304,85 @@ impl Child {
     }
 }
 
-impl Command {
-    /// Spawn the command as a child process.
-    Result<Child, i64> spawn(&self) {
-        i64 pid = sys_fork();
-        if (pid < 0) {
-            return Result<Child, i64>.Err(pid);
+/// Length of the name in an environment entry `KEY=value` (up to the
+/// first `=`, or the whole entry).
+i64 posix_env_name_len(str entry) {
+    i64 n = 0;
+    while (entry[n] != 0 && entry[n] != 61) { // '=' is ASCII 61
+        n += 1;
+    }
+    return n;
+}
+
+/// True when one of `cmd`'s `env` entries names the variable of `entry`.
+bool posix_env_overrides(&Command cmd, str entry) {
+    i64 len = posix_env_name_len(entry);
+    for (i64 i = 0; i < cmd.env_vars.len(); i = i + 1) {
+        str own = cmd.env_vars.get_ptr(i).to_str();
+        if (posix_env_name_len(own) == len && memcmp((const void*)own, (const void*)entry, len) == 0) {
+            return true;
         }
-        if (pid == 0) {
-            // Child process: construct argv
-            i64 argc = self.args.len() + 2;
-            str* argv = (str*)alloc<str>(argc);
-            argv[0] = self.program.to_str();
-            for (i64 i = 0; i < self.args.len(); i = i + 1) {
-                String* s = self.args.get_ptr(i);
-                argv[i + 1] = s.to_str();
-            }
-            argv[argc - 1] = (str)0;
+    }
+    return false;
+}
 
-            // Construct envp
-            str* envp = (str*)0;
-            if (self.env_vars.len() > 0) {
-                i64 envc = self.env_vars.len() + 1;
-                envp = (str*)alloc<str>(envc);
-                for (i64 i = 0; i < self.env_vars.len(); i = i + 1) {
-                    String* e = self.env_vars.get_ptr(i);
-                    envp[i] = e.to_str();
+impl Command {
+    /// Spawn the command as a child process. The child sees the inherited
+    /// environment (unless cleared) with `env` entries added or replacing
+    /// variables of the same name.
+    Result<Child, i64> spawn(&self) {
+        // Build argv and envp before forking: the child must not allocate,
+        // since another thread may hold the allocator's lock at the fork
+        // and the child would wait for it forever.
+        i64 argc = self.args.len() + 2;
+        str* argv = (str*)alloc<str>(argc);
+        argv[0] = self.program.to_str();
+        for (i64 i = 0; i < self.args.len(); i = i + 1) {
+            String* s = self.args.get_ptr(i);
+            argv[i + 1] = s.to_str();
+        }
+        argv[argc - 1] = (str)0;
+
+        str* envp = (str*)0;
+        bool owned_envp = false;
+        if (self.env_vars.len() > 0) {
+            i8** inherited = self.clear_env ? (i8**)0 : silver_envp();
+            i64 envc = self.env_vars.len() + 1;
+            if (inherited != (i8**)0) {
+                for (i64 i = 0; inherited[i] != (i8*)0; i = i + 1) { envc += 1; }
+            }
+            envp = (str*)alloc<str>(envc);
+            owned_envp = true;
+            i64 n = 0;
+            if (inherited != (i8**)0) {
+                for (i64 i = 0; inherited[i] != (i8*)0; i = i + 1) {
+                    str entry = (str)inherited[i];
+                    if (!posix_env_overrides(self, entry)) {
+                        envp[n] = entry;
+                        n += 1;
+                    }
                 }
-                envp[envc - 1] = (str)0;
-            } else if (!self.clear_env) {
-                envp = (str*)silver_envp();
             }
+            for (i64 i = 0; i < self.env_vars.len(); i = i + 1) {
+                envp[n] = self.env_vars.get_ptr(i).to_str();
+                n += 1;
+            }
+            envp[n] = (str)0;
+        } else if (!self.clear_env) {
+            envp = (str*)silver_envp();
+        }
 
+        i64 pid = sys_fork();
+        if (pid == 0) {
             sys_execve((i64)self.program.to_str(), (i64)&argv[0], (i64)envp);
             sys_exit(127);
+        }
+        free(argv);
+        if (owned_envp) {
+            free(envp);
+        }
+        if (pid < 0) {
+            return Result<Child, i64>.Err(pid);
         }
         Child c;
         c.pid = pid;
