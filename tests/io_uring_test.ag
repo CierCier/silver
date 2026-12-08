@@ -309,6 +309,55 @@ void test_io_uring_connect() {
     ring.close();
 }
 
+/// Operations that must complete at once rather than wait for readiness:
+/// a read on an invalid descriptor (EBADF) and a zero-length read on an
+/// empty pipe (0). The macOS emulation also rejects linked SQEs before
+/// running them.
+void test_io_uring_immediate_completions() {
+    test_start("io_uring completes invalid and zero-length reads at once");
+    if (!io_uring_available()) {
+        @println("  [SKIP] io_uring_setup unavailable on this kernel (ENOSYS)");
+        return;
+    }
+    IoUring ring = IoUring.new(8).unwrap();
+    u8 buf[8];
+
+    IoUringSqe* bad = ring.get_sqe();
+    ring.prep_read(bad, -1, (void*)&buf[0], 8, 0, 0xbad);
+    assert_true(ring.submit_and_wait(1).is_ok(), "submit read on fd -1");
+    IoUringCqe cqe;
+    assert_true(ring.peek_cqe(&cqe), "read on fd -1 completed");
+    assert_true(cqe.user_data == 0xbad && cqe.res == -9, "read on fd -1 is EBADF");
+    ring.cqe_seen(&cqe);
+
+    i32 fds[2];
+    assert_true(sys_pipe2((i64)&fds[0], 0) == 0, "pipe created");
+    IoUringSqe* empty = ring.get_sqe();
+    ring.prep_read(empty, fds[0], (void*)&buf[0], 0, 0, 0x2e0);
+    assert_true(ring.submit_and_wait(1).is_ok(), "submit zero-length read");
+    assert_true(ring.peek_cqe(&cqe), "zero-length read completed");
+    assert_true(cqe.user_data == 0x2e0 && cqe.res == 0, "zero-length read returns 0");
+    ring.cqe_seen(&cqe);
+    sys_close((i64)fds[0]);
+    sys_close((i64)fds[1]);
+
+    if (@cfg(os.macos)) {
+        IoUringSqe* head = ring.get_sqe();
+        ring.prep_nop(head, 0x11);
+        head.flags = (u8)4; // IOSQE_IO_LINK
+        IoUringSqe* member = ring.get_sqe();
+        ring.prep_nop(member, 0x12);
+        assert_true(ring.submit_and_wait(2).is_ok(), "submit a linked pair");
+        assert_true(ring.peek_cqe(&cqe), "link head completed");
+        assert_true(cqe.user_data == 0x11 && cqe.res == -22, "link head is EINVAL");
+        ring.cqe_seen(&cqe);
+        assert_true(ring.peek_cqe(&cqe), "link member completed");
+        assert_true(cqe.user_data == 0x12 && cqe.res == -125, "link member is ECANCELED, not run");
+        ring.cqe_seen(&cqe);
+    }
+    ring.close();
+}
+
 i32 main() {
     test_io_uring_structures();
     test_io_uring_nop();
@@ -316,5 +365,6 @@ i32 main() {
     test_io_uring_socket_io();
     test_io_uring_many_pending();
     test_io_uring_connect();
+    test_io_uring_immediate_completions();
     return done();
 }

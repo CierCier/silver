@@ -389,6 +389,56 @@ void test_eventfd_counter_limit() {
     efd.close();
 }
 
+/// Duplicates of an eventfd share O_NONBLOCK; readv and writev move the
+/// 8-byte counter value; poll leaves the caller's interest mask alone.
+void test_eventfd_flags_vectors_and_poll() {
+    EventFd efd = EventFd.new(0, false).unwrap();
+    i64 dup_fd = sys_dup((i64)efd.fd);
+    @assert(dup_fd >= 0);
+    @assert((sys_fcntl((i64)efd.fd, F_GETFL, 0) & O_NONBLOCK) == 0);
+    @assert(sys_fcntl(dup_fd, F_SETFL, O_NONBLOCK) == 0);
+    @assert((sys_fcntl((i64)efd.fd, F_GETFL, 0) & O_NONBLOCK) != 0);
+    u64 got = 0;
+    @assert(sys_read((i64)efd.fd, (i64)&got, 8) == -EAGAIN);
+
+    u64 five = 5;
+    IoVec out_vec;
+    out_vec.base = (void*)&five;
+    out_vec.len = 8;
+    @assert(sys_writev((i64)efd.fd, (i64)&out_vec, 1) == 8);
+    IoVec in_vec;
+    in_vec.base = (void*)&got;
+    in_vec.len = 8;
+    @assert(sys_readv(dup_fd, (i64)&in_vec, 1) == 8);
+    @assert(got == 5);
+    // The count is gone, so the fd no longer polls readable.
+    @assert(sys_read((i64)efd.fd, (i64)&got, 8) == -EAGAIN);
+
+    // poll: POLLIN | POLLRDHUP (0x2000) stays requested after the call.
+    u8 pfd[8];
+    *(i32*)&pfd[0] = efd.fd;
+    *(u16*)&pfd[4] = (u16)(POLLIN | 0x2000);
+    *(u16*)&pfd[6] = (u16)0;
+    @assert(sys_poll((i64)&pfd[0], 1, 0) == 0);
+    @assert(*(u16*)&pfd[4] == (u16)(POLLIN | 0x2000));
+
+    sys_close(dup_fd);
+    efd.close();
+}
+
+/// EPOLLWRNORM alone selects write readiness.
+void test_epoll_write_alias() {
+    Epoll ep = Epoll.new().unwrap();
+    i32 fds[2];
+    @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+    @assert(ep.add(fds[1], EPOLLWRNORM, 0x77));
+    EpollEvent events[2];
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x77);
+    sys_close((i64)fds[0]);
+    sys_close((i64)fds[1]);
+}
+
 /// An eventfd that lands on descriptor 0 (stdin closed) still behaves as an
 /// eventfd. Runs last: it leaves stdin closed.
 void test_eventfd_on_descriptor_zero() {
@@ -416,6 +466,8 @@ i32 main() {
     test_eventfd_concurrent_dup_close();
     test_eventfd_fork_during_table_change();
     test_eventfd_dup2_during_close();
+    test_eventfd_flags_vectors_and_poll();
+    test_epoll_write_alias();
     test_eventfd_on_descriptor_zero();
     return 0;
 }
