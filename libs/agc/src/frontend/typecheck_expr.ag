@@ -774,6 +774,28 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (expr_id == 0) { return; }
     expected = types.resolve_subst(expected);
     AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.ArrayLit) {
+        // Each element of `{ 1, 300 }` or `[1, '€']` fills its slot like a
+        // scalar initializer: a u8 slot would truncate 300 or '€' (#216).
+        // Copy the entry's fields: checking an element can grow `types`.
+        TypeEntry* target = types.get(expected);
+        TypeKind target_kind = target.kind;
+        u32 target_inner = target.inner;
+        i64 target_count = target.count;
+        u32 elements_start = expr.inner1 + 1;
+        i64 element_count = (i64)expr.aux;
+        if (target_kind != TypeKind.Array && target_kind != TypeKind.Tuple) { return; }
+        if (target_kind == TypeKind.Tuple && target_count != element_count) { return; }
+        i64 i = 0;
+        while (i < element_count) {
+            u32 element_type = target_kind == TypeKind.Array ? target_inner
+                : types.type_args.get(target_inner + (u32)i);
+            typecheck_literal_range(pool, symbols, types, pool.args.get((i64)elements_start + i),
+                                    element_type, diagnostics, ok);
+            i += 1;
+        }
+        return;
+    }
     bool negated = false;
     if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus
         && pool.get_expr(expr.inner0).kind == ExprKind.Literal) {
