@@ -439,6 +439,28 @@ void test_epoll_write_alias() {
     sys_close((i64)fds[1]);
 }
 
+/// getsockname into a one-byte buffer copies the first byte of the Linux
+/// address (the family's low byte), touches nothing past it, and reports the
+/// full length.
+void test_short_sockaddr_buffer() {
+    i64 fd = sys_socket(2, 1, 0); // AF_INET, SOCK_STREAM
+    @assert(fd >= 0);
+    u8 sin[16];
+    for (i64 i = 0; i < 16; i = i + 1) { sin[i] = (u8)0; }
+    sin[0] = (u8)2;              // AF_INET (little-endian u16)
+    sin[4] = (u8)127;            // 127.0.0.1, port 0
+    sin[7] = (u8)1;
+    @assert(sys_bind(fd, (i64)&sin[0], 16) == 0);
+    u8 out[4];
+    for (i64 i = 0; i < 4; i = i + 1) { out[i] = (u8)0xEE; }
+    u32 len = 1;
+    @assert(sys_getsockname(fd, (i64)&out[0], (i64)&len) == 0);
+    @assert(out[0] == (u8)2);
+    @assert(out[1] == (u8)0xEE);
+    @assert(len == 16);
+    sys_close(fd);
+}
+
 /// An eventfd that lands on descriptor 0 (stdin closed) still behaves as an
 /// eventfd. Runs last: it leaves stdin closed.
 void test_eventfd_on_descriptor_zero() {
@@ -468,6 +490,7 @@ i32 main() {
     test_eventfd_dup2_during_close();
     test_eventfd_flags_vectors_and_poll();
     test_epoll_write_alias();
+    test_short_sockaddr_buffer();
     test_eventfd_on_descriptor_zero();
     return 0;
 }

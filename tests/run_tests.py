@@ -269,7 +269,10 @@ class BackgroundServices:
         # Mach-O dylib on macOS (whose /usr/lib holds no linkable OpenSSL; Nix
         # and Homebrew provide one). ld64 does not resolve `-lssl` to a
         # versioned-only libssl.3.dylib, so such a directory does not count.
-        names = ("libssl.so", "libssl.so.3", "libssl.dylib")
+        if sys.platform == "darwin":
+            names = ("libssl.dylib",)
+        else:
+            names = ("libssl.so", "libssl.so.3")
 
         def has_libssl(p: Path) -> bool:
             return any((p / name).is_file() for name in names)

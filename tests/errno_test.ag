@@ -130,6 +130,21 @@ i32 main() {
         assert_eq_i64(um.value(), 0, "munmap returns 0");
     }
 
+    // Shrinking keeps the mapping in place, both within its last page and
+    // across page boundaries (16 KiB pages on arm64 macOS, 4 KiB on Linux).
+    {
+        Result<i64, Error> m = try_mmap((void*)0, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert_true(m.is_ok(), "mmap 64 KiB succeeds");
+        Result<i64, Error> same_page = try_mremap((void*)m.value(), 65536, 65000, 0);
+        assert_true(same_page.is_ok() && same_page.value() == m.value(), "same-page shrink stays in place");
+        Result<i64, Error> cross_page = try_mremap((void*)m.value(), 65000, 20480, 0);
+        assert_true(cross_page.is_ok() && cross_page.value() == m.value(), "cross-page shrink stays in place");
+        u8* kept = (u8*)m.value();
+        kept[20479] = (u8)7;
+        assert_true(kept[20479] == (u8)7, "kept region writable");
+        assert_true(try_munmap((void*)m.value(), 20480).is_ok(), "munmap of the shrunk mapping succeeds");
+    }
+
     // --- open / read / lseek / close on /dev/null and /dev/zero ---
     // Device nodes exist only on Linux/Windows (NUL); WASI has no null
     // device, so the whole section prunes away there (including the
