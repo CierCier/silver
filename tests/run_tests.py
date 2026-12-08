@@ -265,9 +265,11 @@ class BackgroundServices:
         self.ffi_dir = self._find_ffi()
 
     def _find_openssl(self) -> str:
-        # Shared libssl names: ELF on Linux, Mach-O dylibs on macOS (whose
-        # /usr/lib holds no linkable OpenSSL; Nix and Homebrew provide one).
-        names = ("libssl.so", "libssl.so.3", "libssl.dylib", "libssl.3.dylib")
+        # Shared libssl names that `-lssl` links: ELF on Linux, the unversioned
+        # Mach-O dylib on macOS (whose /usr/lib holds no linkable OpenSSL; Nix
+        # and Homebrew provide one). ld64 does not resolve `-lssl` to a
+        # versioned-only libssl.3.dylib, so such a directory does not count.
+        names = ("libssl.so", "libssl.so.3", "libssl.dylib")
 
         def has_libssl(p: Path) -> bool:
             return any((p / name).is_file() for name in names)

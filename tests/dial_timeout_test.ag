@@ -52,6 +52,8 @@ i32 main() {
     Result<TcpStream, Error> blackhole_result = TcpStream.connect_timeout(&blackhole, 1);
     i64 elapsed = now().elapsed_ns(t0);
     assert_true(blackhole_result.failed(), "blackhole connect fails");
+    // Every outcome, a refusal included, must arrive within the deadline.
+    assert_true(elapsed < 5000000000, "connect_timeout returns within 5s");
     Error blackhole_err = blackhole_result.get_error();
     if (blackhole_err.code == ENETUNREACH || blackhole_err.code == EHOSTUNREACH
         || blackhole_err.code == ECONNREFUSED) {
@@ -60,7 +62,6 @@ i32 main() {
         return done();
     }
     assert_eq_i64(ETIMEDOUT, blackhole_err.code, "blackhole errno is ETIMEDOUT");
-    assert_true(elapsed < 5000000000, "connect_timeout returns within 5s");
 
     return done();
 }
