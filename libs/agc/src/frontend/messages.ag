@@ -1130,7 +1130,10 @@ String integer_literal_out_of_range(bool negated, str text, str type_name, bool 
 
 /// Diagnostic text: "character literal {} (code point {}) does not fit in
 /// type {}" (#216). Returns an owned string.
-String char_literal_out_of_range(str text, u32 code, str type_name) {
+String char_literal_out_of_range(bool negated, str text, u32 code, str type_name) {
+    if (negated) {
+        return @format("character literal -{} (value -{}) does not fit in type {}", text, code, type_name);
+    }
     return @format("character literal {} (code point {}) does not fit in type {}", text, code, type_name);
 }
 
