@@ -192,6 +192,18 @@ i32 posix_process_checks() {
     assert_true(r4.is_ok(), "exec of nonexistent binary spawns and exits 127");
     assert_eq_i32(127, r4.unwrap().exit_code(), "nonexistent binary exits 127");
 
+    // `env` adds to the inherited environment: PATH survives, and a second
+    // entry for the same name replaces the inherited one.
+    Command cmd_merge = Command.new("/usr/bin/env");
+    cmd_merge.arg("sh");
+    cmd_merge.arg("-c");
+    cmd_merge.arg("test -n \"$PATH\" && test \"$EXTRA\" = 1 && test \"$HOME\" = /replaced");
+    cmd_merge.env("EXTRA", "1");
+    cmd_merge.env("HOME", "/replaced");
+    Result<ExitStatus, i64> rm = cmd_merge.status();
+    assert_true(rm.is_ok(), "spawn with added env succeeds");
+    assert_eq_i32(0, rm.unwrap().exit_code(), "added env keeps inherited variables");
+
     // Exact lines come from the debug line table the compiler extracts
     // from the ELF object it emits; Mach-O objects carry none yet, so macOS
     // traces name each function's first line instead.
