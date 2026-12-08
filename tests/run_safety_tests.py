@@ -35,7 +35,12 @@ Optional on any kind:
 
     // flags: -O2
 
-adds compiler flags.
+adds compiler flags, and
+
+    // os: linux
+
+runs the case only on the named platforms (linux, macos, windows; space
+separated). Other hosts list it as skipped.
 
 Stage1 is the only strict checker (#112), so the suite runs with stage1 (or a
 later stage that stage1 built) and `--compiler` is required. Stage0 is a
@@ -56,6 +61,7 @@ from typing import List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 SAFETY_DIR = ROOT / "tests" / "safety"
 IS_WINDOWS = os.name == "nt"
+HOST_OS = {"linux": "linux", "darwin": "macos", "win32": "windows"}.get(sys.platform, sys.platform)
 KINDS = ("compile-fail", "run-trap", "compile-pass")
 
 
@@ -69,6 +75,7 @@ class Case:
     flags: List[str]
     warnings: List[str] = dataclasses.field(default_factory=list)
     no_warnings: List[str] = dataclasses.field(default_factory=list)
+    oses: List[str] = dataclasses.field(default_factory=list)
 
 
 @dataclasses.dataclass
@@ -87,6 +94,7 @@ def parse_case(path: Path) -> Case:
     flags: List[str] = []
     warnings: List[str] = []
     no_warnings: List[str] = []
+    oses: List[str] = []
     for raw in path.read_text(errors="replace").splitlines():
         line = raw.strip()
         if not line:
@@ -111,13 +119,15 @@ def parse_case(path: Path) -> Case:
             warnings.append(value)
         elif key == "no-warning":
             no_warnings.append(value)
+        elif key == "os":
+            oses.extend(value.split())
     if kind not in KINDS:
         raise ValueError(f"{path.name}: header needs '// safety: compile-fail', 'run-trap' or 'compile-pass'")
     if kind == "compile-fail" and not errors:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
     if (warnings or no_warnings) and kind != "compile-pass":
         raise ValueError(f"{path.name}: 'warning:' and 'no-warning:' lines need '// safety: compile-pass'")
-    return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings)
+    return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings, oses)
 
 
 def decode(value) -> str:
@@ -196,6 +206,10 @@ def main() -> int:
         for c in cases:
             print(f"  {c.kind:<13} {c.path.stem}")
         return 0
+    skipped = [c for c in cases if c.oses and HOST_OS not in c.oses]
+    cases = [c for c in cases if not c.oses or HOST_OS in c.oses]
+    for c in skipped:
+        print(f"  skip {c.path.stem}  (runs on {' '.join(c.oses)} only)")
     if not cases:
         print("error: no safety cases selected")
         return 1
