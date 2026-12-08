@@ -1042,6 +1042,14 @@ i32 run_frontend() {
         arguments.drop();
         return 2;
     }
+    if (@cfg(os.macos)) {
+        // ld64 builds no static executables; every program links libSystem.
+        if (native_command && native_static_link_requested(&arguments)) {
+            STDERR.write_str("agc: error: --static is not supported on macOS: programs link libSystem dynamically\n");
+            arguments.drop();
+            return 2;
+        }
+    }
     WorkspacePlan workspace = workspace_plan_empty();
     String workspace_error = String.new();
     bool has_workspace = false;

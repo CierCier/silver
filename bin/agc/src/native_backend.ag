@@ -1758,7 +1758,8 @@ void native_add_function_import_aliases(SyntaxNode* root, CfgSet* cfg, NodePool*
 }
 
 /// Appends the active branch of an `if (@cfg)` block to `root`.
-SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token, CfgSet* cfg, NodePool* pool) {
+SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token, CfgSet* cfg, NodePool* pool,
+                                       DiagnosticBag* diagnostics) {
     SyntaxNode* cursor = first_token;
     bool branch_taken = false;
     while (cursor != (SyntaxNode*)0) {
@@ -1767,7 +1768,7 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
             SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
             i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
             if (!branch_taken && value != 0 && then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                native_expand_block_items(root, then_block, cfg, pool);
+                native_expand_block_items(root, then_block, cfg, pool, diagnostics);
                 branch_taken = true;
             }
             cursor = then_block == (SyntaxNode*)0 ? (SyntaxNode*)0 : then_block.next_sibling;
@@ -1782,7 +1783,7 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
                 }
                 if (next.kind == NodeKind.Block) {
                     if (!branch_taken) {
-                        native_expand_block_items(root, next, cfg, pool);
+                        native_expand_block_items(root, next, cfg, pool, diagnostics);
                         branch_taken = true;
                     }
                     return next.next_sibling;
@@ -1795,7 +1796,8 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
 }
 
 /// Expands nested cfg blocks inside a block's items.
-void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg, NodePool* pool) {
+void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg, NodePool* pool,
+                               DiagnosticBag* diagnostics) {
     if (block == (SyntaxNode*)0) { return; }
     drop_root_index(block);
     SyntaxNode* child = block.first_child;
@@ -1803,7 +1805,7 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
         if (child.kind != NodeKind.Token) {
             SyntaxNode* next = child.next_sibling;
             child.next_sibling = (SyntaxNode*)0;
-            native_append_expanded_item(root, child, cfg, pool);
+            native_append_expanded_item(root, child, cfg, pool, diagnostics);
             child = next;
             continue;
         }
@@ -1812,7 +1814,7 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
             continue;
         }
         if (child.kind == NodeKind.Token && cfg_node_text(child, "if")) {
-            child = native_append_expanded_cfg(root, child, cfg, pool);
+            child = native_append_expanded_cfg(root, child, cfg, pool, diagnostics);
             continue;
         }
 
@@ -1877,18 +1879,20 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
     }
 }
 
-/// Appends an item, expanding it when it is a cfg block.
-void native_append_expanded_item(SyntaxNode* root, SyntaxNode* item, CfgSet* cfg, NodePool* pool) {
+/// Appends an item, expanding it when it is a cfg block. A malformed
+/// `#[cfg]` attribute is reported to `diagnostics`.
+void native_append_expanded_item(SyntaxNode* root, SyntaxNode* item, CfgSet* cfg, NodePool* pool,
+                                 DiagnosticBag* diagnostics) {
     if (item == (SyntaxNode*)0) { return; }
     if (item.kind == NodeKind.CfgBlock) {
-        native_append_expanded_cfg(root, item.first_child, cfg, pool);
-    } else if (cfg_item_enabled(item, cfg, (DiagnosticBag*)0)) {
+        native_append_expanded_cfg(root, item.first_child, cfg, pool, diagnostics);
+    } else if (cfg_item_enabled(item, cfg, diagnostics)) {
         append_child(root, item);
     }
 }
 
 /// Replaces every top-level `if (@cfg)` block with its active branch.
-void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool) {
+void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool, DiagnosticBag* diagnostics) {
     if (root == (SyntaxNode*)0) { return; }
     drop_root_index(root);
     SyntaxNode* old_first = root.first_child;
@@ -1899,7 +1903,7 @@ void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool) {
     while (child != (SyntaxNode*)0) {
         SyntaxNode* next = child.next_sibling;
         child.next_sibling = (SyntaxNode*)0;
-        native_append_expanded_item(root, child, cfg, pool);
+        native_append_expanded_item(root, child, cfg, pool, diagnostics);
         child = next;
     }
 }
@@ -3199,7 +3203,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         plan_index += 1;
     }
     profiler_begin_phase("cfg");
-    native_expand_cfg_blocks(tree.root, &cfg, &pool);
+    native_expand_cfg_blocks(tree.root, &cfg, &pool, &diagnostics);
     native_add_function_import_aliases(tree.root, &cfg, &pool, source_path,
                                        &includes, &source_paths);
     profiler_end_phase("cfg");

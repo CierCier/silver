@@ -639,7 +639,10 @@ fn add_darwin_link_inputs(
     }
     for dir in plan.lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
         link.arg("-L").arg(&dir);
-        link.arg(format!("-Wl,-rpath,{}", dir.display()));
+        // An absolute run path, so the program finds `@rpath/` dylibs from
+        // any working directory.
+        let run_path = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
+        link.arg(format!("-Wl,-rpath,{}", run_path.display()));
     }
     for lib in native_libs {
         add_native_library(link, &darwin_library_name(lib));
@@ -902,6 +905,13 @@ pub(crate) fn link_shared_module(
     if flavor == LinkFlavor::Darwin {
         let mut link = Command::new("cc");
         link.arg("-dynamiclib").arg("-o").arg(output_path);
+        // Without an install name the dylib's identity is its output path
+        // (`out/foo.dylib`), which consumers record and then resolve against
+        // their working directory. `@rpath/` resolves through the run paths
+        // its consumers get for the directories they link it from.
+        if let Some(file_name) = output_path.file_name() {
+            link.arg(format!("-Wl,-install_name,@rpath/{}", file_name.to_string_lossy()));
+        }
         link.arg("-target").arg(darwin_link_target(plan));
         // Like an ELF shared object, a module may leave symbols for the
         // executable that loads it (std runtime entry points) to provide.

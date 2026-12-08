@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: #[cfg] requires at least one argument
+//
+// The native backend drops cfg-disabled items before collecting symbols;
+// a malformed `#[cfg]` must be reported there, not silently drop the item.
+
+#[cfg()]
+i32 helper() { return 1; }
+
+i32 main() {
+    return 0;
+}
