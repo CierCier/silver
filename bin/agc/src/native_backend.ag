@@ -38,7 +38,18 @@ extern "C" {
     i32 pthread_create(i64* thread, i8* attributes, i64 start_routine, i64 argument);
     /// libc `pthread_join`: waits for a thread.
     i32 pthread_join(i64 thread, i64* result);
+    /// libc `pthread_attr_init`.
+    i32 pthread_attr_init(u8* attributes);
+    /// libc `pthread_attr_setstacksize`.
+    i32 pthread_attr_setstacksize(u8* attributes, i64 size);
+    /// libc `pthread_attr_destroy`.
+    i32 pthread_attr_destroy(u8* attributes);
 }
+
+/// Stack size for compile workers. Expression codegen recurses once per
+/// nesting level with large frames, so workers get Linux's usual 8 MiB on
+/// every host; macOS would otherwise give secondary threads 512 KiB.
+const i64 NATIVE_COMPILE_STACK_SIZE = 8388608;
 
 /// Build progress reporting state (step counts, cache hits, timers).
 struct NativeBuildProgress {
@@ -2805,16 +2816,21 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
         i += 1;
     }
 
+    // pthread_attr_t: 56 bytes on glibc, 64 on Darwin.
+    u8 attributes[64];
+    bool sized = pthread_attr_init(&attributes[0]) == 0
+        && pthread_attr_setstacksize(&attributes[0], NATIVE_COMPILE_STACK_SIZE) == 0;
     i = 0;
     while (i < worker_count) {
         i64 thread = 0;
-        i32 spawn_result = pthread_create(&thread, (i8*)0,
+        i32 spawn_result = pthread_create(&thread, sized ? (i8*)&attributes[0] : (i8*)0,
             (i64)native_compile_worker_entry, (i64)workers.get_ptr(i));
         if (spawn_result == 0) {
             threads.push(thread);
         }
         i += 1;
     }
+    pthread_attr_destroy(&attributes[0]);
     if (threads.len() == 0) {
         i = 0;
         while (i < jobs.len()) {

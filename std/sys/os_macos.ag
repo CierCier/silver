@@ -141,6 +141,9 @@ extern "C" {
     /// libSystem `setsid`.
     #[link_name("setsid")]
     i32 mac_setsid();
+    /// libSystem `setpgid`.
+    #[link_name("setpgid")]
+    i32 mac_setpgid(i32 pid, i32 pgid);
     /// libSystem `sigaction`.
     #[link_name("sigaction")]
     i32 mac_sigaction(i32 sig, u8* act, u8* old);
@@ -1145,6 +1148,12 @@ i64 sys_wait4(i64 pid, i64 status, i64 options, i64 rusage) {
 /// Seam: setsid(2). Returns the new session id or -errno.
 i64 sys_setsid() {
     return mac_ret((i64)mac_setsid());
+}
+
+/// Seam: setpgid(2): moves `pid` (0 = the caller) into process group
+/// `pgid` (0 = its own pid). Returns 0 or -errno.
+i64 sys_setpgid(i64 pid, i64 pgid) {
+    return mac_ret((i64)mac_setpgid((i32)pid, (i32)pgid));
 }
 
 // ---------------------------------------------------------------------------
