@@ -229,6 +229,23 @@ i32 main() {
         assert_eq_i64(2, g_spy_drops, "both elements drop once when the then block ends");
     }
     assert_eq_i64(2, g_spy_drops, "nothing drops again at scope exit");
+    // `for [..]` over owned tuples moves each item into its bindings: every
+    // element drops once, and the hidden loop item is not dropped again.
+    g_spy_drops = 0;
+    {
+        Vec<[String, DropSpy]> rows = Vec<[String, DropSpy]>.new();
+        [String, DropSpy] row_a = [String.from_str("a"), make_spy(1)];
+        [String, DropSpy] row_b = [String.from_str("bb"), make_spy(2)];
+        rows.push(move row_a);
+        rows.push(move row_b);
+        i64 weighted = 0;
+        for [name, spy] in rows {
+            weighted = weighted + name.len() * spy.val;
+        }
+        assert_eq_i64(5, weighted, "for [..] binds the owned elements of each row");
+        assert_eq_i64(2, g_spy_drops, "each row's owned element drops once");
+    }
+    assert_eq_i64(2, g_spy_drops, "for [..] items are not dropped again at scope exit");
     g_spy_drops = 0;
     {
         Optional<[DropSpy, DropSpy]> spies = spy_pair();

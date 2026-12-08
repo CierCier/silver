@@ -598,7 +598,7 @@ how `zip` learns the other iterator's item type:
 ```silver
 ZipIter<Self, Other, Item, OtherItem> zip<Other{Iterator<Item = OtherItem>}, OtherItem>(self, Other other) { ... }
 
-for z in numbers.iter().zip(names.iter()) { ... }   // OtherItem is the names' item type
+for [n, name] in numbers.iter().zip(names.iter()) { ... }   // OtherItem is the names' item type
 ```
 
 ### Implementation Blocks (`impl`)
@@ -1411,10 +1411,12 @@ value and return a new one that a `for` loop also accepts. Consumers
 function or any lambda with the right signature works, including one that
 captures locals (one that moves a capture out is rejected). `filter`, `find`, `position`,
 `take_while` and `skip_while` borrow each element (`bool(&Item)`), so they
-work on owned elements. `zip` pairs this iterator with another of any item
-type, yielding `Zipped<A, B>` (fields `a`, `b`); `zip3` and `zip4` take two or
-three more iterators and yield `Zipped3`/`Zipped4` (fields `a` to `d`), and
-nesting `zip` reaches further. `sum` and `product` exist for numeric items and `min` and `max` for items
+work on owned elements. `enumerate` yields `[i64, Item]` tuples (index,
+element). `zip` pairs this iterator with another of any item type, yielding
+`[A, B]` tuples; `zip3` and `zip4` take two or three more iterators and yield
+`[A, B, C]` and `[A, B, C, D]`, and nesting `zip` reaches further. A `for`
+loop destructures these tuples directly: `for [i, x] in v.iter().enumerate()`,
+`for [a, b] in xs.iter().zip(ys.iter())`. `sum` and `product` exist for numeric items and `min` and `max` for items
 with a `Compare` impl.
 
 ---

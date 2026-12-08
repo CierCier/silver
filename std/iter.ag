@@ -65,13 +65,14 @@ trait Iterator {
         return fm;
     }
 
-    /// Yields each element with its zero-based index.
+    /// Yields `[index, element]` tuples, with a zero-based index, so
+    /// `for [i, x] in it.enumerate()` destructures them.
     EnumerateIter<Self, Item> enumerate(self) {
         EnumerateIter<Self, Item> e = { .inner = move self, .idx = 0 };
         return e;
     }
 
-    /// Yields pairs of this iterator's and `other`'s elements, stopping when
+    /// Yields `[a, b]` pairs of this iterator's and `other`'s elements, stopping when
     /// either runs out. The two may yield different item types: `OtherItem`
     /// is inferred from `other`'s `Iterator` impl.
     ZipIter<Self, Other, Item, OtherItem> zip<Other{Iterator<Item = OtherItem>}, OtherItem>(self, Other other) {
@@ -79,16 +80,16 @@ trait Iterator {
         return z;
     }
 
-    /// Yields `Zipped3` triples from this iterator, `second` and `third`,
+    /// Yields `[a, b, c]` triples from this iterator, `second` and `third`,
     /// stopping when any of them runs out.
     Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> zip3<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem>(self, Second second, Third third) {
         Zip3Iter<Self, Second, Third, Item, SecondItem, ThirdItem> z = { .a = move self, .b = move second, .c = move third };
         return z;
     }
 
-    /// Yields `Zipped4` quadruples from this iterator and three others,
-    /// stopping when any of them runs out. Zip more by nesting: `zipped`
-    /// items can themselves be zipped.
+    /// Yields `[a, b, c, d]` quadruples from this iterator and three others,
+    /// stopping when any of them runs out. Zip more by nesting: the tuples
+    /// can themselves be zipped.
     Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> zip4<Second{Iterator<Item = SecondItem>}, SecondItem, Third{Iterator<Item = ThirdItem>}, ThirdItem, Fourth{Iterator<Item = FourthItem>}, FourthItem>(self, Second second, Third third, Fourth fourth) {
         Zip4Iter<Self, Second, Third, Fourth, Item, SecondItem, ThirdItem, FourthItem> z = { .a = move self, .b = move second, .c = move third, .d = move fourth };
         return z;
@@ -590,33 +591,25 @@ impl<I, T> IntoIterator for SkipIter<I, T> {
     }
 }
 
-/// Yields each element paired with its zero-based index.
+/// Yields `[index, element]` tuples, with a zero-based index.
 struct EnumerateIter<I, T> {
     I inner;
     i64 idx;
 }
 
-/// One `EnumerateIter` item: the index and the element.
-struct Enumerated<T> {
-    i64 index;
-    T value;
-}
-
 impl<I{Iterator<Item = T>}, T> Iterator for EnumerateIter<I, T> {
-    type Item = Enumerated<T>;
-    Optional<Enumerated<T>> next(*self) {
+    type Item = [i64, T];
+    Optional<[i64, T]> next(*self) {
         Optional<T> o = self.inner.next();
         if (o.is_none()) { return None; }
-        Enumerated<T> e;
-        e.index = self.idx;
-        e.value = o.unwrap();
+        [i64, T] e = [self.idx, o.unwrap()];
         self.idx = self.idx + 1;
-        return Some(e);
+        return Some(move e);
     }
 }
 
 impl<I, T> IntoIterator for EnumerateIter<I, T> {
-    type Item = Enumerated<T>;
+    type Item = [i64, T];
     type IntoIter = EnumerateIter<I, T>;
     EnumerateIter<I, T> into_iter(self) {
         return self;
@@ -650,80 +643,63 @@ impl<A, B, T> IntoIterator for ChainIter<A, B, T> {
     }
 }
 
-/// Yields pairs from two iterators, stopping when either runs out.
+/// Yields `[a, b]` pairs from two iterators, stopping when either runs out.
 struct ZipIter<A, B, TA, TB> {
     A a;
     B b;
 }
 
-/// One `ZipIter` item: an element from each iterator.
-struct Zipped<A, B> {
-    A a;
-    B b;
-}
-
 impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, TA, TB> Iterator for ZipIter<A, B, TA, TB> {
-    type Item = Zipped<TA, TB>;
-    Optional<Zipped<TA, TB>> next(*self) {
+    type Item = [TA, TB];
+    Optional<[TA, TB]> next(*self) {
         Optional<TA> oa = self.a.next();
         if (oa.is_none()) { return None; }
         Optional<TB> ob = self.b.next();
         if (ob.is_none()) { return None; }
-        Zipped<TA, TB> z;
-        z.a = oa.unwrap();
-        z.b = ob.unwrap();
-        return Some(z);
+        [TA, TB] z = [oa.unwrap(), ob.unwrap()];
+        return Some(move z);
     }
 }
 
 impl<A, B, TA, TB> IntoIterator for ZipIter<A, B, TA, TB> {
-    type Item = Zipped<TA, TB>;
+    type Item = [TA, TB];
     type IntoIter = ZipIter<A, B, TA, TB>;
     ZipIter<A, B, TA, TB> into_iter(self) {
         return self;
     }
 }
 
-/// Yields triples from three iterators, stopping when any runs out.
+/// Yields `[a, b, c]` triples from three iterators, stopping when any runs out.
 struct Zip3Iter<A, B, C, TA, TB, TC> {
     A a;
     B b;
     C c;
 }
 
-/// One `Zip3Iter` item: an element from each iterator.
-struct Zipped3<A, B, C> {
-    A a;
-    B b;
-    C c;
-}
-
 impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, C{Iterator<Item = TC>}, TA, TB, TC> Iterator for Zip3Iter<A, B, C, TA, TB, TC> {
-    type Item = Zipped3<TA, TB, TC>;
-    Optional<Zipped3<TA, TB, TC>> next(*self) {
+    type Item = [TA, TB, TC];
+    Optional<[TA, TB, TC]> next(*self) {
         Optional<TA> oa = self.a.next();
         if (oa.is_none()) { return None; }
         Optional<TB> ob = self.b.next();
         if (ob.is_none()) { return None; }
         Optional<TC> oc = self.c.next();
         if (oc.is_none()) { return None; }
-        Zipped3<TA, TB, TC> z;
-        z.a = oa.unwrap();
-        z.b = ob.unwrap();
-        z.c = oc.unwrap();
-        return Some(z);
+        [TA, TB, TC] z = [oa.unwrap(), ob.unwrap(), oc.unwrap()];
+        return Some(move z);
     }
 }
 
 impl<A, B, C, TA, TB, TC> IntoIterator for Zip3Iter<A, B, C, TA, TB, TC> {
-    type Item = Zipped3<TA, TB, TC>;
+    type Item = [TA, TB, TC];
     type IntoIter = Zip3Iter<A, B, C, TA, TB, TC>;
     Zip3Iter<A, B, C, TA, TB, TC> into_iter(self) {
         return self;
     }
 }
 
-/// Yields quadruples from four iterators, stopping when any runs out.
+/// Yields `[a, b, c, d]` quadruples from four iterators, stopping when any
+/// runs out.
 struct Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
     A a;
     B b;
@@ -731,17 +707,9 @@ struct Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
     D d;
 }
 
-/// One `Zip4Iter` item: an element from each iterator.
-struct Zipped4<A, B, C, D> {
-    A a;
-    B b;
-    C c;
-    D d;
-}
-
 impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, C{Iterator<Item = TC>}, D{Iterator<Item = TD>}, TA, TB, TC, TD> Iterator for Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
-    type Item = Zipped4<TA, TB, TC, TD>;
-    Optional<Zipped4<TA, TB, TC, TD>> next(*self) {
+    type Item = [TA, TB, TC, TD];
+    Optional<[TA, TB, TC, TD]> next(*self) {
         Optional<TA> oa = self.a.next();
         if (oa.is_none()) { return None; }
         Optional<TB> ob = self.b.next();
@@ -750,17 +718,13 @@ impl<A{Iterator<Item = TA>}, B{Iterator<Item = TB>}, C{Iterator<Item = TC>}, D{I
         if (oc.is_none()) { return None; }
         Optional<TD> od = self.d.next();
         if (od.is_none()) { return None; }
-        Zipped4<TA, TB, TC, TD> z;
-        z.a = oa.unwrap();
-        z.b = ob.unwrap();
-        z.c = oc.unwrap();
-        z.d = od.unwrap();
-        return Some(z);
+        [TA, TB, TC, TD] z = [oa.unwrap(), ob.unwrap(), oc.unwrap(), od.unwrap()];
+        return Some(move z);
     }
 }
 
 impl<A, B, C, D, TA, TB, TC, TD> IntoIterator for Zip4Iter<A, B, C, D, TA, TB, TC, TD> {
-    type Item = Zipped4<TA, TB, TC, TD>;
+    type Item = [TA, TB, TC, TD];
     type IntoIter = Zip4Iter<A, B, C, D, TA, TB, TC, TD>;
     Zip4Iter<A, B, C, D, TA, TB, TC, TD> into_iter(self) {
         return self;
