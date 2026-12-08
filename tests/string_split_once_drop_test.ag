@@ -229,6 +229,37 @@ i32 main() {
         assert_eq_i64(2, g_spy_drops, "both elements drop once when the then block ends");
     }
     assert_eq_i64(2, g_spy_drops, "nothing drops again at scope exit");
+    // `for [..]` over owned tuples moves each item into its bindings: every
+    // element drops once, and the hidden loop item is not dropped again.
+    g_spy_drops = 0;
+    {
+        Vec<[String, DropSpy]> rows = Vec<[String, DropSpy]>.new();
+        [String, DropSpy] row_a = [String.from_str("a"), make_spy(1)];
+        [String, DropSpy] row_b = [String.from_str("bb"), make_spy(2)];
+        rows.push(move row_a);
+        rows.push(move row_b);
+        i64 weighted = 0;
+        for [name, spy] in rows {
+            weighted = weighted + name.len() * spy.val;
+        }
+        assert_eq_i64(5, weighted, "for [..] binds the owned elements of each row");
+        assert_eq_i64(2, g_spy_drops, "each row's owned element drops once");
+    }
+    assert_eq_i64(2, g_spy_drops, "for [..] items are not dropped again at scope exit");
+    // A wildcard element, even one nested in another tuple, still drops once.
+    g_spy_drops = 0;
+    {
+        Vec<[[DropSpy, i64], i64]> rows = Vec<[[DropSpy, i64], i64]>.new();
+        [DropSpy, i64] inner = [make_spy(1), 5];
+        [[DropSpy, i64], i64] row = [move inner, 10];
+        rows.push(move row);
+        i64 total = 0;
+        for [_, n] in rows {
+            total = total + n;
+        }
+        assert_eq_i64(10, total, "for [_, n] binds the named element");
+        assert_eq_i64(1, g_spy_drops, "the wildcard's nested owned element drops once");
+    }
     g_spy_drops = 0;
     {
         Optional<[DropSpy, DropSpy]> spies = spy_pair();
