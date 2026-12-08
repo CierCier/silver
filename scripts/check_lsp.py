@@ -10,6 +10,7 @@ from pathlib import Path
 import queue
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -5662,6 +5663,7 @@ class NativeLsp(unittest.TestCase):
         decl_fix = next((a for a in decl_actions if "Guard 'np' against null" in a["title"]), None)
         self.assertIsNone(decl_fix, f"must not wrap variable declaration in null guard, got: {decl_actions}")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "AddressSanitizer builds are Linux-only")
     def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:
@@ -5760,6 +5762,7 @@ class NativeLsp(unittest.TestCase):
         })
         self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "AddressSanitizer builds are Linux-only")
     def test_execute_command_run_sanitizer_withholds_locations_from_changed_files(self):
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:

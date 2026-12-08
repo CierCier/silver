@@ -1,4 +1,5 @@
 // safety: run-trap
+// os: linux
 // flags: -fsanitize=address
 // exit: 1
 // stderr: double-free
