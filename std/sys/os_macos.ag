@@ -453,12 +453,12 @@ i64 sys_munmap(i64 addr, i64 len) {
 /// copies, otherwise ENOMEM (the Linux result when the mapping cannot grow
 /// in place).
 i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr) {
-    if (old_addr == 0 || new_size == 0 || (old_addr & 4095) != 0) {
-        return -22;
+    if (old_addr == 0 || new_size == 0 || (old_addr & 16383) != 0) {
+        return -22; // not page-aligned (16 KiB pages on arm64 macOS)
     }
     if (new_size <= old_size) {
-        i64 kept = (new_size + 4095) & ~(i64)4095;
-        i64 mapped = (old_size + 4095) & ~(i64)4095;
+        i64 kept = mac_page_round(new_size);
+        i64 mapped = mac_page_round(old_size);
         if (mapped > kept) {
             i64 r = sys_munmap(old_addr + kept, mapped - kept);
             if (r < 0) {
@@ -1398,20 +1398,16 @@ void mac_sockaddr_to_linux(i64 addr, i64 len) {
     p[1] = (u8)0;
 }
 
-/// Darwin result for an address-returning call into a caller buffer of
-/// `cap` bytes (the length passed in): the call wrote at most `cap` bytes
-/// of a Darwin sockaddr but reports the full address size in `*len_ptr`, as
-/// Linux does. Converts only the bytes the caller's buffer holds.
-void mac_sockaddr_result(i64 addr, u32* len_ptr, u32 cap) {
-    if (addr != 0 && len_ptr != (u32*)0) {
-        u32 written = len_ptr[0] < cap ? len_ptr[0] : cap;
-        mac_sockaddr_to_linux(addr, (i64)written);
-    }
-}
-
-/// The capacity a caller passed in `*len_ptr` (0 for no buffer).
-u32 mac_sockaddr_cap(i64 len_ptr) {
-    return len_ptr == 0 ? (u32)0 : *(u32*)len_ptr;
+/// Finishes an address-returning call made into `local` (`local_len`
+/// bytes filled): converts the whole Darwin sockaddr there to Linux form,
+/// copies at most the caller's capacity (`*len_ptr` on entry) to `addr`, and
+/// stores the full length in `*len_ptr`, as Linux does for a short buffer.
+void mac_sockaddr_deliver(u8* local, u32 local_len, i64 addr, i64 len_ptr) {
+    mac_sockaddr_to_linux((i64)local, (i64)local_len);
+    u32* lenp = (u32*)len_ptr;
+    u32 copy = local_len < lenp[0] ? local_len : lenp[0];
+    @memcpy((u8*)addr, local, (i64)copy);
+    lenp[0] = local_len;
 }
 
 /// Translates Linux send/recv flags to Darwin's.
@@ -1504,18 +1500,17 @@ i64 sys_listen(i64 fd, i64 backlog) {
 /// Seam: accept4(2). The peer address (when requested) is in Linux form;
 /// SOCK_NONBLOCK / SOCK_CLOEXEC apply to the new socket only.
 i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
-    u32* lenp = (u32*)len_ptr;
-    u32 cap = mac_sockaddr_cap(len_ptr);
-    i64 conn = 0;
-    if (addr != 0 && len_ptr != 0) {
-        conn = mac_ret((i64)mac_accept((i32)fd, (u8*)addr, lenp));
-    } else {
-        conn = mac_ret((i64)mac_accept((i32)fd, (u8*)0, (u32*)0));
-    }
+    u8 sa[128];
+    u32 sa_len = 128;
+    bool want_addr = addr != 0 && len_ptr != 0;
+    i64 conn = want_addr ? mac_ret((i64)mac_accept((i32)fd, &sa[0], &sa_len))
+        : mac_ret((i64)mac_accept((i32)fd, (u8*)0, (u32*)0));
     if (conn < 0) {
         return conn;
     }
-    mac_sockaddr_result(addr, lenp, cap);
+    if (want_addr) {
+        mac_sockaddr_deliver(&sa[0], sa_len, addr, len_ptr);
+    }
     return mac_socket_setup(conn, flags);
 }
 
@@ -1686,20 +1681,28 @@ i64 sys_getsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len_ptr) {
 
 /// Seam: getsockname(2); the result is a Linux sockaddr.
 i64 sys_getsockname(i64 fd, i64 addr, i64 len_ptr) {
-    u32 cap = mac_sockaddr_cap(len_ptr);
-    i64 r = mac_ret((i64)mac_getsockname((i32)fd, (u8*)addr, (u32*)len_ptr));
+    if (addr == 0 || len_ptr == 0) {
+        return -14; // EFAULT
+    }
+    u8 sa[128];
+    u32 sa_len = 128;
+    i64 r = mac_ret((i64)mac_getsockname((i32)fd, &sa[0], &sa_len));
     if (r == 0) {
-        mac_sockaddr_result(addr, (u32*)len_ptr, cap);
+        mac_sockaddr_deliver(&sa[0], sa_len, addr, len_ptr);
     }
     return r;
 }
 
 /// Seam: getpeername(2); the result is a Linux sockaddr.
 i64 sys_getpeername(i64 fd, i64 addr, i64 len_ptr) {
-    u32 cap = mac_sockaddr_cap(len_ptr);
-    i64 r = mac_ret((i64)mac_getpeername((i32)fd, (u8*)addr, (u32*)len_ptr));
+    if (addr == 0 || len_ptr == 0) {
+        return -14; // EFAULT
+    }
+    u8 sa[128];
+    u32 sa_len = 128;
+    i64 r = mac_ret((i64)mac_getpeername((i32)fd, &sa[0], &sa_len));
     if (r == 0) {
-        mac_sockaddr_result(addr, (u32*)len_ptr, cap);
+        mac_sockaddr_deliver(&sa[0], sa_len, addr, len_ptr);
     }
     return r;
 }
@@ -1724,10 +1727,11 @@ i64 sys_recvfrom(i64 fd, i64 buf, i64 len, i64 flags, i64 addr, i64 len_ptr) {
     if (addr == 0 || len_ptr == 0) {
         return mac_ret(mac_recvfrom((i32)fd, buf, len, mac_msg_flags(flags), (u8*)0, (u32*)0));
     }
-    u32 cap = mac_sockaddr_cap(len_ptr);
-    i64 r = mac_ret(mac_recvfrom((i32)fd, buf, len, mac_msg_flags(flags), (u8*)addr, (u32*)len_ptr));
+    u8 sa[128];
+    u32 sa_len = 128;
+    i64 r = mac_ret(mac_recvfrom((i32)fd, buf, len, mac_msg_flags(flags), &sa[0], &sa_len));
     if (r >= 0) {
-        mac_sockaddr_result(addr, (u32*)len_ptr, cap);
+        mac_sockaddr_deliver(&sa[0], sa_len, addr, len_ptr);
     }
     return r;
 }
