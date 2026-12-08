@@ -11,6 +11,7 @@ import frontend.ast_expr;
 import frontend.bindings;
 import frontend.diagnostics;
 import frontend.items;
+import frontend.lexer;
 import frontend.lower_expr;
 import frontend.symbols;
 import std.atomic;

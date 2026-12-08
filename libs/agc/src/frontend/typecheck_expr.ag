@@ -800,6 +800,21 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
         typecheck_constant_range(pool, symbols, types, expr_id, expected, diagnostics, ok);
         return;
     }
+    str literal_text = symbols.names.get(expr.inner0);
+    if (!negated && strlen(literal_text) > 0 && literal_text[0] == (u8)39
+        && scalar_integer_bits(expected) > 0 && expected != TYPE_CHAR) {
+        // A quoted char literal is a code point, and fits an integer type only
+        // when the type's range covers it, as in stage0: `u8 b = 'a'` is fine,
+        // `u8 b = '€'` (U+20AC) would truncate (#216).
+        u128 code = (u128)parse_char_literal(literal_text);
+        i64 code_bits = scalar_integer_bits(expected);
+        if (!type_is_unsigned_integer(expected)) { code_bits -= 1; }
+        if (code_bits >= 32 || code < ((u128)1 << (u128)code_bits)) { return; }
+        diagnostics.error(pool.get_expr(expr_id).span, char_literal_out_of_range(
+            literal_text, (u32)code, types.type_name(expected)));
+        *ok = false;
+        return;
+    }
     if (!type_is_integer(expr.inferred_type)) { return; }
     u128 magnitude = (u128)0;
     bool parsed = typecheck_parse_int_literal(symbols.names.get(expr.inner0), &magnitude);
@@ -843,6 +858,16 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     }
     if (expr.kind != ExprKind.Literal) { return; }
     str text = symbols.names.get(expr.inner0);
+    if (!negated && strlen(text) > 0 && text[0] == (u8)39) {
+        // A char pattern's code point must fit the integer scrutinee, or the
+        // truncated compare would pick the wrong arm (#216).
+        u128 code = (u128)parse_char_literal(text);
+        i64 code_bits = type_is_unsigned_integer(scrutinee) ? bits : bits - 1;
+        if (code_bits >= 32 || code < ((u128)1 << (u128)code_bits)) { return; }
+        diagnostics.error(span, char_literal_out_of_range(text, (u32)code, types.type_name(scrutinee)));
+        *ok = false;
+        return;
+    }
     u128 magnitude = (u128)0;
     bool parsed = typecheck_parse_int_literal(text, &magnitude);
     // Char, string and float patterns are not integer text; digits that do

@@ -1128,6 +1128,12 @@ String integer_literal_out_of_range(bool negated, str text, str type_name, bool 
     return @format("integer literal {}{} does not fit in type {}", sign, text, type_name);
 }
 
+/// Diagnostic text: "character literal {} (code point {}) does not fit in
+/// type {}" (#216). Returns an owned string.
+String char_literal_out_of_range(str text, u32 code, str type_name) {
+    return @format("character literal {} (code point {}) does not fit in type {}", text, code, type_name);
+}
+
 /// Diagnostic text: "constant expression evaluates to {}, which does not
 /// fit in type {}" (#214). Returns an owned string.
 String constant_does_not_fit(i128 value, str type_name) {

@@ -101,6 +101,18 @@ i32 main() {
     assert_true(surrogate.is_err(), "surrogates rejected");
     Result<char, Error> invalid = char.try_from((i128)0x110000);
     assert_true(invalid.is_err(), "codepoint overflow rejected");
+    // Char literals hold one Unicode scalar, however many UTF-8 bytes it
+    // takes in the source (#216).
+    char e_acute = 'é';
+    char euro = '€';
+    char emoji = '😀';
+    assert_eq_i64(233, (i64)e_acute, "two-byte char literal");
+    assert_eq_i64(8364, (i64)euro, "three-byte char literal");
+    assert_eq_i64(128512, (i64)emoji, "four-byte char literal");
+    u8 latin = 'é';
+    assert_eq_i64(233, (i64)latin, "a char literal up to U+00FF fits u8");
+    i32 picked = match euro { 'é': 1, '€': 2, _: 3 };
+    assert_eq_i64(2, (i64)picked, "non-ASCII char patterns match");
 
     u32 raw = 2;
     assert_eq_i64(2, ordinal_code((Ordinal)raw), "integer argument becomes a unit enum tag");
