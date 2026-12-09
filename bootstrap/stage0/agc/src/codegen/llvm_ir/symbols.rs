@@ -2064,6 +2064,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Some(ty)
     }
 
+    /// The checker's integer type for `expr`, ignoring the shape walk.
+    /// That walk reports `i32` for every integer literal, which is narrower
+    /// than a value such as `4294967296` (#179).
+    pub(crate) fn recorded_integer_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
+        let ty = expr.ty.get()?;
+        if self.has_generic_placeholder_type(&ty) {
+            return None;
+        }
+        match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(
+                prim @ (ast::PrimitiveType::I8
+                    | ast::PrimitiveType::I16
+                    | ast::PrimitiveType::I32
+                    | ast::PrimitiveType::I64
+                    | ast::PrimitiveType::I128
+                    | ast::PrimitiveType::U8
+                    | ast::PrimitiveType::U16
+                    | ast::PrimitiveType::U32
+                    | ast::PrimitiveType::U64
+                    | ast::PrimitiveType::U128),
+            ) => Some(ast::Type {
+                kind: Box::new(ast::TypeKind::Primitive(prim.clone())),
+                span: ty.span,
+            }),
+            _ => None,
+        }
+    }
+
     fn ensure_recorded_type(&mut self, ty: &ast::Type) {
         match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => {

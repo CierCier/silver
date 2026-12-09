@@ -5,7 +5,7 @@ use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::module::Linkage;
 use inkwell::targets::TargetData;
-use inkwell::types::{AnyType, BasicType};
+use inkwell::types::{AnyType, BasicType, BasicTypeEnum};
 use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
 
 use crate::codegen::SilverGenerator;
@@ -15,6 +15,27 @@ use crate::codegen::llvm_ir::function_abi::PassMode;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+
+/// An integer AST type whose width is the width of an emitted literal.
+/// Used when a range bound has no recorded integer type, so the loop
+/// slot and later loads still agree.
+fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Type> {
+    let BasicTypeEnum::IntType(int_ty) = value.get_type() else {
+        return None;
+    };
+    let primitive = match int_ty.get_bit_width() {
+        8 => ast::PrimitiveType::I8,
+        16 => ast::PrimitiveType::I16,
+        32 => ast::PrimitiveType::I32,
+        64 => ast::PrimitiveType::I64,
+        128 => ast::PrimitiveType::I128,
+        _ => return None,
+    };
+    Some(ast::Type {
+        kind: Box::new(ast::TypeKind::Primitive(primitive)),
+        span,
+    })
+}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     #[expect(
@@ -485,14 +506,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.push_scope();
                 let start_val = self.emit_expression_value(left)?;
                 let end_val = self.emit_expression_value(right)?;
+                // The shape walk types every integer literal as `i32`. The
+                // checker types a range by the bounds' natural width, and
+                // the slot, the end bound, and loads of the loop variable
+                // all use that type. `for n in 4294967296..4294967297` is
+                // an `i64` slot that used to be read back as `i32`.
+                let ast_ty = self
+                    .recorded_integer_type(iterable)
+                    .or_else(|| self.recorded_integer_type(left))
+                    .or_else(|| emitted_integer_type(start_val, left.span))
+                    .ok_or_else(|| {
+                        CodegenError::with_span(
+                            "internal compiler error: no resolved integer type for this range",
+                            *span,
+                        )
+                    })?;
+                let start_val =
+                    self.cast_expr_to_ast_type(start_val, Some(left), &ast_ty, &left.span)?;
+                let end_val =
+                    self.cast_expr_to_ast_type(end_val, Some(right), &ast_ty, &right.span)?;
 
                 let llvm_ty = start_val.get_type();
                 let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
                 self.builder
                     .build_store(i_ptr, start_val)
                     .map_err(|e| CodegenError::new(format!("failed to init loop var: {e}")))?;
-
-                let ast_ty = self.require_expr_type(left)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),

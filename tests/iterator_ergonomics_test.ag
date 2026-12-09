@@ -259,6 +259,22 @@ void test_tier5_u8_slice_in_range_loop() {
     bytes.drop();
 }
 
+// The range's type is the bounds' natural width. A value past `i32::MAX`
+// is stored and read back at that width, not truncated to `i32`.
+void test_wide_integer_range() {
+    test_start("range loop variable keeps the bound's width");
+    i64 found = 0;
+    for n in 4294967296..4294967297 {
+        found = n;
+    }
+    assert_eq_i64(4294967296, found, "4294967296 survives the loop variable");
+    i64 small = 0;
+    for n in 0..3 {
+        small += n;
+    }
+    assert_eq_i64(3, small, "0..3 still sums to 3");
+}
+
 // Iterators over u8, i32 and i64 share one iterator layout. The element
 // width has to come from the checker's type, or a u8 is read as a wider
 // integer (#179, #172).
@@ -421,6 +437,7 @@ i32 main() {
     test_tier4_nested_and_boundaries();
     test_tier5_line_slice_bytes();
     test_tier5_u8_slice_in_range_loop();
+    test_wide_integer_range();
     test_element_width_across_iterators();
     test_tier5_for_in_inside_if_inside_for_in();
     test_tier6_std_iterators_for_in();

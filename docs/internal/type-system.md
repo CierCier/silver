@@ -62,13 +62,28 @@ unified with the argument types.
 
 The generic body does not name a concrete function. The method's own type
 parameters are unified with the argument types in both compilers, so
-`v.echo(5)` has type `i32`, not the unbound name `U`. When a call instantiates
-the body (`go<S>` for `go<T{Echo}>`), stage0 resolves the bound call against
-`S` and records a monomorphization request for that call site, including the
-method's own type arguments. Each call site is kept: two calls of
-`push_display<i64>` are the same instance and two rewrites. Codegen emits the
-instance and calls it. Dropping the request, or keeping only one call site,
-is what made `unknown method` a codegen error (#198).
+`v.echo(5)` has type `i32`, not the unbound name `U`. Unification walks the
+parameter type: a bare `U`, a reference or pointer `&U` / `*U`, and a type
+argument such as `Vec<U>` all bind `U` from the corresponding part of the
+argument. `v.echo(&n)` on `U echo<U>(&self, &U value)` therefore has type
+`i64` when `n` is `i64`.
+
+When a call instantiates the body (`go<S>` for `go<T{Echo}>`), stage0
+resolves the bound call against `S` and records a monomorphization request
+for that call site, including the method's own type arguments. A request's
+identity is the template, the substitution, and the call site's file, byte
+range, and macro expansion. Two expansions of one macro are two calls even
+when the copied nodes share a source range. Each call site is kept: two
+calls of `push_display<i64>` are the same instance and two rewrites.
+
+Rewriting a call to its specialization also requires the argument types to
+match that specialization. Two copies of one generic body (`relay<T, i32>`
+and `relay<T, i64>`) share the call's span; each keeps the method instance
+its arguments selected. A recorded pointer matches a parameter written as
+a reference when the inner types agree, and a mutable pointer may be passed
+where the parameter is immutable. Codegen emits the instance and calls it. Dropping
+the request, keeping only one expansion, or renaming every copy to the
+first specialization is what made `unknown method` a codegen error (#198).
 
 ## Overloads
 
@@ -116,5 +131,9 @@ the expression is a use of that local. It may not:
 Stage0 still has a structural walk for the shapes its lowering was written
 against (a literal's width, a reference versus a pointer). When that walk
 has no type, it reads the checker's slot. It does not invent a type from an
-LLVM value. Stage1's `llvm_expr_type` returns `inferred_type` as soon as
-substitution has made it concrete.
+LLVM value. A `for` range is the exception that must not use the walk: the
+walk reports `i32` for every integer literal, while the checker types the
+bounds at their natural width. The slot, the end bound, and loads of the
+loop variable all use that integer type, so `for n in 4294967296..4294967297`
+reads `4294967296` back. Stage1's `llvm_expr_type` returns `inferred_type`
+as soon as substitution has made it concrete.

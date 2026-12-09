@@ -1639,6 +1639,10 @@ fn instantiate_requests(
         method: String,
         specialized: String,
         args: Vec<Type>,
+        /// Substituted types of the call arguments (the receiver is not one).
+        /// Two copies of one generic body share a span, so the rewrite has
+        /// to tell `echo<i32>` from `echo<i64>` by these types.
+        call_arg_types: Vec<Type>,
         span: Span,
     }
     let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
@@ -1807,12 +1811,19 @@ fn instantiate_requests(
                 // Keep template-body calls on the generic method path until
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
+                let call_arg_types = method
+                    .parameters
+                    .iter()
+                    .skip(usize::from(method.method_kind != ast::MethodKind::Static))
+                    .map(|param| Type::from_ast(&param.param_type).substitute(mapping))
+                    .collect::<Vec<_>>();
                 if !is_unresolved_template_call {
                     method_rewrites.push(MethodRewrite {
                         base: base.clone(),
                         method: method.name.name.clone(),
                         specialized: concrete_method_name.clone(),
                         args: owner_args.clone(),
+                        call_arg_types: call_arg_types.clone(),
                         span: *call_span,
                     });
                     rewrite_method_calls(
@@ -1822,6 +1833,7 @@ fn instantiate_requests(
                         &method.name.name,
                         &concrete_method_name,
                         &owner_args,
+                        &call_arg_types,
                         call_span,
                         &structs,
                     );
@@ -1866,6 +1878,7 @@ fn instantiate_requests(
             &rewrite.method,
             &rewrite.specialized,
             &rewrite.args,
+            &rewrite.call_arg_types,
             &rewrite.span,
             &structs,
         );
@@ -2398,6 +2411,7 @@ fn rewrite_method_calls(
     method: &str,
     specialized_name: &str,
     args: &[Type],
+    call_arg_types: &[Type],
     span: &Span,
     structs: &HashMap<String, ast::StructItem>,
 ) {
@@ -2421,6 +2435,7 @@ fn rewrite_method_calls(
         method,
         specialized_name,
         args,
+        call_arg_types,
         span,
         structs,
         unique_call_site: matching_bodies == 1,
@@ -2456,9 +2471,35 @@ struct MethodCallRewrite<'a> {
     method: &'a str,
     specialized_name: &'a str,
     args: &'a [Type],
+    call_arg_types: &'a [Type],
     span: &'a Span,
     structs: &'a HashMap<String, ast::StructItem>,
     unique_call_site: bool,
+}
+
+fn reference_inner(ty: &Type) -> Option<(bool, &Type)> {
+    match ty {
+        Type::Reference { is_mutable, inner } => Some((*is_mutable, inner)),
+        Type::Pointer {
+            is_mutable, inner, ..
+        } => Some((*is_mutable, inner)),
+        _ => None,
+    }
+}
+
+/// The checker's recorded type of `&expr` is a pointer, often mutable,
+/// while the method parameter is still written `&U`. A mutable pointer
+/// satisfies an immutable reference. The inner types have to agree, so
+/// `i32` and `i64` stay different specializations.
+fn arguments_compatible(actual: &Type, expected: &Type) -> bool {
+    match (reference_inner(expected), reference_inner(actual)) {
+        (Some((expected_mutable, expected_inner)), Some((actual_mutable, actual_inner))) => {
+            (!expected_mutable || actual_mutable)
+                && arguments_compatible(actual_inner, expected_inner)
+        }
+        (None, None) => actual.canonical_key() == expected.canonical_key(),
+        _ => false,
+    }
 }
 
 impl MethodCallRewrite<'_> {
@@ -2554,6 +2595,28 @@ impl MethodCallRewrite<'_> {
         }
     }
 
+    /// The specialization's parameter types must be the call's argument
+    /// types. Cloned instances share the generic body's span, so span and
+    /// owner alone would rename every copy to the first specialization.
+    /// A call with no recorded types is renamed only when it is the only
+    /// body that contains the span.
+    fn arguments_match(&self, arguments: &[ast::Expression]) -> bool {
+        if self.call_arg_types.len() != arguments.len() {
+            return self.unique_call_site;
+        }
+        let mut matched = true;
+        for (argument, expected) in arguments.iter().zip(self.call_arg_types.iter()) {
+            let Some(actual) = argument.ty.get() else {
+                matched = false;
+                continue;
+            };
+            if !arguments_compatible(&Type::from_ast(&actual), expected) {
+                return false;
+            }
+        }
+        matched || self.unique_call_site
+    }
+
     fn block(&self, block: &mut ast::Block, scope: &mut BareCallScope) {
         let saved = scope.clone();
         for statement in &mut block.statements {
@@ -2603,6 +2666,7 @@ impl MethodCallRewrite<'_> {
                 if expr.span == *self.span
                     && method.name == self.method
                     && self.receiver_matches(receiver, scope)
+                    && self.arguments_match(arguments)
                 {
                     method.name = self.specialized_name.to_string();
                     let static_receiver =

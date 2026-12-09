@@ -3577,9 +3577,88 @@ u32 typecheck_bound_parameter_type(TypeTable* types, BoundMethodDecl* declaratio
     return result;
 }
 
+/// True when `name_id` is one of this method's own type parameters.
+bool typecheck_is_method_type_param(Vec<u32>* names, u32 name_id) {
+    i64 k = 0;
+    while (k < names.len()) {
+        if (names.get(k) == name_id) { return true; }
+        k += 1;
+    }
+    return false;
+}
+
+/// Binds method type parameters found inside `formal` from the matching
+/// part of `actual`. `&U`, `*U`, `Vec<U>`, and a bare `U` all bind `U`.
+/// Returns how many substitutions it pushed.
+i64 typecheck_bind_param_shape(TypeTable* types, Vec<u32>* names,
+                               u32 formal_id, u32 actual_id) {
+    u32 formal = types.resolve_subst(formal_id);
+    u32 actual = types.resolve_subst(actual_id);
+    if (formal == TYPE_UNKNOWN || actual == TYPE_UNKNOWN || actual == 0) {
+        return 0;
+    }
+    TypeKind formal_kind = types.get(formal).kind;
+    u32 formal_inner = types.get(formal).inner;
+    u32 formal_name = types.get(formal).name_id;
+    i64 formal_count = types.get(formal).count;
+    TypeKind actual_kind = types.get(actual).kind;
+    u32 actual_inner = types.get(actual).inner;
+    u32 actual_name = types.get(actual).name_id;
+    i64 actual_count = types.get(actual).count;
+    if ((formal_kind == TypeKind.Named || formal_kind == TypeKind.TypeParam)
+        && formal_count == 0
+        && typecheck_is_method_type_param(names, formal_name)) {
+        types.push_subst(formal_name, actual_id);
+        return 1;
+    }
+    if ((formal_kind == TypeKind.Pointer || formal_kind == TypeKind.Reference)
+        && (actual_kind == TypeKind.Pointer || actual_kind == TypeKind.Reference)) {
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_inner);
+    }
+    // `echo(&n)` passes a reference; `echo(n)` may pass the value that the
+    // parameter borrows. Either way the inner type binds the parameter.
+    if ((formal_kind == TypeKind.Pointer || formal_kind == TypeKind.Reference)
+        && actual_kind != TypeKind.Pointer && actual_kind != TypeKind.Reference) {
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_id);
+    }
+    if ((formal_kind == TypeKind.Array || formal_kind == TypeKind.Slice)
+        && formal_kind == actual_kind) {
+        if (formal_kind == TypeKind.Array && formal_count != actual_count) { return 0; }
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_inner);
+    }
+    if (formal_kind == TypeKind.Function && actual_kind == TypeKind.Function
+        && formal_count == actual_count) {
+        i64 bound = typecheck_bind_param_shape(types, names,
+            types.type_args.get(formal_inner), types.type_args.get(actual_inner));
+        i64 i = 0;
+        while (i < formal_count) {
+            bound += typecheck_bind_param_shape(types, names,
+                types.type_args.get(formal_inner + 1 + (u32)i),
+                types.type_args.get(actual_inner + 1 + (u32)i));
+            i += 1;
+        }
+        return bound;
+    }
+    if ((formal_kind == TypeKind.Named || formal_kind == TypeKind.Tuple)
+        && formal_kind == actual_kind && formal_count == actual_count
+        && (formal_kind != TypeKind.Named || formal_name == actual_name)) {
+        i64 bound = 0;
+        i64 i = 0;
+        while (i < formal_count) {
+            bound += typecheck_bind_param_shape(types, names,
+                types.type_args.get(formal_inner + (u32)i),
+                types.type_args.get(actual_inner + (u32)i));
+            i += 1;
+        }
+        return bound;
+    }
+    return 0;
+}
+
 /// Binds a bound method's own type parameters from the call's arguments
-/// (`echo(5)` binds `U` in `U echo<U>(&self, U value)`). Returns how many
-/// substitutions it pushed; the caller pops them with the declaration's.
+/// (`echo(5)` binds `U` in `U echo<U>(&self, U value)`, and `echo(&n)` binds
+/// `U` in `U echo<U>(&self, &U value)`). Returns how many substitutions it
+/// pushed; the caller pops them with the declaration's.
 i64 typecheck_bind_method_type_arguments(AstPool* pool, TypeTable* types,
                                          BoundMethodDecl* declaration, u32 args_start,
                                          bool static_method) {
@@ -3622,23 +3701,9 @@ i64 typecheck_bind_method_type_arguments(AstPool* pool, TypeTable* types,
         Binding* parameter = params.get_ptr(parameter_index < fixed_count
             ? parameter_index : params.len() - 1);
         u32 expected = typecheck_parameter_type_id(types, parameter);
-        TypeEntry* expected_entry = types.get(types.resolve_subst(expected));
-        if (expected_entry.kind == TypeKind.Named && expected_entry.count == 0) {
-            u32 name_id = expected_entry.name_id;
-            i64 k = 0;
-            while (k < names.len()) {
-                if (names.get(k) == name_id) {
-                    u32 arg_id = pool.args.get((i64)args_start + 1 + i);
-                    u32 actual = types.resolve_subst(pool.get_expr(arg_id).inferred_type);
-                    if (actual != TYPE_UNKNOWN && actual != 0) {
-                        types.push_subst(name_id, actual);
-                        bound += 1;
-                    }
-                    break;
-                }
-                k += 1;
-            }
-        }
+        u32 arg_id = pool.args.get((i64)args_start + 1 + i);
+        u32 actual = pool.get_expr(arg_id).inferred_type;
+        bound += typecheck_bind_param_shape(types, &names, expected, actual);
         i += 1;
     }
     params.drop();
