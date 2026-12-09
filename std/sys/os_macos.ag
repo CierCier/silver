@@ -1134,6 +1134,25 @@ void mac_signal_trampoline(i32 sig, u8* info, u8* ctx) {
     handler((i32)mac_signal_to_linux((i64)sig), info, ctx);
 }
 
+/// Blocks every signal on this thread, then takes `g_mac_sigaction_lock`.
+/// With signals blocked, a handler that calls sigaction cannot interrupt the
+/// holder and spin forever. Returns the mask to restore on unlock.
+u32 mac_sigaction_lock() {
+    u32 all = (u32)0xFFFFFFFF;
+    u32 saved = (u32)0;
+    mac_pthread_sigmask(MAC_SIG_SETMASK, &all, &saved);
+    while (!__atomic_cmpxchg_i64(&g_mac_sigaction_lock, 0, 1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
+        mac_sched_yield();
+    }
+    return saved;
+}
+
+/// Releases `g_mac_sigaction_lock` and restores the signal mask `saved`.
+void mac_sigaction_unlock(u32 saved) {
+    __atomic_store_i64(&g_mac_sigaction_lock, 0, ATOMIC_RELEASE);
+    mac_pthread_sigmask(MAC_SIG_SETMASK, &saved, (u32*)0);
+}
+
 /// Seam: rt_sigaction(2) with the Linux kernel `struct sigaction` (handler
 /// @0, flags u64 @8, restorer @16, mask u64 @24) and Linux signal numbers.
 /// `sigsetsize` must be 8, as on Linux. Linux SA_RESTORER is ignored: Darwin
@@ -1152,14 +1171,7 @@ i64 sys_rt_sigaction(i64 sig, i64 act, i64 old, i64 sigsetsize) {
     u8 mold[16];
     @memset(&mold[0], 0, 16);
     u8* mact_ptr = (u8*)0;
-    // Signals stay blocked while this thread holds the lock, so a handler
-    // that calls sigaction cannot interrupt the holder and spin forever.
-    u32 all = (u32)0xFFFFFFFF;
-    u32 saved_mask = (u32)0;
-    mac_pthread_sigmask(MAC_SIG_SETMASK, &all, &saved_mask);
-    while (!__atomic_cmpxchg_i64(&g_mac_sigaction_lock, 0, 1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
-        mac_sched_yield();
-    }
+    u32 saved_mask = mac_sigaction_lock();
     i64 prev = __atomic_load_i64(&g_mac_sig_handlers[msig], ATOMIC_ACQUIRE);
     bool wrapped = false;
     if (act != 0) {
@@ -1181,8 +1193,7 @@ i64 sys_rt_sigaction(i64 sig, i64 act, i64 old, i64 sigsetsize) {
     if (r < 0 && wrapped) {
         __atomic_store_i64(&g_mac_sig_handlers[msig], prev, ATOMIC_RELEASE);
     }
-    __atomic_store_i64(&g_mac_sigaction_lock, 0, ATOMIC_RELEASE);
-    mac_pthread_sigmask(MAC_SIG_SETMASK, &saved_mask, (u32*)0);
+    mac_sigaction_unlock(saved_mask);
     if (r == 0 && old != 0) {
         i64* lin = (i64*)old;
         i64 old_handler = *(i64*)&mold[0];
@@ -1230,12 +1241,16 @@ u64 mac_sigset_to_linux(u32 set) {
 i64 sys_fork() {
     // Shutting the close-on-exec gate keeps every half-made descriptor out
     // of the child, and holding the eventfd lock gives it a consistent table
-    // and a lock no vanished thread holds; both sides release both.
+    // and a lock no vanished thread holds; the sigaction lock likewise keeps
+    // the child's handler table in step with its actions. Both sides
+    // release all three.
     while (!__atomic_cmpxchg_i64(&g_mac_cloexec_gate, 0, -1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
         mac_sched_yield();
     }
     mac_eventfd_lock();
+    u32 saved_mask = mac_sigaction_lock();
     i64 r = mac_ret((i64)mac_fork());
+    mac_sigaction_unlock(saved_mask);
     mac_eventfd_unlock();
     __atomic_store_i64(&g_mac_cloexec_gate, 0, ATOMIC_RELEASE);
     if (r == 0) {
