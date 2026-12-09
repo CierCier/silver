@@ -634,9 +634,8 @@ fn add_darwin_link_inputs(
 ) {
     link.args(object_paths);
     link.args(dependency_paths);
-    if let Some(sysroot) = &plan.sysroot {
-        link.arg("-isysroot").arg(sysroot);
-    }
+    // Silver's --sysroot names where std lives, not a macOS SDK: `cc` keeps
+    // its own SDK (SDKROOT overrides it), or libSystem would go missing.
     for dir in plan.lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
         link.arg("-L").arg(&dir);
         // An absolute run path, so the program finds `@rpath/` dylibs from
