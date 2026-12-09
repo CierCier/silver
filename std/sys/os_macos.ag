@@ -37,6 +37,9 @@ extern "C" {
     /// libSystem `munmap`.
     #[link_name("munmap")]
     i32 mac_munmap(i64 addr, i64 len);
+    /// libSystem `mprotect`.
+    #[link_name("mprotect")]
+    i32 mac_mprotect(i64 addr, i64 len, i32 prot);
 
     /// libSystem `read`.
     #[link_name("read")]
@@ -257,6 +260,9 @@ extern "C" {
     /// Mach `task_info`.
     #[link_name("task_info")]
     i32 mac_task_info(u32 task, i32 flavor, u8* info, u32* count);
+    /// Mach `mach_vm_region`: the region at or after `*address`.
+    #[link_name("mach_vm_region")]
+    i32 mac_mach_vm_region(u32 task, u64* address, u64* size, i32 flavor, u8* info, u32* count, u32* object_name);
     /// Mach port of the calling task (what `mach_task_self()` reads). Named
     /// as in C: extern variables take no `#[link_name]`.
     u32 mach_task_self_;
@@ -454,17 +460,66 @@ i64 sys_munmap(i64 addr, i64 len) {
     return mac_ret((i64)mac_munmap(addr, len));
 }
 
-/// Seam: mremap(2). Darwin has no mremap: shrinking unmaps the whole pages
-/// past the new end, growing with MREMAP_MAYMOVE maps fresh pages and
-/// copies, otherwise ENOMEM (the Linux result when the mapping cannot grow
-/// in place).
+/// Mach region info flavors and their sizes in 32-bit words.
+const i32 MAC_VM_REGION_BASIC_INFO_64 = 9;
+const i32 MAC_VM_REGION_EXTENDED_INFO = 13;
+const u32 MAC_VM_REGION_INFO_COUNT = 9;
+/// Byte offset of `inheritance` in the basic info; `VM_INHERIT_SHARE` marks
+/// a MAP_SHARED mapping.
+const i64 MAC_REGION_INHERITANCE = 8;
+const i32 MAC_VM_INHERIT_SHARE = 0;
+/// Byte offset of `external_pager` in the extended info (set for files).
+const i64 MAC_REGION_EXTERNAL_PAGER = 30;
+
+/// Mach region info `flavor` for the region at `addr` into `info` (36
+/// bytes). False unless one region covers [addr, addr + len).
+bool mac_region_info(i64 addr, i64 len, i32 flavor, u8* info) {
+    u64 region = (u64)addr;
+    u64 size = (u64)0;
+    u32 count = MAC_VM_REGION_INFO_COUNT;
+    u32 object = (u32)0;
+    return mac_mach_vm_region(mach_task_self_, &region, &size, flavor, info, &count, &object) == 0
+        && region <= (u64)addr && region + size >= (u64)(addr + len);
+}
+
+/// True when `addr` lies in a MAP_SHARED mapping.
+bool mac_addr_in_shared_mapping(i64 addr) {
+    u8 basic[36];
+    return mac_region_info(addr, 4, MAC_VM_REGION_BASIC_INFO_64, &basic[0])
+        && *(i32*)&basic[MAC_REGION_INHERITANCE] == MAC_VM_INHERIT_SHARE;
+}
+
+/// The protection (Linux PROT_* bits, which Mach shares) of the private
+/// anonymous mapping covering [addr, addr + len), or -errno: EFAULT when
+/// the range is not one mapping, ENOMEM when it is shared or file-backed,
+/// whose backing a moved private copy would lose.
+i64 mac_private_anon_protection(i64 addr, i64 len) {
+    u8 basic[36];
+    u8 extended[36];
+    if (!mac_region_info(addr, len, MAC_VM_REGION_BASIC_INFO_64, &basic[0])
+        || !mac_region_info(addr, len, MAC_VM_REGION_EXTENDED_INFO, &extended[0])) {
+        return -14; // EFAULT
+    }
+    if (*(i32*)&basic[MAC_REGION_INHERITANCE] == MAC_VM_INHERIT_SHARE
+        || extended[MAC_REGION_EXTERNAL_PAGER] != (u8)0) {
+        return -12; // ENOMEM
+    }
+    return (i64)*(i32*)&basic[0];
+}
+
+/// Seam: mremap(2). Darwin has no mremap. A size within the same pages
+/// keeps the mapping; shrinking unmaps the whole pages past the new end;
+/// growing with MREMAP_MAYMOVE moves a private anonymous mapping (fresh
+/// pages, same protection, contents copied). Growing anything else, or
+/// without MREMAP_MAYMOVE, fails with ENOMEM and leaves the mapping as it
+/// was, the Linux result when a mapping cannot grow in place.
 i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr) {
     if (old_addr == 0 || new_size == 0 || (old_addr & 16383) != 0) {
         return -22; // not page-aligned (16 KiB pages on arm64 macOS)
     }
-    if (new_size <= old_size) {
-        i64 kept = mac_page_round(new_size);
-        i64 mapped = mac_page_round(old_size);
+    i64 kept = mac_page_round(new_size);
+    i64 mapped = mac_page_round(old_size);
+    if (kept <= mapped) {
         if (mapped > kept) {
             i64 r = sys_munmap(old_addr + kept, mapped - kept);
             if (r < 0) {
@@ -476,12 +531,23 @@ i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr
     if ((flags & MREMAP_MAYMOVE) == 0) {
         return -12; // ENOMEM
     }
+    i64 prot = mac_private_anon_protection(old_addr, mapped);
+    if (prot < 0) {
+        return prot;
+    }
     i64 fresh = sys_mmap(0, new_size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (fresh < 0) {
         return fresh;
     }
+    if ((prot & PROT_READ) == 0) {
+        // Readable only for the copy; the old pages go away below.
+        mac_mprotect(old_addr, mapped, (i32)PROT_READ);
+    }
     @memcpy((u8*)fresh, (u8*)old_addr, old_size);
-    sys_munmap(old_addr, old_size);
+    if (prot != (PROT_READ | PROT_WRITE)) {
+        mac_mprotect(fresh, new_size, (i32)prot);
+    }
+    sys_munmap(old_addr, mapped);
     return fresh;
 }
 
@@ -815,6 +881,12 @@ i64 sys_dup2(i64 old_fd, i64 new_fd) {
     // `new_fd` as it was), and recording the duplicate.
     mac_eventfd_lock();
     MacEventFd* replaced = old_fd == new_fd ? (MacEventFd*)0 : mac_eventfd_find(new_fd);
+    if (old_fd != new_fd && replaced == (MacEventFd*)0 && mac_eventfd_find(old_fd) != (MacEventFd*)0
+        && __atomic_load_i64(&g_mac_eventfd_live, ATOMIC_ACQUIRE) >= MAC_EVENTFD_MAX) {
+        // No slot for the duplicate: fail before dup2 replaces `new_fd`.
+        mac_eventfd_unlock();
+        return -24; // EMFILE
+    }
     i64 r = mac_ret((i64)mac_dup2((i32)old_fd, (i32)new_fd));
     if (r >= 0 && replaced != (MacEventFd*)0) {
         mac_eventfd_forget_locked(replaced);
@@ -1384,6 +1456,11 @@ const u32 MAC_OS_CLOCK_MACH_ABSOLUTE_TIME = 32;
 const i64 FUTEX_PRIVATE = 128;
 
 /// Seam: futex(2) WAIT (0) and WAKE (1), with or without FUTEX_PRIVATE_FLAG.
+/// Without it, a word in a MAP_SHARED mapping uses os_sync's shared scope so
+/// another process's wake reaches it. Every other word keeps the
+/// address-keyed scope even then: the shared scope keys by memory object,
+/// and copy-on-write after a fork gives a private page a new object, so a
+/// wake would miss a waiter in the same process.
 /// WAIT sleeps while the u32 at `uaddr` equals `val` (re-checked atomically
 /// by the kernel) until woken or the relative timespec `timeout` passes.
 /// Returns 0 when woken or when the value already differed (Linux reports
@@ -1392,13 +1469,14 @@ const i64 FUTEX_PRIVATE = 128;
 /// number of waiters it was asked to wake.
 i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
     i64 cmd = op & ~FUTEX_PRIVATE;
+    u32 scope = (op & FUTEX_PRIVATE) == 0 && mac_addr_in_shared_mapping(uaddr) ? MAC_OS_SYNC_SHARED : MAC_OS_SYNC_NONE;
     u8* addr = (u8*)uaddr;
     if (cmd == 1) {
         if (val == 1) {
-            mac_os_sync_wake_by_address_any(addr, 4, MAC_OS_SYNC_NONE);
+            mac_os_sync_wake_by_address_any(addr, 4, scope);
         } else {
             // Over-waking is safe: every futex user re-checks its word.
-            mac_os_sync_wake_by_address_all(addr, 4, MAC_OS_SYNC_NONE);
+            mac_os_sync_wake_by_address_all(addr, 4, scope);
         }
         return val;
     }
@@ -1407,7 +1485,7 @@ i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
     }
     i32 r = 0;
     if (timeout == 0) {
-        r = mac_os_sync_wait_on_address(addr, (u64)(u32)val, 4, MAC_OS_SYNC_NONE);
+        r = mac_os_sync_wait_on_address(addr, (u64)(u32)val, 4, scope);
     } else {
         i64* ts = (i64*)timeout;
         if (ts[0] < 0 || ts[1] < 0 || ts[1] >= 1000000000) {
@@ -1420,7 +1498,7 @@ i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
         if (ns == (u64)0) {
             return -110; // ETIMEDOUT: a zero wait never sleeps
         }
-        r = mac_os_sync_wait_on_address_with_timeout(addr, (u64)(u32)val, 4, MAC_OS_SYNC_NONE,
+        r = mac_os_sync_wait_on_address_with_timeout(addr, (u64)(u32)val, 4, scope,
             MAC_OS_CLOCK_MACH_ABSOLUTE_TIME, ns);
     }
     if (r >= 0) {
@@ -1655,29 +1733,30 @@ i64 sys_listen(i64 fd, i64 backlog) {
     return mac_ret((i64)mac_listen((i32)fd, (i32)backlog));
 }
 
-/// Serializes SOCK_CLOEXEC accepts on blocking listeners, so a connection
-/// one thread saw queued cannot be taken by another before it accepts.
+/// Serializes accepts on blocking listeners, so a connection one thread saw
+/// queued cannot be taken by another of this process's accepts first.
 i64 g_mac_accept_lock;
 
 /// Seam: accept4(2). The peer address (when requested) is in Linux form;
 /// SOCK_NONBLOCK / SOCK_CLOEXEC apply to the new socket only.
 ///
 /// A SOCK_CLOEXEC accept runs inside the close-on-exec gate, so no fork sees
-/// the socket before FD_CLOEXEC. A blocking listener first waits outside the
-/// gate (a wait inside would stall every fork), then accepts inside it only
-/// while a connection is queued. A listener shared with another process can
-/// still lose that connection to it, and the accept then holds the gate
-/// until the next one arrives.
+/// the socket before FD_CLOEXEC. Every accept on a blocking listener first
+/// waits outside the gate and the accept lock (a wait inside the gate would
+/// stall every fork), then accepts under the lock only while a connection
+/// is queued, so no other accept in this process can take it in between. A
+/// listener shared with another process can still lose that connection to
+/// it, and a SOCK_CLOEXEC accept then holds the gate until the next one.
 i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
     u8 sa[128];
     u32 sa_len = 128;
     bool want_addr = addr != 0 && len_ptr != 0;
     bool cloexec = (flags & LINUX_SOCK_CLOEXEC) != 0;
-    i64 status = cloexec ? mac_ret((i64)mac_fcntl((i32)fd, (i32)F_GETFL)) : 0;
+    i64 status = mac_ret((i64)mac_fcntl((i32)fd, (i32)F_GETFL));
     if (status < 0) {
         return status;
     }
-    bool blocking = cloexec && (status & (i64)MAC_O_NONBLOCK) == 0;
+    bool blocking = (status & (i64)MAC_O_NONBLOCK) == 0;
     i64 conn = 0;
     while (true) {
         if (blocking) {
@@ -2160,6 +2239,9 @@ u64 g_mac_lflag_map[14] = {
     0x0000020000000040, 0x0000040000000020, 0x0000080000000001, 0x0000100000800000,
     0x0000400020000000, 0x0000800000000400
 };
+/// Linux CRTSCTS and the Darwin pair it maps to (CCTS_OFLOW | CRTS_IFLOW).
+const u64 LINUX_CRTSCTS = 0x80000000;
+const u64 MAC_CRTSCTS = 0x30000;
 /// Darwin `c_cc` index for each Linux index 0..16 (VSWTC has none: -1).
 i64 g_mac_cc_map[17] = { 8, 9, 3, 5, 0, 17, 16, -1, 12, 13, 10, 1, 6, 15, 4, 14, 2 };
 
@@ -2222,6 +2304,7 @@ void mac_termios_to_linux(u8* mac, u8* lin) {
 void mac_termios_from_linux(u8* lin, u8* mac) {
     u64* mq = (u64*)mac;
     u32* lw = (u32*)lin;
+    u64 current_cflag = mq[2];
     mq[0] = (mq[0] & ~mac_map_mask(&g_mac_iflag_map[0], 14))
         | mac_map_flags((u64)lw[0], &g_mac_iflag_map[0], 14, true);
     mq[1] = (mq[1] & ~mac_map_mask(&g_mac_oflag_map[0], 5))
@@ -2230,6 +2313,14 @@ void mac_termios_from_linux(u8* lin, u8* mac) {
         | mac_map_flags((u64)lw[2], &g_mac_cflag_map[0], 9, true);
     mq[3] = (mq[3] & ~mac_map_mask(&g_mac_lflag_map[0], 14))
         | mac_map_flags((u64)lw[3], &g_mac_lflag_map[0], 14, true);
+    // Linux CRTSCTS stands for both Darwin bits, so a terminal with only
+    // one set reads back without it. When the caller leaves CRTSCTS as it
+    // read it, keep the Darwin pair as it was, one-sided setting included.
+    bool current_crtscts = (current_cflag & MAC_CRTSCTS) == MAC_CRTSCTS;
+    bool wanted_crtscts = ((u64)lw[2] & LINUX_CRTSCTS) != (u64)0;
+    if (wanted_crtscts == current_crtscts) {
+        mq[2] = (mq[2] & ~MAC_CRTSCTS) | (current_cflag & MAC_CRTSCTS);
+    }
     i64 i = 0;
     while (i < LINUX_NCCS_USED) {
         i64 m = g_mac_cc_map[i];
@@ -2571,7 +2662,7 @@ i64 sys_epoll_ctl(i64 epfd, i64 op, i64 fd, i64 event) {
     u8 results[64];
     if (op == LINUX_EPOLL_CTL_DEL) {
         mac_kevent_set(&changes[0], fd, MAC_EVFILT_READ, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
-        mac_kevent_set(&changes[32], fd, MAC_EVFILT_WRITE, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
+        mac_kevent_set(&changes[32], mac_epoll_write_ident(fd), MAC_EVFILT_WRITE, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
         i64 n = mac_ret((i64)mac_kevent((i32)epfd, &changes[0], 2, &results[0], 2, (i64*)0));
         if (n < 0) {
             return n;
@@ -2609,7 +2700,7 @@ i64 sys_epoll_ctl(i64 epfd, i64 op, i64 fd, i64 event) {
     u16 read_flags = want_read ? (MAC_EV_ADD | MAC_EV_ENABLE | extra) : MAC_EV_DELETE;
     u16 write_flags = want_write ? (MAC_EV_ADD | MAC_EV_ENABLE | extra) : MAC_EV_DELETE;
     mac_kevent_set(&changes[0], fd, MAC_EVFILT_READ, read_flags | MAC_EV_RECEIPT, data);
-    mac_kevent_set(&changes[32], fd, MAC_EVFILT_WRITE, write_flags | MAC_EV_RECEIPT, data);
+    mac_kevent_set(&changes[32], mac_epoll_write_ident(fd), MAC_EVFILT_WRITE, write_flags | MAC_EV_RECEIPT, data);
     i64 n = mac_ret((i64)mac_kevent((i32)epfd, &changes[0], 2, &results[0], 2, (i64*)0));
     if (n < 0) {
         return n;
@@ -2654,8 +2745,8 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
     i64 i = 0;
     while (i < n) {
         u8* kev = &kevs[i * MAC_KEVENT_SIZE];
-        i64 fd = *(i64*)kev;
         i16 filter = *(i16*)(kev + 8);
+        i64 fd = mac_epoll_event_fd(*(i64*)kev, filter);
         u16 flags = *(u16*)(kev + 10);
         u32 fflags = *(u32*)(kev + 12);
         u64 udata = *(u64*)(kev + 24);
@@ -2665,7 +2756,8 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
             u8 change[32];
             u8 result[32];
             i16 other = filter == MAC_EVFILT_READ ? MAC_EVFILT_WRITE : MAC_EVFILT_READ;
-            mac_kevent_set(&change[0], fd, other, MAC_EV_DISABLE | MAC_EV_RECEIPT, (u64)0);
+            i64 other_ident = other == MAC_EVFILT_WRITE ? mac_epoll_write_ident(fd) : fd;
+            mac_kevent_set(&change[0], other_ident, other, MAC_EV_DISABLE | MAC_EV_RECEIPT, (u64)0);
             mac_kevent((i32)epfd, &change[0], 1, &result[0], 1, (i64*)0);
         }
         u32 mask = (u32)0;
@@ -2718,6 +2810,37 @@ i64 sys_epoll_pwait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms, i64 sig
         return -22;
     }
     return sys_epoll_wait(epfd, events, maxevents, timeout_ms);
+}
+
+/// The descriptor whose EVFILT_WRITE reports `fd`'s write readiness. For
+/// an eventfd that is its pipe's write end: the read end never reports
+/// writable, while the write end has room whenever the counter does (the
+/// pipe holds at most a wake byte). A counter at its maximum still reads
+/// as writable there; poll(2) reports it exactly.
+i64 mac_epoll_write_ident(i64 fd) {
+    MacEventFd* e = mac_eventfd_find(fd);
+    return e == (MacEventFd*)0 ? fd : e.state.write_fd;
+}
+
+/// The epoll fd a kevent's `ident` stands for: an eventfd for a write event
+/// on its pipe's write end, otherwise `ident` itself.
+i64 mac_epoll_event_fd(i64 ident, i16 filter) {
+    if (filter != MAC_EVFILT_WRITE || __atomic_load_i64(&g_mac_eventfd_live, ATOMIC_ACQUIRE) == 0) {
+        return ident;
+    }
+    i64 fd = ident;
+    mac_eventfd_lock();
+    i64 i = 0;
+    while (i < MAC_EVENTFD_MAX) {
+        MacEventFd* e = &g_mac_eventfds[i];
+        if (__atomic_load_i64(&e.key, ATOMIC_ACQUIRE) > 0 && e.state.write_fd == ident) {
+            fd = e.fd;
+            break;
+        }
+        i += 1;
+    }
+    mac_eventfd_unlock();
+    return fd;
 }
 
 /// True when `fd` is a socket.
@@ -3529,6 +3652,11 @@ i64 mac_uring_run(u8* sqe, bool may_wait) {
     i64 addr = *(i64*)(sqe + 16);
     i64 len = (i64)*(u32*)(sqe + 24);
     i64 opflags = (i64)*(u32*)(sqe + 28);
+    if ((op == URING_READ || op == URING_WRITE || op == URING_READV || op == URING_WRITEV) && opflags != 0) {
+        // RWF_* flags (APPEND, NOWAIT, DSYNC, ...) are not emulated; ignoring
+        // RWF_APPEND would overwrite at the given offset.
+        return -95; // EOPNOTSUPP
+    }
     i64 events = mac_uring_wait_events(sqe);
     if ((op == URING_READ || op == URING_READV || op == URING_RECV) && len == 0) {
         // A zero-length read completes at once (with 0) even when no data
@@ -3569,7 +3697,8 @@ i64 mac_uring_run(u8* sqe, bool may_wait) {
 }
 
 /// Runs pending operations that became ready, waiting up to `timeout_ms`
-/// for the first (0 = just check). Returns how many completed.
+/// for the first (0 = just check). Returns how many completed, or the
+/// wait's -errno (EINTR), which leaves every operation pending.
 i64 mac_uring_service(MacUring* u, i64 timeout_ms) {
     if (u.pending_count == 0) {
         return 0;
@@ -3585,26 +3714,31 @@ i64 mac_uring_service(MacUring* u, i64 timeout_ms) {
             pfds[i * 2 + 1] = (i32)(mac_uring_wait_events(sqe) | 0x38);
             i += 1;
         }
-        sys_poll((i64)pfds, u.pending_count, timeout_ms);
+        i64 waited = sys_poll((i64)pfds, u.pending_count, timeout_ms);
+        if (waited < 0) {
+            return waited;
+        }
     }
+    // One pass: post what finished and slide what is still pending down to
+    // the next kept slot, keeping submission order.
     i64 done = 0;
+    i64 kept = 0;
     i64 i = 0;
     while (i < u.pending_count) {
         u8* sqe = u.pending + i * 64;
         i64 res = mac_uring_run(sqe, false);
         if (res == URING_PENDING || res == URING_CONNECTING) {
-            i += 1;
-            continue;
+            if (kept != i) {
+                @memcpy(u.pending + kept * 64, sqe, 64);
+            }
+            kept += 1;
+        } else {
+            mac_uring_post(u, *(u64*)(sqe + 32), res);
+            done += 1;
         }
-        mac_uring_post(u, *(u64*)(sqe + 32), res);
-        done += 1;
-        // Keep submission order: shift the rest down.
-        i64 rest = (u.pending_count - i - 1) * 64;
-        if (rest > 0) {
-            @memmove(sqe, sqe + 64, rest);
-        }
-        u.pending_count -= 1;
+        i += 1;
     }
+    u.pending_count = kept;
     return done;
 }
 
@@ -3656,7 +3790,12 @@ i64 sys_io_uring_enter6(i64 fd, i64 to_submit, i64 min_complete, i64 flags, i64 
     mac_uring_service(u, 0);
     if ((flags & URING_ENTER_GETEVENTS) != 0) {
         while (mac_uring_cq_ready(u) < min_complete && u.pending_count > 0) {
-            mac_uring_service(u, -1);
+            i64 waited = mac_uring_service(u, -1);
+            if (waited < 0) {
+                // As on Linux, consumed SQEs outrank the interrupted wait;
+                // pending operations stay queued for the next wait.
+                return submitted > 0 ? submitted : waited;
+            }
         }
     }
     return submitted;

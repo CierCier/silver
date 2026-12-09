@@ -145,13 +145,58 @@ i32 main() {
     }
     if (@cfg(os.macos)) {
         signal_number_checks();
+        shared_futex_checks();
     }
     return done();
 }
 
 if (@cfg(os.macos)) {
 import std.atomic;
+import std.sys.darwin_syscalls;
 import std.sys.os;
+import std.sys.syscall;
+
+/// A FUTEX_WAKE without FUTEX_PRIVATE reaches a waiter in another process
+/// on a MAP_SHARED word, and raw two-result syscalls are refused.
+void shared_futex_checks() {
+    test_start("shared futex wakes another process");
+    i64 page = sys_mmap(0, 16384, 3, 0x21, -1, 0); // RW, MAP_SHARED | MAP_ANONYMOUS
+    assert_true(page > 0, "map a shared page");
+    i32* word = (i32*)page;
+    __atomic_store_i32(word, 0, ATOMIC_RELEASE);
+    i64 child = sys_fork();
+    if (child == 0) {
+        i64 nap[2];
+        nap[0] = 0;
+        nap[1] = 100000000; // 100 ms, so the parent is asleep first
+        sys_nanosleep((i64)&nap[0], 0);
+        __atomic_store_i32(word, 1, ATOMIC_RELEASE);
+        sys_futex(page, 1, 1, 0, 0, 0); // FUTEX_WAKE, shared
+        sys_exit_group(0);
+    }
+    assert_true(child > 0, "fork the waker");
+    i64 limit[2];
+    limit[0] = 10;
+    limit[1] = 0;
+    i64 start = monotonic_ms();
+    while (__atomic_load_i32(word, ATOMIC_ACQUIRE) == 0 && monotonic_ms() - start < 10000) {
+        sys_futex(page, 0, 0, (i64)&limit[0], 0, 0); // FUTEX_WAIT, shared
+    }
+    assert_eq_i64(1, (i64)__atomic_load_i32(word, ATOMIC_ACQUIRE), "the child's store is visible");
+    assert_true(monotonic_ms() - start < 5000, "the wake arrived before the 10 s wait expired");
+    i32 status = 0;
+    sys_wait4(child, (i64)&status, 0, 0);
+    sys_munmap(page, 16384);
+
+    assert_eq_i64(-38, syscall0((i64)SYSCALL.PIPE), "raw PIPE is refused (it returns two descriptors)");
+}
+
+/// Milliseconds on the monotonic clock.
+i64 monotonic_ms() {
+    i64 ts[2];
+    sys_clock_gettime(1, (i64)&ts[0]);
+    return ts[0] * 1000 + ts[1] / 1000000;
+}
 
 /// The signal number `record_signal` last received.
 i64 g_signal_seen;
@@ -232,12 +277,14 @@ i32 posix_process_checks() {
     assert_true(r4.is_ok(), "exec of nonexistent binary spawns and exits 127");
     assert_eq_i32(127, r4.unwrap().exit_code(), "nonexistent binary exits 127");
 
-    // `env` adds to the inherited environment: PATH survives, and a second
-    // entry for the same name replaces the inherited one.
+    // `env` adds to the inherited environment: a variable only the parent
+    // set survives, and a second entry for the same name replaces the
+    // inherited one.
+    set_var("SILVER_PROCESS_INHERITED", "from-parent");
     Command cmd_merge = Command.new("/usr/bin/env");
     cmd_merge.arg("sh");
     cmd_merge.arg("-c");
-    cmd_merge.arg("test -n \"$PATH\" && test \"$EXTRA\" = 1 && test \"$HOME\" = /replaced");
+    cmd_merge.arg("test \"$SILVER_PROCESS_INHERITED\" = from-parent && test \"$EXTRA\" = 1 && test \"$HOME\" = /replaced");
     cmd_merge.env("EXTRA", "1");
     cmd_merge.env("HOME", "/replaced");
     Result<ExitStatus, i64> rm = cmd_merge.status();
