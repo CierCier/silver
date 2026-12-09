@@ -179,9 +179,17 @@ void shared_futex_checks() {
     limit[0] = 10;
     limit[1] = 0;
     i64 start = monotonic_ms();
+    i64 failed_wait = 0;
     while (__atomic_load_i32(word, ATOMIC_ACQUIRE) == 0 && monotonic_ms() - start < 10000) {
-        sys_futex(page, 0, 0, (i64)&limit[0], 0, 0); // FUTEX_WAIT, shared
+        i64 r = sys_futex(page, 0, 0, (i64)&limit[0], 0, 0); // FUTEX_WAIT, shared
+        // Woken (0), interrupted (EINTR), value already changed (EAGAIN),
+        // or timed out (ETIMEDOUT); anything else means the wait failed.
+        if (r != 0 && r != -4 && r != -11 && r != -110) {
+            failed_wait = r;
+            break;
+        }
     }
+    assert_eq_i64(0, failed_wait, "shared FUTEX_WAIT succeeds");
     assert_eq_i64(1, (i64)__atomic_load_i32(word, ATOMIC_ACQUIRE), "the child's store is visible");
     assert_true(monotonic_ms() - start < 5000, "the wake arrived before the 10 s wait expired");
     i32 status = 0;
@@ -189,6 +197,8 @@ void shared_futex_checks() {
     sys_munmap(page, 16384);
 
     assert_eq_i64(-38, syscall0((i64)SYSCALL.PIPE), "raw PIPE is refused (it returns two descriptors)");
+    assert_eq_i64(-38, syscall0(0x10000 + (i64)SYSCALL.FORK), "a number aliasing FORK in its low 16 bits is refused");
+    assert_eq_i64(-38, syscall1((i64)SYSCALL.SYSCALL, (i64)SYSCALL.PIPE), "indirect dispatch is refused");
 }
 
 /// Milliseconds on the monotonic clock.

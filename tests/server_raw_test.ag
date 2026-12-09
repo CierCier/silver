@@ -462,6 +462,20 @@ void test_epoll_eventfd_writable() {
     @assert(ep.poll(&events[0], 2, 100) == 1);
     @assert((events[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
     @assert(ep.delete(efd.fd));
+
+    // A duplicate keeps its own write interest: deleting one registration
+    // leaves the other reporting with its own data.
+    i64 dup_fd = sys_dup((i64)efd.fd);
+    @assert(dup_fd >= 0);
+    @assert(ep.add(efd.fd, EPOLLOUT, 0x61));
+    @assert(ep.add((i32)dup_fd, EPOLLOUT, 0x62));
+    @assert(ep.poll(&events[0], 2, 100) == 2);
+    @assert(events[0].data + events[1].data == 0x61 + 0x62);
+    @assert(ep.delete(efd.fd));
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x62);
+    @assert(ep.delete((i32)dup_fd));
+    sys_close(dup_fd);
     efd.close();
 }
 
@@ -488,6 +502,7 @@ void test_eventfd_dup2_table_full() {
         i32 fds[2];
         @assert(sys_pipe2((i64)&fds[0], 0) == 0);
         @assert(sys_dup2(made[0], (i64)fds[1]) == -EMFILE);
+        @assert(sys_dup2(made[0], -1) == -EBADF); // a bad target wins over a full table
         u8 byte = (u8)7;
         @assert(sys_write((i64)fds[1], (i64)&byte, 1) == 1); // still the pipe's write end
         for (i64 i = 0; i < count; i = i + 1) {
@@ -500,7 +515,7 @@ void test_eventfd_dup2_table_full() {
 
 /// getsockname into a one-byte buffer copies the first byte of the Linux
 /// address (the family's low byte), touches nothing past it, and reports the
-/// full length.
+/// full length; accept on a pipe reports ENOTSOCK.
 void test_short_sockaddr_buffer() {
     i64 fd = sys_socket(2, 1, 0); // AF_INET, SOCK_STREAM
     @assert(fd >= 0);
@@ -518,6 +533,13 @@ void test_short_sockaddr_buffer() {
     @assert(out[1] == (u8)0xEE);
     @assert(len == 16);
     sys_close(fd);
+
+    // accept on a blocking non-socket fails at once instead of waiting.
+    i32 fds[2];
+    @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+    @assert(sys_accept4((i64)fds[0], 0, 0, 0) == -88); // ENOTSOCK
+    sys_close((i64)fds[0]);
+    sys_close((i64)fds[1]);
 }
 
 /// An eventfd that lands on descriptor 0 (stdin closed) still behaves as an
