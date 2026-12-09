@@ -639,9 +639,9 @@ fn add_darwin_link_inputs(
     for dir in plan.lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
         link.arg("-L").arg(&dir);
         // An absolute run path, so the program finds `@rpath/` dylibs from
-        // any working directory.
+        // any working directory. `-Xlinker` keeps a comma in the path intact.
         let run_path = std::path::absolute(&dir).unwrap_or_else(|_| dir.clone());
-        link.arg(format!("-Wl,-rpath,{}", run_path.display()));
+        link.arg("-Xlinker").arg("-rpath").arg("-Xlinker").arg(run_path);
     }
     for lib in native_libs {
         add_native_library(link, &darwin_library_name(lib));
@@ -904,13 +904,14 @@ pub(crate) fn link_shared_module(
     if flavor == LinkFlavor::Darwin {
         let mut link = Command::new("cc");
         link.arg("-dynamiclib").arg("-o").arg(output_path);
-        // Without an install name the dylib's identity is its output path
-        // (`out/foo.dylib`), which consumers record and then resolve against
-        // their working directory. `@rpath/` resolves through the run paths
-        // its consumers get for the directories they link it from.
-        if let Some(file_name) = output_path.file_name() {
-            link.arg(format!("-Wl,-install_name,@rpath/{}", file_name.to_string_lossy()));
-        }
+        // Without an install name the dylib's identity is its output path as
+        // given (`out/foo.dylib`), which consumers record and then resolve
+        // against their working directory. The absolute path loads from any
+        // directory and, unlike `@rpath/<file name>`, stays distinct for
+        // modules that share a file name (dyld treats one install name as
+        // one image). `-Xlinker` keeps a comma in the path intact.
+        let install_name = std::path::absolute(output_path).unwrap_or_else(|_| output_path.to_path_buf());
+        link.arg("-Xlinker").arg("-install_name").arg("-Xlinker").arg(install_name);
         link.arg("-target").arg(darwin_link_target(plan));
         // Like an ELF shared object, a module may leave symbols for the
         // executable that loads it (std runtime entry points) to provide.
