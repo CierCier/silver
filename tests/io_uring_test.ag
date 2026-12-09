@@ -354,6 +354,40 @@ void test_io_uring_immediate_completions() {
         assert_true(ring.peek_cqe(&cqe), "link member completed");
         assert_true(cqe.user_data == 0x12 && cqe.res == -125, "link member is ECANCELED, not run");
         ring.cqe_seen(&cqe);
+
+        // A full CQ stops submission right after a rejected link head; the
+        // next submission must still cancel the rest of that chain.
+        Result<IoUring, Error> small_res = IoUring.new(2); // 2 SQEs, 4 CQEs
+        assert_true(small_res.is_ok(), "small ring created");
+        IoUring small = small_res.unwrap();
+        u64 k = 0;
+        while (k < 3) {
+            IoUringSqe* nop = small.get_sqe();
+            small.prep_nop(nop, 0x20 + k);
+            assert_true(small.submit().is_ok(), "submit a filler nop");
+            k += 1;
+        }
+        IoUringSqe* chain_head = small.get_sqe();
+        small.prep_nop(chain_head, 0x31);
+        chain_head.flags = (u8)4; // IOSQE_IO_LINK
+        IoUringSqe* chain_tail = small.get_sqe();
+        small.prep_nop(chain_tail, 0x32);
+        Result<i64, Error> partial = small.submit();
+        assert_true(partial.is_ok() && partial.value() == 1, "a full CQ stops after the link head");
+        k = 0;
+        while (k < 4) {
+            assert_true(small.peek_cqe(&cqe), "drain a completion");
+            if (k == 3) {
+                assert_true(cqe.user_data == 0x31 && cqe.res == -22, "link head is EINVAL");
+            }
+            small.cqe_seen(&cqe);
+            k += 1;
+        }
+        assert_true(small.submit_and_wait(1).is_ok(), "submit the rest of the chain");
+        assert_true(small.peek_cqe(&cqe), "chain tail completed");
+        assert_true(cqe.user_data == 0x32 && cqe.res == -125, "chain tail stays ECANCELED across submissions");
+        small.cqe_seen(&cqe);
+        small.close();
     }
     ring.close();
 }

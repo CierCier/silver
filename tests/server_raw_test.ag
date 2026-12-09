@@ -74,6 +74,14 @@ void test_epoll_and_eventfd() {
     ready = ep.poll(&events[0], 4, 0);
     @assert(ready == 0);
 
+    // An eventfd whose counter has room polls writable but not readable.
+    PollFd pfd = { .fd = efd.fd, .events = (i16)(POLLIN | POLLOUT), .revents = 0 };
+    Result<i64, Error> pr = try_poll(&pfd, 1, 1000);
+    @assert(pr.is_ok() && pr.value() == 1);
+    @assert(((i64)pfd.revents & POLLOUT) != 0);
+    @assert(((i64)pfd.revents & POLLIN) == 0);
+    @assert((i64)pfd.events == (POLLIN | POLLOUT));
+
     // Clean up
     ok = ep.delete(efd.fd);
     @assert(ok);

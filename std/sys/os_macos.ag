@@ -708,9 +708,8 @@ i64 sys_chdir(i64 path) {
 /// descriptors get FD_CLOEXEC in a second step; a fork between the steps
 /// would let the child inherit them across exec. Creators enter together;
 /// fork waits for them to leave and keeps new ones out until it returns.
-/// accept4 cannot enter (its accept may block indefinitely and would stall
-/// every fork), so an accepted SOCK_CLOEXEC socket can still leak into a
-/// child forked at that moment.
+/// accept4 waits for a connection outside the gate and accepts inside it
+/// only once one is queued (see `sys_accept4`).
 i64 g_mac_cloexec_gate;
 
 /// Enters the close-on-exec gate when `cloexec`; pair with
@@ -841,45 +840,121 @@ i64 sys_dup3(i64 old_fd, i64 new_fd, i64 flags) {
 
 /// Seam: poll(2) on Linux `struct pollfd` values, which Darwin shares
 /// (i32 fd, i16 events, i16 revents; POLLIN/PRI/OUT/ERR/HUP/NVAL match).
-/// Linux-only POLLRDHUP (0x2000) is cleared for the call and restored after,
-/// so the caller's array keeps its request. A negative timeout waits
-/// forever. Returns the ready count, 0 on timeout, or -errno.
+/// Linux-only POLLRDHUP (0x2000) is cleared for the call, so the caller's
+/// array keeps its request. An eventfd's POLLOUT reflects its counter, not
+/// the pipe behind it. A negative timeout waits forever. Returns the ready
+/// count, 0 on timeout, or -errno.
 i64 sys_poll(i64 fds, i64 nfds, i64 timeout_ms) {
     u8* p = (u8*)fds;
-    bool rdhup = false;
+    bool translate = false;
     i64 i = 0;
     while (i < nfds) {
-        u16* events = (u16*)(p + i * 8 + 4);
-        if ((events[0] & (u16)0x2000) != (u16)0) {
-            rdhup = true;
+        u16 events = *(u16*)(p + i * 8 + 4);
+        if ((events & (u16)0x2000) != (u16)0
+            || ((events & MAC_POLLOUT) != (u16)0 && mac_eventfd_find((i64)*(i32*)(p + i * 8)) != (MacEventFd*)0)) {
+            translate = true;
         }
         i += 1;
     }
-    if (!rdhup) {
-        i32 t = timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (i32)timeout_ms);
-        return mac_ret((i64)mac_poll(p, (u32)nfds, t));
+    if (!translate) {
+        return mac_ret((i64)mac_poll(p, (u32)nfds, mac_poll_timeout(timeout_ms)));
     }
-    // Poll a copy without POLLRDHUP, then hand back only revents.
+    // Poll a copy without POLLRDHUP or eventfd POLLOUT, then hand back only
+    // revents, with eventfd write readiness added.
     u8* native = (u8*)sys_mmap(0, nfds * 8, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if ((i64)native < 0) {
         return (i64)native;
     }
     @memcpy(native, p, nfds * 8);
+    bool eventfd_out = false;
     i = 0;
     while (i < nfds) {
         u16* events = (u16*)(native + i * 8 + 4);
         events[0] = events[0] & (u16)0xDFFF;
+        if ((events[0] & MAC_POLLOUT) != (u16)0 && mac_eventfd_find((i64)*(i32*)(native + i * 8)) != (MacEventFd*)0) {
+            events[0] = events[0] & ~MAC_POLLOUT;
+            eventfd_out = true;
+        }
         i += 1;
     }
-    i32 t = timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (i32)timeout_ms);
-    i64 r = mac_ret((i64)mac_poll(native, (u32)nfds, t));
-    i = 0;
-    while (i < nfds) {
-        *(u16*)(p + i * 8 + 6) = *(u16*)(native + i * 8 + 6);
-        i += 1;
+    i64 deadline = timeout_ms < 0 ? -1 : mac_now_ms() + timeout_ms;
+    i64 r = 0;
+    while (true) {
+        i64 writable = eventfd_out ? mac_poll_eventfd_out(p, nfds) : 0;
+        i64 left = deadline < 0 ? -1 : deadline - mac_now_ms();
+        if (left < 0 && deadline >= 0) {
+            left = 0;
+        }
+        // A full counter drains only through a read, which the pipe does not
+        // signal to a writer, so such waits recheck in short slices.
+        i64 slice = writable > 0 ? 0 : left;
+        if (eventfd_out && writable == 0 && (slice < 0 || slice > MAC_EVENTFD_POLL_SLICE_MS)) {
+            slice = MAC_EVENTFD_POLL_SLICE_MS;
+        }
+        r = mac_ret((i64)mac_poll(native, (u32)nfds, mac_poll_timeout(slice)));
+        if (r < 0) {
+            break;
+        }
+        i = 0;
+        r = 0;
+        while (i < nfds) {
+            u16 revents = *(u16*)(native + i * 8 + 6);
+            u16 want = *(u16*)(p + i * 8 + 4);
+            if ((want & MAC_POLLOUT) != (u16)0 && mac_eventfd_writable((i64)*(i32*)(p + i * 8))) {
+                revents = revents | MAC_POLLOUT;
+            }
+            *(u16*)(p + i * 8 + 6) = revents;
+            if (revents != (u16)0) {
+                r += 1;
+            }
+            i += 1;
+        }
+        if (r > 0 || (deadline >= 0 && mac_now_ms() >= deadline)) {
+            break;
+        }
     }
     sys_munmap((i64)native, nfds * 8);
     return r;
+}
+
+/// poll(2) POLLOUT (the same bit on Linux and Darwin).
+const u16 MAC_POLLOUT = 0x4;
+/// Longest single wait while an eventfd's POLLOUT is pending on a full counter.
+const i64 MAC_EVENTFD_POLL_SLICE_MS = 10;
+
+/// A poll timeout clamped to Darwin's i32; negative waits forever.
+i32 mac_poll_timeout(i64 timeout_ms) {
+    return timeout_ms < 0 ? -1 : (timeout_ms > 2147483647 ? 2147483647 : (i32)timeout_ms);
+}
+
+/// Monotonic milliseconds.
+i64 mac_now_ms() {
+    i64 ts[2];
+    mac_clock_gettime(MAC_CLOCK_MONOTONIC, &ts[0]);
+    return ts[0] * 1000 + ts[1] / 1000000;
+}
+
+/// True when `fd` is an eventfd whose counter accepts a write of 1.
+bool mac_eventfd_writable(i64 fd) {
+    MacEventFd* e = mac_eventfd_find(fd);
+    if (e == (MacEventFd*)0) {
+        return false;
+    }
+    u64 c = (u64)__atomic_load_i64((i64*)&e.state.counter, ATOMIC_ACQUIRE);
+    return c < MAC_EVENTFD_COUNTER_MAX;
+}
+
+/// How many entries of the pollfd array ask for POLLOUT on a writable eventfd.
+i64 mac_poll_eventfd_out(u8* p, i64 nfds) {
+    i64 n = 0;
+    i64 i = 0;
+    while (i < nfds) {
+        if ((*(u16*)(p + i * 8 + 4) & MAC_POLLOUT) != (u16)0 && mac_eventfd_writable((i64)*(i32*)(p + i * 8))) {
+            n += 1;
+        }
+        i += 1;
+    }
+    return n;
 }
 
 /// Darwin `struct dirent` (64-bit inode): d_ino u64 @0, d_seekoff u64 @8,
@@ -1031,30 +1106,68 @@ u64 g_mac_sa_flag_map[6] = {
     0x4000000000000010, 0x8000000000000004
 };
 
+/// Caller handlers installed through `sys_rt_sigaction`, indexed by Darwin
+/// signal number. Darwin calls `mac_signal_trampoline`, which forwards here.
+i64 g_mac_sig_handlers[32];
+
+/// Darwin's handler for every caught signal: calls the caller's handler with
+/// the Linux signal number. A one-argument handler ignores the extra
+/// arguments, which arm64 passes in registers.
+void mac_signal_trampoline(i32 sig, u8* info, u8* ctx) {
+    if (sig < 1 || sig > 31) {
+        return;
+    }
+    i64 h = __atomic_load_i64(&g_mac_sig_handlers[sig], ATOMIC_ACQUIRE);
+    if (h == 0) {
+        return;
+    }
+    void(i32, u8*, u8*) handler = (void(i32, u8*, u8*))h;
+    handler((i32)mac_signal_to_linux((i64)sig), info, ctx);
+}
+
 /// Seam: rt_sigaction(2) with the Linux kernel `struct sigaction` (handler
 /// @0, flags u64 @8, restorer @16, mask u64 @24) and Linux signal numbers.
 /// `sigsetsize` must be 8, as on Linux. Linux SA_RESTORER is ignored: Darwin
-/// installs its own trampoline.
+/// installs its own trampoline. Handlers other than SIG_DFL (0) and SIG_IGN
+/// (1) run through `mac_signal_trampoline`, so they receive Linux numbers.
 i64 sys_rt_sigaction(i64 sig, i64 act, i64 old, i64 sigsetsize) {
     if (sigsetsize != 8) {
         return -22;
     }
+    i64 msig = mac_signal(sig);
+    if (msig < 1 || msig > 31) {
+        return -22; // EINVAL
+    }
+    i64 tramp = (i64)mac_signal_trampoline;
     u8 mact[16];
     u8 mold[16];
     @memset(&mold[0], 0, 16);
     u8* mact_ptr = (u8*)0;
+    i64 prev = __atomic_load_i64(&g_mac_sig_handlers[msig], ATOMIC_ACQUIRE);
+    bool wrapped = false;
     if (act != 0) {
         i64* lin = (i64*)act;
         @memset(&mact[0], 0, 16);
-        *(i64*)&mact[0] = lin[0];
+        i64 handler = lin[0];
+        if (handler != 0 && handler != 1) {
+            // Publish the target before Darwin can call the trampoline.
+            prev = __atomic_exchange_i64(&g_mac_sig_handlers[msig], handler, ATOMIC_ACQ_REL);
+            wrapped = true;
+            handler = tramp;
+        }
+        *(i64*)&mact[0] = handler;
         *(u32*)&mact[8] = mac_sigset_from_linux((u64)lin[3]);
         *(i32*)&mact[12] = (i32)mac_map_flags((u64)lin[1], &g_mac_sa_flag_map[0], 6, true);
         mact_ptr = &mact[0];
     }
-    i64 r = mac_ret((i64)mac_sigaction((i32)mac_signal(sig), mact_ptr, &mold[0]));
+    i64 r = mac_ret((i64)mac_sigaction((i32)msig, mact_ptr, &mold[0]));
+    if (r < 0 && wrapped) {
+        __atomic_store_i64(&g_mac_sig_handlers[msig], prev, ATOMIC_RELEASE);
+    }
     if (r == 0 && old != 0) {
         i64* lin = (i64*)old;
-        lin[0] = *(i64*)&mold[0];
+        i64 old_handler = *(i64*)&mold[0];
+        lin[0] = old_handler == tramp ? prev : old_handler;
         lin[1] = (i64)mac_map_flags((u64)(u32)*(i32*)&mold[12], &g_mac_sa_flag_map[0], 6, false);
         lin[2] = 0;
         lin[3] = (i64)mac_sigset_to_linux(*(u32*)&mold[8]);
@@ -1239,8 +1352,10 @@ const i64 FUTEX_PRIVATE = 128;
 /// Seam: futex(2) WAIT (0) and WAKE (1), with or without FUTEX_PRIVATE_FLAG.
 /// WAIT sleeps while the u32 at `uaddr` equals `val` (re-checked atomically
 /// by the kernel) until woken or the relative timespec `timeout` passes.
-/// Returns 0 when woken, -EAGAIN when the value differed, -ETIMEDOUT, or
-/// -EINTR; WAKE returns the number of waiters it was asked to wake.
+/// Returns 0 when woken or when the value already differed (Linux reports
+/// -EAGAIN there; os_sync cannot tell the two apart), -ETIMEDOUT, or
+/// -EINTR, so callers recheck their word after every 0. WAKE returns the
+/// number of waiters it was asked to wake.
 i64 sys_futex(i64 uaddr, i64 op, i64 val, i64 timeout, i64 uaddr2, i64 val3) {
     i64 cmd = op & ~FUTEX_PRIVATE;
     u8* addr = (u8*)uaddr;
@@ -1506,21 +1621,74 @@ i64 sys_listen(i64 fd, i64 backlog) {
     return mac_ret((i64)mac_listen((i32)fd, (i32)backlog));
 }
 
+/// Serializes SOCK_CLOEXEC accepts on blocking listeners, so a connection
+/// one thread saw queued cannot be taken by another before it accepts.
+i64 g_mac_accept_lock;
+
 /// Seam: accept4(2). The peer address (when requested) is in Linux form;
 /// SOCK_NONBLOCK / SOCK_CLOEXEC apply to the new socket only.
+///
+/// A SOCK_CLOEXEC accept runs inside the close-on-exec gate, so no fork sees
+/// the socket before FD_CLOEXEC. A blocking listener first waits outside the
+/// gate (a wait inside would stall every fork), then accepts inside it only
+/// while a connection is queued. A listener shared with another process can
+/// still lose that connection to it, and the accept then holds the gate
+/// until the next one arrives.
 i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
     u8 sa[128];
     u32 sa_len = 128;
     bool want_addr = addr != 0 && len_ptr != 0;
-    i64 conn = want_addr ? mac_ret((i64)mac_accept((i32)fd, &sa[0], &sa_len))
-        : mac_ret((i64)mac_accept((i32)fd, (u8*)0, (u32*)0));
-    if (conn < 0) {
-        return conn;
+    bool cloexec = (flags & LINUX_SOCK_CLOEXEC) != 0;
+    i64 status = cloexec ? mac_ret((i64)mac_fcntl((i32)fd, (i32)F_GETFL)) : 0;
+    if (status < 0) {
+        return status;
     }
-    if (want_addr) {
+    bool blocking = cloexec && (status & (i64)MAC_O_NONBLOCK) == 0;
+    i64 conn = 0;
+    while (true) {
+        if (blocking) {
+            i64 ready = sys_wait_readable(fd, -1);
+            if (ready < 0) {
+                return ready;
+            }
+        }
+        mac_cloexec_enter(cloexec);
+        if (blocking) {
+            mac_accept_lock_take();
+            if (sys_wait_readable(fd, 0) <= 0) {
+                // Another process took it; wait again outside the gate.
+                mac_accept_lock_drop();
+                mac_cloexec_leave(cloexec);
+                continue;
+            }
+        }
+        conn = want_addr ? mac_ret((i64)mac_accept((i32)fd, &sa[0], &sa_len))
+            : mac_ret((i64)mac_accept((i32)fd, (u8*)0, (u32*)0));
+        if (blocking) {
+            mac_accept_lock_drop();
+        }
+        if (conn >= 0) {
+            conn = mac_socket_setup(conn, flags);
+        }
+        mac_cloexec_leave(cloexec);
+        break;
+    }
+    if (conn >= 0 && want_addr) {
         mac_sockaddr_deliver(&sa[0], sa_len, addr, len_ptr);
     }
-    return mac_socket_setup(conn, flags);
+    return conn;
+}
+
+/// Takes `g_mac_accept_lock`.
+void mac_accept_lock_take() {
+    while (!__atomic_cmpxchg_i64(&g_mac_accept_lock, 0, 1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
+        mac_sched_yield();
+    }
+}
+
+/// Releases `g_mac_accept_lock`.
+void mac_accept_lock_drop() {
+    __atomic_store_i64(&g_mac_accept_lock, 0, ATOMIC_RELEASE);
 }
 
 /// Seam: accept(2).
@@ -1670,16 +1838,31 @@ i64 sys_getsockopt(i64 fd, i64 level, i64 name, i64 value, i64 len_ptr) {
     }
     i32 mlevel = (i32)(opt >> 32);
     i32 mname = (i32)(opt & 0xFFFFFFFF);
+    if (mlevel == MAC_SOL_SOCKET && mname == MAC_SO_ERROR) {
+        // Translate in a full-width local so a short caller buffer receives
+        // only its own bytes of the Linux errno.
+        i32 err = 0;
+        u32 err_len = 4;
+        i64 er = mac_ret((i64)mac_getsockopt((i32)fd, mlevel, mname, (u8*)&err, &err_len));
+        if (er < 0) {
+            return er;
+        }
+        if (err != 0) {
+            err = (i32)mac_errno_to_linux((i64)err);
+        }
+        u32 copy = lenp[0];
+        if (copy > (u32)4) {
+            copy = (u32)4;
+        }
+        @memcpy((u8*)value, (u8*)&err, (i64)copy);
+        lenp[0] = copy;
+        return 0;
+    }
     i64 r = mac_ret((i64)mac_getsockopt((i32)fd, mlevel, mname, (u8*)value, lenp));
     if (r < 0) {
         return r;
     }
-    if (mlevel == MAC_SOL_SOCKET && mname == MAC_SO_ERROR) {
-        i32* err = (i32*)value;
-        if (err[0] != 0) {
-            err[0] = (i32)mac_errno_to_linux((i64)err[0]);
-        }
-    } else if (mlevel == MAC_SOL_SOCKET && (mname == MAC_SO_RCVTIMEO || mname == MAC_SO_SNDTIMEO)
+    if (mlevel == MAC_SOL_SOCKET && (mname == MAC_SO_RCVTIMEO || mname == MAC_SO_SNDTIMEO)
         && lenp[0] >= (u32)16) {
         // Darwin's tv_usec is an i32 followed by padding.
         i64* tv = (i64*)value;
@@ -3000,6 +3183,7 @@ struct MacUring {
     i64 cq_off;         // byte offset of the CQ header in `ring`
     bool ring_mapped;   // the caller owns the mapping once it maps it
     bool sqes_mapped;
+    bool in_chain;      // the next SQE continues a rejected linked chain
 }
 
 /// Emulated ring table.
@@ -3117,6 +3301,7 @@ i64 sys_io_uring_setup(i64 entries, i64 params) {
             u.cq_off = cq_off;
             u.ring_mapped = false;
             u.sqes_mapped = false;
+            u.in_chain = false;
             __atomic_fetch_add_i64(&g_mac_uring_live, 1, ATOMIC_ACQ_REL);
             __atomic_store_i64(&u.key, fd + 1, ATOMIC_RELEASE);
             break;
@@ -3404,8 +3589,8 @@ i64 sys_io_uring_enter6(i64 fd, i64 to_submit, i64 min_complete, i64 flags, i64 
     i64 submitted = 0;
     // Linked SQEs (IOSQE_IO_LINK / IOSQE_IO_HARDLINK) are not supported: the
     // SQE carrying the link fails with EINVAL and the rest of its chain with
-    // ECANCELED, so no member runs after a prerequisite that never ran.
-    bool in_chain = false;
+    // ECANCELED, so no member runs after a prerequisite that never ran. The
+    // chain state outlives this call: a full CQ can stop submission mid-chain.
     while (submitted < to_submit && head != tail) {
         // Room for every in-flight completion (NODROP).
         if (mac_uring_cq_ready(u) + u.pending_count >= u.cq_entries) {
@@ -3414,10 +3599,10 @@ i64 sys_io_uring_enter6(i64 fd, i64 to_submit, i64 min_complete, i64 flags, i64 
         u32 index = array[head & sqh[2]];
         if ((i64)index >= u.sq_entries) {
             sqh[5] = sqh[5] + (u32)1; // dropped: invalid index
-        } else if (in_chain || (u.sqes[(i64)index * 64 + 1] & URING_SQE_LINK_FLAGS) != (u8)0) {
+        } else if (u.in_chain || (u.sqes[(i64)index * 64 + 1] & URING_SQE_LINK_FLAGS) != (u8)0) {
             u8* sqe = u.sqes + (i64)index * 64;
-            mac_uring_post(u, *(u64*)(sqe + 32), in_chain ? (i64)-125 : (i64)-22);
-            in_chain = (sqe[1] & URING_SQE_LINK_FLAGS) != (u8)0;
+            mac_uring_post(u, *(u64*)(sqe + 32), u.in_chain ? (i64)-125 : (i64)-22);
+            u.in_chain = (sqe[1] & URING_SQE_LINK_FLAGS) != (u8)0;
         } else {
             u8* sqe = u.sqes + (i64)index * 64;
             i64 res = mac_uring_run(sqe, false);
