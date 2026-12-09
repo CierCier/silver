@@ -541,6 +541,23 @@ void collect_workspace_check_options(Vec<String>* arguments, CfgSet* cfg, Vec<St
     }
 }
 
+/// The `--target` value among `arguments`, or an empty string when absent,
+/// so frontend checks validate sanitizer flags against the chosen target.
+String cli_target_triple(Vec<String>* arguments) {
+    i64 i = 1;
+    while (i < arguments.len()) {
+        String* argument = arguments.get_ptr(i);
+        if (argument.equals("--target") && i + 1 < arguments.len()) {
+            return String.from_str(arguments.get_ptr(i + 1).to_str());
+        }
+        if (argument.starts_with("--target=")) {
+            return argument.strip_prefix("--target=");
+        }
+        i += 1;
+    }
+    return String.new();
+}
+
 /// Runs `agc check` over every target of a workspace plan.
 i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches* cli) {
     SanitizerConfig sanitizer = sanitizer_config_none();
@@ -552,8 +569,11 @@ i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches*
         san_err.drop();
         return 2;
     }
-    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(arguments),
-            cli.has("leak-check"), &san_err)) {
+    String check_target = cli_target_triple(arguments);
+    bool sanitizer_ok = sanitizer_validate_build(&sanitizer, check_target.to_str(),
+        native_static_link_requested(arguments), cli.has("leak-check"), &san_err);
+    check_target.drop();
+    if (!sanitizer_ok) {
         STDERR.write_str("agc: error: ");
         STDERR.write_str(san_err.to_str());
         STDERR.write_str("\n");
@@ -1165,8 +1185,11 @@ i32 run_frontend() {
         san_err.drop();
         return 2;
     }
-    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(&arguments),
-            cli.has("leak-check"), &san_err)) {
+    String check_target = cli_target_triple(&arguments);
+    bool sanitizer_ok = sanitizer_validate_build(&sanitizer, check_target.to_str(),
+        native_static_link_requested(&arguments), cli.has("leak-check"), &san_err);
+    check_target.drop();
+    if (!sanitizer_ok) {
         STDERR.write_str("agc: error: ");
         STDERR.write_str(san_err.to_str());
         STDERR.write_str("\n");
