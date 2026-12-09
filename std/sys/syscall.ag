@@ -103,8 +103,14 @@ i64 darwin_syscall_result(i64 r) {
 /// True for the syscalls that return two values (pipe's two descriptors,
 /// fork's pid and child flag in x1), which these one-result wrappers would
 /// truncate: closing pipe's one visible descriptor would leak the other.
-/// Callers use `sys_pipe` / `sys_fork`, which go through libSystem.
+/// Callers use `sys_pipe` / `sys_fork`, which go through libSystem. XNU
+/// dispatches on the low 16 bits of x16 (a negative value is a Mach trap),
+/// so any number outside 1..0xFFFF is refused too rather than aliasing one
+/// of these; 0 is the indirect `syscall`, which takes its number from x0.
 bool darwin_two_result(i64 num) {
+    if (num <= 0 || num > 0xFFFF) {
+        return true;
+    }
     return num == (i64)SYSCALL.PIPE || num == (i64)SYSCALL.FORK || num == (i64)SYSCALL.VFORK;
 }
 

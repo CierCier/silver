@@ -541,11 +541,23 @@ i64 sys_mremap(i64 old_addr, i64 old_size, i64 new_size, i64 flags, i64 new_addr
     }
     if ((prot & PROT_READ) == 0) {
         // Readable only for the copy; the old pages go away below.
-        mac_mprotect(old_addr, mapped, (i32)PROT_READ);
+        i64 readable = mac_ret((i64)mac_mprotect(old_addr, mapped, (i32)PROT_READ));
+        if (readable < 0) {
+            sys_munmap(fresh, new_size);
+            return readable;
+        }
     }
     @memcpy((u8*)fresh, (u8*)old_addr, old_size);
     if (prot != (PROT_READ | PROT_WRITE)) {
-        mac_mprotect(fresh, new_size, (i32)prot);
+        i64 applied = mac_ret((i64)mac_mprotect(fresh, new_size, (i32)prot));
+        if (applied < 0) {
+            // Leave the source as the caller had it.
+            sys_munmap(fresh, new_size);
+            if ((prot & PROT_READ) == 0) {
+                mac_mprotect(old_addr, mapped, (i32)prot);
+            }
+            return applied;
+        }
     }
     sys_munmap(old_addr, mapped);
     return fresh;
@@ -879,6 +891,9 @@ i64 sys_dup2(i64 old_fd, i64 new_fd) {
     // One step under the eventfd lock: the dup2, dropping the replaced
     // eventfd entry once the dup2 has replaced it (a failed dup2 leaves
     // `new_fd` as it was), and recording the duplicate.
+    if (new_fd < 0) {
+        return -9; // EBADF, before any capacity check
+    }
     mac_eventfd_lock();
     MacEventFd* replaced = old_fd == new_fd ? (MacEventFd*)0 : mac_eventfd_find(new_fd);
     if (old_fd != new_fd && replaced == (MacEventFd*)0 && mac_eventfd_find(old_fd) != (MacEventFd*)0
@@ -1210,12 +1225,8 @@ void mac_signal_trampoline(i32 sig, u8* info, u8* ctx) {
 /// With signals blocked, a handler that calls sigaction cannot interrupt the
 /// holder and spin forever. Returns the mask to restore on unlock.
 u32 mac_sigaction_lock() {
-    u32 all = (u32)0xFFFFFFFF;
-    u32 saved = (u32)0;
-    mac_pthread_sigmask(MAC_SIG_SETMASK, &all, &saved);
-    while (!__atomic_cmpxchg_i64(&g_mac_sigaction_lock, 0, 1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
-        mac_sched_yield();
-    }
+    u32 saved = mac_block_signals();
+    mac_sigaction_spin();
     return saved;
 }
 
@@ -1223,6 +1234,21 @@ u32 mac_sigaction_lock() {
 void mac_sigaction_unlock(u32 saved) {
     __atomic_store_i64(&g_mac_sigaction_lock, 0, ATOMIC_RELEASE);
     mac_pthread_sigmask(MAC_SIG_SETMASK, &saved, (u32*)0);
+}
+
+/// Blocks every signal on this thread and returns the previous mask.
+u32 mac_block_signals() {
+    u32 all = (u32)0xFFFFFFFF;
+    u32 saved = (u32)0;
+    mac_pthread_sigmask(MAC_SIG_SETMASK, &all, &saved);
+    return saved;
+}
+
+/// Takes `g_mac_sigaction_lock`; signals must already be blocked.
+void mac_sigaction_spin() {
+    while (!__atomic_cmpxchg_i64(&g_mac_sigaction_lock, 0, 1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
+        mac_sched_yield();
+    }
 }
 
 /// Seam: rt_sigaction(2) with the Linux kernel `struct sigaction` (handler
@@ -1314,20 +1340,26 @@ i64 sys_fork() {
     // Shutting the close-on-exec gate keeps every half-made descriptor out
     // of the child, and holding the eventfd lock gives it a consistent table
     // and a lock no vanished thread holds; the sigaction lock likewise keeps
-    // the child's handler table in step with its actions. Both sides
-    // release all three.
+    // the child's handler table in step with its actions. Signals stay
+    // blocked from before the first lock until all three are released, so
+    // no handler runs while this thread holds one. The accept lock is not
+    // held across fork (an accept may wait under it); the child, which has
+    // only this thread, clears it instead.
+    u32 saved_mask = mac_block_signals();
     while (!__atomic_cmpxchg_i64(&g_mac_cloexec_gate, 0, -1, ATOMIC_ACQUIRE, ATOMIC_RELAXED)) {
         mac_sched_yield();
     }
     mac_eventfd_lock();
-    u32 saved_mask = mac_sigaction_lock();
+    mac_sigaction_spin();
     i64 r = mac_ret((i64)mac_fork());
-    mac_sigaction_unlock(saved_mask);
-    mac_eventfd_unlock();
-    __atomic_store_i64(&g_mac_cloexec_gate, 0, ATOMIC_RELEASE);
     if (r == 0) {
         __atomic_store_i64(&g_mac_spawned_threads, 0, ATOMIC_RELEASE);
+        __atomic_store_i64(&g_mac_accept_lock, 0, ATOMIC_RELEASE);
     }
+    __atomic_store_i64(&g_mac_sigaction_lock, 0, ATOMIC_RELEASE);
+    mac_eventfd_unlock();
+    __atomic_store_i64(&g_mac_cloexec_gate, 0, ATOMIC_RELEASE);
+    mac_pthread_sigmask(MAC_SIG_SETMASK, &saved_mask, (u32*)0);
     return r;
 }
 
@@ -1578,6 +1610,7 @@ const i32 MAC_SOL_SOCKET = 0xFFFF;
 const i32 MAC_SO_NOSIGPIPE = 0x1022;
 /// Darwin `SO_ERROR`, `SO_RCVTIMEO`, and `SO_SNDTIMEO`.
 const i32 MAC_SO_ERROR = 0x1007;
+const i32 MAC_SO_TYPE = 0x1008;
 const i32 MAC_SO_RCVTIMEO = 0x1006;
 const i32 MAC_SO_SNDTIMEO = 0x1005;
 /// Largest Darwin `sockaddr_un` (Linux's is 110 bytes; Darwin's path is
@@ -1757,6 +1790,15 @@ i64 sys_accept4(i64 fd, i64 addr, i64 len_ptr, i64 flags) {
         return status;
     }
     bool blocking = (status & (i64)MAC_O_NONBLOCK) == 0;
+    if (blocking) {
+        // Waiting for readiness on a non-socket would hide ENOTSOCK.
+        i32 sock_type = 0;
+        u32 type_len = 4;
+        i64 is_socket = mac_ret((i64)mac_getsockopt((i32)fd, MAC_SOL_SOCKET, MAC_SO_TYPE, (u8*)&sock_type, &type_len));
+        if (is_socket < 0) {
+            return is_socket;
+        }
+    }
     i64 conn = 0;
     while (true) {
         if (blocking) {
@@ -2283,6 +2325,11 @@ void mac_termios_to_linux(u8* mac, u8* lin) {
     lw[0] = (u32)mac_map_flags(mq[0], &g_mac_iflag_map[0], 14, false);
     lw[1] = (u32)mac_map_flags(mq[1], &g_mac_oflag_map[0], 5, false);
     lw[2] = (u32)mac_map_flags(mq[2], &g_mac_cflag_map[0], 9, false);
+    if ((mq[2] & MAC_CRTSCTS) != (u64)0) {
+        // Either Darwin flow-control bit reads as Linux CRTSCTS, so clearing
+        // it disables one-sided flow control too.
+        lw[2] = lw[2] | (u32)LINUX_CRTSCTS;
+    }
     lw[3] = (u32)mac_map_flags(mq[3], &g_mac_lflag_map[0], 14, false);
     i64 i = 0;
     while (i < LINUX_NCCS_USED) {
@@ -2313,10 +2360,10 @@ void mac_termios_from_linux(u8* lin, u8* mac) {
         | mac_map_flags((u64)lw[2], &g_mac_cflag_map[0], 9, true);
     mq[3] = (mq[3] & ~mac_map_mask(&g_mac_lflag_map[0], 14))
         | mac_map_flags((u64)lw[3], &g_mac_lflag_map[0], 14, true);
-    // Linux CRTSCTS stands for both Darwin bits, so a terminal with only
-    // one set reads back without it. When the caller leaves CRTSCTS as it
-    // read it, keep the Darwin pair as it was, one-sided setting included.
-    bool current_crtscts = (current_cflag & MAC_CRTSCTS) == MAC_CRTSCTS;
+    // Linux CRTSCTS stands for both Darwin bits and reads as set when either
+    // is. When the caller leaves CRTSCTS as it read it, keep the Darwin pair
+    // as it was, one-sided setting included; clearing it clears both.
+    bool current_crtscts = (current_cflag & MAC_CRTSCTS) != (u64)0;
     bool wanted_crtscts = ((u64)lw[2] & LINUX_CRTSCTS) != (u64)0;
     if (wanted_crtscts == current_crtscts) {
         mq[2] = (mq[2] & ~MAC_CRTSCTS) | (current_cflag & MAC_CRTSCTS);
@@ -2662,7 +2709,7 @@ i64 sys_epoll_ctl(i64 epfd, i64 op, i64 fd, i64 event) {
     u8 results[64];
     if (op == LINUX_EPOLL_CTL_DEL) {
         mac_kevent_set(&changes[0], fd, MAC_EVFILT_READ, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
-        mac_kevent_set(&changes[32], mac_epoll_write_ident(fd), MAC_EVFILT_WRITE, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
+        mac_kevent_set(&changes[32], mac_epoll_write_ident(fd, false), MAC_EVFILT_WRITE, MAC_EV_DELETE | MAC_EV_RECEIPT, (u64)0);
         i64 n = mac_ret((i64)mac_kevent((i32)epfd, &changes[0], 2, &results[0], 2, (i64*)0));
         if (n < 0) {
             return n;
@@ -2700,7 +2747,11 @@ i64 sys_epoll_ctl(i64 epfd, i64 op, i64 fd, i64 event) {
     u16 read_flags = want_read ? (MAC_EV_ADD | MAC_EV_ENABLE | extra) : MAC_EV_DELETE;
     u16 write_flags = want_write ? (MAC_EV_ADD | MAC_EV_ENABLE | extra) : MAC_EV_DELETE;
     mac_kevent_set(&changes[0], fd, MAC_EVFILT_READ, read_flags | MAC_EV_RECEIPT, data);
-    mac_kevent_set(&changes[32], mac_epoll_write_ident(fd), MAC_EVFILT_WRITE, write_flags | MAC_EV_RECEIPT, data);
+    i64 write_ident = mac_epoll_write_ident(fd, want_write);
+    if (write_ident < 0) {
+        return write_ident;
+    }
+    mac_kevent_set(&changes[32], write_ident, MAC_EVFILT_WRITE, write_flags | MAC_EV_RECEIPT, data);
     i64 n = mac_ret((i64)mac_kevent((i32)epfd, &changes[0], 2, &results[0], 2, (i64*)0));
     if (n < 0) {
         return n;
@@ -2756,7 +2807,7 @@ i64 sys_epoll_wait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms) {
             u8 change[32];
             u8 result[32];
             i16 other = filter == MAC_EVFILT_READ ? MAC_EVFILT_WRITE : MAC_EVFILT_READ;
-            i64 other_ident = other == MAC_EVFILT_WRITE ? mac_epoll_write_ident(fd) : fd;
+            i64 other_ident = other == MAC_EVFILT_WRITE ? mac_epoll_write_ident(fd, false) : fd;
             mac_kevent_set(&change[0], other_ident, other, MAC_EV_DISABLE | MAC_EV_RECEIPT, (u64)0);
             mac_kevent((i32)epfd, &change[0], 1, &result[0], 1, (i64*)0);
         }
@@ -2812,18 +2863,36 @@ i64 sys_epoll_pwait(i64 epfd, i64 events, i64 maxevents, i64 timeout_ms, i64 sig
     return sys_epoll_wait(epfd, events, maxevents, timeout_ms);
 }
 
-/// The descriptor whose EVFILT_WRITE reports `fd`'s write readiness. For
-/// an eventfd that is its pipe's write end: the read end never reports
-/// writable, while the write end has room whenever the counter does (the
-/// pipe holds at most a wake byte). A counter at its maximum still reads
-/// as writable there; poll(2) reports it exactly.
-i64 mac_epoll_write_ident(i64 fd) {
+/// The descriptor whose EVFILT_WRITE reports `fd`'s write readiness, or
+/// -errno. For an eventfd that is this descriptor's own duplicate of its
+/// pipe's write end: the read end never reports writable, while the write
+/// end has room whenever the counter does (the pipe holds at most a wake
+/// byte). A counter at its maximum still reads as writable there; poll(2)
+/// reports it exactly. Each eventfd descriptor gets its own duplicate, so
+/// duplicated eventfds keep separate epoll interests as on Linux; `create`
+/// makes it on first use, otherwise an eventfd without one yields `fd`,
+/// which has no write filter.
+i64 mac_epoll_write_ident(i64 fd, bool create) {
+    if (__atomic_load_i64(&g_mac_eventfd_live, ATOMIC_ACQUIRE) == 0) {
+        return fd;
+    }
+    mac_eventfd_lock();
     MacEventFd* e = mac_eventfd_find(fd);
-    return e == (MacEventFd*)0 ? fd : e.state.write_fd;
+    i64 ident = fd;
+    if (e != (MacEventFd*)0) {
+        if (e.write_ident < 0 && create) {
+            e.write_ident = mac_ret((i64)mac_fcntl((i32)e.state.write_fd, MAC_F_DUPFD_CLOEXEC, (i32)0));
+        }
+        if (e.write_ident >= 0 || create) {
+            ident = e.write_ident;
+        }
+    }
+    mac_eventfd_unlock();
+    return ident;
 }
 
 /// The epoll fd a kevent's `ident` stands for: an eventfd for a write event
-/// on its pipe's write end, otherwise `ident` itself.
+/// on its write-end duplicate, otherwise `ident` itself.
 i64 mac_epoll_event_fd(i64 ident, i16 filter) {
     if (filter != MAC_EVFILT_WRITE || __atomic_load_i64(&g_mac_eventfd_live, ATOMIC_ACQUIRE) == 0) {
         return ident;
@@ -2833,7 +2902,7 @@ i64 mac_epoll_event_fd(i64 ident, i16 filter) {
     i64 i = 0;
     while (i < MAC_EVENTFD_MAX) {
         MacEventFd* e = &g_mac_eventfds[i];
-        if (__atomic_load_i64(&e.key, ATOMIC_ACQUIRE) > 0 && e.state.write_fd == ident) {
+        if (__atomic_load_i64(&e.key, ATOMIC_ACQUIRE) > 0 && e.write_ident == ident) {
             fd = e.fd;
             break;
         }
@@ -2886,11 +2955,13 @@ struct MacEventState {
 
 /// One eventfd descriptor: its slot key (fd + 1; 0 = free, -1 = being
 /// filled, so descriptor 0 can be an eventfd), the descriptor (a read end of
-/// the pipe), and the shared state.
+/// the pipe), the shared state, and its own duplicate of the write end that
+/// identifies its epoll write interest (-1 until first registered).
 struct MacEventFd {
     i64 key;
     i64 fd;
     MacEventState* state;
+    i64 write_ident;
 }
 
 /// Emulated eventfd descriptor table.
@@ -2937,6 +3008,7 @@ bool mac_eventfd_add_locked(i64 fd, MacEventState* state) {
             MacEventFd* e = &g_mac_eventfds[i];
             e.fd = fd;
             e.state = state;
+            e.write_ident = -1;
             __atomic_fetch_add_i64(&g_mac_eventfd_live, 1, ATOMIC_ACQ_REL);
             __atomic_store_i64(&e.key, fd + 1, ATOMIC_RELEASE);
             return true;
@@ -3093,6 +3165,10 @@ i64 mac_eventfd_write(MacEventFd* e, i64 buf, i64 len) {
 /// exactly one of several closing duplicates sees itself as the last.
 void mac_eventfd_forget_locked(MacEventFd* e) {
     MacEventState* state = e.state;
+    if (e.write_ident >= 0) {
+        // Closing it also drops this descriptor's epoll write interests.
+        mac_close((i32)e.write_ident);
+    }
     __atomic_store_i64(&e.key, 0, ATOMIC_RELEASE);
     __atomic_fetch_sub_i64(&g_mac_eventfd_live, 1, ATOMIC_ACQ_REL);
     i64 i = 0;
