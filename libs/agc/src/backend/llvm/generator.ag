@@ -233,7 +233,7 @@ Vec<LLVMOpaqueType*> llvm_param_types(LlvmContext* ctx, TypeTable* types,
         }
         if (param_type_id == TYPE_UNKNOWN) {
             ctx.note_unresolved("parameter-type", param.name);
-            param_type_id = TYPE_I64;
+            param_type_id = TYPE_I8;
         } else if (!binding_is_variadic_parameter(param) && !exact_function_type
             && (param.declared_type.kind == ProjectionTypeKind.Pointer
                 || param.declared_type.kind == ProjectionTypeKind.Reference || param_type_id == TYPE_VOID)) {
@@ -693,7 +693,8 @@ void llvm_drain_mono_queue(LlvmContext* ctx, TypeTable* types, Interner* names, 
             : mono_find_method_template(ctx.root, types, base, method, receiver_depth,
                                         &receiver_arg_ids, &template, &param_ids,
                                         args_count > receiver_args_count ? (i64)value_arg_count : (i64)-1,
-                                        is_static_method, (AstPool*)0, 0, template_name);
+                                        is_static_method, (AstPool*)0, 0, template_name,
+                                        ctx.symbols);
         if (found && !is_free_function && item_method_is_generic(template.name_node)) {
             while (param_ids.len() < (i64)receiver_args_count) { param_ids.push(0); }
             Vec<u32> method_params = Vec<u32>.new();
@@ -1534,8 +1535,8 @@ impl LlvmGenerator {
                  u32 source_file_id, Vec<u32>* owned_source_ids,
                  Vec<u32>* standalone_source_ids) {
         LlvmContext ctx = LlvmContext.new(self.ctx, self.target_data, self.module, self.builder,
-                                          types, names, pool, tree.root, source_paths, debug_mode,
-                                          &symbols.init_owner_plans);
+                                          types, names, symbols, pool, tree.root, source_paths,
+                                          debug_mode, &symbols.init_owner_plans);
         ctx.ownership_diagnostics = &self.ownership_diagnostics;
         ctx.target_arch = self.target_arch;
         ctx.c_struct_abi = self.c_struct_abi;
@@ -2002,7 +2003,12 @@ impl LlvmGenerator {
                     u32 g_type_id = type_id_from_declarator(types,
                         g_text.to_str(), ext);
                     g_text.drop();
-                    if (g_type_id == TYPE_UNKNOWN) { g_type_id = TYPE_I64; }
+                    if (g_type_id == TYPE_UNKNOWN) {
+                        // A global with no declared type is a checker bug, not an i64 (#179).
+                        ctx.note_unresolved("global-type", g_name);
+                        item = item.next_sibling;
+                        continue;
+                    }
                     LLVMOpaqueType* g_llvm_type = llvm_lower_type(self.ctx, types, g_type_id);
 
                     u32 global_file_id = (u32)item.span.file;

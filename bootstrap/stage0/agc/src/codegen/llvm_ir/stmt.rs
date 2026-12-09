@@ -492,7 +492,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_store(i_ptr, start_val)
                     .map_err(|e| CodegenError::new(format!("failed to init loop var: {e}")))?;
 
-                let ast_ty = self.infer_ast_type_from_value(&start_val, span);
+                let ast_ty = self.require_expr_type(left)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),
@@ -624,9 +624,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 let iterable_llvm_ty = iterable_val.get_type();
-                let iterable_ast_ty = self
-                    .resolve_receiver_type(iterable)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&iterable_val, span));
+                let iterable_ast_ty = self.require_expr_type(iterable)?;
                 let iterable_is_indirect = matches!(
                     iterable_ast_ty.kind.as_ref(),
                     ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
@@ -930,7 +928,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let inferred_ty = if let Some(annotation) = &let_stmt.type_annotation {
                         annotation.clone()
                     } else {
-                        self.infer_ast_type_from_value(&init_value, span)
+                        self.require_expr_type(init_expr)?
                     };
                     (storage_ty, init_value, inferred_ty)
                 } else {
@@ -1016,11 +1014,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let tuple_val = self.emit_expression_value(init_expr)?;
                 self.transfer_owner_value(init_expr)?;
+                let recorded_tuple = init_expr.ty.get();
                 self.emit_tuple_destructuring(
                     function,
                     sub_patterns,
                     tuple_val,
-                    let_stmt.type_annotation.as_ref(),
+                    let_stmt.type_annotation.as_ref().or(recorded_tuple.as_ref()),
                     let_stmt.is_mutable,
                     let_stmt.is_volatile,
                     span,
@@ -1195,11 +1194,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(annot) = elem_annotation {
                 elem_val = self.cast_value_to_ast_type(elem_val, annot, &sub_pat.span)?;
             }
-            let elem_ast_type = if let Some(annot) = elem_annotation {
-                annot.clone()
-            } else {
-                self.infer_ast_type_from_value(&elem_val, &sub_pat.span)
-            };
+            let elem_ast_type = elem_annotation.cloned().ok_or_else(|| {
+                CodegenError::with_span(
+                    "internal compiler error: tuple element has no resolved type",
+                    sub_pat.span,
+                )
+            })?;
 
             match &sub_pat.kind {
                 ast::PatternKind::Identifier(ident) => {
@@ -1256,51 +1256,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn infer_ast_type_from_value(
-        &self,
-        value: &BasicValueEnum<'ctx>,
-        span: &Span,
-    ) -> ast::Type {
-        let kind = match value {
-            BasicValueEnum::IntValue(int_value) => match int_value.get_type().get_bit_width() {
-                1 => ast::TypeKind::Primitive(ast::PrimitiveType::Bool),
-                8 => ast::TypeKind::Primitive(ast::PrimitiveType::I8),
-                16 => ast::TypeKind::Primitive(ast::PrimitiveType::I16),
-                32 => ast::TypeKind::Primitive(ast::PrimitiveType::I32),
-                64 => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-                128 => ast::TypeKind::Primitive(ast::PrimitiveType::I128),
-                _ => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-            },
-            BasicValueEnum::FloatValue(_) => ast::TypeKind::Primitive(ast::PrimitiveType::F64),
-            BasicValueEnum::PointerValue(_) => ast::TypeKind::Primitive(ast::PrimitiveType::Str),
-            BasicValueEnum::StructValue(sv) => {
-                if let Some(c_name) = sv.get_type().get_name() {
-                    let name_str = c_name.to_str().unwrap_or("");
-                    let clean = name_str.strip_prefix("struct.").unwrap_or(name_str);
-                    if !clean.is_empty() {
-                        ast::TypeKind::Named(ast::NamedType {
-                            path: vec![ast::Identifier {
-                                name: clean.to_string(),
-                                span: *span,
-                            }],
-                            generics: None,
-                        })
-                    } else {
-                        ast::TypeKind::Primitive(ast::PrimitiveType::I64)
-                    }
-                } else {
-                    ast::TypeKind::Primitive(ast::PrimitiveType::I64)
-                }
-            }
-            _ => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-        };
-
-        ast::Type {
-            kind: Box::new(kind),
-            span: *span,
-        }
     }
 
     pub(crate) fn emit_match_statement(
@@ -1778,9 +1733,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })?;
 
-                let inferred = self
-                    .resolve_argument_type(expression)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&scrutinee, &identifier.span));
+                let inferred = self.require_expr_type(expression)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         identifier.name.clone(),

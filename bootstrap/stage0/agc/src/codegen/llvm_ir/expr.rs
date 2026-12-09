@@ -73,9 +73,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok((value, Some((place.ptr, place.ty, place.state)), None));
         }
         let value = self.emit_expression_value(expression)?;
-        let scrutinee_ty = self
-            .resolve_argument_type(expression)
-            .unwrap_or_else(|| self.infer_ast_type_from_value(&value, &expression.span));
+        let scrutinee_ty = self.require_expr_type(expression)?;
         // A dereference reads storage its referent still owns.
         let dereference = matches!(
             expression.kind.as_ref(),
@@ -3970,9 +3968,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })?;
 
-                let inferred = self
-                    .resolve_argument_type(expression)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&scrutinee, &identifier.span));
+                let inferred = self.require_expr_type(expression)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         identifier.name.clone(),

@@ -38,10 +38,21 @@ impl Source for HolderSource {
     }
 }
 
+// A generic trait method called through a bound is instantiated with the
+// argument's type (#198). `echo(5)` is `echo<i32>` on `EchoBox`.
+trait Echo { U echo<U>(&self, U value); }
+struct EchoBox { i64 x; }
+impl Echo for EchoBox {
+    U echo<U>(&self, U value) { return value; }
+}
+i64 echo_through<T{Echo}>(&T value) { return value.echo(5); }
+
 i32 main() {
     HolderSource s = { .n = 3 };
     assert_eq_i64(3, s.get().value, "get returns the holder");
     assert_eq_i64(1, s.gated(), "impl<T> Gate for Holder<T> covers Holder<i64>");
     assert_eq_i64(2, s.accepts((i64)5), "i64 meets the method's own bound");
+    EchoBox box = { .x = 4 };
+    assert_eq_i64(5, echo_through(&box), "bound method echo<i32> returns the literal");
     return 0;
 }

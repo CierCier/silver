@@ -480,7 +480,7 @@ impl LambdaLowering {
                 bool value_receiver = typecheck_method_has_value_receiver(self.root,
                     &self.symbols.types, receiver_type, method, count + 1);
                 u32 parameter = typecheck_method_parameter_type_for_call(ast, self.root,
-                    &self.symbols.types, receiver_type, method, count + 1,
+                    &self.symbols.types, self.symbols, receiver_type, method, count + 1,
                     expression.inner1, false, 0, (bool*)0);
                 if (value_receiver) {
                     self.demand(ast, expression.inner0, LambdaCaptureMode.Owned, true, captures, occurrences);
@@ -490,7 +490,7 @@ impl LambdaLowering {
                 i64 argument = 0;
                 while (argument < count) {
                     parameter = typecheck_method_parameter_type_for_call(ast, self.root,
-                        &self.symbols.types, receiver_type, method, count + 1,
+                        &self.symbols.types, self.symbols, receiver_type, method, count + 1,
                         expression.inner1, false, argument + 1, (bool*)0);
                     if (parameter != TYPE_UNKNOWN) {
                         self.demand_parameter(ast, ast.args.get((i64)expression.inner1 + 1 + argument),

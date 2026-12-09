@@ -2252,17 +2252,27 @@ pub fn run(cli: Cli) {
                     for (kind, count) in semantic::type_audit::summary(&untyped) {
                         eprintln!("  {kind}: {count}");
                     }
-                    if std::env::var("SILVER_TYPE_AUDIT").as_deref() == Ok("spans") {
+                    let mode = std::env::var("SILVER_TYPE_AUDIT").unwrap_or_default();
+                    if mode == "spans" || mode == "error" {
                         for entry in &untyped {
                             eprintln!(
                                 "{}",
                                 diagnostics::render(
                                     entry.span,
-                                    &format!("no resolved type for this {}", entry.kind),
-                                    diagnostics::Severity::Warning,
+                                    &format!(
+                                        "internal compiler error: no resolved type for this {}",
+                                        entry.kind
+                                    ),
+                                    diagnostics::Severity::Error,
                                 )
                             );
                         }
+                    }
+                    // `SILVER_TYPE_AUDIT=error` is the checker/codegen invariant
+                    // (#179): a concrete function body must not reach codegen
+                    // with an expression the checker left untyped.
+                    if mode == "error" && !untyped.is_empty() {
+                        std::process::exit(2);
                     }
                 }
 

@@ -1,0 +1,120 @@
+# Expression typing
+
+Type checking is the only place a Silver expression gets a type. Code
+generation reads that type. It does not infer one from an LLVM value, and it
+does not default an unknown type to `i64`.
+
+The judgment is the usual one. Under a context Γ of locals, parameters and
+the expected type (when the expression is checked against one):
+
+```
+Γ ⊢ e : τ
+```
+
+τ is stored on the expression before codegen runs.
+
+- Stage0 stores it in the expression's type slot (`Expression.ty`). The slot
+  travels with the node, including clones, so a monomorphized copy starts
+  from the generic body's type. Substitution then replaces type parameters
+  in that slot. A byte span is not a key: the same span occurs in imports,
+  macros and lowered sugar.
+- Stage1 stores it in `inferred_type` on the lowered expression. `0` and
+  `TYPE_UNKNOWN` both mean "not resolved".
+
+A program that has no τ for an expression is ill-typed, and the checker
+reports why. A resolved program that still has an expression with no τ at
+codegen is a compiler bug. Stage0 reports it as
+`internal compiler error: no resolved type for this expression` at the sites
+that used to guess from an LLVM value. Stage1 reports
+`native backend cannot resolve expression-type`. `SILVER_TYPE_AUDIT=error`
+makes stage0 refuse to codegen any non-generic function that still contains
+an untyped expression.
+
+## Checking and synthesis
+
+Checking is bidirectional.
+
+- Synthesis (`Γ ⊢ e ⇒ τ`) produces a type from the expression: a variable
+  lookup, a call's return type, a field, an operator.
+- Checking (`Γ ⊢ e ⇐ τ`) runs when the context already has a type: the
+  left-hand side of a declaration, a `return`, a call parameter, a match
+  arm beside a typed arm. A literal adopts τ when every value it can take
+  fits τ. The range check is `typecheck_literal_fits` in stage1 and
+  `integer_value_fits` in stage0.
+
+An integer literal with no expected type has a default: the narrowest of
+`i32`, `i64` and `i128` that holds it (else `u128`) in stage1, and `i128` in
+stage0, except where overload resolution looks at the natural width
+(`i32` / `i64` / `i128`). A literal is a constrained type, not a commitment
+to that default. The default is only what remains when nothing else fixes it.
+
+Generics use unification. A type parameter in a callee parameter is a
+pattern; the argument type binds it. Substitution applies that binding to
+the return type and to the recorded types of the instantiated body. A
+parameter no argument or expected type fixes is an error. Nothing is guessed.
+
+## Trait bounds
+
+A call on a type parameter is typed from the one bound that declares the
+method. The bound's signature is the judgment; the receiver is `Self`. The
+method's own type parameters (`U` in `U echo<U>(&self, U value)`) are
+unified with the argument types.
+
+The generic body does not name a concrete function. The method's own type
+parameters are unified with the argument types in both compilers, so
+`v.echo(5)` has type `i32`, not the unbound name `U`. When a call instantiates
+the body (`go<S>` for `go<T{Echo}>`), stage0 resolves the bound call against
+`S` and records a monomorphization request for that call site, including the
+method's own type arguments. Each call site is kept: two calls of
+`push_display<i64>` are the same instance and two rewrites. Codegen emits the
+instance and calls it. Dropping the request, or keeping only one call site,
+is what made `unknown method` a codegen error (#198).
+
+## Overloads
+
+Several functions or methods with one name are candidates. A candidate is
+kept only when:
+
+1. its arity accepts the arguments, and
+2. each argument's type can satisfy the parameter, and
+3. a literal argument fits the parameter (`300` does not fit `u8`).
+
+The surviving candidate with the best score is the call's meaning. No
+survivor is `no overload of method '…'` (or the free-function equivalent).
+Two survivors with the same score are ambiguous for free functions. Method
+resolution keeps the first of an equal score; a literal that rules one of
+them out is what makes `pick(u8)` / `pick(u16)` and `s.pick(300)` select
+`u16` (#220). The same score function runs in the checker and in the
+backend, and the backend holds the symbol table so a literal folds the same
+way in both.
+
+## Extern functions
+
+An `extern "C"` function is typed by its declaration, not by a Silver
+function type in the symbol table. The judgment is the signature as written:
+
+```
+Γ ⊢ f(e…) : τ        when extern "C" { τ f(π…); } and each e satisfies π
+```
+
+Arguments use the declared parameter types (a variadic tail keeps C's
+default promotions). The call expression's type is τ, from
+`item_c_extern_function_return_type_id`, and every use of the result is
+checked with the ordinary conversion rules. `bool b = putchar(65)` is a
+type mismatch because `putchar` returns `i32` (#219).
+
+## What codegen may do
+
+Codegen may lower τ to an LLVM type, substitute a type parameter that
+monomorphization has already bound, and read a local's declared type when
+the expression is a use of that local. It may not:
+
+- invent τ from the bit width or struct name of an LLVM value
+- turn a missing τ into `i64`
+- pick a method overload by taking the first one that has the right name
+
+Stage0 still has a structural walk for the shapes its lowering was written
+against (a literal's width, a reference versus a pointer). When that walk
+has no type, it reads the checker's slot. It does not invent a type from an
+LLVM value. Stage1's `llvm_expr_type` returns `inferred_type` as soon as
+substitution has made it concrete.

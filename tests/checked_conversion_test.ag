@@ -14,6 +14,12 @@ Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
 }
 
 struct Converter<T> { i32 unused; }
+// A literal argument rules out a method overload that cannot hold it (#220).
+struct Picker { i32 x; }
+impl Picker {
+    i64 pick(&self, u8 _value) { return 1; }
+    i64 pick(&self, u16 _value) { return 2; }
+}
 
 impl<T{TryFrom<i128>}> Converter<T> {
     Result<T, Error> convert(&self, i128 value) { return T.try_from(value); }
@@ -186,6 +192,8 @@ i32 main() {
     assert_eq_i64(240, (i64)low_mask, "~ flips the bits in the destination type");
     assert_eq_i64(1, pick((u8)200), "a u8 argument picks the u8 overload");
     assert_eq_i64(2, pick(300), "a literal past u8 picks the u16 overload");
+    Picker picker = { .x = 1 };
+    assert_eq_i64(2, picker.pick(300), "a literal past u8 picks the u16 method");
     assert_eq_i64(2, pick_rest(1, 300), "a variadic literal past u8 picks the u16 overload");
     bool past_i128 = high_byte > (u8)0;
     assert_eq_i64(2, pick_wide(past_i128 ? 170141183460469231731687303715884105728 : 1),

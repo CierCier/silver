@@ -915,7 +915,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn receiver_names_type(&mut self, receiver: &ast::Expression) -> bool {
         match receiver.kind.as_ref() {
             ast::ExpressionKind::TypeName(_) => true,
-            ast::ExpressionKind::Identifier(_) => self.resolve_receiver_type(receiver).is_none(),
+            // `Duration.from_nanos`: the checker records the type name itself.
+            // That is not a value. A value binding of the same name still wins.
+            ast::ExpressionKind::Identifier(identifier) => match self.lookup_value_type(&identifier.name) {
+                Some(_) => false,
+                None => match self.resolve_receiver_type(receiver) {
+                    Some(ty) => matches!(
+                        ty.kind.as_ref(),
+                        ast::TypeKind::Named(named)
+                            if named.path.last().is_some_and(|name| name.name == identifier.name)
+                    ),
+                    None => true,
+                },
+            },
             _ => false,
         }
     }

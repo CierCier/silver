@@ -1631,6 +1631,17 @@ fn instantiate_requests(
         .collect::<HashMap<_, _>>();
     let mut items = Vec::new();
     let mut function_rewrites = FunctionCallRewrites::default();
+    // A method request can be ordered before the function instance whose body
+    // contains the call. Replay the rewrites once every instance in this
+    // batch exists (#198).
+    struct MethodRewrite {
+        base: String,
+        method: String,
+        specialized: String,
+        args: Vec<Type>,
+        span: Span,
+    }
+    let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
     for request in ordered_requests {
         match request {
             MonomorphRequest::Function {
@@ -1797,8 +1808,16 @@ fn instantiate_requests(
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
                 if !is_unresolved_template_call {
+                    method_rewrites.push(MethodRewrite {
+                        base: base.clone(),
+                        method: method.name.name.clone(),
+                        specialized: concrete_method_name.clone(),
+                        args: owner_args.clone(),
+                        span: *call_span,
+                    });
                     rewrite_method_calls(
                         program,
+                        &mut items,
                         &base,
                         &method.name.name,
                         &concrete_method_name,
@@ -1837,6 +1856,19 @@ fn instantiate_requests(
                 });
             }
         }
+    }
+    // Instances created later in this batch were absent for the first rewrite.
+    for rewrite in &method_rewrites {
+        rewrite_method_calls(
+            program,
+            &mut items,
+            &rewrite.base,
+            &rewrite.method,
+            &rewrite.specialized,
+            &rewrite.args,
+            &rewrite.span,
+            &structs,
+        );
     }
     // One walk applies every function rewrite. Method rewrites above only
     // touch method calls, so running these after them is equivalent.
@@ -2361,6 +2393,7 @@ fn rewrite_expression_function_calls(
 
 fn rewrite_method_calls(
     program: &mut ast::Program,
+    pending: &mut [ast::Item],
     base: &str,
     method: &str,
     specialized_name: &str,
@@ -2370,21 +2403,19 @@ fn rewrite_method_calls(
 ) {
     let contains_call =
         |body: Span| body.file == span.file && body.start <= span.start && body.end >= span.end;
-    let matching_bodies: usize = program
-        .items
-        .iter()
-        .map(|item| match &item.kind {
-            ast::ItemKind::Function(function) => usize::from(contains_call(function.body.span)),
-            ast::ItemKind::Impl(implementation) => implementation
-                .items
-                .iter()
-                .filter(|member| {
-                    matches!(member, ast::ImplItemKind::Function(function) if contains_call(function.span))
-                })
-                .count(),
-            _ => 0,
-        })
-        .sum();
+    let count_item = |item: &ast::Item| match &item.kind {
+        ast::ItemKind::Function(function) => usize::from(contains_call(function.body.span)),
+        ast::ItemKind::Impl(implementation) => implementation
+            .items
+            .iter()
+            .filter(|member| {
+                matches!(member, ast::ImplItemKind::Function(function) if contains_call(function.span))
+            })
+            .count(),
+        _ => 0,
+    };
+    let matching_bodies: usize = program.items.iter().map(count_item).sum::<usize>()
+        + pending.iter().map(count_item).sum::<usize>();
     let rewrite = MethodCallRewrite {
         base,
         method,
@@ -2394,25 +2425,29 @@ fn rewrite_method_calls(
         structs,
         unique_call_site: matching_bodies == 1,
     };
-    for item in &mut program.items {
-        match &mut item.kind {
-            ast::ItemKind::Function(func) if contains_call(func.body.span) => {
-                let mut scope = rewrite.parameter_scope(&func.parameters, None);
-                rewrite.block(&mut func.body, &mut scope);
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                let owner = Type::from_ast(&impl_item.self_type);
-                for member in &mut impl_item.items {
-                    if let ast::ImplItemKind::Function(func) = member
-                        && contains_call(func.span)
-                    {
-                        let mut scope = rewrite.parameter_scope(&func.parameters, Some(&owner));
-                        rewrite.block(&mut func.body, &mut scope);
-                    }
+    let mut apply = |item: &mut ast::Item| match &mut item.kind {
+        ast::ItemKind::Function(func) if contains_call(func.body.span) => {
+            let mut scope = rewrite.parameter_scope(&func.parameters, None);
+            rewrite.block(&mut func.body, &mut scope);
+        }
+        ast::ItemKind::Impl(impl_item) => {
+            let owner = Type::from_ast(&impl_item.self_type);
+            for member in &mut impl_item.items {
+                if let ast::ImplItemKind::Function(func) = member
+                    && contains_call(func.span)
+                {
+                    let mut scope = rewrite.parameter_scope(&func.parameters, Some(&owner));
+                    rewrite.block(&mut func.body, &mut scope);
                 }
             }
-            _ => {}
         }
+        _ => {}
+    };
+    for item in &mut program.items {
+        apply(item);
+    }
+    for item in pending {
+        apply(item);
     }
 }
 

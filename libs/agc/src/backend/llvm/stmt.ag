@@ -271,7 +271,7 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         }
         if (type_id == TYPE_UNKNOWN) {
             ctx.note_unresolved("local-type", ctx.names.get(var_name_id));
-            type_id = TYPE_I64;
+            type_id = TYPE_I8;
         }
 
         type_id = ctx.types.resolve_subst(type_id);

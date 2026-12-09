@@ -259,6 +259,35 @@ void test_tier5_u8_slice_in_range_loop() {
     bytes.drop();
 }
 
+// Iterators over u8, i32 and i64 share one iterator layout. The element
+// width has to come from the checker's type, or a u8 is read as a wider
+// integer (#179, #172).
+void test_element_width_across_iterators() {
+    test_start("element width: u8, i32 and i64 iterators that share a layout");
+    Vec<u8> bytes = Vec<u8>.new();
+    bytes.push((u8)1);
+    bytes.push((u8)2);
+    bytes.push((u8)3);
+    Vec<i32> words = Vec<i32>.new();
+    words.push(10);
+    words.push(20);
+    Vec<i64> quads = Vec<i64>.new();
+    quads.push(100);
+    quads.push(200);
+    i64 byte_sum = 0;
+    for b in bytes.iter() { byte_sum += (i64)b; }
+    i64 word_sum = 0;
+    for w in words.iter() { word_sum += (i64)w; }
+    i64 quad_sum = 0;
+    for q in quads.iter() { quad_sum += q; }
+    assert_eq_i64(6, byte_sum, "u8 iterator yields 1 + 2 + 3");
+    assert_eq_i64(30, word_sum, "i32 iterator yields 10 + 20");
+    assert_eq_i64(300, quad_sum, "i64 iterator yields 100 + 200");
+    bytes.drop();
+    words.drop();
+    quads.drop();
+}
+
 void test_tier5_for_in_inside_if_inside_for_in() {
     test_start("tier5: for-in inside an if inside a for-in");
     Vec<i32> outer = Vec<i32>.new();
@@ -392,6 +421,7 @@ i32 main() {
     test_tier4_nested_and_boundaries();
     test_tier5_line_slice_bytes();
     test_tier5_u8_slice_in_range_loop();
+    test_element_width_across_iterators();
     test_tier5_for_in_inside_if_inside_for_in();
     test_tier6_std_iterators_for_in();
     return done();

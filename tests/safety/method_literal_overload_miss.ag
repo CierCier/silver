@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: no overload of method 'pick'
+//
+// With only `pick(u8)`, a literal 300 fits no overload (#220).
+struct S { i32 x; }
+impl S {
+    i32 pick(&self, u8 _value) { return 1; }
+}
+i32 main() {
+    S s = { .x = 1 };
+    return s.pick(300);
+}
