@@ -159,8 +159,21 @@ impl Pty {
             }
         }
 
+        // Build argv before forking: the child must not allocate, since
+        // another thread may hold the allocator lock at the fork.
+        i64 argc = args.len() + 2;
+        str* argv = (str*)alloc<str>(argc);
+        argv[0] = prog;
+        for (i64 i = 0; i < args.len(); i = i + 1) {
+            String* a = args.get_ptr(i);
+            argv[i + 1] = a.to_str();
+        }
+        argv[argc - 1] = (str)0;
+        str* envp = (str*)silver_envp();
+
         i64 pid = sys_fork();
         if (pid < 0) {
+            free(argv);
             sys_close((i64)slave);
             p.drop();
             return Err(-pid, "fork failed");
@@ -188,19 +201,11 @@ impl Pty {
             if (master > 2) {
                 sys_close((i64)master);
             }
-            i64 argc = args.len() + 2;
-            str* argv = (str*)alloc<str>(argc);
-            argv[0] = prog;
-            for (i64 i = 0; i < args.len(); i = i + 1) {
-                String* a = args.get_ptr(i);
-                argv[i + 1] = a.to_str();
-            }
-            argv[argc - 1] = (str)0;
-            str* envp = (str*)silver_envp();
             sys_execve((i64)prog, (i64)&argv[0], (i64)envp);
             sys_exit(127);
         }
         // Parent: the slave belongs to the child now.
+        free(argv);
         sys_close((i64)slave);
         p.child_pid = pid;
         return Ok(move p);
