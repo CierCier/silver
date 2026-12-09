@@ -447,6 +447,57 @@ void test_epoll_write_alias() {
     sys_close((i64)fds[1]);
 }
 
+/// An eventfd registered for EPOLLOUT reports writable while its counter
+/// has room, and EPOLLIN joins it once a write lands.
+void test_epoll_eventfd_writable() {
+    Epoll ep = Epoll.new().unwrap();
+    EventFd efd = EventFd.new(0, true).unwrap();
+    @assert(ep.add(efd.fd, EPOLLIN | EPOLLOUT, 0x55));
+    EpollEvent events[2];
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x55);
+    @assert((events[0].events & EPOLLOUT) != 0);
+    @assert((events[0].events & EPOLLIN) == 0);
+    @assert(efd.notify(1));
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert((events[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
+    @assert(ep.delete(efd.fd));
+    efd.close();
+}
+
+/// With every eventfd slot taken, dup2 of an eventfd onto an ordinary
+/// descriptor fails with EMFILE and leaves that descriptor open.
+void test_eventfd_dup2_table_full() {
+    // The slot table is the macOS emulation's; the block prunes elsewhere.
+    if (@cfg(os.macos)) {
+        i64 made[64];
+        i64 count = 0;
+        while (count < 64) {
+            i64 fd = sys_eventfd2(0, O_NONBLOCK);
+            if (fd < 0) {
+                @assert(fd == -EMFILE);
+                break;
+            }
+            made[count] = fd;
+            count += 1;
+        }
+        @assert(count > 0);
+        if (count == 64) {
+            @assert(sys_eventfd2(0, O_NONBLOCK) == -EMFILE);
+        }
+        i32 fds[2];
+        @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+        @assert(sys_dup2(made[0], (i64)fds[1]) == -EMFILE);
+        u8 byte = (u8)7;
+        @assert(sys_write((i64)fds[1], (i64)&byte, 1) == 1); // still the pipe's write end
+        for (i64 i = 0; i < count; i = i + 1) {
+            sys_close(made[i]);
+        }
+        sys_close((i64)fds[0]);
+        sys_close((i64)fds[1]);
+    }
+}
+
 /// getsockname into a one-byte buffer copies the first byte of the Linux
 /// address (the family's low byte), touches nothing past it, and reports the
 /// full length.
@@ -498,6 +549,8 @@ i32 main() {
     test_eventfd_dup2_during_close();
     test_eventfd_flags_vectors_and_poll();
     test_epoll_write_alias();
+    test_epoll_eventfd_writable();
+    test_eventfd_dup2_table_full();
     test_short_sockaddr_buffer();
     test_eventfd_on_descriptor_zero();
     return 0;

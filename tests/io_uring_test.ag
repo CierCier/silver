@@ -388,6 +388,21 @@ void test_io_uring_immediate_completions() {
         assert_true(cqe.user_data == 0x32 && cqe.res == -125, "chain tail stays ECANCELED across submissions");
         small.cqe_seen(&cqe);
         small.close();
+
+        // RWF_* flags are not emulated: a write carrying RWF_APPEND fails
+        // instead of overwriting at its offset.
+        i32 wfds[2];
+        assert_true(sys_pipe2((i64)&wfds[0], 0) == 0, "pipe for the flagged write");
+        u8 byte = (u8)1;
+        IoUringSqe* flagged = ring.get_sqe();
+        ring.prep_write(flagged, wfds[1], (void*)&byte, 1, 0, 0x40);
+        flagged.rw_flags = (u32)0x10; // RWF_APPEND
+        assert_true(ring.submit_and_wait(1).is_ok(), "submit a write with RWF_APPEND");
+        assert_true(ring.peek_cqe(&cqe), "flagged write completed");
+        assert_true(cqe.user_data == 0x40 && cqe.res == -95, "RWF_APPEND is EOPNOTSUPP");
+        ring.cqe_seen(&cqe);
+        sys_close((i64)wfds[0]);
+        sys_close((i64)wfds[1]);
     }
     ring.close();
 }
