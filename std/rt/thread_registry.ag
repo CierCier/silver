@@ -88,7 +88,8 @@ void thread_lock_release() {
 /// Block on the child's done flag via futex wait. Each iteration re-reads
 /// the flag before sleeping, and the kernel atomically re-checks that
 /// `*uaddr == 0` when entering FUTEX_WAIT, so a wake that raced ahead of
-/// the wait returns -EAGAIN instead of stranding us.
+/// the wait returns at once instead of stranding us: -EAGAIN on Linux, 0
+/// on macOS, where the loop's recheck tells it from a real wake.
 private void thread_wait_done_futex(TaskRecord* rec) {
     while (true) {
         if (__atomic_load_i64(&rec.done, ATOMIC_ACQUIRE) == 1) {

@@ -142,6 +142,16 @@ i32 main() {
         u8* kept = (u8*)m.value();
         kept[20479] = (u8)7;
         assert_true(kept[20479] == (u8)7, "kept region writable");
+        if (@cfg(os.linux) || @cfg(os.macos)) {
+            // The shrink released the tail: a hinted mapping there lands
+            // exactly on the hint, which a still-mapped tail would refuse.
+            i64 tail = m.value() + 49152;
+            Result<i64, Error> reuse = try_mmap((void*)tail, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert_true(reuse.is_ok() && reuse.value() == tail, "shrink released the pages past the new end");
+            if (reuse.is_ok()) {
+                try_munmap((void*)reuse.value(), 16384);
+            }
+        }
         assert_true(try_munmap((void*)m.value(), 20480).is_ok(), "munmap of the shrunk mapping succeeds");
     }
 

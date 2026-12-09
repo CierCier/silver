@@ -143,7 +143,47 @@ i32 main() {
     if (@cfg(os.linux) || @cfg(os.macos)) {
         if (posix_process_checks() != 0) { return 1; }
     }
+    if (@cfg(os.macos)) {
+        signal_number_checks();
+    }
     return done();
+}
+
+if (@cfg(os.macos)) {
+import std.atomic;
+import std.sys.os;
+
+/// The signal number `record_signal` last received.
+i64 g_signal_seen;
+
+/// Test handler: records the delivered signal number.
+void record_signal(i32 sig) {
+    __atomic_store_i64(&g_signal_seen, (i64)sig, ATOMIC_RELEASE);
+}
+
+/// The macOS seam installs handlers behind a trampoline, so they receive
+/// Linux signal numbers (SIGUSR1 is 10 on Linux, 30 on Darwin) and read
+/// back as themselves.
+void signal_number_checks() {
+    test_start("signal handlers receive Linux numbers");
+    i64 act[4];
+    act[0] = (i64)record_signal;
+    act[1] = 0;
+    act[2] = 0;
+    act[3] = 0;
+    assert_eq_i64(0, sys_rt_sigaction(10, (i64)&act[0], 0, 8), "install a SIGUSR1 handler");
+    assert_eq_i64(0, sys_kill(sys_getpid(), 10), "raise SIGUSR1");
+    i64 spins = 0;
+    while (__atomic_load_i64(&g_signal_seen, ATOMIC_ACQUIRE) == 0 && spins < 1000000) {
+        thread_yield();
+        spins += 1;
+    }
+    assert_eq_i64(10, __atomic_load_i64(&g_signal_seen, ATOMIC_ACQUIRE), "handler receives SIGUSR1 as 10");
+    i64 old[4];
+    act[0] = 0; // SIG_DFL
+    assert_eq_i64(0, sys_rt_sigaction(10, (i64)&act[0], (i64)&old[0], 8), "restore SIGUSR1");
+    assert_true(old[0] == (i64)record_signal, "the old handler reads back as the caller's");
+}
 }
 
 if (@cfg(os.linux) || @cfg(os.macos)) {
