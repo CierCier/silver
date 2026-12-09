@@ -3682,6 +3682,13 @@ i64 typecheck_bind_method_type_arguments(AstPool* pool, TypeTable* types,
         }
         cursor = cursor.next_sibling;
     }
+    // Index and other signature queries ask for the declared return type
+    // with no argument pool (`typecheck_method_return_type`). A method type
+    // parameter list is not a reason to read that pool.
+    if (pool == (AstPool*)0) {
+        names.drop();
+        return 0;
+    }
     if (names.len() == 0 || args_start >= (u32)pool.args.len()) {
         names.drop();
         return 0;
