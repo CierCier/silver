@@ -495,7 +495,6 @@ pub(crate) fn link_exe_with_lld_link(
 /// found), and native libraries.
 fn add_darwin_link_inputs(
     link: &mut Command,
-    plan: &CompilePlan,
     object_paths: &[PathBuf],
     dependency_paths: &[PathBuf],
     native_libs: &[String],
@@ -503,9 +502,8 @@ fn add_darwin_link_inputs(
 ) {
     link.args(object_paths);
     link.args(dependency_paths);
-    if let Some(sysroot) = &plan.cli.sysroot {
-        link.arg("-isysroot").arg(sysroot);
-    }
+    // Silver's --sysroot names where std lives, not a macOS SDK: `cc` keeps
+    // its own SDK (SDKROOT overrides it), or libSystem would go missing.
     for dir in lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
         link.arg("-L").arg(&dir);
         // An absolute run path, so the program finds `@rpath/` dylibs from
@@ -556,7 +554,7 @@ pub(crate) fn link_exe_darwin(
     if plan.debug_info {
         link.arg("-g");
     }
-    add_darwin_link_inputs(&mut link, plan, object_paths, dependency_paths, native_libs, &plan.cli.lib_dirs);
+    add_darwin_link_inputs(&mut link, object_paths, dependency_paths, native_libs, &plan.cli.lib_dirs);
     run_tool(link, "Mach-O linker")
 }
 
@@ -776,7 +774,6 @@ pub(crate) fn link_shared_module(
         link.arg("-Wl,-undefined,dynamic_lookup");
         add_darwin_link_inputs(
             &mut link,
-            plan,
             &[object_path.to_path_buf()],
             dependency_paths,
             native_libs,
