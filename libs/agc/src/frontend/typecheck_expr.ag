@@ -2994,14 +2994,20 @@ bool typecheck_method_argument_score(AstPool* pool, TypeTable* types,
                                      i64* score) {
     u32 expected = types.resolve_subst(resolve_generic_member_type(
         types, root, receiver_type, expected_type));
+    // Copy the entry's fields: the calls below can intern new types, which
+    // grows the table and would leave a held `TypeEntry*` dangling.
     TypeEntry* expected_entry = types.get(expected);
+    TypeKind expected_kind = expected_entry.kind;
+    bool expected_is_mut = expected_entry.is_mut;
+    u32 expected_inner = expected_entry.inner;
+    i64 expected_count = expected_entry.count;
     AstExpr* argument = pool.get_expr(arg_id);
-    if (argument.kind == ExprKind.ArrayLit && expected_entry.kind == TypeKind.Tuple) {
-        if (expected_entry.count != (i64)argument.aux) { return false; }
+    if (argument.kind == ExprKind.ArrayLit && expected_kind == TypeKind.Tuple) {
+        if (expected_count != (i64)argument.aux) { return false; }
         i64 i = 0;
-        while (i < expected_entry.count) {
+        while (i < expected_count) {
             u32 element_id = pool.args.get((i64)argument.inner1 + 1 + i);
-            u32 element_type = types.type_args.get(expected_entry.inner + (u32)i);
+            u32 element_type = types.type_args.get(expected_inner + (u32)i);
             if (!typecheck_method_argument_score(pool, types, root, receiver_type,
                                                 element_id, element_type, score)) {
                 return false;
@@ -3021,8 +3027,8 @@ bool typecheck_method_argument_score(AstPool* pool, TypeTable* types,
         *score = *score + 1;
         return true;
     }
-    if (expected_entry.kind == TypeKind.Reference && !expected_entry.is_mut
-        && types_match(types, expected_entry.inner, actual)) {
+    if (expected_kind == TypeKind.Reference && !expected_is_mut
+        && types_match(types, expected_inner, actual)) {
         *score = *score + 1;
         return true;
     }

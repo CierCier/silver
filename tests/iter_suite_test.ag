@@ -156,11 +156,11 @@ i32 main() {
         // enumerate
         SliceIter<i64> enum_base = sl.iter();
         EnumerateIter<SliceIter<i64>, i64> enumerated = iter_enumerate<SliceIter<i64>, i64>(&enum_base);
-        Optional<Enumerated<i64>> first_enum = enumerated.next();
+        Optional<[i64, i64]> first_enum = enumerated.next();
         assert_true(first_enum.is_some(), "first_enum is some");
-        Enumerated<i64> enum_val = first_enum.unwrap();
-        assert_eq_i64(0, enum_val.index, "first enumerated index is 0");
-        assert_eq_i64(1, enum_val.value, "first enumerated value is 1");
+        [i64, i64] enum_val = first_enum.unwrap();
+        assert_eq_i64(0, enum_val[0], "first enumerated index is 0");
+        assert_eq_i64(1, enum_val[1], "first enumerated value is 1");
 
         // rev
         RevIter<i64> revved = iter_rev<i64>(sl.data, sl.len);
@@ -190,11 +190,11 @@ i32 main() {
         SliceIter<i64> it_z1 = a.iter();
         SliceIter<i64> it_z2 = b.iter();
         ZipIter<SliceIter<i64>, SliceIter<i64>, i64, i64> zipped = iter_zip<SliceIter<i64>, SliceIter<i64>, i64, i64>(&it_z1, &it_z2);
-        Optional<Zipped<i64, i64>> zpair = zipped.next();
+        Optional<[i64, i64]> zpair = zipped.next();
         assert_true(zpair.is_some(), "zipped pair is some");
-        Zipped<i64, i64> pair = zpair.unwrap();
-        assert_eq_i64(1, pair.a, "zipped first is 1");
-        assert_eq_i64(3, pair.b, "zipped second is 3");
+        [i64, i64] pair = zpair.unwrap();
+        assert_eq_i64(1, pair[0], "zipped first is 1");
+        assert_eq_i64(3, pair[1], "zipped second is 3");
 
         a.drop();
         b.drop();
@@ -326,8 +326,8 @@ i32 main() {
         SliceIter<i64> it_z1 = a.iter();
         SliceIter<i64> it_z2 = b.iter();
         ZipIter<SliceIter<i64>, SliceIter<i64>, i64, i64> zipped = iter_zip<SliceIter<i64>, SliceIter<i64>, i64, i64>(&it_z1, &it_z2);
-        Zipped<i64, i64> pair = zipped.next().unwrap();
-        assert_eq_i64(4, pair.a + pair.b, "zip beside user A and B pairs 1 with 3");
+        [i64, i64] pair = zipped.next().unwrap();
+        assert_eq_i64(4, pair[0] + pair[1], "zip beside user A and B pairs 1 with 3");
 
         SliceIter<i64> it_fold = b.iter();
         assert_eq_i64(107, iter_fold(&it_fold, (i64)100, add_pairs), "fold calls its parameter, not user f");

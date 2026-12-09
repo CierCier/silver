@@ -1980,7 +1980,9 @@ impl PRT_Parser {
         let mode: ast::IterAccessMode;
         let binding_token_idx: usize;
         // `for [a, b] in ...` binds each item to a hidden name and
-        // destructures it at the top of the body, as `let [a, b] = item;`.
+        // destructures it at the top of the body, as `let [a, b] = move item;`.
+        // The move hands the item's owned elements to the new bindings, so
+        // the hidden item is not dropped a second time at the end of the body.
         let mut destructure: Option<ast::Pattern> = None;
 
         if start + 1 < end && matches!(tokens[start + 1].kind, Token::LeftBracket) {
@@ -2089,7 +2091,11 @@ impl PRT_Parser {
                         pattern,
                         type_annotation: None,
                         initializer: Some(ast::Expression {
-                            kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
+                            kind: Box::new(ast::ExpressionKind::Move(Box::new(ast::Expression {
+                                kind: Box::new(ast::ExpressionKind::Identifier(binding.clone())),
+                                span: pattern_span,
+                                ty: Default::default(),
+                            }))),
                             span: pattern_span,
                             ty: Default::default(),
                         }),

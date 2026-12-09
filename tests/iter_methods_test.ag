@@ -144,15 +144,15 @@ i32 main() {
 
     // enumerate, zip, chain.
     i64 index_sum = 0;
-    for e in v.iter().enumerate() {
-        index_sum = index_sum + e.index * e.value;
+    for [i, x] in v.iter().enumerate() {
+        index_sum = index_sum + i * x;
     }
     assert_eq_i64(70, index_sum, "enumerate pairs index with value (0*1+1*2+...+5*6)");
 
     Vec<i64> w = numbers(3);
     i64 dot = 0;
-    for z in v.iter().zip(w.iter()) {
-        dot = dot + z.a * z.b;
+    for [x, y] in v.iter().zip(w.iter()) {
+        dot = dot + x * y;
     }
     assert_eq_i64(14, dot, "zip stops at the shorter side (1*1+2*2+3*3)");
     assert_eq_i64(27, v.iter().chain(w.iter()).sum(), "chain sums 21+6");
@@ -163,31 +163,34 @@ i32 main() {
     flags.push(false);
     flags.push(true);
     i64 flagged = 0;
-    for z in v.iter().zip(flags.iter()) {
-        if (z.b) { flagged = flagged + z.a; }
+    for [x, keep] in v.iter().zip(flags.iter()) {
+        if (keep) { flagged = flagged + x; }
     }
     assert_eq_i64(4, flagged, "zip of i64 and bool keeps 1 and 3");
     assert_eq_i64(3, v.iter().zip(flags.iter()).count(), "zip count stops at 3");
     i64 squares = 0;
     for z in flags.iter().zip(v.iter().map(square)) {
-        if (z.a) { squares = squares + z.b; }
+        if (z[0]) { squares = squares + z[1]; }
     }
     assert_eq_i64(10, squares, "zip of bool and a map adapter keeps 1 and 9");
     i64 triple = 0;
-    for t in v.iter().zip3(w.iter(), flags.iter()) {
-        if (t.c) { triple = triple + t.a * t.b; }
+    for [x, y, keep] in v.iter().zip3(w.iter(), flags.iter()) {
+        if (keep) { triple = triple + x * y; }
     }
     assert_eq_i64(10, triple, "zip3 keeps 1*1 and 3*3");
     i64 quad = 0;
-    for q in v.iter().zip4(w.iter().map(square), flags.iter(), v.iter().skip(3)) {
-        if (q.c) { quad = quad + q.a + q.b + q.d; }
+    for [x, sq, keep, tail] in v.iter().zip4(w.iter().map(square), flags.iter(), v.iter().skip(3)) {
+        if (keep) { quad = quad + x + sq + tail; }
     }
     assert_eq_i64(24, quad, "zip4 keeps (1+1+4) and (3+9+6)");
     i64 mapped = 0;
-    for z in v.iter().map(square).zip(flags.iter()) {
-        if (z.b) { mapped = mapped + z.a; }
+    for [sq, keep] in v.iter().map(square).zip(flags.iter()) {
+        if (keep) { mapped = mapped + sq; }
     }
     assert_eq_i64(10, mapped, "a for loop over an adapter's zip keeps 1 and 9");
+    // The tuples flow through further adapters like any other item.
+    assert_eq_i64(70, v.iter().enumerate().map((p) => p[0] * p[1]).sum(), "map over enumerate tuples");
+    assert_eq_i64(2, v.iter().enumerate().filter((&p) => p[0] % 2 == 0 && p[1] > 2).count(), "filter over enumerate tuples keeps [2, 3] and [4, 5]");
     flags.drop();
 
     // collect moves the elements into a new vector.
