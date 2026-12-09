@@ -8,6 +8,7 @@
 // References:
 // - System V AMD64 psABI (https://gitlab.com/x86-psABIs/x86-64-ABI)
 // - AAPCS64 (https://github.com/ARM-software/abi-aa/blob/main/aapcs64/aapcs64.rst)
+// - Apple arm64 (https://developer.apple.com/documentation/xcode/writing-arm64-code-for-apple-platforms)
 import vendor.llvm.llvm;
 import std.mem.vec;
 import backend.llvm.context;
@@ -262,14 +263,18 @@ LLVMOpaqueType* c_abi_hfa_base(LlvmContext* ctx, LLVMOpaqueType* ty, u64* count)
 ///    fit 8 bytes.
 /// 3. Larger structs pass as a pointer to a caller copy (not `byval`) and
 ///    return through `sret`, which AArch64 places in `x8`.
-CPass c_abi_aapcs64_pass(LlvmContext* ctx, LLVMOpaqueType* ty, bool result) {
+///
+/// Apple arm64 (`apple`) classifies the same way. An HFA that spills to the
+/// stack then carries no explicit 8-byte alignment, so LLVM packs it at its
+/// natural alignment as Apple's ABI does.
+CPass c_abi_aapcs64_pass(LlvmContext* ctx, LLVMOpaqueType* ty, bool result, bool apple) {
     u64 size = c_abi_size(ctx, ty);
     if (size == 0) { return c_pass_new(CPassKind.Direct, ty, ty, 0); }
     u64 members = 0;
     LLVMOpaqueType* base = c_abi_hfa_base(ctx, ty, &members);
     if (base != (LLVMOpaqueType*)0) {
         if (result) { return c_pass_new(CPassKind.Direct, ty, ty, 0); }
-        return c_pass_new(CPassKind.Direct, ty, LLVMArrayType(base, (u32)members), 8);
+        return c_pass_new(CPassKind.Direct, ty, LLVMArrayType(base, (u32)members), apple ? (u64)0 : (u64)8);
     }
     if (size > 16) { return c_pass_new(CPassKind.Indirect, ty, (LLVMOpaqueType*)0, 0); }
     bool wide = c_abi_align(ctx, ty) >= 16;
@@ -289,8 +294,8 @@ CPass c_abi_struct_pass(LlvmContext* ctx, LLVMOpaqueType* ty, bool result,
     if (ctx.c_struct_abi == CStructAbi.SysV64) {
         return c_abi_sysv_pass(ctx, ty, result, integer_left, sse_left);
     }
-    if (ctx.c_struct_abi == CStructAbi.Aapcs64) {
-        return c_abi_aapcs64_pass(ctx, ty, result);
+    if (ctx.c_struct_abi == CStructAbi.Aapcs64 || ctx.c_struct_abi == CStructAbi.AppleArm64) {
+        return c_abi_aapcs64_pass(ctx, ty, result, ctx.c_struct_abi == CStructAbi.AppleArm64);
     }
     i8* text = LLVMPrintTypeToString(ty);
     ctx.note_unresolved("c-struct-abi-target", text);

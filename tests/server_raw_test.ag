@@ -5,13 +5,16 @@
 // - sendfile(2) zero-copy kernel page-cache to socket transfer
 // - TCP socket tuning: TCP_NODELAY, TCP_QUICKACK, TCP_CORK, SO_KEEPALIVE, SO_REUSEPORT
 
+import std.cpu;
 import std.error;
 import std.io;
 import std.io.file;
 import std.mem.memory;
+import std.mem.vec;
 import std.net.inet;
 import std.net.socket;
 import std.net.tcp;
+import std.process;
 import std.sys.epoll;
 import std.sys.eventfd;
 import std.sys.io_vec;
@@ -70,6 +73,14 @@ void test_epoll_and_eventfd() {
     // After reading, eventfd should not be readable anymore
     ready = ep.poll(&events[0], 4, 0);
     @assert(ready == 0);
+
+    // An eventfd whose counter has room polls writable but not readable.
+    PollFd pfd = { .fd = efd.fd, .events = (i16)(POLLIN | POLLOUT), .revents = 0 };
+    Result<i64, Error> pr = try_poll(&pfd, 1, 1000);
+    @assert(pr.is_ok() && pr.value() == 1);
+    @assert(((i64)pfd.revents & POLLOUT) != 0);
+    @assert(((i64)pfd.revents & POLLIN) == 0);
+    @assert((i64)pfd.events == (POLLIN | POLLOUT));
 
     // Clean up
     ok = ep.delete(efd.fd);
@@ -201,11 +212,368 @@ void test_zero_copy_sendfile() {
     sys_unlink((i64)path);
 }
 
+/// An EPOLLONESHOT registration for both directions reports one event, then
+/// stays silent until EPOLL_CTL_MOD re-arms it.
+void test_epoll_oneshot_both_directions() {
+    Epoll ep = Epoll.new().unwrap();
+    i32 pair[2];
+    @assert(sys_socketpair((i64)AddressFamily.UNIX, (i64)SocketType.STREAM, 0, (i64)&pair[0]) == 0);
+    @assert(ep.add(pair[0], EPOLLIN | EPOLLOUT | EPOLLONESHOT, 0x51));
+    EpollEvent events[4];
+    // An idle connected socket is writable: the first event is EPOLLOUT.
+    @assert(ep.poll(&events[0], 4, 100) == 1);
+    @assert((events[0].events & EPOLLOUT) != 0);
+    // Readable data must not fire the disabled registration.
+    @assert(sys_write((i64)pair[1], (i64)"r", 1) == 1);
+    @assert(ep.poll(&events[0], 4, 0) == 0);
+    @assert(ep.modify(pair[0], EPOLLIN | EPOLLONESHOT, 0x52));
+    @assert(ep.poll(&events[0], 4, 100) == 1);
+    @assert(events[0].data == 0x52 && (events[0].events & EPOLLIN) != 0);
+    @assert(ep.poll(&events[0], 4, 0) == 0);
+    @assert(ep.delete(pair[0]));
+    sys_close((i64)pair[0]);
+    sys_close((i64)pair[1]);
+}
+
+/// A duplicated eventfd descriptor and a forked child's writes reach the
+/// same counter.
+void test_eventfd_dup_and_fork() {
+    Result<EventFd, Error> efd_res = EventFd.new(0, true);
+    @assert(efd_res.is_ok());
+    EventFd efd = efd_res.unwrap();
+
+    i64 dup_fd = sys_dup((i64)efd.fd);
+    @assert(dup_fd >= 0);
+    u64 two = 2;
+    @assert(sys_write(dup_fd, (i64)&two, 8) == 8);
+    Result<u64, Error> via_dup = efd.read_val();
+    @assert(via_dup.is_ok());
+    @assert(via_dup.unwrap() == 2);
+
+    i64 pid = sys_fork();
+    @assert(pid >= 0);
+    if (pid == 0) {
+        u64 five = 5;
+        sys_exit_group(sys_write((i64)efd.fd, (i64)&five, 8) == 8 ? (i64)0 : (i64)1);
+    }
+    Child child;
+    child.pid = pid;
+    child.handle = 0;
+    ExitStatus status = child.wait_status();
+    @assert(status.success());
+    Result<u64, Error> via_child = efd.read_val();
+    @assert(via_child.is_ok());
+    @assert(via_child.unwrap() == 5);
+
+    sys_close(dup_fd);
+    efd.close();
+}
+
+/// Closes `fd`; a task body for the concurrent-close check.
+void close_descriptor(i64 fd) {
+    sys_close(fd);
+}
+
+/// Threads closing duplicates of one eventfd at the same time release its
+/// shared state exactly once.
+void test_eventfd_concurrent_dup_close() {
+    // Enough rounds that two closers regularly race for the last reference.
+    for (i64 round = 0; round < 20000; round = round + 1) {
+        EventFd efd = EventFd.new(0, true).unwrap();
+        i64 dups[16];
+        for (i64 i = 0; i < 16; i = i + 1) {
+            dups[i] = sys_dup((i64)efd.fd);
+            @assert(dups[i] >= 0);
+        }
+        efd.close();
+        Vec<Task<void>> closers = Vec<Task<void>>.new();
+        for (i64 i = 0; i < 16; i = i + 1) {
+            closers.push(launch close_descriptor(dups[i]));
+        }
+        while (closers.len() > 0) {
+            wait closers.pop();
+        }
+        closers.drop();
+    }
+    // Every descriptor came back: a new eventfd still works.
+    EventFd after = EventFd.new(0, true).unwrap();
+    @assert(after.notify(1));
+    @assert(after.read_val().unwrap() == 1);
+    after.close();
+}
+
+/// Set to stop `churn_eventfd`.
+i64 g_stop_churn;
+/// Set once `churn_eventfd` is running.
+i64 g_churn_started;
+
+/// Duplicates and closes `fd` until `g_stop_churn` is set, keeping the
+/// eventfd table lock busy.
+void churn_eventfd(i64 fd) {
+    __atomic_store_i64(&g_churn_started, 1, ATOMIC_RELEASE);
+    while (__atomic_load_i64(&g_stop_churn, ATOMIC_ACQUIRE) == 0) {
+        i64 d = sys_dup(fd);
+        @assert(d >= 0);
+        sys_close(d);
+    }
+}
+
+/// A child forked while another thread is changing the eventfd table can
+/// still create, duplicate, and close eventfds.
+void test_eventfd_fork_during_table_change() {
+    EventFd efd = EventFd.new(0, true).unwrap();
+    __atomic_store_i64(&g_stop_churn, 0, ATOMIC_RELEASE);
+    Task<void> churn = launch churn_eventfd((i64)efd.fd);
+    while (__atomic_load_i64(&g_churn_started, ATOMIC_ACQUIRE) == 0) {
+        cpu_relax();
+    }
+    for (i64 round = 0; round < 100; round = round + 1) {
+        i64 pid = sys_fork();
+        @assert(pid >= 0);
+        if (pid == 0) {
+            EventFd mine = EventFd.new(0, true).unwrap();
+            i64 d = sys_dup((i64)mine.fd);
+            sys_close(d);
+            mine.close();
+            sys_close((i64)efd.fd);
+            sys_exit_group(d >= 0 ? (i64)0 : (i64)1);
+        }
+        Child child;
+        child.pid = pid;
+        child.handle = 0;
+        @assert(child.wait_status().success());
+    }
+    __atomic_store_i64(&g_stop_churn, 1, ATOMIC_RELEASE);
+    wait churn;
+    efd.close();
+}
+
+/// Result of `dup2_descriptor`.
+i64 g_dup2_result;
+
+/// Makes descriptor 200 a copy of `fd`; a task body for the dup2 check.
+void dup2_descriptor(i64 fd) {
+    __atomic_store_i64(&g_dup2_result, sys_dup2(fd, 200), ATOMIC_RELEASE);
+}
+
+/// A dup2 racing the close of the only other descriptor either fails or
+/// yields a working eventfd.
+void test_eventfd_dup2_during_close() {
+    for (i64 round = 0; round < 5000; round = round + 1) {
+        EventFd efd = EventFd.new(0, true).unwrap();
+        i64 fd = (i64)efd.fd;
+        efd.is_open = false; // closed by `closer` below, not by drop
+        Task<void> copier = launch dup2_descriptor(fd);
+        Task<void> closer = launch close_descriptor(fd);
+        wait copier;
+        wait closer;
+        i64 r = __atomic_load_i64(&g_dup2_result, ATOMIC_ACQUIRE);
+        if (r == 200) {
+            u64 one = 1;
+            @assert(sys_write(200, (i64)&one, 8) == 8);
+            u64 got = 0;
+            @assert(sys_read(200, (i64)&got, 8) == 8);
+            @assert(got == 1);
+            @assert(sys_close(200) == 0);
+        } else {
+            @assert(r == -EBADF);
+        }
+    }
+}
+
+/// A write that would pass the counter's maximum fails with EAGAIN on a
+/// non-blocking eventfd instead of wrapping.
+void test_eventfd_counter_limit() {
+    Result<EventFd, Error> efd_res = EventFd.new(0, true);
+    @assert(efd_res.is_ok());
+    EventFd efd = efd_res.unwrap();
+    u64 near_max = (u64)0xFFFFFFFFFFFFFFFE;
+    @assert(sys_write((i64)efd.fd, (i64)&near_max, 8) == 8);
+    u64 two = 2;
+    @assert(sys_write((i64)efd.fd, (i64)&two, 8) == -EAGAIN);
+    Result<u64, Error> r = efd.read_val();
+    @assert(r.is_ok());
+    @assert(r.unwrap() == near_max);
+    efd.close();
+}
+
+/// Duplicates of an eventfd share O_NONBLOCK; readv and writev move the
+/// 8-byte counter value; poll leaves the caller's interest mask alone.
+void test_eventfd_flags_vectors_and_poll() {
+    EventFd efd = EventFd.new(0, false).unwrap();
+    i64 dup_fd = sys_dup((i64)efd.fd);
+    @assert(dup_fd >= 0);
+    @assert((sys_fcntl((i64)efd.fd, F_GETFL, 0) & O_NONBLOCK) == 0);
+    @assert(sys_fcntl(dup_fd, F_SETFL, O_NONBLOCK) == 0);
+    @assert((sys_fcntl((i64)efd.fd, F_GETFL, 0) & O_NONBLOCK) != 0);
+    u64 got = 0;
+    @assert(sys_read((i64)efd.fd, (i64)&got, 8) == -EAGAIN);
+
+    u64 five = 5;
+    IoVec out_vec;
+    out_vec.base = (void*)&five;
+    out_vec.len = 8;
+    @assert(sys_writev((i64)efd.fd, (i64)&out_vec, 1) == 8);
+    IoVec in_vec;
+    in_vec.base = (void*)&got;
+    in_vec.len = 8;
+    @assert(sys_readv(dup_fd, (i64)&in_vec, 1) == 8);
+    @assert(got == 5);
+    // The count is gone, so the fd no longer polls readable.
+    @assert(sys_read((i64)efd.fd, (i64)&got, 8) == -EAGAIN);
+
+    // poll: POLLIN | POLLRDHUP (0x2000) stays requested after the call.
+    u8 pfd[8];
+    *(i32*)&pfd[0] = efd.fd;
+    *(u16*)&pfd[4] = (u16)(POLLIN | 0x2000);
+    *(u16*)&pfd[6] = (u16)0;
+    @assert(sys_poll((i64)&pfd[0], 1, 0) == 0);
+    @assert(*(u16*)&pfd[4] == (u16)(POLLIN | 0x2000));
+
+    sys_close(dup_fd);
+    efd.close();
+}
+
+/// EPOLLWRNORM alone selects write readiness.
+void test_epoll_write_alias() {
+    Epoll ep = Epoll.new().unwrap();
+    i32 fds[2];
+    @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+    @assert(ep.add(fds[1], EPOLLWRNORM, 0x77));
+    EpollEvent events[2];
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x77);
+    sys_close((i64)fds[0]);
+    sys_close((i64)fds[1]);
+}
+
+/// An eventfd registered for EPOLLOUT reports writable while its counter
+/// has room, and EPOLLIN joins it once a write lands.
+void test_epoll_eventfd_writable() {
+    Epoll ep = Epoll.new().unwrap();
+    EventFd efd = EventFd.new(0, true).unwrap();
+    @assert(ep.add(efd.fd, EPOLLIN | EPOLLOUT, 0x55));
+    EpollEvent events[2];
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x55);
+    @assert((events[0].events & EPOLLOUT) != 0);
+    @assert((events[0].events & EPOLLIN) == 0);
+    @assert(efd.notify(1));
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert((events[0].events & (EPOLLIN | EPOLLOUT)) == (EPOLLIN | EPOLLOUT));
+    @assert(ep.delete(efd.fd));
+
+    // A duplicate keeps its own write interest: deleting one registration
+    // leaves the other reporting with its own data.
+    i64 dup_fd = sys_dup((i64)efd.fd);
+    @assert(dup_fd >= 0);
+    @assert(ep.add(efd.fd, EPOLLOUT, 0x61));
+    @assert(ep.add((i32)dup_fd, EPOLLOUT, 0x62));
+    @assert(ep.poll(&events[0], 2, 100) == 2);
+    @assert(events[0].data + events[1].data == 0x61 + 0x62);
+    @assert(ep.delete(efd.fd));
+    @assert(ep.poll(&events[0], 2, 100) == 1);
+    @assert(events[0].data == 0x62);
+    @assert(ep.delete((i32)dup_fd));
+    sys_close(dup_fd);
+    efd.close();
+}
+
+/// With every eventfd slot taken, dup2 of an eventfd onto an ordinary
+/// descriptor fails with EMFILE and leaves that descriptor open.
+void test_eventfd_dup2_table_full() {
+    // The slot table is the macOS emulation's; the block prunes elsewhere.
+    if (@cfg(os.macos)) {
+        i64 made[64];
+        i64 count = 0;
+        while (count < 64) {
+            i64 fd = sys_eventfd2(0, O_NONBLOCK);
+            if (fd < 0) {
+                @assert(fd == -EMFILE);
+                break;
+            }
+            made[count] = fd;
+            count += 1;
+        }
+        @assert(count > 0);
+        if (count == 64) {
+            @assert(sys_eventfd2(0, O_NONBLOCK) == -EMFILE);
+        }
+        i32 fds[2];
+        @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+        @assert(sys_dup2(made[0], (i64)fds[1]) == -EMFILE);
+        @assert(sys_dup2(made[0], -1) == -EBADF); // a bad target wins over a full table
+        u8 byte = (u8)7;
+        @assert(sys_write((i64)fds[1], (i64)&byte, 1) == 1); // still the pipe's write end
+        for (i64 i = 0; i < count; i = i + 1) {
+            sys_close(made[i]);
+        }
+        sys_close((i64)fds[0]);
+        sys_close((i64)fds[1]);
+    }
+}
+
+/// getsockname into a one-byte buffer copies the first byte of the Linux
+/// address (the family's low byte), touches nothing past it, and reports the
+/// full length; accept on a pipe reports ENOTSOCK.
+void test_short_sockaddr_buffer() {
+    i64 fd = sys_socket(2, 1, 0); // AF_INET, SOCK_STREAM
+    @assert(fd >= 0);
+    u8 sin[16];
+    for (i64 i = 0; i < 16; i = i + 1) { sin[i] = (u8)0; }
+    sin[0] = (u8)2;              // AF_INET (little-endian u16)
+    sin[4] = (u8)127;            // 127.0.0.1, port 0
+    sin[7] = (u8)1;
+    @assert(sys_bind(fd, (i64)&sin[0], 16) == 0);
+    u8 out[4];
+    for (i64 i = 0; i < 4; i = i + 1) { out[i] = (u8)0xEE; }
+    u32 len = 1;
+    @assert(sys_getsockname(fd, (i64)&out[0], (i64)&len) == 0);
+    @assert(out[0] == (u8)2);
+    @assert(out[1] == (u8)0xEE);
+    @assert(len == 16);
+    sys_close(fd);
+
+    // accept on a blocking non-socket fails at once instead of waiting.
+    i32 fds[2];
+    @assert(sys_pipe2((i64)&fds[0], 0) == 0);
+    @assert(sys_accept4((i64)fds[0], 0, 0, 0) == -88); // ENOTSOCK
+    sys_close((i64)fds[0]);
+    sys_close((i64)fds[1]);
+}
+
+/// An eventfd that lands on descriptor 0 (stdin closed) still behaves as an
+/// eventfd. Runs last: it leaves stdin closed.
+void test_eventfd_on_descriptor_zero() {
+    try_close(0);
+    Result<EventFd, Error> efd_res = EventFd.new(0, true);
+    @assert(efd_res.is_ok());
+    EventFd efd = efd_res.unwrap();
+    @assert(efd.fd == 0);
+    @assert(efd.notify(3));
+    Result<u64, Error> r = efd.read_val();
+    @assert(r.is_ok());
+    @assert(r.unwrap() == 3);
+    efd.close();
+}
+
 i32 main() {
     test_packed_epoll_event();
     test_epoll_and_eventfd();
     test_vectorized_io();
     test_socket_tuning_and_reuseport();
     test_zero_copy_sendfile();
+    test_epoll_oneshot_both_directions();
+    test_eventfd_dup_and_fork();
+    test_eventfd_counter_limit();
+    test_eventfd_concurrent_dup_close();
+    test_eventfd_fork_during_table_change();
+    test_eventfd_dup2_during_close();
+    test_eventfd_flags_vectors_and_poll();
+    test_epoll_write_alias();
+    test_epoll_eventfd_writable();
+    test_eventfd_dup2_table_full();
+    test_short_sockaddr_buffer();
+    test_eventfd_on_descriptor_zero();
     return 0;
 }

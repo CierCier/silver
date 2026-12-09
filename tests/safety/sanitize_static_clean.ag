@@ -1,4 +1,5 @@
 // safety: compile-pass
+// os: linux
 // flags: -fsanitize=address
 // no-warning: sanitizer[
 

@@ -1,4 +1,5 @@
-// Stage1-owned Linux build/run backend. Unsupported programs fail closed.
+// Stage1-owned build/run backend for x86_64/aarch64 Linux and arm64 macOS.
+// Unsupported programs fail closed.
 import std.env;
 import std.error;
 import std.fmt;
@@ -37,7 +38,18 @@ extern "C" {
     i32 pthread_create(i64* thread, i8* attributes, i64 start_routine, i64 argument);
     /// libc `pthread_join`: waits for a thread.
     i32 pthread_join(i64 thread, i64* result);
+    /// libc `pthread_attr_init`.
+    i32 pthread_attr_init(u8* attributes);
+    /// libc `pthread_attr_setstacksize`.
+    i32 pthread_attr_setstacksize(u8* attributes, i64 size);
+    /// libc `pthread_attr_destroy`.
+    i32 pthread_attr_destroy(u8* attributes);
 }
+
+/// Stack size for compile workers. Expression codegen recurses once per
+/// nesting level with large frames, so workers get Linux's usual 8 MiB on
+/// every host; macOS would otherwise give secondary threads 512 KiB.
+const i64 NATIVE_COMPILE_STACK_SIZE = 8388608;
 
 /// Build progress reporting state (step counts, cache hits, timers).
 struct NativeBuildProgress {
@@ -1275,9 +1287,13 @@ void native_append_run_args(Vec<String>* arguments, Command* command) {
 }
 
 /// Returns true when the native backend emits code for `triple`: x86_64 or
-/// aarch64 Linux.
+/// aarch64 Linux, or arm64 macOS.
 bool native_triple_supported(str triple) {
-    return llvm_target_arch(triple) != LlvmTargetArch.Unsupported && llvm_target_is_linux(triple);
+    LlvmTargetArch arch = llvm_target_arch(triple);
+    if (llvm_target_is_linux(triple)) {
+        return arch != LlvmTargetArch.Unsupported;
+    }
+    return arch == LlvmTargetArch.Aarch64 && llvm_target_is_apple(triple);
 }
 
 /// The triple a native build targets: `--target`, else the LLVM host triple.
@@ -1331,12 +1347,17 @@ bool native_validate_target(CliMatches* cli) {
     String host_triple = llvm_host_triple();
     bool supported_host = native_triple_supported(host_triple.to_str());
     String target = native_target_triple(cli);
-    bool supported_target = native_triple_supported(target.to_str());
+    // macOS builds link with the host's toolchain, so they neither cross
+    // from Linux nor to it.
+    bool supported_target = native_triple_supported(target.to_str())
+        && llvm_target_is_apple(target.to_str()) == llvm_target_is_apple(host_triple.to_str());
 
     if (!supported_host) {
-        STDERR.write_str("agc: error: stage1 native backend requires an x86_64 or aarch64 Linux host\n");
+        STDERR.write_str("agc: error: stage1 native backend requires an x86_64 or aarch64 Linux host, or an arm64 macOS host, not ");
+        STDERR.write_str(host_triple.to_str());
+        STDERR.write_str("\n");
     } else if (!supported_target) {
-        STDERR.write_str("agc: error: stage1 native backend supports only x86_64 and aarch64 Linux targets, not ");
+        STDERR.write_str("agc: error: stage1 native backend supports x86_64 and aarch64 Linux targets from a Linux host, and arm64 macOS from a macOS host, not ");
         STDERR.write_str(target.to_str());
         STDERR.write_str("\n");
     }
@@ -1748,7 +1769,8 @@ void native_add_function_import_aliases(SyntaxNode* root, CfgSet* cfg, NodePool*
 }
 
 /// Appends the active branch of an `if (@cfg)` block to `root`.
-SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token, CfgSet* cfg, NodePool* pool) {
+SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token, CfgSet* cfg, NodePool* pool,
+                                       DiagnosticBag* diagnostics) {
     SyntaxNode* cursor = first_token;
     bool branch_taken = false;
     while (cursor != (SyntaxNode*)0) {
@@ -1757,7 +1779,7 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
             SyntaxNode* then_block = condition == (SyntaxNode*)0 ? (SyntaxNode*)0 : condition.next_sibling;
             i64 value = condition == (SyntaxNode*)0 ? 2 : cfg_condition_value(condition, cfg);
             if (!branch_taken && value != 0 && then_block != (SyntaxNode*)0 && then_block.kind == NodeKind.Block) {
-                native_expand_block_items(root, then_block, cfg, pool);
+                native_expand_block_items(root, then_block, cfg, pool, diagnostics);
                 branch_taken = true;
             }
             cursor = then_block == (SyntaxNode*)0 ? (SyntaxNode*)0 : then_block.next_sibling;
@@ -1772,7 +1794,7 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
                 }
                 if (next.kind == NodeKind.Block) {
                     if (!branch_taken) {
-                        native_expand_block_items(root, next, cfg, pool);
+                        native_expand_block_items(root, next, cfg, pool, diagnostics);
                         branch_taken = true;
                     }
                     return next.next_sibling;
@@ -1785,7 +1807,8 @@ SyntaxNode* native_append_expanded_cfg(SyntaxNode* root, SyntaxNode* first_token
 }
 
 /// Expands nested cfg blocks inside a block's items.
-void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg, NodePool* pool) {
+void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg, NodePool* pool,
+                               DiagnosticBag* diagnostics) {
     if (block == (SyntaxNode*)0) { return; }
     drop_root_index(block);
     SyntaxNode* child = block.first_child;
@@ -1793,7 +1816,7 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
         if (child.kind != NodeKind.Token) {
             SyntaxNode* next = child.next_sibling;
             child.next_sibling = (SyntaxNode*)0;
-            native_append_expanded_item(root, child, cfg, pool);
+            native_append_expanded_item(root, child, cfg, pool, diagnostics);
             child = next;
             continue;
         }
@@ -1802,7 +1825,7 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
             continue;
         }
         if (child.kind == NodeKind.Token && cfg_node_text(child, "if")) {
-            child = native_append_expanded_cfg(root, child, cfg, pool);
+            child = native_append_expanded_cfg(root, child, cfg, pool, diagnostics);
             continue;
         }
 
@@ -1867,18 +1890,20 @@ void native_expand_block_items(SyntaxNode* root, SyntaxNode* block, CfgSet* cfg,
     }
 }
 
-/// Appends an item, expanding it when it is a cfg block.
-void native_append_expanded_item(SyntaxNode* root, SyntaxNode* item, CfgSet* cfg, NodePool* pool) {
+/// Appends an item, expanding it when it is a cfg block. A malformed
+/// `#[cfg]` attribute is reported to `diagnostics`.
+void native_append_expanded_item(SyntaxNode* root, SyntaxNode* item, CfgSet* cfg, NodePool* pool,
+                                 DiagnosticBag* diagnostics) {
     if (item == (SyntaxNode*)0) { return; }
     if (item.kind == NodeKind.CfgBlock) {
-        native_append_expanded_cfg(root, item.first_child, cfg, pool);
-    } else {
+        native_append_expanded_cfg(root, item.first_child, cfg, pool, diagnostics);
+    } else if (cfg_item_enabled(item, cfg, diagnostics)) {
         append_child(root, item);
     }
 }
 
 /// Replaces every top-level `if (@cfg)` block with its active branch.
-void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool) {
+void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool, DiagnosticBag* diagnostics) {
     if (root == (SyntaxNode*)0) { return; }
     drop_root_index(root);
     SyntaxNode* old_first = root.first_child;
@@ -1889,7 +1914,7 @@ void native_expand_cfg_blocks(SyntaxNode* root, CfgSet* cfg, NodePool* pool) {
     while (child != (SyntaxNode*)0) {
         SyntaxNode* next = child.next_sibling;
         child.next_sibling = (SyntaxNode*)0;
-        native_append_expanded_item(root, child, cfg, pool);
+        native_append_expanded_item(root, child, cfg, pool, diagnostics);
         child = next;
     }
 }
@@ -2791,16 +2816,21 @@ bool native_compile_jobs(SyntaxTree* tree, SymbolTable* symbols,
         i += 1;
     }
 
+    // pthread_attr_t: 56 bytes on glibc, 64 on Darwin.
+    u8 attributes[64];
+    bool sized = pthread_attr_init(&attributes[0]) == 0
+        && pthread_attr_setstacksize(&attributes[0], NATIVE_COMPILE_STACK_SIZE) == 0;
     i = 0;
     while (i < worker_count) {
         i64 thread = 0;
-        i32 spawn_result = pthread_create(&thread, (i8*)0,
+        i32 spawn_result = pthread_create(&thread, sized ? (i8*)&attributes[0] : (i8*)0,
             (i64)native_compile_worker_entry, (i64)workers.get_ptr(i));
         if (spawn_result == 0) {
             threads.push(thread);
         }
         i += 1;
     }
+    pthread_attr_destroy(&attributes[0]);
     if (threads.len() == 0) {
         i = 0;
         while (i < jobs.len()) {
@@ -3066,7 +3096,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
     }
     profiler_end_phase("serialize");
 
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     if (optimization != LlvmOptimization.Unspecified
         && optimization != LlvmOptimization.O0) { cfg.set_release(); }
     String target_triple = native_target_triple(cli);
@@ -3189,7 +3219,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         plan_index += 1;
     }
     profiler_begin_phase("cfg");
-    native_expand_cfg_blocks(tree.root, &cfg, &pool);
+    native_expand_cfg_blocks(tree.root, &cfg, &pool, &diagnostics);
     native_add_function_import_aliases(tree.root, &cfg, &pool, source_path,
                                        &includes, &source_paths);
     profiler_end_phase("cfg");
@@ -3510,12 +3540,17 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
 
     String linker = String.new();
     bool direct_linker = false;
+    // macOS: `cc` drives ld64 and the SDK; std's `_start` is the LC_MAIN
+    // entry, and every program links libSystem (no static executables).
+    bool darwin = false;
+    if (@cfg(os.macos)) { darwin = true; }
     bool use_sanitizer_link = sanitizer_any(&sanitizer);
     if (use_sanitizer_link) {
         linker.push_str("cc");
         native_set_tool(&linker, "SILVER_STAGE1_CC");
     } else {
-    Optional<String> linker_override = var("SILVER_LINKER");
+    Optional<String> linker_override = Optional<String>.none();
+    if (!darwin) { linker_override = var("SILVER_LINKER"); }
     if (linker_override.is_some()) {
         String configured = linker_override.unwrap();
         if (configured.len() > 0) {
@@ -3524,7 +3559,7 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         }
         configured.drop();
     }
-    if (!direct_linker) {
+    if (!direct_linker && !darwin) {
         Optional<String> mold = var("SILVER_USE_MOLD");
         bool prefer_mold = false;
         if (mold.is_some()) {
@@ -3584,6 +3619,14 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         cc_command.arg("-no-pie");
         cc_command.arg("-g");
         san_flag.drop();
+    } else if (darwin) {
+        cc_command.arg("-o");
+        cc_command.arg(output.to_str());
+        cc_command.arg("-Wl,-e,__start");
+        String min_version = String.from_str("-mmacosx-version-min=");
+        min_version.push_str(LLVM_MACOS_DEPLOYMENT_TARGET);
+        cc_command.arg(min_version.to_str());
+        min_version.drop();
     } else {
         cc_command.arg("-o");
         cc_command.arg(output.to_str());
@@ -3607,7 +3650,9 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         object_index += 1;
     }
     link_objects.drop();
-    if (static_link) {
+    if (darwin) {
+        // ld64 has no static executables or undefined-shlib switch.
+    } else if (static_link) {
         cc_command.arg("-static");
     } else if (direct_linker) {
         cc_command.arg("--allow-shlib-undefined");
@@ -3615,7 +3660,8 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         cc_command.arg("-Wl,--allow-shlib-undefined");
     }
 
-    Optional<String> dynamic_linker = var("SILVER_DYNAMIC_LINKER");
+    Optional<String> dynamic_linker = Optional<String>.none();
+    if (!darwin) { dynamic_linker = var("SILVER_DYNAMIC_LINKER"); }
     if (!static_link && !use_sanitizer_link && has_dynamic_link_inputs && (direct_linker || dynamic_linker.is_some())) {
         String dl = String.new();
         if (dynamic_linker.is_some()) {
@@ -3761,6 +3807,10 @@ bool native_backend_try(Vec<String>* arguments, CliMatches* cli, str manifest_sa
         String* lib = link_libs.get_ptr(li);
         if (lib.starts_with("/")) {
             cc_command.arg(lib.to_str());
+        } else if (darwin && (lib.equals("c") || lib.equals("m") || lib.equals("pthread")
+            || lib.equals("dl") || lib.equals("rt"))) {
+            // libSystem holds libc, libm, libpthread, libdl, and librt.
+            cc_command.arg("-lSystem");
         } else {
             String larg = String.from_str("-l");
             larg.push_str(lib.to_str());
