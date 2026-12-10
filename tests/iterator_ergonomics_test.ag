@@ -273,6 +273,20 @@ void test_wide_integer_range() {
         small += n;
     }
     assert_eq_i64(3, small, "0..3 still sums to 3");
+    u8 start = 200;
+    u8 end = 100;
+    i64 unsigned_count = 0;
+    for n in start..end {
+        unsigned_count += (i64)n;
+    }
+    assert_eq_i64(0, unsigned_count, "200u8..100u8 is empty");
+    u8 low = 1;
+    u8 high = 4;
+    i64 unsigned_sum = 0;
+    for n in low..high {
+        unsigned_sum += (i64)n;
+    }
+    assert_eq_i64(6, unsigned_sum, "1u8..4u8 sums to 6");
 }
 
 // Iterators over u8, i32 and i64 share one iterator layout. The element

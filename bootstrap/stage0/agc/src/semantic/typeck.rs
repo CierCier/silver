@@ -11538,6 +11538,49 @@ mod tests {
         );
     }
 
+    /// `i32` passed to a fixed `i64` parameter is a conversion the checker
+    /// accepts. The rewrite must still name the specialization.
+    #[test]
+    fn fixed_parameter_accepts_a_widening_argument() {
+        let source = "trait Echo { i64 echo<U>(&self, U value, i64 extra); }\n\
+             struct S { i64 x; }\n\
+             impl Echo for S { i64 echo<U>(&self, U _value, i64 extra) { return extra; } }\n\
+             i64 go<T{Echo}>(&T v, i32 small) { return v.echo(5, small); }\n\
+             i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i32)3); }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut specialized = false;
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.generics.is_some() {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::MethodCall { method, .. } =
+                    expr.kind.as_ref()
+                    && method.name != "echo"
+                    && method.name.contains("echo")
+                {
+                    specialized = true;
+                }
+            });
+        }
+        assert!(specialized, "the widened argument kept the generic method name");
+    }
+
     /// `relay<T, i32>` and `relay<T, i64>` copy one call. Each copy must
     /// name the specialization of its own argument type.
     #[test]

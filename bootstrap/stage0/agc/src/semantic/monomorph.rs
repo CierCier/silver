@@ -1642,7 +1642,7 @@ fn instantiate_requests(
         /// Substituted types of the call arguments (the receiver is not one).
         /// Two copies of one generic body share a span, so the rewrite has
         /// to tell `echo<i32>` from `echo<i64>` by these types.
-        call_arg_types: Vec<Type>,
+        call_arg_types: Vec<CallArgument>,
         span: Span,
     }
     let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
@@ -1811,11 +1811,18 @@ fn instantiate_requests(
                 // Keep template-body calls on the generic method path until
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
+                let method_type_params = method_type_param_names(method);
                 let call_arg_types = method
                     .parameters
                     .iter()
                     .skip(usize::from(method.method_kind != ast::MethodKind::Static))
-                    .map(|param| Type::from_ast(&param.param_type).substitute(mapping))
+                    .map(|param| {
+                        let declared = Type::from_ast(&param.param_type);
+                        CallArgument {
+                            distinguishes: type_mentions(&declared, &method_type_params),
+                            ty: declared.substitute(mapping),
+                        }
+                    })
                     .collect::<Vec<_>>();
                 if !is_unresolved_template_call {
                     method_rewrites.push(MethodRewrite {
@@ -2411,7 +2418,7 @@ fn rewrite_method_calls(
     method: &str,
     specialized_name: &str,
     args: &[Type],
-    call_arg_types: &[Type],
+    call_arg_types: &[CallArgument],
     span: &Span,
     structs: &HashMap<String, ast::StructItem>,
 ) {
@@ -2471,7 +2478,7 @@ struct MethodCallRewrite<'a> {
     method: &'a str,
     specialized_name: &'a str,
     args: &'a [Type],
-    call_arg_types: &'a [Type],
+    call_arg_types: &'a [CallArgument],
     span: &'a Span,
     structs: &'a HashMap<String, ast::StructItem>,
     unique_call_site: bool,
@@ -2484,6 +2491,92 @@ fn reference_inner(ty: &Type) -> Option<(bool, &Type)> {
             is_mutable, inner, ..
         } => Some((*is_mutable, inner)),
         _ => None,
+    }
+}
+
+/// One call argument of a method specialization.
+#[derive(Clone)]
+struct CallArgument {
+    ty: Type,
+    /// The declared parameter mentions one of the method's own type
+    /// parameters, so this argument selects `echo<i32>` rather than
+    /// `echo<i64>`. A fixed parameter such as `i64 extra` does not.
+    distinguishes: bool,
+}
+
+fn method_type_param_names(method: &ast::ImplFunction) -> HashSet<String> {
+    method
+        .generics
+        .as_ref()
+        .map(|generics| {
+            generics
+                .params
+                .iter()
+                .filter_map(|param| match param {
+                    ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+                    ast::GenericParam::Lifetime(_) => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn type_mentions(ty: &Type, names: &HashSet<String>) -> bool {
+    match ty {
+        Type::Named { path, generics } => {
+            (path.len() == 1 && names.contains(&path[0]))
+                || generics.iter().any(|inner| type_mentions(inner, names))
+        }
+        Type::Reference { inner, .. } | Type::Pointer { inner, .. } => type_mentions(inner, names),
+        Type::Slice { element } | Type::Optional { inner: element } => type_mentions(element, names),
+        Type::Array { element, .. } => type_mentions(element, names),
+        Type::Tuple(items) => items.iter().any(|item| type_mentions(item, names)),
+        Type::Function { params, return_type } => {
+            params.iter().any(|param| type_mentions(param, names))
+                || type_mentions(return_type, names)
+        }
+        Type::Task(inner) => type_mentions(inner, names),
+        Type::Unit | Type::Never | Type::Primitive(_) | Type::Unknown => false,
+    }
+}
+
+fn integer_width(primitive: &ast::PrimitiveType) -> Option<(u32, bool)> {
+    use ast::PrimitiveType::{I128, I16, I32, I64, I8, U128, U16, U32, U64, U8};
+    Some(match primitive {
+        I8 => (8, true),
+        U8 => (8, false),
+        I16 => (16, true),
+        U16 => (16, false),
+        I32 => (32, true),
+        U32 => (32, false),
+        I64 => (64, true),
+        U64 => (64, false),
+        I128 => (128, true),
+        U128 => (128, false),
+        _ => return None,
+    })
+}
+
+/// The checker accepts a lossless integer conversion (`i32` passed as
+/// `i64`). That does not select a specialization, so it matches only a
+/// parameter whose type is fixed for every specialization of the method.
+fn lossless_integer_conversion(actual: &Type, expected: &Type) -> bool {
+    let (Type::Primitive(actual), Type::Primitive(expected)) = (actual, expected) else {
+        return false;
+    };
+    let Some((from_bits, from_signed)) = integer_width(actual) else {
+        return false;
+    };
+    let Some((to_bits, to_signed)) = integer_width(expected) else {
+        return false;
+    };
+    if from_signed && !to_signed {
+        return false;
+    }
+    if from_signed == to_signed {
+        to_bits >= from_bits
+    } else {
+        to_bits > from_bits
     }
 }
 
@@ -2610,7 +2703,16 @@ impl MethodCallRewrite<'_> {
                 matched = false;
                 continue;
             };
-            if !arguments_compatible(&Type::from_ast(&actual), expected) {
+            let actual = Type::from_ast(&actual);
+            if arguments_compatible(&actual, &expected.ty) {
+                continue;
+            }
+            // `echo(5, small)` with `small: i32` and a fixed `i64` parameter
+            // is a conversion the checker already accepted. Rejecting it
+            // leaves the generic name for codegen. A parameter that is a
+            // method type argument still has to match exactly, so `i32` and
+            // `i64` copies are not renamed to each other.
+            if expected.distinguishes || !lossless_integer_conversion(&actual, &expected.ty) {
                 return false;
             }
         }

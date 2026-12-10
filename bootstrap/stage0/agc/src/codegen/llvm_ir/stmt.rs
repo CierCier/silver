@@ -19,6 +19,20 @@ use crate::parser::ast;
 /// An integer AST type whose width is the width of an emitted literal.
 /// Used when a range bound has no recorded integer type, so the loop
 /// slot and later loads still agree.
+fn range_is_unsigned(ty: &ast::Type) -> bool {
+    matches!(
+        ty.kind.as_ref(),
+        ast::TypeKind::Primitive(
+            ast::PrimitiveType::U8
+                | ast::PrimitiveType::U16
+                | ast::PrimitiveType::U32
+                | ast::PrimitiveType::U64
+                | ast::PrimitiveType::U128
+                | ast::PrimitiveType::Char
+        )
+    )
+}
+
 fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Type> {
     let BasicTypeEnum::IntType(int_ty) = value.get_type() else {
         return None;
@@ -560,6 +574,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .builder
                     .build_load(llvm_ty, i_ptr, &binding.name)
                     .map_err(|e| CodegenError::new(format!("failed to load loop var: {e}")))?;
+                let unsigned_range = range_is_unsigned(&ast_ty);
                 let (i_val, end_val) = match (i_val_raw, end_val) {
                     (BasicValueEnum::IntValue(iv), BasicValueEnum::IntValue(ev)) => {
                         let iv_ty = iv.get_type();
@@ -567,11 +582,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let iv_width = iv_ty.get_bit_width();
                         let ev_width = ev_ty.get_bit_width();
                         let ev = if iv_width > ev_width {
-                            self.builder
-                                .build_int_s_extend(ev, iv_ty, "forin.end.cast")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed to extend end bound: {e}"))
-                                })?
+                            let extended = if unsigned_range {
+                                self.builder.build_int_z_extend(ev, iv_ty, "forin.end.cast")
+                            } else {
+                                self.builder.build_int_s_extend(ev, iv_ty, "forin.end.cast")
+                            };
+                            extended.map_err(|e| {
+                                CodegenError::new(format!("failed to extend end bound: {e}"))
+                            })?
                         } else if iv_width < ev_width {
                             self.builder
                                 .build_int_truncate(ev, iv_ty, "forin.end.cast")
@@ -585,9 +603,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     _ => return Err(CodegenError::new("for-in range loop requires integer type")),
                 };
+                // The bounds now have the checker's width. An unsigned range
+                // compared with a signed `slt` reads `200u8` as `-56`, so
+                // `200..100` runs instead of being empty.
+                let predicate = if unsigned_range {
+                    inkwell::IntPredicate::ULT
+                } else {
+                    inkwell::IntPredicate::SLT
+                };
                 let is_slt = self
                     .builder
-                    .build_int_compare(inkwell::IntPredicate::SLT, i_val, end_val, "forin.cmp")
+                    .build_int_compare(predicate, i_val, end_val, "forin.cmp")
                     .map_err(|e| CodegenError::new(format!("failed for-in cmp: {e}")))?;
                 self.builder
                     .build_conditional_branch(is_slt, body_bb, end_bb)

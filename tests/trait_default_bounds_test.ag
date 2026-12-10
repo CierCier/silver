@@ -45,14 +45,18 @@ impl Source for HolderSource {
 trait Echo {
     U echo<U>(&self, U value);
     U echo_ref<U>(&self, &U value);
+    /// `extra` is `i64` for every `U`. An `i32` argument widens to it.
+    i64 echo_extra<U>(&self, U value, i64 extra);
 }
 struct EchoBox { i64 x; }
 impl Echo for EchoBox {
     U echo<U>(&self, U value) { return value; }
     U echo_ref<U>(&self, &U value) { return *value; }
+    i64 echo_extra<U>(&self, U _value, i64 extra) { return extra; }
 }
 i64 echo_through<T{Echo}>(&T value) { return value.echo(5); }
 i64 echo_ref_through<T{Echo}>(&T value, i64 n) { return value.echo_ref(&n); }
+i64 echo_extra_through<T{Echo}>(&T value, i32 small) { return value.echo_extra(5, small); }
 V relay<T{Echo}, V>(&T value, V item) { return value.echo(item); }
 
 macro call_tag(v) { return tag(v); }
@@ -72,5 +76,7 @@ i32 main() {
     assert_eq_i64(7, (i64)narrow, "relay<i32> calls echo<i32>");
     assert_eq_i64(4294967296, wide, "relay<i64> calls echo<i64>");
     assert_eq_i64(2, @call_tag((i64)3) + @call_tag((i64)4), "each macro expansion instantiates tag");
+    i32 small = 3;
+    assert_eq_i64(3, echo_extra_through(&box, small), "i32 widens to the fixed i64 parameter");
     return 0;
 }

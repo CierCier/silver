@@ -79,9 +79,13 @@ calls of `push_display<i64>` are the same instance and two rewrites.
 Rewriting a call to its specialization also requires the argument types to
 match that specialization. Two copies of one generic body (`relay<T, i32>`
 and `relay<T, i64>`) share the call's span; each keeps the method instance
-its arguments selected. A recorded pointer matches a parameter written as
-a reference when the inner types agree, and a mutable pointer may be passed
-where the parameter is immutable. Codegen emits the instance and calls it. Dropping
+its arguments selected. A parameter that is one of the method's own type
+arguments has to agree exactly, so `i32` and `i64` stay different. A
+parameter whose type is fixed for every specialization (`i64 extra`) accepts
+a lossless conversion the checker already allowed, such as an `i32` argument.
+A recorded pointer matches a parameter written as a reference when the inner
+types agree, and a mutable pointer may be passed where the parameter is
+immutable. Codegen emits the instance and calls it. Dropping
 the request, keeping only one expansion, or renaming every copy to the
 first specialization is what made `unknown method` a codegen error (#198).
 
@@ -135,5 +139,7 @@ LLVM value. A `for` range is the exception that must not use the walk: the
 walk reports `i32` for every integer literal, while the checker types the
 bounds at their natural width. The slot, the end bound, and loads of the
 loop variable all use that integer type, so `for n in 4294967296..4294967297`
-reads `4294967296` back. Stage1's `llvm_expr_type` returns `inferred_type`
+reads `4294967296` back. The comparison uses that type's signedness too:
+`200u8..100u8` is empty, because an unsigned compare does not read `200` as
+a negative `i8`. Stage1's `llvm_expr_type` returns `inferred_type`
 as soon as substitution has made it concrete.
