@@ -180,50 +180,6 @@ bool enum_has_payload(SyntaxNode* enum_item) {
     return has_payload;
 }
 
-/// Decodes a character literal's source text (with escapes) to a codepoint.
-u32 parse_char_literal(str text) {
-    if (text == (str)0) {
-        return 0;
-    }
-    i64 len = strlen(text);
-    i64 i = 0;
-    if (len >= 2 && text[0] == (u8)39) {
-        i = 1;
-        len -= 1;
-    }
-    if (i >= len) {
-        return 0;
-    }
-    u32 value = 0;
-    if (text[i] == (u8)92 && i + 1 < len) {
-        u8 next = (u8)text[i + 1];
-        if (next == (u8)110) { value = 10; }
-        else if (next == (u8)114) { value = 13; }
-        else if (next == (u8)116) { value = 9; }
-        else if (next == (u8)48) { value = 0; }
-        else if (next == (u8)92) { value = 92; }
-        else if (next == (u8)39) { value = 39; }
-        else { value = (u32)next; }
-        return value;
-    }
-    u8 first = (u8)text[i];
-    if (first < (u8)128) {
-        return (u32)first;
-    }
-    if ((first & (u8)224) == (u8)192 && i + 1 < len) {
-        return ((u32)(first & (u8)31) << 6) | ((u32)text[i + 1] & (u8)63);
-    }
-    if ((first & (u8)240) == (u8)224 && i + 2 < len) {
-        return ((u32)(first & (u8)15) << 12) | (((u32)text[i + 1] & (u8)63) << 6)
-            | ((u32)text[i + 2] & (u8)63);
-    }
-    if ((first & (u8)248) == (u8)240 && i + 3 < len) {
-        return ((u32)(first & (u8)7) << 18) | (((u32)text[i + 1] & (u8)63) << 12)
-            | (((u32)text[i + 2] & (u8)63) << 6) | ((u32)text[i + 3] & (u8)63);
-    }
-    return (u32)first;
-}
-
 /// Emits an inline `asm` expression with its register-bound arguments.
 LLVMOpaqueValue* llvm_emit_asm(LlvmContext* ctx, u32 expr_id) {
     AstExpr* expr = ctx.pool.get_expr(expr_id);
@@ -4372,8 +4328,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         str text = ctx.names.get(expr.inner0);
         LLVMOpaqueType* ty = llvm_lower_type(ctx.ctx, ctx.types, expr.inferred_type);
         // A number literal that took a `char` operand's type (`c + 1`) keeps
-        // its numeric value; only quoted text is a character.
-        if (expr.inferred_type == TYPE_CHAR && strlen(text) > 0 && text[0] == (u8)39) {
+        // its numeric value; only quoted text is a character, whatever
+        // integer type it fills (`u64 n = '€' * 1000000`).
+        if (strlen(text) > 0 && text[0] == (u8)39) {
             return LLVMConstInt(ty, (u64)parse_char_literal(text), 0);
         }
         i64 n = parse_int_literal(text);

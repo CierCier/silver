@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: character literal '€' (code point 8364) does not fit in type u8
+//
+// A brace initializer's field value is range checked like a local's
+// initializer: '€' would store 172 in the u8 field (#216).
+struct Byte { u8 value; }
+Byte make() { return { .value = '€' }; }
+i32 main() {
+    Byte byte = make();
+    return (i32)byte.value;
+}

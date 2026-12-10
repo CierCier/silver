@@ -772,8 +772,39 @@ bool typecheck_parse_int_literal(str text, u128* out) {
 void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* types,
                              u32 expr_id, u32 expected, DiagnosticBag* diagnostics, bool* ok) {
     if (expr_id == 0) { return; }
+    // A generic body's `T` may be bound for this check only; the AST is
+    // shared by every instantiation, so only a written integer type retypes.
+    bool concrete_integer = type_is_integer(expected);
     expected = types.resolve_subst(expected);
     AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.ArrayLit) {
+        // Each element of `{ 1, 300 }` or `[1, '€']` fills its slot like a
+        // scalar initializer: a u8 slot would truncate 300 or '€' (#216).
+        // Copy the entry's fields: checking an element can grow `types`.
+        TypeEntry* target = types.get(expected);
+        TypeKind target_kind = target.kind;
+        u32 target_inner = target.inner;
+        i64 target_count = target.count;
+        u32 elements_start = expr.inner1 + 1;
+        i64 element_count = (i64)expr.aux;
+        if (target_kind != TypeKind.Array && target_kind != TypeKind.Tuple) { return; }
+        if (target_kind == TypeKind.Tuple && target_count != element_count) { return; }
+        i64 i = 0;
+        while (i < element_count) {
+            u32 element_type = target_kind == TypeKind.Array ? target_inner
+                : types.type_args.get(target_inner + (u32)i);
+            typecheck_literal_range(pool, symbols, types, pool.args.get((i64)elements_start + i),
+                                    element_type, diagnostics, ok);
+            i += 1;
+        }
+        return;
+    }
+    // A literal-only integer expression computes in the type it fills:
+    // `i64 b = 3000000 * 1000` multiplies as i64, not as the i32 its leaves
+    // default to, which would wrap before widening (#216).
+    if (concrete_integer && typecheck_is_integer_literal_tree(pool, symbols, expr_id)) {
+        typecheck_retarget_literal_tree(pool, expr_id, expected);
+    }
     bool negated = false;
     if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus
         && pool.get_expr(expr.inner0).kind == ExprKind.Literal) {
@@ -798,6 +829,21 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     }
     if (expr.kind != ExprKind.Literal) {
         typecheck_constant_range(pool, symbols, types, expr_id, expected, diagnostics, ok);
+        return;
+    }
+    str literal_text = symbols.names.get(expr.inner0);
+    if (typecheck_text_is_char_literal(literal_text)) {
+        // A quoted char literal is a code point, and fits an integer type only
+        // when the type's range covers it (or its negation), as in stage0:
+        // `u8 b = 'a'` is fine, `u8 b = '€'` (U+20AC) and `i8 v = -'é'`
+        // (-233) would truncate (#216).
+        u32 code = parse_char_literal(literal_text);
+        if (typecheck_constant_fits(expected, typecheck_const_int(negated, (u128)code))) {
+            return;
+        }
+        diagnostics.error(pool.get_expr(expr_id).span, char_literal_out_of_range(
+            negated, literal_text, code, types.type_name(expected)));
+        *ok = false;
         return;
     }
     if (!type_is_integer(expr.inferred_type)) { return; }
@@ -843,6 +889,18 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     }
     if (expr.kind != ExprKind.Literal) { return; }
     str text = symbols.names.get(expr.inner0);
+    if (typecheck_text_is_char_literal(text)) {
+        // A char pattern's code point (or its negation) must fit the integer
+        // scrutinee, or the truncated compare would pick the wrong arm (#216).
+        u32 code = parse_char_literal(text);
+        if (typecheck_constant_fits(scrutinee, typecheck_const_int(negated, (u128)code))) {
+            return;
+        }
+        diagnostics.error(span, char_literal_out_of_range(negated, text, code,
+                                                          types.type_name(scrutinee)));
+        *ok = false;
+        return;
+    }
     u128 magnitude = (u128)0;
     bool parsed = typecheck_parse_int_literal(text, &magnitude);
     // Char, string and float patterns are not integer text; digits that do
@@ -861,6 +919,57 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (fits) { return; }
     diagnostics.error(span, pattern_does_not_fit(negated, text, types.type_name(scrutinee)));
     *ok = false;
+}
+
+/// True when `expr_id` is built only from integer or quoted char literals
+/// with unary `-`, `+`, `~`, arithmetic operators, and `?:` branches over
+/// such values (the condition may be anything).
+bool typecheck_is_integer_literal_tree(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Literal) {
+        return type_is_integer(expr.inferred_type)
+            || typecheck_text_is_char_literal(symbols.names.get(expr.inner0));
+    }
+    if (expr.kind == ExprKind.Unary) {
+        return (expr.aux == (u32)TokenKind.Minus || expr.aux == (u32)TokenKind.Plus
+                || expr.aux == (u32)TokenKind.BitwiseNot)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0);
+    }
+    if (expr.kind == ExprKind.Binary) {
+        return typecheck_is_arithmetic_operator(expr.aux)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner1);
+    }
+    if (expr.kind == ExprKind.Ternary) {
+        return typecheck_is_integer_literal_tree(pool, symbols, expr.inner1)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.aux);
+    }
+    return false;
+}
+
+/// Gives every node of integer literal tree `expr_id` (see
+/// typecheck_is_integer_literal_tree) the integer type `target`, so the
+/// backend computes the whole expression in the type it fills.
+void typecheck_retarget_literal_tree(AstPool* pool, u32 expr_id, u32 target) {
+    AstExpr* expr = pool.get_expr(expr_id);
+    expr.inferred_type = target;
+    if (expr.kind == ExprKind.Unary) {
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+    } else if (expr.kind == ExprKind.Binary) {
+        u32 rhs = expr.inner1;
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+        typecheck_retarget_literal_tree(pool, rhs, target);
+    } else if (expr.kind == ExprKind.Ternary) {
+        u32 else_id = expr.aux;
+        typecheck_retarget_literal_tree(pool, expr.inner1, target);
+        typecheck_retarget_literal_tree(pool, else_id, target);
+    }
+}
+
+/// True when literal `text` is a quoted char literal (`'a'`, `'€'`).
+bool typecheck_text_is_char_literal(str text) {
+    return text != (str)0 && strlen(text) > 0 && text[0] == (u8)39;
 }
 
 /// True when `text` is decimal digits (and `_`) only, like an integer
@@ -993,6 +1102,13 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
     if (expr_id == 0) { return CONST_NONE(); }
     AstExpr* expr = pool.get_expr(expr_id);
     if (expr.kind == ExprKind.Literal) {
+        // A quoted char literal folds to its code point, so `'€' + 1` and an
+        // overload choice for `pick('€')` see 8364, not an unknown (#216).
+        str literal_text = symbols.names.get(expr.inner0);
+        if (typecheck_text_is_char_literal(literal_text)) {
+            *out = typecheck_const_int(false, (u128)parse_char_literal(literal_text));
+            return CONST_VALUE();
+        }
         if (!type_is_integer(expr.inferred_type)) { return CONST_NONE(); }
         u128 magnitude = (u128)0;
         // Above u128::MAX the leaf check reports the literal itself.
@@ -6130,6 +6246,10 @@ void typecheck_brace_initializer_fields(AstPool* pool, TypeTable* types, SymbolT
                 resolve_generic_member_type(types, root, target, field_type));
             u32 value_type = typecheck_adopt_literal_target(pool, types, symbols, root, val_id,
                 pool.get_expr(val_id).inferred_type, field_type, diagnostics, ok);
+            // A literal field value must fit its field, as a local's
+            // initializer must: `{ .value = 8364 }` or `{ .value = '€' }`
+            // for a u8 field would truncate (#216).
+            typecheck_literal_range(pool, symbols, types, val_id, field_type, diagnostics, ok);
             if (value_type != TYPE_UNKNOWN
                 && !typecheck_type_is_unresolved(types, field_type, 0)
                 && !types_match_value(types, field_type, value_type,
