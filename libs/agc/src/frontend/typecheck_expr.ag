@@ -772,6 +772,9 @@ bool typecheck_parse_int_literal(str text, u128* out) {
 void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* types,
                              u32 expr_id, u32 expected, DiagnosticBag* diagnostics, bool* ok) {
     if (expr_id == 0) { return; }
+    // A generic body's `T` may be bound for this check only; the AST is
+    // shared by every instantiation, so only a written integer type retypes.
+    bool concrete_integer = type_is_integer(expected);
     expected = types.resolve_subst(expected);
     AstExpr* expr = pool.get_expr(expr_id);
     if (expr.kind == ExprKind.ArrayLit) {
@@ -795,6 +798,12 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
             i += 1;
         }
         return;
+    }
+    // A literal-only integer expression computes in the type it fills:
+    // `i64 b = 3000000 * 1000` multiplies as i64, not as the i32 its leaves
+    // default to, which would wrap before widening (#216).
+    if (concrete_integer && typecheck_is_integer_literal_tree(pool, symbols, expr_id)) {
+        typecheck_retarget_literal_tree(pool, expr_id, expected);
     }
     bool negated = false;
     if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus
@@ -910,6 +919,52 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (fits) { return; }
     diagnostics.error(span, pattern_does_not_fit(negated, text, types.type_name(scrutinee)));
     *ok = false;
+}
+
+/// True when `expr_id` is built only from integer or quoted char literals
+/// with unary `-`, `+`, `~`, arithmetic operators, and `?:` branches over
+/// such values (the condition may be anything).
+bool typecheck_is_integer_literal_tree(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Literal) {
+        return type_is_integer(expr.inferred_type)
+            || typecheck_text_is_char_literal(symbols.names.get(expr.inner0));
+    }
+    if (expr.kind == ExprKind.Unary) {
+        return (expr.aux == (u32)TokenKind.Minus || expr.aux == (u32)TokenKind.Plus
+                || expr.aux == (u32)TokenKind.BitwiseNot)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0);
+    }
+    if (expr.kind == ExprKind.Binary) {
+        return typecheck_is_arithmetic_operator(expr.aux)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner1);
+    }
+    if (expr.kind == ExprKind.Ternary) {
+        return typecheck_is_integer_literal_tree(pool, symbols, expr.inner1)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.aux);
+    }
+    return false;
+}
+
+/// Gives every node of integer literal tree `expr_id` (see
+/// typecheck_is_integer_literal_tree) the integer type `target`, so the
+/// backend computes the whole expression in the type it fills.
+void typecheck_retarget_literal_tree(AstPool* pool, u32 expr_id, u32 target) {
+    AstExpr* expr = pool.get_expr(expr_id);
+    expr.inferred_type = target;
+    if (expr.kind == ExprKind.Unary) {
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+    } else if (expr.kind == ExprKind.Binary) {
+        u32 rhs = expr.inner1;
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+        typecheck_retarget_literal_tree(pool, rhs, target);
+    } else if (expr.kind == ExprKind.Ternary) {
+        u32 else_id = expr.aux;
+        typecheck_retarget_literal_tree(pool, expr.inner1, target);
+        typecheck_retarget_literal_tree(pool, else_id, target);
+    }
 }
 
 /// True when literal `text` is a quoted char literal (`'a'`, `'€'`).

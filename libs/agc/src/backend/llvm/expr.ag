@@ -4328,8 +4328,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         str text = ctx.names.get(expr.inner0);
         LLVMOpaqueType* ty = llvm_lower_type(ctx.ctx, ctx.types, expr.inferred_type);
         // A number literal that took a `char` operand's type (`c + 1`) keeps
-        // its numeric value; only quoted text is a character.
-        if (expr.inferred_type == TYPE_CHAR && strlen(text) > 0 && text[0] == (u8)39) {
+        // its numeric value; only quoted text is a character, whatever
+        // integer type it fills (`u64 n = '€' * 1000000`).
+        if (strlen(text) > 0 && text[0] == (u8)39) {
             return LLVMConstInt(ty, (u64)parse_char_literal(text), 0);
         }
         i64 n = parse_int_literal(text);

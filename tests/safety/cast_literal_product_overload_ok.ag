@@ -1,0 +1,11 @@
+// safety: compile-pass
+//
+// A literal-only argument is folded to choose an overload, then computed in
+// the chosen parameter type: `pick('€' * 1000000)` takes pick(u64) and must
+// pass 8364000000, not a value that wrapped at 32 bits (#216).
+i32 pick(u8 _value) { return 1; }
+i32 pick(u64 value) { return value == 8364000000 ? 2 : 3; }
+i32 main() {
+    if (pick(8364 * 1000000) != 2) { return 1; }
+    return pick('€' * 1000000) == 2 ? 0 : 1;
+}

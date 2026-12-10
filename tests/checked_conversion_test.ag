@@ -113,6 +113,13 @@ i32 main() {
     assert_eq_i64(233, (i64)latin, "a char literal up to U+00FF fits u8");
     i32 picked = match euro { 'é': 1, '€': 2, _: 3 };
     assert_eq_i64(2, (i64)picked, "non-ASCII char patterns match");
+    // A literal-only expression computes in the type it fills, so it does
+    // not wrap at 32 bits before widening (#216).
+    i64 product = 3000000 * 1000;
+    assert_eq_i64(3000000000, product, "literal product computes in i64");
+    i64 scaled_euro = '€' * 1000000;
+    assert_eq_i64(8364000000, scaled_euro, "char literal product computes in i64");
+    assert_eq_i64(8364000000, widen(8364 * 1000000), "literal argument computes in i64");
 
     u32 raw = 2;
     assert_eq_i64(2, ordinal_code((Ordinal)raw), "integer argument becomes a unit enum tag");
