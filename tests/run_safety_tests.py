@@ -31,6 +31,12 @@ On a compile-pass case, each `warning:` substring must appear in the compiler
 output and no `no-warning:` substring may. Inferred unsafety (#117) is a
 warning, so its cases are compile-pass cases with these lines.
 
+    // safety: run-pass
+
+The program must compile, then exit 0 when run. Use it when a check's
+borderline is a value the program computes, such as the overload a literal
+picks and the value it receives.
+
 Optional on any kind:
 
     // flags: -O2
@@ -56,7 +62,7 @@ from typing import List, Optional
 ROOT = Path(__file__).resolve().parent.parent
 SAFETY_DIR = ROOT / "tests" / "safety"
 IS_WINDOWS = os.name == "nt"
-KINDS = ("compile-fail", "run-trap", "compile-pass")
+KINDS = ("compile-fail", "run-trap", "compile-pass", "run-pass")
 
 
 @dataclasses.dataclass
@@ -112,7 +118,7 @@ def parse_case(path: Path) -> Case:
         elif key == "no-warning":
             no_warnings.append(value)
     if kind not in KINDS:
-        raise ValueError(f"{path.name}: header needs '// safety: compile-fail', 'run-trap' or 'compile-pass'")
+        raise ValueError(f"{path.name}: header needs '// safety: compile-fail', 'run-trap', 'compile-pass' or 'run-pass'")
     if kind == "compile-fail" and not errors:
         raise ValueError(f"{path.name}: compile-fail case needs at least one '// error:' line")
     if (warnings or no_warnings) and kind != "compile-pass":
@@ -157,15 +163,20 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
             return Result(name, "FAIL", f"unexpected warning: {unwanted}", compile_out)
         return Result(name, "PASS")
 
+    expected_run = "a clean exit" if case.kind == "run-pass" else "a run-time trap"
     if cp.returncode != 0:
-        return Result(name, "FAIL", "compile error, expected a run-time trap", compile_out)
+        return Result(name, "FAIL", f"compile error, expected {expected_run}", compile_out)
     try:
         rp = subprocess.run([str(exe)], cwd=workdir, capture_output=True, stdin=subprocess.DEVNULL, timeout=timeout)
     except subprocess.TimeoutExpired:
-        return Result(name, "FAIL", f"run timeout ({timeout}s), expected a trap")
+        return Result(name, "FAIL", f"run timeout ({timeout}s), expected {expected_run}")
     code = rp.returncode if rp.returncode >= 0 else 128 - rp.returncode
     run_err = decode(rp.stderr)
     run_out = f"stdout:\n{decode(rp.stdout)}\nstderr:\n{run_err}"
+    if case.kind == "run-pass":
+        if code != 0:
+            return Result(name, "FAIL", f"exit {code}, expected 0", run_out)
+        return Result(name, "PASS")
     if code == 0:
         return Result(name, "FAIL", "exited 0, expected a trap", run_out)
     if case.exit is not None and code != case.exit:
@@ -177,7 +188,7 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail, run-trap and compile-pass cases)")
+    parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail, run-trap, compile-pass and run-pass cases)")
     parser.add_argument("filters", nargs="*", help="Run only cases whose name contains one of these")
     parser.add_argument("--compiler", type=Path, help="Stage1 (or stage2) compiler under test; required to run cases")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)

@@ -1,4 +1,4 @@
-// safety: compile-pass
+// safety: run-pass
 //
 // A literal-only argument is folded to choose an overload, then computed in
 // the chosen parameter type: `pick('€' * 1000000)` takes pick(u64) and must
