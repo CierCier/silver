@@ -81,8 +81,9 @@ match that specialization. Two copies of one generic body (`relay<T, i32>`
 and `relay<T, i64>`) share the call's span; each keeps the method instance
 its arguments selected. A parameter that is one of the method's own type
 arguments has to agree exactly, so `i32` and `i64` stay different. A
-parameter whose type is fixed for every specialization (`i64 extra`) accepts
-a lossless conversion the checker already allowed, such as an `i32` argument.
+parameter whose type is fixed for every specialization (`i64 extra`) is not
+compared: the checker already accepted its argument, such as an `i32` or an
+`f32` passed to `f64`, and it does not select the specialization.
 A recorded pointer matches a parameter written as a reference when the inner
 types agree, and a mutable pointer may be passed where the parameter is
 immutable. Codegen emits the instance and calls it. Dropping

@@ -16,9 +16,7 @@ use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
 
-/// An integer AST type whose width is the width of an emitted literal.
-/// Used when a range bound has no recorded integer type, so the loop
-/// slot and later loads still agree.
+/// A range over this type compares its bounds unsigned.
 fn range_is_unsigned(ty: &ast::Type) -> bool {
     matches!(
         ty.kind.as_ref(),
@@ -33,6 +31,9 @@ fn range_is_unsigned(ty: &ast::Type) -> bool {
     )
 }
 
+/// An integer AST type whose width is the width of an emitted literal.
+/// Used when a range bound has no recorded integer type, so the loop
+/// slot and later loads still agree.
 fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Type> {
     let BasicTypeEnum::IntType(int_ty) = value.get_type() else {
         return None;
