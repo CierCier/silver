@@ -3270,7 +3270,8 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
         target = ctx.types.get(target_type);
     }
 
-    if (target.kind != TypeKind.Array && target.kind != TypeKind.Str) {
+    u32 element_type = ctx.types.sequence_element(target_type);
+    if (element_type == TYPE_UNKNOWN && target.kind != TypeKind.Str) {
         if (start_id == 0) {
             start_id = ctx.pool.add_literal_val(TYPE_I64, ctx.names.intern("0"), span);
         }
@@ -3296,10 +3297,7 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
         return llvm_emit_expr(ctx, (u32)(ctx.pool.exprs.len() - 1));
     }
 
-    u32 element_type = TYPE_U8;
-    if (target.kind == TypeKind.Array) {
-        element_type = target.inner;
-    }
+    if (target.kind == TypeKind.Str) { element_type = TYPE_U8; }
     u32 slice_type = typecheck_slice_result_type(ctx.types, ctx.root, target_type);
     mono_ensure_type_layout(ctx, slice_type, &ctx.generic_layout_ids);
     LLVMOpaqueType* i64_type = LLVMInt64TypeInContext(ctx.ctx);
@@ -3307,7 +3305,9 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
     LLVMOpaqueValue* length = (LLVMOpaqueValue*)0;
     LLVMOpaqueType* element_llvm_type = llvm_lower_type(ctx.ctx, ctx.types, element_type);
 
-    if (target.kind == TypeKind.Array) {
+    if (target.kind != TypeKind.Str) {
+        // A homogeneous tuple has its elements' layout, so it is viewed as
+        // `count` consecutive elements like an array.
         base_ptr = llvm_emit_lvalue(ctx, target_id);
         if (base_ptr == (LLVMOpaqueValue*)0) {
             ctx.note_unresolved("slice-source", "temporary array");

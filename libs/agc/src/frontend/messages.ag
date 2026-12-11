@@ -802,6 +802,16 @@ String unknown_task_method(str method) {
     return @format("Task has no method '{}'; its only method is started()", method);
 }
 
+/// Diagnostic text for a method call on a tuple whose elements differ in
+/// type, or on an array or tuple temporary: neither lends a `Slice` view.
+/// Returns an owned string.
+String sequence_method_needs_view(str method, str type_name, bool mixed) {
+    if (mixed) {
+        return @format("unknown method '{}' on type {}: only an array or a tuple whose elements share one type has Slice methods", method, type_name);
+    }
+    return @format("unknown method '{}' on temporary {}: store it in a local first, so its Slice view has storage to borrow", method, type_name);
+}
+
 /// Diagnostic text: "unknown method '{}' on type {}". Returns an owned
 /// string.
 String unknown_method(str method, str type_name) {

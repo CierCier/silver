@@ -1483,6 +1483,33 @@ impl TypeTable {
     bool is_copy(TypeTable* self, u32 id) {
         return self.properties(id).is_copy;
     }
+
+    /// The element type of a fixed-size array or of a non-empty tuple whose
+    /// elements all have one type, or `TYPE_UNKNOWN`. Such a value is laid
+    /// out as consecutive elements, so it can lend a `Slice` view.
+    u32 sequence_element(TypeTable* self, u32 id) {
+        TypeEntry* entry = self.get(self.resolve_subst(id));
+        if (entry.kind == TypeKind.Array) { return self.resolve_subst(entry.inner); }
+        if (entry.kind != TypeKind.Tuple || entry.count == 0) { return TYPE_UNKNOWN; }
+        u32 element = self.resolve_subst(self.type_args.get((i64)entry.inner));
+        i64 index = 1;
+        while (index < entry.count) {
+            if (self.resolve_subst(self.type_args.get((i64)entry.inner + index)) != element) {
+                return TYPE_UNKNOWN;
+            }
+            index += 1;
+        }
+        return element;
+    }
+
+    /// The `Slice<element>` type.
+    u32 slice_of(TypeTable* self, u32 element) {
+        Vec<u32> args = Vec<u32>.new();
+        args.push(element);
+        u32 result = self.get_named_args("Slice", &args);
+        args.drop();
+        return result;
+    }
 }
 
 /// Returns true for a builtin type id.

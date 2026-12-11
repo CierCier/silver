@@ -7,6 +7,7 @@
 // 3. Early break and continue in iterator loops.
 // 4. Nested iterator loops, string element iteration, and empty collections.
 // 5. Nested for-in over borrowed u8 slices keeps the element width (#172).
+// 6. Fixed-size arrays and homogeneous tuples lend their `Slice` methods (#233).
 // compile_flags: --no-cache --leak-check
 
 import std.test;
@@ -450,6 +451,75 @@ void test_tier6_std_iterators_for_in() {
     words.drop();
 }
 
+struct Board {
+    i64 cells[3];
+}
+
+i64 board_total(Board* b) {
+    return b.cells.iter().sum();
+}
+
+// Tier 7: arrays and homogeneous tuples iterate through a borrowed Slice view.
+void test_tier7_arrays_and_tuples() {
+    test_start("tier7: for-in and Slice methods on arrays and tuples");
+
+    i64 a[4] = { 1, 2, 3, 4 };
+    i64 total = 0;
+    for x in a {
+        total += x;
+    }
+    assert_eq_i64(10, total, "for x in a yields every element");
+    assert_eq_i64(1, a[0], "for x in a leaves the array intact");
+    assert_eq_i64(4, a.len(), "a.len() is the array length");
+    assert_eq_i64(20, a.iter().map((x) => x * 2).sum(), "a.iter().map(...).sum()");
+    assert_eq_i64(2, a.iter().filter((x) => x % 2 == 0).count(), "a.iter().filter(...).count()");
+
+    i64 seen = 0;
+    for x in a {
+        if (x == 3) { break; }
+        seen += 1;
+    }
+    assert_eq_i64(2, seen, "break leaves an array loop early");
+
+    i64 weighted = 0;
+    for [i, x] in a.iter().enumerate() {
+        weighted += i * x;
+    }
+    assert_eq_i64(20, weighted, "a.iter().enumerate() pairs indices with elements");
+
+    [i64, i64] DIRS[4] = { [-1, 0], [1, 0], [0, -1], [0, 1] };
+    i64 dr_sum = 0;
+    i64 dc_abs = 0;
+    for [dr, dc] in DIRS {
+        dr_sum += dr;
+        if (dc < 0) { dc_abs -= dc; } else { dc_abs += dc; }
+    }
+    assert_eq_i64(0, dr_sum, "for [dr, dc] in DIRS destructures each tuple");
+    assert_eq_i64(2, dc_abs, "DIRS column offsets are 0, 0, -1, 1");
+
+    [i64, i64, i64] t = [5, 6, 7];
+    i64 tuple_sum = 0;
+    for x in t {
+        tuple_sum += x;
+    }
+    assert_eq_i64(18, tuple_sum, "for x in t over a homogeneous tuple");
+    assert_eq_i64(3, t.len(), "t.len() counts the tuple's elements");
+    assert_eq_i64(6, t[1], "for x in t leaves the tuple intact");
+
+    i64 grid[2][3];
+    for col in 0..3 {
+        grid[0][col] = col;
+        grid[1][col] = col + 4;
+    }
+    assert_eq_i64(15, grid[1].iter().sum(), "a row of a 2D array iterates");
+
+    Board b;
+    for i in 0..3 {
+        b.cells[i] = i + 7;
+    }
+    assert_eq_i64(24, board_total(&b), "an array field iterates through a pointer to its struct");
+}
+
 i32 main() {
     test_tier1_vec_iter_non_consuming();
     test_tier2_borrowed_vec_iteration();
@@ -461,5 +531,6 @@ i32 main() {
     test_element_width_across_iterators();
     test_tier5_for_in_inside_if_inside_for_in();
     test_tier6_std_iterators_for_in();
+    test_tier7_arrays_and_tuples();
     return done();
 }

@@ -4929,6 +4929,12 @@ impl TypeChecker {
         chain: Option<&ChainExpectation>,
         span: Span,
     ) -> Type {
+        // Arrays and homogeneous tuples have no methods of their own; they
+        // lend a `Slice` view, which codegen builds as `receiver[:]`.
+        let slice_view = receiver_ty.sequence_element().map(|element| Type::Slice {
+            element: Box::new(element.clone()),
+        });
+        let receiver_ty = slice_view.as_ref().unwrap_or(receiver_ty);
         // A lambda with untyped parameters takes them from the method's
         // function-type parameter once the receiver fixes its types
         // (`v.iter().filter((x) => ...)` types `x` as `&i64`), and its return

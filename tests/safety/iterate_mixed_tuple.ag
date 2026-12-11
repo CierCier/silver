@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: only an array or a tuple whose elements share one type has Slice methods
+//
+// A tuple lends a `Slice` view only when one element type covers it, so
+// iterating `[i64, str]` has no element type to yield (#233).
+import std.io;
+
+i32 main() {
+    [i64, str] pair = [1, "one"];
+    for x in pair {
+        @println("{}", x);
+    }
+    return 0;
+}
