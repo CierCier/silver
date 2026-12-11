@@ -273,6 +273,12 @@ void test_wide_integer_range() {
         small += n;
     }
     assert_eq_i64(3, small, "0..3 still sums to 3");
+    // A C-style counter with no annotation takes the checker's type too.
+    i64 counted = 0;
+    for (let c = 4294967296; c < 4294967298; c += 1) {
+        counted = (i64)c;
+    }
+    assert_eq_i64(4294967297, counted, "an inferred for counter keeps 64 bits");
     u8 start = 200;
     u8 end = 100;
     i64 unsigned_count = 0;

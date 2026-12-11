@@ -434,6 +434,20 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
     generic_params.drop();
     return false;
 }
+/// The type already inferred for `formal` when it is a bare method type
+/// parameter, else `TYPE_UNKNOWN`.
+u32 mono_bound_parameter(TypeTable* types, u32 formal_id, Vec<u32>* param_ids,
+                         Vec<u32>* inferred) {
+    TypeEntry* formal = types.get(formal_id);
+    if (formal.kind != TypeKind.Named || formal.count != 0) { return TYPE_UNKNOWN; }
+    i64 i = 0;
+    while (i < param_ids.len()) {
+        if (formal.name_id == param_ids.get(i)) { return inferred.get(i); }
+        i += 1;
+    }
+    return TYPE_UNKNOWN;
+}
+
 /// Unifies a method parameter type with an argument type, inferring free
 /// type parameters into `inferred`. Numeric literals unify loosely.
 bool mono_unify_free_parameter(TypeTable* types, u32 formal_id, u32 actual_id,
@@ -707,6 +721,16 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
             bool literal = actual.kind == ExprKind.Literal && type_is_numeric(actual.aux);
             matched = mono_unify_free_parameter(types, formal,
                 types.resolve_subst(actual.inferred_type), &method_params, &inferred, literal);
+            // An earlier argument bound `U`; this one may reach it by a
+            // conversion the checker accepted: `pick(wide, narrow)` is
+            // `pick<i64>` with an `i32` second argument.
+            u32 bound = mono_bound_parameter(types, formal, &method_params, &inferred);
+            if (!matched && bound != TYPE_UNKNOWN) {
+                i64 argument_score = 0;
+                matched = typecheck_method_argument_score(pool, types, symbols, root,
+                    receiver_type, actual_id, bound, &argument_score);
+                template.argument_score += argument_score;
+            }
         }
         i += 1;
     }

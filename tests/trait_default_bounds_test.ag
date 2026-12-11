@@ -49,6 +49,8 @@ trait Echo {
     i64 echo_extra<U>(&self, U value, i64 extra);
     /// The same for a fixed `f64` parameter given an `f32`.
     U echo_scaled<U>(&self, U value, f64 scale);
+    /// `U` is bound by `a`; `b` reaches it by widening.
+    i64 pick<U>(&self, U a, U b);
 }
 struct EchoBox { i64 x; }
 impl Echo for EchoBox {
@@ -56,12 +58,14 @@ impl Echo for EchoBox {
     U echo_ref<U>(&self, &U value) { return *value; }
     i64 echo_extra<U>(&self, U _value, i64 extra) { return extra; }
     U echo_scaled<U>(&self, U value, f64 _scale) { return value; }
+    i64 pick<U>(&self, U _a, U _b) { return 1; }
 }
 i64 echo_through<T{Echo}>(&T value) { return value.echo(5); }
 i64 echo_ref_through<T{Echo}>(&T value, i64 n) { return value.echo_ref(&n); }
 i64 echo_extra_through<T{Echo}>(&T value, i32 small) { return value.echo_extra(5, small); }
 i64 echo_scaled_through<T{Echo}>(&T value, f32 scale) { return value.echo_scaled((i64)6, scale); }
 V relay<T{Echo}, V>(&T value, V item) { return value.echo(item); }
+i64 pick_through<T{Echo}>(&T value, i64 wide, i32 narrow) { return value.pick(wide, narrow); }
 
 macro call_tag(v) { return tag(v); }
 i64 tag<T>(T _value) { return 1; }
@@ -83,5 +87,8 @@ i32 main() {
     i32 small = 3;
     assert_eq_i64(3, echo_extra_through(&box, small), "i32 widens to the fixed i64 parameter");
     assert_eq_i64(6, echo_scaled_through(&box, (f32)1.5), "f32 widens to the fixed f64 parameter");
+    i64 wide_arg = 1;
+    i32 narrow_arg = 2;
+    assert_eq_i64(1, pick_through(&box, wide_arg, narrow_arg), "pick(i64, i32) is pick<i64>");
     return 0;
 }

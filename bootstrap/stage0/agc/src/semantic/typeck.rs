@@ -543,7 +543,18 @@ impl TypeChecker {
         let mut pending = std::mem::take(&mut self.monomorph_requests);
         let mut requests = Vec::new();
         let mut seen = HashSet::default();
+        // Each round can request a deeper type (`W<W<S>>` from `W<S>`),
+        // which the seen-set never stops. Bound it as monomorphization does.
+        let mut generation = 0usize;
         while !pending.is_empty() {
+            generation += 1;
+            if generation > crate::semantic::monomorph::MAX_FIXPOINT_GENERATIONS {
+                self.errors.push(TypeError {
+                    message: msg::generic_requests_did_not_converge(generation - 1),
+                    span: pending[0].call_span(),
+                });
+                break;
+            }
             for request in pending.drain(..) {
                 let key = Self::monomorph_request_key(&request);
                 if !seen.insert(key) {
@@ -10610,9 +10621,23 @@ fn populate_expr_blocks_inferred_let_types(
             populate_block_inferred_let_types(body, inferred);
         }
         ast::ExpressionKind::For {
-            condition, body, ..
+            init,
+            condition,
+            increment,
+            body,
         } => {
+            // `check_let` keys the counter by its pattern span: the loop's
+            // initializer has no statement span of its own.
+            if init.type_annotation.is_none()
+                && let Some((ty, _)) = inferred.get(&inferred_let_key(init.pattern.span))
+            {
+                init.type_annotation = Some(ty.to_ast());
+            }
+            if let Some(initializer) = &mut init.initializer {
+                populate_expr_blocks_inferred_let_types(initializer, inferred);
+            }
             populate_expr_blocks_inferred_let_types(condition, inferred);
+            populate_expr_blocks_inferred_let_types(increment, inferred);
             populate_block_inferred_let_types(body, inferred);
         }
         ast::ExpressionKind::Match { expression, arms } => {
@@ -11535,6 +11560,32 @@ mod tests {
         assert!(
             names.iter().any(|name| name.contains("echo") && !name.starts_with("echo_ref(")),
             "{names:?}"
+        );
+    }
+
+    /// A bound call whose argument type grows each round (`W<V>` passed on
+    /// as `V`) is reported once the request loop exceeds its bound, rather
+    /// than expanding until the checker runs out of stack.
+    #[test]
+    fn growing_bound_requests_stop_with_an_error() {
+        let source = "trait R { void next<V{R}>(&self, V v); }\n\
+             struct W<A> { i64 n; }\n\
+             struct S { i64 n; }\n\
+             impl R for S { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
+             impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
+             i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, _) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("did not converge")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
         );
     }
 

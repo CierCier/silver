@@ -13,7 +13,7 @@ use crate::types::Type;
 /// unseen keys, so a well-formed program converges in a few rounds; hitting
 /// the cap indicates runaway recursive generic expansion (compiler bug or
 /// pathological input) and is reported instead of hanging the compiler.
-const MAX_FIXPOINT_GENERATIONS: usize = 256;
+pub(crate) const MAX_FIXPOINT_GENERATIONS: usize = 256;
 
 /// Synthetic attribute marking a generated monomorph instance (a concrete
 /// function or impl-method produced from a generic template). Codegen gives
@@ -1639,11 +1639,9 @@ fn instantiate_requests(
         method: String,
         specialized: String,
         args: Vec<Type>,
-        /// Substituted types of the call arguments (the receiver is not one),
-        /// for parameters that mention the method's own type parameters.
         /// Two copies of one generic body share a span, so the rewrite has
-        /// to tell `echo<i32>` from `echo<i64>` by these types.
-        call_arg_types: Vec<Option<Type>>,
+        /// to tell `echo<i32>` from `echo<i64>` by the method's bindings.
+        binding: MethodBinding,
         span: Span,
     }
     let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
@@ -1812,24 +1810,14 @@ fn instantiate_requests(
                 // Keep template-body calls on the generic method path until
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
-                let method_type_params = method_type_param_names(method);
-                let call_arg_types = method
-                    .parameters
-                    .iter()
-                    .skip(usize::from(method.method_kind != ast::MethodKind::Static))
-                    .map(|param| {
-                        let declared = Type::from_ast(&param.param_type);
-                        type_mentions_vars(&declared, &method_type_params)
-                            .then(|| declared.substitute(mapping))
-                    })
-                    .collect::<Vec<_>>();
+                let binding = MethodBinding::new(method, mapping);
                 if !is_unresolved_template_call {
                     method_rewrites.push(MethodRewrite {
                         base: base.clone(),
                         method: method.name.name.clone(),
                         specialized: concrete_method_name.clone(),
                         args: owner_args.clone(),
-                        call_arg_types: call_arg_types.clone(),
+                        binding: binding.clone(),
                         span: *call_span,
                     });
                     rewrite_method_calls(
@@ -1839,7 +1827,7 @@ fn instantiate_requests(
                         &method.name.name,
                         &concrete_method_name,
                         &owner_args,
-                        &call_arg_types,
+                        &binding,
                         call_span,
                         &structs,
                     );
@@ -1884,7 +1872,7 @@ fn instantiate_requests(
             &rewrite.method,
             &rewrite.specialized,
             &rewrite.args,
-            &rewrite.call_arg_types,
+            &rewrite.binding,
             &rewrite.span,
             &structs,
         );
@@ -2417,7 +2405,7 @@ fn rewrite_method_calls(
     method: &str,
     specialized_name: &str,
     args: &[Type],
-    call_arg_types: &[Option<Type>],
+    binding: &MethodBinding,
     span: &Span,
     structs: &HashMap<String, ast::StructItem>,
 ) {
@@ -2441,7 +2429,7 @@ fn rewrite_method_calls(
         method,
         specialized_name,
         args,
-        call_arg_types,
+        binding,
         span,
         structs,
         unique_call_site: matching_bodies == 1,
@@ -2477,52 +2465,51 @@ struct MethodCallRewrite<'a> {
     method: &'a str,
     specialized_name: &'a str,
     args: &'a [Type],
-    call_arg_types: &'a [Option<Type>],
+    binding: &'a MethodBinding,
     span: &'a Span,
     structs: &'a HashMap<String, ast::StructItem>,
     unique_call_site: bool,
 }
 
-fn reference_inner(ty: &Type) -> Option<(bool, &Type)> {
-    match ty {
-        Type::Reference { is_mutable, inner } => Some((*is_mutable, inner)),
-        Type::Pointer {
-            is_mutable, inner, ..
-        } => Some((*is_mutable, inner)),
-        _ => None,
-    }
+/// What one method specialization binds its own type parameters to, and
+/// the declared parameter types (receiver excluded) those come from.
+#[derive(Clone)]
+struct MethodBinding {
+    vars: HashSet<String>,
+    /// `None` for a parameter that mentions none of `vars`.
+    params: Vec<Option<Type>>,
+    bindings: HashMap<String, Type>,
 }
 
-/// The method's own type parameters (`U` in `U echo<U>(...)`), not the impl's.
-fn method_type_param_names(method: &ast::ImplFunction) -> HashSet<String> {
-    method
-        .generics
-        .as_ref()
-        .map(|generics| {
-            generics
-                .params
-                .iter()
-                .filter_map(|param| match param {
-                    ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                    ast::GenericParam::Lifetime(_) => None,
-                })
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// The checker's recorded type of `&expr` is a pointer, often mutable,
-/// while the method parameter is still written `&U`. A mutable pointer
-/// satisfies an immutable reference. The inner types have to agree, so
-/// `i32` and `i64` stay different specializations.
-fn arguments_compatible(actual: &Type, expected: &Type) -> bool {
-    match (reference_inner(expected), reference_inner(actual)) {
-        (Some((expected_mutable, expected_inner)), Some((actual_mutable, actual_inner))) => {
-            (!expected_mutable || actual_mutable)
-                && arguments_compatible(actual_inner, expected_inner)
+impl MethodBinding {
+    fn new(method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> Self {
+        let vars = method
+            .generics
+            .iter()
+            .flat_map(|generics| &generics.params)
+            .filter_map(|param| match param {
+                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+                ast::GenericParam::Lifetime(_) => None,
+            })
+            .collect::<HashSet<_>>();
+        let params = method
+            .parameters
+            .iter()
+            .skip(usize::from(method.method_kind != ast::MethodKind::Static))
+            .map(|param| {
+                let declared = Type::from_ast(&param.param_type);
+                type_mentions_vars(&declared, &vars).then_some(declared)
+            })
+            .collect();
+        let bindings = vars
+            .iter()
+            .filter_map(|var| Some((var.clone(), mapping.get(var)?.clone())))
+            .collect();
+        Self {
+            vars,
+            params,
+            bindings,
         }
-        (None, None) => actual.canonical_key() == expected.canonical_key(),
-        _ => false,
     }
 }
 
@@ -2619,32 +2606,47 @@ impl MethodCallRewrite<'_> {
         }
     }
 
-    /// Parameters that mention the method's own type parameters must have
-    /// the call's argument types. Cloned instances share the generic body's
+    /// The call's arguments must bind the method's own type parameters as
+    /// this specialization does. Cloned instances share the generic body's
     /// span, so span and owner alone would rename every copy to the first
-    /// specialization. Other parameters are the same in every
-    /// specialization and take any argument the checker converts, such as
-    /// an `i32` or `f32` passed to `i64 extra` or `f64 extra`.
+    /// specialization. As in the checker, the first argument that mentions
+    /// a parameter binds it; a later one may reach it by a conversion the
+    /// checker accepted (`pick(wide, narrow)` is `pick<i64>`). Parameters
+    /// without one (`f64 extra`) are the same in every specialization.
     /// A call with no recorded types is renamed only when it is the only
     /// body that contains the span.
     fn arguments_match(&self, arguments: &[ast::Expression]) -> bool {
-        if self.call_arg_types.len() != arguments.len() {
+        let binding = self.binding;
+        if binding.params.len() != arguments.len() {
             return self.unique_call_site;
         }
         let mut matched = true;
-        for (argument, expected) in arguments.iter().zip(self.call_arg_types.iter()) {
-            let Some(expected) = expected else {
+        let mut bound: HashMap<String, Type> = HashMap::default();
+        for (argument, declared) in arguments.iter().zip(binding.params.iter()) {
+            let Some(declared) = declared else {
                 continue;
             };
             let Some(actual) = argument.ty.get() else {
                 matched = false;
                 continue;
             };
-            if !arguments_compatible(&Type::from_ast(&actual), expected) {
+            let mut found = HashMap::default();
+            if unify_call_arg(declared, &Type::from_ast(&actual), &binding.vars, &mut found) {
+                for (var, ty) in found {
+                    bound.entry(var).or_insert(ty);
+                }
+            } else if type_mentions_vars(&declared.substitute(&bound), &binding.vars) {
+                // A conversion cannot bind a parameter nothing bound yet.
                 return false;
             }
         }
-        matched || self.unique_call_site
+        let agrees = bound.iter().all(|(var, ty)| {
+            binding
+                .bindings
+                .get(var)
+                .is_some_and(|expected| expected.canonical_key() == ty.canonical_key())
+        });
+        agrees && (matched || self.unique_call_site)
     }
 
     fn block(&self, block: &mut ast::Block, scope: &mut BareCallScope) {
