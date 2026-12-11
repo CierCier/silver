@@ -691,6 +691,13 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
     if (expr_id == 0) { return TYPE_UNKNOWN; }
     AstExpr* expr = ctx.pool.get_expr(expr_id);
     if (expr.kind == ExprKind.Launch) { return llvm_launch_task_type(ctx, expr); }
+    // The checker is the source of the type. A resolved `inferred_type` is
+    // the judgment Γ ⊢ e : τ; structure is only a fallback when checking
+    // left the expression open (#179).
+    if (expr.inferred_type != TYPE_UNKNOWN && expr.inferred_type != 0) {
+        u32 inferred = ctx.types.resolve_subst(expr.inferred_type);
+        if (!llvm_type_has_unresolved(ctx, inferred, 0)) { return inferred; }
+    }
     if (expr.kind == ExprKind.Var) {
         LlvmLocal* local = ctx.find_local(expr.aux);
         if (local != (LlvmLocal*)0 && local.type_id != TYPE_UNKNOWN) {
@@ -782,7 +789,7 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
             method_arg_index += 1;
         }
         u32 generic_return = typecheck_generic_method_type(ctx.pool, ctx.root,
-            ctx.types, rx_type, ctx.names.get(expr.aux), expr.inner1, static_method, -1);
+            ctx.types, ctx.symbols, rx_type, ctx.names.get(expr.aux), expr.inner1, static_method, -1);
         if (generic_return != TYPE_UNKNOWN) { return generic_return; }
         TypeEntry* entry = ctx.types.get(rx_type);
         // A generic receiver's impl binds its parameters (`Item` is `U` in
@@ -792,7 +799,7 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
             || (entry.kind == TypeKind.Named && entry.count > 0)) {
             u32 arg_count = ctx.pool.args.get((i64)expr.inner1);
             u32 return_type = typecheck_method_return_type_for_call(ctx.pool, ctx.root,
-                ctx.types, rx_type, ctx.names.get(expr.aux), (i64)arg_count + 1,
+                ctx.types, ctx.symbols, rx_type, ctx.names.get(expr.aux), (i64)arg_count + 1,
                 expr.inner1, false);
             if (return_type != TYPE_UNKNOWN) { return return_type; }
             entry = ctx.types.get(rx_type);
@@ -6037,7 +6044,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 detail.drop();
                 u32 a_type = slice_coercion
                     ? expected_arg_type : ctx.pool.get_expr(arg_id).inferred_type;
-                if (a_type == TYPE_UNKNOWN) { a_type = TYPE_I64; }
+                if (a_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", "call-arg");
+                    a_type = TYPE_I8;
+                }
                 LLVMOpaqueType* a_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, a_type);
                 a_val = LLVMConstNull(a_llvm_ty);
             }
@@ -6837,7 +6847,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 bn += 1;
             }
             String method_symbol = typecheck_method_symbol_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 expr.inner1, !is_instance);
             mangled.push_str(method_symbol.to_str());
             method_symbol.drop();
@@ -6910,7 +6920,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             if (rx_val == (LLVMOpaqueValue*)0) {
                 ctx.note_unresolved("method-receiver", method_name);
                 u32 fallback_rx_type = rx_type;
-                if (fallback_rx_type == TYPE_UNKNOWN) { fallback_rx_type = TYPE_I64; }
+                if (fallback_rx_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", method_name);
+                    fallback_rx_type = TYPE_I8;
+                }
                 if (!rx_is_ptr) { fallback_rx_type = ctx.types.get_pointer(fallback_rx_type, true); }
                 LLVMOpaqueType* rx_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, fallback_rx_type);
                 rx_val = LLVMConstNull(rx_llvm_ty);
@@ -6965,7 +6978,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         u32 variadic_element_type = TYPE_UNKNOWN;
         if (param_count > 0) {
             variadic_element_type = typecheck_method_parameter_type_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 (i64)args_count + (is_instance ? 1 : 0), args_start,
                 !is_instance, (i64)param_count - 1, &variadic_method);
         }
@@ -6978,7 +6991,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             u32 arg_type = ctx.types.resolve_subst(llvm_expr_type(ctx, arg_id));
             AstExpr* argument = ctx.pool.get_expr(arg_id);
             u32 expected_arg_type = typecheck_method_parameter_type_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 (i64)args_count + (is_instance ? 1 : 0), args_start,
                 !is_instance, (i64)param_index, (bool*)0);
             u32 unwrapped_arg_type = arg_type;
@@ -7079,7 +7092,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             if (a_val == (LLVMOpaqueValue*)0) {
                 ctx.note_unresolved("method-arg", method_name);
                 u32 a_type = arg_type;
-                if (a_type == TYPE_UNKNOWN) { a_type = TYPE_I64; }
+                if (a_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", method_name);
+                    a_type = TYPE_I8;
+                }
                 LLVMOpaqueType* a_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, a_type);
                 a_val = LLVMConstNull(a_llvm_ty);
             }

@@ -17,18 +17,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expr: &ast::Expression,
     ) -> Result<String, String> {
-        let val_type = self.resolve_receiver_type(expr);
-        match val_type {
-            Some(ty) => Self::type_to_write_method(&ty.kind),
-            None => {
-                // Fallback: emit the value and infer type from LLVM type
-                let val = self
-                    .emit_expression_value(expr)
-                    .map_err(|e| format!("cannot determine placeholder argument type: {e:?}"))?;
-                let inferred = self.infer_ast_type_from_value(&val, &expr.span);
-                Self::type_to_write_method(&inferred.kind)
-            }
-        }
+        let ty = self.require_expr_type(expr).map_err(|e| {
+            format!("cannot determine placeholder argument type: {e:?}")
+        })?;
+        Self::type_to_write_method(&ty.kind)
     }
 
     pub(crate) fn is_string_type_expr(&mut self, expr: &ast::Expression) -> bool {

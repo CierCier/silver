@@ -5,7 +5,7 @@ use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::module::Linkage;
 use inkwell::targets::TargetData;
-use inkwell::types::{AnyType, BasicType};
+use inkwell::types::{AnyType, BasicType, BasicTypeEnum};
 use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
 
 use crate::codegen::SilverGenerator;
@@ -15,6 +15,42 @@ use crate::codegen::llvm_ir::function_abi::PassMode;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+
+/// A range over this type compares its bounds unsigned.
+fn range_is_unsigned(ty: &ast::Type) -> bool {
+    matches!(
+        ty.kind.as_ref(),
+        ast::TypeKind::Primitive(
+            ast::PrimitiveType::U8
+                | ast::PrimitiveType::U16
+                | ast::PrimitiveType::U32
+                | ast::PrimitiveType::U64
+                | ast::PrimitiveType::U128
+                | ast::PrimitiveType::Char
+        )
+    )
+}
+
+/// An integer AST type whose width is the width of an emitted literal.
+/// Used when a range bound has no recorded integer type, so the loop
+/// slot and later loads still agree.
+fn emitted_integer_type(value: BasicValueEnum<'_>, span: Span) -> Option<ast::Type> {
+    let BasicTypeEnum::IntType(int_ty) = value.get_type() else {
+        return None;
+    };
+    let primitive = match int_ty.get_bit_width() {
+        8 => ast::PrimitiveType::I8,
+        16 => ast::PrimitiveType::I16,
+        32 => ast::PrimitiveType::I32,
+        64 => ast::PrimitiveType::I64,
+        128 => ast::PrimitiveType::I128,
+        _ => return None,
+    };
+    Some(ast::Type {
+        kind: Box::new(ast::TypeKind::Primitive(primitive)),
+        span,
+    })
+}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     #[expect(
@@ -485,14 +521,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.push_scope();
                 let start_val = self.emit_expression_value(left)?;
                 let end_val = self.emit_expression_value(right)?;
+                // The shape walk types every integer literal as `i32`. The
+                // checker types a range by the bounds' natural width, and
+                // the slot, the end bound, and loads of the loop variable
+                // all use that type. `for n in 4294967296..4294967297` is
+                // an `i64` slot that used to be read back as `i32`.
+                let ast_ty = self
+                    .recorded_integer_type(iterable)
+                    .or_else(|| self.recorded_integer_type(left))
+                    .or_else(|| emitted_integer_type(start_val, left.span))
+                    .ok_or_else(|| {
+                        CodegenError::with_span(
+                            "internal compiler error: no resolved integer type for this range",
+                            *span,
+                        )
+                    })?;
+                let start_val =
+                    self.cast_expr_to_ast_type(start_val, Some(left), &ast_ty, &left.span)?;
+                let end_val =
+                    self.cast_expr_to_ast_type(end_val, Some(right), &ast_ty, &right.span)?;
 
                 let llvm_ty = start_val.get_type();
                 let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
                 self.builder
                     .build_store(i_ptr, start_val)
                     .map_err(|e| CodegenError::new(format!("failed to init loop var: {e}")))?;
-
-                let ast_ty = self.infer_ast_type_from_value(&start_val, span);
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),
@@ -522,6 +575,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .builder
                     .build_load(llvm_ty, i_ptr, &binding.name)
                     .map_err(|e| CodegenError::new(format!("failed to load loop var: {e}")))?;
+                let unsigned_range = range_is_unsigned(&ast_ty);
                 let (i_val, end_val) = match (i_val_raw, end_val) {
                     (BasicValueEnum::IntValue(iv), BasicValueEnum::IntValue(ev)) => {
                         let iv_ty = iv.get_type();
@@ -529,11 +583,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let iv_width = iv_ty.get_bit_width();
                         let ev_width = ev_ty.get_bit_width();
                         let ev = if iv_width > ev_width {
-                            self.builder
-                                .build_int_s_extend(ev, iv_ty, "forin.end.cast")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed to extend end bound: {e}"))
-                                })?
+                            let extended = if unsigned_range {
+                                self.builder.build_int_z_extend(ev, iv_ty, "forin.end.cast")
+                            } else {
+                                self.builder.build_int_s_extend(ev, iv_ty, "forin.end.cast")
+                            };
+                            extended.map_err(|e| {
+                                CodegenError::new(format!("failed to extend end bound: {e}"))
+                            })?
                         } else if iv_width < ev_width {
                             self.builder
                                 .build_int_truncate(ev, iv_ty, "forin.end.cast")
@@ -547,9 +604,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     _ => return Err(CodegenError::new("for-in range loop requires integer type")),
                 };
+                // The bounds now have the checker's width. An unsigned range
+                // compared with a signed `slt` reads `200u8` as `-56`, so
+                // `200..100` runs instead of being empty.
+                let predicate = if unsigned_range {
+                    inkwell::IntPredicate::ULT
+                } else {
+                    inkwell::IntPredicate::SLT
+                };
                 let is_slt = self
                     .builder
-                    .build_int_compare(inkwell::IntPredicate::SLT, i_val, end_val, "forin.cmp")
+                    .build_int_compare(predicate, i_val, end_val, "forin.cmp")
                     .map_err(|e| CodegenError::new(format!("failed for-in cmp: {e}")))?;
                 self.builder
                     .build_conditional_branch(is_slt, body_bb, end_bb)
@@ -624,9 +689,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 let iterable_llvm_ty = iterable_val.get_type();
-                let iterable_ast_ty = self
-                    .resolve_receiver_type(iterable)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&iterable_val, span));
+                let iterable_ast_ty = self.require_expr_type(iterable)?;
                 let iterable_is_indirect = matches!(
                     iterable_ast_ty.kind.as_ref(),
                     ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
@@ -930,7 +993,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let inferred_ty = if let Some(annotation) = &let_stmt.type_annotation {
                         annotation.clone()
                     } else {
-                        self.infer_ast_type_from_value(&init_value, span)
+                        self.require_expr_type(init_expr)?
                     };
                     (storage_ty, init_value, inferred_ty)
                 } else {
@@ -1016,11 +1079,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let tuple_val = self.emit_expression_value(init_expr)?;
                 self.transfer_owner_value(init_expr)?;
+                let recorded_tuple = init_expr.ty.get();
                 self.emit_tuple_destructuring(
                     function,
                     sub_patterns,
                     tuple_val,
-                    let_stmt.type_annotation.as_ref(),
+                    let_stmt.type_annotation.as_ref().or(recorded_tuple.as_ref()),
                     let_stmt.is_mutable,
                     let_stmt.is_volatile,
                     span,
@@ -1195,11 +1259,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(annot) = elem_annotation {
                 elem_val = self.cast_value_to_ast_type(elem_val, annot, &sub_pat.span)?;
             }
-            let elem_ast_type = if let Some(annot) = elem_annotation {
-                annot.clone()
-            } else {
-                self.infer_ast_type_from_value(&elem_val, &sub_pat.span)
-            };
+            let elem_ast_type = elem_annotation.cloned().ok_or_else(|| {
+                CodegenError::with_span(
+                    "internal compiler error: tuple element has no resolved type",
+                    sub_pat.span,
+                )
+            })?;
 
             match &sub_pat.kind {
                 ast::PatternKind::Identifier(ident) => {
@@ -1256,51 +1321,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         Ok(())
-    }
-
-    pub(crate) fn infer_ast_type_from_value(
-        &self,
-        value: &BasicValueEnum<'ctx>,
-        span: &Span,
-    ) -> ast::Type {
-        let kind = match value {
-            BasicValueEnum::IntValue(int_value) => match int_value.get_type().get_bit_width() {
-                1 => ast::TypeKind::Primitive(ast::PrimitiveType::Bool),
-                8 => ast::TypeKind::Primitive(ast::PrimitiveType::I8),
-                16 => ast::TypeKind::Primitive(ast::PrimitiveType::I16),
-                32 => ast::TypeKind::Primitive(ast::PrimitiveType::I32),
-                64 => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-                128 => ast::TypeKind::Primitive(ast::PrimitiveType::I128),
-                _ => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-            },
-            BasicValueEnum::FloatValue(_) => ast::TypeKind::Primitive(ast::PrimitiveType::F64),
-            BasicValueEnum::PointerValue(_) => ast::TypeKind::Primitive(ast::PrimitiveType::Str),
-            BasicValueEnum::StructValue(sv) => {
-                if let Some(c_name) = sv.get_type().get_name() {
-                    let name_str = c_name.to_str().unwrap_or("");
-                    let clean = name_str.strip_prefix("struct.").unwrap_or(name_str);
-                    if !clean.is_empty() {
-                        ast::TypeKind::Named(ast::NamedType {
-                            path: vec![ast::Identifier {
-                                name: clean.to_string(),
-                                span: *span,
-                            }],
-                            generics: None,
-                        })
-                    } else {
-                        ast::TypeKind::Primitive(ast::PrimitiveType::I64)
-                    }
-                } else {
-                    ast::TypeKind::Primitive(ast::PrimitiveType::I64)
-                }
-            }
-            _ => ast::TypeKind::Primitive(ast::PrimitiveType::I64),
-        };
-
-        ast::Type {
-            kind: Box::new(kind),
-            span: *span,
-        }
     }
 
     pub(crate) fn emit_match_statement(
@@ -1778,9 +1798,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 })?;
 
-                let inferred = self
-                    .resolve_argument_type(expression)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&scrutinee, &identifier.span));
+                let inferred = self.require_expr_type(expression)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         identifier.name.clone(),

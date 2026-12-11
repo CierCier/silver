@@ -2662,9 +2662,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|e| {
                 CodegenError::with_span(format!("failed to spill format value: {e}"), *span)
             })?;
-        let ast_ty = self
-            .resolve_receiver_type(val_expr)
-            .unwrap_or_else(|| self.infer_ast_type_from_value(&value, span));
+        let ast_ty = self.require_expr_type(val_expr)?;
         if let Some(scope) = self.variables.last_mut() {
             scope.insert(
                 name.clone(),
@@ -2936,9 +2934,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             expr.span,
                         )
                     })?;
-                let ast_ty = self
-                    .resolve_receiver_type(w)
-                    .unwrap_or_else(|| self.infer_ast_type_from_value(&writer_val, &expr.span));
+                let ast_ty = self.require_expr_type(w)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         "__fprint_writer".to_string(),

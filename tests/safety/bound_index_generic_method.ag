@@ -1,0 +1,17 @@
+// safety: compile-pass
+//
+// A signature query for `__index_get<I>` has no argument pool. Binding the
+// method's type parameters must not read that pool; the call's type is the
+// declared `i64`.
+trait Idx {
+    i64 __index_get<I>(&self, I index);
+}
+struct Bag { i64 n; }
+impl Idx for Bag {
+    i64 __index_get<I>(&self, I _index) { return self.n; }
+}
+i64 at<T{Idx}>(T value) { return value[0]; }
+i32 main() {
+    Bag bag = { .n = 11 };
+    return at(bag) == (i64)11 ? 0 : 1;
+}

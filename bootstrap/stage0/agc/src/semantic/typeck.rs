@@ -536,32 +536,57 @@ impl TypeChecker {
             CompilerPhase::TypeCheck,
             format!("type checking done (errors={})", self.errors.len()),
         );
-        let requests = std::mem::take(&mut self.monomorph_requests);
-        for request in &requests {
-            match request {
-                MonomorphRequest::Function {
-                    source,
-                    mapping,
-                    call_span,
-                    ..
-                } => {
-                    let key = Self::free_fn_key(source);
-                    self.check_implicit_guards(&key, mapping, *call_span);
-                    self.check_implicit_method_guards(&key, mapping, *call_span);
-                }
-                MonomorphRequest::ImplMethod {
-                    impl_item,
-                    method,
-                    mapping,
-                    call_span,
-                    ..
-                } => {
-                    let self_ty = Type::from_ast(&impl_item.self_type);
-                    let key = Self::impl_method_key(&self_ty, method);
-                    self.check_implicit_guards(&key, mapping, *call_span);
-                    self.check_implicit_method_guards(&key, mapping, *call_span);
-                }
+        // Checking a concrete instantiation can resolve a method the generic
+        // body only knew through a bound (`v.echo(5)` on `T{Echo}`). Those
+        // requests used to be discarded, so codegen never saw `S.echo<i32>`
+        // (#198). Drain them to a fixpoint, once each.
+        let mut pending = std::mem::take(&mut self.monomorph_requests);
+        let mut requests = Vec::new();
+        let mut seen = HashSet::default();
+        // Each round can request a deeper type (`W<W<S>>` from `W<S>`),
+        // which the seen-set never stops. Bound it as monomorphization does.
+        let mut generation = 0usize;
+        while !pending.is_empty() {
+            generation += 1;
+            if generation > crate::semantic::monomorph::MAX_FIXPOINT_GENERATIONS {
+                self.errors.push(TypeError {
+                    message: msg::generic_requests_did_not_converge(generation - 1),
+                    span: pending[0].call_span(),
+                });
+                break;
             }
+            for request in pending.drain(..) {
+                let key = Self::monomorph_request_key(&request);
+                if !seen.insert(key) {
+                    continue;
+                }
+                match &request {
+                    MonomorphRequest::Function {
+                        source,
+                        mapping,
+                        call_span,
+                        ..
+                    } => {
+                        let key = Self::free_fn_key(source);
+                        self.check_implicit_guards(&key, mapping, *call_span);
+                        self.check_implicit_method_guards(&key, mapping, *call_span);
+                    }
+                    MonomorphRequest::ImplMethod {
+                        impl_item,
+                        method,
+                        mapping,
+                        call_span,
+                        ..
+                    } => {
+                        let self_ty = Type::from_ast(&impl_item.self_type);
+                        let key = Self::impl_method_key(&self_ty, method);
+                        self.check_implicit_guards(&key, mapping, *call_span);
+                        self.check_implicit_method_guards(&key, mapping, *call_span);
+                    }
+                }
+                requests.push(request);
+            }
+            pending = std::mem::take(&mut self.monomorph_requests);
         }
         (std::mem::take(&mut self.errors), requests)
     }
@@ -8929,6 +8954,50 @@ impl TypeChecker {
             .join(",")
     }
 
+    fn monomorph_request_key(request: &MonomorphRequest) -> String {
+        match request {
+            MonomorphRequest::Function {
+                source,
+                mapping,
+                call_span,
+                ..
+            } => format!(
+                "fn:{}:{}:{}:{}:{}:{}",
+                source.name.name,
+                Self::mapping_key(mapping),
+                call_span.file,
+                call_span.start,
+                call_span.end,
+                call_span.expansion
+            ),
+            MonomorphRequest::ImplMethod {
+                impl_item,
+                method,
+                mapping,
+                call_span,
+                ..
+            } => format!(
+                "m:{}:{}:{}:{}:{}:{}:{}",
+                Type::from_ast(&impl_item.self_type).canonical_key(),
+                method.name.name,
+                Self::mapping_key(mapping),
+                call_span.file,
+                call_span.start,
+                call_span.end,
+                call_span.expansion
+            ),
+        }
+    }
+
+    fn mapping_key(mapping: &HashMap<String, Type>) -> String {
+        let mut parts: Vec<String> = mapping
+            .iter()
+            .map(|(name, ty)| format!("{name}={}", ty.canonical_key()))
+            .collect();
+        parts.sort();
+        parts.join(",")
+    }
+
     fn free_fn_key(func: &ast::FunctionItem) -> String {
         format!(
             "fn:{}:{}",
@@ -9025,18 +9094,46 @@ impl TypeChecker {
             {
                 continue;
             }
-            if self
-                .resolve_method_overload_types(
-                    &receiver,
-                    &req.name,
-                    &args,
-                    None,
-                    req.style,
-                    None,
-                    span,
-                )
-                .is_none()
-            {
+            // Record the method instance at the call inside the generic
+            // body, so monomorphization rewrites `v.echo` to the concrete
+            // specialization. That span is shared with the instance. The
+            // callable map is restored: borrow checking still sees the
+            // bound's signature, not one concrete impl (#198).
+            let site = (
+                req.origin_span.file,
+                req.origin_span.start,
+                req.origin_span.end,
+                req.origin_span.expansion,
+            );
+            let saved_callable = self.resolved_callables.get(&site).cloned();
+            let saved_consuming: Vec<_> = self
+                .consuming_method_calls
+                .iter()
+                .filter(|(key, _)| key.0 == site)
+                .map(|(key, value)| (key.clone(), *value))
+                .collect();
+            let resolved = self.resolve_method_overload_types(
+                &receiver,
+                &req.name,
+                &args,
+                None,
+                req.style,
+                None,
+                req.origin_span,
+            );
+            match saved_callable {
+                Some(value) => {
+                    self.resolved_callables.insert(site, value);
+                }
+                None => {
+                    self.resolved_callables.remove(&site);
+                }
+            }
+            self.consuming_method_calls.retain(|key, _| key.0 != site);
+            for (key, value) in saved_consuming {
+                self.consuming_method_calls.insert(key, value);
+            }
+            if resolved.is_none() {
                 let arg_strings = args.iter().map(ToString::to_string).collect::<Vec<_>>();
                 self.error(
                     msg::implicit_method_guard_missing(&req.name, &receiver, &arg_strings),
@@ -10524,9 +10621,23 @@ fn populate_expr_blocks_inferred_let_types(
             populate_block_inferred_let_types(body, inferred);
         }
         ast::ExpressionKind::For {
-            condition, body, ..
+            init,
+            condition,
+            increment,
+            body,
         } => {
+            // `check_let` keys the counter by its pattern span: the loop's
+            // initializer has no statement span of its own.
+            if init.type_annotation.is_none()
+                && let Some((ty, _)) = inferred.get(&inferred_let_key(init.pattern.span))
+            {
+                init.type_annotation = Some(ty.to_ast());
+            }
+            if let Some(initializer) = &mut init.initializer {
+                populate_expr_blocks_inferred_let_types(initializer, inferred);
+            }
             populate_expr_blocks_inferred_let_types(condition, inferred);
+            populate_expr_blocks_inferred_let_types(increment, inferred);
             populate_block_inferred_let_types(body, inferred);
         }
         ast::ExpressionKind::Match { expression, arms } => {
@@ -11260,6 +11371,346 @@ mod tests {
         fits("u8 n = 200 / (f ? 1 : 0) + 50;");
         rejects("u64 n = (f ? 18446744073709551615 : @size(i32)) + 1;", "u64");
         fits("i32 p = pick(300);");
+    }
+
+    /// `pick(u8)` cannot hold 300, so the method overload `pick(u16)` is
+    /// the one that type-checks (#220). Stage0 already applied this rule
+    /// to methods; the test keeps the two compilers on the same judgment.
+    #[test]
+    fn method_literal_rules_out_a_narrow_overload() {
+        let source = "struct S { i32 x; }\n\
+             impl S {\n\
+                 i32 pick(&self, u8 v) { return 1; }\n\
+                 i32 pick(&self, u16 v) { return 2; }\n\
+             }\n\
+             i32 main() { S s = { .x = 1 }; i32 n = s.pick(300); return n; }\n";
+        let errors = type_errors_in(source);
+        assert!(errors.is_empty(), "{errors:?}");
+        let only_narrow = "struct S { i32 x; }\n\
+             impl S { i32 pick(&self, u8 v) { return 1; } }\n\
+             i32 main() { S s = { .x = 1 }; return s.pick(300); }\n";
+        let rejected = type_errors_in(only_narrow);
+        assert!(
+            rejected.iter().any(|message| message.contains("pick")),
+            "{rejected:?}"
+        );
+    }
+
+    /// Instantiating `go<S>` must request `S.echo` with the literal's type.
+    /// The request used to be dropped after the bound was checked (#198).
+    #[test]
+    fn bound_method_instantiation_requests_the_method() {
+        use crate::semantic::monomorph::MonomorphRequest;
+        let source = "trait Echo { U echo<U>(&self, U value); }\n\
+             struct S { i64 x; }\n\
+             impl Echo for S { U echo<U>(&self, U value) { return value; } }\n\
+             i64 go<T{Echo}>(&T v) { return v.echo(5); }\n\
+             i32 main() { S s = { .x = 4 }; return (i32)go(&s) - 5; }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        assert!(
+            requests.iter().any(|request| matches!(
+                request,
+                MonomorphRequest::ImplMethod { method, .. } if method.name.name == "echo"
+            )),
+            "expected a monomorph request for echo, got {} requests",
+            requests.len()
+        );
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut specialized = false;
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.generics.is_some() {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::MethodCall { method, .. } =
+                    expr.kind.as_ref()
+                    && method.name != "echo"
+                    && method.name.contains("echo")
+                {
+                    specialized = true;
+                }
+            });
+        }
+        assert!(specialized, "the concrete call still names the generic method");
+    }
+
+    /// Two macro expansions of one generic call share a source range and
+    /// differ by expansion id. Both requests are kept, and both call sites
+    /// are rewritten.
+    #[test]
+    fn macro_expansions_keep_distinct_generic_calls() {
+        use crate::semantic::monomorph::MonomorphRequest;
+        let source = "macro call_id(v) { return id(v); }\n\
+             i64 id<T>(T value) { return 1; }\n\
+             i32 main() {\n\
+             i64 a = @call_id((i64)3);\n\
+             i64 b = @call_id((i64)4);\n\
+             return (i32)(a + b);\n\
+             }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
+        assert!(macro_errors.is_empty(), "{macro_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        let id_sites = requests
+            .iter()
+            .filter(|request| {
+                matches!(
+                    request,
+                    MonomorphRequest::Function { source, .. } if source.name.name == "id"
+                )
+            })
+            .count();
+        assert_eq!(id_sites, 2, "each expansion is its own monomorph request");
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut specialized = 0;
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.name.name != "main" {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::Call { function, .. } =
+                    expr.kind.as_ref()
+                    && let crate::parser::ast::ExpressionKind::Identifier(ident) =
+                        function.kind.as_ref()
+                    && ident.name != "id"
+                    && ident.name.contains("id")
+                {
+                    specialized += 1;
+                }
+            });
+        }
+        assert_eq!(specialized, 2, "both expanded calls name the specialization");
+    }
+
+    /// `echo_ref(&n)` binds `U` through the reference and the call is rewritten.
+    #[test]
+    fn reference_method_type_argument_is_rewritten() {
+        let source = "trait Echo { U echo_ref<U>(&self, &U value); }\n\
+             struct S { i64 x; }\n\
+             impl Echo for S { U echo_ref<U>(&self, &U value) { return *value; } }\n\
+             i64 go<T{Echo}>(&T v, i64 n) { return v.echo_ref(&n); }\n\
+             i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i64)9); }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut names = Vec::new();
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.generics.is_some() {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::MethodCall { method, arguments, .. } =
+                    expr.kind.as_ref()
+                {
+                    let args = arguments
+                        .iter()
+                        .map(|argument| {
+                            argument
+                                .ty
+                                .get()
+                                .map(|ty| format!("{ty:?}"))
+                                .unwrap_or_else(|| "<none>".to_string())
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    names.push(format!("{}({args})", method.name));
+                }
+            });
+        }
+        assert!(
+            names.iter().any(|name| name.contains("echo") && !name.starts_with("echo_ref(")),
+            "{names:?}"
+        );
+    }
+
+    /// A bound call whose argument type grows each round (`W<V>` passed on
+    /// as `V`) is reported once the request loop exceeds its bound, rather
+    /// than expanding until the checker runs out of stack.
+    #[test]
+    fn growing_bound_requests_stop_with_an_error() {
+        let source = "trait R { void next<V{R}>(&self, V v); }\n\
+             struct W<A> { i64 n; }\n\
+             struct S { i64 n; }\n\
+             impl R for S { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
+             impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
+             i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, _) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message.contains("did not converge")),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+    }
+
+    /// `i32` passed to a fixed `i64` parameter is a conversion the checker
+    /// accepts. The rewrite must still name the specialization.
+    #[test]
+    fn fixed_parameter_accepts_a_widening_argument() {
+        let source = "trait Echo { i64 echo<U>(&self, U value, i64 extra); }\n\
+             struct S { i64 x; }\n\
+             impl Echo for S { i64 echo<U>(&self, U _value, i64 extra) { return extra; } }\n\
+             i64 go<T{Echo}>(&T v, i32 small) { return v.echo(5, small); }\n\
+             i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i32)3); }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut specialized = false;
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.generics.is_some() {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::MethodCall { method, .. } =
+                    expr.kind.as_ref()
+                    && method.name != "echo"
+                    && method.name.contains("echo")
+                {
+                    specialized = true;
+                }
+            });
+        }
+        assert!(specialized, "the widened argument kept the generic method name");
+    }
+
+    /// `relay<T, i32>` and `relay<T, i64>` copy one call. Each copy must
+    /// name the specialization of its own argument type.
+    #[test]
+    fn method_specialization_follows_the_argument_type() {
+        let source = "trait Echo { U echo<U>(&self, U value); }\n\
+             struct S { i64 x; }\n\
+             impl Echo for S { U echo<U>(&self, U value) { return value; } }\n\
+             V relay<T{Echo}, V>(&T v, V x) { return v.echo(x); }\n\
+             i32 main() {\n\
+             S s = { .x = 1 };\n\
+             i32 a = relay(&s, (i32)7);\n\
+             i64 b = relay(&s, (i64)99);\n\
+             return a + (i32)b;\n\
+             }\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, mut requests) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        crate::semantic::monomorph::refresh_monomorph_bodies(&mut requests, &program);
+        crate::semantic::monomorph::append_monomorphs(&mut program, &requests, &[]);
+        let mut names = Vec::new();
+        for item in &program.items {
+            let crate::parser::ast::ItemKind::Function(function) = &item.kind else {
+                continue;
+            };
+            if function.generics.is_some() {
+                continue;
+            }
+            function.body.for_each_expression(&mut |expr| {
+                if let crate::parser::ast::ExpressionKind::MethodCall { method, .. } =
+                    expr.kind.as_ref()
+                    && method.name != "echo"
+                    && method.name.contains("echo")
+                {
+                    names.push(method.name.clone());
+                }
+            });
+        }
+        names.sort();
+        names.dedup();
+        assert!(
+            names.len() >= 2,
+            "i32 and i64 must not share one echo specialization, got {names:?}"
+        );
+    }
+
+    /// Every expression in a concrete function has a recorded type, so
+    /// codegen does not have to guess one (#179).
+    #[test]
+    fn concrete_function_records_every_expression_type() {
+        let source = "i32 add(i32 a, i32 b) { return a + b; }\n\
+             i32 main() {\n\
+             i32 n = add(1, 2);\n\
+             i32 m = n > 0 ? n : 0;\n\
+             return m;\n}\n";
+        let tokens = lexer::lex(source).expect("probe should lex");
+        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
+        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        TypeChecker::resolve_type_aliases_in_program(&mut program);
+        let (errors, _) =
+            TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(
+            errors.is_empty(),
+            "{:?}",
+            errors.iter().map(|error| &error.message).collect::<Vec<_>>()
+        );
+        let untyped = crate::semantic::type_audit::untyped_expressions(&program);
+        assert!(
+            untyped.is_empty(),
+            "{:?}",
+            untyped.iter().map(|entry| format!("{}:{}", entry.kind, entry.span.start)).collect::<Vec<_>>()
+        );
     }
 
     /// A slice view reuses elements in place, so a tuple or array element

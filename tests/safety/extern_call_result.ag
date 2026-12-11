@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: type mismatch
+//
+// A C function's result has the declared return type. `putchar` returns
+// i32, so it cannot initialize a bool (#219).
+extern "C" { i32 putchar(i32 c); }
+i32 main() {
+    bool b = putchar(65);
+    return (i32)b;
+}
