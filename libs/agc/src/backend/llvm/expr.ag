@@ -3288,7 +3288,9 @@ LLVMOpaqueValue* llvm_emit_slice_argument(LlvmContext* ctx, u32 expr_id,
 
 /// Emits a slicing expression (`value[start:end]`).
 LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
-    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    // Emitting the source and bounds can synthesize expressions and
+    // reallocate the pool.
+    AstExpr expr = *ctx.pool.get_expr(expr_id);
     u32 target_id = expr.inner0;
     u32 start_id = expr.inner1;
     u32 end_id = expr.aux;
