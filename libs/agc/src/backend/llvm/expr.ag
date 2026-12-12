@@ -690,7 +690,8 @@ u32 llvm_launch_task_type(LlvmContext* ctx, AstExpr* expr) {
 /// Gives a method call on an array or homogeneous tuple receiver its
 /// `Slice<T>` view, as the checker does for ordinary bodies. Specialized
 /// generic bodies are lowered fresh for emission and never pass through the
-/// checker's rewrite, so their receivers are rewritten here.
+/// checker's rewrite, so their receivers are rewritten here. The rewrite
+/// grows the pool, so only emission calls it, never `llvm_expr_type`.
 void llvm_lend_slice_view(LlvmContext* ctx, u32 receiver_id) {
     AstExpr* receiver = ctx.pool.get_expr(receiver_id);
     if (receiver.kind == ExprKind.Slice) { return; }
@@ -790,8 +791,15 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
         }
     }
     if (expr.kind == ExprKind.MethodCall) {
-        llvm_lend_slice_view(ctx, expr.inner0);
         u32 rx_type = llvm_expr_type(ctx, expr.inner0);
+        // A type query must not rewrite the AST (callers hold `AstExpr*`), so
+        // an array receiver that emission will view as a Slice is typed as one.
+        u32 viewed_element = ctx.types.sequence_element(rx_type);
+        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(rx_type)).kind;
+        if (viewed_element != TYPE_UNKNOWN
+            && (rx_kind == TypeKind.Array || rx_kind == TypeKind.Tuple)) {
+            rx_type = ctx.types.slice_of(viewed_element);
+        }
         if (rx_type != TYPE_UNKNOWN && llvm_type_is_task(ctx, ctx.types.resolve_subst(rx_type))) {
             return TYPE_BOOL;   // `started()`, Task's only method
         }
