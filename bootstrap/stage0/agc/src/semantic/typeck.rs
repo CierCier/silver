@@ -3463,6 +3463,18 @@ impl TypeChecker {
                     }
                 }
 
+                // An array or homogeneous tuple, directly or behind one
+                // pointer or reference, is viewed as its elements.
+                let viewed = match &object_ty {
+                    Type::Pointer { inner, .. } | Type::Reference { inner, .. } => &**inner,
+                    ty => ty,
+                };
+                if let Some(element) = viewed.sequence_element() {
+                    return Type::Slice {
+                        element: Box::new(element.clone()),
+                    };
+                }
+
                 match &object_ty {
                     Type::Primitive(ast::PrimitiveType::Str) => {
                         if matches!(

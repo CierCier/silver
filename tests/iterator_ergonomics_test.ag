@@ -459,6 +459,24 @@ i64 board_total(Board* b) {
     return b.cells.iter().sum();
 }
 
+i64 PRIMES[3] = { 2, 3, 5 };
+
+i64 second_through_reference(&[i64, i64] pair) {
+    Slice<i64> view = pair[:];
+    return view.get(1);
+}
+
+// A specialized generic body is emitted without the checker's rewrite. Its
+// parameter is not named `T`: that clashes with `Slice<T>`'s own parameter.
+i64 generic_array_total<N>(N scale) {
+    i64 values[3] = { 1, 2, 3 };
+    i64 total = 0;
+    for x in values {
+        total += x;
+    }
+    return total * scale + values.len() * 100 + values[0] * 1000;
+}
+
 // Tier 7: arrays and homogeneous tuples iterate through a borrowed Slice view.
 void test_tier7_arrays_and_tuples() {
     test_start("tier7: for-in and Slice methods on arrays and tuples");
@@ -518,6 +536,17 @@ void test_tier7_arrays_and_tuples() {
         b.cells[i] = i + 7;
     }
     assert_eq_i64(24, board_total(&b), "an array field iterates through a pointer to its struct");
+
+    i64 prime_sum = 0;
+    for p in PRIMES {
+        prime_sum += p;
+    }
+    assert_eq_i64(10, prime_sum, "for p in a global array");
+    assert_eq_i64(3, PRIMES.len(), "a global array has Slice methods");
+
+    [i64, i64] pair = [11, 22];
+    assert_eq_i64(22, second_through_reference(&pair), "a tuple sliced through a reference reads its elements");
+    assert_eq_i64(1312, generic_array_total(2), "a generic body iterates an array and keeps it intact");
 }
 
 i32 main() {

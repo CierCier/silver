@@ -4877,10 +4877,17 @@ u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_
     TypeKind receiver_kind = types.get(types.resolve_subst(receiver_type)).kind;
     if (receiver_kind != TypeKind.Array && receiver_kind != TypeKind.Tuple) { return receiver_type; }
     u32 element = types.sequence_element(receiver_type);
-    // Slicing needs an address; a temporary such as a literal has none.
-    ExprKind kind = pool.get_expr(receiver_id).kind;
-    bool place = kind == ExprKind.Var || kind == ExprKind.Field || kind == ExprKind.Index
-        || kind == ExprKind.Unary;
+    // Slicing needs an address. A temporary such as a literal has none, and
+    // neither has the value an operator index (`rows[0]` of a `Vec`) returns.
+    AstExpr* receiver = pool.get_expr(receiver_id);
+    ExprKind kind = receiver.kind;
+    bool place = kind == ExprKind.Var || kind == ExprKind.Field
+        || (kind == ExprKind.Unary && receiver.aux == (u32)TokenKind.Star);
+    if (kind == ExprKind.Index) {
+        u32 base_type = pool.get_expr(receiver.inner0).inferred_type;
+        place = base_type != TYPE_UNKNOWN
+            && types.get(types.resolve_subst(base_type)).kind != TypeKind.Named;
+    }
     if (element == TYPE_UNKNOWN || !place) {
         diagnostics.error(span, sequence_method_needs_view(method_name,
             types.type_name(receiver_type), element == TYPE_UNKNOWN));
@@ -6782,7 +6789,11 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
     } else if (stmt.kind == StmtKind.ResetLocal) {
         // `for x in v` resets `v` because `into_iter(self)` consumed it. An
         // array or tuple only lends a `Slice` view, so it stays as it was.
-        if (types.sequence_element(env.lookup(stmt.aux)) != TYPE_UNKNOWN) {
+        u32 iterable_type = env.lookup(stmt.aux);
+        if (iterable_type == TYPE_UNKNOWN) {
+            iterable_type = symbols.get_type(symbols.names.get(stmt.aux));
+        }
+        if (types.sequence_element(iterable_type) != TYPE_UNKNOWN) {
             stmt.kind = StmtKind.Block;
             stmt.inner0 = 0;
             stmt.aux = 0;

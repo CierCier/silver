@@ -433,6 +433,9 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
         }
         TypeEntry* local_type = ctx.types.get(ctx.types.resolve_subst(local.type_id));
         if (local_type.kind == TypeKind.Pointer || local_type.kind == TypeKind.Reference) { return; }
+        // An array or tuple only lent its `Slice` view to the loop (the
+        // checker drops this reset, but specialized bodies skip the checker).
+        if (ctx.types.sequence_element(local.type_id) != TYPE_UNKNOWN) { return; }
         LLVMOpaqueType* value_ty = llvm_lower_type(ctx.ctx, ctx.types, local.type_id);
         LLVMBuildStore(ctx.builder, LLVMConstNull(value_ty), local.ptr);
         local.is_string_literal_backed = false;
