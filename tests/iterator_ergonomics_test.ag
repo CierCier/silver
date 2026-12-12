@@ -550,6 +550,7 @@ void test_tier7_arrays_and_tuples() {
     [i64, i64] pair = [11, 22];
     assert_eq_i64(22, second_through_reference(&pair), "a tuple sliced through a reference reads its elements");
     assert_eq_i64(1332, generic_array_total(2), "a generic body iterates local and global arrays and keeps them intact");
+    assert_eq_i64(5, PRIMES[2], "the generic loop leaves the global array intact");
 }
 
 i32 main() {

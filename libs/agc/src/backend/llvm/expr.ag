@@ -419,7 +419,8 @@ LLVMOpaqueValue* llvm_emit_enum_build(LlvmContext* ctx, str enum_name, str varia
             instance_name.drop();
             return (LLVMOpaqueValue*)0;
         }
-        arg_val = llvm_compat_value(ctx, arg_val, arg_expr.inferred_type, field_type);
+        // Emitting the argument can grow the pool, so read it again.
+        arg_val = llvm_compat_value(ctx, arg_val, ctx.pool.get_expr(arg_id).inferred_type, field_type);
         if ((!flattened_struct_payload && (arity != (i64)args_count || arg_index >= payload_types.len()))
             || field_ty == (LLVMOpaqueType*)0) {
             ctx.note_unresolved("enum-payload-layout", variant_name);
@@ -3297,10 +3298,11 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
     Span span = expr.span;
     u32 source_type = ctx.types.resolve_subst(llvm_expr_type(ctx, target_id));
     u32 target_type = source_type;
-    TypeEntry* target = ctx.types.get(target_type);
+    // A copy: interning the slice type below can grow the type table.
+    TypeEntry target = *ctx.types.get(target_type);
     while (target.kind == TypeKind.Pointer || target.kind == TypeKind.Reference) {
         target_type = ctx.types.resolve_subst(target.inner);
-        target = ctx.types.get(target_type);
+        target = *ctx.types.get(target_type);
     }
 
     u32 element_type = ctx.types.sequence_element(target_type);
@@ -3349,7 +3351,7 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
             LLVMOpaqueValue* value = llvm_emit_expr(ctx, target_id);
             u32 level_type = source_type;
             while (value != (LLVMOpaqueValue*)0 && level_type != target_type) {
-                TypeEntry* level = ctx.types.get(level_type);
+                TypeEntry level = *ctx.types.get(level_type);
                 LLVMOpaqueValue* address = level.kind == TypeKind.Reference
                     ? llvm_reference_data(ctx.builder, value) : value;
                 level_type = ctx.types.resolve_subst(level.inner);

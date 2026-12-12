@@ -84,6 +84,10 @@ struct Loan {
     /// Leaf index where the loan reached its current holder, or -1. A loan
     /// passed on by `holder = f(r);` keeps the span of the original borrow.
     i64 held_from;
+    /// The holder is a view of the place's elements (`v.as_slice()`,
+    /// `v[a:b]`), not its address. A view through a pointer or reference
+    /// points at the pointee, which outlives the local.
+    bool view;
 }
 
 /// A function whose return value may borrow parameter `parameter_index`.
@@ -202,6 +206,7 @@ impl BorrowAnalyzer {
         loan.path_start = -1;
         loan.path_end = -1;
         loan.held_from = -1;
+        loan.view = false;
         self.loans.push(move loan);
     }
 
@@ -577,6 +582,56 @@ bool borrow_place_behind_pointer(Vec<Binding>* bindings, Vec<SyntaxNode*>* leave
     return binding != (Binding*)0 && binding.declared_type.kind == ProjectionTypeKind.Pointer;
 }
 
+/// Reports each local whose loan `holder` holds, as `return holder;` would
+/// hand it out. A view taken through a pointer or reference local points at
+/// the pointee, which outlives the function.
+void report_held_escapes(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
+                         SyntaxNode* parameters, Vec<Binding>* bindings, str holder,
+                         SyntaxNode* at) {
+    u32 holder_id = analyzer.names.intern(holder);
+    i64 loan_index = 0;
+    while (loan_index < analyzer.loans.len()) {
+        Loan* loan = analyzer.loans.get_ptr(loan_index);
+        if (loan.active && loan.persistent && loan.holder_id == holder_id) {
+            str source = analyzer.names.get(loan.place.local_id);
+            Binding* source_binding = visible_binding(bindings, source, at);
+            bool through_pointee = loan.view && source_binding != (Binding*)0
+                && (source_binding.declared_type.kind == ProjectionTypeKind.Pointer
+                    || source_binding.declared_type.kind == ProjectionTypeKind.Reference);
+            if (!through_pointee) {
+                report_escape(analyzer, tree, symbols, parameters, source, at.span);
+            }
+        }
+        loan_index += 1;
+    }
+}
+
+/// Copies the loans `from` holds to `to`, as a view of a view (`t = s[1:];`
+/// or `t = s.as_slice();` with `s` a `Slice`) points at the same storage.
+/// `from` may have just been used for the last time at leaf `used_at`,
+/// which released its loans; those still pass on.
+void borrow_forward_held_loans(BorrowAnalyzer* analyzer, str from, str to,
+                               Binding* to_binding, i64 used_at, i64 release) {
+    u32 from_id = analyzer.names.intern(from);
+    u32 to_id = analyzer.names.intern(to);
+    if (from_id == to_id) { return; }
+    i64 count = analyzer.loans.len();
+    i64 loan_index = 0;
+    while (loan_index < count) {
+        Loan inherited = analyzer.loans.get(loan_index);
+        if ((inherited.active || inherited.release_index >= used_at)
+            && inherited.persistent && inherited.holder_id == from_id) {
+            inherited.active = true;
+            inherited.holder_id = to_id;
+            inherited.holder_binding_start = to_binding != (Binding*)0
+                ? (i64)to_binding.span.start : (i64)0;
+            inherited.release_index = release;
+            analyzer.loans.push(inherited);
+        }
+        loan_index += 1;
+    }
+}
+
 /// Reports returning a reference to local `name` that does not outlive the
 /// function or method whose parameter list is `parameters`.
 void report_escape(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
@@ -754,16 +809,25 @@ str persistent_holder(Vec<SyntaxNode*>* leaves, i64 borrow_index) {
     return "";
 }
 
-/// Returns true when leaf `index` is a local that owns its elements sliced
-/// as the whole statement tail: `v[a:b];`. The view points into storage `v`
-/// owns, so it dangles once `v` grows or drops.
-bool borrow_slices_owned_local(Vec<Binding>* bindings, Vec<u32>* binding_types,
-                               TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
+/// Returns true when `last` ends its statement, possibly inside grouping
+/// parentheses: the `)` of `(v[a:b]);` is followed by the `;`.
+bool borrow_ends_statement(SyntaxNode* last) {
+    SyntaxNode* node = last;
+    while (node.next_sibling == (SyntaxNode*)0 && node.parent != (SyntaxNode*)0
+        && node.parent.kind == NodeKind.Parenthesized) {
+        node = node.parent;
+    }
+    return node.next_sibling != (SyntaxNode*)0
+        && node.next_sibling.token_kind == TokenKind.Semicolon;
+}
+
+/// Returns true when leaf `index` is sliced as the whole statement tail:
+/// `v[a:b];`.
+bool borrow_is_slice_tail(Vec<SyntaxNode*>* leaves, i64 index) {
     SyntaxNode* node = leaves.get(index);
     SyntaxNode* bracket = node.next_sibling;
     if (bracket == (SyntaxNode*)0 || bracket.kind != NodeKind.Bracket) { return false; }
-    SyntaxNode* after = bracket.next_sibling;
-    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return false; }
+    if (!borrow_ends_statement(bracket)) { return false; }
     // A top-level `:` makes `v[...]` a slice; a `?` makes it a conditional index.
     bool slice = false;
     SyntaxNode* child = bracket.first_child;
@@ -772,7 +836,16 @@ bool borrow_slices_owned_local(Vec<Binding>* bindings, Vec<u32>* binding_types,
         if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Colon) { slice = true; }
         child = child.next_sibling;
     }
-    if (!slice) { return false; }
+    return slice;
+}
+
+/// Returns true when leaf `index` is a local that owns its elements sliced
+/// as the whole statement tail: `v[a:b];`. The view points into storage `v`
+/// owns, so it dangles once `v` grows or drops.
+bool borrow_slices_owned_local(Vec<Binding>* bindings, Vec<u32>* binding_types,
+                               TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
+    if (!borrow_is_slice_tail(leaves, index)) { return false; }
+    SyntaxNode* node = leaves.get(index);
     Binding* source = visible_binding(bindings, node.text, node);
     if (source == (Binding*)0) { return false; }
     return borrow_type_owns_elements(types, borrow_sequence_binding_type(types, source))
@@ -3820,6 +3893,20 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 }
                 str view_holder = borrow_slice_view_holder(&bindings, &binding_types,
                     &symbols.types, &leaves, i);
+                // A slice of a slice points where its source does.
+                if (strlen(view_holder) == 0 && i >= 2
+                    && leaves.get(i - 1).token_kind == TokenKind.Assign
+                    && borrow_is_slice_tail(&leaves, i)) {
+                    str inner_holder = persistent_holder(&leaves, i);
+                    if (strlen(inner_holder) > 0) {
+                        Binding* inner_binding = visible_binding(&bindings, inner_holder, node);
+                        i64 inner_release = inner_binding != (Binding*)0
+                            ? last_binding_use(&bindings, &leaves, i + 1, inner_binding)
+                            : last_use(&leaves, i + 1, inner_holder);
+                        borrow_forward_held_loans(analyzer, node.text, inner_holder,
+                            inner_binding, i, inner_release >= 0 ? inner_release : i);
+                    }
+                }
                 if (strlen(view_holder) > 0) {
                     Place viewed = borrow_place(analyzer, &leaves, i, i + 1);
                     u32 view_holder_id = analyzer.names.intern(view_holder);
@@ -3831,6 +3918,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                         view_holder_id, view_release >= 0 ? view_release : i);
                     Binding* view_owner = visible_binding(&bindings, node.text, node);
                     i64 added = analyzer.loans.len() - 1;
+                    analyzer.loans.get_ptr(added).view = true;
                     if (view_binding != (Binding*)0) {
                         analyzer.loans.get_ptr(added).holder_binding_start = view_binding.span.start;
                     }
@@ -3913,16 +4001,39 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 bool receiver_owns = receiver_type_id == TYPE_UNKNOWN
                     ? !borrow_text_equals(receiver_type, "Slice")
                     : borrow_type_owns_elements(&symbols.types, receiver_type_id);
-                bool returns_view = strlen(receiver_type) > 0 && receiver_owns
+                bool any_view = strlen(receiver_type) > 0
                     && receiver_table.returns_view_for_type(receiver_type, node.text);
-                // `return v.as_slice();` hands out a view of a local.
-                if (returns_view && returns_indirect && receiver_root >= 1
+                bool returns_view = any_view && receiver_owns;
+                bool returned_whole = returns_indirect && receiver_root >= 1
                     && leaves.get(receiver_root - 1).token_kind == TokenKind.Return
-                    && node.next_sibling.next_sibling != (SyntaxNode*)0
-                    && node.next_sibling.next_sibling.token_kind == TokenKind.Semicolon
+                    && borrow_ends_statement(node.next_sibling);
+                // `return v.as_slice();` hands out a view of a local, unless
+                // `v` reaches the elements through a pointer or reference.
+                bool root_indirect = receiver_binding != (Binding*)0
+                    && (receiver_binding.declared_type.kind == ProjectionTypeKind.Pointer
+                        || receiver_binding.declared_type.kind == ProjectionTypeKind.Reference);
+                if (returns_view && returned_whole && !root_indirect
                     && !borrow_place_behind_pointer(&bindings, &leaves, receiver_root)) {
                     report_escape(analyzer, tree, symbols, parameters,
                         leaves.get(receiver_root).text, leaves.get(receiver_root).span);
+                }
+                // A view of a slice points where the slice does.
+                if (any_view && !receiver_owns && i == receiver_root + 2) {
+                    if (returned_whole) {
+                        report_held_escapes(analyzer, tree, symbols, parameters, &bindings,
+                            leaves.get(receiver_root).text, leaves.get(receiver_root));
+                    } else {
+                        str view_holder = borrow_view_call_holder(&leaves, receiver_root, node);
+                        if (strlen(view_holder) > 0) {
+                            Binding* view_binding = visible_binding(&bindings, view_holder, node);
+                            i64 view_release = view_binding != (Binding*)0
+                                ? last_binding_use(&bindings, &leaves, i + 1, view_binding)
+                                : last_use(&leaves, i + 1, view_holder);
+                            borrow_forward_held_loans(analyzer, leaves.get(receiver_root).text,
+                                view_holder, view_binding, receiver_root,
+                                view_release >= 0 ? view_release : i);
+                        }
+                    }
                 }
                 if (returns_view || borrow_method_returns_receiver(tree.root, receiver_type, node,
                     &bindings, &symbols.types)) {
@@ -3952,6 +4063,7 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                             leaves.get(receiver_root).span, forwarded_kind, true,
                             forwarded_holder, forwarded_release >= 0 ? forwarded_release : i);
                         i64 added = analyzer.loans.len() - 1;
+                        analyzer.loans.get_ptr(added).view = returns_view;
                         if (result_binding != (Binding*)0) {
                             analyzer.loans.get_ptr(added).holder_binding_start = result_binding.span.start;
                         }
@@ -3989,16 +4101,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 report_escape(analyzer, tree, symbols, parameters, leaves.get(j).text, leaves.get(j).span);
             } else if (returns_indirect
                 && j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier) {
-                u32 holder_id = analyzer.names.intern(leaves.get(j).text);
-                i64 loan_index = 0;
-                while (loan_index < analyzer.loans.len()) {
-                    Loan* loan = analyzer.loans.get_ptr(loan_index);
-                    if (loan.active && loan.persistent && loan.holder_id == holder_id) {
-                        str source = analyzer.names.get(loan.place.local_id);
-                        report_escape(analyzer, tree, symbols, parameters, source, leaves.get(j).span);
-                    }
-                    loan_index += 1;
-                }
+                // `return s;`, and `return s[a:b];` of a slice, hand out what
+                // `s` holds.
+                report_held_escapes(analyzer, tree, symbols, parameters, &bindings,
+                    leaves.get(j).text, leaves.get(j));
             }
         }
         if (node.token_kind == TokenKind.BitwiseAnd) {
