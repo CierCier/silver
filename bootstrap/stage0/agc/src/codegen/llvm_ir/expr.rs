@@ -19,6 +19,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::symbol_table::{CompilerPhase, SymbolKind};
+use crate::types::Type;
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Evaluates a match scrutinee once. When an arm moves payloads out of a
@@ -1799,16 +1800,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         actual_kind = r.inner.kind.as_ref();
                     }
 
-                    if let ast::TypeKind::Array(array) = actual_kind {
+                    // A homogeneous tuple is laid out like an array of its
+                    // element type, so it is viewed the same way.
+                    let sequence_ty = ast::Type {
+                        kind: Box::new(actual_kind.clone()),
+                        span: expr.span,
+                    };
+                    if let Some((element_type, len)) = Type::sequence_view(&sequence_ty) {
                         let place = self.resolve_lvalue_place(object)?;
                         let place = self.dereference_reference_place(place, object.span)?;
                         let base_ptr = place.ptr;
-                        let elem_ty = self.lower_basic_type(&array.element_type)?;
-                        let len_val = i64_ty.const_int(array.size as u64, false);
+                        let elem_ty = self.lower_basic_type(&element_type)?;
+                        let len_val = i64_ty.const_int(len as u64, false);
                         return self.emit_slice_construct(
                             base_ptr,
                             elem_ty,
-                            &array.element_type,
+                            &element_type,
                             len_val,
                             start.as_deref(),
                             end.as_deref(),

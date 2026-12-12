@@ -1387,12 +1387,14 @@ void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* ty
 }
 
 /// True when aggregate element `element_id` fills a slot of type `expected`
-/// with a scalar conversion. Element stores do not run user `cast` blocks.
+/// with a scalar conversion, or is a `[a, b]` literal of the tuple
+/// `expected`. Element stores do not run user `cast` blocks.
 bool typecheck_element_fits(AstPool* pool, SyntaxNode* root, TypeTable* types, u32 expected,
                             u32 element_id) {
     u32 actual = pool.get_expr(element_id).inferred_type;
     return types_match_value(types, expected, actual, expr_is_literal(pool, element_id))
-        || typecheck_scalar_conversion(root, types, actual, expected);
+        || typecheck_scalar_conversion(root, types, actual, expected)
+        || typecheck_tuple_literal_fits(pool, root, types, expected, element_id);
 }
 
 /// True when `expr_id` is a `[a, b]` literal whose elements fill the tuple
@@ -4736,20 +4738,9 @@ u32 typecheck_slice_result_type(TypeTable* types, SyntaxNode* root, u32 target_t
         target_type = target.inner;
         target = types.get(types.resolve_subst(target_type));
     }
-    if (target.kind == TypeKind.Array) {
-        Vec<u32> args = Vec<u32>.new();
-        args.push(types.resolve_subst(target.inner));
-        u32 result = types.get_named_args("Slice", &args);
-        args.drop();
-        return result;
-    }
-    if (target.kind == TypeKind.Str) {
-        Vec<u32> args = Vec<u32>.new();
-        args.push(TYPE_U8);
-        u32 result = types.get_named_args("Slice", &args);
-        args.drop();
-        return result;
-    }
+    u32 element = types.sequence_element(target_type);
+    if (element != TYPE_UNKNOWN) { return types.slice_of(element); }
+    if (target.kind == TypeKind.Str) { return types.slice_of(TYPE_U8); }
     return typecheck_method_return_type(root, types, target_type, "__slice_get", 3);
 }
 
@@ -4871,6 +4862,68 @@ void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
         i += 1;
     }
     pool.auto_derefs.clear();
+}
+
+/// The receiver type a method call on `receiver_id` dispatches on. An array
+/// or homogeneous tuple place has no methods of its own: it lends a
+/// `Slice<T>` view, so the call resolves on `Slice<T>` and the receiver is
+/// recorded to be rewritten as `receiver[:]` after its statement. Pointers
+/// and references to arrays keep their type. Reports a call on a mixed
+/// tuple or on an array or tuple temporary, which have no methods.
+u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_id,
+                                  u32 receiver_type, str method_name, Span span,
+                                  DiagnosticBag* diagnostics, bool* ok) {
+    if (receiver_type == TYPE_UNKNOWN) { return receiver_type; }
+    TypeKind receiver_kind = types.get(types.resolve_subst(receiver_type)).kind;
+    if (receiver_kind != TypeKind.Array && receiver_kind != TypeKind.Tuple) { return receiver_type; }
+    u32 element = types.sequence_element(receiver_type);
+    // Slicing needs an address. A temporary such as a literal has none, and
+    // neither has the value an operator index (`rows[0]` of a `Vec`) returns.
+    AstExpr* receiver = pool.get_expr(receiver_id);
+    ExprKind kind = receiver.kind;
+    bool place = kind == ExprKind.Var || kind == ExprKind.Field
+        || (kind == ExprKind.Unary && receiver.aux == (u32)TokenKind.Star);
+    if (kind == ExprKind.Index) {
+        u32 base_type = pool.get_expr(receiver.inner0).inferred_type;
+        place = base_type != TYPE_UNKNOWN
+            && types.get(types.resolve_subst(base_type)).kind != TypeKind.Named;
+    }
+    if (element == TYPE_UNKNOWN || !place) {
+        diagnostics.error(span, sequence_method_needs_view(method_name,
+            types.type_name(receiver_type), element == TYPE_UNKNOWN));
+        *ok = false;
+        return receiver_type;
+    }
+    pool.slice_views.push(receiver_id);
+    return types.slice_of(element);
+}
+
+/// Rewrites each receiver that `typecheck_slice_view_receiver` recorded as
+/// `receiver[:]`, moving the receiver to a new slot. Runs between
+/// statements, like `typecheck_apply_auto_derefs`.
+void typecheck_apply_slice_views(AstPool* pool, TypeTable* types) {
+    i64 i = 0;
+    while (i < pool.slice_views.len()) {
+        u32 receiver_id = pool.slice_views.get(i);
+        u32 element = types.sequence_element(pool.get_expr(receiver_id).inferred_type);
+        if (pool.get_expr(receiver_id).kind != ExprKind.Slice && element != TYPE_UNKNOWN) {
+            AstExpr moved = *pool.get_expr(receiver_id);
+            pool.exprs.push(move moved);
+            u32 moved_id = (u32)(pool.exprs.len() - 1);
+            u32 view_type = types.slice_of(element);
+            AstExpr* slot = pool.get_expr(receiver_id);
+            slot.kind = ExprKind.Slice;
+            slot.inner0 = moved_id;
+            slot.inner1 = 0;
+            slot.aux = 0;
+            slot.inferred_type = view_type;
+            slot.generic_args_start = 0;
+            slot.generic_args_count = 0;
+            slot.resolved_callee_id = 0;
+        }
+        i += 1;
+    }
+    pool.slice_views.clear();
 }
 
 /// True when `type_id` is a reference or a pointer.
@@ -5905,6 +5958,8 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             receiver_type = typecheck_place_type(pool, types, symbols, root, env, expr.inner0);
         }
         str method_name = symbols.names.get(expr.aux);
+        receiver_type = typecheck_slice_view_receiver(pool, types, expr.inner0, receiver_type,
+                                                      method_name, expr.span, diagnostics, ok);
         u32 arg_count = expr.inner1 < (u32)pool.args.len() ? pool.args.get((i64)expr.inner1) : 0;
         // `Task<T>` is builtin; `started()` is its only method.
         TypeEntry* receiver_entry = types.get(types.resolve_subst(receiver_type));
@@ -6501,6 +6556,9 @@ void typecheck_statement(AstPool* pool, TypeTable* types, SymbolTable* symbols,
     if (pool.statement_depth == 0 && pool.auto_derefs.len() > 0) {
         typecheck_apply_auto_derefs(pool, types);
     }
+    if (pool.statement_depth == 0 && pool.slice_views.len() > 0) {
+        typecheck_apply_slice_views(pool, types);
+    }
 }
 
 /// Promotes a homogeneous bracket literal (`[10, 20]`, inferred as
@@ -6728,6 +6786,18 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
         }
     } else if (stmt.kind == StmtKind.Expr) {
         infer_expr(pool, types, symbols, root, env, stmt.inner0, diagnostics, ok);
+    } else if (stmt.kind == StmtKind.ResetLocal) {
+        // `for x in v` resets `v` because `into_iter(self)` consumed it. An
+        // array or tuple only lends a `Slice` view, so it stays as it was.
+        u32 iterable_type = env.lookup(stmt.aux);
+        if (iterable_type == TYPE_UNKNOWN) {
+            iterable_type = symbols.get_type(symbols.names.get(stmt.aux));
+        }
+        if (types.sequence_element(iterable_type) != TYPE_UNKNOWN) {
+            stmt.kind = StmtKind.Block;
+            stmt.inner0 = 0;
+            stmt.aux = 0;
+        }
     } else if (stmt.kind == StmtKind.If) {
         infer_expr(pool, types, symbols, root, env, stmt.inner0, diagnostics, ok);
         if (stmt.inner1 != 0) {

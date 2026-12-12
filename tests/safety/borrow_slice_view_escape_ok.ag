@@ -1,0 +1,40 @@
+// safety: compile-pass
+//
+// The near misses: a view of a slice parameter, a reference parameter or
+// local, a global, or a field behind `&self` or a pointer points at storage
+// that outlives the call.
+import std.mem.vec;
+import std.slice;
+
+i64 TABLE[3] = { 1, 2, 3 };
+
+Slice<i64> tail(Slice<i64> s) { return s[1:]; }
+Slice<i64> again(Slice<i64> s) { Slice<i64> t = s.as_slice(); return t; }
+Slice<i64> whole(&Vec<i64> v) { return v.as_slice(); }
+Slice<i64> through(&[i64, i64] pair) { return pair[:]; }
+Slice<i64> table() { return TABLE.as_slice(); }
+
+Slice<i64> by_reference(&Vec<i64> v) { &Vec<i64> r = v; return r.as_slice(); }
+Slice<i64> stored_tail(&Vec<i64> v) { Slice<i64> s = v.as_slice(); Slice<i64> t = s[1:]; return t; }
+
+struct Bag { Vec<i64> items; }
+
+Slice<i64> through_pointer(Bag* bag) {
+    Slice<i64> view = bag.items.as_slice();
+    return view;
+}
+
+impl Bag {
+    Slice<i64> view(&self) { return self.items.as_slice(); }
+}
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(4);
+    [i64, i64] pair = [5, 6];
+    i64 n = tail(v.as_slice()).len() + again(v.as_slice()).len() + whole(&v).len()
+        + through(&pair).len() + table().len() + by_reference(&v).len()
+        + stored_tail(&v).len();
+    v.drop();
+    return (i32)n - 8;
+}

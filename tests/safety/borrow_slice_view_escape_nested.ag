@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A view of a view points where its source does: `view` still borrows
+// `values`, which dies when `rest` returns.
+import std.slice;
+
+Slice<i64> rest() {
+    i64 values[3] = { 1, 2, 3 };
+    Slice<i64> whole = values[:];
+    Slice<i64> view = whole.as_slice();
+    return (view[1:]);
+}
+
+i32 main() {
+    return (i32)rest().len();
+}
