@@ -474,6 +474,9 @@ i64 generic_array_total<N>(N scale) {
     for x in values {
         total += x;
     }
+    for p in PRIMES {
+        total += p;
+    }
     return total * scale + values.len() * 100 + values[0] * 1000;
 }
 
@@ -546,7 +549,7 @@ void test_tier7_arrays_and_tuples() {
 
     [i64, i64] pair = [11, 22];
     assert_eq_i64(22, second_through_reference(&pair), "a tuple sliced through a reference reads its elements");
-    assert_eq_i64(1312, generic_array_total(2), "a generic body iterates an array and keeps it intact");
+    assert_eq_i64(1332, generic_array_total(2), "a generic body iterates local and global arrays and keeps them intact");
 }
 
 i32 main() {

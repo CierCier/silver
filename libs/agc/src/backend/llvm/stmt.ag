@@ -428,6 +428,11 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     if (stmt.kind == StmtKind.ResetLocal) {
         LlvmLocal* local = ctx.find_local(stmt.aux);
         if (local == (LlvmLocal*)0) {
+            // A global array or tuple only lent its `Slice` view to the loop.
+            LlvmSymbolInfo global = ctx.lookup_symbol(ctx.names.get(stmt.aux));
+            if (global.is_global && ctx.types.sequence_element(global.type_id) != TYPE_UNKNOWN) {
+                return;
+            }
             ctx.note_unresolved("reset-local", ctx.names.get(stmt.aux));
             return;
         }
