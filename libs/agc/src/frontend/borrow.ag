@@ -457,8 +457,54 @@ bool borrow_type_contains_reference(TypeTable* types, SyntaxNode* root, u32 type
     return false;
 }
 
-/// Returns true when the function returns a reference, pointer, or a type
-/// containing a reference.
+/// Returns true when `type_id` is a `Slice<T>`, a view of storage it does
+/// not own.
+bool borrow_type_is_slice(TypeTable* types, u32 type_id) {
+    if (type_id == TYPE_UNKNOWN) { return false; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    if (entry.kind == TypeKind.Slice) { return true; }
+    return entry.kind == TypeKind.Named
+        && borrow_text_equals(types.names.get(entry.name_id), "Slice");
+}
+
+/// Returns true when a value of `type_id` holds its elements itself (an
+/// array, a same-type tuple, or a named owner such as a `Vec`), so a view
+/// of it dangles once the value is gone. Pointers, references and slices
+/// only point at storage someone else owns.
+bool borrow_type_owns_elements(TypeTable* types, u32 type_id) {
+    if (type_id == TYPE_UNKNOWN) { return false; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    if (entry.kind == TypeKind.Array) { return true; }
+    if (entry.kind == TypeKind.Tuple) { return types.sequence_element(type_id) != TYPE_UNKNOWN; }
+    return entry.kind == TypeKind.Named && !borrow_type_is_slice(types, type_id);
+}
+
+/// The array or same-type tuple type of local `binding` (`i64 a[4]`,
+/// `[i64, i64] t`), or TYPE_UNKNOWN. `borrow_binding_type` declines
+/// bracketed spellings; whether a local owns its elements only needs this
+/// shape.
+u32 borrow_sequence_binding_type(TypeTable* types, Binding* binding) {
+    // Both shapes are recorded as array bindings with their type span.
+    if (binding == (Binding*)0 || binding.kind != BindingKind.Array
+        || binding.type_start == (SyntaxNode*)0) {
+        return TYPE_UNKNOWN;
+    }
+    String text = String.new();
+    SyntaxNode* cursor = binding.type_start;
+    while (cursor != (SyntaxNode*)0 && cursor != binding.type_end) {
+        append_node_tokens(cursor, &text);
+        cursor = cursor.next_sibling;
+    }
+    SyntaxNode* suffix = binding.name_node.next_sibling;
+    u32 type_id = suffix != (SyntaxNode*)0 && suffix.kind == NodeKind.Bracket
+        ? type_id_from_declarator(types, text.to_str(), suffix)
+        : types.parse_type_name(text.to_str());
+    text.drop();
+    return types.sequence_element(type_id) != TYPE_UNKNOWN ? type_id : TYPE_UNKNOWN;
+}
+
+/// Returns true when the function returns a reference, pointer, a slice, or
+/// a type containing a reference.
 bool borrow_function_returns_indirect(SyntaxNode* function, SymbolTable* symbols) {
     if (function == (SyntaxNode*)0) { return false; }
     SyntaxNode* name = function_identifier(function);
@@ -473,10 +519,11 @@ bool borrow_function_returns_indirect(SyntaxNode* function, SymbolTable* symbols
     }
     TypeProjection return_type = projection_parse_type(&leaves, 0, name_index);
     leaves.drop();
+    u32 return_type_id = function_return_type_id(&symbols.types, function);
     return return_type.kind == ProjectionTypeKind.Pointer
         || return_type.kind == ProjectionTypeKind.Reference
-        || borrow_type_contains_reference(&symbols.types, function.parent,
-            function_return_type_id(&symbols.types, function), 0);
+        || borrow_type_is_slice(&symbols.types, return_type_id)
+        || borrow_type_contains_reference(&symbols.types, function.parent, return_type_id, 0);
 }
 
 /// Returns true when the function returns a scalar, which cannot carry a
@@ -707,32 +754,38 @@ str persistent_holder(Vec<SyntaxNode*>* leaves, i64 borrow_index) {
     return "";
 }
 
-/// The local that the slice `leaves[index][a:b]` is stored into, as in
-/// `[T] s = v[a:b];`, when `v` is a local of a named type such as a `Vec`
-/// or `String`; otherwise "". The view points into storage `v` owns, so it
-/// dangles once `v` grows or drops.
-str borrow_slice_view_holder(Vec<Binding>* bindings, Vec<u32>* binding_types,
-                             TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
-    if (index < 2 || leaves.get(index - 1).token_kind != TokenKind.Assign) { return ""; }
+/// Returns true when leaf `index` is a local that owns its elements sliced
+/// as the whole statement tail: `v[a:b];`. The view points into storage `v`
+/// owns, so it dangles once `v` grows or drops.
+bool borrow_slices_owned_local(Vec<Binding>* bindings, Vec<u32>* binding_types,
+                               TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
     SyntaxNode* node = leaves.get(index);
     SyntaxNode* bracket = node.next_sibling;
-    if (bracket == (SyntaxNode*)0 || bracket.kind != NodeKind.Bracket) { return ""; }
+    if (bracket == (SyntaxNode*)0 || bracket.kind != NodeKind.Bracket) { return false; }
     SyntaxNode* after = bracket.next_sibling;
-    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return ""; }
+    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return false; }
     // A top-level `:` makes `v[...]` a slice; a `?` makes it a conditional index.
     bool slice = false;
     SyntaxNode* child = bracket.first_child;
     while (child != (SyntaxNode*)0) {
-        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Question) { return ""; }
+        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Question) { return false; }
         if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Colon) { slice = true; }
         child = child.next_sibling;
     }
-    if (!slice) { return ""; }
+    if (!slice) { return false; }
     Binding* source = visible_binding(bindings, node.text, node);
-    if (source == (Binding*)0) { return ""; }
-    u32 type_id = typecheck_resolved_binding_type(bindings, binding_types, source);
-    if (type_id == TYPE_UNKNOWN
-        || types.get(types.resolve_subst(type_id)).kind != TypeKind.Named) { return ""; }
+    if (source == (Binding*)0) { return false; }
+    return borrow_type_owns_elements(types, borrow_sequence_binding_type(types, source))
+        || borrow_type_owns_elements(types,
+            typecheck_resolved_binding_type(bindings, binding_types, source));
+}
+
+/// The local that the slice `leaves[index][a:b]` is stored into, as in
+/// `[T] s = v[a:b];`, when `v` owns its elements; otherwise "".
+str borrow_slice_view_holder(Vec<Binding>* bindings, Vec<u32>* binding_types,
+                             TypeTable* types, Vec<SyntaxNode*>* leaves, i64 index) {
+    if (index < 2 || leaves.get(index - 1).token_kind != TokenKind.Assign) { return ""; }
+    if (!borrow_slices_owned_local(bindings, binding_types, types, leaves, index)) { return ""; }
     return persistent_holder(leaves, index);
 }
 
@@ -2709,12 +2762,22 @@ str borrow_self_impl_type(Binding* binding) {
 str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
                                Vec<Binding>* bindings, Binding* visible, str receiver,
                                Vec<SyntaxNode*>* leaves,
-                               i64 receiver_root, i64 method_index) {
+                               i64 receiver_root, i64 method_index, u32* type_out) {
     u32 receiver_type_id = visible == (Binding*)0
         ? borrow_global_type(symbols, receiver)
         : borrow_binding_type(symbols, visible);
     if (receiver_type_id == TYPE_UNKNOWN && visible != (Binding*)0) {
         receiver_type_id = borrow_inferred_let_type(symbols, bindings, visible, 0);
+    }
+    // An array or same-type tuple local has no methods of its own; it lends
+    // its `Slice` view's. Its binding records the element type, so this
+    // comes before the lookups above are trusted.
+    if (method_index == receiver_root + 2) {
+        u32 sequence_type = borrow_sequence_binding_type(&symbols.types, visible);
+        if (sequence_type != TYPE_UNKNOWN) {
+            *type_out = sequence_type;
+            return "Slice";
+        }
     }
     str receiver_type = borrow_type_name(&symbols.types, receiver_type_id);
     if (strlen(receiver_type) == 0 && visible != (Binding*)0) {
@@ -2728,7 +2791,10 @@ str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
     // A method's `self` has the type its impl names.
     str self_type = borrow_self_impl_type(visible);
     if (strlen(self_type) > 0) {
-        if (method_index == receiver_root + 2) { return self_type; }
+        if (method_index == receiver_root + 2) {
+            *type_out = symbols.types.parse_type_name(self_type);
+            return self_type;
+        }
         receiver_type_id = symbols.types.parse_type_name(self_type);
     }
     i64 part = receiver_root + 1;
@@ -2745,12 +2811,15 @@ str borrow_local_receiver_type(SyntaxTree* tree, SymbolTable* symbols,
         }
         part += 2;
     }
-    if (receiver_type_id != TYPE_UNKNOWN) {
-        receiver_type = borrow_type_name(&symbols.types, receiver_type_id);
-    } else {
-        receiver_type = "";
+    *type_out = receiver_type_id;
+    if (receiver_type_id == TYPE_UNKNOWN) { return ""; }
+    // So does an array or same-type tuple field.
+    TypeKind kind = symbols.types.get(symbols.types.resolve_subst(receiver_type_id)).kind;
+    if ((kind == TypeKind.Array || kind == TypeKind.Tuple)
+        && symbols.types.sequence_element(receiver_type_id) != TYPE_UNKNOWN) {
+        return "Slice";
     }
-    return receiver_type;
+    return borrow_type_name(&symbols.types, receiver_type_id);
 }
 
 /// Returns the strongest receiver mode `method` has in any impl, or -1.
@@ -3180,8 +3249,9 @@ str borrow_call_receiver_type(SyntaxTree* tree, SymbolTable* symbols, Vec<Bindin
     }
     SyntaxNode* receiver = leaves.get(receiver_root);
     Binding* visible = visible_binding(bindings, receiver.text, receiver);
+    u32 receiver_type_id = TYPE_UNKNOWN;
     return borrow_local_receiver_type(tree, symbols, bindings, visible, receiver.text, leaves,
-                                      receiver_root, method_index);
+                                      receiver_root, method_index, &receiver_type_id);
 }
 
 /// True when `argument` goes to a `&T`/`&mut T` parameter, which borrows it
@@ -3819,9 +3889,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
             }
             Binding* receiver_binding = visible_binding(
                 &bindings, leaves.get(receiver_root).text, leaves.get(receiver_root));
+            u32 receiver_type_id = TYPE_UNKNOWN;
             str receiver_type = borrow_local_receiver_type(
                 tree, symbols, &bindings, receiver_binding,
-                leaves.get(receiver_root).text, &leaves, receiver_root, i);
+                leaves.get(receiver_root).text, &leaves, receiver_root, i, &receiver_type_id);
             i64 receiver_mode = strlen(receiver_type) > 0
                 ? receiver_table.get_for_type(receiver_type, node.text)
                 : receiver_table.get(node.text);
@@ -3837,8 +3908,22 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                 i64 receiver_loan = analyzer.loans.len() - 1;
                 // A by-reference method returning `&T` or a slice hands back
                 // a view into the receiver, whatever its body does with it.
-                bool returns_view = strlen(receiver_type) > 0
+                // A view of a slice or pointer receiver points at storage
+                // the receiver does not own, so it borrows nothing local.
+                bool receiver_owns = receiver_type_id == TYPE_UNKNOWN
+                    ? !borrow_text_equals(receiver_type, "Slice")
+                    : borrow_type_owns_elements(&symbols.types, receiver_type_id);
+                bool returns_view = strlen(receiver_type) > 0 && receiver_owns
                     && receiver_table.returns_view_for_type(receiver_type, node.text);
+                // `return v.as_slice();` hands out a view of a local.
+                if (returns_view && returns_indirect && receiver_root >= 1
+                    && leaves.get(receiver_root - 1).token_kind == TokenKind.Return
+                    && node.next_sibling.next_sibling != (SyntaxNode*)0
+                    && node.next_sibling.next_sibling.token_kind == TokenKind.Semicolon
+                    && !borrow_place_behind_pointer(&bindings, &leaves, receiver_root)) {
+                    report_escape(analyzer, tree, symbols, parameters,
+                        leaves.get(receiver_root).text, leaves.get(receiver_root).span);
+                }
                 if (returns_view || borrow_method_returns_receiver(tree.root, receiver_type, node,
                     &bindings, &symbols.types)) {
                     str result_holder = borrow_call_result_holder(&bindings,
@@ -3897,6 +3982,11 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     && !borrow_place_behind_pointer(&bindings, &leaves, j)) {
                     report_escape(analyzer, tree, symbols, parameters, leaves.get(j).text, leaves.get(j).span);
                 }
+            } else if (returns_indirect
+                && j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier
+                && borrow_slices_owned_local(&bindings, &binding_types, &symbols.types, &leaves, j)) {
+                // `return v[a:b];` hands out a view of a local.
+                report_escape(analyzer, tree, symbols, parameters, leaves.get(j).text, leaves.get(j).span);
             } else if (returns_indirect
                 && j < leaves.len() && leaves.get(j).token_kind == TokenKind.Identifier) {
                 u32 holder_id = analyzer.names.intern(leaves.get(j).text);
@@ -4358,8 +4448,9 @@ bool borrow_method_returns_indirect(SyntaxNode* item, SyntaxNode* start,
         || projected.kind == ProjectionTypeKind.Reference;
     if (!indirect && text.len() > 0) {
         u32 return_type = symbols.types.parse_type_name(text.to_str());
-        indirect = return_type != TYPE_UNKNOWN
-            && borrow_type_contains_reference(&symbols.types, item.parent, return_type, 0);
+        indirect = borrow_type_is_slice(&symbols.types, return_type)
+            || (return_type != TYPE_UNKNOWN
+                && borrow_type_contains_reference(&symbols.types, item.parent, return_type, 0));
     }
     text.drop();
     leaves.drop();
