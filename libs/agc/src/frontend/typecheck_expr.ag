@@ -4865,25 +4865,27 @@ void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
 }
 
 /// Returns true when place `expr_id` is, or lies inside, a field of a
-/// packed struct, so its elements may be unaligned.
+/// packed struct, so its elements may be unaligned. A step through a pointer
+/// or reference leaves the enclosing struct's storage, so the walk stops
+/// there.
 bool typecheck_place_in_packed(AstPool* pool, TypeTable* types, u32 expr_id) {
     AstExpr expr = *pool.get_expr(expr_id);
-    if (expr.kind == ExprKind.Index) {
-        return typecheck_place_in_packed(pool, types, expr.inner0);
-    }
-    if (expr.kind != ExprKind.Field) { return false; }
+    if (expr.kind != ExprKind.Index && expr.kind != ExprKind.Field) { return false; }
     u32 base = pool.get_expr(expr.inner0).inferred_type;
     if (base == TYPE_UNKNOWN) { return false; }
     base = types.resolve_subst(base);
     TypeEntry entry = *types.get(base);
+    bool indirect = false;
     while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
+        indirect = true;
         base = types.resolve_subst(entry.inner);
         entry = *types.get(base);
     }
-    if (entry.kind == TypeKind.Named && types.struct_is_packed(types.type_name(base))) {
+    if (expr.kind == ExprKind.Field && entry.kind == TypeKind.Named
+        && types.struct_is_packed(types.type_name(base))) {
         return true;
     }
-    return typecheck_place_in_packed(pool, types, expr.inner0);
+    return !indirect && typecheck_place_in_packed(pool, types, expr.inner0);
 }
 
 /// The receiver type a method call on `receiver_id` dispatches on. An array
