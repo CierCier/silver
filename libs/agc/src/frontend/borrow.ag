@@ -3905,6 +3905,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                             : last_use(&leaves, i + 1, inner_holder);
                         borrow_forward_held_loans(analyzer, node.text, inner_holder,
                             inner_binding, i, inner_release >= 0 ? inner_release : i);
+                        if (borrow_is_global(tree, symbols, inner_holder)) {
+                            report_held_escapes(analyzer, tree, symbols, parameters, &bindings,
+                                inner_holder, node);
+                        }
                     }
                 }
                 if (strlen(view_holder) > 0) {
@@ -4032,6 +4036,10 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                             borrow_forward_held_loans(analyzer, leaves.get(receiver_root).text,
                                 view_holder, view_binding, receiver_root,
                                 view_release >= 0 ? view_release : i);
+                            if (borrow_is_global(tree, symbols, view_holder)) {
+                                report_held_escapes(analyzer, tree, symbols, parameters,
+                                    &bindings, view_holder, leaves.get(receiver_root));
+                            }
                         }
                     }
                 }
