@@ -870,8 +870,7 @@ str borrow_view_call_holder(Vec<SyntaxNode*>* leaves, i64 receiver_root, SyntaxN
         || leaves.get(receiver_root - 1).token_kind != TokenKind.Assign) { return ""; }
     SyntaxNode* arguments = method.next_sibling;
     if (arguments == (SyntaxNode*)0 || arguments.kind != NodeKind.Parenthesized) { return ""; }
-    SyntaxNode* after = arguments.next_sibling;
-    if (after == (SyntaxNode*)0 || after.token_kind != TokenKind.Semicolon) { return ""; }
+    if (!borrow_ends_statement(arguments)) { return ""; }
     SyntaxNode* holder = leaves.get(receiver_root - 2);
     if (holder.token_kind != TokenKind.Identifier
         || (receiver_root >= 3
@@ -2114,6 +2113,9 @@ void borrow_clear_holder_loans(BorrowAnalyzer* analyzer, Vec<Binding>* bindings,
             && borrow_node_within(leaves.get(loan.held_from), block)
             && !borrow_jump_between(leaves, loan.held_from, assign - 1)) {
             loan.active = false;
+            // Ended here, not at a later last use, so a view of the holder
+            // taken after this assignment does not inherit it.
+            loan.release_index = assign;
         }
         i += 1;
     }
@@ -4021,8 +4023,9 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
                     report_escape(analyzer, tree, symbols, parameters,
                         leaves.get(receiver_root).text, leaves.get(receiver_root).span);
                 }
-                // A view of a slice points where the slice does.
-                if (any_view && !receiver_owns && i == receiver_root + 2) {
+                // A view of a slice points where the slice does, and a view
+                // through a reference or pointer local where that local does.
+                if (any_view && (!receiver_owns || root_indirect) && i == receiver_root + 2) {
                     if (returned_whole) {
                         report_held_escapes(analyzer, tree, symbols, parameters, &bindings,
                             leaves.get(receiver_root).text, leaves.get(receiver_root));

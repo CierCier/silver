@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Parentheses around a view of a view do not hide that it still points at
+// `values`, which dies when `rest` returns.
+import std.slice;
+
+Slice<i64> rest() {
+    i64 values[2] = { 1, 2 };
+    Slice<i64> whole = values[:];
+    Slice<i64> view = (whole.as_slice());
+    return view;
+}
+
+i32 main() {
+    return (i32)rest().len();
+}

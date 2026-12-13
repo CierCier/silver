@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: store it in a local first, so its Slice view has storage to borrow
+//
+// Inside a generic body, `rows[0]` is still the tuple `Vec.__index_get`
+// returns by value once `U` is known, so it has no storage to view.
+import std.mem.vec;
+import std.slice;
+
+i64 first_len<U>(U rows) { return rows[0].len(); }
+
+i32 main() {
+    Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
+    rows.push([1, 2]);
+    i64 n = first_len(rows);
+    return (i32)n;
+}
