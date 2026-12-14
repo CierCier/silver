@@ -6572,11 +6572,13 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
 
     if (expr.kind == ExprKind.ArrayLit) {
         u32 expected_type = ctx.types.resolve_subst(ctx.expected_type_id);
-        TypeEntry* expected_entry = ctx.types.get(expected_type);
+        // A copy: emitting an element can grow the type table and move
+        // its entries.
+        TypeEntry expected_entry = *ctx.types.get(expected_type);
         if (expected_entry.kind != TypeKind.Tuple && expected_entry.kind != TypeKind.Array
             && expr.inferred_type != TYPE_UNKNOWN) {
             u32 inferred_type = ctx.types.resolve_subst(expr.inferred_type);
-            TypeEntry* inferred_entry = ctx.types.get(inferred_type);
+            TypeEntry inferred_entry = *ctx.types.get(inferred_type);
             if (inferred_entry.kind == TypeKind.Tuple) {
                 expected_type = inferred_type;
                 expected_entry = inferred_entry;

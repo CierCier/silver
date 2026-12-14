@@ -2,7 +2,8 @@
 //
 // The elements of a 2D array are arrays, so iterating it hands each row out
 // by value: through `Optional<i64[3]>` from the iterator, through a
-// generic `T` parameter and return, and through `get`.
+// generic `T` parameter and return, and through `get`. A tuple literal
+// whose first element is a method call on a row view also compiles.
 import std.slice;
 import std.optional;
 
@@ -18,6 +19,8 @@ i32 main() {
     i64 picked[3] = rows.get(1);
     Optional<i64[3]> wrapped = Optional<i64[3]>.some(rows[0]);
     i64 unwrapped[3] = wrapped.unwrap();
-    // 16 + 5 + 6 + 1 = 28
-    return (i32)(total + copy[1] + picked[2] + unwrapped[0]) - 28;
+    Slice<i64> view = rows[1][:];
+    [i64, i64] pair = [view.len(), 1];
+    // 16 + 5 + 6 + 1 + 3 + 1 = 32
+    return (i32)(total + copy[1] + picked[2] + unwrapped[0] + pair[0] + pair[1]) - 32;
 }
