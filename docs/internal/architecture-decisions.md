@@ -208,3 +208,9 @@ their "why" is what the PR said and alternatives are often unknown.
 - **Why:** matches Silver's existing unparenthesized `for-in`/`match`/`lock` forms, reuses existing move/drop tracking (`MatchArm.moves_payload` and `let [..]` destructuring), avoids hardcoding `Slice<u8>`/`String` in both compilers, and avoids introducing blanket trait matching + coherence checks.
 - **Alternatives rejected:** `if (let P = e)` syntax; per-binding `Some([move a, move b])`; blanket `impl<I{Iterator}> IntoIterator for I` or compiler fallback in `for-in`; hardcoding `Slice<u8>`/`String` string-match codegen.
 - **PR/issue:** pending PR on `feat/iterator-pattern-matching`
+
+## 2026-12-11: Arrays and homogeneous tuples lend a Slice view for method calls
+- **Decision (cier):** a method call on an array place or on a tuple whose elements share one type resolves on `Slice<T>` with the receiver rewritten as `receiver[:]`, so `for x in a`, `a.len()` and `a.iter()` work and the array or tuple is not consumed. Mixed tuples and temporaries get an error. Borrowed iteration of non-Copy elements (`for &x in`) is a separate follow-up.
+- **Why:** #233; reuses the existing rule that an array passed to a `Slice<T>` parameter lends a view, with no new std code.
+- **Alternatives rejected:** const generics (`impl<T, const N> IntoIterator for Array<T, N>`); a for-in-only index-loop desugar.
+- **PR/issue:** #233

@@ -256,6 +256,15 @@ impl LambdaLowering {
                 }
             }
             SyntaxNode* assign = binding.name_node.next_sibling;
+            // An array local's binding holds its element type; the `[4]` of
+            // `i64 a[4]` follows the name.
+            if (type_id != TYPE_UNKNOWN && binding.kind == BindingKind.Array
+                && assign != (SyntaxNode*)0 && assign.kind == NodeKind.Bracket) {
+                // `type_name` spells pointers as `i64*`, which the declarator
+                // parser reads back; the canonical `*mut i64` it does not.
+                str element = self.symbols.types.type_name(type_id);
+                type_id = type_id_from_declarator(&self.symbols.types, element, assign);
+            }
             if (type_id == TYPE_UNKNOWN && assign != (SyntaxNode*)0
                 && assign.token_kind == TokenKind.Assign) {
                 SyntaxNode* end = assign.next_sibling;

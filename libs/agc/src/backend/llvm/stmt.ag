@@ -428,11 +428,19 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     if (stmt.kind == StmtKind.ResetLocal) {
         LlvmLocal* local = ctx.find_local(stmt.aux);
         if (local == (LlvmLocal*)0) {
+            // A global array or tuple only lent its `Slice` view to the loop.
+            LlvmSymbolInfo global = ctx.lookup_symbol(ctx.names.get(stmt.aux));
+            if (global.is_global && ctx.types.sequence_element(global.type_id) != TYPE_UNKNOWN) {
+                return;
+            }
             ctx.note_unresolved("reset-local", ctx.names.get(stmt.aux));
             return;
         }
         TypeEntry* local_type = ctx.types.get(ctx.types.resolve_subst(local.type_id));
         if (local_type.kind == TypeKind.Pointer || local_type.kind == TypeKind.Reference) { return; }
+        // An array or tuple only lent its `Slice` view to the loop (the
+        // checker drops this reset, but specialized bodies skip the checker).
+        if (ctx.types.sequence_element(local.type_id) != TYPE_UNKNOWN) { return; }
         LLVMOpaqueType* value_ty = llvm_lower_type(ctx.ctx, ctx.types, local.type_id);
         LLVMBuildStore(ctx.builder, LLVMConstNull(value_ty), local.ptr);
         local.is_string_literal_backed = false;

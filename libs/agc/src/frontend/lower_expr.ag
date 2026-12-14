@@ -3640,11 +3640,16 @@ impl ExprLowerer {
         if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Let) {
             return true;
         }
+        // `[T, U] name` or, for an array of tuples, `[T, U] name[N]`.
         if (start.kind == NodeKind.Bracket) {
             SyntaxNode* name = start.next_sibling;
-            if (name != (SyntaxNode*)0 && name != limit && node_is_identifier(name)
-                && name.next_sibling == limit) {
-                return true;
+            if (name != (SyntaxNode*)0 && name != limit && node_is_identifier(name)) {
+                SyntaxNode* suffix = name.next_sibling;
+                while (suffix != limit && suffix != (SyntaxNode*)0
+                       && suffix.kind == NodeKind.Bracket) {
+                    suffix = suffix.next_sibling;
+                }
+                if (suffix == limit) { return true; }
             }
         }
         // Leading qualifiers only occur in declaration position at statement

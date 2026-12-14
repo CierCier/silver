@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A view taken through a reference local points where the reference does:
+// here at `values`, which dies when `view` returns.
+import std.mem.vec;
+import std.slice;
+
+Slice<i64> view() {
+    Vec<i64> values = Vec<i64>.new();
+    values.push(1);
+    &Vec<i64> r = &values;
+    Slice<i64> s = r.as_slice();
+    return s;
+}
+
+i32 main() {
+    return (i32)view().len();
+}

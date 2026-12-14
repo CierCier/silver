@@ -15,6 +15,7 @@ use crate::codegen::llvm_ir::function_abi::PassMode;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::types::Type;
 
 /// A range over this type compares its bounds unsigned.
 fn range_is_unsigned(ty: &ast::Type) -> bool {
@@ -669,57 +670,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.push_scope();
 
                 let dummy_span = Span::default();
-                let iterable_name = "__forin_iterable";
                 let iter_name = "__forin_iter";
                 let next_name = "__forin_next";
 
-                let iterable_val = self.emit_expression_value(iterable)?;
-                if matches!(mode, ast::IterAccessMode::ByValue) {
-                    if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                        if let Some(flag_ptr) =
-                            self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
-                        {
-                            self.builder
-                                .build_store(flag_ptr, self.context.bool_type().const_int(0, false))
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed to clear drop flag: {e}"))
-                                })?;
-                        }
-                        self.clear_field_flags(&ident.name)?;
-                    }
-                }
-                let iterable_llvm_ty = iterable_val.get_type();
-                let iterable_ast_ty = self.require_expr_type(iterable)?;
-                let iterable_is_indirect = matches!(
-                    iterable_ast_ty.kind.as_ref(),
-                    ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                );
-                let iterable_ptr =
-                    self.create_entry_alloca(function, iterable_name, iterable_llvm_ty)?;
-                self.store_value(iterable_ptr, iterable_val)
-                    .map_err(|e| CodegenError::new(format!("failed to store iterable: {e}")))?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        iterable_name.to_string(),
-                        VarInfo {
-                            ptr: iterable_ptr,
-                            ty: iterable_ast_ty,
-                            is_mutable: true,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
-
-                let iterable_expr = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                        name: iterable_name.to_string(),
-                        span: dummy_span,
-                    })),
-                    span: dummy_span,
-                    ty: Default::default(),
-                };
                 let method_name = match mode {
                     ast::IterAccessMode::ByValue => "into_iter",
                     ast::IterAccessMode::ByPtr => "into_iter_ptr",
@@ -729,28 +682,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: method_name.to_string(),
                     span: dummy_span,
                 };
-                let iterator_val = self
-                    .emit_method_call_expression(
-                        &iterable_expr,
+                let iterable_ast_ty = self.require_expr_type(iterable)?;
+                let lends_view = Type::from_ast(&iterable_ast_ty).sequence_element().is_some();
+                let iterator_val = if lends_view {
+                    // An array or tuple lends a `Slice` view of itself to
+                    // `into_iter`: it is neither copied nor consumed.
+                    self.emit_method_call_expression(iterable, &into_iter_ident, &[], false, span)?
+                } else {
+                    self.emit_consuming_into_iter(
+                        function,
+                        iterable,
+                        iterable_ast_ty,
+                        mode,
                         &into_iter_ident,
-                        &[],
-                        false,
                         span,
                     )?
-                    .ok_or_else(|| CodegenError::new("into_iter() must not return void"))?;
-
-                // Consuming containers become empty after transferring their
-                // storage. Pointer receivers copy a borrow and remain usable.
-                if matches!(mode, ast::IterAccessMode::ByValue) && !iterable_is_indirect {
-                    if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                        if let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr) {
-                            let zero = iterable_llvm_ty.const_zero();
-                            self.store_value(orig_ptr, zero).map_err(|e| {
-                                CodegenError::new(format!("failed to zero consumed iterable: {e}"))
-                            })?;
-                        }
-                    }
                 }
+                .ok_or_else(|| CodegenError::new("into_iter() must not return void"))?;
 
                 let iter_llvm_ty = iterator_val.get_type();
 
@@ -951,6 +899,85 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Ok(())
             }
         }
+    }
+
+    /// Copies a `for` loop's iterable into a hidden local, calls `into_iter`
+    /// on it, and for a by-value loop over a direct local marks the source
+    /// consumed: its drop flags are cleared and its storage zeroed, since the
+    /// iterator now owns the container's buffers.
+    fn emit_consuming_into_iter(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        iterable: &ast::Expression,
+        iterable_ast_ty: ast::Type,
+        mode: ast::IterAccessMode,
+        into_iter_ident: &ast::Identifier,
+        span: &Span,
+    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+        let iterable_name = "__forin_iterable";
+        let by_value = matches!(mode, ast::IterAccessMode::ByValue);
+        let iterable_val = self.emit_expression_value(iterable)?;
+        if by_value {
+            if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
+                if let Some(flag_ptr) =
+                    self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
+                {
+                    self.builder
+                        .build_store(flag_ptr, self.context.bool_type().const_int(0, false))
+                        .map_err(|e| {
+                            CodegenError::new(format!("failed to clear drop flag: {e}"))
+                        })?;
+                }
+                self.clear_field_flags(&ident.name)?;
+            }
+        }
+        let iterable_llvm_ty = iterable_val.get_type();
+        let iterable_is_indirect = matches!(
+            iterable_ast_ty.kind.as_ref(),
+            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+        );
+        let iterable_ptr = self.create_entry_alloca(function, iterable_name, iterable_llvm_ty)?;
+        self.store_value(iterable_ptr, iterable_val)
+            .map_err(|e| CodegenError::new(format!("failed to store iterable: {e}")))?;
+        if let Some(scope) = self.variables.last_mut() {
+            scope.insert(
+                iterable_name.to_string(),
+                VarInfo {
+                    ptr: iterable_ptr,
+                    ty: iterable_ast_ty,
+                    is_mutable: true,
+                    is_volatile: false,
+                    drop_flag: None,
+                    field_flags: Vec::new(),
+                },
+            );
+        }
+
+        let dummy_span = Span::default();
+        let iterable_expr = ast::Expression {
+            kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
+                name: iterable_name.to_string(),
+                span: dummy_span,
+            })),
+            span: dummy_span,
+            ty: Default::default(),
+        };
+        let iterator_val =
+            self.emit_method_call_expression(&iterable_expr, into_iter_ident, &[], false, span)?;
+
+        // Consuming containers become empty after transferring their
+        // storage. Pointer receivers copy a borrow and remain usable.
+        if by_value && !iterable_is_indirect {
+            if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
+                if let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr) {
+                    let zero = iterable_llvm_ty.const_zero();
+                    self.store_value(orig_ptr, zero).map_err(|e| {
+                        CodegenError::new(format!("failed to zero consumed iterable: {e}"))
+                    })?;
+                }
+            }
+        }
+        Ok(iterator_val)
     }
 
     pub(crate) fn emit_let_statement(

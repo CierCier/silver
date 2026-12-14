@@ -383,6 +383,32 @@ pub fn struct_layout(ctx: &TypeContext, fields: &[Type], attrs: &StructAttribute
 }
 
 impl Type {
+    /// The element type of a fixed-size array or of a non-empty tuple whose
+    /// elements all have one type. Such a value is laid out as consecutive
+    /// elements, so it lends a `Slice` view to method calls (`a.iter()`,
+    /// `for x in a`).
+    pub fn sequence_element(&self) -> Option<&Type> {
+        match self {
+            Type::Array { element, .. } => Some(element),
+            Type::Tuple(items) => {
+                let (first, rest) = items.split_first()?;
+                rest.iter().all(|item| item == first).then_some(first)
+            }
+            _ => None,
+        }
+    }
+
+    /// The element type and length of an array or homogeneous tuple; see
+    /// `sequence_element`.
+    pub fn sequence_view(ty: &ast::Type) -> Option<(ast::Type, usize)> {
+        let len = match ty.kind.as_ref() {
+            ast::TypeKind::Array(array) => usize::try_from(array.size).ok()?,
+            ast::TypeKind::Tuple(items) => items.len(),
+            _ => return None,
+        };
+        Type::from_ast(ty).sequence_element().map(|element| (element.to_ast(), len))
+    }
+
     pub fn from_ast(ty: &ast::Type) -> Self {
         match ty.kind.as_ref() {
             ast::TypeKind::Primitive(p) => Type::Primitive(p.clone()),

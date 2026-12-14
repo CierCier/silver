@@ -1,0 +1,21 @@
+// safety: compile-pass
+//
+// The near miss of `iterate_packed_field`: an array reached through a
+// pointer field of a packed struct lives in its own, aligned storage, so it
+// still lends a `Slice` view.
+import std.slice;
+
+struct Cells { i64 values[2]; }
+
+#[packed]
+struct Header { u8 tag; Cells* cells; }
+
+i32 main() {
+    Cells cells = Cells {};
+    cells.values[0] = 3;
+    cells.values[1] = 4;
+    Header h = Header { .tag = 1, .cells = &cells };
+    // Reading through the raw pointer is an inferred-unsafe warning, not
+    // an error.
+    return (i32)h.cells.values.get(1) - 4;
+}

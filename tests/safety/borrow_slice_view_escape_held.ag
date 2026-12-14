@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Holding the view in a local first does not extend `values`' lifetime.
+import std.slice;
+
+Slice<i64> first_two() {
+    i64 values[3] = { 1, 2, 3 };
+    Slice<i64> view = values[0:2];
+    return view;
+}
+
+i32 main() {
+    return (i32)first_two().len();
+}

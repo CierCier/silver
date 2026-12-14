@@ -292,6 +292,10 @@ struct AstPool {
     /// `*operand` once its outermost statement is checked, so no `AstExpr*`
     /// held during inference is moved by the pool growing.
     Vec<u32> auto_derefs;
+    /// Array and tuple method receivers that lend a `Slice` view. Type
+    /// checking rewrites each as `receiver[:]` once its outermost statement
+    /// is checked, for the same reason as `auto_derefs`.
+    Vec<u32> slice_views;
     /// How many `typecheck_statement` calls are active.
     i64 statement_depth;
     /// Static sanitizer findings collected during body type checking.
@@ -336,6 +340,7 @@ impl AstPool {
         pool.unsafe_returns_pointer = false;
         pool.unsafe_propagated = false;
         pool.auto_derefs = Vec<u32>.new();
+        pool.slice_views = Vec<u32>.new();
         pool.statement_depth = 0;
         pool.sanitizer_diagnostics = DiagnosticBag.new();
         pool.force_sanitizer_check = false;
