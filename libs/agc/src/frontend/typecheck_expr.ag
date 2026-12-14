@@ -2280,6 +2280,20 @@ bool typecheck_expr_struct_has_field(SyntaxNode* root, str type_name, str field_
 
 /// Substitutes a generic composite's type arguments into a member type.
 u32 resolve_generic_member_type(TypeTable* types, SyntaxNode* root, u32 composite_type_id, u32 member_type_id) {
+    i64 pushed = push_generic_member_bindings(types, root, composite_type_id, false);
+    u32 resolved = types.resolve_subst(member_type_id);
+    types.pop_subst(pushed);
+    return resolved;
+}
+
+/// Binds the type parameters of `composite_type_id`'s struct or enum to its
+/// type arguments, or with `shadow` to themselves, and returns how many it
+/// pushed, for `pop_subst`. Type text written inside that type's impls must
+/// be parsed under shadow bindings: parsing resolves names at once, so
+/// `SliceIter<T>` parsed in a caller's generic body would otherwise take the
+/// caller's `T` (#235).
+i64 push_generic_member_bindings(TypeTable* types, SyntaxNode* root, u32 composite_type_id,
+                                 bool shadow) {
     u32 actual_composite_id = composite_type_id;
     TypeEntry* comp = types.get(actual_composite_id);
     while (comp.kind == TypeKind.Pointer || comp.kind == TypeKind.Reference) {
@@ -2287,7 +2301,7 @@ u32 resolve_generic_member_type(TypeTable* types, SyntaxNode* root, u32 composit
         comp = types.get(actual_composite_id);
     }
     if (comp.kind != TypeKind.Named || comp.count == 0) {
-        return types.resolve_subst(member_type_id);
+        return 0;
     }
     str base = types.names.get(comp.name_id);
     Vec<u32> param_ids = Vec<u32>.new();
@@ -2317,17 +2331,19 @@ u32 resolve_generic_member_type(TypeTable* types, SyntaxNode* root, u32 composit
     }
     if (param_ids.len() != comp.count) {
         param_ids.drop();
-        return types.resolve_subst(member_type_id);
+        return 0;
     }
+    u32 args_start = comp.inner;
     i64 i = 0;
     while (i < param_ids.len()) {
-        types.push_subst(param_ids.get(i), types.type_args.get(comp.inner + (u32)i));
+        u32 bound = shadow ? types.get_named(types.names.get(param_ids.get(i)))
+            : types.type_args.get(args_start + (u32)i);
+        types.push_subst(param_ids.get(i), bound);
         i += 1;
     }
-    u32 resolved = types.resolve_subst(member_type_id);
-    types.pop_subst(param_ids.len());
+    i64 pushed = param_ids.len();
     param_ids.drop();
-    return resolved;
+    return pushed;
 }
 
 /// Returns the type of `field_name` on `composite_type_id` (generic
@@ -4414,6 +4430,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                 && impl_target_pointer_depth(item) == receiver_depth
                 && (!check_args || typecheck_impl_fits_receiver_args(
                     root, types, item, target, resolved_receiver))) {
+                i64 member_bindings = push_generic_member_bindings(types, root, resolved_receiver, true);
                 SyntaxNode* block = item.first_child;
                 while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
                     block = block.next_sibling;
@@ -4526,6 +4543,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                         : (scan != (SyntaxNode*)0 && scan.kind == NodeKind.Token
                            && scan.token_kind == TokenKind.Semicolon ? scan.next_sibling : scan);
                 }
+                types.pop_subst(member_bindings);
             }
         }
         item = item.next_sibling;
@@ -4592,6 +4610,7 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
         if (item.kind == NodeKind.Impl) {
             SyntaxNode* target = impl_target_identifier(item);
             if (target != (SyntaxNode*)0 && strcmp(target.text, owner_name) == 0) {
+                i64 member_bindings = push_generic_member_bindings(types, root, resolved_receiver, true);
                 SyntaxNode* block = item.first_child;
                 while (block != (SyntaxNode*)0 && block.kind != NodeKind.Block) {
                     block = block.next_sibling;
@@ -4701,6 +4720,7 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
                         : (scan != (SyntaxNode*)0 && scan.kind == NodeKind.Token
                            && scan.token_kind == TokenKind.Semicolon ? scan.next_sibling : scan);
                 }
+                types.pop_subst(member_bindings);
             }
         }
         item = item.next_sibling;
