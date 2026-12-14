@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: this view of 'values' is used after 'values' was moved or dropped
+// error: this view of 'values' is used after 'values' was moved, dropped or went out of scope
 //
 // Moving a Vec into a function that drops it frees the storage a view reads.
 import std.mem.vec;

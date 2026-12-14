@@ -374,15 +374,19 @@ A reference or pointer to an array or tuple works the same way: `a[1]`,
 
 A slice view, and an iterator or struct holding one, borrows the storage it
 views. The compiler rejects a view that outlives that storage: returning or
-storing a view of a local, using a view after its owner is moved or
-dropped, and keeping a view of a temporary past its statement.
+storing a view of a local, using a view after its owner is moved, dropped
+or out of scope, and keeping a view a parameter lends in a global or
+static. A temporary lives until its block exits, like an unnamed local, and
+a `defer` body runs at that exit.
 
 ```silver
 SliceIter<i64> bad() { i64 a[3] = { 1, 2, 3 }; return a.iter(); } // error
 Slice<i64> s = values.as_slice();
 values.drop();
 i64 first = s[0];                      // error: values was dropped
-Slice<i64> t = make_vec().as_slice();  // error: the Vec is a temporary
+Slice<i64> t = make_vec().as_slice();  // fine within this block
+{ i64 b[1] = { 1 }; s = b[:]; }
+i64 second = s[0];                     // error: b went out of scope
 ```
 
 ### Compound & Generic Types

@@ -4,7 +4,9 @@
 // dropped, views of parameters returned, a field replaced with a view that
 // outlives the call, writes through `&mut` and through a view of a mutable
 // array, iterating const and mutable arrays, and reading, indexing and
-// calling `Slice` methods through references to arrays.
+// calling `Slice` methods through references to arrays, a view of a
+// temporary used within its block, a dead view overwritten, and dropping a
+// container of dead views.
 import std.mem.vec;
 import std.slice;
 
@@ -22,6 +24,13 @@ Pair pick(Slice<i64> p) {
 }
 
 void fill(&mut Vec<i64> v) { v.push(4); }
+
+Vec<i64> make() {
+    Vec<i64> v = Vec.new();
+    v.push(7);
+    v.push(8);
+    return v;
+}
 
 i64 sum_ref(&i64[3] a) { return a.iter().sum() + a[1]; }
 
@@ -48,5 +57,20 @@ i32 main() {
     flip(&mut r);
     // r is [103, 2, 1]: sum_ref adds 106 + 2
     total += sum_ref(&r) - 108 + r[0] - 103;
+    Slice<i64> t = make().as_slice()[0:1];
+    for y in make().as_slice() { total += y; }
+    total += t[0] - 22;
+    Vec<i64> owner = Vec.new();
+    owner.push(1);
+    Slice<i64> dead = owner.as_slice();
+    owner.drop();
+    dead = r[:];
+    total += dead[1] - 2;
+    Vec<Slice<i64>> held = Vec.new();
+    {
+        i64 inner[1] = { 5 };
+        held.push(inner[:]);
+    }
+    held.drop();
     return (i32)(total + a[0] - 39);
 }

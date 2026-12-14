@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: a view borrowed from a parameter cannot be kept in a global or static
+//
+// A view parameter may point at the caller's stack, so keeping it in a
+// global outlives the call.
+import std.slice;
+
+Slice<i64> saved;
+
+void stash(Slice<i64> s) {
+    saved = s;
+}
+
+i32 main() {
+    i64 a[2] = { 1, 2 };
+    stash(a[:]);
+    return 0;
+}

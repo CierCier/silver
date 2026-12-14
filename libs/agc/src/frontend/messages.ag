@@ -560,10 +560,29 @@ String view_escapes_local(str name) {
     return @format("a view of '{}' is stored where it outlives it", name);
 }
 
-/// Diagnostic text: "this view of '{}' is used after '{}' was moved or
-/// dropped". Returns an owned string.
+/// Diagnostic text: "a view of a temporary is stored where it outlives it".
+/// Returns static text.
+str view_of_temporary_escapes() {
+    return "a view of a temporary is stored where it outlives it";
+}
+
+/// Diagnostic text: "a view borrowed from a parameter cannot be kept in a
+/// global or static: it may not outlive the call". Returns static text.
+str view_of_parameter_kept() {
+    return "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
+}
+
+/// Diagnostic text: "this view of '{}' is used after '{}' was moved,
+/// dropped or went out of scope". Returns an owned string.
 String view_outlives_owner(str name) {
-    return @format("this view of '{}' is used after '{}' was moved or dropped", name, name);
+    return @format("this view of '{}' is used after '{}' was moved, dropped or went out of scope",
+                   name, name);
+}
+
+/// Diagnostic text: "this view of a temporary is used after the block
+/// holding the temporary ended". Returns static text.
+str view_outlives_temporary() {
+    return "this view of a temporary is used after the block holding the temporary ended";
 }
 
 /// Diagnostic text: "cannot write through a shared reference or a view of
@@ -578,11 +597,6 @@ String cannot_write_const_through_view(str name) {
     return @format("cannot mutate const variable '{}' through a mutable borrow or a view", name);
 }
 
-/// Diagnostic text: "a view of a temporary cannot outlive its statement;
-/// bind the value to a local first". Returns static text.
-str view_of_temporary_kept() {
-    return "a view of a temporary cannot outlive its statement; bind the value to a local first";
-}
 
 /// Diagnostic text: "cannot assign to field of const variable '{}'". Returns
 /// an owned string.

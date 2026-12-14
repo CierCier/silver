@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: this view of 'values' is used after 'values' was moved, dropped or went out of scope
+//
+// A `defer` body runs when its block exits, after `values.drop()`, so the
+// view it reads is dangling.
+import std.mem.vec;
+import std.slice;
+
+i32 main() {
+    Vec<i64> values = Vec.new();
+    values.push(1);
+    Slice<i64> s = values.as_slice();
+    i64 r = 0;
+    {
+        defer { r = s[0]; }
+        values.drop();
+    }
+    return (i32)r;
+}

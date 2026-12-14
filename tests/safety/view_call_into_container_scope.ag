@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: this view of 'a' is used after 'a' was moved, dropped or went out of scope
+//
+// `keep` pushes its view argument into the caller's Vec, so the Vec holds a
+// view of `a` after `a`'s block ends.
+import std.mem.vec;
+import std.slice;
+
+void keep(&mut Vec<Slice<i64>> out, Slice<i64> s) {
+    out.push(s);
+}
+
+i32 main() {
+    Vec<Slice<i64>> views = Vec.new();
+    {
+        i64 a[2] = { 1, 2 };
+        keep(&mut views, a[:]);
+    }
+    i64 x = views.get(0)[0];
+    views.drop();
+    return (i32)x;
+}

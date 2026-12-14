@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: went out of scope
+//
+// A closure that captures `a` returns a view of it. The view outlives the
+// block holding `a` and the closure `f`; the error names whichever it finds
+// first.
+import std.slice;
+
+i32 main() {
+    i64 b[1] = { 0 };
+    Slice<i64> s = b[:];
+    {
+        i64 a[3] = { 1, 2, 3 };
+        let f = () => a[:];
+        s = f();
+    }
+    return (i32)s[0];
+}

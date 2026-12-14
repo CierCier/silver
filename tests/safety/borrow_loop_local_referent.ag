@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: reference to a block-local value escapes its scope
+// error: this view of 't' is used after 't' was moved, dropped or went out of scope
 //
 // `r = &t` stores a borrow of `t`, which is declared in the loop body and
 // dies at the end of each iteration, yet `use(r)` reads it in the next one
