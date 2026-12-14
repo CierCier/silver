@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: cannot assign to const variable 'a'
+//
+// The near miss of `const_array_ok`: an element store after the
+// declaration still writes to the const array.
+i32 main() {
+    const i64 a[2] = {1, 2};
+    a[0] = 5;
+    return (i32)a[0];
+}

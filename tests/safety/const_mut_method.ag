@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot call 'bump' on const variable 'c': it takes `&mut self`
+//
+// A `&mut self` call writes through its receiver as surely as an
+// assignment does, so a const binding rejects it (#236).
+struct Counter { i64 n; }
+
+impl Counter {
+    void bump(&mut self) { self.n += 1; }
+}
+
+i32 main() {
+    const Counter c = Counter { .n = 1 };
+    c.bump();
+    return (i32)c.n;
+}

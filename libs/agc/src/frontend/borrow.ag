@@ -3990,6 +3990,13 @@ void scan_borrows_pass(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* 
             i64 receiver_mode = strlen(receiver_type) > 0
                 ? receiver_table.get_for_type(receiver_type, node.text)
                 : receiver_table.get(node.text);
+            // A `&mut self` call writes through the receiver as surely as
+            // an assignment does, so a `const` receiver rejects it.
+            if (receiver_mode == 2 && binding_declared_const(receiver_binding)) {
+                analyzer.diagnostics.error(leaves.get(receiver_root).span,
+                    cannot_mutate_const_receiver(node.text, leaves.get(receiver_root).text));
+                analyzer.failed = true;
+            }
             bool shared_call_argument = receiver_mode == 2
                 && borrow_method_args_call_same_receiver(&leaves, receiver_root, i);
             if (receiver_mode >= 1

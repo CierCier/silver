@@ -548,6 +548,12 @@ String cannot_assign_const(str name) {
     return move s;
 }
 
+/// Diagnostic text: "cannot call '{}' on const variable '{}': it takes
+/// `&mut self`". Returns an owned string.
+String cannot_mutate_const_receiver(str method, str name) {
+    return @format("cannot call '{}' on const variable '{}': it takes `&mut self`", method, name);
+}
+
 /// Diagnostic text: "cannot assign to field of const variable '{}'". Returns
 /// an owned string.
 String cannot_assign_const_field(str name) {

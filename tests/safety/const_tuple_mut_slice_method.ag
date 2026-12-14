@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot call 'reverse' on const variable 't': it takes `&mut self`
+//
+// A homogeneous tuple lends `Slice` methods; a mutating one still needs a
+// mutable binding (#236).
+import std.slice;
+
+i32 main() {
+    const [i64, i64] t = [1, 2];
+    t.reverse();
+    return (i32)t[0];
+}

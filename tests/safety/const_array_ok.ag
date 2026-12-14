@@ -1,0 +1,11 @@
+// safety: compile-pass
+//
+// A const array's dimensions sit between its name and `=`; the declaration
+// is not an assignment to it (#237), and reads still work.
+import std.slice;
+
+i32 main() {
+    const i64 a[2] = {1, 2};
+    const i64 g[2][2] = {{1, 2}, {3, 4}};
+    return (i32)(a[1] + g[1][0] + a.len()) - 7;
+}
