@@ -453,11 +453,10 @@ impl<T{Copy}> Vec<T> {
     }
 
     /// Borrows the Vec and yields element copies without consuming it.
-    /// `&self` so the Vec stays live; iterator holds a raw ptr copy.
+    /// The iterator views the Vec, so it must not outlive it.
     SliceIter<T> iter(&self) {
         SliceIter<T> it;
-        it.data = self.data;
-        it.len = self.len;
+        it.items = self.as_slice();
         it.idx = 0;
         return it;
     }
@@ -466,8 +465,7 @@ impl<T{Copy}> Vec<T> {
     /// vector. Do not mutate the vector while iterating.
     RevIter<T> rev_iter(&self) {
         RevIter<T> r;
-        r.data = self.data;
-        r.len = self.len;
+        r.items = self.as_slice();
         r.idx = 0;
         return r;
     }

@@ -554,6 +554,36 @@ String cannot_mutate_const_receiver(str method, str name) {
     return @format("cannot call '{}' on const variable '{}': it takes `&mut self`", method, name);
 }
 
+/// Diagnostic text: "a view of '{}' is stored where it outlives it". Returns
+/// an owned string.
+String view_escapes_local(str name) {
+    return @format("a view of '{}' is stored where it outlives it", name);
+}
+
+/// Diagnostic text: "this view of '{}' is used after '{}' was moved or
+/// dropped". Returns an owned string.
+String view_outlives_owner(str name) {
+    return @format("this view of '{}' is used after '{}' was moved or dropped", name, name);
+}
+
+/// Diagnostic text: "cannot write through a shared reference or a view of
+/// one; borrow it with `&mut` instead". Returns static text.
+str cannot_write_through_shared() {
+    return "cannot write through a shared reference or a view of one; borrow it with `&mut` instead";
+}
+
+/// Diagnostic text: "cannot mutate const variable '{}' through a mutable
+/// borrow or a view". Returns an owned string.
+String cannot_write_const_through_view(str name) {
+    return @format("cannot mutate const variable '{}' through a mutable borrow or a view", name);
+}
+
+/// Diagnostic text: "a view of a temporary cannot outlive its statement;
+/// bind the value to a local first". Returns static text.
+str view_of_temporary_kept() {
+    return "a view of a temporary cannot outlive its statement; bind the value to a local first";
+}
+
 /// Diagnostic text: "cannot assign to field of const variable '{}'". Returns
 /// an owned string.
 String cannot_assign_const_field(str name) {

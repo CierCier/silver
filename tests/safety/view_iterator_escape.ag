@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// An iterator over a local array views the array, so returning it would
+// read freed stack memory.
+import std.slice;
+
+SliceIter<i64> numbers() {
+    i64[3] a = [1, 2, 3];
+    return a.iter();
+}
+
+i32 main() {
+    SliceIter<i64> it = numbers();
+    return 0;
+}

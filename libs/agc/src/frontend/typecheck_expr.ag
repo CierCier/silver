@@ -17,6 +17,7 @@ import frontend.sync_sugar;
 import frontend.messages;
 import frontend.monomorph;
 import frontend.move_flow;
+import frontend.view_flow;
 import frontend.types;
 import frontend.unsafety;
 import frontend.sanitizer_check;
@@ -4853,14 +4854,31 @@ u32 typecheck_auto_deref_operand(AstPool* pool, TypeTable* types, u32 operand_id
     return inner;
 }
 
-/// The number, `char` or `bool` type that `type_id` references, or unknown.
+/// The number, `char`, `bool`, array or tuple type that `type_id`
+/// references, or unknown. An index reads a referenced array or tuple
+/// (`a[1]` for `&i64[3] a`) the same way an operator reads a number.
 u32 typecheck_auto_deref_target(TypeTable* types, u32 type_id) {
     if (type_id == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
     TypeEntry* entry = types.get(types.resolve_subst(type_id));
     if (entry.kind != TypeKind.Reference) { return TYPE_UNKNOWN; }
     u32 inner = types.resolve_subst(entry.inner);
-    if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL) { return TYPE_UNKNOWN; }
+    TypeKind inner_kind = types.get(inner).kind;
+    if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL
+        && inner_kind != TypeKind.Array && inner_kind != TypeKind.Tuple) {
+        return TYPE_UNKNOWN;
+    }
     return inner;
+}
+
+/// The array or tuple type that pointer or reference `type_id` points at, or
+/// unknown.
+u32 typecheck_referenced_sequence(TypeTable* types, u32 type_id) {
+    if (type_id == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    if (entry.kind != TypeKind.Reference && entry.kind != TypeKind.Pointer) { return TYPE_UNKNOWN; }
+    u32 inner = types.resolve_subst(entry.inner);
+    TypeKind inner_kind = types.get(inner).kind;
+    return inner_kind == TypeKind.Array || inner_kind == TypeKind.Tuple ? inner : TYPE_UNKNOWN;
 }
 
 /// Rewrites each recorded operand slot as `*operand`, moving the operand to
@@ -4918,13 +4936,27 @@ bool typecheck_place_in_packed(AstPool* pool, TypeTable* types, u32 expr_id) {
 /// The receiver type a method call on `receiver_id` dispatches on. An array
 /// or homogeneous tuple place has no methods of its own: it lends a
 /// `Slice<T>` view, so the call resolves on `Slice<T>` and the receiver is
-/// recorded to be rewritten as `receiver[:]` after its statement. Pointers
-/// and references to arrays keep their type. Reports a call on a mixed
+/// recorded to be rewritten as `receiver[:]` after its statement, or as
+/// `(*receiver)[:]` through a pointer or reference. Reports a call on a mixed
 /// tuple or on an array or tuple temporary, which have no methods.
 u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_id,
                                   u32 receiver_type, str method_name, Span span,
                                   DiagnosticBag* diagnostics, bool* ok) {
     if (receiver_type == TYPE_UNKNOWN) { return receiver_type; }
+    // Through a pointer or reference the pointee is the place; the receiver
+    // becomes `(*receiver)[:]`.
+    u32 pointee = typecheck_referenced_sequence(types, receiver_type);
+    if (pointee != TYPE_UNKNOWN) {
+        u32 pointee_element = types.sequence_element(pointee);
+        if (pointee_element == TYPE_UNKNOWN) {
+            diagnostics.error(span, sequence_method_needs_view(method_name,
+                types.type_name(pointee), true));
+            *ok = false;
+            return receiver_type;
+        }
+        pool.slice_views.push(receiver_id);
+        return types.slice_of(pointee_element);
+    }
     TypeKind receiver_kind = types.get(types.resolve_subst(receiver_type)).kind;
     if (receiver_kind != TypeKind.Array && receiver_kind != TypeKind.Tuple) { return receiver_type; }
     u32 element = types.sequence_element(receiver_type);
@@ -4964,11 +4996,26 @@ void typecheck_apply_slice_views(AstPool* pool, TypeTable* types) {
     i64 i = 0;
     while (i < pool.slice_views.len()) {
         u32 receiver_id = pool.slice_views.get(i);
-        u32 element = types.sequence_element(pool.get_expr(receiver_id).inferred_type);
+        u32 receiver_type = pool.get_expr(receiver_id).inferred_type;
+        u32 pointee = typecheck_referenced_sequence(types, receiver_type);
+        u32 element = types.sequence_element(pointee != TYPE_UNKNOWN ? pointee : receiver_type);
         if (pool.get_expr(receiver_id).kind != ExprKind.Slice && element != TYPE_UNKNOWN) {
             AstExpr moved = *pool.get_expr(receiver_id);
             pool.exprs.push(move moved);
             u32 moved_id = (u32)(pool.exprs.len() - 1);
+            if (pointee != TYPE_UNKNOWN) {
+                AstExpr deref = *pool.get_expr(moved_id);
+                deref.kind = ExprKind.Unary;
+                deref.inner0 = moved_id;
+                deref.inner1 = 0;
+                deref.aux = (u32)TokenKind.Star;
+                deref.inferred_type = pointee;
+                deref.generic_args_start = 0;
+                deref.generic_args_count = 0;
+                deref.resolved_callee_id = 0;
+                pool.exprs.push(move deref);
+                moved_id = (u32)(pool.exprs.len() - 1);
+            }
             u32 view_type = types.slice_of(element);
             AstExpr* slot = pool.get_expr(receiver_id);
             slot.kind = ExprKind.Slice;
@@ -6277,6 +6324,17 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
     } else if (expr.kind == ExprKind.Index) {
         u32 target_type = infer_expr(pool, types, symbols, root, env, expr.inner0, diagnostics, ok);
         infer_expr(pool, types, symbols, root, env, expr.inner1, diagnostics, ok);
+        // `a[i]` for `&i64[3] a` indexes the referenced array. A raw pointer
+        // keeps pointer arithmetic.
+        u32 referenced = typecheck_auto_deref_target(types, target_type);
+        if (referenced != TYPE_UNKNOWN && types.get(referenced).kind != TypeKind.Array
+            && types.get(referenced).kind != TypeKind.Tuple) {
+            referenced = TYPE_UNKNOWN;
+        }
+        if (referenced != TYPE_UNKNOWN) {
+            pool.auto_derefs.push(expr.inner0);
+            target_type = referenced;
+        }
         if (target_type != TYPE_UNKNOWN) {
             TypeEntry* entry = types.get(target_type);
             if (entry.kind == TypeKind.Reference
@@ -7481,6 +7539,13 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
                              diagnostics)) {
             *ok = false;
         }
+        Vec<ViewBindingName> binding_names = Vec<ViewBindingName>.new();
+        view_binding_names(body, symbols, &binding_names);
+        if (!view_flow_check(pool, types, symbols, root, &parameter_locals, &binding_names,
+                             &stmt_ids, diagnostics)) {
+            *ok = false;
+        }
+        binding_names.drop();
     }
     parameter_locals.drop();
     pointer_params.drop();

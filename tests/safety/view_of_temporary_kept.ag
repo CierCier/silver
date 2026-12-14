@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: a view of a temporary cannot outlive its statement
+//
+// The Vec `make()` returns is dropped at the end of the statement, so a view
+// of it cannot be kept.
+import std.mem.vec;
+import std.slice;
+
+Vec<i64> make() {
+    Vec<i64> v = Vec.new();
+    v.push(3);
+    return v;
+}
+
+i32 main() {
+    Slice<i64> s = make().as_slice();
+    return (i32)s[0];
+}

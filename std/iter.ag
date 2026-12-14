@@ -20,6 +20,7 @@
 import std.optional;
 import std.ops;
 import std.mem.vec;
+import std.slice;
 
 /// IntoIterator: types that can be consumed via `into_iter(self)` — takes
 /// ownership of `self` by value (Self self, not &Self) and drains the buffer.
@@ -364,19 +365,18 @@ trait IntoIteratorConstPtr {
     IntoIter into_iter_const_ptr(self);
 }
 
-/// Yields copies of `len` elements at `data` from last to first. Does not own
-/// the buffer, which must outlive the iterator.
+/// Yields copies of a slice's elements from last to first. Does not own the
+/// buffer, which must outlive the iterator.
 struct RevIter<T> {
-    T* data;
-    i64 len;
+    Slice<T> items;
     i64 idx;
 }
 
 impl<T> Iterator for RevIter<T> {
     type Item = T;
     Optional<T> next(*self) {
-        if (self.idx < self.len) {
-            T v = self.data[self.len - 1 - self.idx];
+        if (self.idx < self.items.len) {
+            T v = self.items.data[self.items.len - 1 - self.idx];
             self.idx = self.idx + 1;
             return Some(v);
         }
@@ -960,8 +960,7 @@ ZipIter<A, B, TA, TB> iter_zip<A, B, TA, TB>(A* a, B* b) {
 /// Returns a reverse iterator over `len` elements at `data` (borrowed).
 RevIter<T> iter_rev<T>(T* data, i64 len) {
     RevIter<T> r;
-    r.data = data;
-    r.len = len;
+    r.items = Slice<T>.from_raw(data, len);
     r.idx = 0;
     return r;
 }

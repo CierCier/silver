@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// A shared reference is read-only; writing an element needs `&mut`.
+void clear_first(&i64[3] a) {
+    a[0] = 0;
+}
+
+i32 main() {
+    i64[3] a = [1, 2, 3];
+    clear_first(&a);
+    return (i32)a[0];
+}

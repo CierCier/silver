@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// A `&mut self` method cannot run through a shared reference.
+import std.mem.vec;
+
+void grow(&Vec<i64> v) {
+    v.push(1);
+}
+
+i32 main() {
+    Vec<i64> v = Vec.new();
+    grow(&v);
+    i32 n = (i32)v.len();
+    v.drop();
+    return n;
+}

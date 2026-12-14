@@ -212,6 +212,16 @@ Methods can write the first receiver parameter as `self`, `&self`, or
 `&mut self`. These forms mean by-value, shared-borrow, and mutable-borrow
 receivers. The raw-pointer shorthand is `*self`.
 
+A shared reference is read-only. Assigning through `&T`, or calling a
+`&mut self` method through it, is an error; borrow with `&mut` instead. A
+`const` local cannot be changed through a `&mut` borrow, a `&mut self` call,
+or a view of it. A raw pointer (`T*`, `*self`) is not checked.
+
+```silver
+void clear(&i64[3] a) { a[0] = 0; }   // error: `a` is a shared reference
+void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
+```
+
 ### Raw Pointers
 
 Raw pointers (`T*`, `const T*`, `mut T*`) are the **unchecked escape
@@ -357,6 +367,22 @@ element types, such as `[i64, str]`, has no methods.
 [i64, i64] DIRS[4] = { [-1, 0], [1, 0], [0, -1], [0, 1] };
 for [dr, dc] in DIRS { /* ... */ }
 i32 total = values.iter().sum();
+```
+
+A reference or pointer to an array or tuple works the same way: `a[1]`,
+`a.len()` and `a.iter()` read the referenced array.
+
+A slice view, and an iterator or struct holding one, borrows the storage it
+views. The compiler rejects a view that outlives that storage: returning or
+storing a view of a local, using a view after its owner is moved or
+dropped, and keeping a view of a temporary past its statement.
+
+```silver
+SliceIter<i64> bad() { i64 a[3] = { 1, 2, 3 }; return a.iter(); } // error
+Slice<i64> s = values.as_slice();
+values.drop();
+i64 first = s[0];                      // error: values was dropped
+Slice<i64> t = make_vec().as_slice();  // error: the Vec is a temporary
 ```
 
 ### Compound & Generic Types

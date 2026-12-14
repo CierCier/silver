@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: this view of 'values' is used after 'values' was moved or dropped
+//
+// Dropping a Vec frees the storage its slice views.
+import std.mem.vec;
+import std.slice;
+
+i32 main() {
+    Vec<i64> values = Vec.new();
+    values.push(7);
+    Slice<i64> s = values.as_slice();
+    values.drop();
+    return (i32)s[0];
+}
