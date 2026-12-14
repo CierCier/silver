@@ -1394,7 +1394,34 @@ bool typecheck_element_fits(AstPool* pool, SyntaxNode* root, TypeTable* types, u
     u32 actual = pool.get_expr(element_id).inferred_type;
     return types_match_value(types, expected, actual, expr_is_literal(pool, element_id))
         || typecheck_scalar_conversion(root, types, actual, expected)
-        || typecheck_tuple_literal_fits(pool, root, types, expected, element_id);
+        || typecheck_tuple_literal_fits(pool, root, types, expected, element_id)
+        || typecheck_array_literal_fits(pool, root, types, expected, element_id);
+}
+
+/// True when `expr_id` is a braced literal whose elements fit the array type
+/// `expected`, as an inner row of a nested initializer does. A fitting
+/// literal takes `expected` as its type, so `{1, 2}` in an `i64[2][2]` is an
+/// `i64[2]`, not the `i32[2]` its literals infer alone.
+bool typecheck_array_literal_fits(AstPool* pool, SyntaxNode* root, TypeTable* types,
+                                  u32 expected, u32 expr_id) {
+    AstExpr* literal = pool.get_expr(expr_id);
+    u32 resolved = types.resolve_subst(expected);
+    TypeEntry array = *types.get(resolved);
+    if (literal.kind != ExprKind.ArrayLit || array.kind != TypeKind.Array
+        || (i64)literal.aux > array.count) {
+        return false;
+    }
+    u32 elements_start = literal.inner1 + 1;
+    i64 i = 0;
+    while (i < (i64)literal.aux) {
+        if (!typecheck_element_fits(pool, root, types, types.resolve_subst(array.inner),
+                                    pool.args.get((i64)elements_start + i))) {
+            return false;
+        }
+        i += 1;
+    }
+    pool.get_expr(expr_id).inferred_type = resolved;
+    return true;
 }
 
 /// True when `expr_id` is a `[a, b]` literal whose elements fill the tuple

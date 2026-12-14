@@ -534,6 +534,13 @@ void test_tier7_arrays_and_tuples() {
     }
     assert_eq_i64(15, grid[1].iter().sum(), "a row of a 2D array iterates");
 
+    i64 rows[2][3] = { { 1 }, { 4, 5, 6 } };
+    assert_eq_i64(15, rows[1].iter().sum(), "a nested initializer fills an i64 row");
+    assert_eq_i64(0, rows[0][2], "a short inner initializer zero-fills its row");
+
+    const i64 fixed[3] = { 2, 4, 6 };
+    assert_eq_i64(12, fixed.iter().sum(), "a const array iterates");
+
     Board b;
     for i in 0..3 {
         b.cells[i] = i + 7;

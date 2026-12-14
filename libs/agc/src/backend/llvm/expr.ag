@@ -1517,6 +1517,11 @@ LLVMOpaqueValue* llvm_compat_value(LlvmContext* ctx, LLVMOpaqueValue* val,
     }
     u32 vk = LLVMGetTypeKind(val_ty);
     u32 tk = LLVMGetTypeKind(target_ty);
+    if (vk == (u32)12 && tk == (u32)11 && target.kind == TypeKind.Array) {
+        // An array expression evaluates to its address; a by-value array
+        // copies the elements out.
+        return LLVMBuildLoad2(ctx.builder, target_ty, val, "compat_array");
+    }
     if (vk == (u32)8 && tk == (u32)8) {
         u32 vw = LLVMGetIntTypeWidth(val_ty);
         u32 tw = LLVMGetIntTypeWidth(target_ty);
@@ -1694,6 +1699,10 @@ void llvm_prepare_call_args(LlvmContext* ctx, LLVMOpaqueType* fn_type,
                         call_args.set(pi, converted);
                     }
                 }
+            } else if (exp_kind == (u32)11 && act_kind == (u32)12) {
+                // An array argument evaluates to its address; a by-value
+                // array parameter (a generic `T`) takes a copy of it.
+                call_args.set(pi, LLVMBuildLoad2(ctx.builder, exp_ty, arg_v, "arg_array"));
             } else if (exp_kind != act_kind) {
                 // P0-002: a kind mismatch here is usually a backend
                 // UNKNOWN-type fallback artifact (opaque-ptr globals,
