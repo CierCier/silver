@@ -4875,13 +4875,17 @@ u32 typecheck_auto_deref_operand(AstPool* pool, TypeTable* types, u32 operand_id
 }
 
 /// The number, `char`, `bool`, array or tuple type that `type_id`
-/// references, or unknown. An index reads a referenced array or tuple
-/// (`a[1]` for `&i64[3] a`) the same way an operator reads a number.
+/// references through one or more references, or unknown. An index reads a
+/// referenced array or tuple (`a[1]` for `&i64[3] a` or `&&i64[3] a`) the
+/// same way an operator reads a number.
 u32 typecheck_auto_deref_target(TypeTable* types, u32 type_id) {
     if (type_id == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
     TypeEntry* entry = types.get(types.resolve_subst(type_id));
     if (entry.kind != TypeKind.Reference) { return TYPE_UNKNOWN; }
     u32 inner = types.resolve_subst(entry.inner);
+    while (types.get(inner).kind == TypeKind.Reference) {
+        inner = types.resolve_subst(types.get(inner).inner);
+    }
     TypeKind inner_kind = types.get(inner).kind;
     if (!type_is_numeric_or_char(inner) && inner != TYPE_BOOL
         && inner_kind != TypeKind.Array && inner_kind != TypeKind.Tuple) {
@@ -4890,13 +4894,16 @@ u32 typecheck_auto_deref_target(TypeTable* types, u32 type_id) {
     return inner;
 }
 
-/// The array or tuple type that pointer or reference `type_id` points at, or
-/// unknown.
+/// The array or tuple type that pointer or reference `type_id` points at,
+/// through any number of them, or unknown.
 u32 typecheck_referenced_sequence(TypeTable* types, u32 type_id) {
     if (type_id == TYPE_UNKNOWN) { return TYPE_UNKNOWN; }
     TypeEntry* entry = types.get(types.resolve_subst(type_id));
     if (entry.kind != TypeKind.Reference && entry.kind != TypeKind.Pointer) { return TYPE_UNKNOWN; }
     u32 inner = types.resolve_subst(entry.inner);
+    while (types.get(inner).kind == TypeKind.Reference || types.get(inner).kind == TypeKind.Pointer) {
+        inner = types.resolve_subst(types.get(inner).inner);
+    }
     TypeKind inner_kind = types.get(inner).kind;
     return inner_kind == TypeKind.Array || inner_kind == TypeKind.Tuple ? inner : TYPE_UNKNOWN;
 }
@@ -4909,24 +4916,52 @@ void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
     i64 i = 0;
     while (i < pool.auto_derefs.len()) {
         u32 operand_id = pool.auto_derefs.get(i);
-        u32 inner = typecheck_auto_deref_target(types, pool.get_expr(operand_id).inferred_type);
-        if (inner != TYPE_UNKNOWN) {
-            AstExpr moved = *pool.get_expr(operand_id);
-            pool.exprs.push(move moved);
-            u32 moved_id = (u32)(pool.exprs.len() - 1);
-            AstExpr* slot = pool.get_expr(operand_id);
-            slot.kind = ExprKind.Unary;
-            slot.inner0 = moved_id;
-            slot.inner1 = 0;
-            slot.aux = (u32)TokenKind.Star;
-            slot.inferred_type = inner;
-            slot.generic_args_start = 0;
-            slot.generic_args_count = 0;
-            slot.resolved_callee_id = 0;
+        if (typecheck_auto_deref_target(types, pool.get_expr(operand_id).inferred_type)
+            != TYPE_UNKNOWN) {
+            // One `*` per reference level: `&&i64 r` reads as `**r`.
+            while (types.get(types.resolve_subst(pool.get_expr(operand_id).inferred_type)).kind
+                   == TypeKind.Reference) {
+                typecheck_wrap_deref(pool, types, operand_id);
+            }
         }
         i += 1;
     }
     pool.auto_derefs.clear();
+}
+
+/// Reports a written reference to a reference (`&&T`). Taking `&r` of a
+/// reference `r` reborrows it as `&T`, so a `&&T` slot would never receive
+/// a real double reference (#238). A `&T` whose `T` a generic binds to a
+/// reference is not written so and is left alone.
+void typecheck_reject_nested_reference(TypeTable* types, u32 type_id, Span span,
+                                       DiagnosticBag* diagnostics, bool* ok) {
+    if (type_id == TYPE_UNKNOWN || (i64)type_id >= types.types.len()) { return; }
+    TypeEntry entry = *types.get(type_id);
+    while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Array) {
+        entry = *types.get(entry.inner);
+    }
+    if (entry.kind == TypeKind.Reference && types.get(entry.inner).kind == TypeKind.Reference) {
+        diagnostics.error(span, String.from_str(nested_reference_unsupported()));
+        *ok = false;
+    }
+}
+
+/// Rewrites slot `slot_id`, whose type is a pointer or reference, as `*e`
+/// where `e` is the slot's old expression moved to a new slot.
+void typecheck_wrap_deref(AstPool* pool, TypeTable* types, u32 slot_id) {
+    AstExpr moved = *pool.get_expr(slot_id);
+    u32 pointee = types.resolve_subst(types.get(types.resolve_subst(moved.inferred_type)).inner);
+    pool.exprs.push(move moved);
+    u32 moved_id = (u32)(pool.exprs.len() - 1);
+    AstExpr* slot = pool.get_expr(slot_id);
+    slot.kind = ExprKind.Unary;
+    slot.inner0 = moved_id;
+    slot.inner1 = 0;
+    slot.aux = (u32)TokenKind.Star;
+    slot.inferred_type = pointee;
+    slot.generic_args_start = 0;
+    slot.generic_args_count = 0;
+    slot.resolved_callee_id = 0;
 }
 
 /// Returns true when place `expr_id` is, or lies inside, a field of a
@@ -5023,18 +5058,9 @@ void typecheck_apply_slice_views(AstPool* pool, TypeTable* types) {
             AstExpr moved = *pool.get_expr(receiver_id);
             pool.exprs.push(move moved);
             u32 moved_id = (u32)(pool.exprs.len() - 1);
-            if (pointee != TYPE_UNKNOWN) {
-                AstExpr deref = *pool.get_expr(moved_id);
-                deref.kind = ExprKind.Unary;
-                deref.inner0 = moved_id;
-                deref.inner1 = 0;
-                deref.aux = (u32)TokenKind.Star;
-                deref.inferred_type = pointee;
-                deref.generic_args_start = 0;
-                deref.generic_args_count = 0;
-                deref.resolved_callee_id = 0;
-                pool.exprs.push(move deref);
-                moved_id = (u32)(pool.exprs.len() - 1);
+            // One `*` per pointer or reference level.
+            while (typecheck_is_reference_like(types, pool.get_expr(moved_id).inferred_type)) {
+                typecheck_wrap_deref(pool, types, moved_id);
             }
             u32 view_type = types.slice_of(element);
             AstExpr* slot = pool.get_expr(receiver_id);
@@ -5244,7 +5270,16 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         if (op == (u32)TokenKind.Not) {
             inferred = TYPE_BOOL;
         } else if (op == (u32)TokenKind.BitwiseAnd) {
-            inferred = types.get_reference(op_type, false);
+            // A reference to an array or tuple field of a packed struct
+            // could not keep its elements aligned.
+            u32 referenced_kind_type = types.resolve_subst(op_type);
+            TypeKind referenced_kind = types.get(referenced_kind_type).kind;
+            if ((referenced_kind == TypeKind.Array || referenced_kind == TypeKind.Tuple)
+                && typecheck_place_in_packed(pool, types, expr.inner0)) {
+                diagnostics.error(expr.span, packed_field_view(types.type_name(op_type)));
+                *ok = false;
+            }
+            inferred = types.get_reference(op_type, expr.inner1 != 0);
         } else if (op == (u32)TokenKind.Star) {
             TypeEntry* entry = types.get(op_type);
             if (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
@@ -6397,6 +6432,19 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         if (expr.aux != 0) {
             infer_expr(pool, types, symbols, root, env, expr.aux, diagnostics, ok);
         }
+        // `p[:]` for `&&i64[2] p` slices the array behind every reference.
+        TypeEntry* target_entry = types.get(types.resolve_subst(target_type));
+        if (target_entry.kind == TypeKind.Reference
+            && types.get(types.resolve_subst(target_entry.inner)).kind == TypeKind.Reference
+            && typecheck_auto_deref_target(types, target_type) != TYPE_UNKNOWN) {
+            pool.auto_derefs.push(expr.inner0);
+        }
+        // A view loads elements with their natural alignment, which a packed
+        // struct does not keep.
+        if (typecheck_place_in_packed(pool, types, expr.inner0)) {
+            diagnostics.error(expr.span, packed_field_view(types.type_name(target_type)));
+            *ok = false;
+        }
         inferred = typecheck_slice_result_type(types, root, target_type);
     }
 
@@ -6746,6 +6794,7 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
         u32 declared_type = stmt.inner0;
         u32 init_id = stmt.inner1;
         u32 var_name = stmt.aux;
+        typecheck_reject_nested_reference(types, declared_type, stmt.span, diagnostics, ok);
         if (init_id != 0) {
             u32 actual_type = infer_expr(pool, types, symbols, root, env, init_id, diagnostics, ok);
             u32 expected_tuple_arity = pool.find_tuple_check(stmt_id);
@@ -7527,8 +7576,12 @@ void typecheck_body(AstPool* pool, TypeTable* types, SymbolTable* symbols, Synta
     // Parameters are the outermost locals; capture them before statements add more.
     Vec<LocalVar> parameter_locals = Vec<LocalVar>.new();
     i64 local_index = 0;
+    Span signature_span = parameters != (SyntaxNode*)0 ? parameters.span : body.span;
+    typecheck_reject_nested_reference(types, expected_return, signature_span, diagnostics, ok);
     while (local_index < env.locals.len()) {
         parameter_locals.push(env.locals.get(local_index));
+        typecheck_reject_nested_reference(types, env.locals.get(local_index).type_id,
+                                          signature_span, diagnostics, ok);
         local_index += 1;
     }
     bool body_ok = true;

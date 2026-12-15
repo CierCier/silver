@@ -222,6 +222,9 @@ void clear(&i64[3] a) { a[0] = 0; }   // error: `a` is a shared reference
 void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
 ```
 
+A reference to a reference (`&&T`) cannot be written as a parameter, local
+or return type. `&r` of a reference `r` reborrows it as `&T`.
+
 ### Raw Pointers
 
 Raw pointers (`T*`, `const T*`, `mut T*`) are the **unchecked escape
@@ -371,6 +374,10 @@ i32 total = values.iter().sum();
 
 A reference or pointer to an array or tuple works the same way: `a[1]`,
 `a.len()` and `a.iter()` read the referenced array.
+
+An array or tuple field of a `#[packed]` struct may be unaligned, so it
+cannot be sliced, borrowed with `&`, or used as a method receiver. Copy it
+to a local first.
 
 A slice view, and an iterator or struct holding one, borrows the storage it
 views. The compiler rejects a view that outlives that storage: returning or

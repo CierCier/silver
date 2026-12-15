@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: a reference to a reference (`&&T`) is not supported
+//
+// `&r` of a reference `r` reborrows it as `&T`, so a `&&T` parameter
+// would read the array through the wrong level of indirection.
+i64 second(&&i64[2] p) { return (*p)[1]; }
+
+i32 main() {
+    i64 a[2] = { 5, 6 };
+    &i64[2] r = &a;
+    return (i32)second(&r);
+}
