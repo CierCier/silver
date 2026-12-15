@@ -3742,6 +3742,34 @@ impl ExprLowerer {
         return last_ident;
     }
 
+    /// The type a local declaration `[start, var_node)` names, with the
+    /// array dimensions after `var_node`. Leading `const`, `mut`, `volatile`
+    /// and `static` qualify the binding, not the type; a `mut` right after
+    /// `&` belongs to the type (`&mut i64 r`).
+    u32 declared_type_id(ExprLowerer* self, SyntaxNode* start, SyntaxNode* var_node) {
+        String type_text = String.new();
+        SyntaxNode* previous = (SyntaxNode*)0;
+        SyntaxNode* cursor = start;
+        while (cursor != (SyntaxNode*)0 && cursor != var_node) {
+            bool reference_mut = cursor.kind == NodeKind.Token
+                && cursor.token_kind == TokenKind.Mut && previous != (SyntaxNode*)0
+                && previous.kind == NodeKind.Token && previous.token_kind == TokenKind.BitwiseAnd;
+            if (reference_mut || cursor.kind != NodeKind.Token
+                || (cursor.token_kind != TokenKind.Const
+                    && cursor.token_kind != TokenKind.Mut
+                    && cursor.token_kind != TokenKind.Volatile
+                    && cursor.token_kind != TokenKind.Static)) {
+                append_node_tokens(cursor, &type_text);
+            }
+            previous = cursor;
+            cursor = cursor.next_sibling;
+        }
+        u32 type_id = type_id_from_declarator(self.types, type_text.to_str(),
+                                              var_node.next_sibling);
+        type_text.drop();
+        return type_id;
+    }
+
     /// Returns true when a declaration is `static`.
     bool declaration_is_static(ExprLowerer* self, SyntaxNode* start, SyntaxNode* variable) {
         SyntaxNode* cursor = start;
@@ -3835,22 +3863,7 @@ impl ExprLowerer {
                     u32 var_name = self.names.intern(var_node.text);
                     u32 type_id = TYPE_UNKNOWN;
                     if (start.token_kind != TokenKind.Let) {
-                        String type_text = String.new();
-                        SyntaxNode* tcur = start;
-                        while (tcur != (SyntaxNode*)0 && tcur != var_node) {
-                            if (tcur.kind != NodeKind.Token
-                                || (tcur.token_kind != TokenKind.Const
-                                    && tcur.token_kind != TokenKind.Mut
-                                    && tcur.token_kind != TokenKind.Volatile
-                                    && tcur.token_kind != TokenKind.Static)) {
-                                append_node_tokens(tcur, &type_text);
-                            }
-                            tcur = tcur.next_sibling;
-                        }
-                        SyntaxNode* ext = var_node.next_sibling;
-                        type_id = type_id_from_declarator(self.types,
-                            type_text.to_str(), ext);
-                        type_text.drop();
+                        type_id = self.declared_type_id(start, var_node);
                     }
                     SyntaxNode* init_start = assign_node.next_sibling;
                     TypeEntry* value_type = self.types.get(type_id);
@@ -3966,22 +3979,7 @@ impl ExprLowerer {
                 u32 var_name = self.names.intern(var_node.text);
                 u32 type_id = TYPE_UNKNOWN;
                 if (start.token_kind != TokenKind.Let) {
-                    String type_text = String.new();
-                    SyntaxNode* tcur = start;
-                    while (tcur != (SyntaxNode*)0 && tcur != var_node) {
-                        if (tcur.kind != NodeKind.Token
-                            || (tcur.token_kind != TokenKind.Const
-                                && tcur.token_kind != TokenKind.Mut
-                                && tcur.token_kind != TokenKind.Volatile
-                                && tcur.token_kind != TokenKind.Static)) {
-                            append_node_tokens(tcur, &type_text);
-                        }
-                        tcur = tcur.next_sibling;
-                    }
-                    SyntaxNode* ext = var_node.next_sibling;
-                    type_id = type_id_from_declarator(self.types,
-                        type_text.to_str(), ext);
-                    type_text.drop();
+                    type_id = self.declared_type_id(start, var_node);
                 }
                 u32 id = static_storage
                     ? self.pool.add_stmt_static_let(var_name, type_id, 0, start.span)

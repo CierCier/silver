@@ -1,0 +1,13 @@
+// safety: compile-pass
+//
+// A local declared `&mut T` keeps its `mut`: writing through it is allowed,
+// unlike through a `&T` local.
+i32 main() {
+    i64 x = 1;
+    &mut i64 r = &mut x;
+    *r = 5;
+    [i64, i64] pair = [1, 2];
+    &mut [i64, i64] whole = &mut pair;
+    whole[0] = 9;
+    return (i32)(x + pair[0] - 14);
+}
