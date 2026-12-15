@@ -2541,6 +2541,14 @@ impl ExprLowerer {
                     val_id = self.lower_struct_lit(
                         self.types.names.get(field_entry.name_id), value_start);
                     after = value_start.next_sibling;
+                } else if (field_entry.kind == TypeKind.Array) {
+                    // `.cells = {7, 8}` fills an array field as a local's
+                    // `i64 cells[2] = {7, 8}` would.
+                    u32 saved_expected_type = self.expected_type_id;
+                    self.expected_type_id = field_type;
+                    val_id = self.lower_array_initializer(value_start);
+                    self.expected_type_id = saved_expected_type;
+                    after = value_start.next_sibling;
                 }
             } else {
                 u32 saved_expected_type = self.expected_type_id;
@@ -3640,9 +3648,23 @@ impl ExprLowerer {
         if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Let) {
             return true;
         }
-        // `[T, U] name` or, for an array of tuples, `[T, U] name[N]`.
-        if (start.kind == NodeKind.Bracket) {
-            SyntaxNode* name = start.next_sibling;
+        // `[T, U] name`, `[T, U]* name`, `&[T, U] name` or, for an array of
+        // tuples, `[T, U] name[N]`.
+        SyntaxNode* tuple_type = start;
+        if (tuple_type.kind == NodeKind.Token && tuple_type.token_kind == TokenKind.BitwiseAnd) {
+            tuple_type = tuple_type.next_sibling;
+            if (tuple_type != limit && tuple_type != (SyntaxNode*)0
+                && tuple_type.kind == NodeKind.Token && tuple_type.token_kind == TokenKind.Mut) {
+                tuple_type = tuple_type.next_sibling;
+            }
+        }
+        if (tuple_type != limit && tuple_type != (SyntaxNode*)0
+            && tuple_type.kind == NodeKind.Bracket) {
+            SyntaxNode* name = tuple_type.next_sibling;
+            while (name != limit && name != (SyntaxNode*)0 && name.kind == NodeKind.Token
+                   && name.token_kind == TokenKind.Star) {
+                name = name.next_sibling;
+            }
             if (name != (SyntaxNode*)0 && name != limit && node_is_identifier(name)) {
                 SyntaxNode* suffix = name.next_sibling;
                 while (suffix != limit && suffix != (SyntaxNode*)0

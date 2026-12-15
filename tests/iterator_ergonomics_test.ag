@@ -543,11 +543,10 @@ void test_tier7_arrays_and_tuples() {
     const i64 fixed[3] = { 2, 4, 6 };
     assert_eq_i64(12, fixed.iter().sum(), "a const array iterates");
 
-    Board b;
-    for i in 0..3 {
-        b.cells[i] = i + 7;
-    }
+    Board b = { .cells = {7, 8, 9} };
     assert_eq_i64(24, board_total(&b), "an array field iterates through a pointer to its struct");
+    b.cells = {1, 2, 3};
+    assert_eq_i64(6, board_total(&b), "a braced initializer reassigns an array field");
 
     i64 prime_sum = 0;
     for p in PRIMES {
@@ -558,6 +557,8 @@ void test_tier7_arrays_and_tuples() {
 
     [i64, i64] pair = [11, 22];
     assert_eq_i64(22, second_through_reference(&pair), "a tuple sliced through a reference reads its elements");
+    [i64, i64]* pair_ptr = &pair;
+    assert_eq_i64(11, (*pair_ptr)[0], "a pointer-to-tuple local reads its tuple");
     assert_eq_i64(1338, generic_array_total(2), "a generic body iterates local and global arrays and keeps them intact");
     assert_eq_i64(5, PRIMES[2], "the generic loop leaves the global array intact");
 }

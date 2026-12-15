@@ -6585,6 +6585,50 @@ void typecheck_reject_defer_control(AstPool* pool, u32 node_id, bool is_stmt,
 /// when the literal has no declared type of its own: a brace initializer,
 /// or a nested literal named after a generic field's type parameter (`U` in
 /// `Box<U>`). Returns the literal's type, or `value_type` otherwise.
+/// Rewrites untyped brace initializer `literal_id`, whose target is array
+/// type `array_type`, as an array literal of its entries, and adopts each
+/// entry's element type so `{ {1, 2}, {3, 4} }` fills an `i64[2][2]` or a
+/// `P[2]`. Returns the literal's own type, as `[a, b]` would infer it, or
+/// unknown, rewriting nothing, when an entry is designated (`.x = 1`).
+u32 typecheck_brace_as_array(AstPool* pool, TypeTable* types, SymbolTable* symbols,
+                             SyntaxNode* root, u32 literal_id, u32 array_type,
+                             DiagnosticBag* diagnostics, bool* ok) {
+    AstExpr literal = *pool.get_expr(literal_id);
+    u32 count = literal.aux;
+    u32 i = 0;
+    while (i < count) {
+        if (pool.args.get((i64)(literal.inner1 + i * 2)) != 0) { return TYPE_UNKNOWN; }
+        i += 1;
+    }
+    u32 elements_start = (u32)pool.args.len();
+    pool.args.push(count);
+    i = 0;
+    while (i < count) {
+        pool.args.push(pool.args.get((i64)(literal.inner1 + i * 2 + 1)));
+        i += 1;
+    }
+    AstExpr* slot = pool.get_expr(literal_id);
+    slot.kind = ExprKind.ArrayLit;
+    slot.inner1 = elements_start;
+    u32 element_type = types.resolve_subst(types.get(array_type).inner);
+    Vec<u32> element_types = Vec<u32>.new();
+    bool tuple_literal = false;
+    i = 0;
+    while (i < count) {
+        u32 element_id = pool.args.get((i64)(elements_start + 1 + i));
+        u32 actual = typecheck_adopt_literal_target(pool, types, symbols, root, element_id,
+            pool.get_expr(element_id).inferred_type, element_type, diagnostics, ok);
+        if (i > 0 && actual != element_types.get(0)) { tuple_literal = true; }
+        element_types.push(actual);
+        i += 1;
+    }
+    u32 natural = tuple_literal ? types.get_tuple(&element_types)
+        : types.get_array(count > 0 ? element_types.get(0) : TYPE_UNKNOWN, (i64)count);
+    element_types.drop();
+    pool.get_expr(literal_id).inferred_type = natural;
+    return natural;
+}
+
 u32 typecheck_adopt_literal_target(AstPool* pool, TypeTable* types, SymbolTable* symbols,
                                    SyntaxNode* root, u32 value_id, u32 value_type,
                                    u32 target_type, DiagnosticBag* diagnostics, bool* ok) {
@@ -6598,6 +6642,16 @@ u32 typecheck_adopt_literal_target(AstPool* pool, TypeTable* types, SymbolTable*
             && find_enum_item(root, symbols.names.get(value_expr.inner0)) == (SyntaxNode*)0);
     if (!untyped_literal) { return value_type; }
     u32 resolved_target = types.resolve_subst(target_type);
+    if (value_expr.inner0 == 0 && types.get(resolved_target).kind == TypeKind.Array) {
+        // `b.cells = {7, 8}` or `return { .cells = {7, 8} }`: positional
+        // braces aimed at an array are its elements.
+        u32 natural = typecheck_brace_as_array(pool, types, symbols, root, value_id,
+                                               resolved_target, diagnostics, ok);
+        if (natural != TYPE_UNKNOWN) {
+            return typecheck_array_literal_fits(pool, root, types, resolved_target, value_id)
+                ? resolved_target : natural;
+        }
+    }
     // Enums are named types too, but a brace initializer only builds a struct.
     bool enum_target = types.get(resolved_target).kind == TypeKind.Named
         && find_enum_item(root, types.names.get(types.get(resolved_target).name_id))
@@ -6666,6 +6720,7 @@ void typecheck_brace_initializer_fields(AstPool* pool, TypeTable* types, SymbolT
                 && !types_match_value(types, field_type, value_type,
                                       expr_is_literal(pool, val_id))
                 && !typecheck_tuple_literal_fits(pool, root, types, field_type, val_id)
+                && !typecheck_array_literal_fits(pool, root, types, field_type, val_id)
                 && !typecheck_implicit_cast(root, types, value_type, field_type)) {
                 diagnostics.error(value_span, type_mismatch(types.type_name(field_type),
                                                             types.type_name(value_type)));
@@ -6921,6 +6976,7 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
                                   types.resolve_subst(val_type),
                                   expr_is_literal(pool, stmt.inner1))
             && !typecheck_tuple_literal_fits(pool, root, types, target_type, stmt.inner1)
+            && !typecheck_array_literal_fits(pool, root, types, target_type, stmt.inner1)
             && !typecheck_implicit_cast(root, types, val_type, target_type)) {
             String message = String.from_str("type mismatch: expected ");
             message.push_str(types.type_name(target_type));
@@ -6952,6 +7008,7 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
                                       types.resolve_subst(actual_type),
                                       expr_is_literal(pool, expr_id))
                 && !typecheck_tuple_literal_fits(pool, root, types, expected_return, expr_id)
+                && !typecheck_array_literal_fits(pool, root, types, expected_return, expr_id)
                 && !typecheck_implicit_cast(root, types, actual_type, expected_return)) {
                 String message = String.from_str("type mismatch: expected ");
                 message.push_str(types.type_name(expected_return));

@@ -937,13 +937,18 @@ Point p2 = { 10.0, 20.0 };
 // Array initializer
 i32 arr[3] = { 1, 2, 3 };
 
+// Array field and reassignment
+Board b = { .cells = { 7, 8, 9 } };
+b.cells = { 1, 2, 3 };
+
 // Tuple initializer
 [i32, str] entry = [100, "OK"];
 ```
 
-Array and struct initializers use braces. Bracket literals such as `[1, 2, 3]`
-construct tuples, not fixed-size arrays. Parenthesized tuple literals are not
-supported.
+Array and struct initializers use braces, including an array field inside a
+struct initializer and an assignment to an array. Bracket literals such as
+`[1, 2, 3]` construct tuples, not fixed-size arrays. Parenthesized tuple
+literals are not supported.
 
 ### Binary Expressions
 
