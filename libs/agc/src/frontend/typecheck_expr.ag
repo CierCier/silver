@@ -6545,13 +6545,18 @@ void typecheck_reject_defer_control(AstPool* pool, u32 node_id, bool is_stmt,
                 }
             }
         } else if (expr.kind == ExprKind.ArrayLit || expr.kind == ExprKind.Format) {
+            // A Format's arguments start at `inner1`; an ArrayLit stores its
+            // element count there and the elements after it.
+            u32 first = expr.inner1;
             if (expr.kind == ExprKind.Format) {
                 typecheck_reject_defer_control(pool, expr.inner0, false, diagnostics, ok);
+            } else {
+                first += 1;
             }
             i64 i = 0;
             while (i < (i64)expr.aux) {
                 typecheck_reject_defer_control(pool,
-                    pool.args.get((i64)expr.inner1 + i), false, diagnostics, ok);
+                    pool.args.get((i64)first + i), false, diagnostics, ok);
                 i += 1;
             }
         } else if (expr.kind == ExprKind.StructLit) {
