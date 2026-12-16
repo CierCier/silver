@@ -459,14 +459,13 @@ fn scan_char_or_lifetime(bytes: &[u8], start: usize) -> Result<(Tok, usize), Lex
     let first = bytes[pos];
     // Legacy lifetime quirk: `'word` (no closing quote right after a letter)
     // lexes as a LIFETIME token, consuming identifier-ish bytes.
-    if first != b'\\'
-        && ((first as char).is_alphabetic() || first == b'_')
+    // Lifetime names are ASCII; testing raw bytes as Latin-1 chars would
+    // take the lead byte of a multi-byte character (`'é'`) for a letter.
+    if (first.is_ascii_alphabetic() || first == b'_')
         && (pos + 1 >= bytes.len() || bytes[pos + 1] != b'\'')
     {
         pos += 1;
-        while pos < bytes.len()
-            && ((bytes[pos] as char).is_alphanumeric() || bytes[pos] == b'_')
-        {
+        while pos < bytes.len() && (bytes[pos].is_ascii_alphanumeric() || bytes[pos] == b'_') {
             pos += 1;
         }
         return Ok((Tok::Lifetime, pos));
@@ -489,7 +488,8 @@ fn scan_char_or_lifetime(bytes: &[u8], start: usize) -> Result<(Tok, usize), Lex
         }
         pos += 1;
     } else {
-        pos += 1;
+        // One Unicode scalar value, which can span several UTF-8 bytes.
+        pos = (pos + utf8_width(first)).min(bytes.len());
     }
 
     if pos >= bytes.len() || bytes[pos] != b'\'' {

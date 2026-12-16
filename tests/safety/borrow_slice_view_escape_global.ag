@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// Storing a view of a view in a global keeps it past `values`, which dies
+// when `keep` returns.
+import std.mem.vec;
+import std.slice;
+
+Slice<i64> saved;
+
+void keep() {
+    Vec<i64> values = Vec.new();
+    values.push(1);
+    Slice<i64> whole = values.as_slice();
+    saved = whole.as_slice();
+}
+
+i32 main() {
+    keep();
+    return 0;
+}

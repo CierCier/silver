@@ -180,50 +180,6 @@ bool enum_has_payload(SyntaxNode* enum_item) {
     return has_payload;
 }
 
-/// Decodes a character literal's source text (with escapes) to a codepoint.
-u32 parse_char_literal(str text) {
-    if (text == (str)0) {
-        return 0;
-    }
-    i64 len = strlen(text);
-    i64 i = 0;
-    if (len >= 2 && text[0] == (u8)39) {
-        i = 1;
-        len -= 1;
-    }
-    if (i >= len) {
-        return 0;
-    }
-    u32 value = 0;
-    if (text[i] == (u8)92 && i + 1 < len) {
-        u8 next = (u8)text[i + 1];
-        if (next == (u8)110) { value = 10; }
-        else if (next == (u8)114) { value = 13; }
-        else if (next == (u8)116) { value = 9; }
-        else if (next == (u8)48) { value = 0; }
-        else if (next == (u8)92) { value = 92; }
-        else if (next == (u8)39) { value = 39; }
-        else { value = (u32)next; }
-        return value;
-    }
-    u8 first = (u8)text[i];
-    if (first < (u8)128) {
-        return (u32)first;
-    }
-    if ((first & (u8)224) == (u8)192 && i + 1 < len) {
-        return ((u32)(first & (u8)31) << 6) | ((u32)text[i + 1] & (u8)63);
-    }
-    if ((first & (u8)240) == (u8)224 && i + 2 < len) {
-        return ((u32)(first & (u8)15) << 12) | (((u32)text[i + 1] & (u8)63) << 6)
-            | ((u32)text[i + 2] & (u8)63);
-    }
-    if ((first & (u8)248) == (u8)240 && i + 3 < len) {
-        return ((u32)(first & (u8)7) << 18) | (((u32)text[i + 1] & (u8)63) << 12)
-            | (((u32)text[i + 2] & (u8)63) << 6) | ((u32)text[i + 3] & (u8)63);
-    }
-    return (u32)first;
-}
-
 /// Emits an inline `asm` expression with its register-bound arguments.
 LLVMOpaqueValue* llvm_emit_asm(LlvmContext* ctx, u32 expr_id) {
     AstExpr* expr = ctx.pool.get_expr(expr_id);
@@ -463,7 +419,8 @@ LLVMOpaqueValue* llvm_emit_enum_build(LlvmContext* ctx, str enum_name, str varia
             instance_name.drop();
             return (LLVMOpaqueValue*)0;
         }
-        arg_val = llvm_compat_value(ctx, arg_val, arg_expr.inferred_type, field_type);
+        // Emitting the argument can grow the pool, so read it again.
+        arg_val = llvm_compat_value(ctx, arg_val, ctx.pool.get_expr(arg_id).inferred_type, field_type);
         if ((!flattened_struct_payload && (arity != (i64)args_count || arg_index >= payload_types.len()))
             || field_ty == (LLVMOpaqueType*)0) {
             ctx.note_unresolved("enum-payload-layout", variant_name);
@@ -731,10 +688,39 @@ u32 llvm_launch_task_type(LlvmContext* ctx, AstExpr* expr) {
     return task;
 }
 
+/// Gives a method call on an array or homogeneous tuple receiver its
+/// `Slice<T>` view, as the checker does for ordinary bodies. Specialized
+/// generic bodies are lowered fresh for emission and never pass through the
+/// checker's rewrite, so their receivers are rewritten here. The rewrite
+/// grows the pool, so only emission calls it, never `llvm_expr_type`.
+void llvm_lend_slice_view(LlvmContext* ctx, u32 receiver_id) {
+    AstExpr* receiver = ctx.pool.get_expr(receiver_id);
+    if (receiver.kind == ExprKind.Slice) { return; }
+    if (receiver.kind == ExprKind.Var && ctx.find_local(receiver.aux) == (LlvmLocal*)0
+        && !ctx.lookup_symbol(ctx.names.get(receiver.aux)).is_global) {
+        return;
+    }
+    u32 receiver_type = llvm_expr_type(ctx, receiver_id);
+    if (receiver_type == TYPE_UNKNOWN) { return; }
+    TypeKind kind = ctx.types.get(ctx.types.resolve_subst(receiver_type)).kind;
+    if (kind != TypeKind.Array && kind != TypeKind.Tuple) { return; }
+    if (ctx.types.sequence_element(receiver_type) == TYPE_UNKNOWN) { return; }
+    ctx.pool.get_expr(receiver_id).inferred_type = receiver_type;
+    ctx.pool.slice_views.push(receiver_id);
+    typecheck_apply_slice_views(ctx.pool, ctx.types);
+}
+
 u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
     if (expr_id == 0) { return TYPE_UNKNOWN; }
     AstExpr* expr = ctx.pool.get_expr(expr_id);
     if (expr.kind == ExprKind.Launch) { return llvm_launch_task_type(ctx, expr); }
+    // The checker is the source of the type. A resolved `inferred_type` is
+    // the judgment Γ ⊢ e : τ; structure is only a fallback when checking
+    // left the expression open (#179).
+    if (expr.inferred_type != TYPE_UNKNOWN && expr.inferred_type != 0) {
+        u32 inferred = ctx.types.resolve_subst(expr.inferred_type);
+        if (!llvm_type_has_unresolved(ctx, inferred, 0)) { return inferred; }
+    }
     if (expr.kind == ExprKind.Var) {
         LlvmLocal* local = ctx.find_local(expr.aux);
         if (local != (LlvmLocal*)0 && local.type_id != TYPE_UNKNOWN) {
@@ -807,6 +793,14 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
     }
     if (expr.kind == ExprKind.MethodCall) {
         u32 rx_type = llvm_expr_type(ctx, expr.inner0);
+        // A type query must not rewrite the AST (callers hold `AstExpr*`), so
+        // an array receiver that emission will view as a Slice is typed as one.
+        u32 viewed_element = ctx.types.sequence_element(rx_type);
+        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(rx_type)).kind;
+        if (viewed_element != TYPE_UNKNOWN
+            && (rx_kind == TypeKind.Array || rx_kind == TypeKind.Tuple)) {
+            rx_type = ctx.types.slice_of(viewed_element);
+        }
         if (rx_type != TYPE_UNKNOWN && llvm_type_is_task(ctx, ctx.types.resolve_subst(rx_type))) {
             return TYPE_BOOL;   // `started()`, Task's only method
         }
@@ -826,7 +820,7 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
             method_arg_index += 1;
         }
         u32 generic_return = typecheck_generic_method_type(ctx.pool, ctx.root,
-            ctx.types, rx_type, ctx.names.get(expr.aux), expr.inner1, static_method, -1);
+            ctx.types, ctx.symbols, rx_type, ctx.names.get(expr.aux), expr.inner1, static_method, -1);
         if (generic_return != TYPE_UNKNOWN) { return generic_return; }
         TypeEntry* entry = ctx.types.get(rx_type);
         // A generic receiver's impl binds its parameters (`Item` is `U` in
@@ -836,7 +830,7 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
             || (entry.kind == TypeKind.Named && entry.count > 0)) {
             u32 arg_count = ctx.pool.args.get((i64)expr.inner1);
             u32 return_type = typecheck_method_return_type_for_call(ctx.pool, ctx.root,
-                ctx.types, rx_type, ctx.names.get(expr.aux), (i64)arg_count + 1,
+                ctx.types, ctx.symbols, rx_type, ctx.names.get(expr.aux), (i64)arg_count + 1,
                 expr.inner1, false);
             if (return_type != TYPE_UNKNOWN) { return return_type; }
             entry = ctx.types.get(rx_type);
@@ -3295,19 +3289,24 @@ LLVMOpaqueValue* llvm_emit_slice_argument(LlvmContext* ctx, u32 expr_id,
 
 /// Emits a slicing expression (`value[start:end]`).
 LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
-    AstExpr* expr = ctx.pool.get_expr(expr_id);
+    // Emitting the source and bounds can synthesize expressions and
+    // reallocate the pool.
+    AstExpr expr = *ctx.pool.get_expr(expr_id);
     u32 target_id = expr.inner0;
     u32 start_id = expr.inner1;
     u32 end_id = expr.aux;
     Span span = expr.span;
-    u32 target_type = ctx.types.resolve_subst(llvm_expr_type(ctx, target_id));
-    TypeEntry* target = ctx.types.get(target_type);
+    u32 source_type = ctx.types.resolve_subst(llvm_expr_type(ctx, target_id));
+    u32 target_type = source_type;
+    // A copy: interning the slice type below can grow the type table.
+    TypeEntry target = *ctx.types.get(target_type);
     while (target.kind == TypeKind.Pointer || target.kind == TypeKind.Reference) {
         target_type = ctx.types.resolve_subst(target.inner);
-        target = ctx.types.get(target_type);
+        target = *ctx.types.get(target_type);
     }
 
-    if (target.kind != TypeKind.Array && target.kind != TypeKind.Str) {
+    u32 element_type = ctx.types.sequence_element(target_type);
+    if (element_type == TYPE_UNKNOWN && target.kind != TypeKind.Str) {
         if (start_id == 0) {
             start_id = ctx.pool.add_literal_val(TYPE_I64, ctx.names.intern("0"), span);
         }
@@ -3333,10 +3332,7 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
         return llvm_emit_expr(ctx, (u32)(ctx.pool.exprs.len() - 1));
     }
 
-    u32 element_type = TYPE_U8;
-    if (target.kind == TypeKind.Array) {
-        element_type = target.inner;
-    }
+    if (target.kind == TypeKind.Str) { element_type = TYPE_U8; }
     u32 slice_type = typecheck_slice_result_type(ctx.types, ctx.root, target_type);
     mono_ensure_type_layout(ctx, slice_type, &ctx.generic_layout_ids);
     LLVMOpaqueType* i64_type = LLVMInt64TypeInContext(ctx.ctx);
@@ -3344,8 +3340,29 @@ LLVMOpaqueValue* llvm_emit_slice(LlvmContext* ctx, u32 expr_id) {
     LLVMOpaqueValue* length = (LLVMOpaqueValue*)0;
     LLVMOpaqueType* element_llvm_type = llvm_lower_type(ctx.ctx, ctx.types, element_type);
 
-    if (target.kind == TypeKind.Array) {
-        base_ptr = llvm_emit_lvalue(ctx, target_id);
+    if (target.kind != TypeKind.Str) {
+        // A homogeneous tuple has its elements' layout, so it is viewed as
+        // `count` consecutive elements like an array. Through a pointer or
+        // reference the source's value holds the address; each further level
+        // is one more load.
+        if (source_type == target_type) {
+            base_ptr = llvm_emit_lvalue(ctx, target_id);
+        } else {
+            LLVMOpaqueValue* value = llvm_emit_expr(ctx, target_id);
+            u32 level_type = source_type;
+            while (value != (LLVMOpaqueValue*)0 && level_type != target_type) {
+                TypeEntry level = *ctx.types.get(level_type);
+                LLVMOpaqueValue* address = level.kind == TypeKind.Reference
+                    ? llvm_reference_data(ctx.builder, value) : value;
+                level_type = ctx.types.resolve_subst(level.inner);
+                if (level_type == target_type) {
+                    base_ptr = address;
+                } else {
+                    value = LLVMBuildLoad2(ctx.builder,
+                        llvm_lower_type(ctx.ctx, ctx.types, level_type), address, "slice.source");
+                }
+            }
+        }
         if (base_ptr == (LLVMOpaqueValue*)0) {
             ctx.note_unresolved("slice-source", "temporary array");
             return (LLVMOpaqueValue*)0;
@@ -4372,8 +4389,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         str text = ctx.names.get(expr.inner0);
         LLVMOpaqueType* ty = llvm_lower_type(ctx.ctx, ctx.types, expr.inferred_type);
         // A number literal that took a `char` operand's type (`c + 1`) keeps
-        // its numeric value; only quoted text is a character.
-        if (expr.inferred_type == TYPE_CHAR && strlen(text) > 0 && text[0] == (u8)39) {
+        // its numeric value; only quoted text is a character, whatever
+        // integer type it fills (`u64 n = '€' * 1000000`).
+        if (strlen(text) > 0 && text[0] == (u8)39) {
             return LLVMConstInt(ty, (u64)parse_char_literal(text), 0);
         }
         i64 n = parse_int_literal(text);
@@ -6080,7 +6098,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 detail.drop();
                 u32 a_type = slice_coercion
                     ? expected_arg_type : ctx.pool.get_expr(arg_id).inferred_type;
-                if (a_type == TYPE_UNKNOWN) { a_type = TYPE_I64; }
+                if (a_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", "call-arg");
+                    a_type = TYPE_I8;
+                }
                 LLVMOpaqueType* a_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, a_type);
                 a_val = LLVMConstNull(a_llvm_ty);
             }
@@ -6682,6 +6703,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     if (expr.kind == ExprKind.MethodCall) {
+        llvm_lend_slice_view(ctx, expr.inner0);
         AstExpr* receiver = ctx.pool.get_expr(expr.inner0);
         u32 method_name_id = expr.aux;
         str method_name = ctx.names.get(method_name_id);
@@ -6880,7 +6902,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 bn += 1;
             }
             String method_symbol = typecheck_method_symbol_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 expr.inner1, !is_instance);
             mangled.push_str(method_symbol.to_str());
             method_symbol.drop();
@@ -6953,7 +6975,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             if (rx_val == (LLVMOpaqueValue*)0) {
                 ctx.note_unresolved("method-receiver", method_name);
                 u32 fallback_rx_type = rx_type;
-                if (fallback_rx_type == TYPE_UNKNOWN) { fallback_rx_type = TYPE_I64; }
+                if (fallback_rx_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", method_name);
+                    fallback_rx_type = TYPE_I8;
+                }
                 if (!rx_is_ptr) { fallback_rx_type = ctx.types.get_pointer(fallback_rx_type, true); }
                 LLVMOpaqueType* rx_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, fallback_rx_type);
                 rx_val = LLVMConstNull(rx_llvm_ty);
@@ -7008,7 +7033,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         u32 variadic_element_type = TYPE_UNKNOWN;
         if (param_count > 0) {
             variadic_element_type = typecheck_method_parameter_type_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 (i64)args_count + (is_instance ? 1 : 0), args_start,
                 !is_instance, (i64)param_count - 1, &variadic_method);
         }
@@ -7021,7 +7046,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             u32 arg_type = ctx.types.resolve_subst(llvm_expr_type(ctx, arg_id));
             AstExpr* argument = ctx.pool.get_expr(arg_id);
             u32 expected_arg_type = typecheck_method_parameter_type_for_call(
-                ctx.pool, ctx.root, ctx.types, receiver_type_id, method_name,
+                ctx.pool, ctx.root, ctx.types, ctx.symbols, receiver_type_id, method_name,
                 (i64)args_count + (is_instance ? 1 : 0), args_start,
                 !is_instance, (i64)param_index, (bool*)0);
             u32 unwrapped_arg_type = arg_type;
@@ -7122,7 +7147,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             if (a_val == (LLVMOpaqueValue*)0) {
                 ctx.note_unresolved("method-arg", method_name);
                 u32 a_type = arg_type;
-                if (a_type == TYPE_UNKNOWN) { a_type = TYPE_I64; }
+                if (a_type == TYPE_UNKNOWN) {
+                    ctx.note_unresolved("expression-type", method_name);
+                    a_type = TYPE_I8;
+                }
                 LLVMOpaqueType* a_llvm_ty = llvm_lower_type(ctx.ctx, ctx.types, a_type);
                 a_val = LLVMConstNull(a_llvm_ty);
             }

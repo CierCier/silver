@@ -915,7 +915,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn receiver_names_type(&mut self, receiver: &ast::Expression) -> bool {
         match receiver.kind.as_ref() {
             ast::ExpressionKind::TypeName(_) => true,
-            ast::ExpressionKind::Identifier(_) => self.resolve_receiver_type(receiver).is_none(),
+            // `Duration.from_nanos`: the checker records the type name itself.
+            // That is not a value. A value binding of the same name still wins.
+            ast::ExpressionKind::Identifier(identifier) => match self.lookup_value_type(&identifier.name) {
+                Some(_) => false,
+                None => match self.resolve_receiver_type(receiver) {
+                    Some(ty) => matches!(
+                        ty.kind.as_ref(),
+                        ast::TypeKind::Named(named)
+                            if named.path.last().is_some_and(|name| name.name == identifier.name)
+                    ),
+                    None => true,
+                },
+            },
             _ => false,
         }
     }
@@ -1072,6 +1084,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             && Self::task_result_type(&receiver_ty).is_some()
         {
             return self.emit_task_started(receiver, span).map(Some);
+        }
+        // An array or homogeneous tuple calls `Slice<T>` methods on its
+        // `receiver[:]` view, as type checking resolved them.
+        if prepared.is_none()
+            && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
+            && let Some(element) = Type::from_ast(&receiver_ty).sequence_element()
+        {
+            let view = ast::Expression {
+                kind: Box::new(ast::ExpressionKind::Slice {
+                    object: Box::new(receiver.clone()),
+                    start: None,
+                    end: None,
+                    step: None,
+                }),
+                span: receiver.span,
+                ty: Default::default(),
+            };
+            view.ty.set(Type::Slice { element: Box::new(element.clone()) }.to_ast());
+            return self
+                .emit_method_call_with_values(&view, method, arguments, allow_void, span, None);
         }
         let selected = self.select_method_overload(receiver, method, arguments)?;
         let selected_name = selected.as_ref().map(|(name, _)| name.clone());

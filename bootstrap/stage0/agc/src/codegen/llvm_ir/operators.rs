@@ -2197,9 +2197,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let target = self.lower_basic_type(target_type)?;
+        // A `&place` is emitted as a reference struct. The checker may spell
+        // that type as a reference or as a pointer (they share a
+        // representation). Casting either to an integer or a raw pointer
+        // takes the address, not the struct (#179).
         let value = if (target.is_pointer_type() || target.is_int_type())
-            && source_expr.and_then(|expr| self.resolve_argument_type(expr))
-                .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)))
+            && value.is_struct_value()
+            && source_expr.and_then(|expr| self.resolve_argument_type(expr)).is_some_and(|ty| {
+                matches!(
+                    ty.kind.as_ref(),
+                    ast::TypeKind::Reference(_) | ast::TypeKind::Pointer(_)
+                )
+            })
         {
             self.reference_data(value, *span)?.as_basic_value_enum()
         } else {

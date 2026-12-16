@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: character literal -'é' (value -233) does not fit in type i8
+//
+// A negated char literal is the negated code point: -'é' is -233, which an
+// i8 cannot hold, so it must not wrap to 23 (#216).
+i32 main() {
+    i8 value = -'é';
+    return (i32)value;
+}

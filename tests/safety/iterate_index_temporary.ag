@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: store it in a local first, so its Slice view has storage to borrow
+//
+// `rows[0]` calls `Vec.__index_get`, which returns the tuple by value, so the
+// tuple has no storage for a `Slice` view to point into (#233).
+import std.io;
+import std.mem.vec;
+import std.slice;
+
+i32 main() {
+    Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
+    rows.push([1, 2]);
+    @println("{}", rows[0].len());
+    rows.drop();
+    return 0;
+}

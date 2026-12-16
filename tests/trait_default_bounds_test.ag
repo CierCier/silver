@@ -38,10 +38,57 @@ impl Source for HolderSource {
     }
 }
 
+// A generic trait method called through a bound is instantiated with the
+// argument's type (#198). `echo(5)` is `echo<i32>` on `EchoBox`.
+// `echo_ref` binds `U` through the reference, and `relay` instantiates the
+// same call at two argument types that must not share one specialization.
+trait Echo {
+    U echo<U>(&self, U value);
+    U echo_ref<U>(&self, &U value);
+    /// `extra` is `i64` for every `U`. An `i32` argument widens to it.
+    i64 echo_extra<U>(&self, U value, i64 extra);
+    /// The same for a fixed `f64` parameter given an `f32`.
+    i64 echo_scaled<U>(&self, U value, f64 scale);
+    /// `U` is bound by `a`; `b` reaches it by widening.
+    i64 pick<U>(&self, U a, U b);
+}
+struct EchoBox { i64 x; }
+impl Echo for EchoBox {
+    U echo<U>(&self, U value) { return value; }
+    U echo_ref<U>(&self, &U value) { return *value; }
+    i64 echo_extra<U>(&self, U _value, i64 extra) { return extra; }
+    i64 echo_scaled<U>(&self, U _value, f64 scale) { return (i64)(scale * 4.0); }
+    i64 pick<U>(&self, U _a, U _b) { return 1; }
+}
+i64 echo_through<T{Echo}>(&T value) { return value.echo(5); }
+i64 echo_ref_through<T{Echo}>(&T value, i64 n) { return value.echo_ref(&n); }
+i64 echo_extra_through<T{Echo}>(&T value, i32 small) { return value.echo_extra(5, small); }
+i64 echo_scaled_through<T{Echo}>(&T value, f32 scale) { return value.echo_scaled((i64)6, scale); }
+V relay<T{Echo}, V>(&T value, V item) { return value.echo(item); }
+i64 pick_through<T{Echo}>(&T value, i64 wide, i32 narrow) { return value.pick(wide, narrow); }
+
+macro call_tag(v) { return tag(v); }
+i64 tag<T>(T _value) { return 1; }
+
 i32 main() {
     HolderSource s = { .n = 3 };
     assert_eq_i64(3, s.get().value, "get returns the holder");
     assert_eq_i64(1, s.gated(), "impl<T> Gate for Holder<T> covers Holder<i64>");
     assert_eq_i64(2, s.accepts((i64)5), "i64 meets the method's own bound");
+    EchoBox box = { .x = 4 };
+    assert_eq_i64(5, echo_through(&box), "bound method echo<i32> returns the literal");
+    i64 n = 9;
+    assert_eq_i64(9, echo_ref_through(&box, n), "echo_ref binds U through &U");
+    i32 narrow = relay(&box, (i32)7);
+    i64 wide = relay(&box, (i64)4294967296);
+    assert_eq_i64(7, (i64)narrow, "relay<i32> calls echo<i32>");
+    assert_eq_i64(4294967296, wide, "relay<i64> calls echo<i64>");
+    assert_eq_i64(2, @call_tag((i64)3) + @call_tag((i64)4), "each macro expansion instantiates tag");
+    i32 small = 3;
+    assert_eq_i64(3, echo_extra_through(&box, small), "i32 widens to the fixed i64 parameter");
+    assert_eq_i64(6, echo_scaled_through(&box, (f32)1.5), "f32 1.5 widens to f64 1.5");
+    i64 wide_arg = 1;
+    i32 narrow_arg = 2;
+    assert_eq_i64(1, pick_through(&box, wide_arg, narrow_arg), "pick(i64, i32) is pick<i64>");
     return 0;
 }

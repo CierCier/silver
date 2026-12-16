@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: integer literal 300 does not fit in type u8
+//
+// An integer array element must fit the element type: 300 would store 44
+// (#216).
+i32 main() {
+    u8 bytes[2] = { 1, 300 };
+    return (i32)bytes[1];
+}

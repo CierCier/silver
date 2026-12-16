@@ -9,6 +9,7 @@ import frontend.bound_methods;
 import frontend.bound_sets;
 import frontend.items;
 import frontend.messages;
+import frontend.symbols;
 import frontend.typecheck_expr;
 import frontend.types;
 
@@ -256,7 +257,8 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
                                u32 receiver_depth, Vec<u32>* arg_ids,
                                MonoMethodTemplate* out, Vec<u32>* param_ids,
                                i64 value_arg_count, bool static_method,
-                               AstPool* call_pool, u32 call_args, SyntaxNode* required_name) {
+                               AstPool* call_pool, u32 call_args, SyntaxNode* required_name,
+                               SymbolTable* symbols) {
     if (root == (SyntaxNode*)0) {
         return false;
     }
@@ -376,7 +378,7 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
                                         String failure = String.new();
                                         u32 receiver_type = arg_ids.len() == 0
                                             ? types.parse_type_name(base) : types.get_named_args(base, arg_ids);
-                                        specificity = mono_match_method_call(call_pool, root, types,
+                                        specificity = mono_match_method_call(call_pool, root, types, symbols,
                                             receiver_type, call_args, static_method, &candidate,
                                             &names, &args, &failure);
                                         names.drop();
@@ -432,6 +434,20 @@ bool mono_find_method_template(SyntaxNode* root, TypeTable* types, str base, str
     generic_params.drop();
     return false;
 }
+/// The type already inferred for `formal` when it is a bare method type
+/// parameter, else `TYPE_UNKNOWN`.
+u32 mono_bound_parameter(TypeTable* types, u32 formal_id, Vec<u32>* param_ids,
+                         Vec<u32>* inferred) {
+    TypeEntry* formal = types.get(formal_id);
+    if (formal.kind != TypeKind.Named || formal.count != 0) { return TYPE_UNKNOWN; }
+    i64 i = 0;
+    while (i < param_ids.len()) {
+        if (formal.name_id == param_ids.get(i)) { return inferred.get(i); }
+        i += 1;
+    }
+    return TYPE_UNKNOWN;
+}
+
 /// Unifies a method parameter type with an argument type, inferring free
 /// type parameters into `inferred`. Numeric literals unify loosely.
 bool mono_unify_free_parameter(TypeTable* types, u32 formal_id, u32 actual_id,
@@ -524,8 +540,8 @@ bool mono_unify_free_parameter(TypeTable* types, u32 formal_id, u32 actual_id,
 /// Receiver arguments occupy the prefix; method arguments follow in declaration
 /// order. Concrete impl targets have zero placeholders in the binding-name list.
 bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                                 u32 receiver_type, str method, u32 args_start,
-                                 bool static_method, MonoMethodTemplate* template,
+                                 SymbolTable* symbols, u32 receiver_type, str method,
+                                 u32 args_start, bool static_method, MonoMethodTemplate* template,
                                  Vec<u32>* param_ids, Vec<u32>* arg_ids,
                                  String* failure, bool generic_only) {
     if (pool == (AstPool*)0 || root == (SyntaxNode*)0) { return false; }
@@ -554,7 +570,7 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
     }
     bool found = mono_find_method_template(root, types, base, method, depth,
         arg_ids, template, param_ids, (i64)pool.args.get((i64)args_start), static_method,
-        pool, args_start, (SyntaxNode*)0);
+        pool, args_start, (SyntaxNode*)0, symbols);
     if (depth > 0) {
         // A value impl's overload also applies through a pointer receiver.
         // Rank it against the pointer impl's by argument fit, as the
@@ -564,7 +580,7 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
         Vec<u32> value_params = Vec<u32>.new();
         bool value_found = mono_find_method_template(root, types, base, method, 0,
             arg_ids, &value_template, &value_params, (i64)pool.args.get((i64)args_start),
-            static_method, pool, args_start, (SyntaxNode*)0);
+            static_method, pool, args_start, (SyntaxNode*)0, symbols);
         if (value_found && (!found || value_template.argument_score > template.argument_score)) {
             *template = value_template;
             param_ids.clear();
@@ -578,7 +594,7 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
         value_params.drop();
     }
     if (!found || (generic_only && !item_method_is_generic(template.name_node))) { return false; }
-    mono_match_method_call(pool, root, types, receiver_type, args_start,
+    mono_match_method_call(pool, root, types, symbols, receiver_type, args_start,
         static_method, template, param_ids, arg_ids, failure);
     return true;
 }
@@ -586,11 +602,11 @@ bool mono_resolve_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
 /// Resolves a call to a generic method on `receiver_type`, inferring its
 /// type arguments. Writes failure text on error.
 bool mono_resolve_generic_method(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                                 u32 receiver_type, str method, u32 args_start,
-                                 bool static_method, MonoMethodTemplate* template,
+                                 SymbolTable* symbols, u32 receiver_type, str method,
+                                 u32 args_start, bool static_method, MonoMethodTemplate* template,
                                  Vec<u32>* param_ids, Vec<u32>* arg_ids,
                                  String* failure) {
-    return mono_resolve_method_call(pool, root, types, receiver_type, method,
+    return mono_resolve_method_call(pool, root, types, symbols, receiver_type, method,
         args_start, static_method, template, param_ids, arg_ids, failure, true);
 }
 
@@ -643,8 +659,8 @@ i64 mono_type_specificity(TypeTable* types, u32 type_id, Vec<u32>* method_params
 /// Picks the best-matching impl method for a call and returns its
 /// specificity score, or -1 with `*failure` set when none matches.
 i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                            u32 receiver_type, u32 args_start, bool static_method,
-                            MonoMethodTemplate* template, Vec<u32>* param_ids,
+                            SymbolTable* symbols, u32 receiver_type, u32 args_start,
+                            bool static_method, MonoMethodTemplate* template, Vec<u32>* param_ids,
                             Vec<u32>* arg_ids, String* failure) {
     template.argument_score = 0;
     i64 count = arg_ids.len();
@@ -697,7 +713,7 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
         specificity += mono_type_specificity(types, formal, &method_params);
         if (!mono_mentions_type_param(types, formal, &method_params, 0)) {
             i64 argument_score = 0;
-            matched = typecheck_method_argument_score(pool, types, root, receiver_type,
+            matched = typecheck_method_argument_score(pool, types, symbols, root, receiver_type,
                 actual_id, formal, &argument_score);
             template.argument_score += argument_score;
         } else {
@@ -705,6 +721,16 @@ i64 mono_match_method_call(AstPool* pool, SyntaxNode* root, TypeTable* types,
             bool literal = actual.kind == ExprKind.Literal && type_is_numeric(actual.aux);
             matched = mono_unify_free_parameter(types, formal,
                 types.resolve_subst(actual.inferred_type), &method_params, &inferred, literal);
+            // An earlier argument bound `U`; this one may reach it by a
+            // conversion the checker accepted: `pick(wide, narrow)` is
+            // `pick<i64>` with an `i32` second argument.
+            u32 bound = mono_bound_parameter(types, formal, &method_params, &inferred);
+            if (!matched && bound != TYPE_UNKNOWN) {
+                i64 argument_score = 0;
+                matched = typecheck_method_argument_score(pool, types, symbols, root,
+                    receiver_type, actual_id, bound, &argument_score);
+                template.argument_score += argument_score;
+            }
         }
         i += 1;
     }

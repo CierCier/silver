@@ -328,7 +328,14 @@ pub fn lex_with_source(input: &str, file: u32) -> Result<Vec<LexToken>, Vec<LexE
 pub fn line_col_at(text: &str, offset: usize) -> (u32, u32) {
     let mut line = 1u32;
     let mut col = 1u32;
-    for ch in text[..offset.min(text.len())].chars() {
+    // A span can end inside a multi-byte character (for example a lexer error
+    // that stopped mid-character); clamp to the previous char boundary rather
+    // than panic on the slice.
+    let mut end = offset.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    for ch in text[..end].chars() {
         if ch == '\n' {
             line += 1;
             col = 1;
@@ -785,14 +792,17 @@ impl Lexer {
             });
         }
 
-        let ch = self.advance();
+        // A char literal holds one Unicode scalar value, which can span several
+        // UTF-8 bytes (`'é'`, `'€'`), so read the body as a whole char.
+        let ch = self.advance_utf8_char();
         if ch != '\\'
-            && (ch.is_alphabetic() || ch == '_')
+            && (ch.is_ascii_alphabetic() || ch == '_')
             && (self.is_at_end() || self.peek() != '\'')
         {
+            // Lifetime names are ASCII, matching the grammar lexer.
             let mut name = String::new();
             name.push(ch);
-            while !self.is_at_end() && (self.peek().is_alphanumeric() || self.peek() == '_') {
+            while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
                 name.push(self.advance());
             }
             return Ok(Token::Lifetime(name));

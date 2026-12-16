@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: on packed field [i64, i64]: its elements may be unaligned
+//
+// A packed struct puts `pair` at offset 1, but `Slice` methods load its
+// elements with `i64` alignment, so the field lends no view.
+import std.slice;
+
+#[packed]
+struct Header { u8 tag; [i64, i64] pair; }
+
+i32 main() {
+    Header h = Header { .tag = 1, .pair = [5, 7] };
+    return (i32)h.pair.get(1);
+}

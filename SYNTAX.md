@@ -345,7 +345,19 @@ The standard library also exposes the named `Slice<T>` type in
 [`std/slice.ag`](std/slice.ag). Indexing uses `value[index]`. Slicing uses
 `value[start:end]`; either bound may be omitted, as in `value[:]` or
 `value[2:]`. Slicing arrays, vectors, strings, and slices produces a borrowed
-slice view.
+slice view. A tuple whose elements all have one type slices like an array.
+
+Arrays and such tuples have no methods of their own. A method call on one
+uses its `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
+`for x in a` work, and the array stays unchanged. Iterating it by value
+needs a `Copy` element type, like any `Slice<T>`. A tuple with different
+element types, such as `[i64, str]`, has no methods.
+
+```silver
+[i64, i64] DIRS[4] = { [-1, 0], [1, 0], [0, -1], [0, 1] };
+for [dr, dc] in DIRS { /* ... */ }
+i32 total = values.iter().sum();
+```
 
 ### Compound & Generic Types
 
@@ -1378,7 +1390,9 @@ impl Iterator<RangeIter> for RangeIter {
 
 Every standard-library iterator implements `IntoIterator` (returning `self`),
 so `for` loops accept iterator expressions directly (such as
-`text.split_slices(" ")` or `text.split_whitespace()`). Using a type in
+`text.split_slices(" ")` or `text.split_whitespace()`). Arrays and tuples
+whose elements share one type iterate through their `Slice<T>` view (see
+"Arrays, tuples, and slices"). Using any other type in
 `for ... in` requires an `IntoIterator` implementation (whose `into_iter`
 returns its `IntoIter` associated type — either `Self` or another iterator
 type). For example, `RangeIter` can return `self`:

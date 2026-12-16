@@ -13,7 +13,7 @@ use crate::types::Type;
 /// unseen keys, so a well-formed program converges in a few rounds; hitting
 /// the cap indicates runaway recursive generic expansion (compiler bug or
 /// pathological input) and is reported instead of hanging the compiler.
-const MAX_FIXPOINT_GENERATIONS: usize = 256;
+pub(crate) const MAX_FIXPOINT_GENERATIONS: usize = 256;
 
 /// Synthetic attribute marking a generated monomorph instance (a concrete
 /// function or impl-method produced from a generic template). Codegen gives
@@ -1631,6 +1631,20 @@ fn instantiate_requests(
         .collect::<HashMap<_, _>>();
     let mut items = Vec::new();
     let mut function_rewrites = FunctionCallRewrites::default();
+    // A method request can be ordered before the function instance whose body
+    // contains the call. Replay the rewrites once every instance in this
+    // batch exists (#198).
+    struct MethodRewrite {
+        base: String,
+        method: String,
+        specialized: String,
+        args: Vec<Type>,
+        /// Two copies of one generic body share a span, so the rewrite has
+        /// to tell `echo<i32>` from `echo<i64>` by the method's bindings.
+        binding: MethodBinding,
+        span: Span,
+    }
+    let mut method_rewrites: Vec<MethodRewrite> = Vec::new();
     for request in ordered_requests {
         match request {
             MonomorphRequest::Function {
@@ -1796,13 +1810,24 @@ fn instantiate_requests(
                 // Keep template-body calls on the generic method path until
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
+                let binding = MethodBinding::new(method, mapping);
                 if !is_unresolved_template_call {
+                    method_rewrites.push(MethodRewrite {
+                        base: base.clone(),
+                        method: method.name.name.clone(),
+                        specialized: concrete_method_name.clone(),
+                        args: owner_args.clone(),
+                        binding: binding.clone(),
+                        span: *call_span,
+                    });
                     rewrite_method_calls(
                         program,
+                        &mut items,
                         &base,
                         &method.name.name,
                         &concrete_method_name,
                         &owner_args,
+                        &binding,
                         call_span,
                         &structs,
                     );
@@ -1837,6 +1862,20 @@ fn instantiate_requests(
                 });
             }
         }
+    }
+    // Instances created later in this batch were absent for the first rewrite.
+    for rewrite in &method_rewrites {
+        rewrite_method_calls(
+            program,
+            &mut items,
+            &rewrite.base,
+            &rewrite.method,
+            &rewrite.specialized,
+            &rewrite.args,
+            &rewrite.binding,
+            &rewrite.span,
+            &structs,
+        );
     }
     // One walk applies every function rewrite. Method rewrites above only
     // touch method calls, so running these after them is equivalent.
@@ -2361,58 +2400,63 @@ fn rewrite_expression_function_calls(
 
 fn rewrite_method_calls(
     program: &mut ast::Program,
+    pending: &mut [ast::Item],
     base: &str,
     method: &str,
     specialized_name: &str,
     args: &[Type],
+    binding: &MethodBinding,
     span: &Span,
     structs: &HashMap<String, ast::StructItem>,
 ) {
     let contains_call =
         |body: Span| body.file == span.file && body.start <= span.start && body.end >= span.end;
-    let matching_bodies: usize = program
-        .items
-        .iter()
-        .map(|item| match &item.kind {
-            ast::ItemKind::Function(function) => usize::from(contains_call(function.body.span)),
-            ast::ItemKind::Impl(implementation) => implementation
-                .items
-                .iter()
-                .filter(|member| {
-                    matches!(member, ast::ImplItemKind::Function(function) if contains_call(function.span))
-                })
-                .count(),
-            _ => 0,
-        })
-        .sum();
+    let count_item = |item: &ast::Item| match &item.kind {
+        ast::ItemKind::Function(function) => usize::from(contains_call(function.body.span)),
+        ast::ItemKind::Impl(implementation) => implementation
+            .items
+            .iter()
+            .filter(|member| {
+                matches!(member, ast::ImplItemKind::Function(function) if contains_call(function.span))
+            })
+            .count(),
+        _ => 0,
+    };
+    let matching_bodies: usize = program.items.iter().map(count_item).sum::<usize>()
+        + pending.iter().map(count_item).sum::<usize>();
     let rewrite = MethodCallRewrite {
         base,
         method,
         specialized_name,
         args,
+        binding,
         span,
         structs,
         unique_call_site: matching_bodies == 1,
     };
-    for item in &mut program.items {
-        match &mut item.kind {
-            ast::ItemKind::Function(func) if contains_call(func.body.span) => {
-                let mut scope = rewrite.parameter_scope(&func.parameters, None);
-                rewrite.block(&mut func.body, &mut scope);
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                let owner = Type::from_ast(&impl_item.self_type);
-                for member in &mut impl_item.items {
-                    if let ast::ImplItemKind::Function(func) = member
-                        && contains_call(func.span)
-                    {
-                        let mut scope = rewrite.parameter_scope(&func.parameters, Some(&owner));
-                        rewrite.block(&mut func.body, &mut scope);
-                    }
+    let mut apply = |item: &mut ast::Item| match &mut item.kind {
+        ast::ItemKind::Function(func) if contains_call(func.body.span) => {
+            let mut scope = rewrite.parameter_scope(&func.parameters, None);
+            rewrite.block(&mut func.body, &mut scope);
+        }
+        ast::ItemKind::Impl(impl_item) => {
+            let owner = Type::from_ast(&impl_item.self_type);
+            for member in &mut impl_item.items {
+                if let ast::ImplItemKind::Function(func) = member
+                    && contains_call(func.span)
+                {
+                    let mut scope = rewrite.parameter_scope(&func.parameters, Some(&owner));
+                    rewrite.block(&mut func.body, &mut scope);
                 }
             }
-            _ => {}
         }
+        _ => {}
+    };
+    for item in &mut program.items {
+        apply(item);
+    }
+    for item in pending {
+        apply(item);
     }
 }
 
@@ -2421,9 +2465,52 @@ struct MethodCallRewrite<'a> {
     method: &'a str,
     specialized_name: &'a str,
     args: &'a [Type],
+    binding: &'a MethodBinding,
     span: &'a Span,
     structs: &'a HashMap<String, ast::StructItem>,
     unique_call_site: bool,
+}
+
+/// What one method specialization binds its own type parameters to, and
+/// the declared parameter types (receiver excluded) those come from.
+#[derive(Clone)]
+struct MethodBinding {
+    vars: HashSet<String>,
+    /// `None` for a parameter that mentions none of `vars`.
+    params: Vec<Option<Type>>,
+    bindings: HashMap<String, Type>,
+}
+
+impl MethodBinding {
+    fn new(method: &ast::ImplFunction, mapping: &HashMap<String, Type>) -> Self {
+        let vars = method
+            .generics
+            .iter()
+            .flat_map(|generics| &generics.params)
+            .filter_map(|param| match param {
+                ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
+                ast::GenericParam::Lifetime(_) => None,
+            })
+            .collect::<HashSet<_>>();
+        let params = method
+            .parameters
+            .iter()
+            .skip(usize::from(method.method_kind != ast::MethodKind::Static))
+            .map(|param| {
+                let declared = Type::from_ast(&param.param_type);
+                type_mentions_vars(&declared, &vars).then_some(declared)
+            })
+            .collect();
+        let bindings = vars
+            .iter()
+            .filter_map(|var| Some((var.clone(), mapping.get(var)?.clone())))
+            .collect();
+        Self {
+            vars,
+            params,
+            bindings,
+        }
+    }
 }
 
 impl MethodCallRewrite<'_> {
@@ -2519,6 +2606,49 @@ impl MethodCallRewrite<'_> {
         }
     }
 
+    /// The call's arguments must bind the method's own type parameters as
+    /// this specialization does. Cloned instances share the generic body's
+    /// span, so span and owner alone would rename every copy to the first
+    /// specialization. As in the checker, the first argument that mentions
+    /// a parameter binds it; a later one may reach it by a conversion the
+    /// checker accepted (`pick(wide, narrow)` is `pick<i64>`). Parameters
+    /// without one (`f64 extra`) are the same in every specialization.
+    /// A call with no recorded types is renamed only when it is the only
+    /// body that contains the span.
+    fn arguments_match(&self, arguments: &[ast::Expression]) -> bool {
+        let binding = self.binding;
+        if binding.params.len() != arguments.len() {
+            return self.unique_call_site;
+        }
+        let mut matched = true;
+        let mut bound: HashMap<String, Type> = HashMap::default();
+        for (argument, declared) in arguments.iter().zip(binding.params.iter()) {
+            let Some(declared) = declared else {
+                continue;
+            };
+            let Some(actual) = argument.ty.get() else {
+                matched = false;
+                continue;
+            };
+            let mut found = HashMap::default();
+            if unify_call_arg(declared, &Type::from_ast(&actual), &binding.vars, &mut found) {
+                for (var, ty) in found {
+                    bound.entry(var).or_insert(ty);
+                }
+            } else if type_mentions_vars(&declared.substitute(&bound), &binding.vars) {
+                // A conversion cannot bind a parameter nothing bound yet.
+                return false;
+            }
+        }
+        let agrees = bound.iter().all(|(var, ty)| {
+            binding
+                .bindings
+                .get(var)
+                .is_some_and(|expected| expected.canonical_key() == ty.canonical_key())
+        });
+        agrees && (matched || self.unique_call_site)
+    }
+
     fn block(&self, block: &mut ast::Block, scope: &mut BareCallScope) {
         let saved = scope.clone();
         for statement in &mut block.statements {
@@ -2568,6 +2698,7 @@ impl MethodCallRewrite<'_> {
                 if expr.span == *self.span
                     && method.name == self.method
                     && self.receiver_matches(receiver, scope)
+                    && self.arguments_match(arguments)
                 {
                     method.name = self.specialized_name.to_string();
                     let static_receiver =

@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: integer literal 300 does not fit in type u8
+//
+// An integer field value in a returned brace initializer must fit its field
+// too: 300 would store 44 (#216).
+struct Byte { u8 value; }
+Byte make() { return { .value = 300 }; }
+i32 main() {
+    Byte byte = make();
+    return (i32)byte.value;
+}

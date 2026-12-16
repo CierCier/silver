@@ -446,7 +446,7 @@ LLVMOpaqueValue* mono_ensure_generic_method_call(LlvmContext* ctx, u32 receiver_
     while (receiver_entry.kind == TypeKind.Pointer || receiver_entry.kind == TypeKind.Reference) {
         receiver_entry = *ctx.types.get(receiver_entry.inner);
     }
-    bool found = mono_resolve_method_call(ctx.pool, ctx.root, ctx.types,
+    bool found = mono_resolve_method_call(ctx.pool, ctx.root, ctx.types, ctx.symbols,
         receiver_type, method, args_start, static_method, &template, &param_ids,
         &arg_ids, &failure, receiver_entry.count == 0);
     LLVMOpaqueValue* fn_val = (LLVMOpaqueValue*)0;
@@ -554,12 +554,12 @@ LLVMOpaqueValue* mono_ensure_specialized(LlvmContext* ctx, u32 receiver_type_id,
     Vec<u32> param_ids = Vec<u32>.new();
     bool ok = mono_find_method_template(ctx.root, ctx.types, base, method, receiver_depth,
                                        &arg_ids, &template, &param_ids, -1, false,
-                                       (AstPool*)0, 0, (SyntaxNode*)0);
+                                       (AstPool*)0, 0, (SyntaxNode*)0, ctx.symbols);
     if (!ok && receiver_depth > 0) {
         receiver_depth = 0;
         ok = mono_find_method_template(ctx.root, ctx.types, base, method, receiver_depth,
                                       &arg_ids, &template, &param_ids, -1, false,
-                                      (AstPool*)0, 0, (SyntaxNode*)0);
+                                      (AstPool*)0, 0, (SyntaxNode*)0, ctx.symbols);
         mangled.drop();
         mangled = mono_mangle_method(base, method, &arg_ids);
         found = LLVMGetNamedFunction(ctx.module, mangled.to_str());

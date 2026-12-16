@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: character literal '€' (code point 8364) does not fit in type u8
+//
+// A truncated char pattern would compare against 172 and pick the wrong
+// arm (#216).
+i32 main() {
+    u8 value = (u8)172;
+    return match value { '€': 10, _: 20 };
+}

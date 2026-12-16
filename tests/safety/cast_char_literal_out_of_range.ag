@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: character literal '€' (code point 8364) does not fit in type u8
+//
+// A char literal is a code point and fits an integer type only when the
+// type's range covers it: '€' would truncate to 172 in a u8 (#216).
+i32 main() {
+    u8 byte = '€';
+    return (i32)byte;
+}

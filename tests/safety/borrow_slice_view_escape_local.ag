@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A tuple lends its `Slice` view to `as_slice`, so the returned view points
+// into `t`'s stack slot, which dies when `pair_view` returns (#233).
+import std.slice;
+
+Slice<i64> pair_view() {
+    [i64, i64] t = [1, 2];
+    return t.as_slice();
+}
+
+i32 main() {
+    return (i32)pair_view().len();
+}

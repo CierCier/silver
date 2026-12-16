@@ -166,6 +166,8 @@ struct LlvmContext {
     LLVMOpaqueBuilder* builder;
     TypeTable* types;
     Interner* names;
+    /// Symbol table, so overload resolution folds literals the way typeck does (#220).
+    SymbolTable* symbols;
     AstPool* pool;
     SyntaxNode* root;
     Vec<String>* source_paths;
@@ -215,8 +217,8 @@ impl LlvmContext {
     /// Creates a context over borrowed LLVM handles and frontend tables.
     LlvmContext new(LLVMOpaqueContext* ctx, LLVMTargetDataRef* target_data,
                     LLVMOpaqueModule* module, LLVMOpaqueBuilder* builder,
-                    TypeTable* types, Interner* names, AstPool* pool, SyntaxNode* root,
-                    Vec<String>* source_paths, bool debug_mode,
+                    TypeTable* types, Interner* names, SymbolTable* symbols, AstPool* pool,
+                    SyntaxNode* root, Vec<String>* source_paths, bool debug_mode,
                     Vec<InitOwnerPlan>* init_owner_plans) {
         LlvmContext c;
         c.ctx = ctx;
@@ -228,6 +230,7 @@ impl LlvmContext {
         c.builder = builder;
         c.types = types;
         c.names = names;
+        c.symbols = symbols;
         c.pool = pool;
         c.root = root;
         c.source_paths = source_paths;

@@ -493,6 +493,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// and call/method-call return types; avoids `resolve_lvalue_ptr`, which
     /// emits IR for field/index/deref addresses.
     pub(crate) fn resolve_argument_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        if let Some(shaped) = self.resolve_argument_type_shape(expr) {
+            return Some(shaped);
+        }
+        self.recorded_expr_type(expr)
+    }
+
+    fn resolve_argument_type_shape(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call { .. }
                 if let Some(return_type) = self.overloaded_call_return_type(expr) =>
@@ -2028,7 +2035,110 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(None)
     }
 
+    /// The type the checker recorded for `expr`, when it is concrete.
+    /// Named structs are declared so a later field or method use has a layout.
+    ///
+    /// `&place` is emitted as a reference struct. The checker spells that
+    /// type as a pointer; codegen's existing paths unwrap a reference. Report
+    /// it as a reference so those paths see the value they actually built.
+    fn recorded_expr_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        let ty = expr.ty.get()?;
+        if self.has_generic_placeholder_type(&ty) {
+            return None;
+        }
+        let ty = match (expr.kind.as_ref(), ty.kind.as_ref()) {
+            (
+                ast::ExpressionKind::Reference { is_mutable, .. },
+                ast::TypeKind::Pointer(pointer),
+            ) => ast::Type {
+                kind: Box::new(ast::TypeKind::Reference(ast::ReferenceType {
+                    inner: pointer.inner.clone(),
+                    is_mutable: *is_mutable,
+                    lifetime: None,
+                })),
+                span: ty.span,
+            },
+            _ => ty,
+        };
+        self.ensure_recorded_type(&ty);
+        Some(ty)
+    }
+
+    /// The checker's integer type for `expr`, ignoring the shape walk.
+    /// That walk reports `i32` for every integer literal, which is narrower
+    /// than a value such as `4294967296` (#179).
+    pub(crate) fn recorded_integer_type(&self, expr: &ast::Expression) -> Option<ast::Type> {
+        let ty = expr.ty.get()?;
+        if self.has_generic_placeholder_type(&ty) {
+            return None;
+        }
+        match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(
+                prim @ (ast::PrimitiveType::I8
+                    | ast::PrimitiveType::I16
+                    | ast::PrimitiveType::I32
+                    | ast::PrimitiveType::I64
+                    | ast::PrimitiveType::I128
+                    | ast::PrimitiveType::U8
+                    | ast::PrimitiveType::U16
+                    | ast::PrimitiveType::U32
+                    | ast::PrimitiveType::U64
+                    | ast::PrimitiveType::U128),
+            ) => Some(ast::Type {
+                kind: Box::new(ast::TypeKind::Primitive(prim.clone())),
+                span: ty.span,
+            }),
+            _ => None,
+        }
+    }
+
+    fn ensure_recorded_type(&mut self, ty: &ast::Type) {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => {
+                let _ = self.ensure_named_struct_type(named);
+            }
+            ast::TypeKind::Reference(reference) => self.ensure_recorded_type(&reference.inner),
+            ast::TypeKind::Pointer(pointer) => self.ensure_recorded_type(&pointer.inner),
+            ast::TypeKind::Slice(slice) => self.ensure_recorded_type(&slice.element_type),
+            ast::TypeKind::Array(array) => self.ensure_recorded_type(&array.element_type),
+            ast::TypeKind::Optional(inner) => self.ensure_recorded_type(inner),
+            ast::TypeKind::Tuple(items) => {
+                for item in items {
+                    self.ensure_recorded_type(item);
+                }
+            }
+            ast::TypeKind::Function(function) => {
+                self.ensure_recorded_type(&function.return_type);
+                for parameter in &function.parameters {
+                    self.ensure_recorded_type(parameter);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The checker's type for `expr`. A missing type is an internal error:
+    /// codegen does not guess one from an LLVM value (#179).
+    pub(crate) fn require_expr_type(&mut self, expr: &ast::Expression) -> CodegenResult<ast::Type> {
+        self.resolve_receiver_type(expr).ok_or_else(|| {
+            CodegenError::with_span(
+                "internal compiler error: no resolved type for this expression",
+                expr.span,
+            )
+        })
+    }
+
     pub(crate) fn resolve_receiver_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+        if let Some(shaped) = self.resolve_receiver_type_shape(expr) {
+            return Some(shaped);
+        }
+        self.recorded_expr_type(expr)
+    }
+
+    /// Structural type, used where the backend's lowering was written against
+    /// the expression shape. The checker's recorded type fills the gaps so a
+    /// missing shape is not guessed from an LLVM value (#179).
+    fn resolve_receiver_type_shape(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Call { .. }
                 if let Some(return_type) = self.overloaded_call_return_type(expr) =>

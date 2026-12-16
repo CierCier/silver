@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: character literal '€' (code point 8364) does not fit in type u8
+//
+// Each array initializer element is range checked against the element
+// type: '€' would store 172 in a u8 slot (#216).
+i32 main() {
+    u8 bytes[2] = { 'é', '€' };
+    return (i32)bytes[1];
+}

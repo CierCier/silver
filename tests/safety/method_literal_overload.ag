@@ -1,0 +1,14 @@
+// safety: compile-pass
+//
+// A literal argument rules out a method overload whose parameter cannot
+// hold it, so `pick(300)` is `pick(u16)` even when `pick(u8)` is declared
+// first (#220).
+struct S { i32 x; }
+impl S {
+    i32 pick(&self, u8 _value) { return 1; }
+    i32 pick(&self, u16 _value) { return 2; }
+}
+i32 main() {
+    S s = { .x = 1 };
+    return s.pick(300) == 2 ? 0 : 1;
+}

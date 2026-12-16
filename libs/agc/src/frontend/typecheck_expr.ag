@@ -772,8 +772,39 @@ bool typecheck_parse_int_literal(str text, u128* out) {
 void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* types,
                              u32 expr_id, u32 expected, DiagnosticBag* diagnostics, bool* ok) {
     if (expr_id == 0) { return; }
+    // A generic body's `T` may be bound for this check only; the AST is
+    // shared by every instantiation, so only a written integer type retypes.
+    bool concrete_integer = type_is_integer(expected);
     expected = types.resolve_subst(expected);
     AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.ArrayLit) {
+        // Each element of `{ 1, 300 }` or `[1, '€']` fills its slot like a
+        // scalar initializer: a u8 slot would truncate 300 or '€' (#216).
+        // Copy the entry's fields: checking an element can grow `types`.
+        TypeEntry* target = types.get(expected);
+        TypeKind target_kind = target.kind;
+        u32 target_inner = target.inner;
+        i64 target_count = target.count;
+        u32 elements_start = expr.inner1 + 1;
+        i64 element_count = (i64)expr.aux;
+        if (target_kind != TypeKind.Array && target_kind != TypeKind.Tuple) { return; }
+        if (target_kind == TypeKind.Tuple && target_count != element_count) { return; }
+        i64 i = 0;
+        while (i < element_count) {
+            u32 element_type = target_kind == TypeKind.Array ? target_inner
+                : types.type_args.get(target_inner + (u32)i);
+            typecheck_literal_range(pool, symbols, types, pool.args.get((i64)elements_start + i),
+                                    element_type, diagnostics, ok);
+            i += 1;
+        }
+        return;
+    }
+    // A literal-only integer expression computes in the type it fills:
+    // `i64 b = 3000000 * 1000` multiplies as i64, not as the i32 its leaves
+    // default to, which would wrap before widening (#216).
+    if (concrete_integer && typecheck_is_integer_literal_tree(pool, symbols, expr_id)) {
+        typecheck_retarget_literal_tree(pool, expr_id, expected);
+    }
     bool negated = false;
     if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Minus
         && pool.get_expr(expr.inner0).kind == ExprKind.Literal) {
@@ -798,6 +829,21 @@ void typecheck_literal_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     }
     if (expr.kind != ExprKind.Literal) {
         typecheck_constant_range(pool, symbols, types, expr_id, expected, diagnostics, ok);
+        return;
+    }
+    str literal_text = symbols.names.get(expr.inner0);
+    if (typecheck_text_is_char_literal(literal_text)) {
+        // A quoted char literal is a code point, and fits an integer type only
+        // when the type's range covers it (or its negation), as in stage0:
+        // `u8 b = 'a'` is fine, `u8 b = '€'` (U+20AC) and `i8 v = -'é'`
+        // (-233) would truncate (#216).
+        u32 code = parse_char_literal(literal_text);
+        if (typecheck_constant_fits(expected, typecheck_const_int(negated, (u128)code))) {
+            return;
+        }
+        diagnostics.error(pool.get_expr(expr_id).span, char_literal_out_of_range(
+            negated, literal_text, code, types.type_name(expected)));
+        *ok = false;
         return;
     }
     if (!type_is_integer(expr.inferred_type)) { return; }
@@ -843,6 +889,18 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     }
     if (expr.kind != ExprKind.Literal) { return; }
     str text = symbols.names.get(expr.inner0);
+    if (typecheck_text_is_char_literal(text)) {
+        // A char pattern's code point (or its negation) must fit the integer
+        // scrutinee, or the truncated compare would pick the wrong arm (#216).
+        u32 code = parse_char_literal(text);
+        if (typecheck_constant_fits(scrutinee, typecheck_const_int(negated, (u128)code))) {
+            return;
+        }
+        diagnostics.error(span, char_literal_out_of_range(negated, text, code,
+                                                          types.type_name(scrutinee)));
+        *ok = false;
+        return;
+    }
     u128 magnitude = (u128)0;
     bool parsed = typecheck_parse_int_literal(text, &magnitude);
     // Char, string and float patterns are not integer text; digits that do
@@ -861,6 +919,57 @@ void typecheck_pattern_range(AstPool* pool, SymbolTable* symbols, TypeTable* typ
     if (fits) { return; }
     diagnostics.error(span, pattern_does_not_fit(negated, text, types.type_name(scrutinee)));
     *ok = false;
+}
+
+/// True when `expr_id` is built only from integer or quoted char literals
+/// with unary `-`, `+`, `~`, arithmetic operators, and `?:` branches over
+/// such values (the condition may be anything).
+bool typecheck_is_integer_literal_tree(AstPool* pool, SymbolTable* symbols, u32 expr_id) {
+    if (expr_id == 0) { return false; }
+    AstExpr* expr = pool.get_expr(expr_id);
+    if (expr.kind == ExprKind.Literal) {
+        return type_is_integer(expr.inferred_type)
+            || typecheck_text_is_char_literal(symbols.names.get(expr.inner0));
+    }
+    if (expr.kind == ExprKind.Unary) {
+        return (expr.aux == (u32)TokenKind.Minus || expr.aux == (u32)TokenKind.Plus
+                || expr.aux == (u32)TokenKind.BitwiseNot)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0);
+    }
+    if (expr.kind == ExprKind.Binary) {
+        return typecheck_is_arithmetic_operator(expr.aux)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner0)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.inner1);
+    }
+    if (expr.kind == ExprKind.Ternary) {
+        return typecheck_is_integer_literal_tree(pool, symbols, expr.inner1)
+            && typecheck_is_integer_literal_tree(pool, symbols, expr.aux);
+    }
+    return false;
+}
+
+/// Gives every node of integer literal tree `expr_id` (see
+/// typecheck_is_integer_literal_tree) the integer type `target`, so the
+/// backend computes the whole expression in the type it fills.
+void typecheck_retarget_literal_tree(AstPool* pool, u32 expr_id, u32 target) {
+    AstExpr* expr = pool.get_expr(expr_id);
+    expr.inferred_type = target;
+    if (expr.kind == ExprKind.Unary) {
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+    } else if (expr.kind == ExprKind.Binary) {
+        u32 rhs = expr.inner1;
+        typecheck_retarget_literal_tree(pool, expr.inner0, target);
+        typecheck_retarget_literal_tree(pool, rhs, target);
+    } else if (expr.kind == ExprKind.Ternary) {
+        u32 else_id = expr.aux;
+        typecheck_retarget_literal_tree(pool, expr.inner1, target);
+        typecheck_retarget_literal_tree(pool, else_id, target);
+    }
+}
+
+/// True when literal `text` is a quoted char literal (`'a'`, `'€'`).
+bool typecheck_text_is_char_literal(str text) {
+    return text != (str)0 && strlen(text) > 0 && text[0] == (u8)39;
 }
 
 /// True when `text` is decimal digits (and `_`) only, like an integer
@@ -993,6 +1102,13 @@ i64 typecheck_constant_value(AstPool* pool, SymbolTable* symbols, u32 expr_id, u
     if (expr_id == 0) { return CONST_NONE(); }
     AstExpr* expr = pool.get_expr(expr_id);
     if (expr.kind == ExprKind.Literal) {
+        // A quoted char literal folds to its code point, so `'€' + 1` and an
+        // overload choice for `pick('€')` see 8364, not an unknown (#216).
+        str literal_text = symbols.names.get(expr.inner0);
+        if (typecheck_text_is_char_literal(literal_text)) {
+            *out = typecheck_const_int(false, (u128)parse_char_literal(literal_text));
+            return CONST_VALUE();
+        }
         if (!type_is_integer(expr.inferred_type)) { return CONST_NONE(); }
         u128 magnitude = (u128)0;
         // Above u128::MAX the leaf check reports the literal itself.
@@ -1271,12 +1387,14 @@ void typecheck_constant_range(AstPool* pool, SymbolTable* symbols, TypeTable* ty
 }
 
 /// True when aggregate element `element_id` fills a slot of type `expected`
-/// with a scalar conversion. Element stores do not run user `cast` blocks.
+/// with a scalar conversion, or is a `[a, b]` literal of the tuple
+/// `expected`. Element stores do not run user `cast` blocks.
 bool typecheck_element_fits(AstPool* pool, SyntaxNode* root, TypeTable* types, u32 expected,
                             u32 element_id) {
     u32 actual = pool.get_expr(element_id).inferred_type;
     return types_match_value(types, expected, actual, expr_is_literal(pool, element_id))
-        || typecheck_scalar_conversion(root, types, actual, expected);
+        || typecheck_scalar_conversion(root, types, actual, expected)
+        || typecheck_tuple_literal_fits(pool, root, types, expected, element_id);
 }
 
 /// True when `expr_id` is a `[a, b]` literal whose elements fill the tuple
@@ -2987,11 +3105,12 @@ bool typecheck_method_has_value_receiver(SyntaxNode* root, TypeTable* types,
 }
 
 /// Returns true when an argument fits a method parameter for overload
-/// scoring.
+/// scoring. `symbols` folds literal arguments; a null table skips that
+/// filter (callers with no arguments to score).
 bool typecheck_method_argument_score(AstPool* pool, TypeTable* types,
-                                     SyntaxNode* root, u32 receiver_type,
-                                     u32 arg_id, u32 expected_type,
-                                     i64* score) {
+                                     SymbolTable* symbols, SyntaxNode* root,
+                                     u32 receiver_type, u32 arg_id,
+                                     u32 expected_type, i64* score) {
     u32 expected = types.resolve_subst(resolve_generic_member_type(
         types, root, receiver_type, expected_type));
     // Copy the entry's fields: the calls below can intern new types, which
@@ -3008,7 +3127,7 @@ bool typecheck_method_argument_score(AstPool* pool, TypeTable* types,
         while (i < expected_count) {
             u32 element_id = pool.args.get((i64)argument.inner1 + 1 + i);
             u32 element_type = types.type_args.get(expected_inner + (u32)i);
-            if (!typecheck_method_argument_score(pool, types, root, receiver_type,
+            if (!typecheck_method_argument_score(pool, types, symbols, root, receiver_type,
                                                 element_id, element_type, score)) {
                 return false;
             }
@@ -3017,6 +3136,13 @@ bool typecheck_method_argument_score(AstPool* pool, TypeTable* types,
         return true;
     }
 
+    // A literal whose value cannot fill the parameter rules this overload
+    // out, the same rule as a free function. Otherwise `s.pick(300)` keeps
+    // `pick(u8)` and reports that 300 does not fit (#220, #214).
+    if (symbols != (SymbolTable*)0
+        && !typecheck_literal_fits(pool, symbols, arg_id, expected)) {
+        return false;
+    }
     u32 actual = types.resolve_subst(argument.inferred_type);
     if (actual == TYPE_UNKNOWN || expected == TYPE_UNKNOWN) { return true; }
     if (expected == actual) {
@@ -3202,7 +3328,7 @@ String typecheck_method_symbol(TypeTable* types, str owner_name,
 /// with its return-type start and name in `out_ret_start` and `out_name`.
 /// Null when no local declaration accepts the call.
 SyntaxNode* typecheck_select_method(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                                    u32 resolved_receiver, str owner_name,
+                                    SymbolTable* symbols, u32 resolved_receiver, str owner_name,
                                     str method_name, u32 args_start, bool static_method,
                                     SyntaxNode** out_ret_start, SyntaxNode** out_name) {
     u32 arg_count = pool.args.get((i64)args_start);
@@ -3280,7 +3406,7 @@ SyntaxNode* typecheck_select_method(AstPool* pool, SyntaxNode* root, TypeTable* 
                                     ? typecheck_parameter_base_type_id(types, parameter)
                                     : typecheck_parameter_type_id(types, parameter);
                                 matches = typecheck_method_argument_score(
-                                    pool, types, root, resolved_receiver,
+                                    pool, types, symbols, root, resolved_receiver,
                                     arg_id, expected, &score);
                                 arg_index += 1;
                             }
@@ -3453,8 +3579,151 @@ u32 typecheck_bound_parameter_type(TypeTable* types, BoundMethodDecl* declaratio
     return result;
 }
 
+/// True when `name_id` is one of this method's own type parameters.
+bool typecheck_is_method_type_param(Vec<u32>* names, u32 name_id) {
+    i64 k = 0;
+    while (k < names.len()) {
+        if (names.get(k) == name_id) { return true; }
+        k += 1;
+    }
+    return false;
+}
+
+/// Binds method type parameters found inside `formal` from the matching
+/// part of `actual`. `&U`, `*U`, `Vec<U>`, and a bare `U` all bind `U`.
+/// Returns how many substitutions it pushed.
+i64 typecheck_bind_param_shape(TypeTable* types, Vec<u32>* names,
+                               u32 formal_id, u32 actual_id) {
+    u32 formal = types.resolve_subst(formal_id);
+    u32 actual = types.resolve_subst(actual_id);
+    if (formal == TYPE_UNKNOWN || actual == TYPE_UNKNOWN || actual == 0) {
+        return 0;
+    }
+    TypeKind formal_kind = types.get(formal).kind;
+    u32 formal_inner = types.get(formal).inner;
+    u32 formal_name = types.get(formal).name_id;
+    i64 formal_count = types.get(formal).count;
+    TypeKind actual_kind = types.get(actual).kind;
+    u32 actual_inner = types.get(actual).inner;
+    u32 actual_name = types.get(actual).name_id;
+    i64 actual_count = types.get(actual).count;
+    if ((formal_kind == TypeKind.Named || formal_kind == TypeKind.TypeParam)
+        && formal_count == 0
+        && typecheck_is_method_type_param(names, formal_name)) {
+        types.push_subst(formal_name, actual_id);
+        return 1;
+    }
+    if ((formal_kind == TypeKind.Pointer || formal_kind == TypeKind.Reference)
+        && (actual_kind == TypeKind.Pointer || actual_kind == TypeKind.Reference)) {
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_inner);
+    }
+    // `echo(&n)` passes a reference; `echo(n)` may pass the value that the
+    // parameter borrows. Either way the inner type binds the parameter.
+    if ((formal_kind == TypeKind.Pointer || formal_kind == TypeKind.Reference)
+        && actual_kind != TypeKind.Pointer && actual_kind != TypeKind.Reference) {
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_id);
+    }
+    if ((formal_kind == TypeKind.Array || formal_kind == TypeKind.Slice)
+        && formal_kind == actual_kind) {
+        if (formal_kind == TypeKind.Array && formal_count != actual_count) { return 0; }
+        return typecheck_bind_param_shape(types, names, formal_inner, actual_inner);
+    }
+    if (formal_kind == TypeKind.Function && actual_kind == TypeKind.Function
+        && formal_count == actual_count) {
+        i64 bound = typecheck_bind_param_shape(types, names,
+            types.type_args.get(formal_inner), types.type_args.get(actual_inner));
+        i64 i = 0;
+        while (i < formal_count) {
+            bound += typecheck_bind_param_shape(types, names,
+                types.type_args.get(formal_inner + 1 + (u32)i),
+                types.type_args.get(actual_inner + 1 + (u32)i));
+            i += 1;
+        }
+        return bound;
+    }
+    if ((formal_kind == TypeKind.Named || formal_kind == TypeKind.Tuple)
+        && formal_kind == actual_kind && formal_count == actual_count
+        && (formal_kind != TypeKind.Named || formal_name == actual_name)) {
+        i64 bound = 0;
+        i64 i = 0;
+        while (i < formal_count) {
+            bound += typecheck_bind_param_shape(types, names,
+                types.type_args.get(formal_inner + (u32)i),
+                types.type_args.get(actual_inner + (u32)i));
+            i += 1;
+        }
+        return bound;
+    }
+    return 0;
+}
+
+/// Binds a bound method's own type parameters from the call's arguments
+/// (`echo(5)` binds `U` in `U echo<U>(&self, U value)`, and `echo(&n)` binds
+/// `U` in `U echo<U>(&self, &U value)`). Returns how many substitutions it
+/// pushed; the caller pops them with the declaration's.
+i64 typecheck_bind_method_type_arguments(AstPool* pool, TypeTable* types,
+                                         BoundMethodDecl* declaration, u32 args_start,
+                                         bool static_method) {
+    SyntaxNode* open = declaration.name == (SyntaxNode*)0
+        ? (SyntaxNode*)0 : declaration.name.next_sibling;
+    if (open == (SyntaxNode*)0 || open.kind != NodeKind.Token
+        || open.token_kind != TokenKind.Less) {
+        return 0;
+    }
+    Vec<u32> names = Vec<u32>.new();
+    SyntaxNode* cursor = open.next_sibling;
+    i64 depth = 1;
+    while (cursor != (SyntaxNode*)0 && depth > 0) {
+        if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Less) {
+            depth += 1;
+        } else if (bound_closes(cursor) > 0) {
+            depth -= bound_closes(cursor);
+        } else if (depth == 1 && cursor.kind == NodeKind.Token
+                   && cursor.token_kind == TokenKind.Identifier) {
+            names.push(types.names.intern(cursor.text));
+        }
+        cursor = cursor.next_sibling;
+    }
+    // Index and other signature queries ask for the declared return type
+    // with no argument pool (`typecheck_method_return_type`). A method type
+    // parameter list is not a reason to read that pool.
+    if (pool == (AstPool*)0) {
+        names.drop();
+        return 0;
+    }
+    if (names.len() == 0 || args_start >= (u32)pool.args.len()) {
+        names.drop();
+        return 0;
+    }
+    Vec<Binding> params = Vec<Binding>.new();
+    collect_parameter_bindings(declaration.parameters, &params);
+    u32 arg_count = pool.args.get((i64)args_start);
+    i64 parameter_offset = static_method ? 0 : 1;
+    bool variadic = params.len() > 0
+        && binding_is_variadic_parameter(params.get_ptr(params.len() - 1));
+    i64 fixed_count = params.len() - (variadic ? 1 : 0);
+    i64 bound = 0;
+    i64 i = 0;
+    while (i < (i64)arg_count) {
+        i64 parameter_index = i + parameter_offset;
+        if (parameter_index < 0 || parameter_index >= params.len()) { break; }
+        Binding* parameter = params.get_ptr(parameter_index < fixed_count
+            ? parameter_index : params.len() - 1);
+        u32 expected = typecheck_parameter_type_id(types, parameter);
+        u32 arg_id = pool.args.get((i64)args_start + 1 + i);
+        u32 actual = pool.get_expr(arg_id).inferred_type;
+        bound += typecheck_bind_param_shape(types, &names, expected, actual);
+        i += 1;
+    }
+    params.drop();
+    names.drop();
+    return bound;
+}
+
 /// Checks the arguments of a method declared by a bound against its trait
 /// signature (#190): arity first, then each parameter's declared type.
+/// The method's own type parameters are bound from the arguments first, so
+/// `v.echo(5)` on `U echo<U>(&self, U value)` sees an `i32`, not `U` (#198).
 void typecheck_bound_method_arguments(AstPool* pool, TypeTable* types, SyntaxNode* root,
                                       BoundMethodDecl* declaration, u32 args_start,
                                       bool static_method, Span span,
@@ -3471,6 +3740,8 @@ void typecheck_bound_method_arguments(AstPool* pool, TypeTable* types, SyntaxNod
         params.drop();
         return;
     }
+    declaration.substituted += typecheck_bind_method_type_arguments(
+        pool, types, declaration, args_start, static_method);
     bool variadic = params.len() > 0
         && binding_is_variadic_parameter(params.get_ptr(params.len() - 1));
     i64 fixed_count = params.len() - (variadic ? 1 : 0);
@@ -3538,7 +3809,8 @@ bool typecheck_judged_methods(TypeTable* types, SyntaxNode* root, u32 owner_type
 /// cannot have: no impl declares the name, only a trait default does, or
 /// the owner declares it but no overload accepts the arguments.
 /// Unresolved receivers and argument types are not judged.
-void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* root,
+void typecheck_method_call_target(AstPool* pool, TypeTable* types, SymbolTable* symbols,
+                                  SyntaxNode* root,
                                   u32 receiver_type, str method_name, u32 args_start,
                                   bool static_method, Span span,
                                   DiagnosticBag* diagnostics, bool* ok) {
@@ -3577,10 +3849,10 @@ void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* r
     SyntaxNode* name = (SyntaxNode*)0;
     // An instance call may also pass its receiver explicitly: `r.get(&r)`.
     types.push_subst(types.names.intern("Self"), owner_type);
-    bool selected = typecheck_select_method(pool, root, types, owner_type, owner_name,
+    bool selected = typecheck_select_method(pool, root, types, symbols, owner_type, owner_name,
             method_name, args_start, static_method, &ret_start, &name) != (SyntaxNode*)0
         || (!static_method
-            && typecheck_select_method(pool, root, types, owner_type, owner_name, method_name,
+            && typecheck_select_method(pool, root, types, symbols, owner_type, owner_name, method_name,
                                        args_start, true, &ret_start, &name)
                 != (SyntaxNode*)0);
     types.pop_subst(1);
@@ -3610,7 +3882,7 @@ void typecheck_method_call_target(AstPool* pool, TypeTable* types, SyntaxNode* r
         Vec<u32> param_ids = Vec<u32>.new();
         Vec<u32> arg_ids = Vec<u32>.new();
         String failure = String.new();
-        selected = mono_resolve_generic_method(pool, root, types, receiver_type, method_name,
+        selected = mono_resolve_generic_method(pool, root, types, symbols, receiver_type, method_name,
                 args_start, static_method, &template, &param_ids, &arg_ids, &failure)
             || !typecheck_method_arguments_known(pool, args_start);
         failure.drop();
@@ -3871,7 +4143,7 @@ void typecheck_forward_requirements(TypeTable* types, SyntaxNode* root, SyntaxNo
 
 /// Returns the symbol of the method a call resolves to.
 String typecheck_method_symbol_for_call(AstPool* pool, SyntaxNode* root,
-                                        TypeTable* types, u32 receiver_type,
+                                        TypeTable* types, SymbolTable* symbols, u32 receiver_type,
                                         str method_name, u32 args_start,
                                         bool static_method) {
     u32 resolved_receiver = types.resolve_subst(receiver_type);
@@ -3889,7 +4161,7 @@ String typecheck_method_symbol_for_call(AstPool* pool, SyntaxNode* root,
     str owner_name = types.names.get(receiver.name_id);
     SyntaxNode* best_ret_start = (SyntaxNode*)0;
     SyntaxNode* best_name = (SyntaxNode*)0;
-    SyntaxNode* best_params = typecheck_select_method(pool, root, types, resolved_receiver,
+    SyntaxNode* best_params = typecheck_select_method(pool, root, types, symbols, resolved_receiver,
         owner_name, method_name, args_start, static_method, &best_ret_start, &best_name);
     if (best_params == (SyntaxNode*)0) {
         String fallback = String.from_str(owner_name);
@@ -3929,6 +4201,7 @@ ParameterMode typecheck_binding_parameter_mode(Vec<Binding>* params, i64 index) 
 /// `parameter_index` (0 is `self` for an instance call). A method with no
 /// local declaration that fits keeps the arity-based by-value answer.
 ParameterMode typecheck_selected_parameter_mode(AstPool* pool, SyntaxNode* root, TypeTable* types,
+                                                SymbolTable* symbols,
                                                 u32 receiver_type, str method_name,
                                                 i64 param_count, u32 args_start,
                                                 bool static_method, i64 parameter_index,
@@ -3956,7 +4229,7 @@ ParameterMode typecheck_selected_parameter_mode(AstPool* pool, SyntaxNode* root,
     if (receiver.kind == TypeKind.Named && args_start < (u32)pool.args.len()) {
         SyntaxNode* ret_start = (SyntaxNode*)0;
         SyntaxNode* name = (SyntaxNode*)0;
-        params_node = typecheck_select_method(pool, root, types, resolved_receiver,
+        params_node = typecheck_select_method(pool, root, types, symbols, resolved_receiver,
             types.names.get(receiver.name_id), method_name, args_start, static_method,
             &ret_start, &name);
     }
@@ -3980,10 +4253,11 @@ ParameterMode typecheck_selected_parameter_mode(AstPool* pool, SyntaxNode* root,
 
 /// Returns the return type of the method a call resolves to.
 u32 typecheck_method_return_type_for_call(AstPool* pool, SyntaxNode* root,
-                                          TypeTable* types, u32 receiver_type,
+                                          TypeTable* types, SymbolTable* symbols,
+                                          u32 receiver_type,
                                           str method_name, i64 param_count,
                                           u32 args_start, bool static_method) {
-    u32 generic_result = typecheck_generic_method_type(pool, root, types,
+    u32 generic_result = typecheck_generic_method_type(pool, root, types, symbols,
         receiver_type, method_name, args_start, static_method, -1);
     if (generic_result != TYPE_UNKNOWN) { return generic_result; }
     u32 bound_owner = typecheck_bound_method_param(types, receiver_type);
@@ -3994,9 +4268,12 @@ u32 typecheck_method_return_type_for_call(AstPool* pool, SyntaxNode* root,
                                       &declaration)) {
             return TYPE_UNKNOWN;
         }
+        i64 extra = typecheck_bind_method_type_arguments(pool, types, &declaration,
+                                                         args_start, static_method);
         u32 result = typecheck_declared_return_type(types, declaration.start,
                                                     declaration.name);
-        types.pop_subst(declaration.substituted);
+        result = types.resolve_subst(result);
+        types.pop_subst(declaration.substituted + extra);
         return result;
     }
     u32 resolved_receiver = types.resolve_subst(receiver_type);
@@ -4015,18 +4292,18 @@ u32 typecheck_method_return_type_for_call(AstPool* pool, SyntaxNode* root,
     }
     str owner_name = types.names.get(receiver.name_id);
     i64 best_score = -1;
-    u32 best_return_type = typecheck_method_return_type_at_depth(pool, root, types,
+    u32 best_return_type = typecheck_method_return_type_at_depth(pool, root, types, symbols,
         receiver_type, resolved_receiver, owner_name, receiver_depth, method_name,
         param_count, args_start, static_method, false, &best_score);
     if (best_return_type == TYPE_UNKNOWN && receiver_depth > 0) {
-        return typecheck_method_return_type_for_call(pool, root, types, resolved_receiver,
+        return typecheck_method_return_type_for_call(pool, root, types, symbols, resolved_receiver,
             method_name, param_count, args_start, static_method);
     }
     if (receiver_depth > 0) {
         // Through a pointer receiver, a value impl's overload that fits the
         // arguments better is the one monomorphization calls.
         i64 value_score = -1;
-        u32 value_return_type = typecheck_method_return_type_at_depth(pool, root, types,
+        u32 value_return_type = typecheck_method_return_type_at_depth(pool, root, types, symbols,
             resolved_receiver, resolved_receiver, owner_name, 0, method_name,
             param_count, args_start, static_method, true, &value_score);
         if (value_return_type != TYPE_UNKNOWN && value_score > best_score) {
@@ -4075,14 +4352,14 @@ bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
     if (typecheck_method_has_value_receiver(root, types, scrutinee, "__eq", 2)) {
         return false;
     }
-    u32 result = typecheck_method_return_type_for_call(pool, root, types, scrutinee,
+    u32 result = typecheck_method_return_type_for_call(pool, root, types, (SymbolTable*)0, scrutinee,
         "__eq", 2, args_start, false);
-    u32 parameter = typecheck_method_parameter_type_for_call(pool, root, types, scrutinee,
+    u32 parameter = typecheck_method_parameter_type_for_call(pool, root, types, (SymbolTable*)0, scrutinee,
         "__eq", 2, args_start, false, 1, (bool*)0);
     if (result != TYPE_BOOL || types.resolve_subst(parameter) != TYPE_STR) {
         return false;
     }
-    typecheck_method_call_target(pool, types, root, scrutinee, "__eq", args_start, false,
+    typecheck_method_call_target(pool, types, (SymbolTable*)0, root, scrutinee, "__eq", args_start, false,
                                  span, diagnostics, ok);
     return true;
 }
@@ -4092,7 +4369,8 @@ bool typecheck_match_str_eq(AstPool* pool, SyntaxNode* root, TypeTable* types,
 /// With `check_args`, impls whose target type arguments do not fit the
 /// receiver's are skipped.
 u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
-                                          TypeTable* types, u32 receiver_type,
+                                          TypeTable* types, SymbolTable* symbols,
+                                          u32 receiver_type,
                                           u32 resolved_receiver, str owner_name,
                                           u32 receiver_depth, str method_name,
                                           i64 param_count, u32 args_start,
@@ -4176,7 +4454,7 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
                                     : typecheck_parameter_type_id(types, parameter);
                                 expected = types.resolve_subst(expected);
                                 if (!typecheck_method_argument_score(
-                                        pool, types, root, resolved_receiver, arg_id,
+                                        pool, types, symbols, root, resolved_receiver, arg_id,
                                         expected, &score)) {
                                     matches_arguments = false;
                                 }
@@ -4232,19 +4510,20 @@ u32 typecheck_method_return_type_at_depth(AstPool* pool, SyntaxNode* root,
 u32 typecheck_method_return_type(SyntaxNode* root, TypeTable* types,
                                  u32 receiver_type, str method_name,
                                  i64 param_count) {
-    return typecheck_method_return_type_for_call((AstPool*)0, root, types,
+    return typecheck_method_return_type_for_call((AstPool*)0, root, types, (SymbolTable*)0,
         receiver_type, method_name, param_count, 0, false);
 }
 
 /// Returns the expected type of argument `index` of a method call.
 u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
-                                             TypeTable* types, u32 receiver_type,
+                                             TypeTable* types, SymbolTable* symbols,
+                                             u32 receiver_type,
                                              str method_name, i64 param_count,
                                              u32 args_start, bool static_method,
                                              i64 parameter_index,
                                              bool* out_variadic) {
     if (out_variadic != (bool*)0) { *out_variadic = false; }
-    u32 generic_result = typecheck_generic_method_type(pool, root, types,
+    u32 generic_result = typecheck_generic_method_type(pool, root, types, symbols,
         receiver_type, method_name, args_start, static_method, parameter_index);
     if (generic_result != TYPE_UNKNOWN) { return generic_result; }
     u32 bound_owner = typecheck_bound_method_param(types, receiver_type);
@@ -4255,9 +4534,12 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
                                       &declaration)) {
             return TYPE_UNKNOWN;
         }
+        i64 extra = typecheck_bind_method_type_arguments(pool, types, &declaration,
+                                                         args_start, static_method);
         u32 result = typecheck_bound_parameter_type(types, &declaration, parameter_index,
                                                     out_variadic);
-        types.pop_subst(declaration.substituted);
+        result = types.resolve_subst(result);
+        types.pop_subst(declaration.substituted + extra);
         return result;
     }
     u32 resolved_receiver = types.resolve_subst(receiver_type);
@@ -4370,7 +4652,7 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
                                         ? typecheck_parameter_base_type_id(types, arg_parameter)
                                         : typecheck_parameter_type_id(types, arg_parameter);
                                     if (!typecheck_method_argument_score(
-                                            pool, types, root, resolved_receiver,
+                                            pool, types, symbols, root, resolved_receiver,
                                             arg_id, expected, &score)) {
                                         matches_arguments = false;
                                     }
@@ -4405,15 +4687,15 @@ u32 typecheck_method_parameter_type_for_call(AstPool* pool, SyntaxNode* root,
 
 /// Returns the return type of a generic method call after inference.
 u32 typecheck_generic_method_type(AstPool* pool, SyntaxNode* root, TypeTable* types,
-                                  u32 receiver_type, str method_name, u32 args_start,
-                                  bool static_method, i64 parameter_index) {
+                                  SymbolTable* symbols, u32 receiver_type, str method_name,
+                                  u32 args_start, bool static_method, i64 parameter_index) {
     if (pool == (AstPool*)0) { return TYPE_UNKNOWN; }
     MonoMethodTemplate template;
     Vec<u32> param_ids = Vec<u32>.new();
     Vec<u32> arg_ids = Vec<u32>.new();
     String failure = String.new();
     u32 result = TYPE_UNKNOWN;
-    if (mono_resolve_generic_method(pool, root, types, receiver_type, method_name,
+    if (mono_resolve_generic_method(pool, root, types, symbols, receiver_type, method_name,
             args_start, static_method, &template, &param_ids, &arg_ids, &failure)
         && failure.len() == 0) {
         mono_push_method_bindings(types, &param_ids, &arg_ids);
@@ -4456,20 +4738,9 @@ u32 typecheck_slice_result_type(TypeTable* types, SyntaxNode* root, u32 target_t
         target_type = target.inner;
         target = types.get(types.resolve_subst(target_type));
     }
-    if (target.kind == TypeKind.Array) {
-        Vec<u32> args = Vec<u32>.new();
-        args.push(types.resolve_subst(target.inner));
-        u32 result = types.get_named_args("Slice", &args);
-        args.drop();
-        return result;
-    }
-    if (target.kind == TypeKind.Str) {
-        Vec<u32> args = Vec<u32>.new();
-        args.push(TYPE_U8);
-        u32 result = types.get_named_args("Slice", &args);
-        args.drop();
-        return result;
-    }
+    u32 element = types.sequence_element(target_type);
+    if (element != TYPE_UNKNOWN) { return types.slice_of(element); }
+    if (target.kind == TypeKind.Str) { return types.slice_of(TYPE_U8); }
     return typecheck_method_return_type(root, types, target_type, "__slice_get", 3);
 }
 
@@ -4591,6 +4862,100 @@ void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
         i += 1;
     }
     pool.auto_derefs.clear();
+}
+
+/// Returns true when place `expr_id` is, or lies inside, a field of a
+/// packed struct, so its elements may be unaligned. A step through a pointer
+/// or reference leaves the enclosing struct's storage, so the walk stops
+/// there.
+bool typecheck_place_in_packed(AstPool* pool, TypeTable* types, u32 expr_id) {
+    AstExpr expr = *pool.get_expr(expr_id);
+    if (expr.kind != ExprKind.Index && expr.kind != ExprKind.Field) { return false; }
+    u32 base = pool.get_expr(expr.inner0).inferred_type;
+    if (base == TYPE_UNKNOWN) { return false; }
+    base = types.resolve_subst(base);
+    TypeEntry entry = *types.get(base);
+    bool indirect = false;
+    while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
+        indirect = true;
+        base = types.resolve_subst(entry.inner);
+        entry = *types.get(base);
+    }
+    if (expr.kind == ExprKind.Field && entry.kind == TypeKind.Named
+        && types.struct_is_packed(types.type_name(base))) {
+        return true;
+    }
+    return !indirect && typecheck_place_in_packed(pool, types, expr.inner0);
+}
+
+/// The receiver type a method call on `receiver_id` dispatches on. An array
+/// or homogeneous tuple place has no methods of its own: it lends a
+/// `Slice<T>` view, so the call resolves on `Slice<T>` and the receiver is
+/// recorded to be rewritten as `receiver[:]` after its statement. Pointers
+/// and references to arrays keep their type. Reports a call on a mixed
+/// tuple or on an array or tuple temporary, which have no methods.
+u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_id,
+                                  u32 receiver_type, str method_name, Span span,
+                                  DiagnosticBag* diagnostics, bool* ok) {
+    if (receiver_type == TYPE_UNKNOWN) { return receiver_type; }
+    TypeKind receiver_kind = types.get(types.resolve_subst(receiver_type)).kind;
+    if (receiver_kind != TypeKind.Array && receiver_kind != TypeKind.Tuple) { return receiver_type; }
+    u32 element = types.sequence_element(receiver_type);
+    // Slicing needs an address. A temporary such as a literal has none, and
+    // neither has the value an operator index (`rows[0]` of a `Vec`) returns.
+    AstExpr* receiver = pool.get_expr(receiver_id);
+    ExprKind kind = receiver.kind;
+    bool place = kind == ExprKind.Var || kind == ExprKind.Field
+        || (kind == ExprKind.Unary && receiver.aux == (u32)TokenKind.Star);
+    if (kind == ExprKind.Index) {
+        u32 base_type = pool.get_expr(receiver.inner0).inferred_type;
+        place = base_type != TYPE_UNKNOWN
+            && types.get(types.resolve_subst(base_type)).kind != TypeKind.Named;
+    }
+    if (element == TYPE_UNKNOWN || !place) {
+        diagnostics.error(span, sequence_method_needs_view(method_name,
+            types.type_name(receiver_type), element == TYPE_UNKNOWN));
+        *ok = false;
+        return receiver_type;
+    }
+    // `Slice` methods load elements with their natural alignment, which a
+    // packed struct does not keep.
+    if (typecheck_place_in_packed(pool, types, receiver_id)) {
+        diagnostics.error(span, sequence_method_packed_field(method_name,
+            types.type_name(receiver_type)));
+        *ok = false;
+        return receiver_type;
+    }
+    pool.slice_views.push(receiver_id);
+    return types.slice_of(element);
+}
+
+/// Rewrites each receiver that `typecheck_slice_view_receiver` recorded as
+/// `receiver[:]`, moving the receiver to a new slot. Runs between
+/// statements, like `typecheck_apply_auto_derefs`.
+void typecheck_apply_slice_views(AstPool* pool, TypeTable* types) {
+    i64 i = 0;
+    while (i < pool.slice_views.len()) {
+        u32 receiver_id = pool.slice_views.get(i);
+        u32 element = types.sequence_element(pool.get_expr(receiver_id).inferred_type);
+        if (pool.get_expr(receiver_id).kind != ExprKind.Slice && element != TYPE_UNKNOWN) {
+            AstExpr moved = *pool.get_expr(receiver_id);
+            pool.exprs.push(move moved);
+            u32 moved_id = (u32)(pool.exprs.len() - 1);
+            u32 view_type = types.slice_of(element);
+            AstExpr* slot = pool.get_expr(receiver_id);
+            slot.kind = ExprKind.Slice;
+            slot.inner0 = moved_id;
+            slot.inner1 = 0;
+            slot.aux = 0;
+            slot.inferred_type = view_type;
+            slot.generic_args_start = 0;
+            slot.generic_args_count = 0;
+            slot.resolved_callee_id = 0;
+        }
+        i += 1;
+    }
+    pool.slice_views.clear();
 }
 
 /// True when `type_id` is a reference or a pointer.
@@ -5556,6 +5921,13 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 function_names.drop();
             }
         }
+        // A C function declared in source has no function type in the symbol
+        // table. Its result is the declaration's return type, so a use of the
+        // call is checked like any other call (#219).
+        if (direct_c_call && inferred == TYPE_UNKNOWN && callee.kind == ExprKind.Var) {
+            inferred = item_c_extern_function_return_type_id(
+                types, root, symbols.names.get(callee.aux));
+        }
     } else if (expr.kind == ExprKind.Field) {
         AstExpr* rx = pool.get_expr(expr.inner0);
         str rx_var_name = (str)0;
@@ -5618,6 +5990,8 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             receiver_type = typecheck_place_type(pool, types, symbols, root, env, expr.inner0);
         }
         str method_name = symbols.names.get(expr.aux);
+        receiver_type = typecheck_slice_view_receiver(pool, types, expr.inner0, receiver_type,
+                                                      method_name, expr.span, diagnostics, ok);
         u32 arg_count = expr.inner1 < (u32)pool.args.len() ? pool.args.get((i64)expr.inner1) : 0;
         // `Task<T>` is builtin; `started()` is its only method.
         TypeEntry* receiver_entry = types.get(types.resolve_subst(receiver_type));
@@ -5664,14 +6038,14 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             infer_index += 1;
         }
         if (!variant_constructor) {
-            typecheck_method_call_target(pool, types, root, receiver_type, method_name,
+            typecheck_method_call_target(pool, types, symbols, root, receiver_type, method_name,
                 expr.inner1, static_method, expr.span, diagnostics, ok);
         }
         // The argument types select the overload, and with it whether the
         // call takes `self` by value.
         if (!static_method) {
             ParameterMode receiver_mode = strcmp(method_name, "drop") == 0 ? ParameterMode.Value
-                : typecheck_selected_parameter_mode(pool, root, types, receiver_type,
+                : typecheck_selected_parameter_mode(pool, root, types, symbols, receiver_type,
                     method_name, total_param_count, expr.inner1, false, 0, receiver_type);
             if (receiver_mode == ParameterMode.Value && receiver.kind != ExprKind.Move) {
                 typecheck_reject_partial_drop_move(pool, types, symbols, root, env,
@@ -5686,7 +6060,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 u32 arg_id = pool.args.get((i64)expr.inner1 + 1 + arg_index);
                 i64 parameter_index = arg_index + (static_method ? 0 : 1);
                 u32 expected_arg_type = typecheck_method_parameter_type_for_call(
-                    pool, root, types, receiver_type, method_name, total_param_count,
+                    pool, root, types, symbols, receiver_type, method_name, total_param_count,
                     expr.inner1, static_method, parameter_index, (bool*)0);
                 u32 arg_type = typecheck_adopt_literal_target(pool, types, symbols, root,
                     arg_id, pool.get_expr(arg_id).inferred_type, expected_arg_type, diagnostics, ok);
@@ -5724,7 +6098,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     }
                 }
                 ParameterMode arg_mode = variant_constructor ? ParameterMode.Value
-                    : typecheck_selected_parameter_mode(pool, root, types, receiver_type,
+                    : typecheck_selected_parameter_mode(pool, root, types, symbols, receiver_type,
                           method_name, total_param_count, expr.inner1, static_method,
                           parameter_index, arg_type);
                 AstExpr* payload = pool.get_expr(arg_id);
@@ -5766,7 +6140,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             known_index += 1;
         }
         if (generic_args_known
-            && mono_resolve_generic_method(pool, root, types, receiver_type, method_name,
+            && mono_resolve_generic_method(pool, root, types, symbols, receiver_type, method_name,
                 expr.inner1, static_method, &generic_template, &generic_params,
                 &generic_args, &generic_failure) && generic_failure.len() > 0) {
             // A receiver chain can be checked more than once; report a
@@ -5779,7 +6153,7 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         generic_failure.drop();
         generic_params.drop();
         generic_args.drop();
-        inferred = typecheck_method_return_type_for_call(pool, root, types,
+        inferred = typecheck_method_return_type_for_call(pool, root, types, symbols,
             receiver_type, method_name, total_param_count, expr.inner1,
             static_method);
         if (receiver.kind != ExprKind.Var) {
@@ -6130,6 +6504,10 @@ void typecheck_brace_initializer_fields(AstPool* pool, TypeTable* types, SymbolT
                 resolve_generic_member_type(types, root, target, field_type));
             u32 value_type = typecheck_adopt_literal_target(pool, types, symbols, root, val_id,
                 pool.get_expr(val_id).inferred_type, field_type, diagnostics, ok);
+            // A literal field value must fit its field, as a local's
+            // initializer must: `{ .value = 8364 }` or `{ .value = '€' }`
+            // for a u8 field would truncate (#216).
+            typecheck_literal_range(pool, symbols, types, val_id, field_type, diagnostics, ok);
             if (value_type != TYPE_UNKNOWN
                 && !typecheck_type_is_unresolved(types, field_type, 0)
                 && !types_match_value(types, field_type, value_type,
@@ -6209,6 +6587,9 @@ void typecheck_statement(AstPool* pool, TypeTable* types, SymbolTable* symbols,
     pool.statement_depth -= 1;
     if (pool.statement_depth == 0 && pool.auto_derefs.len() > 0) {
         typecheck_apply_auto_derefs(pool, types);
+    }
+    if (pool.statement_depth == 0 && pool.slice_views.len() > 0) {
+        typecheck_apply_slice_views(pool, types);
     }
 }
 
@@ -6437,6 +6818,18 @@ void typecheck_statement_checked(AstPool* pool, TypeTable* types, SymbolTable* s
         }
     } else if (stmt.kind == StmtKind.Expr) {
         infer_expr(pool, types, symbols, root, env, stmt.inner0, diagnostics, ok);
+    } else if (stmt.kind == StmtKind.ResetLocal) {
+        // `for x in v` resets `v` because `into_iter(self)` consumed it. An
+        // array or tuple only lends a `Slice` view, so it stays as it was.
+        u32 iterable_type = env.lookup(stmt.aux);
+        if (iterable_type == TYPE_UNKNOWN) {
+            iterable_type = symbols.get_type(symbols.names.get(stmt.aux));
+        }
+        if (types.sequence_element(iterable_type) != TYPE_UNKNOWN) {
+            stmt.kind = StmtKind.Block;
+            stmt.inner0 = 0;
+            stmt.aux = 0;
+        }
     } else if (stmt.kind == StmtKind.If) {
         infer_expr(pool, types, symbols, root, env, stmt.inner0, diagnostics, ok);
         if (stmt.inner1 != 0) {
@@ -6514,6 +6907,17 @@ bool typecheck_str_contains(str message, str marker) {
 /// Returns true for a method whose impl bound the concrete receiver misses.
 bool typecheck_is_method_bound_error(str message) {
     return message[0] == '\'' && typecheck_str_contains(message, "' is not available on '");
+}
+
+/// Returns true for a sequence_method_needs_view or
+/// sequence_method_packed_field message: a generic body that calls a
+/// method on an array or tuple that lends no `Slice` view is wrong once its
+/// type parameters make it one.
+bool typecheck_is_sequence_view_error(str message) {
+    return typecheck_str_starts_with(message, "unknown method '")
+        && (typecheck_str_contains(message, " lends no Slice view")
+            || typecheck_str_contains(message, "so its Slice view has storage to borrow")
+            || typecheck_str_contains(message, "share one type has Slice methods"));
 }
 
 /// Returns true for a shared_value_outside_lock or lock_needs_shared
@@ -6908,6 +7312,7 @@ void typecheck_generic_call_drop_ownership(
                 || typecheck_is_shared_value_error(diagnostic.message.to_str())
                 || typecheck_str_contains(diagnostic.message.to_str(), "' out of its lock block: ")
                 || typecheck_is_method_bound_error(diagnostic.message.to_str())
+                || typecheck_is_sequence_view_error(diagnostic.message.to_str())
                 || typecheck_str_starts_with(diagnostic.message.to_str(), "pointer argument type mismatch:")
                 || typecheck_str_contains(diagnostic.message.to_str(),
                                           " once type parameters are known: "))

@@ -252,6 +252,13 @@ pub fn local_bindings_need_type_annotation() -> &'static str {
     "local bindings must include a type annotation"
 }
 
+pub fn generic_requests_did_not_converge(generations: usize) -> String {
+    format!(
+        "generic instantiation did not converge after {generations} rounds; \
+         a generic call keeps requesting a deeper type"
+    )
+}
+
 pub fn inferred_let_needs_initializer() -> &'static str {
     "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'"
 }

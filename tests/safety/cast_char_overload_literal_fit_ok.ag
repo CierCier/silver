@@ -1,0 +1,14 @@
+// safety: compile-pass
+//
+// A char literal argument rules out an overload whose parameter cannot hold
+// its code point, so `pick('€')` (8364) takes `pick(u16)` instead of being
+// ambiguous, and a negated char literal fits a signed type that holds it
+// (#216).
+i32 pick(u8 _value) { return 1; }
+i32 pick(u16 _value) { return 2; }
+i32 main() {
+    i16 negated = -'é';
+    u8 folded = 'é' - 200;
+    if (negated != -233 || folded != 33) { return 1; }
+    return pick('€') == 2 ? 0 : 1;
+}
