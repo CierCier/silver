@@ -377,6 +377,9 @@ struct ViewFlow {
     /// Name ids of the unit's `const` globals; see `const_global_root`.
     Vec<u32> const_globals;
     bool const_globals_ready;
+    /// The roots of each evaluated call's result, as `expr << 32 | root`, so
+    /// a later place through the result (`v.as_slice()[0] = 1`) finds them.
+    Vec<u64> call_roots;
     bool failed;
 }
 
@@ -403,6 +406,7 @@ impl ViewFlow {
         flow.reported = Vec<Span>.new();
         flow.const_globals = Vec<u32>.new();
         flow.const_globals_ready = false;
+        flow.call_roots = Vec<u64>.new();
         flow.failed = false;
         return move flow;
     }
@@ -852,7 +856,21 @@ impl ViewFlow {
             if (self.owns_storage(self.pool.get_expr(expr.inner0).inferred_type)) {
                 self.view_of_place(state, expr.inner0, false, out);
             }
+            TypeEntry target = self.entry_of(expr.inner0);
+            if (target.kind == TypeKind.Reference && !target.is_mut) {
+                self.add_unique(out, VIEW_READONLY);
+            }
             self.value_roots(state, expr.inner0, out);
+            return;
+        }
+        // A call's result: the roots `eval` recorded for it.
+        if (expr.kind == ExprKind.MethodCall || expr.kind == ExprKind.Call) {
+            i64 i = 0;
+            while (i < self.call_roots.len()) {
+                u64 pair = self.call_roots.get(i);
+                if ((u32)(pair >> 32) == id) { self.add_unique(out, (u32)pair); }
+                i += 1;
+            }
         }
     }
 
@@ -976,7 +994,10 @@ impl ViewFlow {
             return;
         }
         if (expr.kind == ExprKind.MethodCall) {
-            self.eval_method_call(state, expr, carries, out);
+            Vec<u32> result = Vec<u32>.new();
+            self.eval_method_call(state, expr, carries, &result);
+            self.record_call_roots(id, &result, out);
+            result.drop();
             return;
         }
         if (expr.kind == ExprKind.Call) {
@@ -990,7 +1011,10 @@ impl ViewFlow {
             }
             callee.drop();
             i64 mask = carries ? self.call_source_mask(expr) : BORROW_ANY_SOURCE;
-            self.eval_call_args(state, (i64)expr.inner1, (i64)expr.aux, carries, mask, out);
+            Vec<u32> result = Vec<u32>.new();
+            self.eval_call_args(state, (i64)expr.inner1, (i64)expr.aux, carries, mask, &result);
+            self.record_call_roots(id, &result, out);
+            result.drop();
             return;
         }
         if (expr.kind == ExprKind.Ternary) {
@@ -1153,6 +1177,14 @@ impl ViewFlow {
                        self.symbols.names.get(expr.aux), expr.inner1)) {
                 self.view_of_place(state, receiver, false, out);
             }
+            // Through a shared reference the view is read-only too.
+            TypeEntry receiver_entry = self.entry_of(receiver);
+            if (receiver_entry.kind == TypeKind.Reference && !receiver_entry.is_mut
+                && self.owns_storage(receiver_entry.inner)
+                && self.method_views_receiver(receiver_entry.inner,
+                       self.symbols.names.get(expr.aux), expr.inner1)) {
+                self.add_unique(out, VIEW_READONLY);
+            }
             i64 i = 0;
             while (i < receiver_roots.len()) { self.add_unique(out, receiver_roots.get(i)); i += 1; }
             i = 0;
@@ -1161,6 +1193,24 @@ impl ViewFlow {
         if (receiver_consumed) { self.kill(state, receiver); }
         receiver_roots.drop();
         argument_roots.drop();
+    }
+
+    /// Appends call `id`'s result roots to `out` and records them for
+    /// `value_roots`.
+    void record_call_roots(ViewFlow* self, u32 id, Vec<u32>* result, Vec<u32>* out) {
+        i64 i = 0;
+        while (i < result.len()) {
+            u64 pair = ((u64)id << 32) | (u64)result.get(i);
+            bool known = false;
+            i64 k = 0;
+            while (k < self.call_roots.len()) {
+                if (self.call_roots.get(k) == pair) { known = true; }
+                k += 1;
+            }
+            if (!known) { self.call_roots.push(pair); }
+            self.add_unique(out, result.get(i));
+            i += 1;
+        }
     }
 
     /// Evaluates a call's arguments. An argument that passes mutable access
