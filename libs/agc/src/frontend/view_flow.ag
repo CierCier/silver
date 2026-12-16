@@ -424,9 +424,32 @@ impl ViewFlow {
             if (self.plain.get(i) == resolved) { return false; }
             i += 1;
         }
-        bool holds = type_holds_borrow(self.types, self.root, resolved, 0, true);
+        bool holds = type_holds_borrow(self.types, self.root, resolved, 0, true)
+            || self.unsettled_generic(resolved);
         if (holds) { self.carrying.push(resolved); } else { self.plain.push(resolved); }
         return holds;
+    }
+
+    /// Whether `type_id` names a generic struct or enum without its type
+    /// arguments, as a bare variant constructor (`Optional.Some(a[:])`) is
+    /// typed. Its payload is unknown, so it may hold a view.
+    bool unsettled_generic(ViewFlow* self, u32 type_id) {
+        TypeEntry entry = *self.types.get(type_id);
+        if (entry.kind != TypeKind.Named || entry.count != 0) { return false; }
+        str name = self.types.names.get(entry.name_id);
+        SyntaxNode* item = find_enum_item(self.root, name);
+        if (item == (SyntaxNode*)0) { item = find_item_by_name(self.root, NodeKind.Struct, name); }
+        SyntaxNode* child = item == (SyntaxNode*)0 ? (SyntaxNode*)0 : item.first_child;
+        while (child != (SyntaxNode*)0 && child.kind != NodeKind.Block) {
+            if (child.kind == NodeKind.Token && strcmp(child.text, name) == 0
+                && child.next_sibling != (SyntaxNode*)0
+                && child.next_sibling.kind == NodeKind.Token
+                && child.next_sibling.token_kind == TokenKind.Less) {
+                return true;
+            }
+            child = child.next_sibling;
+        }
+        return false;
     }
 
     /// Whether a value of `type_id` can hold a `Slice` view, not only plain
@@ -436,7 +459,8 @@ impl ViewFlow {
     /// reports for every view.
     bool holds_slice(ViewFlow* self, u32 type_id) {
         return self.carries(type_id)
-            && type_holds_borrow_in(self.types, self.root, type_id, 0, true, false, false);
+            && (type_holds_borrow_in(self.types, self.root, type_id, 0, true, false, false)
+                || self.unsettled_generic(self.types.resolve_subst(type_id)));
     }
 
     TypeEntry entry_of(ViewFlow* self, u32 id) {
