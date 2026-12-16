@@ -4994,9 +4994,9 @@ bool typecheck_place_in_packed(AstPool* pool, TypeTable* types, u32 expr_id) {
 /// recorded to be rewritten as `receiver[:]` after its statement, or as
 /// `(*receiver)[:]` through a pointer or reference. Reports a call on a mixed
 /// tuple or on an array or tuple temporary, which have no methods.
-u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_id,
-                                  u32 receiver_type, str method_name, Span span,
-                                  DiagnosticBag* diagnostics, bool* ok) {
+u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, SyntaxNode* root,
+                                  u32 receiver_id, u32 receiver_type, str method_name,
+                                  Span span, DiagnosticBag* diagnostics, bool* ok) {
     if (receiver_type == TYPE_UNKNOWN) { return receiver_type; }
     // Through a pointer or reference the pointee is the place; the receiver
     // becomes `(*receiver)[:]`.
@@ -5007,6 +5007,9 @@ u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_
             diagnostics.error(span, sequence_method_needs_view(method_name,
                 types.type_name(pointee), true));
             *ok = false;
+            return receiver_type;
+        }
+        if (!typecheck_slice_declared(root, types, pointee, method_name, span, diagnostics, ok)) {
             return receiver_type;
         }
         pool.slice_views.push(receiver_id);
@@ -5040,8 +5043,28 @@ u32 typecheck_slice_view_receiver(AstPool* pool, TypeTable* types, u32 receiver_
         *ok = false;
         return receiver_type;
     }
+    if (!typecheck_slice_declared(root, types, receiver_type, method_name, span,
+                                  diagnostics, ok)) {
+        return receiver_type;
+    }
     pool.slice_views.push(receiver_id);
     return types.slice_of(element);
+}
+
+/// Returns true when the unit declares `Slice`, which a method call on
+/// array or tuple `sequence_type` resolves on; reports the missing import
+/// otherwise, since the call would reach the backend unresolved.
+bool typecheck_slice_declared(SyntaxNode* root, TypeTable* types, u32 sequence_type,
+                              str method_name, Span span, DiagnosticBag* diagnostics,
+                              bool* ok) {
+    if (root == (SyntaxNode*)0
+        || find_item_by_name(root, NodeKind.Struct, "Slice") != (SyntaxNode*)0) {
+        return true;
+    }
+    diagnostics.error(span, sequence_method_needs_slice_import(method_name,
+        types.type_name(sequence_type)));
+    *ok = false;
+    return false;
 }
 
 /// Rewrites each receiver that `typecheck_slice_view_receiver` recorded as
@@ -6119,8 +6142,9 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
             receiver_type = typecheck_place_type(pool, types, symbols, root, env, expr.inner0);
         }
         str method_name = symbols.names.get(expr.aux);
-        receiver_type = typecheck_slice_view_receiver(pool, types, expr.inner0, receiver_type,
-                                                      method_name, expr.span, diagnostics, ok);
+        receiver_type = typecheck_slice_view_receiver(pool, types, root, expr.inner0,
+                                                      receiver_type, method_name, expr.span,
+                                                      diagnostics, ok);
         u32 arg_count = expr.inner1 < (u32)pool.args.len() ? pool.args.get((i64)expr.inner1) : 0;
         // `Task<T>` is builtin; `started()` is its only method.
         TypeEntry* receiver_entry = types.get(types.resolve_subst(receiver_type));

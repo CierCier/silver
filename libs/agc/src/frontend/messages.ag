@@ -852,6 +852,17 @@ String unknown_task_method(str method) {
     return @format("Task has no method '{}'; its only method is started()", method);
 }
 
+/// Diagnostic text for a method call or `for` loop on an array or tuple in
+/// a unit that does not import `std.slice`, which declares the `Slice` view
+/// the call resolves on. Returns an owned string.
+String sequence_method_needs_slice_import(str method, str type_name) {
+    // `for x in a` lowers to `a.into_iter()`.
+    if (strcmp(method, "into_iter") == 0) {
+        return @format("iterating {} uses its Slice view: add `import std.slice;`", type_name);
+    }
+    return @format("method '{}' on {} uses its Slice view: add `import std.slice;`", method, type_name);
+}
+
 /// Diagnostic text for a method call on a tuple whose elements differ in
 /// type, or on an array or tuple temporary: neither lends a `Slice` view.
 /// Returns an owned string.

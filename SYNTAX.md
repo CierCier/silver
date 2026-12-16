@@ -362,7 +362,8 @@ slice view. A tuple whose elements all have one type slices like an array.
 
 Arrays and such tuples have no methods of their own. A method call on one
 uses its `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
-`for x in a` work, and the array stays unchanged. Iterating it by value
+`for x in a` work, and the array stays unchanged. These need
+`import std.slice;`, which declares `Slice<T>`. Iterating it by value
 needs a `Copy` element type, like any `Slice<T>`. A tuple with different
 element types, such as `[i64, str]`, has no methods.
 
