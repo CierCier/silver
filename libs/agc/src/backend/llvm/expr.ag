@@ -5829,7 +5829,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     if (expr.kind == ExprKind.Call) {
-        AstExpr* callee = ctx.pool.get_expr(expr.inner0);
+        // A copy: emitting an argument (`v[i].m()` on an operator index)
+        // can append expressions and move the pool's entries.
+        AstExpr callee_copy = *ctx.pool.get_expr(expr.inner0);
+        AstExpr* callee = &callee_copy;
         // A capturing lambda called through a callable-bound parameter
         // (`f(x)` with `F{U(T)}` bound to its environment type, #217).
         if (callee.kind != ExprKind.Var || ctx.find_local(callee.aux) != (LlvmLocal*)0) {
@@ -6975,7 +6978,11 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMOpaqueType* val_ty = llvm_lower_type(ctx.ctx, ctx.types, rx_type);
                     rx_temporary = llvm_entry_alloca(ctx, val_ty, "method_rx_tmp");
                     LLVMBuildStore(ctx.builder, val, rx_temporary);
-                    rx_val = rx_temporary;
+                    // A `&self` callee takes a reference to the spill.
+                    rx_val = semantic_receiver
+                        ? llvm_reference_build(ctx.ctx, ctx.builder, rx_temporary,
+                                               llvm_reference_initialized(ctx.ctx))
+                        : rx_temporary;
                     // The temporary, or a by-value `self`, now owns the arm a
                     // conditional copied.
                     if (ctx.pool.get_expr(expr.inner0).kind == ExprKind.Ternary) {

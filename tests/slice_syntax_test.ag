@@ -228,5 +228,30 @@ i32 main() {
         assert_eq_i64(101, (i64)b_neg[9], "b_neg[9] == 'e'");
     }
 
+    test_start("Methods on slice elements");
+    {
+        SlicePoint p0 = { .x = 1, .y = 2 };
+        SlicePoint p1 = { .x = 3, .y = 4 };
+        SlicePoint points[2];
+        points[0] = p0;
+        points[1] = p1;
+        Slice<SlicePoint> view = points[:];
+        assert_eq_i64(7, view[1].sum(), "a &self method on view[1] reads the element");
+        i64 first[3] = { 1, 2, 3 };
+        i64 second[2] = { 4, 5 };
+        Slice<i64> rows[2];
+        rows[0] = first[:];
+        rows[1] = second[:];
+        Slice<Slice<i64>> nested = rows[:];
+        assert_eq_i64(2, nested[1].len(), "nested[1].len()");
+        assert_eq_i64(6, nested[0].iter().sum(), "nested[0].iter().sum()");
+    }
+
     return done();
+}
+
+struct SlicePoint { i64 x; i64 y; }
+
+impl SlicePoint {
+    i64 sum(&self) { return self.x + self.y; }
 }
