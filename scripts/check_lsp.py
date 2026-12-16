@@ -1619,7 +1619,7 @@ class NativeLsp(unittest.TestCase):
                 # A reference to a narrower number cannot stand in for a wider one.
                 ("void put(&mut i64 out) { *out = 1; }\ni64 main() {\n i32 small = 0;\n put(&mut small);\n"
                  " return 0;\n}\n",
-                 [("reference argument type mismatch: expected &mut i64, found &i32", 3)]),
+                 [("reference argument type mismatch: expected &mut i64, found &mut i32", 3)]),
                 # A `let` value needs `&` like any other local.
                 ("void mutate(&mut i64 v) { *v += 1; }\ni64 start() { return 0; }\ni64 main() {\n"
                  " let value = start();\n Task<void> task = launch mutate(value);\n wait task;\n return 0;\n}\n",
