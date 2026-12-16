@@ -594,6 +594,8 @@ extern "C" {
     LLVMOpaqueTargetMachine* LLVMCreateTargetMachine(LLVMTarget* p0, i8* p1, i8* p2, i8* p3, LLVMCodeGenOptLevel p4, LLVMRelocMode p5, LLVMCodeModel p6);
     /// Destroys a target machine.
     void LLVMDisposeTargetMachine(LLVMOpaqueTargetMachine* p0);
+    /// Enables (nonzero) or disables GlobalISel instruction selection.
+    void LLVMSetTargetMachineGlobalISel(LLVMOpaqueTargetMachine* p0, i32 p1);
     /// Creates the machine's data layout. Dispose with `LLVMDisposeTargetData`.
     LLVMTargetDataRef* LLVMCreateTargetDataLayout(LLVMOpaqueTargetMachine* p0);
     /// Destroys a data layout.

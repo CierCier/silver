@@ -285,6 +285,12 @@ bool sanitizer_validate_build(SanitizerConfig* config, str target_triple,
         error.push_str("-fsanitize cannot be combined with --leak-check (sanitizers replace Silver's custom allocator; drop --leak-check)");
         return false;
     }
+    if (strlen(target_triple) == 0 && @cfg(os.macos)) {
+        // No target means the host, and the sanitizer link is Linux-only.
+        error.clear();
+        error.push_str("-fsanitize is currently supported on Linux targets only (this host is macOS)");
+        return false;
+    }
     if (strlen(target_triple) > 0) {
         if (sanitizer_triple_linux_start(target_triple) < 0) {
             error.clear();

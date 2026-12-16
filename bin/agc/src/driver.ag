@@ -541,6 +541,14 @@ void collect_workspace_check_options(Vec<String>* arguments, CfgSet* cfg, Vec<St
     }
 }
 
+/// The parsed `--target` value, or an empty string when absent, so frontend
+/// checks validate sanitizer flags against the chosen target.
+String cli_target_triple(CliMatches* cli) {
+    Optional<String> requested = cli.value("target");
+    if (requested.is_some()) { return requested.unwrap(); }
+    return String.new();
+}
+
 /// Runs `agc check` over every target of a workspace plan.
 i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches* cli) {
     SanitizerConfig sanitizer = sanitizer_config_none();
@@ -552,8 +560,11 @@ i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches*
         san_err.drop();
         return 2;
     }
-    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(arguments),
-            cli.has("leak-check"), &san_err)) {
+    String check_target = cli_target_triple(cli);
+    bool sanitizer_ok = sanitizer_validate_build(&sanitizer, check_target.to_str(),
+        native_static_link_requested(arguments), cli.has("leak-check"), &san_err);
+    check_target.drop();
+    if (!sanitizer_ok) {
         STDERR.write_str("agc: error: ");
         STDERR.write_str(san_err.to_str());
         STDERR.write_str("\n");
@@ -561,7 +572,7 @@ i32 run_workspace_check(Vec<String>* arguments, WorkspacePlan* plan, CliMatches*
         return 2;
     }
     san_err.drop();
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     Vec<String> include_dirs = Vec<String>.new();
     LintConfig lint_config = lint_config_default();
     collect_workspace_check_options(arguments, &cfg, &include_dirs, plan, &lint_config);
@@ -1042,6 +1053,14 @@ i32 run_frontend() {
         arguments.drop();
         return 2;
     }
+    if (@cfg(os.macos)) {
+        // ld64 builds no static executables; every program links libSystem.
+        if (native_command && native_static_link_requested(&arguments)) {
+            STDERR.write_str("agc: error: --static is not supported on macOS: programs link libSystem dynamically\n");
+            arguments.drop();
+            return 2;
+        }
+    }
     WorkspacePlan workspace = workspace_plan_empty();
     String workspace_error = String.new();
     bool has_workspace = false;
@@ -1147,7 +1166,7 @@ i32 run_frontend() {
         STDERR.write_str("usage: agc <lex|parse|check> <source.ag> [--cfg key=value,...] [-I dir] [-O2]\n");
         return 2;
     }
-    CfgSet cfg = linux_defaults();
+    CfgSet cfg = host_defaults();
     SanitizerConfig sanitizer = sanitizer_config_none();
     String san_err = String.new();
     if (!sanitizer_parse_cli("", &cli, &sanitizer, &san_err)) {
@@ -1157,8 +1176,11 @@ i32 run_frontend() {
         san_err.drop();
         return 2;
     }
-    if (!sanitizer_validate_build(&sanitizer, "", native_static_link_requested(&arguments),
-            cli.has("leak-check"), &san_err)) {
+    String check_target = cli_target_triple(&cli);
+    bool sanitizer_ok = sanitizer_validate_build(&sanitizer, check_target.to_str(),
+        native_static_link_requested(&arguments), cli.has("leak-check"), &san_err);
+    check_target.drop();
+    if (!sanitizer_ok) {
         STDERR.write_str("agc: error: ");
         STDERR.write_str(san_err.to_str());
         STDERR.write_str("\n");

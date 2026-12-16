@@ -130,6 +130,62 @@ i32 main() {
         assert_eq_i64(um.value(), 0, "munmap returns 0");
     }
 
+    // Shrinking keeps the mapping in place, both within its last page and
+    // across page boundaries (16 KiB pages on arm64 macOS, 4 KiB on Linux).
+    {
+        Result<i64, Error> m = try_mmap((void*)0, 65536, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert_true(m.is_ok(), "mmap 64 KiB succeeds");
+        Result<i64, Error> same_page = try_mremap((void*)m.value(), 65536, 65000, 0);
+        assert_true(same_page.is_ok() && same_page.value() == m.value(), "same-page shrink stays in place");
+        Result<i64, Error> cross_page = try_mremap((void*)m.value(), 65000, 20480, 0);
+        assert_true(cross_page.is_ok() && cross_page.value() == m.value(), "cross-page shrink stays in place");
+        u8* kept = (u8*)m.value();
+        kept[20479] = (u8)7;
+        assert_true(kept[20479] == (u8)7, "kept region writable");
+        if (@cfg(os.linux) || @cfg(os.macos)) {
+            // The shrink released the tail: a hinted mapping there lands
+            // exactly on the hint, which a still-mapped tail would refuse.
+            i64 tail = m.value() + 49152;
+            Result<i64, Error> reuse = try_mmap((void*)tail, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+            assert_true(reuse.is_ok() && reuse.value() == tail, "shrink released the pages past the new end");
+            if (reuse.is_ok()) {
+                try_munmap((void*)reuse.value(), 16384);
+            }
+        }
+        assert_true(try_munmap((void*)m.value(), 20480).is_ok(), "munmap of the shrunk mapping succeeds");
+    }
+
+    // macOS emulates mremap: a size within the same 16 KiB page stays in
+    // place without MREMAP_MAYMOVE, and a shared mapping is never moved into
+    // a private copy (its writes would stop reaching the other mappings).
+    if (@cfg(os.macos)) {
+        Result<i64, Error> small = try_mmap((void*)0, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert_true(small.is_ok(), "mmap 4 KiB succeeds");
+        Result<i64, Error> same = try_mremap((void*)small.value(), 4096, 8192, 0);
+        assert_true(same.is_ok() && same.value() == small.value(), "growth within one page stays in place");
+        try_munmap((void*)small.value(), 8192);
+
+        Result<i64, Error> priv = try_mmap((void*)0, 16384, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        assert_true(priv.is_ok(), "private mmap succeeds");
+        u8* before = (u8*)priv.value();
+        before[100] = (u8)42;
+        Result<i64, Error> grown_priv = try_mremap((void*)priv.value(), 16384, 65536, MREMAP_MAYMOVE);
+        assert_true(grown_priv.is_ok(), "a private mapping grows by moving");
+        u8* after = (u8*)grown_priv.value();
+        assert_true(after[100] == (u8)42, "the moved mapping keeps its contents");
+        after[65535] = (u8)1;
+        try_munmap((void*)grown_priv.value(), 65536);
+
+        Result<i64, Error> shared = try_mmap((void*)0, 16384, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        assert_true(shared.is_ok(), "shared mmap succeeds");
+        u8* word = (u8*)shared.value();
+        word[0] = (u8)9;
+        Result<i64, Error> moved = try_mremap((void*)shared.value(), 16384, 65536, MREMAP_MAYMOVE);
+        assert_true(moved.err_is(ENOMEM), "a shared mapping does not move");
+        assert_true(word[0] == (u8)9, "the shared mapping is untouched");
+        try_munmap((void*)shared.value(), 16384);
+    }
+
     // --- open / read / lseek / close on /dev/null and /dev/zero ---
     // Device nodes exist only on Linux/Windows (NUL); WASI has no null
     // device, so the whole section prunes away there (including the

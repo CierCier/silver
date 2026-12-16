@@ -546,6 +546,22 @@ i32 first_of(OwnedLeaf leaf) {
     return leaf.first();
 }
 
+/// Leaves bytes of 2 (an owner state of "fully owned") in the stack below
+/// the caller, so a later call that reads a slot before storing to it sees
+/// a live owner instead of zero.
+void dirty_stack() {
+    u8 junk[4096];
+    for (i64 i = 0; i < 4096; i = i + 1) { junk[i] = (u8)2; }
+    leaf_bytes_freed = leaf_bytes_freed + (i64)junk[4095] - (i64)junk[0];
+}
+
+/// Builds a temporary receiver only when `build`.
+i64 skipped_receiver_total(bool build) {
+    i64 total = 0;
+    if (build && OwnedLeaf.new(8, 2).size() > 0) { total = 1; }
+    return total;
+}
+
 i64 leaf_size(&OwnedLeaf leaf) {
     return leaf.len;
 }
@@ -594,6 +610,10 @@ void stress_conditional_and_borrowed_transfers() {
         // A skipped right operand builds no temporary, so none drops.
         bool skip = total < 0;
         if (skip && leaf_size(&OwnedLeaf.new(7, 2)) > 0) { total = 0; }
+        // Likewise a skipped temporary method receiver, in a frame whose
+        // slots start out as nonzero garbage.
+        dirty_stack();
+        total = total + skipped_receiver_total(skip);
     }
     assert_eq_i32(leaf_drop_count, 3, "borrowed temporaries drop once each");
     assert_eq_i64(leaf_bytes_freed, 6, "borrowed temporaries free once each");

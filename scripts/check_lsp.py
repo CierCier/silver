@@ -6,7 +6,9 @@ import json
 import os
 from pathlib import Path
 import queue
+import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -1963,6 +1965,7 @@ class NativeLsp(unittest.TestCase):
                  # Defaults come from the cfg-active trait of that name.
                  ('#[cfg(os.windows)]\ntrait Reset { void other(*self) { } }\n'
                   '#[cfg(os.linux)]\ntrait Reset { void reset(*self) { } }\n'
+                  '#[cfg(os.macos)]\ntrait Reset { void reset(*self) { } }\n'
                   'impl Reset for Counter { }\n'
                   + valid.replace("c.bump(1)", "c.reset()"), []),
                  (valid.replace("return c.n;", "return;"),
@@ -4373,7 +4376,8 @@ class NativeLsp(unittest.TestCase):
             self.assertEqual({entry["uri"] for entry in references}, {
                 uri, helper.as_uri(), (self.root / "other.ag").as_uri()})
 
-    @unittest.skipUnless(Path("/proc/self/status").is_file(), "RSS regression requires Linux /proc")
+    @unittest.skipUnless(Path("/proc/self/status").is_file() or shutil.which("ps"),
+                         "RSS regression requires Linux /proc or ps")
     def test_repeated_closed_workspace_analysis_releases_discarded_snapshots(self):
         for file in range(20):
             (self.root / f"cached_{file}.ag").write_text("".join(
@@ -4383,8 +4387,13 @@ class NativeLsp(unittest.TestCase):
         target = self.at(source.as_uri(), source.read_text(), "item_0_0")
 
         def rss():
-            status = Path(f"/proc/{self.session.process.pid}/status").read_text()
-            return int(next(line.split()[1] for line in status.splitlines() if line.startswith("VmRSS:")))
+            # Resident set size in KiB: /proc on Linux, ps elsewhere (macOS).
+            pid = self.session.process.pid
+            status_path = Path(f"/proc/{pid}/status")
+            if status_path.is_file():
+                status = status_path.read_text()
+                return int(next(line.split()[1] for line in status.splitlines() if line.startswith("VmRSS:")))
+            return int(subprocess.check_output(["ps", "-o", "rss=", "-p", str(pid)], text=True).strip())
 
         baseline = None
         for iteration in range(6):
@@ -5915,6 +5924,7 @@ class NativeLsp(unittest.TestCase):
         decl_fix = next((a for a in decl_actions if "Guard 'np' against null" in a["title"]), None)
         self.assertIsNone(decl_fix, f"must not wrap variable declaration in null guard, got: {decl_actions}")
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "AddressSanitizer builds are Linux-only")
     def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
         repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
@@ -6021,6 +6031,7 @@ class NativeLsp(unittest.TestCase):
         })
         self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
 
+    @unittest.skipUnless(sys.platform.startswith("linux"), "AddressSanitizer builds are Linux-only")
     def test_execute_command_run_sanitizer_withholds_locations_from_changed_files(self):
         repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
