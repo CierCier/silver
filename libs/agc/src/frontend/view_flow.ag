@@ -18,12 +18,17 @@
 //   body runs when its block exits;
 // - writing through a shared reference, or through a view of one or of a
 //   `const` local.
+// The first four, lifetime findings, are reported only for values that hold
+// a `Slice`: the borrow checker, which runs after type checking succeeds,
+// reports a plain reference that outlives its referent, and an error here
+// would hide its findings for the whole unit.
 // Raw pointers stay the unchecked escape hatch: a pointer is not a view.
 import std.mem.vec;
 import std.string;
 import frontend.ast;
 import frontend.ast_expr;
 import frontend.bindings;
+import frontend.borrow;
 import frontend.bound_methods;
 import frontend.diagnostics;
 import frontend.items;
@@ -51,29 +56,35 @@ const u32 MAX_VIEW_LOOP_PASSES = 32;
 /// arguments. A container such as `Vec<&T>` holds its argument behind a
 /// pointer; a raw pointer itself is not a borrow. Too-deep types count.
 bool type_holds_borrow(TypeTable* types, SyntaxNode* root, u32 type_id, u32 depth, bool slices) {
-    return type_holds_borrow_in(types, root, type_id, depth, slices, false);
+    return type_holds_borrow_in(types, root, type_id, depth, slices, false, true);
 }
 
-/// `type_holds_borrow` for a type as a declaration spells it. With
+/// `type_holds_borrow_in` for a type as a declaration spells it. With
 /// `declared`, type parameters stay opaque: no substitution applies, type
 /// arguments do not count, and members keep their declared types, so
 /// `Optional<T>` holds no borrow while `SliceIter<T>` (a `Slice<T>` field)
-/// does.
+/// does. Without `references`, a reference is not a borrow itself but
+/// holds what its referent holds, so only `Slice` views count.
 bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 depth,
-                          bool slices, bool declared) {
+                          bool slices, bool declared, bool references) {
     if (depth >= MAX_TYPE_CHECK_DEPTH) { return !declared; }
     if (type_id == TYPE_UNKNOWN) { return false; }
     TypeEntry entry = *types.get(declared ? type_id : types.resolve_subst(type_id));
-    if (entry.kind == TypeKind.Reference) { return true; }
+    if (entry.kind == TypeKind.Reference) {
+        return references
+            || type_holds_borrow_in(types, root, entry.inner, depth + 1, slices, declared,
+                                    references);
+    }
     if (entry.kind == TypeKind.Slice) { return slices; }
     if (entry.kind == TypeKind.Array) {
-        return type_holds_borrow_in(types, root, entry.inner, depth + 1, slices, declared);
+        return type_holds_borrow_in(types, root, entry.inner, depth + 1, slices, declared,
+                                    references);
     }
     if (entry.kind == TypeKind.Tuple) {
         i64 i = 0;
         while (i < entry.count) {
             if (type_holds_borrow_in(types, root, types.type_args.get(entry.inner + (u32)i),
-                                     depth + 1, slices, declared)) { return true; }
+                                     depth + 1, slices, declared, references)) { return true; }
             i += 1;
         }
         return false;
@@ -84,7 +95,7 @@ bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 d
     i64 argument = 0;
     while (!declared && argument < entry.count) {
         if (type_holds_borrow_in(types, root, types.type_args.get(entry.inner + (u32)argument),
-                                 depth + 1, slices, declared)) { return true; }
+                                 depth + 1, slices, declared, references)) { return true; }
         argument += 1;
     }
     SyntaxNode* enum_item = find_enum_item(root, type_name);
@@ -102,7 +113,8 @@ bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 d
                 if (enum_payload_type_text(root, type_name, variants.get(vi).text, pi, &payload_text)) {
                     u32 payload = type_id_from_text(types, payload_text.to_str());
                     if (!declared) { payload = resolve_generic_member_type(types, root, type_id, payload); }
-                    found = type_holds_borrow_in(types, root, payload, depth + 1, slices, declared);
+                    found = type_holds_borrow_in(types, root, payload, depth + 1, slices, declared,
+                                                 references);
                 }
                 payload_text.drop();
                 pi += 1;
@@ -128,7 +140,8 @@ bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 d
             if (name != (SyntaxNode*)0) {
                 u32 member = struct_field_type_id(types, item, name.text);
                 if (!declared) { member = resolve_generic_member_type(types, root, type_id, member); }
-                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared)) { return true; }
+                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared,
+                                         references)) { return true; }
             }
             if (cursor != (SyntaxNode*)0) { cursor = cursor.next_sibling; }
         }
@@ -141,7 +154,8 @@ bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 d
             u32 field = 0;
             while (field < definition.field_count) {
                 u32 member = types.struct_fields.get(definition.field_start + field);
-                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared)) { return true; }
+                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared,
+                                         references)) { return true; }
                 field += 1;
             }
             return false;
@@ -404,6 +418,16 @@ impl ViewFlow {
         bool holds = type_holds_borrow(self.types, self.root, resolved, 0, true);
         if (holds) { self.carrying.push(resolved); } else { self.plain.push(resolved); }
         return holds;
+    }
+
+    /// Whether a value of `type_id` can hold a `Slice` view, not only plain
+    /// references. The borrow checker reports a plain reference that
+    /// outlives its referent, so this pass reports lifetimes only for
+    /// values that hold a `Slice`; writes through shared references it
+    /// reports for every view.
+    bool holds_slice(ViewFlow* self, u32 type_id) {
+        return self.carries(type_id)
+            && type_holds_borrow_in(self.types, self.root, type_id, 0, true, false, false);
     }
 
     TypeEntry entry_of(ViewFlow* self, u32 id) {
@@ -767,7 +791,7 @@ impl ViewFlow {
             if (slot == VIEW_NO_SLOT) { return; }
             Vec<u32> roots = Vec<u32>.new();
             self.holder_roots(state, slot, &roots);
-            self.check_live(state, &roots, expr.span);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
             if (carries) {
                 i64 i = 0;
                 while (i < roots.len()) { self.add_unique(out, roots.get(i)); i += 1; }
@@ -856,7 +880,7 @@ impl ViewFlow {
                 self.add_unique(out, VIEW_READONLY);
             }
             if (place_target) { self.value_roots(state, expr.inner0, &base); }
-            self.check_live(state, &base, expr.span);
+            self.check_live(state, &base, self.pool.get_expr(expr.inner0).inferred_type, expr.span);
             i64 i = 0;
             while (i < base.len()) { self.add_unique(out, base.get(i)); i += 1; }
             base.drop();
@@ -876,7 +900,8 @@ impl ViewFlow {
                 while (i < callee.len()) { self.add_unique(out, callee.get(i)); i += 1; }
             }
             callee.drop();
-            self.eval_call_args(state, (i64)expr.inner1, (i64)expr.aux, carries, out);
+            i64 mask = carries ? self.call_source_mask(expr) : BORROW_ANY_SOURCE;
+            self.eval_call_args(state, (i64)expr.inner1, (i64)expr.aux, carries, mask, out);
             return;
         }
         if (expr.kind == ExprKind.Ternary) {
@@ -979,7 +1004,7 @@ impl ViewFlow {
             if (slot != VIEW_NO_SLOT) {
                 Vec<u32> roots = Vec<u32>.new();
                 self.holder_roots(state, slot, &roots);
-                self.check_live(state, &roots, expr.span);
+                self.check_live(state, &roots, expr.inferred_type, expr.span);
                 roots.drop();
             }
         } else {
@@ -1051,9 +1076,10 @@ impl ViewFlow {
 
     /// Evaluates a call's arguments. An argument that passes mutable access
     /// to storage that can hold a view (`&mut out`, a `&mut Vec<Slice<T>>`)
-    /// may receive any other argument's view.
+    /// may receive any other argument's view. The result keeps the views of
+    /// the arguments `mask` selects (bit i for argument i).
     void eval_call_args(ViewFlow* self, ViewState* state, i64 start, i64 count, bool carries,
-                        Vec<u32>* out) {
+                        i64 mask, Vec<u32>* out) {
         Vec<u32> all = Vec<u32>.new();
         Vec<u32> each_start = Vec<u32>.new();
         i64 i = 0;
@@ -1100,11 +1126,37 @@ impl ViewFlow {
             i += 1;
         }
         if (carries) {
-            i64 r = 0;
-            while (r < all.len()) { self.add_unique(out, all.get(r)); r += 1; }
+            i = 0;
+            while (i < count && start + i < self.pool.args.len()) {
+                if (mask == BORROW_ANY_SOURCE || (i < 63 && ((mask >> i) & 1) != 0)) {
+                    i64 r = (i64)each_start.get(i);
+                    while (r < (i64)each_start.get(i + 1)) { self.add_unique(out, all.get(r)); r += 1; }
+                }
+                i += 1;
+            }
         }
         all.drop();
         each_start.drop();
+    }
+
+    /// Which arguments of call `expr` can reach its result, as the mask
+    /// `borrow_return_source_mask` gives for the callee; every argument for
+    /// a closure, an overloaded name or a callee it cannot follow.
+    i64 call_source_mask(ViewFlow* self, AstExpr expr) {
+        AstExpr callee = *self.pool.get_expr(expr.inner0);
+        if (callee.kind != ExprKind.Var || self.lookup(callee.aux) != VIEW_NO_SLOT) {
+            return BORROW_ANY_SOURCE;
+        }
+        // A local closure may share a function's name.
+        i64 b = 0;
+        while (b < self.binding_names.len()) {
+            if (self.binding_names.get(b).name_id == callee.aux) { return BORROW_ANY_SOURCE; }
+            b += 1;
+        }
+        SyntaxNode* function = borrow_unique_function(self.root,
+                                                      self.symbols.names.get(callee.aux));
+        if (function == (SyntaxNode*)0) { return BORROW_ANY_SOURCE; }
+        return borrow_return_source_mask(self.root, function, 0);
     }
 
     /// Records that `roots` may now be held by the storage `pointer` (a
@@ -1117,7 +1169,9 @@ impl ViewFlow {
         Vec<u32> targets = Vec<u32>.new();
         bool external = false;
         bool global = false;
+        u32 storage_type = expr.inferred_type;
         if (entry.kind == TypeKind.Reference || entry.kind == TypeKind.Pointer) {
+            storage_type = entry.inner;
             if (!self.carries(entry.inner)) { targets.drop(); return; }
             Vec<u32> pointee = Vec<u32>.new();
             self.value_roots(state, pointer, &pointee);
@@ -1145,15 +1199,17 @@ impl ViewFlow {
             targets.drop();
             return;
         }
-        self.store(state, &targets, external, global, roots, span);
+        self.store(state, &targets, external, global, roots, storage_type, span);
         targets.drop();
     }
 
     /// Stores views with `roots` into `targets`, or into storage the body
     /// does not own when `external`; `global` when that storage is a global
-    /// or static, which may not keep a view a parameter lends either.
+    /// or static, which may not keep a view a parameter lends either. Only
+    /// storage of a type that holds a `Slice` (`storage_type`) is reported;
+    /// see `holds_slice`.
     void store(ViewFlow* self, ViewState* state, Vec<u32>* targets, bool external,
-               bool global, Vec<u32>* roots, Span span) {
+               bool global, Vec<u32>* roots, u32 storage_type, Span span) {
         u32 local = self.first_local(roots);
         bool lent = false;
         i64 i = 0;
@@ -1163,8 +1219,9 @@ impl ViewFlow {
         }
         u32 escaping = local != VIEW_NO_SLOT ? local : (lent ? VIEW_CALLER : VIEW_NO_SLOT);
         if (escaping == VIEW_NO_SLOT) { return; }
+        bool reported = self.holds_slice(storage_type);
         if (external) {
-            if (local != VIEW_NO_SLOT || global) { self.report_escape(span, escaping); }
+            if (reported && (local != VIEW_NO_SLOT || global)) { self.report_escape(span, escaping); }
             return;
         }
         i = 0;
@@ -1175,7 +1232,7 @@ impl ViewFlow {
                 continue;
             }
             if (self.slots.get((i64)target).is_static) {
-                self.report_escape(span, escaping);
+                if (reported) { self.report_escape(span, escaping); }
                 return;
             }
             state.add_roots(target, roots);
@@ -1204,9 +1261,11 @@ impl ViewFlow {
         if (self.pool.consumed.test((i64)id)) { self.kill(state, id); }
     }
 
-    /// Reports reading a view whose owner was moved, dropped or went out of
-    /// scope.
-    void check_live(ViewFlow* self, ViewState* state, Vec<u32>* roots, Span span) {
+    /// Reports reading a view of `value_type` whose owner was moved, dropped
+    /// or went out of scope, when that type holds a `Slice`.
+    void check_live(ViewFlow* self, ViewState* state, Vec<u32>* roots, u32 value_type,
+                    Span span) {
+        if (!self.holds_slice(value_type)) { return; }
         u32 dead = self.first_dead(state, roots);
         if (dead == VIEW_NO_SLOT) { return; }
         if (self.slots.get((i64)dead).temporary) {
@@ -1271,7 +1330,7 @@ impl ViewFlow {
                                                     &ret_start, &name);
         if (parameters == (SyntaxNode*)0 || ret_start == (SyntaxNode*)0) { return false; }
         u32 declared = typecheck_method_decl_return_type(self.types, ret_start, name);
-        return type_holds_borrow_in(self.types, self.root, declared, 0, true, true);
+        return type_holds_borrow_in(self.types, self.root, declared, 0, true, true, true);
     }
 
     /// The parameter list of the `method` overload a call on `receiver_type`
@@ -1536,7 +1595,7 @@ impl ViewFlow {
             if (stmt.inner1 != 0 && self.carries(type_id)) {
                 if (stmt.is_static) {
                     Vec<u32> none = Vec<u32>.new();
-                    self.store(state, &none, true, true, &roots, stmt.span);
+                    self.store(state, &none, true, true, &roots, type_id, stmt.span);
                     none.drop();
                 } else {
                     state.add_roots(slot, &roots);
@@ -1562,7 +1621,8 @@ impl ViewFlow {
             Vec<u32> roots = Vec<u32>.new();
             self.eval(state, stmt.inner0, &roots);
             u32 local = self.first_local(&roots);
-            if (local != VIEW_NO_SLOT && stmt.inner0 != 0) {
+            if (local != VIEW_NO_SLOT && stmt.inner0 != 0
+                && self.holds_slice(self.pool.get_expr(stmt.inner0).inferred_type)) {
                 self.report(self.pool.get_expr(stmt.inner0).span,
                             String.from_str(ref_does_not_outlive_func()));
             }
@@ -1622,11 +1682,12 @@ impl ViewFlow {
             if (holder != VIEW_NO_SLOT) {
                 Vec<u32> targets = Vec<u32>.new();
                 targets.push(holder);
-                self.store(state, &targets, false, false, &roots, target_expr.span);
+                self.store(state, &targets, false, false, &roots, target_expr.inferred_type,
+                           target_expr.span);
                 targets.drop();
             } else {
                 self.store(state, &where.roots, where.external, where.global, &roots,
-                           target_expr.span);
+                           target_expr.inferred_type, target_expr.span);
             }
         }
         where.roots.drop();

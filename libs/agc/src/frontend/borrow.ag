@@ -13,6 +13,7 @@ import frontend.diagnostics;
 import frontend.cfg;
 import frontend.place;
 import frontend.messages;
+import frontend.names;
 import frontend.scoped_launch;
 import frontend.sync_sugar;
 import frontend.symbols;
@@ -977,6 +978,156 @@ bool borrow_function_returns_parameter(SyntaxNode* function, i64 parameter_index
                                        str* parameter_name) {
     return borrow_body_returns_parameter(borrow_function_parameters(function),
         borrow_function_body(function), parameter_index, parameter_name);
+}
+
+/// Unknown result of `borrow_return_source_mask`: any argument may flow
+/// into the call's result.
+const i64 BORROW_ANY_SOURCE = -1;
+
+/// The only free function named `name` in `root`, or null when there is
+/// none or an overload makes the name ambiguous.
+SyntaxNode* borrow_unique_function(SyntaxNode* root, str name) {
+    SyntaxNode* found = (SyntaxNode*)0;
+    SyntaxNode* item = root == (SyntaxNode*)0 ? (SyntaxNode*)0 : root.first_child;
+    while (item != (SyntaxNode*)0) {
+        if (item.kind == NodeKind.Function) {
+            SyntaxNode* id = function_identifier(item);
+            if (id != (SyntaxNode*)0 && strcmp(id.text, name) == 0) {
+                if (found != (SyntaxNode*)0) { return (SyntaxNode*)0; }
+                found = item;
+            }
+        }
+        item = item.next_sibling;
+    }
+    return found;
+}
+
+/// The index of the parameter that identifier `name` names, or -1 when it
+/// names none, a body binding shadows a parameter of that name, or `body`
+/// assigns the parameter, so it may hold something else when returned.
+i64 borrow_parameter_index(Vec<Binding>* parameters, Vec<Binding>* locals, SyntaxNode* body,
+                           SyntaxNode* name) {
+    if (name == (SyntaxNode*)0 || !node_is_identifier(name)) { return -1; }
+    i64 i = 0;
+    while (i < locals.len()) {
+        if (strcmp(locals.get_ptr(i).name, name.text) == 0) { return -1; }
+        i += 1;
+    }
+    if (borrow_name_assigned(body, name.text)) { return -1; }
+    i = 0;
+    while (i < parameters.len()) {
+        if (strcmp(parameters.get_ptr(i).name, name.text) == 0) { return i; }
+        i += 1;
+    }
+    return -1;
+}
+
+/// Returns true when some `name = ...` or compound assignment appears in
+/// `node`'s subtree.
+bool borrow_name_assigned(SyntaxNode* node, str name) {
+    SyntaxNode* child = node == (SyntaxNode*)0 ? (SyntaxNode*)0 : node.first_child;
+    while (child != (SyntaxNode*)0) {
+        if (child.kind != NodeKind.Token) {
+            if (borrow_name_assigned(child, name)) { return true; }
+        } else if (node_is_identifier(child) && strcmp(child.text, name) == 0
+            && const_is_assign_op(child.next_sibling)) {
+            return true;
+        }
+        child = child.next_sibling;
+    }
+    return false;
+}
+
+/// A bit mask of the parameters whose views or references can reach the
+/// result of `function`, when each `return` gives back a parameter itself
+/// (`return x;`, `return &x;`) or calls a function that does with those
+/// parameters (`return same(good);`). Anything else, a parameter past bit
+/// 62, or more than `depth` nested calls gives `BORROW_ANY_SOURCE`.
+i64 borrow_return_source_mask(SyntaxNode* root, SyntaxNode* function, i64 depth) {
+    SyntaxNode* body = function == (SyntaxNode*)0 ? (SyntaxNode*)0 : borrow_function_body(function);
+    if (body == (SyntaxNode*)0 || depth > 8) { return BORROW_ANY_SOURCE; }
+    Vec<Binding> parameters = Vec<Binding>.new();
+    collect_parameter_bindings(borrow_function_parameters(function), &parameters);
+    Vec<Binding> locals = Vec<Binding>.new();
+    collect_block_bindings(body, &locals);
+    i64 mask = 0;
+    if (parameters.len() > 62) { mask = BORROW_ANY_SOURCE; }
+    Vec<SyntaxNode*> pending = Vec<SyntaxNode*>.new();
+    pending.push(body);
+    while (mask != BORROW_ANY_SOURCE && pending.len() > 0) {
+        SyntaxNode* node = pending.pop();
+        SyntaxNode* child = node.first_child;
+        while (child != (SyntaxNode*)0 && mask != BORROW_ANY_SOURCE) {
+            if (child.kind != NodeKind.Token) {
+                pending.push(child);
+            } else if (child.token_kind == TokenKind.Return
+                && !borrow_return_is_nested(child, function, body)) {
+                i64 returned = borrow_returned_sources(root, child.next_sibling, body,
+                                                       &parameters, &locals, depth);
+                mask = returned == BORROW_ANY_SOURCE ? BORROW_ANY_SOURCE : mask | returned;
+            }
+            child = child.next_sibling;
+        }
+    }
+    pending.drop();
+    locals.drop();
+    parameters.drop();
+    return mask;
+}
+
+/// The parameter mask of the value a `return` gives back, starting at
+/// sibling `value` and ending at its `;`. See `borrow_return_source_mask`.
+i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* body,
+                            Vec<Binding>* parameters, Vec<Binding>* locals, i64 depth) {
+    SyntaxNode* cursor = value;
+    if (cursor != (SyntaxNode*)0 && cursor.token_kind == TokenKind.Move) {
+        cursor = cursor.next_sibling;
+    }
+    if (cursor != (SyntaxNode*)0 && cursor.kind == NodeKind.Token
+        && cursor.token_kind == TokenKind.BitwiseAnd) {
+        cursor = cursor.next_sibling;
+        if (cursor != (SyntaxNode*)0 && cursor.token_kind == TokenKind.Mut) {
+            cursor = cursor.next_sibling;
+        }
+    }
+    if (cursor == (SyntaxNode*)0 || !node_is_identifier(cursor)) { return BORROW_ANY_SOURCE; }
+    SyntaxNode* after = cursor.next_sibling;
+    if (after == (SyntaxNode*)0 || after.token_kind == TokenKind.Semicolon) {
+        i64 index = borrow_parameter_index(parameters, locals, body, cursor);
+        return index < 0 ? BORROW_ANY_SOURCE : (i64)1 << index;
+    }
+    if (cursor != value) { return BORROW_ANY_SOURCE; }
+    // `return g(a, b);` keeps what `g` keeps of the parameters it is given.
+    SyntaxNode* arguments = borrow_call_arguments(cursor);
+    if (arguments == (SyntaxNode*)0
+        || (arguments.next_sibling != (SyntaxNode*)0
+            && arguments.next_sibling.token_kind != TokenKind.Semicolon)) {
+        return BORROW_ANY_SOURCE;
+    }
+    i64 callee_mask = borrow_return_source_mask(root, borrow_unique_function(root, cursor.text),
+                                                depth + 1);
+    if (callee_mask == BORROW_ANY_SOURCE) { return BORROW_ANY_SOURCE; }
+    i64 mask = 0;
+    i64 index = 0;
+    SyntaxNode* argument = arguments.first_child;
+    while (argument != (SyntaxNode*)0) {
+        SyntaxNode* next = argument.next_sibling;
+        if (argument.token_kind == TokenKind.Comma) {
+            argument = next;
+            continue;
+        }
+        bool single = next == (SyntaxNode*)0 || next.token_kind == TokenKind.Comma;
+        if (index < 63 && ((callee_mask >> index) & 1) != 0) {
+            i64 source = single ? borrow_parameter_index(parameters, locals, body, argument) : -1;
+            if (source < 0) { return BORROW_ANY_SOURCE; }
+            mask = mask | ((i64)1 << source);
+        }
+        // Skip the rest of a multi-token argument.
+        while (next != (SyntaxNode*)0 && next.token_kind != TokenKind.Comma) { next = next.next_sibling; }
+        argument = next;
+        index += 1;
+    }
+    return mask;
 }
 
 /// Returns the argument list that follows callee `callee`, past an explicit
