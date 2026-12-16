@@ -1898,6 +1898,14 @@ impl ExprLowerer {
                 // return) instead of an expression value. Tuple destructuring
                 // goes inside the block, so a diverging block stays one.
                 body_stmt_id = self.lower_block_stmt_with_tuples(value_node, &pending);
+            } else if (self.range_has_assignment(colon.next_sibling, value_end)) {
+                // `At(idx) : result = idx` assigns; it is a statement body,
+                // not a value, and lowering it as one would drop the store.
+                Vec<u32> arm_stmts = Vec<u32>.new();
+                self.lower_pending_tuples(&pending, &arm_stmts);
+                self.lower_statement(colon.next_sibling, value_end, &arm_stmts);
+                body_stmt_id = self.lower_stmt_list_block(&arm_stmts, colon.span);
+                arm_stmts.drop();
             } else {
                 value_id = self.lower_sequence(colon.next_sibling, value_end);
                 if (pending.len() > 0 && value_id != 0) {
@@ -4772,12 +4780,61 @@ impl ExprLowerer {
 
             SyntaxNode* stmt_start = cursor;
             SyntaxNode* stmt_end = cursor;
+            // A `match` statement ends with its arms' block, like `if`, so
+            // the next statement needs no `;` before it.
+            SyntaxNode* match_end = self.match_statement_end(cursor);
+            if (match_end != (SyntaxNode*)0) {
+                self.lower_statement(stmt_start, match_end, stmt_ids);
+                cursor = match_end;
+                continue;
+            }
             while (stmt_end != (SyntaxNode*)0 && (stmt_end.kind != NodeKind.Token || stmt_end.token_kind != TokenKind.Semicolon)) {
                 stmt_end = stmt_end.next_sibling;
             }
             self.lower_statement(stmt_start, stmt_end, stmt_ids);
             cursor = (stmt_end != (SyntaxNode*)0) ? stmt_end.next_sibling : (SyntaxNode*)0;
         }
+    }
+
+    /// Returns true when siblings `[start, end)` hold `=` or a compound
+    /// assignment at their own level.
+    bool range_has_assignment(ExprLowerer* self, SyntaxNode* start, SyntaxNode* end) {
+        SyntaxNode* scan = start;
+        while (scan != end && scan != (SyntaxNode*)0) {
+            if (scan.kind == NodeKind.Token && self.lower_is_assign_op(scan.token_kind)) {
+                return true;
+            }
+            scan = scan.next_sibling;
+        }
+        return false;
+    }
+
+    /// For a statement starting with `match` whose arms' block is followed
+    /// by the start of another statement rather than `;` or an operator,
+    /// the node after that block; otherwise null.
+    SyntaxNode* match_statement_end(ExprLowerer* self, SyntaxNode* start) {
+        if (start.kind != NodeKind.Token || start.token_kind != TokenKind.Match) {
+            return (SyntaxNode*)0;
+        }
+        SyntaxNode* arms = start.next_sibling;
+        while (arms != (SyntaxNode*)0 && arms.kind != NodeKind.Block) {
+            if (arms.kind == NodeKind.Token && arms.token_kind == TokenKind.Semicolon) {
+                return (SyntaxNode*)0;
+            }
+            arms = arms.next_sibling;
+        }
+        if (arms == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+        SyntaxNode* after = arms.next_sibling;
+        if (after == (SyntaxNode*)0 || after.kind == NodeKind.Block) { return after; }
+        if (after.kind != NodeKind.Token) { return (SyntaxNode*)0; }
+        TokenKind kind = after.token_kind;
+        bool starts_statement = node_is_identifier(after) || kind == TokenKind.At
+            || kind == TokenKind.Return || kind == TokenKind.If || kind == TokenKind.While
+            || kind == TokenKind.For || kind == TokenKind.Match || kind == TokenKind.Let
+            || kind == TokenKind.Break || kind == TokenKind.Continue || kind == TokenKind.Defer
+            || kind == TokenKind.Const || kind == TokenKind.Static
+            || types_is_primitive_name(after.text);
+        return starts_statement ? after : (SyntaxNode*)0;
     }
 
     /// Lowers a block's statements into `stmt_ids`.

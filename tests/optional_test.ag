@@ -195,6 +195,25 @@ i32 main() {
         err_str.drop();
     }
 
+    // A `match` statement ends with its arms' block: the next statement
+    // needs no `;` before it.
+    {
+        Optional<i64> picked = Optional.Some((i64)5);
+        i64 seen = 0;
+        match picked {
+            Some(value) : { seen = value; },
+            None : { seen = 9; }
+        }
+        seen += 1;
+        assert_eq_i64(seen, 6, "a statement after a match without ';' runs");
+        // An arm whose value is an assignment stores it.
+        match picked {
+            Some(value) : seen = value * 2,
+            None : seen = 0,
+        }
+        assert_eq_i64(seen, 10, "an assignment arm stores its value");
+    }
+
     // Summary
     STDOUT.write_str("\n=== Results ===\n");
     STDOUT.write_str("Passed: ");
