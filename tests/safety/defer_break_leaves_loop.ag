@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: break statement is not allowed inside a defer block
+//
+// The `break` would leave the enclosing loop from inside the deferred body,
+// which runs at scope exit, not where it is written.
+i32 main() {
+    i64 t = 0;
+    while (t < 3) {
+        defer { break; }
+        t += 1;
+    }
+    return 0;
+}
