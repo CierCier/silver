@@ -34,6 +34,7 @@ import frontend.diagnostics;
 import frontend.items;
 import frontend.lexer;
 import frontend.messages;
+import frontend.names;
 import frontend.symbols;
 import frontend.types;
 import frontend.typecheck_expr;
@@ -47,6 +48,9 @@ const u32 VIEW_READONLY = 0xFFFFFFFE;
 /// a view of it may be returned or stored through a parameter, but not kept
 /// in a global or static.
 const u32 VIEW_CALLER = 0xFFFFFFFD;
+/// The roots standing for `const` globals' storage: `VIEW_CONST_GLOBAL + i`
+/// for the i-th, never a local and never written.
+const u32 VIEW_CONST_GLOBAL = 0xF0000000;
 /// The lattice only grows, so loop states settle within a few passes; the
 /// bound only protects against a checker bug.
 const u32 MAX_VIEW_LOOP_PASSES = 32;
@@ -370,6 +374,9 @@ struct ViewFlow {
     Vec<u32> carrying;
     Vec<u32> plain;
     Vec<Span> reported;
+    /// Name ids of the unit's `const` globals; see `const_global_root`.
+    Vec<u32> const_globals;
+    bool const_globals_ready;
     bool failed;
 }
 
@@ -394,6 +401,8 @@ impl ViewFlow {
         flow.carrying = Vec<u32>.new();
         flow.plain = Vec<u32>.new();
         flow.reported = Vec<Span>.new();
+        flow.const_globals = Vec<u32>.new();
+        flow.const_globals_ready = false;
         flow.failed = false;
         return move flow;
     }
@@ -448,7 +457,7 @@ impl ViewFlow {
 
     /// Whether `slot` is a root standing for no local.
     bool is_marker(ViewFlow* self, u32 slot) {
-        return slot == VIEW_READONLY || slot == VIEW_CALLER;
+        return slot >= VIEW_CONST_GLOBAL;
     }
 
     // ---- Locals -----------------------------------------------------------
@@ -520,8 +529,59 @@ impl ViewFlow {
 
     str slot_name(ViewFlow* self, u32 slot) {
         if (slot == VIEW_CALLER) { return "a parameter"; }
+        if (self.is_const_global_root(slot)) {
+            return self.symbols.names.get(self.const_globals.get((i64)(slot - VIEW_CONST_GLOBAL)));
+        }
         if (slot == VIEW_READONLY || slot >= (u32)self.slots.len()) { return "?"; }
         return self.symbols.names.get(self.slots.get((i64)slot).name_id);
+    }
+
+    /// Whether `slot` is the root standing for a `const` global's storage.
+    bool is_const_global_root(ViewFlow* self, u32 slot) {
+        return slot >= VIEW_CONST_GLOBAL && slot < VIEW_CALLER
+            && (i64)(slot - VIEW_CONST_GLOBAL) < self.const_globals.len();
+    }
+
+    /// Whether root `slot` is storage that may not be written: a `const`
+    /// local or global.
+    bool root_is_const(ViewFlow* self, u32 slot) {
+        if (self.is_const_global_root(slot)) { return true; }
+        return !self.is_marker(slot) && self.slots.get((i64)slot).is_const;
+    }
+
+    /// The root for global `name_id` when it is declared `const`, or
+    /// `VIEW_NO_SLOT`. Other globals are writable storage outside the body.
+    u32 const_global_root(ViewFlow* self, u32 name_id) {
+        if (!self.const_globals_ready) {
+            self.const_globals_ready = true;
+            SyntaxNode* item = self.root == (SyntaxNode*)0 ? (SyntaxNode*)0 : self.root.first_child;
+            while (item != (SyntaxNode*)0) {
+                if (item.kind == NodeKind.Global) {
+                    bool has_const = false;
+                    SyntaxNode* assigned = (SyntaxNode*)0;
+                    SyntaxNode* child = item.first_child;
+                    while (child != (SyntaxNode*)0 && !const_is_assign_op(child)) {
+                        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Const) {
+                            has_const = true;
+                        }
+                        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Identifier) {
+                            assigned = child;
+                        }
+                        child = child.next_sibling;
+                    }
+                    if (has_const && assigned != (SyntaxNode*)0) {
+                        self.const_globals.push(self.symbols.names.intern(assigned.text));
+                    }
+                }
+                item = item.next_sibling;
+            }
+        }
+        i64 i = 0;
+        while (i < self.const_globals.len()) {
+            if (self.const_globals.get(i) == name_id) { return VIEW_CONST_GLOBAL + (u32)i; }
+            i += 1;
+        }
+        return VIEW_NO_SLOT;
     }
 
     /// The unnamed local holding temporary `id` until its block exits. A
@@ -694,6 +754,11 @@ impl ViewFlow {
             if (slot == VIEW_NO_SLOT || self.slots.get((i64)slot).is_static) {
                 found.external = true;
                 found.global = true;
+                // A `const` global is external storage that is never written.
+                if (slot == VIEW_NO_SLOT) {
+                    u32 constant = self.const_global_root(expr.aux);
+                    if (constant != VIEW_NO_SLOT) { found.roots.push(constant); }
+                }
             } else {
                 found.roots.push(slot);
             }
@@ -1286,8 +1351,7 @@ impl ViewFlow {
             i64 i = 0;
             while (i < where.roots.len()) {
                 u32 slot = where.roots.get(i);
-                if (!self.is_marker(slot) && self.slots.get((i64)slot).is_const
-                    && (where.indirect || borrowing)) {
+                if (self.root_is_const(slot) && (where.indirect || borrowing)) {
                     self.report(span, cannot_write_const_through_view(self.slot_name(slot)));
                     break;
                 }
@@ -1309,7 +1373,7 @@ impl ViewFlow {
                 self.report(span, String.from_str(cannot_write_through_shared()));
                 break;
             }
-            if (!self.is_marker(slot) && self.slots.get((i64)slot).is_const) {
+            if (self.root_is_const(slot)) {
                 self.report(span, cannot_write_const_through_view(self.slot_name(slot)));
                 break;
             }
@@ -1406,7 +1470,7 @@ impl ViewFlow {
                 i64 i = 0;
                 while (i < where.roots.len()) {
                     u32 slot = where.roots.get(i);
-                    if (!self.is_marker(slot) && self.slots.get((i64)slot).is_const) {
+                    if (self.root_is_const(slot)) {
                         self.report(expr.span, where.indirect
                             ? cannot_write_const_through_view(self.slot_name(slot))
                             : cannot_mutate_const_receiver(method, self.slot_name(slot)));
