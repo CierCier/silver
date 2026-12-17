@@ -1210,6 +1210,21 @@ impl LambdaLowering {
         Vec<LambdaOccurrence> occurrences = Vec<LambdaOccurrence>.new();
         self.capture_occurrences(body, &outer, &locals, &captures, &occurrences);
         self.analyze_accesses(&ast, &env, &captures, &occurrences);
+        // A shared reference is Copy: the environment holds the reference
+        // itself, not a reference to the local that holds it. A `&&T` field
+        // would be filled by a reborrow (`&r` is `&T`) and read through one
+        // level too many.
+        i64 copied = 0;
+        while (copied < captures.len()) {
+            LambdaCapture* capture = captures.get_ptr(copied);
+            TypeEntry captured = *self.symbols.types.get(
+                self.symbols.types.resolve_subst(capture.type_id));
+            if (capture.mode == LambdaCaptureMode.Shared && captured.kind == TypeKind.Reference
+                && !captured.is_mut) {
+                capture.mode = LambdaCaptureMode.Owned;
+            }
+            copied += 1;
+        }
         if (!captures.is_empty() && context.kind == TypeKind.Function && !bound_context) {
             self.diagnostics.error(head.span, lambda_capturing_function_pointer());
             return end;
