@@ -1089,14 +1089,39 @@ bool borrow_name_assigned(SyntaxNode* root, SyntaxNode* node, str name, str type
 }
 
 /// Returns true when the place path that starts at local `name` (`name`,
-/// `name[i].f`) is assigned or incremented, or has a method called on it
-/// that may take `&mut self`. Only a method called on `name` itself, of
-/// type `type_name`, can be known to take `&self`.
+/// `name[i].f`, `(name.f)`) is assigned, incremented or borrowed `&mut`,
+/// or has a method called on it that may take `&mut self`. Only a method
+/// called on `name` itself, of type `type_name`, can be known to take
+/// `&self`.
 bool borrow_path_assigned(SyntaxNode* root, SyntaxNode* name, str type_name) {
+    SyntaxNode* start = name;
     SyntaxNode* cursor = name.next_sibling;
     bool direct = true;
-    while (cursor != (SyntaxNode*)0) {
-        if (cursor.kind == NodeKind.Bracket) {
+    while (true) {
+        if (cursor == (SyntaxNode*)0) {
+            // A path that fills a parenthesized group continues after it:
+            // `(h.view) = v`, `(h).view = v`, `&mut (h.view)`.
+            SyntaxNode* group = start.parent;
+            if (group == (SyntaxNode*)0 || group.kind != NodeKind.Parenthesized
+                || group.first_child != start) {
+                break;
+            }
+            SyntaxNode* before = binding_previous_sibling(group);
+            if (before != (SyntaxNode*)0 && before.kind == NodeKind.Token) {
+                if (before.token_kind == TokenKind.Mut || before.token_kind == TokenKind.Increment
+                    || before.token_kind == TokenKind.Decrement) {
+                    return true;
+                }
+                // `f(name)` and `f<T>(name)` pass it as an argument.
+                if (node_is_identifier(before) || before.token_kind == TokenKind.Greater) { break; }
+            } else if (before != (SyntaxNode*)0) {
+                // `g()(name)` or `a[i](name)`: also an argument list.
+                break;
+            }
+            start = group;
+            cursor = group.next_sibling;
+            direct = false;
+        } else if (cursor.kind == NodeKind.Bracket) {
             cursor = cursor.next_sibling;
             direct = false;
         } else if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Dot

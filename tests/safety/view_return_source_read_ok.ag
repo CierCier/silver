@@ -1,12 +1,15 @@
 // safety: run-pass
 //
-// `pick` only reads `keep` (an index and a `&self` method) before returning
-// it, so its result views `keep` alone and a caller may pass a view of a
-// local as the other argument.
+// `pick` only reads `keep` (an index, a parenthesized index, a `&self`
+// method, and an argument to another call) before returning it, so its
+// result views `keep` alone and a caller may pass a view of a local as the
+// other argument.
 import std.slice;
 
+i64 first(Slice<i64> s) { return s[0]; }
+
 Slice<i64> pick(Slice<i64> keep, Slice<i64> other) {
-    i64 n = keep[0] + keep.len() + other.len();
+    i64 n = keep[0] + (keep[1]) + keep.len() + first(keep) + other.len();
     if (n == 0) { return keep; }
     return keep;
 }
