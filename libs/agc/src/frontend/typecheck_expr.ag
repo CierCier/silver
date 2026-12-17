@@ -5319,7 +5319,16 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                 diagnostics.error(expr.span, packed_field_view(types.type_name(op_type)));
                 *ok = false;
             }
-            inferred = types.get_reference(op_type, expr.inner1 != 0);
+            // `&r` of a reference `r` reborrows it as the same reference,
+            // which is what the backend emits; `&mut r` keeps `mut` only
+            // when `r` has it.
+            TypeEntry reborrowed = *types.get(referenced_kind_type);
+            if (reborrowed.kind == TypeKind.Reference) {
+                inferred = types.get_reference(reborrowed.inner,
+                                               expr.inner1 != 0 && reborrowed.is_mut);
+            } else {
+                inferred = types.get_reference(op_type, expr.inner1 != 0);
+            }
         } else if (op == (u32)TokenKind.Star) {
             TypeEntry* entry = types.get(op_type);
             if (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
