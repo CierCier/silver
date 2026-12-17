@@ -6659,6 +6659,9 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         u32 elems_start = expr.inner1;
         i64 i = 0;
         i64 flat_index = 0;
+        // The row after the last one placed. Zero-width rows have no scalar
+        // stride, so they are counted directly.
+        i64 next_row = 0;
         while (i < (i64)element_count) {
             u32 elem_id = ctx.pool.args.get((i64)elems_start + 1 + i);
             AstExpr* element = ctx.pool.get_expr(elem_id);
@@ -6669,9 +6672,12 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 || ctx.types.get(ctx.types.resolve_subst(llvm_expr_type(ctx, elem_id))).kind
                     == TypeKind.Array;
             if (expected_element.kind == TypeKind.Array && row_value) {
-                i64 nested_index = flat_index / scalar_per_element;
-                if (flat_index % scalar_per_element != 0) {
-                    nested_index += 1;
+                i64 nested_index = next_row;
+                if (scalar_per_element > 0) {
+                    nested_index = flat_index / scalar_per_element;
+                    if (flat_index % scalar_per_element != 0) {
+                        nested_index += 1;
+                    }
                 }
                 if (nested_index >= entry.count) {
                     ctx.note_unresolved("array-elem", "too many initializers");
@@ -6696,6 +6702,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     base, &idx, 1, "nested_array_gep");
                 LLVMBuildStore(ctx.builder, nested_val, elem_ptr);
                 flat_index = (nested_index + 1) * scalar_per_element;
+                next_row = nested_index + 1;
             } else {
                 if (flat_index >= scalar_capacity) {
                     ctx.note_unresolved("array-elem", "too many initializers");
