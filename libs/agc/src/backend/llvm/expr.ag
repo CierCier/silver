@@ -702,9 +702,13 @@ void llvm_lend_slice_view(LlvmContext* ctx, u32 receiver_id) {
     }
     u32 receiver_type = llvm_expr_type(ctx, receiver_id);
     if (receiver_type == TYPE_UNKNOWN) { return; }
-    TypeKind kind = ctx.types.get(ctx.types.resolve_subst(receiver_type)).kind;
+    // Through a reference or pointer the array behind it lends the view;
+    // the checker's rewrite adds the dereference.
+    u32 viewed = typecheck_referenced_sequence(ctx.types, receiver_type);
+    if (viewed == TYPE_UNKNOWN) { viewed = receiver_type; }
+    TypeKind kind = ctx.types.get(ctx.types.resolve_subst(viewed)).kind;
     if (kind != TypeKind.Array && kind != TypeKind.Tuple) { return; }
-    if (ctx.types.sequence_element(receiver_type) == TYPE_UNKNOWN) { return; }
+    if (ctx.types.sequence_element(viewed) == TYPE_UNKNOWN) { return; }
     ctx.pool.get_expr(receiver_id).inferred_type = receiver_type;
     ctx.pool.slice_views.push(receiver_id);
     typecheck_apply_slice_views(ctx.pool, ctx.types);
@@ -794,9 +798,12 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
     if (expr.kind == ExprKind.MethodCall) {
         u32 rx_type = llvm_expr_type(ctx, expr.inner0);
         // A type query must not rewrite the AST (callers hold `AstExpr*`), so
-        // an array receiver that emission will view as a Slice is typed as one.
-        u32 viewed_element = ctx.types.sequence_element(rx_type);
-        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(rx_type)).kind;
+        // an array receiver that emission will view as a Slice is typed as
+        // one, also through a reference or pointer.
+        u32 viewed_sequence = typecheck_referenced_sequence(ctx.types, rx_type);
+        if (viewed_sequence == TYPE_UNKNOWN) { viewed_sequence = rx_type; }
+        u32 viewed_element = ctx.types.sequence_element(viewed_sequence);
+        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(viewed_sequence)).kind;
         if (viewed_element != TYPE_UNKNOWN
             && (rx_kind == TypeKind.Array || rx_kind == TypeKind.Tuple)) {
             rx_type = ctx.types.slice_of(viewed_element);
