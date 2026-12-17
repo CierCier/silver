@@ -1129,6 +1129,8 @@ impl ViewFlow {
                 while (i < roots.len()) { self.add_unique(out, roots.get(i)); i += 1; }
             }
             roots.drop();
+            // Passing the field by value moves it out, ending only its views.
+            self.consume(state, id);
             return;
         }
         if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index) {
