@@ -4828,23 +4828,23 @@ impl ExprLowerer {
         if (after == (SyntaxNode*)0 || after.kind == NodeKind.Block) { return after; }
         // A match result is never called, so `(f(x));` starts a statement.
         if (after.kind == NodeKind.Parenthesized) { return after; }
-        SyntaxNode* statement_end = after;
-        while (statement_end != (SyntaxNode*)0
-               && !(statement_end.kind == NodeKind.Token
-                    && statement_end.token_kind == TokenKind.Semicolon)) {
-            statement_end = statement_end.next_sibling;
-        }
         // `[i64, i64] pair = ...` or `&mut i64 r = ...`: a declaration, not
-        // an index or `&` applied to the match.
-        SyntaxNode* assign = after;
-        while (assign != statement_end
-               && !(assign.kind == NodeKind.Token && self.lower_is_assign_op(assign.token_kind))) {
-            assign = assign.next_sibling;
-        }
-        if ((after.kind == NodeKind.Bracket
-             || (after.kind == NodeKind.Token && after.token_kind == TokenKind.BitwiseAnd))
-            && self.is_decl_lhs(after, assign)) {
-            return after;
+        // an index or `&` applied to the match. Only these starts need the
+        // scan to the statement's `=`, which keeps a run of matches linear.
+        if (after.kind == NodeKind.Bracket
+            || (after.kind == NodeKind.Token && after.token_kind == TokenKind.BitwiseAnd)) {
+            SyntaxNode* statement_end = after;
+            while (statement_end != (SyntaxNode*)0
+                   && !(statement_end.kind == NodeKind.Token
+                        && statement_end.token_kind == TokenKind.Semicolon)) {
+                statement_end = statement_end.next_sibling;
+            }
+            SyntaxNode* assign = after;
+            while (assign != statement_end
+                   && !(assign.kind == NodeKind.Token && self.lower_is_assign_op(assign.token_kind))) {
+                assign = assign.next_sibling;
+            }
+            if (self.is_decl_lhs(after, assign)) { return after; }
         }
         if (after.kind != NodeKind.Token) { return (SyntaxNode*)0; }
         TokenKind kind = after.token_kind;
