@@ -1130,7 +1130,6 @@ bool borrow_path_assigned(SyntaxNode* root, SyntaxNode* name, str type_name) {
             }
             start = group;
             cursor = group.next_sibling;
-            direct = false;
         } else if (cursor.kind == NodeKind.Bracket) {
             cursor = cursor.next_sibling;
             direct = false;
@@ -1138,13 +1137,11 @@ bool borrow_path_assigned(SyntaxNode* root, SyntaxNode* name, str type_name) {
                    && cursor.next_sibling != (SyntaxNode*)0
                    && node_is_identifier(cursor.next_sibling)) {
             SyntaxNode* member = cursor.next_sibling;
-            SyntaxNode* after = member.next_sibling;
-            // `name.m(...)` or `name.m<T>(...)`.
-            if (after != (SyntaxNode*)0 && (after.kind == NodeKind.Parenthesized
-                || (after.kind == NodeKind.Token && after.token_kind == TokenKind.Less))) {
+            // `name.m(...)` or `name.m<T>(...)`, but not `name.f < 2`.
+            if (borrow_call_arguments(member) != (SyntaxNode*)0) {
                 return !direct || !borrow_method_takes_shared_self(root, type_name, member.text);
             }
-            cursor = after;
+            cursor = member.next_sibling;
             direct = false;
         } else {
             break;
