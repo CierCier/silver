@@ -6663,8 +6663,12 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
             u32 elem_id = ctx.pool.args.get((i64)elems_start + 1 + i);
             AstExpr* element = ctx.pool.get_expr(elem_id);
             TypeEntry* expected_element = ctx.types.get(elem_type);
-            if (expected_element.kind == TypeKind.Array
-                && element.kind == ExprKind.ArrayLit) {
+            // A row is a nested literal or any array value (`{ row, row }`),
+            // copied whole; scalars fill the flattened elements one by one.
+            bool row_value = element.kind == ExprKind.ArrayLit
+                || ctx.types.get(ctx.types.resolve_subst(llvm_expr_type(ctx, elem_id))).kind
+                    == TypeKind.Array;
+            if (expected_element.kind == TypeKind.Array && row_value) {
                 i64 nested_index = flat_index / scalar_per_element;
                 if (flat_index % scalar_per_element != 0) {
                     nested_index += 1;
@@ -6675,15 +6679,17 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 }
                 u32 saved_expected = ctx.expected_type_id;
                 ctx.expected_type_id = elem_type;
-                LLVMOpaqueValue* nested_ptr = llvm_emit_expr(ctx, elem_id);
+                LLVMOpaqueValue* nested = llvm_emit_expr(ctx, elem_id);
                 ctx.expected_type_id = saved_expected;
-                if (nested_ptr == (LLVMOpaqueValue*)0) {
-                    ctx.note_unresolved("array-elem", "nested literal");
+                if (nested == (LLVMOpaqueValue*)0) {
+                    ctx.note_unresolved("array-elem", "nested row");
                     return (LLVMOpaqueValue*)0;
                 }
-                LLVMOpaqueType* nested_ty = llvm_lower_type(ctx.ctx, ctx.types, elem_type);
-                LLVMOpaqueValue* nested_val = LLVMBuildLoad2(ctx.builder, nested_ty,
-                    nested_ptr, "nested_array_value");
+                // A literal or a named array evaluates to its address; the
+                // conversion loads the row's elements.
+                LLVMOpaqueValue* nested_val = llvm_compat_value(ctx, nested,
+                    llvm_expr_type(ctx, elem_id), elem_type);
+                llvm_clear_copy_source(ctx, elem_id);
                 LLVMOpaqueValue* idx = LLVMConstInt(LLVMInt64TypeInContext(ctx.ctx),
                     (u64)nested_index, 0);
                 LLVMOpaqueValue* elem_ptr = LLVMBuildGEP2(ctx.builder, elem_ty,
