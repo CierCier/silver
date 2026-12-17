@@ -1,0 +1,25 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A write through a parenthesized field path still changes what the
+// parameter views: `(h.view) = other` stores `other` into `h`, so `pick`'s
+// result may view either argument.
+import std.slice;
+
+struct Holder { Slice<i64> view; }
+
+Holder pick(Holder h, Slice<i64> other) {
+    (h.view) = other;
+    return h;
+}
+
+i64 G[1] = { 1 };
+
+Holder bad() {
+    i64 inner[1] = { 2 };
+    Holder h;
+    h.view = G[:];
+    return pick(h, inner[:]);
+}
+
+i32 main() { return 0; }

@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A closure that captures a Slice view reads it when called, so calling it
+// after the owner is dropped reads freed storage.
+// reference_closure_capture_after_drop pins a captured `&T`.
+import std.slice;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    Slice<i64> s = v.as_slice();
+    let read_view = () => s[0];
+    v.drop();
+    return (i32)read_view();
+}

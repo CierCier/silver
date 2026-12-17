@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: this view of 'h' is used after 'h' was moved, dropped or went out of scope
+//
+// Passing a field by value moves its buffer into the callee, which frees
+// it, so a view taken from the field before the call is dead after it.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { Vec<i64> items; }
+
+void eat(Vec<i64> v) { v.drop(); }
+
+i32 main() {
+    Holder h;
+    h.items = Vec<i64>.new();
+    h.items.push(1);
+    Slice<i64> s = h.items.as_slice();
+    eat(h.items);
+    return (i32)s[0];
+}

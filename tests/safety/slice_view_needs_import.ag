@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: iterating i64[3] uses its Slice view: add `import std.slice;`
+// error: method 'len' on i64[3] uses its Slice view: add `import std.slice;`
+//
+// An array's methods and `for` loop resolve on `Slice<T>`. Without the
+// declaration the call would reach the backend unresolved.
+i32 main() {
+    i64 a[3] = { 1, 2, 3 };
+    i64 t = 0;
+    for x in a { t += x; }
+    return (i32)(t + a.len());
+}

@@ -1,0 +1,2302 @@
+// Flow-sensitive view tracking over one lowered, type-checked body.
+//
+// A view is a value that points into storage it does not own: a `Slice`, a
+// reference, or any value holding one (a `SliceIter`, a struct field, an
+// `Optional` payload, a tuple element, a container element). Each local maps
+// to its roots: the locals whose storage its value may view. Every
+// expression yields roots. Viewing a local place (`a[:]`, `&a`, a method
+// whose result is a view, called on an owner) adds that local, and anything
+// that combines values (calls, literals, branches) unions its operands'
+// roots, since a function may hand back any view it is given. The walk
+// rejects:
+// - returning a view of a local;
+// - storing one where it outlives the local: a global, a static, a
+//   parameter's pointee, or a container behind one;
+// - keeping a view a parameter lends in a global or static;
+// - using a view after its owner was moved, dropped or went out of scope;
+//   a temporary lives like an unnamed local of its block, and a `defer`
+//   body runs when its block exits;
+// - writing through a shared reference, or through a view of one or of a
+//   `const` local.
+// The first four, lifetime findings, are reported only for values that hold
+// a `Slice`: the borrow checker, which runs after type checking succeeds,
+// reports a plain reference that outlives its referent, and an error here
+// would hide its findings for the whole unit.
+// Raw pointers stay the unchecked escape hatch: a pointer is not a view.
+import std.mem.vec;
+import std.string;
+import frontend.ast;
+import frontend.ast_expr;
+import frontend.bindings;
+import frontend.borrow;
+import frontend.bound_methods;
+import frontend.diagnostics;
+import frontend.items;
+import frontend.lambda_syntax;
+import frontend.lexer;
+import frontend.messages;
+import frontend.names;
+import frontend.symbols;
+import frontend.types;
+import frontend.typecheck_expr;
+
+/// No local: a global, a function name, or a temporary.
+const u32 VIEW_NO_SLOT = 0xFFFFFFFF;
+/// The root standing for storage behind a shared reference: never a local,
+/// so it may be returned, but never written through.
+const u32 VIEW_READONLY = 0xFFFFFFFE;
+/// The root standing for storage a parameter lends: it outlives the call, so
+/// a view of it may be returned or stored through a parameter, but not kept
+/// in a global or static.
+const u32 VIEW_CALLER = 0xFFFFFFFD;
+/// The root standing for a writable global's or a `static` local's storage,
+/// so a reference or view of it (`&mut saved`, `g[:]`) keeps that its
+/// pointee outlives the body and may not keep a view a parameter lends.
+const u32 VIEW_GLOBAL = 0xFFFFFFFC;
+/// The roots standing for `const` globals' storage: `VIEW_CONST_GLOBAL + i`
+/// for the i-th, never a local and never written.
+const u32 VIEW_CONST_GLOBAL = 0xF0000000;
+/// The fewest passes a loop may take before `max_loop_passes` bounds it by
+/// the size of the lattice.
+const u32 MIN_VIEW_LOOP_PASSES = 32;
+
+/// Returns true when a value of `type_id` holds a reference (or, with
+/// `slices`, a `Slice`), directly or through fields, payloads and type
+/// arguments. A container such as `Vec<&T>` holds its argument behind a
+/// pointer; a raw pointer itself is not a borrow. Too-deep types count.
+bool type_holds_borrow(TypeTable* types, SyntaxNode* root, u32 type_id, u32 depth, bool slices) {
+    return type_holds_borrow_in(types, root, type_id, depth, slices, false, true);
+}
+
+/// `type_holds_borrow_in` for a type as a declaration spells it. With
+/// `declared`, type parameters stay opaque: no substitution applies, type
+/// arguments do not count, and members keep their declared types, so
+/// `Optional<T>` holds no borrow while `SliceIter<T>` (a `Slice<T>` field)
+/// does. Without `references`, a reference is not a borrow itself but
+/// holds what its referent holds, so only `Slice` views count.
+bool type_holds_borrow_in(TypeTable* types, SyntaxNode* root, u32 type_id, u32 depth,
+                          bool slices, bool declared, bool references) {
+    if (depth >= MAX_TYPE_CHECK_DEPTH) { return !declared; }
+    if (type_id == TYPE_UNKNOWN) { return false; }
+    TypeEntry entry = *types.get(declared ? type_id : types.resolve_subst(type_id));
+    if (entry.kind == TypeKind.Reference) {
+        return references
+            || type_holds_borrow_in(types, root, entry.inner, depth + 1, slices, declared,
+                                    references);
+    }
+    if (entry.kind == TypeKind.Slice) { return slices; }
+    if (entry.kind == TypeKind.Array) {
+        return type_holds_borrow_in(types, root, entry.inner, depth + 1, slices, declared,
+                                    references);
+    }
+    if (entry.kind == TypeKind.Tuple) {
+        i64 i = 0;
+        while (i < entry.count) {
+            if (type_holds_borrow_in(types, root, types.type_args.get(entry.inner + (u32)i),
+                                     depth + 1, slices, declared, references)) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+    if (entry.kind != TypeKind.Named) { return false; }
+    str type_name = types.names.get(entry.name_id);
+    if (slices && strcmp(type_name, "Slice") == 0) { return true; }
+    i64 argument = 0;
+    while (!declared && argument < entry.count) {
+        if (type_holds_borrow_in(types, root, types.type_args.get(entry.inner + (u32)argument),
+                                 depth + 1, slices, declared, references)) { return true; }
+        argument += 1;
+    }
+    SyntaxNode* enum_item = find_enum_item(root, type_name);
+    if (enum_item != (SyntaxNode*)0) {
+        Vec<SyntaxNode*> variants = Vec<SyntaxNode*>.new();
+        Vec<i64> tags = Vec<i64>.new();
+        Vec<i64> arities = Vec<i64>.new();
+        enum_each_variant(enum_item, &variants, &tags, &arities);
+        bool found = false;
+        i64 vi = 0;
+        while (!found && vi < variants.len()) {
+            i64 pi = 0;
+            while (!found && pi < arities.get(vi)) {
+                String payload_text = String.new();
+                if (enum_payload_type_text(root, type_name, variants.get(vi).text, pi, &payload_text)) {
+                    u32 payload = type_id_from_text(types, payload_text.to_str());
+                    if (!declared) { payload = resolve_generic_member_type(types, root, type_id, payload); }
+                    found = type_holds_borrow_in(types, root, payload, depth + 1, slices, declared,
+                                                 references);
+                }
+                payload_text.drop();
+                pi += 1;
+            }
+            vi += 1;
+        }
+        variants.drop();
+        tags.drop();
+        arities.drop();
+        return found;
+    }
+    SyntaxNode* item = find_item_by_name(root, NodeKind.Struct, type_name);
+    if (item != (SyntaxNode*)0) {
+        SyntaxNode* body = item.first_child;
+        while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block) { body = body.next_sibling; }
+        SyntaxNode* cursor = body != (SyntaxNode*)0 ? body.first_child : (SyntaxNode*)0;
+        while (cursor != (SyntaxNode*)0) {
+            SyntaxNode* name = (SyntaxNode*)0;
+            while (cursor != (SyntaxNode*)0 && cursor.token_kind != TokenKind.Semicolon) {
+                if (node_is_identifier(cursor)) { name = cursor; }
+                cursor = cursor.next_sibling;
+            }
+            if (name != (SyntaxNode*)0) {
+                u32 member = struct_field_type_id(types, item, name.text);
+                if (!declared) { member = resolve_generic_member_type(types, root, type_id, member); }
+                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared,
+                                         references)) { return true; }
+            }
+            if (cursor != (SyntaxNode*)0) { cursor = cursor.next_sibling; }
+        }
+        return false;
+    }
+    i64 i = 0;
+    while (i < types.struct_properties.len()) {
+        TypeStructProperties definition = types.struct_properties.get(i);
+        if (definition.name_id == entry.name_id) {
+            u32 field = 0;
+            while (field < definition.field_count) {
+                u32 member = types.struct_fields.get(definition.field_start + field);
+                if (type_holds_borrow_in(types, root, member, depth + 1, slices, declared,
+                                         references)) { return true; }
+                field += 1;
+            }
+            return false;
+        }
+        i += 1;
+    }
+    return false;
+}
+
+/// One declared local or parameter, or a field path of one (`w.r`). A slot
+/// is never reused, so shadowing names distinct storage. A field slot only
+/// holds views; its storage belongs to the local it is a field of.
+struct ViewSlot {
+    u32 name_id;
+    u32 type_id;
+    bool is_const;
+    /// A `static` local outlives the body like a global does.
+    bool is_static;
+    /// The slot this is a field of, or `VIEW_NO_SLOT` for a local.
+    u32 parent;
+    u32 field_id;
+    /// An unnamed local holding a temporary until its block exits.
+    bool temporary;
+}
+
+/// The view facts on one path: `edges` pairs a holder slot with a root
+/// slot (`holder << 32 | root`); `dead` lists slots moved or dropped on
+/// some path reaching here.
+struct ViewState {
+    Vec<u64> edges;
+    Vec<u32> dead;
+    bool reachable;
+}
+
+impl ViewState {
+    /// An unreachable state with no facts.
+    ViewState new() {
+        ViewState state;
+        state.edges = Vec<u64>.new();
+        state.dead = Vec<u32>.new();
+        state.reachable = false;
+        return move state;
+    }
+
+    /// An independent copy for a branch.
+    ViewState clone(&self) {
+        ViewState copy = ViewState.new();
+        i64 i = 0;
+        while (i < self.edges.len()) { copy.edges.push(self.edges.get(i)); i += 1; }
+        i = 0;
+        while (i < self.dead.len()) { copy.dead.push(self.dead.get(i)); i += 1; }
+        copy.reachable = self.reachable;
+        return move copy;
+    }
+
+    bool has_edge(&self, u64 edge) {
+        i64 i = 0;
+        while (i < self.edges.len()) {
+            if (self.edges.get(i) == edge) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+
+    bool is_dead(&self, u32 slot) {
+        i64 i = 0;
+        while (i < self.dead.len()) {
+            if (self.dead.get(i) == slot) { return true; }
+            i += 1;
+        }
+        return false;
+    }
+
+    /// Adds `holder -> root` for each root in `roots`.
+    void add_roots(&mut self, u32 holder, Vec<u32>* roots) {
+        i64 i = 0;
+        while (i < roots.len()) {
+            u64 edge = ((u64)holder << 32) | (u64)roots.get(i);
+            if (!self.has_edge(edge)) { self.edges.push(edge); }
+            i += 1;
+        }
+    }
+
+    /// Forgets every root of `holder`.
+    void clear_holder(&mut self, u32 holder) {
+        Vec<u64> kept = Vec<u64>.new();
+        i64 i = 0;
+        while (i < self.edges.len()) {
+            u64 edge = self.edges.get(i);
+            if ((u32)(edge >> 32) != holder) { kept.push(edge); }
+            i += 1;
+        }
+        self.edges.drop();
+        self.edges = move kept;
+    }
+
+    void revive(&mut self, u32 slot) {
+        Vec<u32> kept = Vec<u32>.new();
+        i64 i = 0;
+        while (i < self.dead.len()) {
+            if (self.dead.get(i) != slot) { kept.push(self.dead.get(i)); }
+            i += 1;
+        }
+        self.dead.drop();
+        self.dead = move kept;
+    }
+
+    /// Joins `other` into this state: a fact on either path holds here.
+    void join(&mut self, ViewState* other) {
+        if (!other.reachable) { return; }
+        if (!self.reachable) {
+            self.edges.clear();
+            self.dead.clear();
+            self.reachable = true;
+        }
+        i64 i = 0;
+        while (i < other.edges.len()) {
+            u64 edge = other.edges.get(i);
+            if (!self.has_edge(edge)) { self.edges.push(edge); }
+            i += 1;
+        }
+        i = 0;
+        while (i < other.dead.len()) {
+            if (!self.is_dead(other.dead.get(i))) { self.dead.push(other.dead.get(i)); }
+            i += 1;
+        }
+    }
+
+    /// True when `other` holds no fact this state lacks.
+    bool covers(&self, ViewState* other) {
+        if (other.reachable && !self.reachable) { return false; }
+        i64 i = 0;
+        while (i < other.edges.len()) {
+            if (!self.has_edge(other.edges.get(i))) { return false; }
+            i += 1;
+        }
+        i = 0;
+        while (i < other.dead.len()) {
+            if (!self.is_dead(other.dead.get(i))) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+}
+
+/// A name in scope and the slot it names.
+struct ViewLocal {
+    u32 name_id;
+    u32 slot;
+}
+
+/// An enclosing loop: the joined states leaving it through `break` and
+/// returning to its head through `continue`.
+struct ViewLoop {
+    ViewState breaks;
+    ViewState continues;
+    /// The scope depth outside the loop body; `break` and `continue` exit
+    /// every scope past it.
+    i64 depth;
+}
+
+/// The slot a `let` statement or match binding declared, reused when a loop
+/// pass walks it again so loop states can converge.
+struct ViewDeclaration {
+    u32 key;
+    bool binding;
+    u32 slot;
+}
+
+/// Where a place's storage lives.
+struct ViewPlace {
+    /// Local slots (or `VIEW_READONLY`) whose storage holds the place.
+    Vec<u32> roots;
+    /// Storage the body does not own: a global, a static, or the pointee of
+    /// a parameter reference or pointer.
+    bool external;
+    /// The place lies behind a shared reference.
+    bool readonly;
+    /// The place was reached through a reference, pointer or view rather
+    /// than named directly.
+    bool indirect;
+    /// The place is a global or a static, which outlives every call.
+    bool global;
+    /// The place is storage a parameter lends (`self.items` for `&self`).
+    bool lent;
+}
+
+/// A local the syntax declares: its name, where, and whether it is `const`.
+struct ViewBindingName {
+    u32 name_id;
+    Span span;
+    bool is_const;
+}
+
+/// Checks one body; see the file comment.
+struct ViewFlow {
+    AstPool* pool;
+    TypeTable* types;
+    SymbolTable* symbols;
+    SyntaxNode* root;
+    DiagnosticBag* diagnostics;
+    Vec<ViewSlot> slots;
+    Vec<ViewLocal> locals;
+    Vec<i64> scopes;
+    Vec<ViewLoop> loops;
+    Vec<ViewDeclaration> declarations;
+    /// Temporaries' slots, as `expr << 32 | slot`.
+    Vec<u64> temporaries;
+    /// Live temporaries and pending defers per scope depth, as
+    /// `depth << 32 | slot` and `depth << 32 | stmt`.
+    Vec<u64> scope_temporaries;
+    Vec<u64> scope_defers;
+    Vec<ViewBindingName> binding_names;
+    Vec<u32> carrying;
+    Vec<u32> plain;
+    Vec<Span> reported;
+    /// Name ids of the unit's `const` globals; see `const_global_root`.
+    Vec<u32> const_globals;
+    bool const_globals_ready;
+    /// The roots of each evaluated call's result, as `expr << 32 | root`, so
+    /// a later place through the result (`v.as_slice()[0] = 1`) finds them.
+    Vec<u64> call_roots;
+    /// Each slot's tombstone, as `slot << 32 | tombstone`; see `retire`.
+    Vec<u64> tombstones;
+    /// Each reached defer's visible-local count, as `stmt << 32 | count`.
+    Vec<u64> defer_locals;
+    bool failed;
+}
+
+impl ViewFlow {
+    ViewFlow new(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode* root,
+                 DiagnosticBag* diagnostics) {
+        ViewFlow flow;
+        flow.pool = pool;
+        flow.types = types;
+        flow.symbols = symbols;
+        flow.root = root;
+        flow.diagnostics = diagnostics;
+        flow.slots = Vec<ViewSlot>.new();
+        flow.locals = Vec<ViewLocal>.new();
+        flow.scopes = Vec<i64>.new();
+        flow.loops = Vec<ViewLoop>.new();
+        flow.declarations = Vec<ViewDeclaration>.new();
+        flow.temporaries = Vec<u64>.new();
+        flow.scope_temporaries = Vec<u64>.new();
+        flow.scope_defers = Vec<u64>.new();
+        flow.binding_names = Vec<ViewBindingName>.new();
+        flow.carrying = Vec<u32>.new();
+        flow.plain = Vec<u32>.new();
+        flow.reported = Vec<Span>.new();
+        flow.const_globals = Vec<u32>.new();
+        flow.const_globals_ready = false;
+        flow.call_roots = Vec<u64>.new();
+        flow.tombstones = Vec<u64>.new();
+        flow.defer_locals = Vec<u64>.new();
+        flow.failed = false;
+        return move flow;
+    }
+
+    // ---- Types ------------------------------------------------------------
+
+    /// Whether a value of `type_id` can hold a view. A settled body leaves
+    /// only builtins' results unknown, and those are plain values.
+    bool carries(ViewFlow* self, u32 type_id) {
+        if (type_id == TYPE_UNKNOWN) { return false; }
+        u32 resolved = self.types.resolve_subst(type_id);
+        i64 i = 0;
+        while (i < self.carrying.len()) {
+            if (self.carrying.get(i) == resolved) { return true; }
+            i += 1;
+        }
+        i = 0;
+        while (i < self.plain.len()) {
+            if (self.plain.get(i) == resolved) { return false; }
+            i += 1;
+        }
+        bool holds = type_holds_borrow(self.types, self.root, resolved, 0, true)
+            || self.unsettled_generic(resolved);
+        if (holds) { self.carrying.push(resolved); } else { self.plain.push(resolved); }
+        return holds;
+    }
+
+    /// Whether `type_id` names a generic struct or enum without its type
+    /// arguments, as a bare variant constructor (`Optional.Some(a[:])`) is
+    /// typed. Its payload is unknown, so it may hold a view.
+    bool unsettled_generic(ViewFlow* self, u32 type_id) {
+        TypeEntry entry = *self.types.get(type_id);
+        if (entry.kind != TypeKind.Named || entry.count != 0) { return false; }
+        str name = self.types.names.get(entry.name_id);
+        SyntaxNode* item = find_enum_item(self.root, name);
+        if (item == (SyntaxNode*)0) { item = find_item_by_name(self.root, NodeKind.Struct, name); }
+        SyntaxNode* child = item == (SyntaxNode*)0 ? (SyntaxNode*)0 : item.first_child;
+        while (child != (SyntaxNode*)0 && child.kind != NodeKind.Block) {
+            if (child.kind == NodeKind.Token && strcmp(child.text, name) == 0
+                && child.next_sibling != (SyntaxNode*)0
+                && child.next_sibling.kind == NodeKind.Token
+                && child.next_sibling.token_kind == TokenKind.Less) {
+                return true;
+            }
+            child = child.next_sibling;
+        }
+        return false;
+    }
+
+    /// Whether a value of `type_id` can hold a `Slice` view, not only plain
+    /// references. The borrow checker reports a plain reference that
+    /// outlives its referent, so this pass reports lifetimes only for
+    /// values that hold a `Slice`; writes through shared references it
+    /// reports for every view.
+    bool holds_slice(ViewFlow* self, u32 type_id) {
+        return self.carries(type_id)
+            && (type_holds_borrow_in(self.types, self.root, type_id, 0, true, false, false)
+                || self.unsettled_generic(self.types.resolve_subst(type_id))
+                || self.closure_environment(type_id));
+    }
+
+    /// Whether `type_id` is a closure's generated environment. The borrow
+    /// checker does not follow captures into it, so this pass reports a
+    /// plain reference it captured too.
+    bool closure_environment(ViewFlow* self, u32 type_id) {
+        TypeEntry entry = *self.types.get(self.types.resolve_subst(type_id));
+        if (entry.kind != TypeKind.Named) { return false; }
+        return lambda_generated_name(self.types.names.get(entry.name_id));
+    }
+
+    TypeEntry entry_of(ViewFlow* self, u32 id) {
+        u32 type_id = self.pool.get_expr(id).inferred_type;
+        return *self.types.get(self.types.resolve_subst(type_id));
+    }
+
+    /// A view of storage `type_id` owns dies with the value: an array, a
+    /// tuple, or a named owner such as a `Vec`. A `Slice` does not own what
+    /// it points at.
+    bool owns_storage(ViewFlow* self, u32 type_id) {
+        if (type_id == TYPE_UNKNOWN) { return false; }
+        TypeEntry entry = *self.types.get(self.types.resolve_subst(type_id));
+        if (entry.kind == TypeKind.Array || entry.kind == TypeKind.Tuple) { return true; }
+        return entry.kind == TypeKind.Named
+            && strcmp(self.types.names.get(entry.name_id), "Slice") != 0;
+    }
+
+    /// Whether `slot` is a root standing for no local.
+    bool is_marker(ViewFlow* self, u32 slot) {
+        return slot >= VIEW_CONST_GLOBAL;
+    }
+
+    // ---- Locals -----------------------------------------------------------
+
+    u32 lookup(ViewFlow* self, u32 name_id) {
+        i64 i = self.locals.len() - 1;
+        while (i >= 0) {
+            ViewLocal local = self.locals.get(i);
+            if (local.name_id == name_id) { return local.slot; }
+            i -= 1;
+        }
+        return VIEW_NO_SLOT;
+    }
+
+    /// Whether the declaration starting at `span` is `const`. A statement's
+    /// span covers only its first token, and its own name is the first
+    /// binding of that name after it: an initializer comes after the name.
+    bool declared_const(ViewFlow* self, u32 name_id, Span span) {
+        i64 i = 0;
+        bool found = false;
+        ViewBindingName nearest;
+        while (i < self.binding_names.len()) {
+            ViewBindingName named = self.binding_names.get(i);
+            if (named.name_id == name_id && named.span.start >= span.start
+                && (!found || named.span.start < nearest.span.start)) {
+                nearest = named;
+                found = true;
+            }
+            i += 1;
+        }
+        return found && nearest.is_const;
+    }
+
+    /// Declares `name_id`, reusing the slot an earlier loop pass gave `key`.
+    u32 declare(ViewFlow* self, ViewState* state, u32 key, bool binding, u32 name_id,
+                u32 type_id, bool is_const, bool is_static) {
+        u32 slot = VIEW_NO_SLOT;
+        i64 i = 0;
+        while (i < self.declarations.len()) {
+            ViewDeclaration declaration = self.declarations.get(i);
+            if (declaration.key == key && declaration.binding == binding) { slot = declaration.slot; }
+            i += 1;
+        }
+        if (slot == VIEW_NO_SLOT) {
+            ViewSlot info;
+            info.name_id = name_id;
+            info.type_id = type_id;
+            info.is_const = is_const;
+            info.is_static = is_static;
+            info.parent = VIEW_NO_SLOT;
+            info.field_id = 0;
+            info.temporary = false;
+            self.slots.push(info);
+            slot = (u32)(self.slots.len() - 1);
+            ViewDeclaration declaration;
+            declaration.key = key;
+            declaration.binding = binding;
+            declaration.slot = slot;
+            self.declarations.push(declaration);
+        }
+        self.clear_holder(state, slot);
+        self.revive_tree(state, slot);
+        ViewLocal local;
+        local.name_id = name_id;
+        local.slot = slot;
+        self.locals.push(local);
+        return slot;
+    }
+
+    str slot_name(ViewFlow* self, u32 slot) {
+        if (slot == VIEW_CALLER) { return "a parameter"; }
+        if (self.is_const_global_root(slot)) {
+            return self.symbols.names.get(self.const_globals.get((i64)(slot - VIEW_CONST_GLOBAL)));
+        }
+        if (slot == VIEW_READONLY || slot >= (u32)self.slots.len()) { return "?"; }
+        return self.symbols.names.get(self.slots.get((i64)slot).name_id);
+    }
+
+    /// Whether `slot` is the root standing for a `const` global's storage.
+    bool is_const_global_root(ViewFlow* self, u32 slot) {
+        return slot >= VIEW_CONST_GLOBAL && slot < VIEW_GLOBAL
+            && (i64)(slot - VIEW_CONST_GLOBAL) < self.const_globals.len();
+    }
+
+    /// Whether root `slot` is storage that may not be written: a `const`
+    /// local or global, or a field of a `const` local.
+    bool root_is_const(ViewFlow* self, u32 slot) {
+        if (self.is_const_global_root(slot)) { return true; }
+        while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+            if (self.slots.get((i64)slot).is_const) { return true; }
+            slot = self.slots.get((i64)slot).parent;
+        }
+        return false;
+    }
+
+    /// The root for global `name_id` when it is declared `const`, or
+    /// `VIEW_NO_SLOT`. Other globals are writable storage outside the body.
+    u32 const_global_root(ViewFlow* self, u32 name_id) {
+        if (!self.const_globals_ready) {
+            self.const_globals_ready = true;
+            SyntaxNode* item = self.root == (SyntaxNode*)0 ? (SyntaxNode*)0 : self.root.first_child;
+            while (item != (SyntaxNode*)0) {
+                if (item.kind == NodeKind.Global) {
+                    bool has_const = false;
+                    SyntaxNode* assigned = (SyntaxNode*)0;
+                    SyntaxNode* child = item.first_child;
+                    while (child != (SyntaxNode*)0 && !const_is_assign_op(child)) {
+                        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Const) {
+                            has_const = true;
+                        }
+                        if (child.kind == NodeKind.Token && child.token_kind == TokenKind.Identifier) {
+                            assigned = child;
+                        }
+                        child = child.next_sibling;
+                    }
+                    if (has_const && assigned != (SyntaxNode*)0) {
+                        self.const_globals.push(self.symbols.names.intern(assigned.text));
+                    }
+                }
+                item = item.next_sibling;
+            }
+        }
+        i64 i = 0;
+        while (i < self.const_globals.len()) {
+            if (self.const_globals.get(i) == name_id) { return VIEW_CONST_GLOBAL + (u32)i; }
+            i += 1;
+        }
+        return VIEW_NO_SLOT;
+    }
+
+    /// The unnamed local holding temporary `id` until its block exits. A
+    /// loop pass reuses the slot, which the evaluation revives.
+    u32 temporary(ViewFlow* self, ViewState* state, u32 id) {
+        u32 slot = VIEW_NO_SLOT;
+        i64 i = 0;
+        while (i < self.temporaries.len()) {
+            u64 entry = self.temporaries.get(i);
+            if ((u32)(entry >> 32) == id) { slot = (u32)(entry & 0xFFFFFFFF); }
+            i += 1;
+        }
+        if (slot == VIEW_NO_SLOT) {
+            ViewSlot info;
+            info.name_id = 0;
+            info.type_id = self.pool.get_expr(id).inferred_type;
+            info.is_const = false;
+            info.is_static = false;
+            info.parent = VIEW_NO_SLOT;
+            info.field_id = 0;
+            info.temporary = true;
+            self.slots.push(info);
+            slot = (u32)(self.slots.len() - 1);
+            self.temporaries.push(((u64)id << 32) | (u64)slot);
+        }
+        state.revive(slot);
+        u64 scoped = ((u64)self.scopes.len() << 32) | (u64)slot;
+        bool listed = false;
+        i = 0;
+        while (i < self.scope_temporaries.len()) {
+            if (self.scope_temporaries.get(i) == scoped) { listed = true; }
+            i += 1;
+        }
+        if (!listed) { self.scope_temporaries.push(scoped); }
+        return slot;
+    }
+
+    // ---- Diagnostics ------------------------------------------------------
+
+    /// Reports storing a view of `slot` where it outlives it.
+    void report_escape(ViewFlow* self, Span span, u32 slot) {
+        if (slot == VIEW_CALLER) {
+            self.report(span, String.from_str(view_of_parameter_kept()));
+        } else if (self.slots.get((i64)slot).temporary) {
+            self.report(span, String.from_str(view_of_temporary_escapes()));
+        } else {
+            self.report(span, view_escapes_local(self.slot_name(slot)));
+        }
+    }
+
+    void report(ViewFlow* self, Span span, String message) {
+        i64 i = 0;
+        while (i < self.reported.len()) {
+            Span seen = self.reported.get(i);
+            if (seen.start == span.start && seen.end == span.end && seen.file == span.file) {
+                message.drop();
+                return;
+            }
+            i += 1;
+        }
+        self.reported.push(span);
+        self.diagnostics.error(span, move message);
+        self.failed = true;
+    }
+
+    /// The first root in `roots` that dies with the body (a local or a
+    /// temporary), or `VIEW_NO_SLOT`. A `static` local outlives the body.
+    u32 first_local(ViewFlow* self, Vec<u32>* roots) {
+        i64 i = 0;
+        while (i < roots.len()) {
+            u32 root = roots.get(i);
+            if (!self.is_marker(root) && !self.slots.get((i64)root).is_static) { return root; }
+            i += 1;
+        }
+        return VIEW_NO_SLOT;
+    }
+
+    /// The first slot in `roots` that is dead on this path, or `VIEW_NO_SLOT`.
+    /// A field root dies with the local it is a field of. A root that itself
+    /// holds views (`&s` for a `Slice` local `s`, a closure capturing `s`)
+    /// is read through, so the roots it holds count too.
+    u32 first_dead(ViewFlow* self, ViewState* state, Vec<u32>* roots) {
+        Vec<u32> pending = Vec<u32>.new();
+        Vec<u32> seen = Vec<u32>.new();
+        i64 i = 0;
+        while (i < roots.len()) { pending.push(roots.get(i)); i += 1; }
+        u32 found = VIEW_NO_SLOT;
+        while (found == VIEW_NO_SLOT && pending.len() > 0) {
+            u32 root = pending.pop();
+            bool visited = false;
+            i64 k = 0;
+            while (k < seen.len()) {
+                if (seen.get(k) == root) { visited = true; }
+                k += 1;
+            }
+            if (visited || self.is_marker(root)) { continue; }
+            seen.push(root);
+            u32 slot = root;
+            while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+                if (state.is_dead(slot)) { found = slot; break; }
+                slot = self.slots.get((i64)slot).parent;
+            }
+            self.holder_roots(state, root, &pending);
+        }
+        pending.drop();
+        seen.drop();
+        return found;
+    }
+
+    /// Marks `slot` and its field slots live again: storage written whole.
+    /// Views of the storage they held before stay dead: see `retire`.
+    void revive_tree(ViewFlow* self, ViewState* state, u32 slot) {
+        self.revive_tree_from(state, slot, false);
+    }
+
+    /// `revive_tree` below a slot whose old storage ended (`retiring`).
+    void revive_tree_from(ViewFlow* self, ViewState* state, u32 slot, bool retiring) {
+        bool ended = retiring || state.is_dead(slot);
+        if (ended) { self.retire(state, slot); }
+        state.revive(slot);
+        i64 i = 0;
+        while (i < self.slots.len()) {
+            if (self.slots.get(i).parent == slot) { self.revive_tree_from(state, (u32)i, ended); }
+            i += 1;
+        }
+    }
+
+    /// Moves every view of `slot`'s current storage onto its tombstone, a
+    /// slot that is always dead, so new storage written to `slot` does not
+    /// revive views of the old one (`s = v.as_slice(); v.drop(); v = ...;`).
+    /// One tombstone per slot keeps loop states converging.
+    void retire(ViewFlow* self, ViewState* state, u32 slot) {
+        bool moved = false;
+        i64 i = 0;
+        while (i < state.edges.len()) {
+            if ((u32)(state.edges.get(i) & 0xFFFFFFFF) == slot) { moved = true; }
+            i += 1;
+        }
+        if (!moved) { return; }
+        u32 tombstone = self.tombstone(state, slot);
+        Vec<u64> edges = Vec<u64>.new();
+        i = 0;
+        while (i < state.edges.len()) {
+            u64 edge = state.edges.get(i);
+            if ((u32)(edge & 0xFFFFFFFF) == slot) {
+                edge = (edge & 0xFFFFFFFF00000000) | (u64)tombstone;
+            }
+            bool known = false;
+            i64 k = 0;
+            while (k < edges.len()) {
+                if (edges.get(k) == edge) { known = true; }
+                k += 1;
+            }
+            if (!known) { edges.push(edge); }
+            i += 1;
+        }
+        state.edges.drop();
+        state.edges = move edges;
+    }
+
+    /// The tombstone of `slot`, made dead on this path. One per slot keeps
+    /// loop states converging.
+    u32 tombstone(ViewFlow* self, ViewState* state, u32 slot) {
+        u32 tombstone = VIEW_NO_SLOT;
+        i64 i = 0;
+        while (i < self.tombstones.len()) {
+            u64 pair = self.tombstones.get(i);
+            if ((u32)(pair >> 32) == slot) { tombstone = (u32)pair; }
+            i += 1;
+        }
+        if (tombstone == VIEW_NO_SLOT) {
+            ViewSlot info = self.slots.get((i64)slot);
+            info.parent = VIEW_NO_SLOT;
+            info.is_static = false;
+            self.slots.push(info);
+            tombstone = (u32)(self.slots.len() - 1);
+            self.tombstones.push(((u64)slot << 32) | (u64)tombstone);
+        }
+        self.add_dead(state, tombstone);
+        return tombstone;
+    }
+
+    /// Whether `slot` is `holder` or one of its field slots.
+    bool within(ViewFlow* self, u32 slot, u32 holder) {
+        while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+            if (slot == holder) { return true; }
+            slot = self.slots.get((i64)slot).parent;
+        }
+        return false;
+    }
+
+    /// `root`, or its tombstone when it lies in the storage of `holder`,
+    /// which was just retired: a root the assignment's value collected
+    /// first (`b = B { .view = b.items.as_slice(), ... }`) views the old
+    /// `b.items`.
+    u32 retired_root(ViewFlow* self, ViewState* state, u32 holder, u32 root) {
+        return self.within(root, holder) ? self.tombstone(state, root) : root;
+    }
+
+    // ---- Roots and places -------------------------------------------------
+
+    void add_unique(ViewFlow* self, Vec<u32>* out, u32 slot) {
+        i64 i = 0;
+        while (i < out.len()) {
+            if (out.get(i) == slot) { return; }
+            i += 1;
+        }
+        out.push(slot);
+    }
+
+    /// Appends the roots `holder` and its field slots have on this path.
+    void holder_roots(ViewFlow* self, ViewState* state, u32 holder, Vec<u32>* out) {
+        i64 i = 0;
+        while (i < state.edges.len()) {
+            u64 edge = state.edges.get(i);
+            if ((u32)(edge >> 32) == holder) { self.add_unique(out, (u32)(edge & 0xFFFFFFFF)); }
+            i += 1;
+        }
+        i = 0;
+        while (i < self.slots.len()) {
+            if (self.slots.get(i).parent == holder) { self.holder_roots(state, (u32)i, out); }
+            i += 1;
+        }
+    }
+
+    /// The roots a read of field slot `field` sees: the field's own views
+    /// and its subfields', plus those stored directly into each enclosing
+    /// slot (`h = make()` may fill any field), but not sibling fields'.
+    void field_read_roots(ViewFlow* self, ViewState* state, u32 field, Vec<u32>* out) {
+        self.holder_roots(state, field, out);
+        u32 parent = self.slots.get((i64)field).parent;
+        while (parent != VIEW_NO_SLOT) {
+            i64 i = 0;
+            while (i < state.edges.len()) {
+                u64 edge = state.edges.get(i);
+                if ((u32)(edge >> 32) == parent) { self.add_unique(out, (u32)(edge & 0xFFFFFFFF)); }
+                i += 1;
+            }
+            parent = self.slots.get((i64)parent).parent;
+        }
+    }
+
+    /// Forgets every root of `holder` and its field slots.
+    void clear_holder(ViewFlow* self, ViewState* state, u32 holder) {
+        state.clear_holder(holder);
+        i64 i = 0;
+        while (i < self.slots.len()) {
+            if (self.slots.get(i).parent == holder) { self.clear_holder(state, (u32)i); }
+            i += 1;
+        }
+    }
+
+    /// The slot holding the views stored in `id` when it names a local or a
+    /// field path of one (`w.r`, `w.a.b`), else `VIEW_NO_SLOT`. Field slots
+    /// are made on first use, so `w.r = p;` can replace only what `w.r`
+    /// held.
+    u32 field_holder(ViewFlow* self, u32 id) {
+        AstExpr expr = *self.pool.get_expr(id);
+        if (expr.kind == ExprKind.Var) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot == VIEW_NO_SLOT || self.slots.get((i64)slot).is_static) { return VIEW_NO_SLOT; }
+            return slot;
+        }
+        if (expr.kind != ExprKind.Field) { return VIEW_NO_SLOT; }
+        TypeEntry base = self.entry_of(expr.inner0);
+        if (base.kind == TypeKind.Pointer || base.kind == TypeKind.Reference) { return VIEW_NO_SLOT; }
+        u32 parent = self.field_holder(expr.inner0);
+        if (parent == VIEW_NO_SLOT) { return VIEW_NO_SLOT; }
+        return self.field_slot(parent, expr.aux, expr.inferred_type);
+    }
+
+    /// The slot for field `field_id` of slot `parent`, made on first use.
+    u32 field_slot(ViewFlow* self, u32 parent, u32 field_id, u32 type_id) {
+        i64 i = 0;
+        while (i < self.slots.len()) {
+            ViewSlot existing = self.slots.get(i);
+            if (existing.parent == parent && existing.field_id == field_id) { return (u32)i; }
+            i += 1;
+        }
+        ViewSlot info;
+        info.name_id = self.slots.get((i64)parent).name_id;
+        info.type_id = type_id;
+        info.is_const = false;
+        info.is_static = false;
+        info.parent = parent;
+        info.field_id = field_id;
+        info.temporary = false;
+        self.slots.push(info);
+        return (u32)(self.slots.len() - 1);
+    }
+
+    /// Whether `value_id` is a struct literal whose entries all name their
+    /// field (`Holder { .a = x, .b = y }`).
+    bool named_struct_literal(ViewFlow* self, u32 value_id) {
+        AstExpr value = *self.pool.get_expr(value_id);
+        if (value.kind != ExprKind.StructLit || value.aux == 0) { return false; }
+        i64 i = 0;
+        while (i < (i64)value.aux) {
+            if (self.pool.args.get((i64)value.inner1 + i * 2) == 0) { return false; }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// Evaluates named struct literal `value_id` field by field, appending
+    /// `entry << 32 | root` for each root of each entry, where `entry` is
+    /// the entry's value expression. A nested named literal
+    /// (`.inner = In { .a = x }`) is walked the same way, so each leaf
+    /// field keeps its own roots. Returns false, evaluating nothing, for
+    /// any other value.
+    bool eval_struct_fields(ViewFlow* self, ViewState* state, u32 value_id, Vec<u64>* out) {
+        if (!self.named_struct_literal(value_id)) { return false; }
+        AstExpr value = *self.pool.get_expr(value_id);
+        i64 i = 0;
+        while (i < (i64)value.aux) {
+            u32 entry = self.pool.args.get((i64)value.inner1 + i * 2 + 1);
+            if (!self.eval_struct_fields(state, entry, out)) {
+                Vec<u32> roots = Vec<u32>.new();
+                self.eval(state, entry, &roots);
+                i64 r = 0;
+                while (r < roots.len()) { out.push(((u64)entry << 32) | (u64)roots.get(r)); r += 1; }
+                roots.drop();
+            }
+            i += 1;
+        }
+        return true;
+    }
+
+    /// Stores the field roots `eval_struct_fields` gave for `value_id` into
+    /// `holder`'s field slots, so a read of `h.b` does not see `.a`'s views,
+    /// nor `h.inner.b` those of `h.inner.a`.
+    void store_struct_fields(ViewFlow* self, ViewState* state, u32 holder, u32 value_id,
+                             Vec<u64>* field_roots, Span span) {
+        AstExpr value = *self.pool.get_expr(value_id);
+        i64 i = 0;
+        while (i < (i64)value.aux) {
+            u32 field_id = self.pool.args.get((i64)value.inner1 + i * 2);
+            u32 entry = self.pool.args.get((i64)value.inner1 + i * 2 + 1);
+            u32 field_type = self.pool.get_expr(entry).inferred_type;
+            u32 field = self.field_slot(holder, field_id, field_type);
+            if (self.named_struct_literal(entry)) {
+                self.store_struct_fields(state, field, entry, field_roots, span);
+            } else if (self.carries(field_type)) {
+                Vec<u32> roots = Vec<u32>.new();
+                i64 r = 0;
+                while (r < field_roots.len()) {
+                    u64 pair = field_roots.get(r);
+                    if ((u32)(pair >> 32) == entry) { self.add_unique(&roots, (u32)pair); }
+                    r += 1;
+                }
+                Vec<u32> targets = Vec<u32>.new();
+                targets.push(field);
+                self.store(state, &targets, false, false, &roots, field_type, span);
+                targets.drop();
+                roots.drop();
+            }
+            i += 1;
+        }
+    }
+
+    /// Where place `id` lives. Reads no state but the roots of the views it
+    /// passes through; `eval` has already walked the place's subscripts.
+    ViewPlace place(ViewFlow* self, ViewState* state, u32 id) {
+        ViewPlace found;
+        found.roots = Vec<u32>.new();
+        found.external = false;
+        found.readonly = false;
+        found.indirect = false;
+        found.global = false;
+        found.lent = false;
+        if (id == 0) { return move found; }
+        AstExpr expr = *self.pool.get_expr(id);
+        if (expr.kind == ExprKind.Var) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot == VIEW_NO_SLOT || self.slots.get((i64)slot).is_static) {
+                found.external = true;
+                found.global = true;
+                // A `const` global is external storage that is never written.
+                if (slot == VIEW_NO_SLOT) {
+                    u32 constant = self.const_global_root(expr.aux);
+                    if (constant != VIEW_NO_SLOT) { found.roots.push(constant); }
+                } else if (self.slots.get((i64)slot).is_const) {
+                    // A `static const` local: `root_is_const` sees the slot.
+                    found.roots.push(slot);
+                }
+            } else {
+                found.roots.push(slot);
+            }
+            return move found;
+        }
+        if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index
+            || (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Star)) {
+            TypeEntry base = self.entry_of(expr.inner0);
+            bool through = expr.kind == ExprKind.Unary
+                || base.kind == TypeKind.Pointer || base.kind == TypeKind.Reference
+                || (expr.kind == ExprKind.Index && !self.owns_storage(
+                    self.pool.get_expr(expr.inner0).inferred_type));
+            if (!through) {
+                // A field of a local is its own root, so dropping or moving
+                // `b.items` ends only the views of `b.items`.
+                if (expr.kind == ExprKind.Field) {
+                    u32 field = self.field_holder(id);
+                    if (field != VIEW_NO_SLOT) {
+                        found.roots.push(field);
+                        return move found;
+                    }
+                }
+                return self.place(state, expr.inner0);
+            }
+            // Through a reference, pointer or view: the pointee is the place.
+            found.indirect = true;
+            if (base.kind == TypeKind.Reference && !base.is_mut) { found.readonly = true; }
+            Vec<u32> roots = Vec<u32>.new();
+            self.value_roots(state, expr.inner0, &roots);
+            i64 i = 0;
+            while (i < roots.len()) {
+                if (roots.get(i) == VIEW_READONLY) { found.readonly = true; }
+                else if (roots.get(i) == VIEW_CALLER) { found.external = true; found.lent = true; }
+                else if (roots.get(i) == VIEW_GLOBAL) { found.external = true; found.global = true; }
+                else { found.roots.push(roots.get(i)); }
+                i += 1;
+            }
+            roots.drop();
+            if (found.roots.len() == 0) { found.external = true; }
+            return move found;
+        }
+        // A temporary: an unnamed local of the enclosing block.
+        found.roots.push(self.temporary(state, id));
+        return move found;
+    }
+
+    /// The roots of `id`'s value without walking it again: used where the
+    /// expression was already evaluated and only its sources are needed.
+    void value_roots(ViewFlow* self, ViewState* state, u32 id, Vec<u32>* out) {
+        if (id == 0) { return; }
+        AstExpr expr = *self.pool.get_expr(id);
+        if (!self.carries(expr.inferred_type)) { return; }
+        if (expr.kind == ExprKind.Var) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot != VIEW_NO_SLOT) { self.holder_roots(state, slot, out); }
+            return;
+        }
+        if (expr.kind == ExprKind.Move && expr.inner0 == 0 && expr.aux != 0) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot != VIEW_NO_SLOT) { self.holder_roots(state, slot, out); }
+            return;
+        }
+        // A field of a local holds only its own views and those stored into
+        // the local whole, not its sibling fields'.
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            self.field_read_roots(state, self.field_holder(id), out);
+            return;
+        }
+        if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index
+            || expr.kind == ExprKind.Move || expr.kind == ExprKind.Cast) {
+            self.value_roots(state, expr.inner0, out);
+            return;
+        }
+        if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Star) {
+            // `*s` for `&Slice<T> s` is a view behind a shared reference.
+            TypeEntry pointer = self.entry_of(expr.inner0);
+            if (pointer.kind == TypeKind.Reference && !pointer.is_mut) {
+                self.add_unique(out, VIEW_READONLY);
+            }
+            self.value_roots(state, expr.inner0, out);
+            return;
+        }
+        if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.BitwiseAnd) {
+            self.view_of_place(state, expr.inner0, expr.inner1 == 0, out);
+            return;
+        }
+        if (expr.kind == ExprKind.Slice) {
+            if (self.owns_storage(self.pool.get_expr(expr.inner0).inferred_type)) {
+                self.view_of_place(state, expr.inner0, false, out);
+            }
+            TypeEntry target = self.entry_of(expr.inner0);
+            if (target.kind == TypeKind.Reference && !target.is_mut) {
+                self.add_unique(out, VIEW_READONLY);
+            }
+            self.value_roots(state, expr.inner0, out);
+            return;
+        }
+        // A call's result: the roots `eval` recorded for it.
+        if (expr.kind == ExprKind.MethodCall || expr.kind == ExprKind.Call) {
+            i64 i = 0;
+            while (i < self.call_roots.len()) {
+                u64 pair = self.call_roots.get(i);
+                if ((u32)(pair >> 32) == id) { self.add_unique(out, (u32)pair); }
+                i += 1;
+            }
+        }
+    }
+
+    /// Appends the roots of a view of place `id`: the place's storage, plus
+    /// `VIEW_READONLY` when it lies behind a shared reference and `shared`
+    /// does not already make the view read-only, `VIEW_CALLER` when a
+    /// parameter lends it, and `VIEW_GLOBAL` when it is a global's or a
+    /// static's.
+    void view_of_place(ViewFlow* self, ViewState* state, u32 id, bool shared, Vec<u32>* out) {
+        ViewPlace where = self.place(state, id);
+        i64 i = 0;
+        while (i < where.roots.len()) { self.add_unique(out, where.roots.get(i)); i += 1; }
+        if (where.readonly || shared) { self.add_unique(out, VIEW_READONLY); }
+        if (where.lent) { self.add_unique(out, VIEW_CALLER); }
+        if (where.global) { self.add_unique(out, VIEW_GLOBAL); }
+        where.roots.drop();
+    }
+
+    // ---- Expressions ------------------------------------------------------
+
+    /// Walks `id`, applying its effects to `state`, and appends the roots of
+    /// its value to `out`.
+    void eval(ViewFlow* self, ViewState* state, u32 id, Vec<u32>* out) {
+        if (id == 0 || !state.reachable) { return; }
+        AstExpr expr = *self.pool.get_expr(id);
+        bool carries = self.carries(expr.inferred_type);
+        if (expr.kind == ExprKind.Var) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot == VIEW_NO_SLOT) { return; }
+            Vec<u32> roots = Vec<u32>.new();
+            self.holder_roots(state, slot, &roots);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
+            if (carries) {
+                i64 i = 0;
+                while (i < roots.len()) { self.add_unique(out, roots.get(i)); i += 1; }
+            }
+            roots.drop();
+            self.consume(state, id);
+            return;
+        }
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            // A field of a local reads only that field's views and what was
+            // stored into the local whole, not its other fields' views.
+            Vec<u32> roots = Vec<u32>.new();
+            self.field_read_roots(state, self.field_holder(id), &roots);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
+            if (carries) {
+                i64 i = 0;
+                while (i < roots.len()) { self.add_unique(out, roots.get(i)); i += 1; }
+            }
+            roots.drop();
+            // Passing the field by value moves it out, ending only its views.
+            self.consume(state, id);
+            return;
+        }
+        if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index) {
+            Vec<u32> base = Vec<u32>.new();
+            self.eval(state, expr.inner0, &base);
+            if (expr.kind == ExprKind.Index) {
+                Vec<u32> index = Vec<u32>.new();
+                self.eval(state, expr.inner1, &index);
+                index.drop();
+            }
+            if (carries) {
+                i64 i = 0;
+                while (i < base.len()) { self.add_unique(out, base.get(i)); i += 1; }
+            }
+            base.drop();
+            return;
+        }
+        if (expr.kind == ExprKind.Move) {
+            if (expr.inner0 != 0) {
+                self.eval(state, expr.inner0, out);
+                self.kill(state, expr.inner0);
+            } else if (expr.aux != 0) {
+                u32 slot = self.lookup(expr.aux);
+                if (slot != VIEW_NO_SLOT) {
+                    if (carries) { self.holder_roots(state, slot, out); }
+                    if (!typecheck_type_is_copy(self.root, self.types, self.slots.get((i64)slot).type_id)) {
+                        self.add_dead(state, slot);
+                    }
+                }
+            }
+            return;
+        }
+        if (expr.kind == ExprKind.Unary) {
+            if (expr.aux == (u32)TokenKind.BitwiseAnd) {
+                self.eval_subscripts(state, expr.inner0);
+                TypeEntry reference = *self.types.get(self.types.resolve_subst(expr.inferred_type));
+                // A raw pointer (`&self.value` for an atomic builtin, or `&x`
+                // passed to a `T*` parameter) is the unchecked escape hatch;
+                // only a `&mut` borrow is checked.
+                bool explicit_mut = expr.inner1 != 0
+                    || (reference.kind == TypeKind.Reference && reference.is_mut);
+                bool raw = reference.kind == TypeKind.Pointer
+                    || (!explicit_mut && self.pool.mutable_borrows.test((i64)id));
+                bool mutable = explicit_mut || (reference.kind != TypeKind.Pointer
+                    && self.pool.mutable_borrows.test((i64)id));
+                if (explicit_mut && !raw) { self.check_writable(state, expr.inner0, expr.span, true); }
+                self.view_of_place(state, expr.inner0, !mutable, out);
+                return;
+            }
+            // `a[0]++` stores to its operand like an assignment.
+            if (expr.aux == (u32)TokenKind.Increment || expr.aux == (u32)TokenKind.Decrement) {
+                self.eval_subscripts(state, expr.inner0);
+                self.check_writable(state, expr.inner0, expr.span, false);
+                return;
+            }
+            Vec<u32> inner = Vec<u32>.new();
+            self.eval(state, expr.inner0, &inner);
+            if (carries) {
+                i64 i = 0;
+                while (i < inner.len()) { self.add_unique(out, inner.get(i)); i += 1; }
+            }
+            inner.drop();
+            return;
+        }
+        if (expr.kind == ExprKind.Slice) {
+            AstExpr target = *self.pool.get_expr(expr.inner0);
+            bool place_target = target.kind == ExprKind.Var || target.kind == ExprKind.Field
+                || target.kind == ExprKind.Index
+                || (target.kind == ExprKind.Unary && target.aux == (u32)TokenKind.Star);
+            Vec<u32> base = Vec<u32>.new();
+            if (place_target) {
+                self.eval_subscripts(state, expr.inner0);
+            } else {
+                // A view of a view a call returns: its roots come from the call.
+                self.eval(state, expr.inner0, &base);
+            }
+            Vec<u32> bounds = Vec<u32>.new();
+            self.eval(state, expr.inner1, &bounds);
+            self.eval(state, expr.aux, &bounds);
+            bounds.drop();
+            if (self.owns_storage(target.inferred_type)) {
+                self.view_of_place(state, expr.inner0, false, out);
+            }
+            TypeEntry target_entry = self.entry_of(expr.inner0);
+            if (target_entry.kind == TypeKind.Reference && !target_entry.is_mut) {
+                self.add_unique(out, VIEW_READONLY);
+            }
+            if (place_target) { self.value_roots(state, expr.inner0, &base); }
+            self.check_live(state, &base, self.pool.get_expr(expr.inner0).inferred_type, expr.span);
+            i64 i = 0;
+            while (i < base.len()) { self.add_unique(out, base.get(i)); i += 1; }
+            base.drop();
+            return;
+        }
+        if (expr.kind == ExprKind.MethodCall) {
+            Vec<u32> result = Vec<u32>.new();
+            self.eval_method_call(state, expr, carries, &result);
+            self.record_call_roots(id, &result, out);
+            result.drop();
+            return;
+        }
+        if (expr.kind == ExprKind.Call) {
+            // A closure's environment holds what it captured, and calling it
+            // may return a view of that.
+            Vec<u32> callee = Vec<u32>.new();
+            self.eval(state, expr.inner0, &callee);
+            if (carries) {
+                i64 i = 0;
+                while (i < callee.len()) { self.add_unique(out, callee.get(i)); i += 1; }
+            }
+            callee.drop();
+            i64 mask = carries ? self.call_source_mask(expr) : BORROW_ANY_SOURCE;
+            Vec<u32> result = Vec<u32>.new();
+            self.eval_call_args(state, (i64)expr.inner1, (i64)expr.aux, carries, mask, &result);
+            self.record_call_roots(id, &result, out);
+            result.drop();
+            return;
+        }
+        if (expr.kind == ExprKind.Ternary) {
+            Vec<u32> condition = Vec<u32>.new();
+            self.eval(state, expr.inner0, &condition);
+            condition.drop();
+            ViewState other = state.clone();
+            self.eval(state, expr.inner1, out);
+            self.eval(&other, expr.aux, out);
+            state.join(&other);
+            return;
+        }
+        if (expr.kind == ExprKind.Block) {
+            self.push_scope();
+            i64 i = 0;
+            while (i < (i64)expr.inner1) {
+                self.walk_stmt(state, self.pool.block_stmts.get((i64)expr.inner0 + i));
+                i += 1;
+            }
+            self.eval(state, expr.aux, out);
+            self.pop_scope(state);
+            return;
+        }
+        if (expr.kind == ExprKind.UnwrapOr) {
+            self.eval(state, expr.inner0, out);
+            ViewState other = state.clone();
+            self.eval(&other, expr.inner1, out);
+            state.join(&other);
+            return;
+        }
+        if (expr.kind == ExprKind.Match) {
+            self.eval_match(state, expr, out);
+            return;
+        }
+        if (expr.kind == ExprKind.ArrayLit) {
+            i64 i = 0;
+            while (i < (i64)expr.aux) {
+                self.eval(state, self.pool.args.get((i64)expr.inner1 + 1 + i), out);
+                i += 1;
+            }
+            return;
+        }
+        if (expr.kind == ExprKind.StructLit) {
+            i64 i = 0;
+            while (i < (i64)expr.aux) {
+                self.eval(state, self.pool.args.get((i64)expr.inner1 + i * 2 + 1), out);
+                i += 1;
+            }
+            return;
+        }
+        if (expr.kind == ExprKind.Cast) {
+            self.eval(state, expr.inner0, out);
+            return;
+        }
+        // Everything else yields a plain value; walk its operands for their
+        // effects.
+        Vec<u32> ignored = Vec<u32>.new();
+        if (expr.kind == ExprKind.Binary) {
+            self.eval(state, expr.inner0, &ignored);
+            ViewState other = state.clone();
+            self.eval(&other, expr.inner1, &ignored);
+            state.join(&other);
+        } else if (expr.kind == ExprKind.Format) {
+            i64 i = 0;
+            while (i < (i64)expr.aux) {
+                self.eval(state, self.pool.args.get((i64)expr.inner1 + i), &ignored);
+                i += 1;
+            }
+        } else if (expr.kind == ExprKind.Fprint || expr.kind == ExprKind.DropInPlace
+            || expr.kind == ExprKind.Assert) {
+            self.eval(state, expr.inner0, &ignored);
+            self.eval(state, expr.inner1, &ignored);
+        } else if (expr.kind == ExprKind.Hash || expr.kind == ExprKind.Launch
+            || expr.kind == ExprKind.Wait) {
+            self.eval(state, expr.inner0, &ignored);
+        } else if (expr.kind == ExprKind.MemoryBuiltin) {
+            i64 i = 0;
+            while (i < 3 && (i64)expr.inner0 + i < self.pool.args.len()) {
+                self.eval(state, self.pool.args.get((i64)expr.inner0 + i), &ignored);
+                i += 1;
+            }
+        }
+        ignored.drop();
+    }
+
+    /// Walks the index expressions inside place `id` without reading it.
+    void eval_subscripts(ViewFlow* self, ViewState* state, u32 id) {
+        if (id == 0) { return; }
+        AstExpr expr = *self.pool.get_expr(id);
+        Vec<u32> ignored = Vec<u32>.new();
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            // Only this field's views are reached; its siblings may be dead.
+            Vec<u32> roots = Vec<u32>.new();
+            self.field_read_roots(state, self.field_holder(id), &roots);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
+            roots.drop();
+        } else if (expr.kind == ExprKind.Field) {
+            self.eval_subscripts(state, expr.inner0);
+        } else if (expr.kind == ExprKind.Index) {
+            self.eval_subscripts(state, expr.inner0);
+            self.eval(state, expr.inner1, &ignored);
+        } else if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Star) {
+            self.eval(state, expr.inner0, &ignored);
+        } else if (expr.kind == ExprKind.Var) {
+            u32 slot = self.lookup(expr.aux);
+            if (slot != VIEW_NO_SLOT) {
+                Vec<u32> roots = Vec<u32>.new();
+                self.holder_roots(state, slot, &roots);
+                self.check_live(state, &roots, expr.inferred_type, expr.span);
+                roots.drop();
+            }
+        } else {
+            self.eval(state, id, &ignored);
+        }
+        ignored.drop();
+    }
+
+    void eval_method_call(ViewFlow* self, ViewState* state, AstExpr expr, bool carries,
+                          Vec<u32>* out) {
+        u32 receiver = expr.inner0;
+        Vec<u32> receiver_roots = Vec<u32>.new();
+        bool receiver_consumed = self.pool.consumed.test((i64)receiver);
+        bool receiver_mutable = self.pool.mutable_borrows.test((i64)receiver);
+        AstExpr receiver_expr = *self.pool.get_expr(receiver);
+        bool place_receiver = receiver_expr.kind == ExprKind.Var
+            || receiver_expr.kind == ExprKind.Field || receiver_expr.kind == ExprKind.Index;
+        // Dropping a local or a field of one does not read the views it holds.
+        bool dropping = (receiver_expr.kind == ExprKind.Var
+                         || (receiver_expr.kind == ExprKind.Field
+                             && self.field_holder(receiver) != VIEW_NO_SLOT))
+            && strcmp(self.symbols.names.get(expr.aux), "drop") == 0;
+        if (dropping) {
+            // Nothing to walk: the receiver is a name.
+        } else if (place_receiver && !receiver_consumed) {
+            // A by-reference receiver lends its place, not its value.
+            self.eval_subscripts(state, receiver);
+            self.value_roots(state, receiver, &receiver_roots);
+        } else {
+            self.eval(state, receiver, &receiver_roots);
+        }
+        // A `*self` method is the unchecked escape hatch: neither its writes
+        // nor what it keeps of its arguments are tracked.
+        bool checked_mut = receiver_mutable && self.checked_mut_receiver(
+            receiver_expr.inferred_type, self.symbols.names.get(expr.aux), expr.inner1);
+        if (checked_mut) {
+            self.check_mut_receiver(state, receiver, self.symbols.names.get(expr.aux));
+        }
+        Vec<u32> argument_roots = Vec<u32>.new();
+        i64 count = 0;
+        if ((i64)expr.inner1 < self.pool.args.len()) {
+            count = (i64)self.pool.args.get((i64)expr.inner1);
+            i64 i = 0;
+            while (i < count) {
+                self.eval(state, self.pool.args.get((i64)expr.inner1 + 1 + i), &argument_roots);
+                i += 1;
+            }
+        }
+        // A mutable receiver that can hold a view may keep an argument's,
+        // as `Vec<Slice<i64>>.push` does.
+        if (checked_mut && argument_roots.len() > 0) {
+            self.store_into_pointee(state, receiver, &argument_roots, expr.span, true);
+        }
+        if (carries) {
+            // A method on an owner whose result is a view views the owner,
+            // which `place` reports as a temporary when it is not a place.
+            if (!receiver_consumed && self.owns_storage(receiver_expr.inferred_type)
+                && self.method_views_receiver(receiver_expr.inferred_type,
+                       self.symbols.names.get(expr.aux), expr.inner1)) {
+                self.view_of_place(state, receiver, false, out);
+            }
+            // Through a shared reference the view is read-only too.
+            TypeEntry receiver_entry = self.entry_of(receiver);
+            if (receiver_entry.kind == TypeKind.Reference && !receiver_entry.is_mut
+                && self.owns_storage(receiver_entry.inner)
+                && self.method_views_receiver(receiver_entry.inner,
+                       self.symbols.names.get(expr.aux), expr.inner1)) {
+                self.add_unique(out, VIEW_READONLY);
+            }
+            i64 i = 0;
+            while (i < receiver_roots.len()) { self.add_unique(out, receiver_roots.get(i)); i += 1; }
+            i = 0;
+            while (i < argument_roots.len()) { self.add_unique(out, argument_roots.get(i)); i += 1; }
+        }
+        if (receiver_consumed) { self.kill(state, receiver); }
+        receiver_roots.drop();
+        argument_roots.drop();
+    }
+
+    /// Appends call `id`'s result roots to `out` and records them for
+    /// `value_roots`.
+    void record_call_roots(ViewFlow* self, u32 id, Vec<u32>* result, Vec<u32>* out) {
+        i64 i = 0;
+        while (i < result.len()) {
+            u64 pair = ((u64)id << 32) | (u64)result.get(i);
+            bool known = false;
+            i64 k = 0;
+            while (k < self.call_roots.len()) {
+                if (self.call_roots.get(k) == pair) { known = true; }
+                k += 1;
+            }
+            if (!known) { self.call_roots.push(pair); }
+            self.add_unique(out, result.get(i));
+            i += 1;
+        }
+    }
+
+    /// Evaluates a call's arguments. An argument that passes mutable access
+    /// to storage that can hold a view (`&mut out`, a `&mut Vec<Slice<T>>`)
+    /// may receive any other argument's view. The result keeps the views of
+    /// the arguments `mask` selects (bit i for argument i).
+    void eval_call_args(ViewFlow* self, ViewState* state, i64 start, i64 count, bool carries,
+                        i64 mask, Vec<u32>* out) {
+        Vec<u32> all = Vec<u32>.new();
+        Vec<u32> each_start = Vec<u32>.new();
+        i64 i = 0;
+        while (i < count && start + i < self.pool.args.len()) {
+            each_start.push((u32)all.len());
+            Vec<u32> roots = Vec<u32>.new();
+            self.eval(state, self.pool.args.get(start + i), &roots);
+            i64 r = 0;
+            while (r < roots.len()) { all.push(roots.get(r)); r += 1; }
+            roots.drop();
+            i += 1;
+        }
+        each_start.push((u32)all.len());
+        i = 0;
+        while (i < count && start + i < self.pool.args.len()) {
+            u32 argument = self.pool.args.get(start + i);
+            TypeEntry entry = self.entry_of(argument);
+            // A raw pointer argument still updates local views, but where it
+            // leads outside the body is the unchecked escape hatch.
+            bool raw = entry.kind == TypeKind.Pointer
+                || self.pool.mutable_borrows.test((i64)argument);
+            // `&mut x` can be typed as `&T`; its own flag says it lends
+            // mutable access.
+            AstExpr argument_expr = *self.pool.get_expr(argument);
+            bool explicit_mut = argument_expr.kind == ExprKind.Unary
+                && argument_expr.aux == (u32)TokenKind.BitwiseAnd && argument_expr.inner1 != 0;
+            bool writable = raw || (entry.kind == TypeKind.Reference
+                && (entry.is_mut || explicit_mut));
+            if (writable && self.carries(entry.inner)) {
+                Vec<u32> others = Vec<u32>.new();
+                i64 r = 0;
+                while (r < all.len()) {
+                    if (r < (i64)each_start.get(i) || r >= (i64)each_start.get(i + 1)) {
+                        self.add_unique(&others, all.get(r));
+                    }
+                    r += 1;
+                }
+                // Every other argument's roots reach the output: a view of a
+                // local may escape through it, a caller's view may not land
+                // in a global, and a const global's view keeps a local
+                // output read-only (`out(&mut s, G[:])`).
+                if (others.len() > 0) {
+                    self.store_into_pointee(state, argument, &others,
+                                            self.pool.get_expr(argument).span, !raw);
+                }
+                others.drop();
+            }
+            i += 1;
+        }
+        if (carries) {
+            i = 0;
+            while (i < count && start + i < self.pool.args.len()) {
+                if (mask == BORROW_ANY_SOURCE || (i < 63 && ((mask >> i) & 1) != 0)) {
+                    i64 r = (i64)each_start.get(i);
+                    while (r < (i64)each_start.get(i + 1)) { self.add_unique(out, all.get(r)); r += 1; }
+                }
+                i += 1;
+            }
+        }
+        all.drop();
+        each_start.drop();
+    }
+
+    /// Which arguments of call `expr` can reach its result, as the mask
+    /// `borrow_return_source_mask` gives for the callee; every argument for
+    /// a closure, an overloaded name or a callee it cannot follow.
+    i64 call_source_mask(ViewFlow* self, AstExpr expr) {
+        AstExpr callee = *self.pool.get_expr(expr.inner0);
+        if (callee.kind != ExprKind.Var || self.lookup(callee.aux) != VIEW_NO_SLOT) {
+            return BORROW_ANY_SOURCE;
+        }
+        // A local closure may share a function's name.
+        i64 b = 0;
+        while (b < self.binding_names.len()) {
+            if (self.binding_names.get(b).name_id == callee.aux) { return BORROW_ANY_SOURCE; }
+            b += 1;
+        }
+        SyntaxNode* function = borrow_unique_function(self.root,
+                                                      self.symbols.names.get(callee.aux));
+        if (function == (SyntaxNode*)0) { return BORROW_ANY_SOURCE; }
+        return borrow_return_source_mask(self.root, function, 0);
+    }
+
+    /// Records that `roots` may now be held by the storage `pointer` (a
+    /// reference, pointer or owner value) points at or is. Storage outside
+    /// the body is reported only when `check_external`.
+    void store_into_pointee(ViewFlow* self, ViewState* state, u32 pointer, Vec<u32>* roots,
+                            Span span, bool check_external) {
+        AstExpr expr = *self.pool.get_expr(pointer);
+        TypeEntry entry = self.entry_of(pointer);
+        Vec<u32> targets = Vec<u32>.new();
+        bool external = false;
+        bool global = false;
+        u32 storage_type = expr.inferred_type;
+        if (entry.kind == TypeKind.Reference || entry.kind == TypeKind.Pointer) {
+            storage_type = entry.inner;
+            if (!self.carries(entry.inner)) { targets.drop(); return; }
+            if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.BitwiseAnd) {
+                // `&mut saved` names its place, which says whether it is a
+                // global; the roots of the reference alone do not.
+                ViewPlace where = self.place(state, expr.inner0);
+                i64 i = 0;
+                while (i < where.roots.len()) {
+                    if (where.roots.get(i) != VIEW_READONLY) { targets.push(where.roots.get(i)); }
+                    i += 1;
+                }
+                external = where.external;
+                global = where.global;
+                where.roots.drop();
+            } else {
+                Vec<u32> pointee = Vec<u32>.new();
+                self.value_roots(state, pointer, &pointee);
+                i64 i = 0;
+                while (i < pointee.len()) {
+                    if (pointee.get(i) == VIEW_CALLER) { external = true; }
+                    else if (pointee.get(i) == VIEW_GLOBAL) { external = true; global = true; }
+                    else if (pointee.get(i) != VIEW_READONLY) { targets.push(pointee.get(i)); }
+                    i += 1;
+                }
+                pointee.drop();
+                if (targets.len() == 0) { external = true; }
+            }
+        } else {
+            if (!self.carries(expr.inferred_type)) { targets.drop(); return; }
+            ViewPlace where = self.place(state, pointer);
+            i64 i = 0;
+            while (i < where.roots.len()) {
+                if (where.roots.get(i) != VIEW_READONLY) { targets.push(where.roots.get(i)); }
+                i += 1;
+            }
+            external = where.external;
+            global = where.global;
+            where.roots.drop();
+        }
+        // The local targets learn the roots even when the storage outside
+        // the body is not checked: a `&mut` that may lead to either a local
+        // or the caller's view still makes the local view const storage.
+        self.store(state, &targets, external && check_external, global, roots, storage_type, span);
+        targets.drop();
+    }
+
+    /// Stores views with `roots` into `targets`, and, when `external`, into
+    /// storage the body does not own as well; `global` when that storage is
+    /// a global or static, which may not keep a view a parameter lends
+    /// either. Only storage of a type that holds a `Slice` (`storage_type`)
+    /// is reported; see `holds_slice`.
+    void store(ViewFlow* self, ViewState* state, Vec<u32>* targets, bool external,
+               bool global, Vec<u32>* roots, u32 storage_type, Span span) {
+        u32 local = self.first_local(roots);
+        bool lent = false;
+        i64 i = 0;
+        while (i < roots.len()) {
+            if (roots.get(i) == VIEW_CALLER) { lent = true; }
+            i += 1;
+        }
+        u32 escaping = local != VIEW_NO_SLOT ? local : (lent ? VIEW_CALLER : VIEW_NO_SLOT);
+        bool reported = escaping != VIEW_NO_SLOT && self.holds_slice(storage_type);
+        if (external && reported && (local != VIEW_NO_SLOT || global)) {
+            self.report_escape(span, escaping);
+            return;
+        }
+        // A local target keeps every root, including ones that cannot
+        // escape: `s = G[:]` must still mark `s` as viewing const `G`.
+        i = 0;
+        while (i < targets.len()) {
+            u32 target = targets.get(i);
+            if (self.is_marker(target)) {
+                i += 1;
+                continue;
+            }
+            if (self.slots.get((i64)target).is_static) {
+                if (reported) { self.report_escape(span, escaping); return; }
+                i += 1;
+                continue;
+            }
+            state.add_roots(target, roots);
+            i += 1;
+        }
+    }
+
+    /// Marks the owner named by `id` as moved, when it is a local, or a
+    /// field path of one (`b.items`), of a non-Copy type.
+    void kill(ViewFlow* self, ViewState* state, u32 id) {
+        AstExpr expr = *self.pool.get_expr(id);
+        u32 slot = VIEW_NO_SLOT;
+        if (expr.kind == ExprKind.Var) {
+            slot = self.lookup(expr.aux);
+        } else if (expr.kind == ExprKind.Field) {
+            slot = self.field_holder(id);
+        }
+        if (slot == VIEW_NO_SLOT) { return; }
+        u32 type_id = self.slots.get((i64)slot).type_id;
+        if (type_id == TYPE_UNKNOWN || typecheck_type_is_copy(self.root, self.types, type_id)) { return; }
+        self.add_dead(state, slot);
+    }
+
+    void add_dead(ViewFlow* self, ViewState* state, u32 slot) {
+        if (!state.is_dead(slot)) { state.dead.push(slot); }
+    }
+
+    /// An argument or receiver passed by value moves a whole local.
+    void consume(ViewFlow* self, ViewState* state, u32 id) {
+        if (self.pool.consumed.test((i64)id)) { self.kill(state, id); }
+    }
+
+    /// Reports reading a view of `value_type` whose owner was moved, dropped
+    /// or went out of scope, when that type holds a `Slice`.
+    void check_live(ViewFlow* self, ViewState* state, Vec<u32>* roots, u32 value_type,
+                    Span span) {
+        if (!self.holds_slice(value_type)) { return; }
+        u32 dead = self.first_dead(state, roots);
+        if (dead == VIEW_NO_SLOT) { return; }
+        if (self.slots.get((i64)dead).temporary) {
+            self.report(span, String.from_str(view_outlives_temporary()));
+        } else {
+            self.report(span, view_outlives_owner(self.slot_name(dead)));
+        }
+    }
+
+    /// Reports writing to place `id`, or borrowing it mutably when
+    /// `borrowing`, through a shared reference or a view of a const local.
+    /// A direct store to a const local is the name check's error.
+    void check_writable(ViewFlow* self, ViewState* state, u32 id, Span span, bool borrowing) {
+        ViewPlace where = self.place(state, id);
+        if (where.readonly) {
+            self.report(span, String.from_str(cannot_write_through_shared()));
+        } else {
+            i64 i = 0;
+            while (i < where.roots.len()) {
+                u32 slot = where.roots.get(i);
+                if (self.root_is_const(slot) && (where.indirect || borrowing)) {
+                    self.report(span, cannot_write_const_through_view(self.slot_name(slot)));
+                    break;
+                }
+                i += 1;
+            }
+        }
+        where.roots.drop();
+    }
+
+    /// Reports mutating the elements view `id` points at when they lie
+    /// behind a shared reference or in a const local.
+    void check_writable_view(ViewFlow* self, ViewState* state, u32 id, Span span) {
+        Vec<u32> roots = Vec<u32>.new();
+        self.value_roots(state, id, &roots);
+        i64 i = 0;
+        while (i < roots.len()) {
+            u32 slot = roots.get(i);
+            if (slot == VIEW_READONLY) {
+                self.report(span, String.from_str(cannot_write_through_shared()));
+                break;
+            }
+            if (self.root_is_const(slot)) {
+                self.report(span, cannot_write_const_through_view(self.slot_name(slot)));
+                break;
+            }
+            i += 1;
+        }
+        roots.drop();
+    }
+
+    /// Whether calling `method` on owner type `receiver_type` returns a view
+    /// of the receiver: its declared return type holds a borrow of its own,
+    /// not through a type parameter (`Slice<T> as_slice(&self)`, but not
+    /// `T get(&self, i64 i)`). A method with no local declaration, such as
+    /// a trait default, is taken to return no view of the receiver.
+    bool method_views_receiver(ViewFlow* self, u32 receiver_type, str method, u32 args_start) {
+        u32 resolved = self.types.resolve_subst(receiver_type);
+        TypeEntry entry = *self.types.get(resolved);
+        // A method a bound declares on a type parameter (`t.get()` for
+        // `T{Get}`), read from the trait's signature.
+        if (entry.kind == TypeKind.Named && entry.count == 0
+            && bound_scope_declares(self.types, entry.name_id)) {
+            BoundMethodDecl declaration;
+            if (!bound_method_declaration(self.types, self.root, resolved, entry.name_id, method,
+                                          &declaration)) {
+                return false;
+            }
+            u32 bound_declared = typecheck_method_decl_return_type(self.types, declaration.start,
+                                                                   declaration.name);
+            bool views = type_holds_borrow_in(self.types, self.root, bound_declared, 0, true,
+                                              true, true);
+            self.types.pop_subst(declaration.substituted);
+            return views;
+        }
+        SyntaxNode* ret_start = (SyntaxNode*)0;
+        SyntaxNode* name = (SyntaxNode*)0;
+        SyntaxNode* parameters = self.select_method(receiver_type, method, args_start,
+                                                    &ret_start, &name);
+        if (parameters == (SyntaxNode*)0 || ret_start == (SyntaxNode*)0) { return false; }
+        u32 declared = typecheck_method_decl_return_type(self.types, ret_start, name);
+        return type_holds_borrow_in(self.types, self.root, declared, 0, true, true, true);
+    }
+
+    /// The parameter list of the `method` overload a call on `receiver_type`
+    /// dispatches to, or null when no local declaration accepts it.
+    SyntaxNode* select_method(ViewFlow* self, u32 receiver_type, str method, u32 args_start,
+                              SyntaxNode** ret_start, SyntaxNode** name) {
+        u32 resolved = self.types.resolve_subst(receiver_type);
+        TypeEntry entry = *self.types.get(resolved);
+        while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
+            resolved = self.types.resolve_subst(entry.inner);
+            entry = *self.types.get(resolved);
+        }
+        if (entry.kind != TypeKind.Named) { return (SyntaxNode*)0; }
+        return typecheck_select_method(self.pool, self.root, self.types, self.symbols, resolved,
+            self.types.names.get(entry.name_id), method, args_start, false, ret_start, name);
+    }
+
+    /// Whether `method` is known to take its receiver as `&mut self`. A
+    /// raw-pointer receiver (`*self`) is the unchecked escape hatch, and a
+    /// method known only from an imported artifact is not checked.
+    bool checked_mut_receiver(ViewFlow* self, u32 receiver_type, str method, u32 args_start) {
+        u32 resolved = self.types.resolve_subst(receiver_type);
+        TypeEntry entry = *self.types.get(resolved);
+        while (entry.kind == TypeKind.Pointer || entry.kind == TypeKind.Reference) {
+            resolved = self.types.resolve_subst(entry.inner);
+            entry = *self.types.get(resolved);
+        }
+        SyntaxNode* parameters = (SyntaxNode*)0;
+        i64 substituted = 0;
+        if (entry.kind == TypeKind.Named && entry.count == 0
+            && bound_scope_declares(self.types, entry.name_id)) {
+            BoundMethodDecl declaration;
+            if (bound_method_declaration(self.types, self.root, resolved, entry.name_id, method,
+                                         &declaration)) {
+                parameters = declaration.parameters;
+                substituted = declaration.substituted;
+            }
+        } else {
+            SyntaxNode* ret_start = (SyntaxNode*)0;
+            SyntaxNode* name = (SyntaxNode*)0;
+            parameters = self.select_method(receiver_type, method, args_start, &ret_start, &name);
+        }
+        bool reference = false;
+        if (parameters != (SyntaxNode*)0) {
+            Vec<Binding> bindings = Vec<Binding>.new();
+            collect_parameter_bindings(parameters, &bindings);
+            reference = bindings.len() > 0
+                && bindings.get_ptr(0).declared_type.kind != ProjectionTypeKind.Pointer;
+            bindings.drop();
+        }
+        self.types.pop_subst(substituted);
+        return reference;
+    }
+
+    /// Reports a `&mut self` call on `receiver` that writes where it may
+    /// not: a const local, the pointee of a shared reference, or elements a
+    /// view lends from either.
+    void check_mut_receiver(ViewFlow* self, ViewState* state, u32 receiver, str method) {
+        AstExpr expr = *self.pool.get_expr(receiver);
+        // `a.reverse()` on an array runs on its rewritten `a[:]`.
+        u32 direct = 0;
+        if (expr.kind == ExprKind.Var || expr.kind == ExprKind.Field || expr.kind == ExprKind.Index
+            || (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Star)) {
+            direct = receiver;
+        } else if (expr.kind == ExprKind.Slice && expr.inner1 == 0 && expr.aux == 0) {
+            direct = expr.inner0;
+        }
+        if (direct != 0 && self.owns_storage(self.pool.get_expr(direct).inferred_type)) {
+            ViewPlace where = self.place(state, direct);
+            if (where.readonly) {
+                self.report(expr.span, String.from_str(cannot_write_through_shared()));
+            } else {
+                i64 i = 0;
+                while (i < where.roots.len()) {
+                    u32 slot = where.roots.get(i);
+                    if (self.root_is_const(slot)) {
+                        self.report(expr.span, where.indirect
+                            ? cannot_write_const_through_view(self.slot_name(slot))
+                            : cannot_mutate_const_receiver(method, self.slot_name(slot)));
+                        break;
+                    }
+                    i += 1;
+                }
+            }
+            where.roots.drop();
+            return;
+        }
+        TypeEntry entry = self.entry_of(receiver);
+        if (entry.kind == TypeKind.Reference) {
+            if (!entry.is_mut) {
+                self.report(expr.span, String.from_str(cannot_write_through_shared()));
+                return;
+            }
+        } else if (entry.kind == TypeKind.Pointer) {
+            return;
+        }
+        self.check_writable_view(state, receiver, expr.span);
+    }
+
+    void eval_match(ViewFlow* self, ViewState* state, AstExpr expr, Vec<u32>* out) {
+        Vec<u32> scrutinee = Vec<u32>.new();
+        self.eval(state, expr.inner0, &scrutinee);
+        ViewState merged = ViewState.new();
+        i64 i = 0;
+        while (i < (i64)expr.aux) {
+            MatchArm arm = *self.pool.get_arm(expr.inner1 + (u32)i);
+            ViewState branch = state.clone();
+            self.push_scope();
+            i64 binding = 0;
+            while (binding < (i64)arm.bindings_count) {
+                u32 slot_key = arm.bindings_start + (u32)binding;
+                u32 type_id = (i64)slot_key < self.pool.arm_binding_types.len()
+                    ? self.pool.arm_binding_types.get((i64)slot_key) : TYPE_UNKNOWN;
+                u32 slot = self.declare(&branch, slot_key, true,
+                    self.pool.arm_bindings.get((i64)slot_key), type_id, false, false);
+                // A payload binding views or holds what the scrutinee does.
+                if (self.carries(type_id)) { branch.add_roots(slot, &scrutinee); }
+                binding += 1;
+            }
+            Vec<u32> guard = Vec<u32>.new();
+            self.eval(&branch, arm.guard_id, &guard);
+            guard.drop();
+            if (arm.body_stmt_id != 0) {
+                self.walk_stmt(&branch, arm.body_stmt_id);
+            } else {
+                self.eval(&branch, arm.value_id, out);
+            }
+            self.pop_scope(&branch);
+            merged.join(&branch);
+            i += 1;
+        }
+        if (expr.aux > 0) { *state = move merged; }
+        scrutinee.drop();
+    }
+
+    // ---- Statements -------------------------------------------------------
+
+    void push_scope(ViewFlow* self) { self.scopes.push(self.locals.len()); }
+
+    /// Leaves the innermost scope on `state`'s path: its defers run and its
+    /// locals and temporaries die.
+    void pop_scope(ViewFlow* self, ViewState* state) {
+        i64 depth = self.scopes.len();
+        self.exit_scopes(state, depth - 1);
+        Vec<u64> defers = Vec<u64>.new();
+        i64 i = 0;
+        while (i < self.scope_defers.len()) {
+            u64 entry = self.scope_defers.get(i);
+            if ((i64)(entry >> 32) != depth) { defers.push(entry); }
+            i += 1;
+        }
+        self.scope_defers.drop();
+        self.scope_defers = move defers;
+        Vec<u64> temporaries = Vec<u64>.new();
+        i = 0;
+        while (i < self.scope_temporaries.len()) {
+            u64 entry = self.scope_temporaries.get(i);
+            if ((i64)(entry >> 32) != depth) { temporaries.push(entry); }
+            i += 1;
+        }
+        self.scope_temporaries.drop();
+        self.scope_temporaries = move temporaries;
+        self.locals.len = self.scopes.get(depth - 1);
+        self.scopes.len = depth - 1;
+    }
+
+    /// Runs on `state` what leaving every scope deeper than `depth` does,
+    /// innermost first, without leaving them: `return`, `break` and
+    /// `continue` take this path out.
+    void exit_scopes(ViewFlow* self, ViewState* state, i64 depth) {
+        i64 level = self.scopes.len();
+        while (level > depth && state.reachable) {
+            i64 i = self.scope_defers.len() - 1;
+            while (i >= 0) {
+                u64 entry = self.scope_defers.get(i);
+                if ((i64)(entry >> 32) == level) {
+                    u32 deferred_id = (u32)(entry & 0xFFFFFFFF);
+                    AstStmt deferred = *self.pool.get_stmt(deferred_id);
+                    // The body sees the locals visible where it was written,
+                    // not ones declared after it, as emission does.
+                    i64 visible = self.defer_visible_locals(deferred_id);
+                    Vec<ViewLocal> hidden = Vec<ViewLocal>.new();
+                    while (visible >= 0 && self.locals.len() > visible) {
+                        hidden.push(self.locals.pop());
+                    }
+                    self.walk_block(state, deferred.inner0);
+                    while (hidden.len() > 0) { self.locals.push(hidden.pop()); }
+                    hidden.drop();
+                }
+                i -= 1;
+            }
+            i64 first = self.scopes.get(level - 1);
+            i64 end = level < self.scopes.len() ? self.scopes.get(level) : self.locals.len();
+            i = first;
+            while (i < end) {
+                u32 slot = self.locals.get(i).slot;
+                if (!self.slots.get((i64)slot).is_static) { self.add_dead(state, slot); }
+                i += 1;
+            }
+            i = 0;
+            while (i < self.scope_temporaries.len()) {
+                u64 entry = self.scope_temporaries.get(i);
+                if ((i64)(entry >> 32) == level) {
+                    self.add_dead(state, (u32)(entry & 0xFFFFFFFF));
+                }
+                i += 1;
+            }
+            level -= 1;
+        }
+    }
+
+    void walk_block(ViewFlow* self, ViewState* state, u32 stmt_id) {
+        self.push_scope();
+        self.walk_stmt(state, stmt_id);
+        self.pop_scope(state);
+    }
+
+    /// How many locals were in scope where `defer` statement `stmt_id` was
+    /// written, or -1 when it was not reached yet.
+    i64 defer_visible_locals(ViewFlow* self, u32 stmt_id) {
+        i64 i = 0;
+        while (i < self.defer_locals.len()) {
+            u64 pair = self.defer_locals.get(i);
+            if ((u32)(pair >> 32) == stmt_id) { return (i64)(pair & 0xFFFFFFFF); }
+            i += 1;
+        }
+        return -1;
+    }
+
+    void walk_loop(ViewFlow* self, ViewState* state, AstStmt stmt) {
+        ViewState head = state.clone();
+        ViewState exit = ViewState.new();
+        u32 pass = 0;
+        while (true) {
+            ViewState body = head.clone();
+            Vec<u32> condition = Vec<u32>.new();
+            self.eval(&body, stmt.inner0, &condition);
+            condition.drop();
+            exit = body.clone();
+            ViewLoop frame;
+            frame.breaks = ViewState.new();
+            frame.continues = ViewState.new();
+            frame.depth = self.scopes.len();
+            self.loops.push(move frame);
+            self.walk_block(&body, stmt.inner1);
+            ViewLoop done = self.loops.pop();
+            body.join(&done.continues);
+            if (stmt.aux != 0) { self.walk_stmt(&body, stmt.aux); }
+            exit.join(&done.breaks);
+            bool stable = head.covers(&body);
+            head.join(&body);
+            if (stable) { break; }
+            pass += 1;
+            // Each unstable pass adds a fact to `head`, and there are at
+            // most slots * roots edges plus one death per slot, so this
+            // bound is never reached unless the checker has a bug. Then the
+            // head's facts are kept too, which only adds diagnostics.
+            if ((u64)pass > self.max_loop_passes()) {
+                exit.join(&head);
+                break;
+            }
+        }
+        *state = move exit;
+    }
+
+    /// An upper bound on the passes a loop needs to reach a fixed point:
+    /// one more than the number of facts a state can hold.
+    u64 max_loop_passes(ViewFlow* self) {
+        u64 slots = (u64)self.slots.len();
+        u64 roots = slots + (u64)self.const_globals.len() + 2;
+        u64 facts = slots * roots + slots;
+        return facts > (u64)MIN_VIEW_LOOP_PASSES ? facts + 1 : (u64)MIN_VIEW_LOOP_PASSES;
+    }
+
+    void walk_stmt(ViewFlow* self, ViewState* state, u32 stmt_id) {
+        if (stmt_id == 0) { return; }
+        AstStmt stmt = *self.pool.get_stmt(stmt_id);
+        if (stmt.kind == StmtKind.Defer) {
+            // A defer runs when its scope exits, on every path out.
+            if (state.reachable) {
+                u64 entry = ((u64)self.scopes.len() << 32) | (u64)stmt_id;
+                bool listed = false;
+                i64 i = 0;
+                while (i < self.scope_defers.len()) {
+                    if (self.scope_defers.get(i) == entry) { listed = true; }
+                    i += 1;
+                }
+                if (!listed) { self.scope_defers.push(entry); }
+                if (self.defer_visible_locals(stmt_id) < 0) {
+                    self.defer_locals.push(((u64)stmt_id << 32) | (u64)self.locals.len());
+                }
+            }
+            return;
+        }
+        if (stmt.kind == StmtKind.Let) {
+            u32 type_id = stmt.inner0;
+            Vec<u32> roots = Vec<u32>.new();
+            Vec<u64> field_roots = Vec<u64>.new();
+            bool by_field = false;
+            if (stmt.inner1 != 0) {
+                by_field = !stmt.is_static
+                    && self.eval_struct_fields(state, stmt.inner1, &field_roots);
+                if (!by_field) { self.eval(state, stmt.inner1, &roots); }
+                if (type_id == TYPE_UNKNOWN) { type_id = self.pool.get_expr(stmt.inner1).inferred_type; }
+            }
+            u32 slot = self.declare(state, stmt_id, false, stmt.aux, type_id,
+                self.declared_const(stmt.aux, stmt.span), stmt.is_static);
+            if (by_field) {
+                self.store_struct_fields(state, slot, stmt.inner1, &field_roots, stmt.span);
+            } else if (stmt.inner1 != 0 && self.carries(type_id)) {
+                if (stmt.is_static) {
+                    Vec<u32> none = Vec<u32>.new();
+                    self.store(state, &none, true, true, &roots, type_id, stmt.span);
+                    none.drop();
+                } else {
+                    state.add_roots(slot, &roots);
+                }
+            }
+            roots.drop();
+            field_roots.drop();
+            return;
+        }
+        if (!state.reachable) { return; }
+        if (stmt.kind == StmtKind.ResetLocal) {
+            u32 slot = self.lookup(stmt.aux);
+            if (slot != VIEW_NO_SLOT) {
+                self.clear_holder(state, slot);
+                self.revive_tree(state, slot);
+            }
+        } else if (stmt.kind == StmtKind.Assign) {
+            self.assign(state, stmt);
+        } else if (stmt.kind == StmtKind.Expr) {
+            Vec<u32> ignored = Vec<u32>.new();
+            self.eval(state, stmt.inner0, &ignored);
+            ignored.drop();
+        } else if (stmt.kind == StmtKind.Return) {
+            Vec<u32> roots = Vec<u32>.new();
+            self.eval(state, stmt.inner0, &roots);
+            u32 local = self.first_local(&roots);
+            if (local != VIEW_NO_SLOT && stmt.inner0 != 0
+                && self.holds_slice(self.pool.get_expr(stmt.inner0).inferred_type)) {
+                self.report(self.pool.get_expr(stmt.inner0).span,
+                            String.from_str(ref_does_not_outlive_func()));
+            }
+            roots.drop();
+            self.exit_scopes(state, 0);
+            state.reachable = false;
+        } else if (stmt.kind == StmtKind.If) {
+            Vec<u32> condition = Vec<u32>.new();
+            self.eval(state, stmt.inner0, &condition);
+            condition.drop();
+            ViewState other = state.clone();
+            self.walk_block(state, stmt.inner1);
+            self.walk_block(&other, stmt.aux);
+            state.join(&other);
+        } else if (stmt.kind == StmtKind.While) {
+            self.walk_loop(state, stmt);
+        } else if (stmt.kind == StmtKind.Break || stmt.kind == StmtKind.Continue) {
+            if (self.loops.len() > 0) {
+                self.exit_scopes(state, self.loops.get_ptr(self.loops.len() - 1).depth);
+                ViewLoop* frame = self.loops.get_ptr(self.loops.len() - 1);
+                if (stmt.kind == StmtKind.Break) { frame.breaks.join(state); }
+                else { frame.continues.join(state); }
+            }
+            state.reachable = false;
+        } else if (stmt.kind == StmtKind.Block) {
+            self.push_scope();
+            i64 i = 0;
+            while (i < (i64)stmt.aux) {
+                self.walk_stmt(state, self.pool.block_stmts.get((i64)stmt.inner0 + i));
+                i += 1;
+            }
+            self.pop_scope(state);
+        }
+    }
+
+    /// `target = value`: the value's views move into the target's storage.
+    /// Storing a whole local replaces its views; storing part of one adds
+    /// to them.
+    void assign(ViewFlow* self, ViewState* state, AstStmt stmt) {
+        u32 target = stmt.inner0;
+        // `h = Holder { .a = x, .b = y }` fills each field of `h` on its own.
+        u32 field_target = stmt.aux == 0 ? self.field_holder(target) : VIEW_NO_SLOT;
+        Vec<u64> field_roots = Vec<u64>.new();
+        bool by_field = field_target != VIEW_NO_SLOT
+            && self.eval_struct_fields(state, stmt.inner1, &field_roots);
+        Vec<u32> roots = Vec<u32>.new();
+        if (!by_field) { self.eval(state, stmt.inner1, &roots); }
+        AstExpr target_expr = *self.pool.get_expr(target);
+        // Overwriting a whole local, or a field path of one, does not read
+        // the view it held.
+        if ((target_expr.kind != ExprKind.Var && self.field_holder(target) == VIEW_NO_SLOT)
+            || stmt.aux != 0) {
+            self.eval_subscripts(state, target);
+        }
+        self.check_writable(state, target, target_expr.span, false);
+        ViewPlace where = self.place(state, target);
+        bool whole = target_expr.kind == ExprKind.Var && !where.external;
+        if (whole && where.roots.len() == 1) { self.revive_tree(state, where.roots.get(0)); }
+        // A plain `=` to a local or a field path of one replaces what that
+        // path held; other paths of the local keep theirs.
+        u32 holder = self.field_holder(target);
+        if (holder != VIEW_NO_SLOT && stmt.aux == 0) {
+            self.clear_holder(state, holder);
+            // `b.items = Vec.new()` gives `b.items` live storage again. A
+            // non-Copy owner's old value is dropped by the assignment, so
+            // its views end even when it was live.
+            u32 holder_type = self.slots.get((i64)holder).type_id;
+            if (holder_type != TYPE_UNKNOWN
+                && !typecheck_type_is_copy(self.root, self.types, holder_type)) {
+                self.revive_tree_from(state, holder, true);
+                i64 r = 0;
+                while (r < roots.len()) {
+                    roots.set(r, self.retired_root(state, holder, roots.get(r)));
+                    r += 1;
+                }
+                r = 0;
+                while (r < field_roots.len()) {
+                    u64 pair = field_roots.get(r);
+                    u32 root = self.retired_root(state, holder, (u32)pair);
+                    field_roots.set(r, (pair & 0xFFFFFFFF00000000) | (u64)root);
+                    r += 1;
+                }
+            } else {
+                self.revive_tree(state, holder);
+            }
+        }
+        if (by_field) {
+            self.store_struct_fields(state, holder, stmt.inner1, &field_roots, target_expr.span);
+        } else if (self.carries(target_expr.inferred_type)) {
+            if (holder != VIEW_NO_SLOT) {
+                Vec<u32> targets = Vec<u32>.new();
+                targets.push(holder);
+                self.store(state, &targets, false, false, &roots, target_expr.inferred_type,
+                           target_expr.span);
+                targets.drop();
+            } else {
+                self.store(state, &where.roots, where.external, where.global, &roots,
+                           target_expr.inferred_type, target_expr.span);
+            }
+        }
+        where.roots.drop();
+        roots.drop();
+        field_roots.drop();
+    }
+}
+
+/// Checks views in one body. `parameters` holds its parameters as name/type
+/// pairs; `binding_names` the locals the syntax declares, with their
+/// name spans. Returns false when it reported an error.
+bool view_flow_check(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode* root,
+                     Vec<LocalVar>* parameters, Vec<ViewBindingName>* binding_names,
+                     Vec<u32>* stmt_ids, DiagnosticBag* diagnostics) {
+    ViewFlow flow = ViewFlow.new(pool, types, symbols, root, diagnostics);
+    i64 i = 0;
+    while (i < binding_names.len()) { flow.binding_names.push(binding_names.get(i)); i += 1; }
+    ViewState state = ViewState.new();
+    state.reachable = true;
+    flow.push_scope();
+    i = 0;
+    while (i < parameters.len()) {
+        LocalVar parameter = parameters.get(i);
+        // Parameters are keyed past every statement id.
+        u32 slot = flow.declare(&state, 0xFFFFFFFF - (u32)i, true, parameter.name_id,
+                                parameter.type_id, false, false);
+        // A parameter's views point into storage the caller lends.
+        if (flow.carries(parameter.type_id)) {
+            Vec<u32> lent = Vec<u32>.new();
+            lent.push(VIEW_CALLER);
+            state.add_roots(slot, &lent);
+            lent.drop();
+        }
+        i += 1;
+    }
+    i = 0;
+    while (i < stmt_ids.len()) {
+        flow.walk_stmt(&state, stmt_ids.get(i));
+        i += 1;
+    }
+    flow.pop_scope(&state);
+    return !flow.failed;
+}
+
+/// The `const` locals declared in `body`, for `view_flow_check`. A `const
+/// T*` qualifies its pointee, not the local, so it is left out.
+void view_binding_names(SyntaxNode* body, SymbolTable* symbols, Vec<ViewBindingName>* out) {
+    Vec<Binding> bindings = Vec<Binding>.new();
+    collect_block_bindings(body, &bindings);
+    i64 i = 0;
+    while (i < bindings.len()) {
+        Binding* binding = bindings.get_ptr(i);
+        ViewBindingName named;
+        named.name_id = symbols.names.intern(binding.name);
+        named.span = binding.span;
+        named.is_const = binding_is_const(binding);
+        out.push(named);
+        i += 1;
+    }
+    bindings.drop();
+}

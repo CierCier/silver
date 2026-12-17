@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A `static` local's storage outlives the call, but one in a closed inner
+// block does not make an outer local of the same name static.
+&i64 bad() {
+    i64 x = 1;
+    { static i64 x = 2; }
+    return &x;
+}
+
+i32 main() { return 0; }

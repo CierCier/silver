@@ -1,0 +1,25 @@
+// safety: run-pass
+//
+// A reference to a `static` local may be returned: its storage outlives the
+// call. An `if let` payload of the same name is scoped to its then block,
+// so a `return &x;` after that block still names the static.
+import std.optional;
+
+&i64 counter() {
+    static i64 count = 0;
+    count += 1;
+    return &count;
+}
+
+&i64 keep(Optional<i64> o) {
+    static i64 x = 4;
+    if let Some(x) = o { i64 seen = x; seen += 1; }
+    return &x;
+}
+
+i32 main() {
+    counter();
+    i64 calls = *counter();
+    i64 kept = *keep(Optional<i64>.some(9));
+    return (i32)(calls + kept) - 6;
+}

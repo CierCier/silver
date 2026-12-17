@@ -212,6 +212,22 @@ Methods can write the first receiver parameter as `self`, `&self`, or
 `&mut self`. These forms mean by-value, shared-borrow, and mutable-borrow
 receivers. The raw-pointer shorthand is `*self`.
 
+A shared reference is read-only. Assigning through `&T`, or calling a
+`&mut self` method through it, is an error; borrow with `&mut` instead. A
+`const` local or global cannot be changed through a `&mut` borrow, a
+`&mut self` call, or a view of it. A raw pointer (`T*`, `*self`) is not
+checked. A `Slice<T>` passed by value is not checked either: the callee
+can write the elements of a `const` array's view, because `Slice<T>` has
+no read-only form yet.
+
+```silver
+void clear(&i64[3] a) { a[0] = 0; }   // error: `a` is a shared reference
+void grow(&Vec<i64> v) { v.push(1); } // error: push takes `&mut self`
+```
+
+A reference to a reference (`&&T`) cannot be written as a parameter, local
+or return type. `&r` of a reference `r` reborrows it as `&T`.
+
 ### Raw Pointers
 
 Raw pointers (`T*`, `const T*`, `mut T*`) are the **unchecked escape
@@ -349,7 +365,8 @@ slice view. A tuple whose elements all have one type slices like an array.
 
 Arrays and such tuples have no methods of their own. A method call on one
 uses its `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
-`for x in a` work, and the array stays unchanged. Iterating it by value
+`for x in a` work, and the array stays unchanged. These need
+`import std.slice;`, which declares `Slice<T>`. Iterating it by value
 needs a `Copy` element type, like any `Slice<T>`. A tuple with different
 element types, such as `[i64, str]`, has no methods.
 
@@ -357,6 +374,32 @@ element types, such as `[i64, str]`, has no methods.
 [i64, i64] DIRS[4] = { [-1, 0], [1, 0], [0, -1], [0, 1] };
 for [dr, dc] in DIRS { /* ... */ }
 i32 total = values.iter().sum();
+```
+
+A reference to an array or tuple works the same way: `a[1]`, `a.len()` and
+`a.iter()` read the referenced array. Through a raw pointer such as
+`i64[3]* p`, methods read the array too, but `p[1]` stays pointer indexing
+(the array after `*p`); write `(*p)[1]` for an element.
+
+An array or tuple field of a `#[packed]` struct may be unaligned, so it
+cannot be sliced, borrowed with `&`, or used as a method receiver. Copy it
+to a local first.
+
+A slice view, and an iterator or struct holding one, borrows the storage it
+views. The compiler rejects a view that outlives that storage: returning or
+storing a view of a local, using a view after its owner is moved, dropped
+or out of scope, and keeping a view a parameter lends in a global or
+static. A temporary lives until its block exits, like an unnamed local, and
+a `defer` body runs at that exit.
+
+```silver
+SliceIter<i64> bad() { i64 a[3] = { 1, 2, 3 }; return a.iter(); } // error
+Slice<i64> s = values.as_slice();
+values.drop();
+i64 first = s[0];                      // error: values was dropped
+Slice<i64> t = make_vec().as_slice();  // fine within this block
+{ i64 b[1] = { 1 }; s = b[:]; }
+i64 second = s[0];                     // error: b went out of scope
 ```
 
 ### Compound & Generic Types
@@ -900,13 +943,18 @@ Point p2 = { 10.0, 20.0 };
 // Array initializer
 i32 arr[3] = { 1, 2, 3 };
 
+// Array field and reassignment
+Board b = { .cells = { 7, 8, 9 } };
+b.cells = { 1, 2, 3 };
+
 // Tuple initializer
 [i32, str] entry = [100, "OK"];
 ```
 
-Array and struct initializers use braces. Bracket literals such as `[1, 2, 3]`
-construct tuples, not fixed-size arrays. Parenthesized tuple literals are not
-supported.
+Array and struct initializers use braces, including an array field inside a
+struct initializer and an assignment to an array. Bracket literals such as
+`[1, 2, 3]` construct tuples, not fixed-size arrays. Parenthesized tuple
+literals are not supported.
 
 ### Binary Expressions
 

@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'a' through a mutable borrow or a view
+//
+// A view of a const array cannot write its elements.
+import std.slice;
+
+i32 main() {
+    const i64[3] a = [1, 2, 3];
+    Slice<i64> s = a[:];
+    s[0] = 5;
+    return (i32)a[0];
+}

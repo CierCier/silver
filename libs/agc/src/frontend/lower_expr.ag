@@ -1898,6 +1898,14 @@ impl ExprLowerer {
                 // return) instead of an expression value. Tuple destructuring
                 // goes inside the block, so a diverging block stays one.
                 body_stmt_id = self.lower_block_stmt_with_tuples(value_node, &pending);
+            } else if (self.range_has_assignment(colon.next_sibling, value_end)) {
+                // `At(idx) : result = idx` assigns; it is a statement body,
+                // not a value, and lowering it as one would drop the store.
+                Vec<u32> arm_stmts = Vec<u32>.new();
+                self.lower_pending_tuples(&pending, &arm_stmts);
+                self.lower_statement(colon.next_sibling, value_end, &arm_stmts);
+                body_stmt_id = self.lower_stmt_list_block(&arm_stmts, colon.span);
+                arm_stmts.drop();
             } else {
                 value_id = self.lower_sequence(colon.next_sibling, value_end);
                 if (pending.len() > 0 && value_id != 0) {
@@ -2540,6 +2548,14 @@ impl ExprLowerer {
                 if (field_entry.kind == TypeKind.Named) {
                     val_id = self.lower_struct_lit(
                         self.types.names.get(field_entry.name_id), value_start);
+                    after = value_start.next_sibling;
+                } else if (field_entry.kind == TypeKind.Array) {
+                    // `.cells = {7, 8}` fills an array field as a local's
+                    // `i64 cells[2] = {7, 8}` would.
+                    u32 saved_expected_type = self.expected_type_id;
+                    self.expected_type_id = field_type;
+                    val_id = self.lower_array_initializer(value_start);
+                    self.expected_type_id = saved_expected_type;
                     after = value_start.next_sibling;
                 }
             } else {
@@ -3640,9 +3656,23 @@ impl ExprLowerer {
         if (start.kind == NodeKind.Token && start.token_kind == TokenKind.Let) {
             return true;
         }
-        // `[T, U] name` or, for an array of tuples, `[T, U] name[N]`.
-        if (start.kind == NodeKind.Bracket) {
-            SyntaxNode* name = start.next_sibling;
+        // `[T, U] name`, `[T, U]* name`, `&[T, U] name` or, for an array of
+        // tuples, `[T, U] name[N]`.
+        SyntaxNode* tuple_type = start;
+        if (tuple_type.kind == NodeKind.Token && tuple_type.token_kind == TokenKind.BitwiseAnd) {
+            tuple_type = tuple_type.next_sibling;
+            if (tuple_type != limit && tuple_type != (SyntaxNode*)0
+                && tuple_type.kind == NodeKind.Token && tuple_type.token_kind == TokenKind.Mut) {
+                tuple_type = tuple_type.next_sibling;
+            }
+        }
+        if (tuple_type != limit && tuple_type != (SyntaxNode*)0
+            && tuple_type.kind == NodeKind.Bracket) {
+            SyntaxNode* name = tuple_type.next_sibling;
+            while (name != limit && name != (SyntaxNode*)0 && name.kind == NodeKind.Token
+                   && name.token_kind == TokenKind.Star) {
+                name = name.next_sibling;
+            }
             if (name != (SyntaxNode*)0 && name != limit && node_is_identifier(name)) {
                 SyntaxNode* suffix = name.next_sibling;
                 while (suffix != limit && suffix != (SyntaxNode*)0
@@ -3718,6 +3748,34 @@ impl ExprLowerer {
             cursor = cursor.next_sibling;
         }
         return last_ident;
+    }
+
+    /// The type a local declaration `[start, var_node)` names, with the
+    /// array dimensions after `var_node`. Leading `const`, `mut`, `volatile`
+    /// and `static` qualify the binding, not the type; a `mut` right after
+    /// `&` belongs to the type (`&mut i64 r`).
+    u32 declared_type_id(ExprLowerer* self, SyntaxNode* start, SyntaxNode* var_node) {
+        String type_text = String.new();
+        SyntaxNode* previous = (SyntaxNode*)0;
+        SyntaxNode* cursor = start;
+        while (cursor != (SyntaxNode*)0 && cursor != var_node) {
+            bool reference_mut = cursor.kind == NodeKind.Token
+                && cursor.token_kind == TokenKind.Mut && previous != (SyntaxNode*)0
+                && previous.kind == NodeKind.Token && previous.token_kind == TokenKind.BitwiseAnd;
+            if (reference_mut || cursor.kind != NodeKind.Token
+                || (cursor.token_kind != TokenKind.Const
+                    && cursor.token_kind != TokenKind.Mut
+                    && cursor.token_kind != TokenKind.Volatile
+                    && cursor.token_kind != TokenKind.Static)) {
+                append_node_tokens(cursor, &type_text);
+            }
+            previous = cursor;
+            cursor = cursor.next_sibling;
+        }
+        u32 type_id = type_id_from_declarator(self.types, type_text.to_str(),
+                                              var_node.next_sibling);
+        type_text.drop();
+        return type_id;
     }
 
     /// Returns true when a declaration is `static`.
@@ -3813,22 +3871,7 @@ impl ExprLowerer {
                     u32 var_name = self.names.intern(var_node.text);
                     u32 type_id = TYPE_UNKNOWN;
                     if (start.token_kind != TokenKind.Let) {
-                        String type_text = String.new();
-                        SyntaxNode* tcur = start;
-                        while (tcur != (SyntaxNode*)0 && tcur != var_node) {
-                            if (tcur.kind != NodeKind.Token
-                                || (tcur.token_kind != TokenKind.Const
-                                    && tcur.token_kind != TokenKind.Mut
-                                    && tcur.token_kind != TokenKind.Volatile
-                                    && tcur.token_kind != TokenKind.Static)) {
-                                append_node_tokens(tcur, &type_text);
-                            }
-                            tcur = tcur.next_sibling;
-                        }
-                        SyntaxNode* ext = var_node.next_sibling;
-                        type_id = type_id_from_declarator(self.types,
-                            type_text.to_str(), ext);
-                        type_text.drop();
+                        type_id = self.declared_type_id(start, var_node);
                     }
                     SyntaxNode* init_start = assign_node.next_sibling;
                     TypeEntry* value_type = self.types.get(type_id);
@@ -3944,22 +3987,7 @@ impl ExprLowerer {
                 u32 var_name = self.names.intern(var_node.text);
                 u32 type_id = TYPE_UNKNOWN;
                 if (start.token_kind != TokenKind.Let) {
-                    String type_text = String.new();
-                    SyntaxNode* tcur = start;
-                    while (tcur != (SyntaxNode*)0 && tcur != var_node) {
-                        if (tcur.kind != NodeKind.Token
-                            || (tcur.token_kind != TokenKind.Const
-                                && tcur.token_kind != TokenKind.Mut
-                                && tcur.token_kind != TokenKind.Volatile
-                                && tcur.token_kind != TokenKind.Static)) {
-                            append_node_tokens(tcur, &type_text);
-                        }
-                        tcur = tcur.next_sibling;
-                    }
-                    SyntaxNode* ext = var_node.next_sibling;
-                    type_id = type_id_from_declarator(self.types,
-                        type_text.to_str(), ext);
-                    type_text.drop();
+                    type_id = self.declared_type_id(start, var_node);
                 }
                 u32 id = static_storage
                     ? self.pool.add_stmt_static_let(var_name, type_id, 0, start.span)
@@ -4752,12 +4780,82 @@ impl ExprLowerer {
 
             SyntaxNode* stmt_start = cursor;
             SyntaxNode* stmt_end = cursor;
+            // A `match` statement ends with its arms' block, like `if`, so
+            // the next statement needs no `;` before it.
+            SyntaxNode* match_end = self.match_statement_end(cursor);
+            if (match_end != (SyntaxNode*)0) {
+                self.lower_statement(stmt_start, match_end, stmt_ids);
+                cursor = match_end;
+                continue;
+            }
             while (stmt_end != (SyntaxNode*)0 && (stmt_end.kind != NodeKind.Token || stmt_end.token_kind != TokenKind.Semicolon)) {
                 stmt_end = stmt_end.next_sibling;
             }
             self.lower_statement(stmt_start, stmt_end, stmt_ids);
             cursor = (stmt_end != (SyntaxNode*)0) ? stmt_end.next_sibling : (SyntaxNode*)0;
         }
+    }
+
+    /// Returns true when siblings `[start, end)` hold `=` or a compound
+    /// assignment at their own level.
+    bool range_has_assignment(ExprLowerer* self, SyntaxNode* start, SyntaxNode* end) {
+        SyntaxNode* scan = start;
+        while (scan != end && scan != (SyntaxNode*)0) {
+            if (scan.kind == NodeKind.Token && self.lower_is_assign_op(scan.token_kind)) {
+                return true;
+            }
+            scan = scan.next_sibling;
+        }
+        return false;
+    }
+
+    /// For a statement starting with `match` whose arms' block is followed
+    /// by the start of another statement rather than `;` or an operator,
+    /// the node after that block; otherwise null.
+    SyntaxNode* match_statement_end(ExprLowerer* self, SyntaxNode* start) {
+        if (start.kind != NodeKind.Token || start.token_kind != TokenKind.Match) {
+            return (SyntaxNode*)0;
+        }
+        SyntaxNode* arms = start.next_sibling;
+        while (arms != (SyntaxNode*)0 && arms.kind != NodeKind.Block) {
+            if (arms.kind == NodeKind.Token && arms.token_kind == TokenKind.Semicolon) {
+                return (SyntaxNode*)0;
+            }
+            arms = arms.next_sibling;
+        }
+        if (arms == (SyntaxNode*)0) { return (SyntaxNode*)0; }
+        SyntaxNode* after = arms.next_sibling;
+        if (after == (SyntaxNode*)0 || after.kind == NodeKind.Block) { return after; }
+        // A match result is never called, so `(f(x));` starts a statement.
+        if (after.kind == NodeKind.Parenthesized) { return after; }
+        // `[i64, i64] pair = ...` or `&mut i64 r = ...`: a declaration, not
+        // an index or `&` applied to the match. Only these starts need the
+        // scan to the statement's `=`, which keeps a run of matches linear.
+        if (after.kind == NodeKind.Bracket
+            || (after.kind == NodeKind.Token && after.token_kind == TokenKind.BitwiseAnd)) {
+            SyntaxNode* statement_end = after;
+            while (statement_end != (SyntaxNode*)0
+                   && !(statement_end.kind == NodeKind.Token
+                        && statement_end.token_kind == TokenKind.Semicolon)) {
+                statement_end = statement_end.next_sibling;
+            }
+            SyntaxNode* assign = after;
+            while (assign != statement_end
+                   && !(assign.kind == NodeKind.Token && self.lower_is_assign_op(assign.token_kind))) {
+                assign = assign.next_sibling;
+            }
+            if (self.is_decl_lhs(after, assign)) { return after; }
+        }
+        if (after.kind != NodeKind.Token) { return (SyntaxNode*)0; }
+        TokenKind kind = after.token_kind;
+        bool starts_statement = node_is_identifier(after) || kind == TokenKind.At
+            || kind == TokenKind.Return || kind == TokenKind.If || kind == TokenKind.While
+            || kind == TokenKind.For || kind == TokenKind.Match || kind == TokenKind.Let
+            || kind == TokenKind.Break || kind == TokenKind.Continue || kind == TokenKind.Defer
+            || kind == TokenKind.Const || kind == TokenKind.Static || kind == TokenKind.Mut
+            || kind == TokenKind.Volatile
+            || types_is_primitive_name(after.text);
+        return starts_statement ? after : (SyntaxNode*)0;
     }
 
     /// Lowers a block's statements into `stmt_ids`.

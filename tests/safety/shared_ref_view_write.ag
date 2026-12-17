@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// A view of a shared reference's array is read-only too.
+import std.slice;
+
+void clear(&i64[3] a) {
+    Slice<i64> s = a[:];
+    s[0] = 0;
+}
+
+i32 main() {
+    i64 a[3] = { 1, 2, 3 };
+    clear(&a);
+    return (i32)a[0];
+}

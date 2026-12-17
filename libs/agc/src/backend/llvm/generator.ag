@@ -1389,7 +1389,7 @@ void llvm_bt_emit_tables(LLVMOpaqueContext* ctx, LLVMOpaqueModule* module,
             record_type, function_records.data, (u64)function_records.len());
         LLVMOpaqueValue* data_global = LLVMAddGlobal(module, array_type, "__silver_bt_data");
         LLVMSetInitializer(data_global, array_value);
-        LLVMSetGlobalConstant(data_global, 1);
+        // Not constant: bt_ensure_sorted sorts the records in place.
         LLVMSetLinkage(data_global, LLVMLinkage.LLVMPrivateLinkage);
         if (entries_global == (LLVMOpaqueValue*)0) {
             entries_global = LLVMAddGlobal(module, ptr_type, "__silver_bt_entries");

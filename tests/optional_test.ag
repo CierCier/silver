@@ -11,6 +11,9 @@ import std.optional;
 import std.result;
 import std.string;
 import std.mem.alloc;
+
+void optional_test_add_ten(&mut i64 value) { *value += 10; }
+
 i32 main() {
     STDOUT.write_str("=== Optional<i32> Tests ===\n\n");
     
@@ -193,6 +196,38 @@ i32 main() {
         String err_str = res_err.unwrap_err();
         assert_eq_i64(err_str.len(), 9, "unwrapped err string len is 9");
         err_str.drop();
+    }
+
+    // A `match` statement ends with its arms' block: the next statement
+    // needs no `;` before it.
+    {
+        Optional<i64> picked = Optional.Some((i64)5);
+        i64 seen = 0;
+        match picked {
+            Some(value) : { seen = value; },
+            None : { seen = 9; }
+        }
+        seen += 1;
+        assert_eq_i64(seen, 6, "a statement after a match without ';' runs");
+        // An arm whose value is an assignment stores it.
+        match picked {
+            Some(value) : seen = value * 2,
+            None : seen = 0,
+        }
+        assert_eq_i64(seen, 10, "an assignment arm stores its value");
+        // A parenthesized call or a tuple declaration after a `match`
+        // without `;` is its own statement too.
+        match picked {
+            Some(value) : { seen = value; },
+            None : { seen = 0; }
+        }
+        (optional_test_add_ten(&mut seen));
+        match picked {
+            Some(value) : { seen += value; },
+            None : { seen = 0; }
+        }
+        [i64, i64] pair = [seen, 2];
+        assert_eq_i64(pair[0], 20, "a call and a tuple declaration after a match run");
     }
 
     // Summary

@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'G' through a mutable borrow or a view
+//
+// A `const` global is as read-only as a `const` local: a write through a
+// view of it cannot change it. const_global_method and
+// const_global_mut_borrow pin the other two ways in.
+import std.slice;
+
+const i64 G[3] = { 1, 2, 3 };
+
+i32 main() {
+    Slice<i64> s = G[:];
+    s[0] = 9;
+    return (i32)G[0];
+}

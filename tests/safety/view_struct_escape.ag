@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A struct holding a view of a local Vec keeps the view alive past the Vec.
+import std.mem.vec;
+import std.slice;
+
+struct Holder { Slice<i64> items; }
+
+Holder make() {
+    Vec<i64> values = Vec.new();
+    values.push(1);
+    Holder h = Holder { .items = values.as_slice() };
+    return h;
+}
+
+i32 main() {
+    Holder h = make();
+    return 0;
+}

@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: this view of a temporary is used after the block holding the temporary ended
+//
+// The Vec `make()` returns lives like an unnamed local of the inner block,
+// so a view of it cannot be used once that block has ended.
+import std.mem.vec;
+import std.slice;
+
+Vec<i64> make() {
+    Vec<i64> v = Vec.new();
+    v.push(3);
+    return v;
+}
+
+i32 main() {
+    i64 b[1] = { 0 };
+    Slice<i64> s = b[:];
+    {
+        s = make().as_slice();
+    }
+    return (i32)s[0];
+}

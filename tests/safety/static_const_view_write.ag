@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'a' through a mutable borrow or a view
+//
+// A `static const` local is as read-only through a view as a `const` one.
+import std.slice;
+
+i32 main() {
+    static const i64 a[2] = { 1, 2 };
+    Slice<i64> view = a[:];
+    view[0] = 9;
+    return 0;
+}

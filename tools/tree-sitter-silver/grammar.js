@@ -329,6 +329,7 @@ module.exports = grammar({
       $.scoped_type,
       $.generic_type,
       $.pointer_type,
+      $.array_type,
       $.reference_type,
       $.qualified_type,
       $.bracket_type,
@@ -358,6 +359,9 @@ module.exports = grammar({
     associated_type_binding: $ => seq(field('name', $._type_identifier), '=', field('type', $._type)),
 
     pointer_type: $ => prec.left(seq($._type, '*')),
+
+    // `i64[3]` in a type position, as in `&i64[3] a` or `i64[3]* p`.
+    array_type: $ => prec.left(1, seq($._type, $.array_dimension)),
 
     reference_type: $ => prec.right(1, seq('&', optional($.lifetime), optional('mut'), $._type)),
 

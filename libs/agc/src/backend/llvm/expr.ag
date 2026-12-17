@@ -702,9 +702,13 @@ void llvm_lend_slice_view(LlvmContext* ctx, u32 receiver_id) {
     }
     u32 receiver_type = llvm_expr_type(ctx, receiver_id);
     if (receiver_type == TYPE_UNKNOWN) { return; }
-    TypeKind kind = ctx.types.get(ctx.types.resolve_subst(receiver_type)).kind;
+    // Through a reference or pointer the array behind it lends the view;
+    // the checker's rewrite adds the dereference.
+    u32 viewed = typecheck_referenced_sequence(ctx.types, receiver_type);
+    if (viewed == TYPE_UNKNOWN) { viewed = receiver_type; }
+    TypeKind kind = ctx.types.get(ctx.types.resolve_subst(viewed)).kind;
     if (kind != TypeKind.Array && kind != TypeKind.Tuple) { return; }
-    if (ctx.types.sequence_element(receiver_type) == TYPE_UNKNOWN) { return; }
+    if (ctx.types.sequence_element(viewed) == TYPE_UNKNOWN) { return; }
     ctx.pool.get_expr(receiver_id).inferred_type = receiver_type;
     ctx.pool.slice_views.push(receiver_id);
     typecheck_apply_slice_views(ctx.pool, ctx.types);
@@ -794,9 +798,12 @@ u32 llvm_expr_type(LlvmContext* ctx, u32 expr_id) {
     if (expr.kind == ExprKind.MethodCall) {
         u32 rx_type = llvm_expr_type(ctx, expr.inner0);
         // A type query must not rewrite the AST (callers hold `AstExpr*`), so
-        // an array receiver that emission will view as a Slice is typed as one.
-        u32 viewed_element = ctx.types.sequence_element(rx_type);
-        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(rx_type)).kind;
+        // an array receiver that emission will view as a Slice is typed as
+        // one, also through a reference or pointer.
+        u32 viewed_sequence = typecheck_referenced_sequence(ctx.types, rx_type);
+        if (viewed_sequence == TYPE_UNKNOWN) { viewed_sequence = rx_type; }
+        u32 viewed_element = ctx.types.sequence_element(viewed_sequence);
+        TypeKind rx_kind = ctx.types.get(ctx.types.resolve_subst(viewed_sequence)).kind;
         if (viewed_element != TYPE_UNKNOWN
             && (rx_kind == TypeKind.Array || rx_kind == TypeKind.Tuple)) {
             rx_type = ctx.types.slice_of(viewed_element);
@@ -1517,6 +1524,11 @@ LLVMOpaqueValue* llvm_compat_value(LlvmContext* ctx, LLVMOpaqueValue* val,
     }
     u32 vk = LLVMGetTypeKind(val_ty);
     u32 tk = LLVMGetTypeKind(target_ty);
+    if (vk == (u32)12 && tk == (u32)11 && target.kind == TypeKind.Array) {
+        // An array expression evaluates to its address; a by-value array
+        // copies the elements out.
+        return LLVMBuildLoad2(ctx.builder, target_ty, val, "compat_array");
+    }
     if (vk == (u32)8 && tk == (u32)8) {
         u32 vw = LLVMGetIntTypeWidth(val_ty);
         u32 tw = LLVMGetIntTypeWidth(target_ty);
@@ -1694,6 +1706,10 @@ void llvm_prepare_call_args(LlvmContext* ctx, LLVMOpaqueType* fn_type,
                         call_args.set(pi, converted);
                     }
                 }
+            } else if (exp_kind == (u32)11 && act_kind == (u32)12) {
+                // An array argument evaluates to its address; a by-value
+                // array parameter (a generic `T`) takes a copy of it.
+                call_args.set(pi, LLVMBuildLoad2(ctx.builder, exp_ty, arg_v, "arg_array"));
             } else if (exp_kind != act_kind) {
                 // P0-002: a kind mismatch here is usually a backend
                 // UNKNOWN-type fallback artifact (opaque-ptr globals,
@@ -5820,7 +5836,10 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
     }
 
     if (expr.kind == ExprKind.Call) {
-        AstExpr* callee = ctx.pool.get_expr(expr.inner0);
+        // A copy: emitting an argument (`v[i].m()` on an operator index)
+        // can append expressions and move the pool's entries.
+        AstExpr callee_copy = *ctx.pool.get_expr(expr.inner0);
+        AstExpr* callee = &callee_copy;
         // A capturing lambda called through a callable-bound parameter
         // (`f(x)` with `F{U(T)}` bound to its environment type, #217).
         if (callee.kind != ExprKind.Var || ctx.find_local(callee.aux) != (LlvmLocal*)0) {
@@ -6563,11 +6582,13 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
 
     if (expr.kind == ExprKind.ArrayLit) {
         u32 expected_type = ctx.types.resolve_subst(ctx.expected_type_id);
-        TypeEntry* expected_entry = ctx.types.get(expected_type);
+        // A copy: emitting an element can grow the type table and move
+        // its entries.
+        TypeEntry expected_entry = *ctx.types.get(expected_type);
         if (expected_entry.kind != TypeKind.Tuple && expected_entry.kind != TypeKind.Array
             && expr.inferred_type != TYPE_UNKNOWN) {
             u32 inferred_type = ctx.types.resolve_subst(expr.inferred_type);
-            TypeEntry* inferred_entry = ctx.types.get(inferred_type);
+            TypeEntry inferred_entry = *ctx.types.get(inferred_type);
             if (inferred_entry.kind == TypeKind.Tuple) {
                 expected_type = inferred_type;
                 expected_entry = inferred_entry;
@@ -6634,19 +6655,29 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         LLVMOpaqueType* scalar_ty = llvm_lower_type(ctx.ctx, ctx.types, scalar_type);
         LLVMOpaqueValue* scalar_base = LLVMBuildBitCast(ctx.builder, slot,
             LLVMPointerTypeInContext(ctx.ctx, (u32)0), "arr_lit_scalar_ptr");
-        i64 scalar_per_element = scalar_capacity / entry.count;
+        i64 scalar_per_element = entry.count == 0 ? 1 : scalar_capacity / entry.count;
         u32 elems_start = expr.inner1;
         i64 i = 0;
         i64 flat_index = 0;
+        // The row after the last one placed. Zero-width rows have no scalar
+        // stride, so they are counted directly.
+        i64 next_row = 0;
         while (i < (i64)element_count) {
             u32 elem_id = ctx.pool.args.get((i64)elems_start + 1 + i);
             AstExpr* element = ctx.pool.get_expr(elem_id);
             TypeEntry* expected_element = ctx.types.get(elem_type);
-            if (expected_element.kind == TypeKind.Array
-                && element.kind == ExprKind.ArrayLit) {
-                i64 nested_index = flat_index / scalar_per_element;
-                if (flat_index % scalar_per_element != 0) {
-                    nested_index += 1;
+            // A row is a nested literal or any array value (`{ row, row }`),
+            // copied whole; scalars fill the flattened elements one by one.
+            bool row_value = element.kind == ExprKind.ArrayLit
+                || ctx.types.get(ctx.types.resolve_subst(llvm_expr_type(ctx, elem_id))).kind
+                    == TypeKind.Array;
+            if (expected_element.kind == TypeKind.Array && row_value) {
+                i64 nested_index = next_row;
+                if (scalar_per_element > 0) {
+                    nested_index = flat_index / scalar_per_element;
+                    if (flat_index % scalar_per_element != 0) {
+                        nested_index += 1;
+                    }
                 }
                 if (nested_index >= entry.count) {
                     ctx.note_unresolved("array-elem", "too many initializers");
@@ -6654,21 +6685,24 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                 }
                 u32 saved_expected = ctx.expected_type_id;
                 ctx.expected_type_id = elem_type;
-                LLVMOpaqueValue* nested_ptr = llvm_emit_expr(ctx, elem_id);
+                LLVMOpaqueValue* nested = llvm_emit_expr(ctx, elem_id);
                 ctx.expected_type_id = saved_expected;
-                if (nested_ptr == (LLVMOpaqueValue*)0) {
-                    ctx.note_unresolved("array-elem", "nested literal");
+                if (nested == (LLVMOpaqueValue*)0) {
+                    ctx.note_unresolved("array-elem", "nested row");
                     return (LLVMOpaqueValue*)0;
                 }
-                LLVMOpaqueType* nested_ty = llvm_lower_type(ctx.ctx, ctx.types, elem_type);
-                LLVMOpaqueValue* nested_val = LLVMBuildLoad2(ctx.builder, nested_ty,
-                    nested_ptr, "nested_array_value");
+                // A literal or a named array evaluates to its address; the
+                // conversion loads the row's elements.
+                LLVMOpaqueValue* nested_val = llvm_compat_value(ctx, nested,
+                    llvm_expr_type(ctx, elem_id), elem_type);
+                llvm_clear_copy_source(ctx, elem_id);
                 LLVMOpaqueValue* idx = LLVMConstInt(LLVMInt64TypeInContext(ctx.ctx),
                     (u64)nested_index, 0);
                 LLVMOpaqueValue* elem_ptr = LLVMBuildGEP2(ctx.builder, elem_ty,
                     base, &idx, 1, "nested_array_gep");
                 LLVMBuildStore(ctx.builder, nested_val, elem_ptr);
                 flat_index = (nested_index + 1) * scalar_per_element;
+                next_row = nested_index + 1;
             } else {
                 if (flat_index >= scalar_capacity) {
                     ctx.note_unresolved("array-elem", "too many initializers");
@@ -6964,7 +6998,11 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
                     LLVMOpaqueType* val_ty = llvm_lower_type(ctx.ctx, ctx.types, rx_type);
                     rx_temporary = llvm_entry_alloca(ctx, val_ty, "method_rx_tmp");
                     LLVMBuildStore(ctx.builder, val, rx_temporary);
-                    rx_val = rx_temporary;
+                    // A `&self` callee takes a reference to the spill.
+                    rx_val = semantic_receiver
+                        ? llvm_reference_build(ctx.ctx, ctx.builder, rx_temporary,
+                                               llvm_reference_initialized(ctx.ctx))
+                        : rx_temporary;
                     // The temporary, or a by-value `self`, now owns the arm a
                     // conditional copied.
                     if (ctx.pool.get_expr(expr.inner0).kind == ExprKind.Ternary) {

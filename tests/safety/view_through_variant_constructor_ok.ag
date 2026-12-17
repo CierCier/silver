@@ -1,0 +1,22 @@
+// safety: run-pass
+//
+// Pairs with view_through_variant_constructor: a constructor's view of a
+// parameter may be returned, and one used while its owner lives is fine.
+import std.slice;
+import std.optional;
+import std.mem.vec;
+
+Optional<Slice<i64>> head(Slice<i64> s) { return Optional.Some(s[0:1]); }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    v.push(8);
+    Optional<Slice<i64>> o = Optional.Some(v.as_slice());
+    i64 t = match o { Some(s) : s[1], None : 0 };
+    i64 a[2] = { 4, 5 };
+    Optional<Slice<i64>> h = head(a[:]);
+    i64 u = match h { Some(s) : s[0], None : 0 };
+    v.drop();
+    return (i32)(t + u - 12);
+}

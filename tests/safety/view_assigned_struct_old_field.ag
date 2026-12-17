@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: this view of 'b' is used after 'b' was moved, dropped or went out of scope
+//
+// The new value of `b` is built from a view of the old `b.items`, which the
+// assignment drops, so `b.view` is dead even though `b.items` is live.
+import std.slice;
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; Slice<i64> view; }
+
+i32 main() {
+    Bag b;
+    b.items = Vec<i64>.new();
+    b.items.push(1);
+    b = Bag { .items = Vec<i64>.new(), .view = b.items.as_slice() };
+    i64 x = b.view[0];
+    b.items.drop();
+    return (i32)x;
+}

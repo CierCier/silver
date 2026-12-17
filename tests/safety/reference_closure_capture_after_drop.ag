@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A closure that captures a reference into a Vec reads it when called, so
+// calling it after the Vec is dropped reads freed storage.
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    &i64 r = v.get_ref(0);
+    let read_ref = () => *r;
+    v.drop();
+    return (i32)read_ref();
+}

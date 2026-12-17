@@ -1,0 +1,19 @@
+// safety: run-pass
+//
+// Pairs with view_closure_capture_after_drop: a closure called while the
+// owner of what it captured lives is fine, even if the owner is dropped
+// afterwards.
+import std.slice;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    Slice<i64> s = v.as_slice();
+    &i64 r = v.get_ref(0);
+    let read_view = () => s[0];
+    let read_ref = () => *r;
+    i64 total = read_view() + read_ref();
+    v.drop();
+    return (i32)(total - 14);
+}

@@ -301,9 +301,10 @@ String generic_method_bound_failed(str type_name, str trait_name) {
 }
 
 /// Diagnostic text: "'{}' is not Copy, so a copy of a borrowed one would
-/// be dropped twice; borrow it with a reference method such as get_ref".
+/// be dropped twice; borrow it instead". Names the borrowing accessors of
+/// both owners and views. Returns an owned string.
 String bound_requires_copy(str type_name) {
-    return @format("'{}' is not Copy, so a copy of a borrowed one would be dropped twice; borrow it with a reference method such as get_ref", type_name);
+    return @format("'{}' is not Copy, so a copy of a borrowed one would be dropped twice; borrow it instead, as `get_ref` on a Vec or `get_ptr` on a Slice or array does", type_name);
 }
 
 /// Diagnostic text: "'{}' is not available on '{}': {}".
@@ -547,6 +548,56 @@ String cannot_assign_const(str name) {
     s.push_str("'");
     return move s;
 }
+
+/// Diagnostic text: "cannot call '{}' on const variable '{}': it takes
+/// `&mut self`". Returns an owned string.
+String cannot_mutate_const_receiver(str method, str name) {
+    return @format("cannot call '{}' on const variable '{}': it takes `&mut self`", method, name);
+}
+
+/// Diagnostic text: "a view of '{}' is stored where it outlives it". Returns
+/// an owned string.
+String view_escapes_local(str name) {
+    return @format("a view of '{}' is stored where it outlives it", name);
+}
+
+/// Diagnostic text: "a view of a temporary is stored where it outlives it".
+/// Returns static text.
+str view_of_temporary_escapes() {
+    return "a view of a temporary is stored where it outlives it";
+}
+
+/// Diagnostic text: "a view borrowed from a parameter cannot be kept in a
+/// global or static: it may not outlive the call". Returns static text.
+str view_of_parameter_kept() {
+    return "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
+}
+
+/// Diagnostic text: "this view of '{}' is used after '{}' was moved,
+/// dropped or went out of scope". Returns an owned string.
+String view_outlives_owner(str name) {
+    return @format("this view of '{}' is used after '{}' was moved, dropped or went out of scope",
+                   name, name);
+}
+
+/// Diagnostic text: "this view of a temporary is used after the block
+/// holding the temporary ended". Returns static text.
+str view_outlives_temporary() {
+    return "this view of a temporary is used after the block holding the temporary ended";
+}
+
+/// Diagnostic text: "cannot write through a shared reference or a view of
+/// one; borrow it with `&mut` instead". Returns static text.
+str cannot_write_through_shared() {
+    return "cannot write through a shared reference or a view of one; borrow it with `&mut` instead";
+}
+
+/// Diagnostic text: "cannot mutate const variable '{}' through a mutable
+/// borrow or a view". Returns an owned string.
+String cannot_write_const_through_view(str name) {
+    return @format("cannot mutate const variable '{}' through a mutable borrow or a view", name);
+}
+
 
 /// Diagnostic text: "cannot assign to field of const variable '{}'". Returns
 /// an owned string.
@@ -802,6 +853,17 @@ String unknown_task_method(str method) {
     return @format("Task has no method '{}'; its only method is started()", method);
 }
 
+/// Diagnostic text for a method call or `for` loop on an array or tuple in
+/// a unit that does not import `std.slice`, which declares the `Slice` view
+/// the call resolves on. Returns an owned string.
+String sequence_method_needs_slice_import(str method, str type_name) {
+    // `for x in a` lowers to `a.into_iter()`.
+    if (strcmp(method, "into_iter") == 0) {
+        return @format("iterating {} uses its Slice view: add `import std.slice;`", type_name);
+    }
+    return @format("method '{}' on {} uses its Slice view: add `import std.slice;`", method, type_name);
+}
+
 /// Diagnostic text for a method call on a tuple whose elements differ in
 /// type, or on an array or tuple temporary: neither lends a `Slice` view.
 /// Returns an owned string.
@@ -810,6 +872,23 @@ String sequence_method_needs_view(str method, str type_name, bool mixed) {
         return @format("unknown method '{}' on type {}: only an array or a tuple whose elements share one type has Slice methods", method, type_name);
     }
     return @format("unknown method '{}' on temporary {}: store it in a local first, so its Slice view has storage to borrow", method, type_name);
+}
+
+/// Diagnostic text for indexing a tuple with a value that is not a
+/// constant integer literal. Returns static text.
+str tuple_index_not_constant() {
+    return "tuple index must be a constant integer literal; slice a tuple whose elements share one type (`t[:][i]`) to index it at run time";
+}
+
+/// Diagnostic text for a written `&&T` type. Returns static text.
+str nested_reference_unsupported() {
+    return "a reference to a reference (`&&T`) is not supported: `&r` of a reference `r` reborrows it as `&T`; use `&T`";
+}
+
+/// Diagnostic text for slicing or borrowing an array or tuple field of a
+/// packed struct. Returns an owned string.
+String packed_field_view(str type_name) {
+    return @format("cannot view packed field {}: its elements may be unaligned; copy it to a local first", type_name);
 }
 
 /// Diagnostic text for a method call on an array or tuple field of a packed

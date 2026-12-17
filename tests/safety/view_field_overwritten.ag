@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: this view of 'b' is used after 'b' was moved, dropped or went out of scope
+//
+// Assigning a non-Copy field drops its old value, so views of it end.
+import std.slice;
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; }
+
+i32 main() {
+    Bag b;
+    b.items = Vec<i64>.new();
+    b.items.push(1);
+    Slice<i64> s = b.items.as_slice();
+    b.items = Vec<i64>.new();
+    i64 x = s[0];
+    b.items.drop();
+    return (i32)x;
+}

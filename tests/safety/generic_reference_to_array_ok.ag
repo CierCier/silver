@@ -1,0 +1,23 @@
+// safety: run-pass
+//
+// A generic body is emitted without the checker's rewrite, so its backend
+// lends the Slice view of an array or tuple behind a reference itself:
+// `a.len()`, `a.iter()` and `for x in a` read the referenced array.
+import std.slice;
+
+i64 count<T>(&T[4] a) {
+    i64 n = 0;
+    for x in a { n += 1; }
+    return a.len() + n;
+}
+
+i64 total<T>(T unused, &i64[3] a, &[i64, i64] pair) {
+    return a.iter().sum() + pair.len();
+}
+
+i32 main() {
+    i32 w[4] = { 4, 5, 6, 7 };
+    i64 b[3] = { 1, 2, 3 };
+    [i64, i64] p = [8, 9];
+    return (i32)(count(&w) + total(1, &b, &p) - 16);
+}

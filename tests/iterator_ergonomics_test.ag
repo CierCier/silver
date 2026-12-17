@@ -467,13 +467,15 @@ i64 second_through_reference(&[i64, i64] pair) {
 }
 
 // A specialized generic body is emitted without the checker's rewrite. Its
-// parameter is not named `T`: that clashes with `Slice<T>`'s own parameter.
-i64 generic_array_total<N>(N scale) {
+// parameter is named `T` like `Slice<T>`'s and `SliceIter<T>`'s own, which
+// must not change the element type the loop and adapters read (#235).
+i64 generic_array_total<T>(T scale) {
     i64 values[3] = { 1, 2, 3 };
     i64 total = 0;
     for x in values {
         total += x;
     }
+    total += values.iter().skip(2).next().unwrap();
     for p in PRIMES {
         total += p;
     }
@@ -534,11 +536,17 @@ void test_tier7_arrays_and_tuples() {
     }
     assert_eq_i64(15, grid[1].iter().sum(), "a row of a 2D array iterates");
 
-    Board b;
-    for i in 0..3 {
-        b.cells[i] = i + 7;
-    }
+    i64 rows[2][3] = { { 1 }, { 4, 5, 6 } };
+    assert_eq_i64(15, rows[1].iter().sum(), "a nested initializer fills an i64 row");
+    assert_eq_i64(0, rows[0][2], "a short inner initializer zero-fills its row");
+
+    const i64 fixed[3] = { 2, 4, 6 };
+    assert_eq_i64(12, fixed.iter().sum(), "a const array iterates");
+
+    Board b = { .cells = {7, 8, 9} };
     assert_eq_i64(24, board_total(&b), "an array field iterates through a pointer to its struct");
+    b.cells = {1, 2, 3};
+    assert_eq_i64(6, board_total(&b), "a braced initializer reassigns an array field");
 
     i64 prime_sum = 0;
     for p in PRIMES {
@@ -549,7 +557,9 @@ void test_tier7_arrays_and_tuples() {
 
     [i64, i64] pair = [11, 22];
     assert_eq_i64(22, second_through_reference(&pair), "a tuple sliced through a reference reads its elements");
-    assert_eq_i64(1332, generic_array_total(2), "a generic body iterates local and global arrays and keeps them intact");
+    [i64, i64]* pair_ptr = &pair;
+    assert_eq_i64(11, (*pair_ptr)[0], "a pointer-to-tuple local reads its tuple");
+    assert_eq_i64(1338, generic_array_total(2), "a generic body iterates local and global arrays and keeps them intact");
     assert_eq_i64(5, PRIMES[2], "the generic loop leaves the global array intact");
 }
 

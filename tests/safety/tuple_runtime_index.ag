@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: tuple index must be a constant integer literal
+//
+// A tuple's elements may differ in type, so an index must name one element.
+// The checker reports it instead of leaving the backend an untyped read.
+i32 main() {
+    [i64, i64] pair = [3, 4];
+    i64 i = 1;
+    return (i32)pair[i];
+}

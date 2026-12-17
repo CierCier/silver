@@ -1,0 +1,21 @@
+// safety: run-pass
+//
+// Replacing `b` drops only `b`'s old storage: a new value whose view comes
+// from another owner keeps a live view.
+import std.slice;
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; Slice<i64> view; }
+
+i32 main() {
+    Vec<i64> other = Vec<i64>.new();
+    other.push(3);
+    Bag b;
+    b.items = Vec<i64>.new();
+    b.items.push(1);
+    b = Bag { .items = Vec<i64>.new(), .view = other.as_slice() };
+    i64 x = b.view[0];
+    b.items.drop();
+    other.drop();
+    return (i32)x - 3;
+}

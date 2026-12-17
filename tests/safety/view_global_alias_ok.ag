@@ -1,0 +1,22 @@
+// safety: run-pass
+//
+// A `&mut` alias of a global may receive a view of other global storage,
+// and a view of a global array may be written through and returned.
+import std.slice;
+
+Slice<i64> saved;
+i64 data[2] = { 1, 2 };
+
+void out(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+Slice<i64> whole() {
+    Slice<i64> view = data[:];
+    view[0] = 5;
+    return view;
+}
+
+i32 main() {
+    &mut Slice<i64> alias = &mut saved;
+    out(alias, whole());
+    return (i32)(saved[0] + saved[1]) - 7;
+}

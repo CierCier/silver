@@ -1,0 +1,24 @@
+// safety: run-pass
+//
+// A parameter's view may go through a `&mut` output argument into the
+// caller's own view or into a local; only a global may not keep it.
+import std.slice;
+
+void out(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+void forward(&mut Slice<i64> dst, Slice<i64> src) { out(dst, src); }
+
+i64 local_copy(Slice<i64> src) {
+    i64 w[1] = { 0 };
+    Slice<i64> l = w[:];
+    out(&mut l, src);
+    return l[0];
+}
+
+i32 main() {
+    i64 a[1] = { 3 };
+    i64 b[1] = { 0 };
+    Slice<i64> view = b[:];
+    forward(&mut view, a[:]);
+    return (i32)(view[0] + local_copy(a[:])) - 6;
+}

@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: this view of 'values' is used after 'values' was moved, dropped or went out of scope
+//
+// Moving a Vec into a function that drops it frees the storage a view reads.
+import std.mem.vec;
+import std.slice;
+
+void consume(Vec<i64> v) { v.drop(); }
+
+i32 main() {
+    Vec<i64> values = Vec.new();
+    values.push(7);
+    Slice<i64> s = values.as_slice();
+    consume(move values);
+    return (i32)s[0];
+}

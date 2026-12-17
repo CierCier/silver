@@ -77,7 +77,10 @@ void llvm_emit_defers_above(LlvmContext* ctx, i64 mark) {
         later.end = ctx.locals.len();
         ctx.hidden_locals.push(later);
         ctx.defer_emission_depth += 1;
+        i64 saved_loop_base = ctx.defer_loop_base;
+        ctx.defer_loop_base = ctx.loop_breaks.len();
         llvm_emit_stmt(ctx, deferred.stmt_id);
+        ctx.defer_loop_base = saved_loop_base;
         ctx.defer_emission_depth -= 1;
         LlvmLocalRange _later = ctx.hidden_locals.pop();
         while (hidden_defers.len() > 0) {
@@ -722,7 +725,7 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     }
 
     if (stmt.kind == StmtKind.Break) {
-        if (ctx.defer_emission_depth > 0) {
+        if (ctx.defer_emission_depth > 0 && ctx.loop_breaks.len() <= ctx.defer_loop_base) {
             ctx.note_unresolved("defer-control", "break statement");
             return;
         }
@@ -748,7 +751,7 @@ void llvm_emit_stmt(LlvmContext* ctx, u32 stmt_id) {
     }
 
     if (stmt.kind == StmtKind.Continue) {
-        if (ctx.defer_emission_depth > 0) {
+        if (ctx.defer_emission_depth > 0 && ctx.loop_breaks.len() <= ctx.defer_loop_base) {
             ctx.note_unresolved("defer-control", "continue statement");
             return;
         }

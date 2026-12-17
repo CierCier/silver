@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// A `&mut self` call on a view of an array behind a shared reference would
+// change the array.
+import std.slice;
+
+void turn(&i64[3] a) { a[:].reverse(); }
+
+i32 main() { return 0; }

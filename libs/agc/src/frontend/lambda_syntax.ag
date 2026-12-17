@@ -1,6 +1,21 @@
 import frontend.ast;
 import std.optional;
 
+/// The name prefix of every function closure conversion generates; its
+/// captures struct is named `<function>__captures`.
+const str LAMBDA_NAME_PREFIX = "__silver_lambda_";
+
+/// Returns true when `name` was generated for a lambda, such as a lambda's
+/// function or its captures struct.
+bool lambda_generated_name(str name) {
+    i64 i = 0;
+    while (LAMBDA_NAME_PREFIX[i] != (u8)0) {
+        if (name[i] != LAMBDA_NAME_PREFIX[i]) { return false; }
+        i += 1;
+    }
+    return true;
+}
+
 /// The parts of one lambda after its parameter list: body start, the node
 /// after the lambda, whether the body is an expression, and its extent.
 struct LambdaSyntax {

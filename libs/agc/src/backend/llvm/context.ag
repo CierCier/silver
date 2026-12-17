@@ -177,6 +177,10 @@ struct LlvmContext {
     u32 current_return_type;
     u32 expected_type_id;
     i64 defer_emission_depth;
+    /// `loop_breaks.len()` when the innermost deferred statement began, so
+    /// a `break` of a loop inside that statement is told from one that
+    /// would leave it.
+    i64 defer_loop_base;
     Vec<LlvmLocal> locals;
     Vec<LlvmStructDef> struct_defs;
     Vec<i64> scope_markers;
@@ -240,6 +244,7 @@ impl LlvmContext {
         c.current_return_type = TYPE_VOID;
         c.expected_type_id = 0;
         c.defer_emission_depth = 0;
+        c.defer_loop_base = 0;
         c.locals = Vec<LlvmLocal>.new();
         c.struct_defs = Vec<LlvmStructDef>.new();
         c.scope_markers = Vec<i64>.new();

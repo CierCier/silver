@@ -1,0 +1,19 @@
+// safety: run-pass
+//
+// Pairs with const_global_write: reading a `const` global through a view is
+// fine, a view of it may be returned, and a plain global stays writable
+// through one.
+import std.slice;
+
+const i64 FIXED[3] = { 1, 2, 3 };
+i64 counts[3] = { 0, 0, 0 };
+
+Slice<i64> fixed() { return FIXED[:]; }
+
+i32 main() {
+    i64 total = fixed().iter().sum();
+    Slice<i64> live = counts[:];
+    live[1] = 5;
+    counts.reverse();
+    return (i32)(total + counts[1] - 11);
+}

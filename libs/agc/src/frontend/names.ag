@@ -176,7 +176,10 @@ void const_check_segment(NameResolver* resolver, Vec<Binding>* bindings,
     }
     SyntaxNode* declared = (SyntaxNode*)0;
     if (const_at >= 0 && eq_at >= 0 && const_at < eq_at && eq_at > 0) {
-        SyntaxNode* candidate = segment.get(eq_at - 1);
+        // Array dimensions sit between the name and `=`: `const i64 a[2] = ...`.
+        i64 name_at = eq_at - 1;
+        while (name_at > const_at && segment.get(name_at).kind == NodeKind.Bracket) { name_at -= 1; }
+        SyntaxNode* candidate = segment.get(name_at);
         if (candidate.kind == NodeKind.Token && candidate.token_kind == TokenKind.Identifier) {
             declared = candidate;
         }

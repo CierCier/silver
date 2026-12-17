@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: a view of 'a' is stored where it outlives it
+//
+// `push` keeps its argument, so pushing a view of a local into a caller's
+// Vec outlives the local.
+import std.mem.vec;
+import std.slice;
+
+void keep(&mut Vec<Slice<i64>> out) {
+    i64[2] a = [1, 2];
+    out.push(a[:]);
+}
+
+i32 main() {
+    Vec<Slice<i64>> views = Vec.new();
+    keep(&mut views);
+    views.drop();
+    return 0;
+}

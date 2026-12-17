@@ -1,0 +1,9 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// Slicing an array behind a shared reference gives a read-only view.
+import std.slice;
+
+void zero(&i64[3] a) { a[:][0] = 0; }
+
+i32 main() { return 0; }

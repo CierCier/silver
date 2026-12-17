@@ -1,0 +1,24 @@
+// safety: run-pass
+//
+// Each leaf field of a nested named literal keeps its own views: after the
+// owner of `h.inner.a` is dropped, `h.inner.b` still views the live `w`,
+// in a declaration and in an assignment.
+import std.slice;
+import std.mem.vec;
+
+struct In { Slice<i64> a; Slice<i64> b; }
+struct Out { In inner; }
+
+i32 main() {
+    i64 w[1] = { 4 };
+    Vec<i64> va = Vec<i64>.new();
+    va.push(1);
+    Out h = Out { .inner = In { .a = va.as_slice(), .b = w[:] } };
+    va.drop();
+    i64 declared = h.inner.b[0];
+    Vec<i64> vb = Vec<i64>.new();
+    vb.push(2);
+    h = Out { .inner = In { .a = vb.as_slice(), .b = w[:] } };
+    vb.drop();
+    return (i32)(declared + h.inner.b[0]) - 8;
+}

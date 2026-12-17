@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// Pairs with slice_reference_index_ok: a `&Slice<T>` lends its elements
+// read-only.
+import std.slice;
+
+void set(&Slice<i64> s) { s[0] = 7; }
+
+i32 main() { return 0; }

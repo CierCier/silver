@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A bare variant constructor such as `Optional.Some(...)` is typed without
+// its type arguments, but its payload still holds the view it is given.
+import std.slice;
+import std.optional;
+import std.mem.vec;
+
+Optional<Slice<i64>> local() { i64 a[2] = { 11, 22 }; return Optional.Some(a[:]); }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    let o = Optional.Some(v.as_slice());
+    v.drop();
+    return match o { Some(s) : (i32)s[0], None : 0 };
+}

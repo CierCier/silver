@@ -1,0 +1,79 @@
+// safety: run-pass
+//
+// Near misses the view checks must accept:
+// - a `defer` reads the view visible where it was written, not a later
+//   shadowing one whose owner is dropped;
+// - reading one field ignores a sibling field's dead view, and a field
+//   holding a dead view can be overwritten;
+// - a closure capturing a `&T` can be called more than once, as a `map`
+//   callback is;
+// - an empty initializer fills a zero-length array field, in a typed
+//   local and in a named struct literal;
+// - `let q = &r` of a reference reborrows it, so `q[1]` reads the array.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { Slice<i64> a; Slice<i64> b; }
+struct Cells { i64 none[0]; i64 n; }
+
+i64 deferred_read() {
+    i64 a[1] = { 5 };
+    Slice<i64> s = a[:];
+    i64 total = 0;
+    {
+        defer { total += s[0]; }
+        Vec<i64> v = Vec<i64>.new();
+        v.push(1);
+        Slice<i64> s = v.as_slice();
+        total += s[0];
+        v.drop();
+    }
+    return total;
+}
+
+i64 sibling_fields() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 arr[1] = { 7 };
+    Holder h;
+    h.a = v.as_slice();
+    h.b = arr[:];
+    v.drop();
+    i64 x = h.b[0];
+    h.a = arr[:];
+    // A named struct literal fills each field on its own: dropping what
+    // `.a` views leaves `.b` live, in a declaration and an assignment.
+    Vec<i64> w = Vec<i64>.new();
+    w.push(2);
+    Holder g = Holder { .a = w.as_slice(), .b = arr[:] };
+    w.drop();
+    x += g.b[0];
+    Vec<i64> u = Vec<i64>.new();
+    u.push(3);
+    g = Holder { .a = u.as_slice(), .b = arr[:] };
+    u.drop();
+    x += g.b[0];
+    return x + h.a[0];
+}
+
+i64 repeated_closure() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(2);
+    v.push(3);
+    i64 k = 10;
+    &i64 r = &k;
+    i64 t = v.iter().map((x) => x + *r).sum();
+    v.drop();
+    return t;
+}
+
+i32 main() {
+    Cells c = { .none = {}, .n = 3 };
+    Cells named = Cells { .none = {}, .n = 2 };
+    i64 a[2] = { 5, 6 };
+    &i64[2] r = &a;
+    let q = &r;
+    // 6 + 28 + 25 + 3 + 2 + 6 = 70
+    return (i32)(deferred_read() + sibling_fields() + repeated_closure() + c.n + named.n
+                 + q[1] - 70);
+}

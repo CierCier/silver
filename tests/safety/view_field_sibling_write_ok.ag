@@ -1,0 +1,18 @@
+// safety: run-pass
+//
+// Each field of a local holds its own views: `h.a` views a const global,
+// but writing through `h.b` writes the local `w` it views.
+import std.slice;
+
+const i64 G[1] = { 1 };
+
+struct Holder { Slice<i64> a; Slice<i64> b; }
+
+i32 main() {
+    i64 w[1] = { 0 };
+    Holder h;
+    h.a = G[:];
+    h.b = w[:];
+    h.b[0] = 5;
+    return (i32)(w[0] + h.a[0]) - 6;
+}

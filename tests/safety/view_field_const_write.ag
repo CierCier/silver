@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'G' through a mutable borrow or a view
+//
+// A field that views a const global stays read-only after a sibling field
+// is given a writable view.
+import std.slice;
+
+const i64 G[1] = { 1 };
+
+struct Holder { Slice<i64> a; Slice<i64> b; }
+
+i32 main() {
+    i64 w[1] = { 0 };
+    Holder h;
+    h.a = G[:];
+    h.b = w[:];
+    h.a[0] = 5;
+    return 0;
+}

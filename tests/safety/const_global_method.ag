@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot call 'reverse' on const variable 'G': it takes `&mut self`
+//
+// A `&mut self` call on a `const` global's Slice view would change it.
+import std.slice;
+
+const i64 G[3] = { 1, 2, 3 };
+
+i32 main() {
+    G.reverse();
+    return (i32)G[0];
+}

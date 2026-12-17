@@ -177,8 +177,7 @@ impl<T{Copy}> Slice<T> {
     /// Returns an iterator over the slice.
     SliceIter<T> iter(&self) {
         SliceIter<T> it;
-        it.data = self.data;
-        it.len = self.len;
+        it.items = Slice<T>.from_raw(self.data, self.len);
         it.idx = 0;
         return it;
     }
@@ -187,8 +186,7 @@ impl<T{Copy}> Slice<T> {
     SliceIter<T> iter_from(&self, i64 start) {
         if (start < 0 || start > self.len) { abort(); }
         SliceIter<T> it;
-        it.data = self.data;
-        it.len = self.len;
+        it.items = Slice<T>.from_raw(self.data, self.len);
         it.idx = start;
         return it;
     }
@@ -196,18 +194,17 @@ impl<T{Copy}> Slice<T> {
     /// Returns a reverse iterator over the slice.
     RevIter<T> rev_iter(&self) {
         RevIter<T> r;
-        r.data = self.data;
-        r.len = self.len;
+        r.items = Slice<T>.from_raw(self.data, self.len);
         r.idx = 0;
         return r;
     }
 }
 
 /// A borrowing iterator over a slice. It yields copies of each element and
-/// must not outlive the slice's backing storage.
+/// must not outlive the slice's backing storage; holding the `Slice` lets the
+/// compiler check that.
 struct SliceIter<T> {
-    T* data;
-    i64 len;
+    Slice<T> items;
     i64 idx;
 }
 
@@ -259,8 +256,8 @@ impl<T{Compare}> Ge<Slice<T>> for Slice<T> {
 impl<T> Iterator for SliceIter<T> {
     type Item = T;
     Optional<T> next(*self) {
-        if (self.idx < self.len) {
-            T v = self.data[self.idx];
+        if (self.idx < self.items.len) {
+            T v = self.items.data[self.idx];
             self.idx = self.idx + 1;
             return Some(v);
         }
@@ -273,8 +270,7 @@ impl<T{Copy}> IntoIterator for Slice<T> {
     type IntoIter = SliceIter<T>;
     SliceIter<T> into_iter(self) {
         SliceIter<T> it;
-        it.data = self.data;
-        it.len = self.len;
+        it.items = Slice<T>.from_raw(self.data, self.len);
         it.idx = 0;
         return it;
     }

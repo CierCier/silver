@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// `r` borrows the automatic `x`. A `static` of the same name declared later
+// in an inner block does not make that earlier borrow safe to return: the
+// name is resolved where it was borrowed, not where `r` is returned.
+&i64 bad() {
+    i64 x = 1;
+    &i64 r = &x;
+    {
+        static i64 x;
+        return r;
+    }
+}
+
+i32 main() { return 0; }

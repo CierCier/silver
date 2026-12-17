@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: a view borrowed from a parameter cannot be kept in a global or static
+//
+// A `&mut` local that aliases a `static` local leads to storage that
+// outlives the call, so a parameter's view may not be stored through it.
+import std.slice;
+
+void out(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+void keep(Slice<i64> src) {
+    static Slice<i64> kept;
+    &mut Slice<i64> alias = &mut kept;
+    out(alias, src);
+}
+
+i32 main() { return 0; }

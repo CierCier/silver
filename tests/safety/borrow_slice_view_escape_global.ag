@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: returned reference does not outlive the function
+// error: a view of 'values' is stored where it outlives it
 //
 // Storing a view of a view in a global keeps it past `values`, which dies
 // when `keep` returns.

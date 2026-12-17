@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'G' through a mutable borrow or a view
+//
+// A view assigned to an existing local keeps its read-only roots, even
+// though a view of a `const` global could never outlive its storage.
+import std.slice;
+
+const i64 G[1] = { 1 };
+
+i32 main() {
+    i64 writable[1] = { 0 };
+    Slice<i64> s = writable[:];
+    s = G[:];
+    s[0] = 9;
+    return 0;
+}
