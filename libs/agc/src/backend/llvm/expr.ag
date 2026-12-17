@@ -6655,7 +6655,7 @@ LLVMOpaqueValue* llvm_emit_expr_at(LlvmContext* ctx, u32 expr_id) {
         LLVMOpaqueType* scalar_ty = llvm_lower_type(ctx.ctx, ctx.types, scalar_type);
         LLVMOpaqueValue* scalar_base = LLVMBuildBitCast(ctx.builder, slot,
             LLVMPointerTypeInContext(ctx.ctx, (u32)0), "arr_lit_scalar_ptr");
-        i64 scalar_per_element = scalar_capacity / entry.count;
+        i64 scalar_per_element = entry.count == 0 ? 1 : scalar_capacity / entry.count;
         u32 elems_start = expr.inner1;
         i64 i = 0;
         i64 flat_index = 0;
