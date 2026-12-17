@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// `keep` returns `a`, but `a` holds whatever `replace_view` stored into it,
+// so its result may view either argument.
+import std.slice;
+
+void replace_view(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+Slice<i64> keep(Slice<i64> a, Slice<i64> b) {
+    replace_view(&mut a, b);
+    return a;
+}
+
+i64 G[1] = { 1 };
+
+Slice<i64> bad() {
+    i64 inner[1] = { 2 };
+    return keep(G[:], inner[:]);
+}
+
+i32 main() { return 0; }

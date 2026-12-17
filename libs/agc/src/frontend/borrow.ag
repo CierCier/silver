@@ -576,7 +576,13 @@ bool borrow_is_static_local(SyntaxNode* parameters, str name, Span span) {
     i64 i = 0;
     while (i < bindings.len()) {
         Binding* binding = bindings.get_ptr(i);
-        if (borrow_text_equals(binding.name, name) && binding.span.start <= span.start) {
+        // Only a binding whose block still encloses the use is the one it
+        // names: `{ static i64 x; } return &x;` names an outer `x`.
+        SyntaxNode* scope = binding.name_node.parent;
+        while (scope != (SyntaxNode*)0 && scope.kind != NodeKind.Block) { scope = scope.parent; }
+        bool visible = scope != (SyntaxNode*)0 && scope.span.start <= span.start
+            && span.start < scope.span.end;
+        if (visible && borrow_text_equals(binding.name, name) && binding.span.start <= span.start) {
             declared = binding.name_node;
         }
         i += 1;
@@ -1051,17 +1057,28 @@ i64 borrow_parameter_index(Vec<Binding>* parameters, Vec<Binding>* locals, Synta
     return -1;
 }
 
-/// Returns true when some `name = ...` or compound assignment appears in
-/// `node`'s subtree.
+/// Returns true when `node`'s subtree may change what local `name` holds or
+/// views: `name = ...` or a compound assignment, a store through it or into
+/// part of it (`name[i] = v`, `name.f = v`), a method call on it, which may
+/// take `&mut self` (`name.push(v)`), or a `&mut name` borrow.
 bool borrow_name_assigned(SyntaxNode* node, str name) {
     SyntaxNode* child = node == (SyntaxNode*)0 ? (SyntaxNode*)0 : node.first_child;
+    SyntaxNode* previous = (SyntaxNode*)0;
     while (child != (SyntaxNode*)0) {
         if (child.kind != NodeKind.Token) {
             if (borrow_name_assigned(child, name)) { return true; }
-        } else if (node_is_identifier(child) && strcmp(child.text, name) == 0
-            && const_is_assign_op(child.next_sibling)) {
-            return true;
+        } else if (node_is_identifier(child) && strcmp(child.text, name) == 0) {
+            SyntaxNode* next = child.next_sibling;
+            if (const_is_assign_op(next)
+                || (next != (SyntaxNode*)0 && next.kind == NodeKind.Bracket)
+                || (next != (SyntaxNode*)0 && next.kind == NodeKind.Token
+                    && next.token_kind == TokenKind.Dot)
+                || (previous != (SyntaxNode*)0 && previous.kind == NodeKind.Token
+                    && previous.token_kind == TokenKind.Mut)) {
+                return true;
+            }
         }
+        previous = child;
         child = child.next_sibling;
     }
     return false;
@@ -1104,6 +1121,16 @@ i64 borrow_return_source_mask(SyntaxNode* root, SyntaxNode* function, i64 depth)
     return mask;
 }
 
+/// Returns true when `bindings` holds a binding named `name`.
+bool borrow_binding_named(Vec<Binding>* bindings, str name) {
+    i64 i = 0;
+    while (i < bindings.len()) {
+        if (strcmp(bindings.get_ptr(i).name, name) == 0) { return true; }
+        i += 1;
+    }
+    return false;
+}
+
 /// The parameter mask of the value a `return` gives back, starting at
 /// sibling `value` and ending at its `;`. See `borrow_return_source_mask`.
 i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* body,
@@ -1131,6 +1158,11 @@ i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* bod
     if (arguments == (SyntaxNode*)0
         || (arguments.next_sibling != (SyntaxNode*)0
             && arguments.next_sibling.token_kind != TokenKind.Semicolon)) {
+        return BORROW_ANY_SOURCE;
+    }
+    // A parameter or local of that name (a callable) hides the function.
+    if (borrow_binding_named(parameters, cursor.text)
+        || borrow_binding_named(locals, cursor.text)) {
         return BORROW_ANY_SOURCE;
     }
     i64 callee_mask = borrow_return_source_mask(root, borrow_unique_function(root, cursor.text),

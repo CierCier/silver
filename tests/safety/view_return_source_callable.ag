@@ -1,0 +1,22 @@
+// safety: compile-fail
+// error: returned reference does not outlive the function
+//
+// A callable parameter named like a free function hides it, so `via`'s
+// result may view any argument the callable is given.
+import std.slice;
+
+Slice<i64> second(Slice<i64> a, Slice<i64> b) { return b; }
+Slice<i64> first(Slice<i64> a, Slice<i64> b) { return a; }
+
+Slice<i64> via(Slice<i64>(Slice<i64>, Slice<i64>) first, Slice<i64> a, Slice<i64> b) {
+    return first(a, b);
+}
+
+i64 G[1] = { 1 };
+
+Slice<i64> bad() {
+    i64 inner[1] = { 2 };
+    return via(second, G[:], inner[:]);
+}
+
+i32 main() { return 0; }
