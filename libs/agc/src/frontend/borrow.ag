@@ -516,7 +516,8 @@ void report_held_escapes(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable
                 && (source_binding.declared_type.kind == ProjectionTypeKind.Pointer
                     || source_binding.declared_type.kind == ProjectionTypeKind.Reference);
             if (!through_pointee) {
-                report_escape(analyzer, tree, symbols, parameters, source, at.span);
+                report_escape_from(analyzer, tree, symbols, parameters, source, loan.span,
+                                   at.span);
             }
         }
         loan_index += 1;
@@ -553,9 +554,18 @@ void borrow_forward_held_loans(BorrowAnalyzer* analyzer, str from, str to,
 /// function or method whose parameter list is `parameters`.
 void report_escape(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
                    SyntaxNode* parameters, str name, Span span) {
+    report_escape_from(analyzer, tree, symbols, parameters, name, span, span);
+}
+
+/// `report_escape` for a reference to `name` borrowed at `origin` and
+/// returned at `span`: `name` is resolved where it was borrowed, so a
+/// `static` declared later in an inner block does not cover the earlier
+/// local of that name.
+void report_escape_from(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
+                        SyntaxNode* parameters, str name, Span origin, Span span) {
     if (is_reference_parameter(parameters, name)
         || borrow_is_global(tree, symbols, name)
-        || borrow_is_static_local(parameters, name, span)) {
+        || borrow_is_static_local(parameters, name, origin)) {
         return;
     }
     String message = String.from_str(ref_does_not_outlive_func());
