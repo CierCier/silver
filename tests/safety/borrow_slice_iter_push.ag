@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: cannot borrow 'v' as mutable because it is already borrowed as shared
+//
+// A `SliceIter` holds a view of the Vec's buffer, so a `push` that may
+// reallocate it cannot run while the iterator is still used.
+import std.slice;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    SliceIter<i64> it = v.iter();
+    v.push(8);
+    i64 first = it.next().unwrap_or(0);
+    v.drop();
+    return (i32)first;
+}

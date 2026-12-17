@@ -2583,7 +2583,38 @@ bool borrow_member_returns_view(SyntaxNode* member, SyntaxNode* name) {
         return node.next_sibling == (SyntaxNode*)0
             || node.next_sibling.token_kind != TokenKind.Mut;
     }
-    return borrow_text_equals(node.text, "Slice");
+    if (borrow_text_equals(node.text, "Slice")) { return true; }
+    // An iterator such as `SliceIter<T>` holds the receiver's `Slice` view.
+    SyntaxNode* root = member;
+    while (root.parent != (SyntaxNode*)0) { root = root.parent; }
+    return borrow_struct_holds_slice(root, node.text, 0);
+}
+
+/// Returns true when struct `name` declares a field whose type, as
+/// written, is a `Slice`, a slice `[T]`, or a struct that holds one.
+bool borrow_struct_holds_slice(SyntaxNode* root, str name, i64 depth) {
+    if (depth > 4 || name == (str)0) { return false; }
+    SyntaxNode* item = find_item_by_name(root, NodeKind.Struct, name);
+    SyntaxNode* body = item == (SyntaxNode*)0 ? (SyntaxNode*)0 : item.first_child;
+    while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block) { body = body.next_sibling; }
+    SyntaxNode* field = body == (SyntaxNode*)0 ? (SyntaxNode*)0 : body.first_child;
+    bool field_start = true;
+    while (field != (SyntaxNode*)0) {
+        if (field.kind == NodeKind.Token && field.token_kind == TokenKind.Semicolon) {
+            field_start = true;
+        } else if (field_start) {
+            field_start = false;
+            if (field.kind == NodeKind.Bracket && borrow_bracket_is_slice_type(field)) { return true; }
+            if (field.kind == NodeKind.Token
+                && (borrow_text_equals(field.text, "Slice")
+                    || (strcmp(field.text, name) != 0
+                        && borrow_struct_holds_slice(root, field.text, depth + 1)))) {
+                return true;
+            }
+        }
+        field = field.next_sibling;
+    }
+    return false;
 }
 
 /// Follows type aliases from `name` to the final type name (depth 32;

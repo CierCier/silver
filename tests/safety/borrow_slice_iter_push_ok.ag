@@ -1,0 +1,17 @@
+// safety: run-pass
+//
+// Pairs with borrow_slice_iter_push: once the iterator's last use is
+// behind it, the Vec can grow again.
+import std.slice;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    SliceIter<i64> it = v.iter();
+    i64 first = it.next().unwrap_or(0);
+    v.push(8);
+    i64 total = first + v.len();
+    v.drop();
+    return (i32)(total - 9);
+}
