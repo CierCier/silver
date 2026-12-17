@@ -249,6 +249,35 @@ extern "C" i32 printf(const u8* fmt, ...);
       (variadic))))
 
 ================================================================================
+Array types in type positions
+================================================================================
+
+i64 second(&mut i64[3] a, i64[2]* p) { }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (function_definition
+    (primitive_type)
+    (identifier)
+    (parameters
+      (parameter
+        (reference_type
+          (array_type
+            (primitive_type)
+            (array_dimension
+              (number_literal))))
+        (identifier))
+      (parameter
+        (pointer_type
+          (array_type
+            (primitive_type)
+            (array_dimension
+              (number_literal))))
+        (identifier)))
+    (block)))
+
+================================================================================
 Extern block and attributes
 ================================================================================
 
