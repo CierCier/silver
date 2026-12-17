@@ -374,8 +374,10 @@ for [dr, dc] in DIRS { /* ... */ }
 i32 total = values.iter().sum();
 ```
 
-A reference or pointer to an array or tuple works the same way: `a[1]`,
-`a.len()` and `a.iter()` read the referenced array.
+A reference to an array or tuple works the same way: `a[1]`, `a.len()` and
+`a.iter()` read the referenced array. Through a raw pointer such as
+`i64[3]* p`, methods read the array too, but `p[1]` stays pointer indexing
+(the array after `*p`); write `(*p)[1]` for an element.
 
 An array or tuple field of a `#[packed]` struct may be unaligned, so it
 cannot be sliced, borrowed with `&`, or used as a method receiver. Copy it
