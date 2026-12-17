@@ -1040,41 +1040,45 @@ SyntaxNode* borrow_unique_function(SyntaxNode* root, str name) {
 /// The index of the parameter that identifier `name` names, or -1 when it
 /// names none, a body binding shadows a parameter of that name, or `body`
 /// assigns the parameter, so it may hold something else when returned.
-i64 borrow_parameter_index(Vec<Binding>* parameters, Vec<Binding>* locals, SyntaxNode* body,
-                           SyntaxNode* name) {
+i64 borrow_parameter_index(SyntaxNode* root, Vec<Binding>* parameters, Vec<Binding>* locals,
+                           SyntaxNode* body, SyntaxNode* name) {
     if (name == (SyntaxNode*)0 || !node_is_identifier(name)) { return -1; }
     i64 i = 0;
     while (i < locals.len()) {
         if (strcmp(locals.get_ptr(i).name, name.text) == 0) { return -1; }
         i += 1;
     }
-    if (borrow_name_assigned(body, name.text)) { return -1; }
     i = 0;
     while (i < parameters.len()) {
-        if (strcmp(parameters.get_ptr(i).name, name.text) == 0) { return i; }
+        Binding* parameter = parameters.get_ptr(i);
+        if (strcmp(parameter.name, name.text) == 0) {
+            str type_name = parameter.declared_type.kind == ProjectionTypeKind.Named
+                ? parameter.declared_type.name : "";
+            return borrow_name_assigned(root, body, name.text, type_name) ? (i64)-1 : i;
+        }
         i += 1;
     }
     return -1;
 }
 
-/// Returns true when `node`'s subtree may change what local `name` holds or
-/// views: `name = ...` or a compound assignment, a store through it or into
-/// part of it (`name[i] = v`, `name.f = v`), a method call on it, which may
-/// take `&mut self` (`name.push(v)`), or a `&mut name` borrow.
-bool borrow_name_assigned(SyntaxNode* node, str name) {
+/// Returns true when `node`'s subtree may change what local `name` of type
+/// `type_name` holds or views: `name = ...` or a compound assignment, a
+/// store into part of it (`name[i] = v`, `name.f += v`, `name.f++`), a
+/// `&mut name` borrow, or a method call on it unless the method takes
+/// `&self` (`name.push(v)`, but not `name.len()`). A read such as
+/// `name[0]` or `name.f` changes nothing.
+bool borrow_name_assigned(SyntaxNode* root, SyntaxNode* node, str name, str type_name) {
     SyntaxNode* child = node == (SyntaxNode*)0 ? (SyntaxNode*)0 : node.first_child;
     SyntaxNode* previous = (SyntaxNode*)0;
     while (child != (SyntaxNode*)0) {
         if (child.kind != NodeKind.Token) {
-            if (borrow_name_assigned(child, name)) { return true; }
+            if (borrow_name_assigned(root, child, name, type_name)) { return true; }
         } else if (node_is_identifier(child) && strcmp(child.text, name) == 0) {
-            SyntaxNode* next = child.next_sibling;
-            if (const_is_assign_op(next)
-                || (next != (SyntaxNode*)0 && next.kind == NodeKind.Bracket)
-                || (next != (SyntaxNode*)0 && next.kind == NodeKind.Token
-                    && next.token_kind == TokenKind.Dot)
-                || (previous != (SyntaxNode*)0 && previous.kind == NodeKind.Token
-                    && previous.token_kind == TokenKind.Mut)) {
+            if ((previous != (SyntaxNode*)0 && previous.kind == NodeKind.Token
+                 && (previous.token_kind == TokenKind.Mut
+                     || previous.token_kind == TokenKind.Increment
+                     || previous.token_kind == TokenKind.Decrement))
+                || borrow_path_assigned(root, child, type_name)) {
                 return true;
             }
         }
@@ -1082,6 +1086,57 @@ bool borrow_name_assigned(SyntaxNode* node, str name) {
         child = child.next_sibling;
     }
     return false;
+}
+
+/// Returns true when the place path that starts at local `name` (`name`,
+/// `name[i].f`) is assigned or incremented, or has a method called on it
+/// that may take `&mut self`. Only a method called on `name` itself, of
+/// type `type_name`, can be known to take `&self`.
+bool borrow_path_assigned(SyntaxNode* root, SyntaxNode* name, str type_name) {
+    SyntaxNode* cursor = name.next_sibling;
+    bool direct = true;
+    while (cursor != (SyntaxNode*)0) {
+        if (cursor.kind == NodeKind.Bracket) {
+            cursor = cursor.next_sibling;
+            direct = false;
+        } else if (cursor.kind == NodeKind.Token && cursor.token_kind == TokenKind.Dot
+                   && cursor.next_sibling != (SyntaxNode*)0
+                   && node_is_identifier(cursor.next_sibling)) {
+            SyntaxNode* member = cursor.next_sibling;
+            SyntaxNode* after = member.next_sibling;
+            // `name.m(...)` or `name.m<T>(...)`.
+            if (after != (SyntaxNode*)0 && (after.kind == NodeKind.Parenthesized
+                || (after.kind == NodeKind.Token && after.token_kind == TokenKind.Less))) {
+                return !direct || !borrow_method_takes_shared_self(root, type_name, member.text);
+            }
+            cursor = after;
+            direct = false;
+        } else {
+            break;
+        }
+    }
+    return const_is_assign_op(cursor)
+        || (cursor != (SyntaxNode*)0 && cursor.kind == NodeKind.Token
+            && (cursor.token_kind == TokenKind.Increment
+                || cursor.token_kind == TokenKind.Decrement));
+}
+
+/// Returns true when an impl of `type_name` in `root` declares `method`
+/// with a `&self` receiver and no impl declares it `&mut self`.
+bool borrow_method_takes_shared_self(SyntaxNode* root, str type_name, str method) {
+    if (root == (SyntaxNode*)0 || strlen(type_name) == 0) { return false; }
+    MethodReceiverTable table = MethodReceiverTable.new();
+    SyntaxNode* item = root.first_child;
+    while (item != (SyntaxNode*)0) {
+        if (item.kind == NodeKind.Impl) {
+            SyntaxNode* target = impl_target_identifier(item);
+            if (target != (SyntaxNode*)0 && strcmp(target.text, type_name) == 0) {
+                collect_impl_methods_into_table(&table, item);
+            }
+        }
+        item = item.next_sibling;
+    }
+    return table.get_for_type(type_name, method) == 1;
 }
 
 /// A bit mask of the parameters whose views or references can reach the
@@ -1149,7 +1204,7 @@ i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* bod
     if (cursor == (SyntaxNode*)0 || !node_is_identifier(cursor)) { return BORROW_ANY_SOURCE; }
     SyntaxNode* after = cursor.next_sibling;
     if (after == (SyntaxNode*)0 || after.token_kind == TokenKind.Semicolon) {
-        i64 index = borrow_parameter_index(parameters, locals, body, cursor);
+        i64 index = borrow_parameter_index(root, parameters, locals, body, cursor);
         return index < 0 ? BORROW_ANY_SOURCE : (i64)1 << index;
     }
     if (cursor != value) { return BORROW_ANY_SOURCE; }
@@ -1179,7 +1234,8 @@ i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* bod
         }
         bool single = next == (SyntaxNode*)0 || next.token_kind == TokenKind.Comma;
         if (index < 63 && ((callee_mask >> index) & 1) != 0) {
-            i64 source = single ? borrow_parameter_index(parameters, locals, body, argument) : -1;
+            i64 source = single
+                ? borrow_parameter_index(root, parameters, locals, body, argument) : -1;
             if (source < 0) { return BORROW_ANY_SOURCE; }
             mask = mask | ((i64)1 << source);
         }
