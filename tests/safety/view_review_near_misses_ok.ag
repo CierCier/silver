@@ -41,6 +41,18 @@ i64 sibling_fields() {
     v.drop();
     i64 x = h.b[0];
     h.a = arr[:];
+    // A named struct literal fills each field on its own: dropping what
+    // `.a` views leaves `.b` live, in a declaration and an assignment.
+    Vec<i64> w = Vec<i64>.new();
+    w.push(2);
+    Holder g = Holder { .a = w.as_slice(), .b = arr[:] };
+    w.drop();
+    x += g.b[0];
+    Vec<i64> u = Vec<i64>.new();
+    u.push(3);
+    g = Holder { .a = u.as_slice(), .b = arr[:] };
+    u.drop();
+    x += g.b[0];
     return x + h.a[0];
 }
 
@@ -61,7 +73,7 @@ i32 main() {
     i64 a[2] = { 5, 6 };
     &i64[2] r = &a;
     let q = &r;
-    // 6 + 14 + 25 + 3 + 2 + 6 = 56
+    // 6 + 28 + 25 + 3 + 2 + 6 = 70
     return (i32)(deferred_read() + sibling_fields() + repeated_closure() + c.n + named.n
-                 + q[1] - 56);
+                 + q[1] - 70);
 }

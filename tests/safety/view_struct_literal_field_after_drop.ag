@@ -1,0 +1,19 @@
+// safety: compile-fail
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A named struct literal stores each field's views on that field, so the
+// field that viewed a dropped Vec is still caught.
+// view_review_near_misses_ok pins its live sibling.
+import std.slice;
+import std.mem.vec;
+
+struct Holder { Slice<i64> a; Slice<i64> b; }
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(1);
+    i64 arr[1] = { 7 };
+    Holder h = Holder { .a = v.as_slice(), .b = arr[:] };
+    v.drop();
+    return (i32)h.a[0];
+}

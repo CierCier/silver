@@ -877,22 +877,79 @@ impl ViewFlow {
         if (base.kind == TypeKind.Pointer || base.kind == TypeKind.Reference) { return VIEW_NO_SLOT; }
         u32 parent = self.field_holder(expr.inner0);
         if (parent == VIEW_NO_SLOT) { return VIEW_NO_SLOT; }
+        return self.field_slot(parent, expr.aux, expr.inferred_type);
+    }
+
+    /// The slot for field `field_id` of slot `parent`, made on first use.
+    u32 field_slot(ViewFlow* self, u32 parent, u32 field_id, u32 type_id) {
         i64 i = 0;
         while (i < self.slots.len()) {
             ViewSlot existing = self.slots.get(i);
-            if (existing.parent == parent && existing.field_id == expr.aux) { return (u32)i; }
+            if (existing.parent == parent && existing.field_id == field_id) { return (u32)i; }
             i += 1;
         }
         ViewSlot info;
         info.name_id = self.slots.get((i64)parent).name_id;
-        info.type_id = expr.inferred_type;
+        info.type_id = type_id;
         info.is_const = false;
         info.is_static = false;
         info.parent = parent;
-        info.field_id = expr.aux;
+        info.field_id = field_id;
         info.temporary = false;
         self.slots.push(info);
         return (u32)(self.slots.len() - 1);
+    }
+
+    /// Evaluates named struct literal `value_id` (`Holder { .a = x, .b = y }`)
+    /// field by field, appending `entry << 32 | root` for each root of each
+    /// entry. Returns false, evaluating nothing, for any other value,
+    /// including a literal with positional entries.
+    bool eval_struct_fields(ViewFlow* self, ViewState* state, u32 value_id, Vec<u64>* out) {
+        AstExpr value = *self.pool.get_expr(value_id);
+        if (value.kind != ExprKind.StructLit || value.aux == 0) { return false; }
+        i64 i = 0;
+        while (i < (i64)value.aux) {
+            if (self.pool.args.get((i64)value.inner1 + i * 2) == 0) { return false; }
+            i += 1;
+        }
+        i = 0;
+        while (i < (i64)value.aux) {
+            Vec<u32> roots = Vec<u32>.new();
+            self.eval(state, self.pool.args.get((i64)value.inner1 + i * 2 + 1), &roots);
+            i64 r = 0;
+            while (r < roots.len()) { out.push(((u64)i << 32) | (u64)roots.get(r)); r += 1; }
+            roots.drop();
+            i += 1;
+        }
+        return true;
+    }
+
+    /// Stores the field roots `eval_struct_fields` gave for `value_id` into
+    /// `holder`'s field slots, so a read of `h.b` does not see `.a`'s views.
+    void store_struct_fields(ViewFlow* self, ViewState* state, u32 holder, u32 value_id,
+                             Vec<u64>* field_roots, Span span) {
+        AstExpr value = *self.pool.get_expr(value_id);
+        i64 i = 0;
+        while (i < (i64)value.aux) {
+            u32 field_id = self.pool.args.get((i64)value.inner1 + i * 2);
+            u32 field_type = self.pool.get_expr(
+                self.pool.args.get((i64)value.inner1 + i * 2 + 1)).inferred_type;
+            if (self.carries(field_type)) {
+                Vec<u32> roots = Vec<u32>.new();
+                i64 r = 0;
+                while (r < field_roots.len()) {
+                    u64 pair = field_roots.get(r);
+                    if ((i64)(pair >> 32) == i) { self.add_unique(&roots, (u32)pair); }
+                    r += 1;
+                }
+                Vec<u32> targets = Vec<u32>.new();
+                targets.push(self.field_slot(holder, field_id, field_type));
+                self.store(state, &targets, false, false, &roots, field_type, span);
+                targets.drop();
+                roots.drop();
+            }
+            i += 1;
+        }
     }
 
     /// Where place `id` lives. Reads no state but the roots of the views it
@@ -1965,13 +2022,19 @@ impl ViewFlow {
         if (stmt.kind == StmtKind.Let) {
             u32 type_id = stmt.inner0;
             Vec<u32> roots = Vec<u32>.new();
+            Vec<u64> field_roots = Vec<u64>.new();
+            bool by_field = false;
             if (stmt.inner1 != 0) {
-                self.eval(state, stmt.inner1, &roots);
+                by_field = !stmt.is_static
+                    && self.eval_struct_fields(state, stmt.inner1, &field_roots);
+                if (!by_field) { self.eval(state, stmt.inner1, &roots); }
                 if (type_id == TYPE_UNKNOWN) { type_id = self.pool.get_expr(stmt.inner1).inferred_type; }
             }
             u32 slot = self.declare(state, stmt_id, false, stmt.aux, type_id,
                 self.declared_const(stmt.aux, stmt.span), stmt.is_static);
-            if (stmt.inner1 != 0 && self.carries(type_id)) {
+            if (by_field) {
+                self.store_struct_fields(state, slot, stmt.inner1, &field_roots, stmt.span);
+            } else if (stmt.inner1 != 0 && self.carries(type_id)) {
                 if (stmt.is_static) {
                     Vec<u32> none = Vec<u32>.new();
                     self.store(state, &none, true, true, &roots, type_id, stmt.span);
@@ -1981,6 +2044,7 @@ impl ViewFlow {
                 }
             }
             roots.drop();
+            field_roots.drop();
             return;
         }
         if (!state.reachable) { return; }
@@ -2041,9 +2105,14 @@ impl ViewFlow {
     /// Storing a whole local replaces its views; storing part of one adds
     /// to them.
     void assign(ViewFlow* self, ViewState* state, AstStmt stmt) {
-        Vec<u32> roots = Vec<u32>.new();
-        self.eval(state, stmt.inner1, &roots);
         u32 target = stmt.inner0;
+        // `h = Holder { .a = x, .b = y }` fills each field of `h` on its own.
+        u32 field_target = stmt.aux == 0 ? self.field_holder(target) : VIEW_NO_SLOT;
+        Vec<u64> field_roots = Vec<u64>.new();
+        bool by_field = field_target != VIEW_NO_SLOT
+            && self.eval_struct_fields(state, stmt.inner1, &field_roots);
+        Vec<u32> roots = Vec<u32>.new();
+        if (!by_field) { self.eval(state, stmt.inner1, &roots); }
         AstExpr target_expr = *self.pool.get_expr(target);
         // Overwriting a whole local, or a field path of one, does not read
         // the view it held.
@@ -2071,7 +2140,9 @@ impl ViewFlow {
                 self.revive_tree(state, holder);
             }
         }
-        if (self.carries(target_expr.inferred_type)) {
+        if (by_field) {
+            self.store_struct_fields(state, holder, stmt.inner1, &field_roots, target_expr.span);
+        } else if (self.carries(target_expr.inferred_type)) {
             if (holder != VIEW_NO_SLOT) {
                 Vec<u32> targets = Vec<u32>.new();
                 targets.push(holder);
@@ -2085,6 +2156,7 @@ impl ViewFlow {
         }
         where.roots.drop();
         roots.drop();
+        field_roots.drop();
     }
 }
 
