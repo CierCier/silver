@@ -1217,10 +1217,8 @@ impl LambdaLowering {
         i64 copied = 0;
         while (copied < captures.len()) {
             LambdaCapture* capture = captures.get_ptr(copied);
-            TypeEntry captured = *self.symbols.types.get(
-                self.symbols.types.resolve_subst(capture.type_id));
-            if (capture.mode == LambdaCaptureMode.Shared && captured.kind == TypeKind.Reference
-                && !captured.is_mut) {
+            if (capture.mode == LambdaCaptureMode.Shared
+                && lambda_is_shared_reference(&self.symbols.types, capture.type_id)) {
                 capture.mode = LambdaCaptureMode.Owned;
             }
             copied += 1;
@@ -1254,7 +1252,12 @@ impl LambdaLowering {
             i64 c = 0;
             while (c < captures.len()) {
                 LambdaCapture capture = captures.get(c);
-                if ((i64)capture.mode > (i64)mode) { mode = capture.mode; }
+                // A copied reference is stored by value but consumes nothing,
+                // so the closure may still be called more than once.
+                if ((i64)capture.mode > (i64)mode
+                    && !lambda_copies_reference(&self.symbols.types, capture)) {
+                    mode = capture.mode;
+                }
                 u32 field_type = capture.type_id;
                 if (capture.mode != LambdaCaptureMode.Owned) {
                     // A mutable str capture needs the slot address so writes
@@ -1273,9 +1276,12 @@ impl LambdaLowering {
                 append_child(initializer, self.token(TokenKind.Dot, ".", capture.span));
                 append_child(initializer, self.token(TokenKind.Identifier, field, capture.span));
                 append_child(initializer, self.token(TokenKind.Assign, "=", capture.span));
-                append_child(initializer, self.token(capture.mode == LambdaCaptureMode.Owned
-                    ? TokenKind.Move : TokenKind.BitwiseAnd,
-                    capture.mode == LambdaCaptureMode.Owned ? "move" : "&", capture.span));
+                bool copied = lambda_copies_reference(&self.symbols.types, capture);
+                if (!copied) {
+                    append_child(initializer, self.token(capture.mode == LambdaCaptureMode.Owned
+                        ? TokenKind.Move : TokenKind.BitwiseAnd,
+                        capture.mode == LambdaCaptureMode.Owned ? "move" : "&", capture.span));
+                }
                 if (capture.mode == LambdaCaptureMode.Mutable) {
                     append_child(initializer, self.token(TokenKind.Mut, "mut", capture.span));
                 }
@@ -1500,6 +1506,19 @@ bool lower_lambdas(SyntaxTree* tree, NodePool* nodes, SymbolTable* symbols,
         i += 1;
     }
     return lowering.changed;
+}
+
+/// Returns true when `type_id` is a shared reference `&T`.
+bool lambda_is_shared_reference(TypeTable* types, u32 type_id) {
+    TypeEntry entry = *types.get(types.resolve_subst(type_id));
+    return entry.kind == TypeKind.Reference && !entry.is_mut;
+}
+
+/// Returns true when `capture` stores a shared reference by value: it is
+/// copied into the environment, neither borrowed nor consumed.
+bool lambda_copies_reference(TypeTable* types, LambdaCapture capture) {
+    return capture.mode == LambdaCaptureMode.Owned
+        && lambda_is_shared_reference(types, capture.type_id);
 }
 
 /// Moves the children of `prelude` to the front of `body`.
