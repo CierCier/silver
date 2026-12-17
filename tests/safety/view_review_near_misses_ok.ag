@@ -7,7 +7,8 @@
 //   holding a dead view can be overwritten;
 // - a closure capturing a `&T` can be called more than once, as a `map`
 //   callback is;
-// - an empty initializer fills a zero-length array field;
+// - an empty initializer fills a zero-length array field, in a typed
+//   local and in a named struct literal;
 // - `let q = &r` of a reference reborrows it, so `q[1]` reads the array.
 import std.slice;
 import std.mem.vec;
@@ -56,9 +57,11 @@ i64 repeated_closure() {
 
 i32 main() {
     Cells c = { .none = {}, .n = 3 };
+    Cells named = Cells { .none = {}, .n = 2 };
     i64 a[2] = { 5, 6 };
     &i64[2] r = &a;
     let q = &r;
-    // 6 + 14 + 25 + 3 + 6 = 54
-    return (i32)(deferred_read() + sibling_fields() + repeated_closure() + c.n + q[1] - 54);
+    // 6 + 14 + 25 + 3 + 2 + 6 = 56
+    return (i32)(deferred_read() + sibling_fields() + repeated_closure() + c.n + named.n
+                 + q[1] - 56);
 }
