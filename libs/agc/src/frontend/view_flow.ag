@@ -765,28 +765,14 @@ impl ViewFlow {
     /// revive views of the old one (`s = v.as_slice(); v.drop(); v = ...;`).
     /// One tombstone per slot keeps loop states converging.
     void retire(ViewFlow* self, ViewState* state, u32 slot) {
-        u32 tombstone = VIEW_NO_SLOT;
-        i64 i = 0;
-        while (i < self.tombstones.len()) {
-            u64 pair = self.tombstones.get(i);
-            if ((u32)(pair >> 32) == slot) { tombstone = (u32)pair; }
-            i += 1;
-        }
         bool moved = false;
-        i = 0;
+        i64 i = 0;
         while (i < state.edges.len()) {
             if ((u32)(state.edges.get(i) & 0xFFFFFFFF) == slot) { moved = true; }
             i += 1;
         }
         if (!moved) { return; }
-        if (tombstone == VIEW_NO_SLOT) {
-            ViewSlot info = self.slots.get((i64)slot);
-            info.parent = VIEW_NO_SLOT;
-            info.is_static = false;
-            self.slots.push(info);
-            tombstone = (u32)(self.slots.len() - 1);
-            self.tombstones.push(((u64)slot << 32) | (u64)tombstone);
-        }
+        u32 tombstone = self.tombstone(state, slot);
         Vec<u64> edges = Vec<u64>.new();
         i = 0;
         while (i < state.edges.len()) {
@@ -805,7 +791,45 @@ impl ViewFlow {
         }
         state.edges.drop();
         state.edges = move edges;
+    }
+
+    /// The tombstone of `slot`, made dead on this path. One per slot keeps
+    /// loop states converging.
+    u32 tombstone(ViewFlow* self, ViewState* state, u32 slot) {
+        u32 tombstone = VIEW_NO_SLOT;
+        i64 i = 0;
+        while (i < self.tombstones.len()) {
+            u64 pair = self.tombstones.get(i);
+            if ((u32)(pair >> 32) == slot) { tombstone = (u32)pair; }
+            i += 1;
+        }
+        if (tombstone == VIEW_NO_SLOT) {
+            ViewSlot info = self.slots.get((i64)slot);
+            info.parent = VIEW_NO_SLOT;
+            info.is_static = false;
+            self.slots.push(info);
+            tombstone = (u32)(self.slots.len() - 1);
+            self.tombstones.push(((u64)slot << 32) | (u64)tombstone);
+        }
         self.add_dead(state, tombstone);
+        return tombstone;
+    }
+
+    /// Whether `slot` is `holder` or one of its field slots.
+    bool within(ViewFlow* self, u32 slot, u32 holder) {
+        while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+            if (slot == holder) { return true; }
+            slot = self.slots.get((i64)slot).parent;
+        }
+        return false;
+    }
+
+    /// `root`, or its tombstone when it lies in the storage of `holder`,
+    /// which was just retired: a root the assignment's value collected
+    /// first (`b = B { .view = b.items.as_slice(), ... }`) views the old
+    /// `b.items`.
+    u32 retired_root(ViewFlow* self, ViewState* state, u32 holder, u32 root) {
+        return self.within(root, holder) ? self.tombstone(state, root) : root;
     }
 
     // ---- Roots and places -------------------------------------------------
@@ -2150,6 +2174,18 @@ impl ViewFlow {
             if (holder_type != TYPE_UNKNOWN
                 && !typecheck_type_is_copy(self.root, self.types, holder_type)) {
                 self.revive_tree_from(state, holder, true);
+                i64 r = 0;
+                while (r < roots.len()) {
+                    roots.set(r, self.retired_root(state, holder, roots.get(r)));
+                    r += 1;
+                }
+                r = 0;
+                while (r < field_roots.len()) {
+                    u64 pair = field_roots.get(r);
+                    u32 root = self.retired_root(state, holder, (u32)pair);
+                    field_roots.set(r, (pair & 0xFFFFFFFF00000000) | (u64)root);
+                    r += 1;
+                }
             } else {
                 self.revive_tree(state, holder);
             }
