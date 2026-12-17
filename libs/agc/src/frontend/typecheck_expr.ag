@@ -6453,6 +6453,12 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
                     if (index >= 0 && index < entry.count) {
                         inferred = types.resolve_subst(types.type_args.get(entry.inner + (u32)index));
                     }
+                } else {
+                    // A tuple's elements may differ in type, so the element
+                    // an index names must be known; `q[:][i]` reads a
+                    // homogeneous tuple's element at run time.
+                    diagnostics.error(index_expr.span, String.from_str(tuple_index_not_constant()));
+                    *ok = false;
                 }
             } else if (entry.kind == TypeKind.Str) {
                 inferred = TYPE_U8;

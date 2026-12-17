@@ -301,9 +301,10 @@ String generic_method_bound_failed(str type_name, str trait_name) {
 }
 
 /// Diagnostic text: "'{}' is not Copy, so a copy of a borrowed one would
-/// be dropped twice; borrow it with a reference method such as get_ref".
+/// be dropped twice; borrow it instead". Names the borrowing accessors of
+/// both owners and views. Returns an owned string.
 String bound_requires_copy(str type_name) {
-    return @format("'{}' is not Copy, so a copy of a borrowed one would be dropped twice; borrow it with a reference method such as get_ref", type_name);
+    return @format("'{}' is not Copy, so a copy of a borrowed one would be dropped twice; borrow it instead, as `get_ref` on a Vec or `get_ptr` on a Slice or array does", type_name);
 }
 
 /// Diagnostic text: "'{}' is not available on '{}': {}".
@@ -871,6 +872,12 @@ String sequence_method_needs_view(str method, str type_name, bool mixed) {
         return @format("unknown method '{}' on type {}: only an array or a tuple whose elements share one type has Slice methods", method, type_name);
     }
     return @format("unknown method '{}' on temporary {}: store it in a local first, so its Slice view has storage to borrow", method, type_name);
+}
+
+/// Diagnostic text for indexing a tuple with a value that is not a
+/// constant integer literal. Returns static text.
+str tuple_index_not_constant() {
+    return "tuple index must be a constant integer literal; slice a tuple whose elements share one type (`t[:][i]`) to index it at run time";
 }
 
 /// Diagnostic text for a written `&&T` type. Returns static text.
