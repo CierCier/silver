@@ -49,6 +49,10 @@ const u32 VIEW_READONLY = 0xFFFFFFFE;
 /// a view of it may be returned or stored through a parameter, but not kept
 /// in a global or static.
 const u32 VIEW_CALLER = 0xFFFFFFFD;
+/// The root standing for a writable global's or a `static` local's storage,
+/// so a reference or view of it (`&mut saved`, `g[:]`) keeps that its
+/// pointee outlives the body and may not keep a view a parameter lends.
+const u32 VIEW_GLOBAL = 0xFFFFFFFC;
 /// The roots standing for `const` globals' storage: `VIEW_CONST_GLOBAL + i`
 /// for the i-th, never a local and never written.
 const u32 VIEW_CONST_GLOBAL = 0xF0000000;
@@ -585,7 +589,7 @@ impl ViewFlow {
 
     /// Whether `slot` is the root standing for a `const` global's storage.
     bool is_const_global_root(ViewFlow* self, u32 slot) {
-        return slot >= VIEW_CONST_GLOBAL && slot < VIEW_CALLER
+        return slot >= VIEW_CONST_GLOBAL && slot < VIEW_GLOBAL
             && (i64)(slot - VIEW_CONST_GLOBAL) < self.const_globals.len();
     }
 
@@ -1051,6 +1055,7 @@ impl ViewFlow {
             while (i < roots.len()) {
                 if (roots.get(i) == VIEW_READONLY) { found.readonly = true; }
                 else if (roots.get(i) == VIEW_CALLER) { found.external = true; found.lent = true; }
+                else if (roots.get(i) == VIEW_GLOBAL) { found.external = true; found.global = true; }
                 else { found.roots.push(roots.get(i)); }
                 i += 1;
             }
@@ -1127,13 +1132,16 @@ impl ViewFlow {
 
     /// Appends the roots of a view of place `id`: the place's storage, plus
     /// `VIEW_READONLY` when it lies behind a shared reference and `shared`
-    /// does not already make the view read-only.
+    /// does not already make the view read-only, `VIEW_CALLER` when a
+    /// parameter lends it, and `VIEW_GLOBAL` when it is a global's or a
+    /// static's.
     void view_of_place(ViewFlow* self, ViewState* state, u32 id, bool shared, Vec<u32>* out) {
         ViewPlace where = self.place(state, id);
         i64 i = 0;
         while (i < where.roots.len()) { self.add_unique(out, where.roots.get(i)); i += 1; }
         if (where.readonly || shared) { self.add_unique(out, VIEW_READONLY); }
         if (where.lent) { self.add_unique(out, VIEW_CALLER); }
+        if (where.global) { self.add_unique(out, VIEW_GLOBAL); }
         where.roots.drop();
     }
 
@@ -1615,6 +1623,7 @@ impl ViewFlow {
                 i64 i = 0;
                 while (i < pointee.len()) {
                     if (pointee.get(i) == VIEW_CALLER) { external = true; }
+                    else if (pointee.get(i) == VIEW_GLOBAL) { external = true; global = true; }
                     else if (pointee.get(i) != VIEW_READONLY) { targets.push(pointee.get(i)); }
                     i += 1;
                 }
