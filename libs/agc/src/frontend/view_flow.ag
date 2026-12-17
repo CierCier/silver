@@ -693,11 +693,12 @@ impl ViewFlow {
     }
 
     /// The first root in `roots` that dies with the body (a local or a
-    /// temporary), or `VIEW_NO_SLOT`.
+    /// temporary), or `VIEW_NO_SLOT`. A `static` local outlives the body.
     u32 first_local(ViewFlow* self, Vec<u32>* roots) {
         i64 i = 0;
         while (i < roots.len()) {
-            if (!self.is_marker(roots.get(i))) { return roots.get(i); }
+            u32 root = roots.get(i);
+            if (!self.is_marker(root) && !self.slots.get((i64)root).is_static) { return root; }
             i += 1;
         }
         return VIEW_NO_SLOT;
@@ -904,6 +905,11 @@ impl ViewFlow {
             return;
         }
         if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.Star) {
+            // `*s` for `&Slice<T> s` is a view behind a shared reference.
+            TypeEntry pointer = self.entry_of(expr.inner0);
+            if (pointer.kind == TypeKind.Reference && !pointer.is_mut) {
+                self.add_unique(out, VIEW_READONLY);
+            }
             self.value_roots(state, expr.inner0, out);
             return;
         }

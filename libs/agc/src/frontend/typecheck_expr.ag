@@ -4894,6 +4894,23 @@ u32 typecheck_auto_deref_target(TypeTable* types, u32 type_id) {
     return inner;
 }
 
+/// What an index reads through reference `type_id`: the target of
+/// `typecheck_auto_deref_target`, or a referenced `Slice<T>`, so `s[0]` for
+/// `&Slice<i64> s` indexes the view rather than stepping the reference.
+u32 typecheck_index_deref_target(TypeTable* types, u32 type_id) {
+    u32 target = typecheck_auto_deref_target(types, type_id);
+    if (target != TYPE_UNKNOWN || type_id == TYPE_UNKNOWN) { return target; }
+    TypeEntry* entry = types.get(types.resolve_subst(type_id));
+    if (entry.kind != TypeKind.Reference) { return TYPE_UNKNOWN; }
+    u32 inner = types.resolve_subst(entry.inner);
+    TypeEntry* inner_entry = types.get(inner);
+    if (inner_entry.kind == TypeKind.Named
+        && strcmp(types.names.get(inner_entry.name_id), "Slice") == 0) {
+        return inner;
+    }
+    return TYPE_UNKNOWN;
+}
+
 /// The array or tuple type that pointer or reference `type_id` points at,
 /// through any number of them, or unknown.
 u32 typecheck_referenced_sequence(TypeTable* types, u32 type_id) {
@@ -4916,7 +4933,7 @@ void typecheck_apply_auto_derefs(AstPool* pool, TypeTable* types) {
     i64 i = 0;
     while (i < pool.auto_derefs.len()) {
         u32 operand_id = pool.auto_derefs.get(i);
-        if (typecheck_auto_deref_target(types, pool.get_expr(operand_id).inferred_type)
+        if (typecheck_index_deref_target(types, pool.get_expr(operand_id).inferred_type)
             != TYPE_UNKNOWN) {
             // One `*` per reference level: `&&i64 r` reads as `**r`.
             while (types.get(types.resolve_subst(pool.get_expr(operand_id).inferred_type)).kind
@@ -6405,9 +6422,10 @@ u32 infer_expr(AstPool* pool, TypeTable* types, SymbolTable* symbols, SyntaxNode
         infer_expr(pool, types, symbols, root, env, expr.inner1, diagnostics, ok);
         // `a[i]` for `&i64[3] a` indexes the referenced array. A raw pointer
         // keeps pointer arithmetic.
-        u32 referenced = typecheck_auto_deref_target(types, target_type);
+        u32 referenced = typecheck_index_deref_target(types, target_type);
         if (referenced != TYPE_UNKNOWN && types.get(referenced).kind != TypeKind.Array
-            && types.get(referenced).kind != TypeKind.Tuple) {
+            && types.get(referenced).kind != TypeKind.Tuple
+            && types.get(referenced).kind != TypeKind.Named) {
             referenced = TYPE_UNKNOWN;
         }
         if (referenced != TYPE_UNKNOWN) {

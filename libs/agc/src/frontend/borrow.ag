@@ -554,12 +554,41 @@ void borrow_forward_held_loans(BorrowAnalyzer* analyzer, str from, str to,
 void report_escape(BorrowAnalyzer* analyzer, SyntaxTree* tree, SymbolTable* symbols,
                    SyntaxNode* parameters, str name, Span span) {
     if (is_reference_parameter(parameters, name)
-        || borrow_is_global(tree, symbols, name)) {
+        || borrow_is_global(tree, symbols, name)
+        || borrow_is_static_local(parameters, name, span)) {
         return;
     }
     String message = String.from_str(ref_does_not_outlive_func());
     analyzer.diagnostics.error(span, move message);
     analyzer.failed = true;
+}
+
+/// Returns true when the local `name` that the use at `span` names, in the
+/// function whose parameter list is `parameters`, is declared `static`:
+/// its storage outlives every call.
+bool borrow_is_static_local(SyntaxNode* parameters, str name, Span span) {
+    SyntaxNode* body = parameters == (SyntaxNode*)0 ? (SyntaxNode*)0 : parameters.next_sibling;
+    while (body != (SyntaxNode*)0 && body.kind != NodeKind.Block) { body = body.next_sibling; }
+    if (body == (SyntaxNode*)0) { return false; }
+    Vec<Binding> bindings = Vec<Binding>.new();
+    collect_block_bindings(body, &bindings);
+    SyntaxNode* declared = (SyntaxNode*)0;
+    i64 i = 0;
+    while (i < bindings.len()) {
+        Binding* binding = bindings.get_ptr(i);
+        if (borrow_text_equals(binding.name, name) && binding.span.start <= span.start) {
+            declared = binding.name_node;
+        }
+        i += 1;
+    }
+    bindings.drop();
+    SyntaxNode* scan = declared == (SyntaxNode*)0 ? (SyntaxNode*)0 : binding_previous_sibling(declared);
+    while (scan != (SyntaxNode*)0 && scan.token_kind != TokenKind.Semicolon
+           && scan.kind != NodeKind.Block) {
+        if (scan.kind == NodeKind.Token && scan.token_kind == TokenKind.Static) { return true; }
+        scan = binding_previous_sibling(scan);
+    }
+    return false;
 }
 
 

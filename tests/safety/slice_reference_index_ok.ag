@@ -1,0 +1,16 @@
+// safety: run-pass
+//
+// Indexing a `&Slice<T>` or `&mut Slice<T>` reads the view behind it, and a
+// view of a `static` local may be returned: its storage outlives the call.
+import std.slice;
+
+i64 first(&Slice<i64> s) { return s[0]; }
+void set(&mut Slice<i64> s) { s[0] = 7; }
+Slice<i64> kept() { static i64 a[2] = { 1, 2 }; return a[:]; }
+
+i32 main() {
+    i64 a[2] = { 1, 2 };
+    Slice<i64> view = a[:];
+    set(&mut view);
+    return (i32)(first(&view) + kept()[1] - 9);
+}
