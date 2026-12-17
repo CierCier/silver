@@ -576,10 +576,10 @@ bool borrow_is_static_local(SyntaxNode* parameters, str name, Span span) {
     i64 i = 0;
     while (i < bindings.len()) {
         Binding* binding = bindings.get_ptr(i);
-        // Only a binding whose block still encloses the use is the one it
-        // names: `{ static i64 x; } return &x;` names an outer `x`.
-        SyntaxNode* scope = binding.name_node.parent;
-        while (scope != (SyntaxNode*)0 && scope.kind != NodeKind.Block) { scope = scope.parent; }
+        // Only a binding whose scope still encloses the use is the one it
+        // names: `{ static i64 x; } return &x;` names an outer `x`, and so
+        // does a `return &x;` after `if let Some(x) = o { ... }`.
+        SyntaxNode* scope = binding_visibility_scope(binding);
         bool visible = scope != (SyntaxNode*)0 && scope.span.start <= span.start
             && span.start < scope.span.end;
         if (visible && borrow_text_equals(binding.name, name) && binding.span.start <= span.start) {

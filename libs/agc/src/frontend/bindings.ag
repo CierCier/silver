@@ -561,12 +561,13 @@ bool binding_parameters_accept_arity(Vec<Binding>* bindings, i64 count) {
     return binding_is_variadic_parameter(bindings.get_ptr(parameter_count - 1));
 }
 
-/// Returns true when `child` starts the value of an assignment, as `&y` in
-/// `x = &y;`: that is an expression, not a declaration of `y`.
+/// Returns true when `child` starts an assigned or returned value, as `&y`
+/// in `x = &y;` or `return &y;`: that is an expression, not a declaration
+/// of `y`.
 bool binding_is_assigned_value(SyntaxNode* child) {
     SyntaxNode* before = binding_previous_sibling(child);
     return before != (SyntaxNode*)0 && before.kind == NodeKind.Token
-        && before.token_kind == TokenKind.Assign;
+        && (before.token_kind == TokenKind.Assign || before.token_kind == TokenKind.Return);
 }
 
 /// Returns true when an identifier starting with a lowercase letter begins
