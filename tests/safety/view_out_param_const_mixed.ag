@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'G' through a mutable borrow or a view
+//
+// `dst` may lead to the caller's view or to the local `l`, so after `out`
+// stores a view of the const global `G` through it, `l` is read-only.
+import std.slice;
+
+const i64 G[1] = { 1 };
+
+void out(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+void fill(&mut Slice<i64> p, bool use_caller) {
+    i64 w[1] = { 0 };
+    Slice<i64> l = w[:];
+    &mut Slice<i64> dst = use_caller ? p : &mut l;
+    out(dst, G[:]);
+    l[0] = 9;
+}
+
+i32 main() { return 0; }

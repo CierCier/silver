@@ -1537,15 +1537,13 @@ impl ViewFlow {
                     }
                     r += 1;
                 }
-                // A view only of storage that outlives the body (a const
-                // global) cannot escape, but a local output must still
-                // learn its roots: `out(&mut s, G[:])` makes `s` read-only.
-                if (self.first_local(&others) != VIEW_NO_SLOT) {
+                // Every other argument's roots reach the output: a view of a
+                // local may escape through it, a caller's view may not land
+                // in a global, and a const global's view keeps a local
+                // output read-only (`out(&mut s, G[:])`).
+                if (others.len() > 0) {
                     self.store_into_pointee(state, argument, &others,
                                             self.pool.get_expr(argument).span, !raw);
-                } else if (others.len() > 0) {
-                    self.store_into_pointee(state, argument, &others,
-                                            self.pool.get_expr(argument).span, false);
                 }
                 others.drop();
             }
@@ -1599,16 +1597,30 @@ impl ViewFlow {
         if (entry.kind == TypeKind.Reference || entry.kind == TypeKind.Pointer) {
             storage_type = entry.inner;
             if (!self.carries(entry.inner)) { targets.drop(); return; }
-            Vec<u32> pointee = Vec<u32>.new();
-            self.value_roots(state, pointer, &pointee);
-            i64 i = 0;
-            while (i < pointee.len()) {
-                if (pointee.get(i) == VIEW_CALLER) { external = true; }
-                else if (pointee.get(i) != VIEW_READONLY) { targets.push(pointee.get(i)); }
-                i += 1;
+            if (expr.kind == ExprKind.Unary && expr.aux == (u32)TokenKind.BitwiseAnd) {
+                // `&mut saved` names its place, which says whether it is a
+                // global; the roots of the reference alone do not.
+                ViewPlace where = self.place(state, expr.inner0);
+                i64 i = 0;
+                while (i < where.roots.len()) {
+                    if (where.roots.get(i) != VIEW_READONLY) { targets.push(where.roots.get(i)); }
+                    i += 1;
+                }
+                external = where.external;
+                global = where.global;
+                where.roots.drop();
+            } else {
+                Vec<u32> pointee = Vec<u32>.new();
+                self.value_roots(state, pointer, &pointee);
+                i64 i = 0;
+                while (i < pointee.len()) {
+                    if (pointee.get(i) == VIEW_CALLER) { external = true; }
+                    else if (pointee.get(i) != VIEW_READONLY) { targets.push(pointee.get(i)); }
+                    i += 1;
+                }
+                pointee.drop();
+                if (targets.len() == 0) { external = true; }
             }
-            pointee.drop();
-            if (targets.len() == 0) { external = true; }
         } else {
             if (!self.carries(expr.inferred_type)) { targets.drop(); return; }
             ViewPlace where = self.place(state, pointer);
@@ -1621,19 +1633,18 @@ impl ViewFlow {
             global = where.global;
             where.roots.drop();
         }
-        if (external && !check_external) {
-            targets.drop();
-            return;
-        }
-        self.store(state, &targets, external, global, roots, storage_type, span);
+        // The local targets learn the roots even when the storage outside
+        // the body is not checked: a `&mut` that may lead to either a local
+        // or the caller's view still makes the local view const storage.
+        self.store(state, &targets, external && check_external, global, roots, storage_type, span);
         targets.drop();
     }
 
-    /// Stores views with `roots` into `targets`, or into storage the body
-    /// does not own when `external`; `global` when that storage is a global
-    /// or static, which may not keep a view a parameter lends either. Only
-    /// storage of a type that holds a `Slice` (`storage_type`) is reported;
-    /// see `holds_slice`.
+    /// Stores views with `roots` into `targets`, and, when `external`, into
+    /// storage the body does not own as well; `global` when that storage is
+    /// a global or static, which may not keep a view a parameter lends
+    /// either. Only storage of a type that holds a `Slice` (`storage_type`)
+    /// is reported; see `holds_slice`.
     void store(ViewFlow* self, ViewState* state, Vec<u32>* targets, bool external,
                bool global, Vec<u32>* roots, u32 storage_type, Span span) {
         u32 local = self.first_local(roots);
@@ -1645,8 +1656,8 @@ impl ViewFlow {
         }
         u32 escaping = local != VIEW_NO_SLOT ? local : (lent ? VIEW_CALLER : VIEW_NO_SLOT);
         bool reported = escaping != VIEW_NO_SLOT && self.holds_slice(storage_type);
-        if (external) {
-            if (reported && (local != VIEW_NO_SLOT || global)) { self.report_escape(span, escaping); }
+        if (external && reported && (local != VIEW_NO_SLOT || global)) {
+            self.report_escape(span, escaping);
             return;
         }
         // A local target keeps every root, including ones that cannot

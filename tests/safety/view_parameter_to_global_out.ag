@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: a view borrowed from a parameter cannot be kept in a global or static
+//
+// Storing a parameter's view into a global through a `&mut` output
+// argument is the same escape as `saved = src;`.
+import std.slice;
+
+Slice<i64> saved;
+
+void out(&mut Slice<i64> dst, Slice<i64> src) { *dst = src; }
+
+void keep(Slice<i64> src) { out(&mut saved, src); }
+
+i32 main() { return 0; }
