@@ -1066,7 +1066,7 @@ impl LambdaLowering {
         u32 expected = self.expected_type(function, head, &outer);
         bool bound_context = self.expected_from_bound;
         TypeEntry context = *self.symbols.types.get(expected);
-        String name_text = @format("__silver_lambda_{}_{}", head.span.file, head.span.start);
+        String name_text = @format("{}{}_{}", LAMBDA_NAME_PREFIX, head.span.file, head.span.start);
         while (self.symbols.find(name_text.to_str()) >= 0) { name_text.push((u8)'_'); }
         str name = self.nodes.generated_text.get(self.nodes.generated_text.intern(name_text.to_str()));
         SyntaxNode* generated = self.nodes.create(NodeKind.Function, head.span, "");

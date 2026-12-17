@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: this view of 'v' is used after 'v' was moved, dropped or went out of scope
+//
+// A closure that captures a view or a reference reads it when called, so
+// calling it after the owner is dropped reads freed storage.
+import std.slice;
+import std.mem.vec;
+
+i32 main() {
+    Vec<i64> v = Vec<i64>.new();
+    v.push(7);
+    Slice<i64> s = v.as_slice();
+    &i64 r = v.get_ref(0);
+    let read_view = () => s[0];
+    let read_ref = () => *r;
+    v.drop();
+    return (i32)(read_view() + read_ref());
+}

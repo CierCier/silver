@@ -32,6 +32,7 @@ import frontend.borrow;
 import frontend.bound_methods;
 import frontend.diagnostics;
 import frontend.items;
+import frontend.lambda_syntax;
 import frontend.lexer;
 import frontend.messages;
 import frontend.names;
@@ -466,7 +467,17 @@ impl ViewFlow {
     bool holds_slice(ViewFlow* self, u32 type_id) {
         return self.carries(type_id)
             && (type_holds_borrow_in(self.types, self.root, type_id, 0, true, false, false)
-                || self.unsettled_generic(self.types.resolve_subst(type_id)));
+                || self.unsettled_generic(self.types.resolve_subst(type_id))
+                || self.closure_environment(type_id));
+    }
+
+    /// Whether `type_id` is a closure's generated environment. The borrow
+    /// checker does not follow captures into it, so this pass reports a
+    /// plain reference it captured too.
+    bool closure_environment(ViewFlow* self, u32 type_id) {
+        TypeEntry entry = *self.types.get(self.types.resolve_subst(type_id));
+        if (entry.kind != TypeKind.Named) { return false; }
+        return lambda_generated_name(self.types.names.get(entry.name_id));
     }
 
     TypeEntry entry_of(ViewFlow* self, u32 id) {
@@ -693,18 +704,35 @@ impl ViewFlow {
     }
 
     /// The first slot in `roots` that is dead on this path, or `VIEW_NO_SLOT`.
-    /// A field root dies with the local it is a field of.
+    /// A field root dies with the local it is a field of. A root that itself
+    /// holds views (`&s` for a `Slice` local `s`, a closure capturing `s`)
+    /// is read through, so the roots it holds count too.
     u32 first_dead(ViewFlow* self, ViewState* state, Vec<u32>* roots) {
+        Vec<u32> pending = Vec<u32>.new();
+        Vec<u32> seen = Vec<u32>.new();
         i64 i = 0;
-        while (i < roots.len()) {
-            u32 slot = roots.get(i);
+        while (i < roots.len()) { pending.push(roots.get(i)); i += 1; }
+        u32 found = VIEW_NO_SLOT;
+        while (found == VIEW_NO_SLOT && pending.len() > 0) {
+            u32 root = pending.pop();
+            bool visited = false;
+            i64 k = 0;
+            while (k < seen.len()) {
+                if (seen.get(k) == root) { visited = true; }
+                k += 1;
+            }
+            if (visited || self.is_marker(root)) { continue; }
+            seen.push(root);
+            u32 slot = root;
             while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
-                if (state.is_dead(slot)) { return slot; }
+                if (state.is_dead(slot)) { found = slot; break; }
                 slot = self.slots.get((i64)slot).parent;
             }
-            i += 1;
+            self.holder_roots(state, root, &pending);
         }
-        return VIEW_NO_SLOT;
+        pending.drop();
+        seen.drop();
+        return found;
     }
 
     /// Marks `slot` and its field slots live again: storage written whole.
