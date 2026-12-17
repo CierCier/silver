@@ -1255,6 +1255,14 @@ i64 borrow_returned_sources(SyntaxNode* root, SyntaxNode* value, SyntaxNode* bod
     i64 callee_mask = borrow_return_source_mask(root, borrow_unique_function(root, cursor.text),
                                                 depth + 1);
     if (callee_mask == BORROW_ANY_SOURCE) { return BORROW_ANY_SOURCE; }
+    // The commas of a type-argument list (`f(g<A, B>(x), b)`) do not split
+    // arguments, and a comparison can look like one, so an argument list
+    // with `<` at its top level has no boundaries this scan can trust.
+    SyntaxNode* scan = arguments.first_child;
+    while (scan != (SyntaxNode*)0) {
+        if (scan.kind == NodeKind.Token && scan.token_kind == TokenKind.Less) { return BORROW_ANY_SOURCE; }
+        scan = scan.next_sibling;
+    }
     i64 mask = 0;
     i64 index = 0;
     SyntaxNode* argument = arguments.first_child;
