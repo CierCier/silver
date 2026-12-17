@@ -1496,9 +1496,15 @@ impl ViewFlow {
                     }
                     r += 1;
                 }
+                // A view only of storage that outlives the body (a const
+                // global) cannot escape, but a local output must still
+                // learn its roots: `out(&mut s, G[:])` makes `s` read-only.
                 if (self.first_local(&others) != VIEW_NO_SLOT) {
                     self.store_into_pointee(state, argument, &others,
                                             self.pool.get_expr(argument).span, !raw);
+                } else if (others.len() > 0) {
+                    self.store_into_pointee(state, argument, &others,
+                                            self.pool.get_expr(argument).span, false);
                 }
                 others.drop();
             }
