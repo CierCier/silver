@@ -343,6 +343,8 @@ struct ViewPlace {
     bool indirect;
     /// The place is a global or a static, which outlives every call.
     bool global;
+    /// The place is storage a parameter lends (`self.items` for `&self`).
+    bool lent;
 }
 
 /// A local the syntax declares: its name, where, and whether it is `const`.
@@ -547,7 +549,7 @@ impl ViewFlow {
             self.declarations.push(declaration);
         }
         self.clear_holder(state, slot);
-        state.revive(slot);
+        self.revive_tree(state, slot);
         ViewLocal local;
         local.name_id = name_id;
         local.slot = slot;
@@ -571,10 +573,14 @@ impl ViewFlow {
     }
 
     /// Whether root `slot` is storage that may not be written: a `const`
-    /// local or global.
+    /// local or global, or a field of a `const` local.
     bool root_is_const(ViewFlow* self, u32 slot) {
         if (self.is_const_global_root(slot)) { return true; }
-        return !self.is_marker(slot) && self.slots.get((i64)slot).is_const;
+        while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+            if (self.slots.get((i64)slot).is_const) { return true; }
+            slot = self.slots.get((i64)slot).parent;
+        }
+        return false;
     }
 
     /// The root for global `name_id` when it is declared `const`, or
@@ -687,13 +693,28 @@ impl ViewFlow {
     }
 
     /// The first slot in `roots` that is dead on this path, or `VIEW_NO_SLOT`.
+    /// A field root dies with the local it is a field of.
     u32 first_dead(ViewFlow* self, ViewState* state, Vec<u32>* roots) {
         i64 i = 0;
         while (i < roots.len()) {
-            if (state.is_dead(roots.get(i))) { return roots.get(i); }
+            u32 slot = roots.get(i);
+            while (slot != VIEW_NO_SLOT && !self.is_marker(slot)) {
+                if (state.is_dead(slot)) { return slot; }
+                slot = self.slots.get((i64)slot).parent;
+            }
             i += 1;
         }
         return VIEW_NO_SLOT;
+    }
+
+    /// Marks `slot` and its field slots live again: storage written whole.
+    void revive_tree(ViewFlow* self, ViewState* state, u32 slot) {
+        state.revive(slot);
+        i64 i = 0;
+        while (i < self.slots.len()) {
+            if (self.slots.get(i).parent == slot) { self.revive_tree(state, (u32)i); }
+            i += 1;
+        }
     }
 
     // ---- Roots and places -------------------------------------------------
@@ -775,6 +796,7 @@ impl ViewFlow {
         found.readonly = false;
         found.indirect = false;
         found.global = false;
+        found.lent = false;
         if (id == 0) { return move found; }
         AstExpr expr = *self.pool.get_expr(id);
         if (expr.kind == ExprKind.Var) {
@@ -800,6 +822,15 @@ impl ViewFlow {
                 || (expr.kind == ExprKind.Index && !self.owns_storage(
                     self.pool.get_expr(expr.inner0).inferred_type));
             if (!through) {
+                // A field of a local is its own root, so dropping or moving
+                // `b.items` ends only the views of `b.items`.
+                if (expr.kind == ExprKind.Field) {
+                    u32 field = self.field_holder(id);
+                    if (field != VIEW_NO_SLOT) {
+                        found.roots.push(field);
+                        return move found;
+                    }
+                }
                 return self.place(state, expr.inner0);
             }
             // Through a reference, pointer or view: the pointee is the place.
@@ -810,7 +841,7 @@ impl ViewFlow {
             i64 i = 0;
             while (i < roots.len()) {
                 if (roots.get(i) == VIEW_READONLY) { found.readonly = true; }
-                else if (roots.get(i) == VIEW_CALLER) { found.external = true; }
+                else if (roots.get(i) == VIEW_CALLER) { found.external = true; found.lent = true; }
                 else { found.roots.push(roots.get(i)); }
                 i += 1;
             }
@@ -882,6 +913,7 @@ impl ViewFlow {
         i64 i = 0;
         while (i < where.roots.len()) { self.add_unique(out, where.roots.get(i)); i += 1; }
         if (where.readonly || shared) { self.add_unique(out, VIEW_READONLY); }
+        if (where.lent) { self.add_unique(out, VIEW_CALLER); }
         where.roots.drop();
     }
 
@@ -1135,8 +1167,10 @@ impl ViewFlow {
         AstExpr receiver_expr = *self.pool.get_expr(receiver);
         bool place_receiver = receiver_expr.kind == ExprKind.Var
             || receiver_expr.kind == ExprKind.Field || receiver_expr.kind == ExprKind.Index;
-        // Dropping a local does not read the views it holds.
-        bool dropping = receiver_expr.kind == ExprKind.Var
+        // Dropping a local or a field of one does not read the views it holds.
+        bool dropping = (receiver_expr.kind == ExprKind.Var
+                         || (receiver_expr.kind == ExprKind.Field
+                             && self.field_holder(receiver) != VIEW_NO_SLOT))
             && strcmp(self.symbols.names.get(expr.aux), "drop") == 0;
         if (dropping) {
             // Nothing to walk: the receiver is a name.
@@ -1379,12 +1413,16 @@ impl ViewFlow {
         }
     }
 
-    /// Marks the owner named by `id` as moved, when it is a whole local of
-    /// a non-Copy type.
+    /// Marks the owner named by `id` as moved, when it is a local, or a
+    /// field path of one (`b.items`), of a non-Copy type.
     void kill(ViewFlow* self, ViewState* state, u32 id) {
         AstExpr expr = *self.pool.get_expr(id);
-        if (expr.kind != ExprKind.Var) { return; }
-        u32 slot = self.lookup(expr.aux);
+        u32 slot = VIEW_NO_SLOT;
+        if (expr.kind == ExprKind.Var) {
+            slot = self.lookup(expr.aux);
+        } else if (expr.kind == ExprKind.Field) {
+            slot = self.field_holder(id);
+        }
         if (slot == VIEW_NO_SLOT) { return; }
         u32 type_id = self.slots.get((i64)slot).type_id;
         if (type_id == TYPE_UNKNOWN || typecheck_type_is_copy(self.root, self.types, type_id)) { return; }
@@ -1462,6 +1500,24 @@ impl ViewFlow {
     /// `T get(&self, i64 i)`). A method with no local declaration, such as
     /// a trait default, is taken to return no view of the receiver.
     bool method_views_receiver(ViewFlow* self, u32 receiver_type, str method, u32 args_start) {
+        u32 resolved = self.types.resolve_subst(receiver_type);
+        TypeEntry entry = *self.types.get(resolved);
+        // A method a bound declares on a type parameter (`t.get()` for
+        // `T{Get}`), read from the trait's signature.
+        if (entry.kind == TypeKind.Named && entry.count == 0
+            && bound_scope_declares(self.types, entry.name_id)) {
+            BoundMethodDecl declaration;
+            if (!bound_method_declaration(self.types, self.root, resolved, entry.name_id, method,
+                                          &declaration)) {
+                return false;
+            }
+            u32 bound_declared = typecheck_method_decl_return_type(self.types, declaration.start,
+                                                                   declaration.name);
+            bool views = type_holds_borrow_in(self.types, self.root, bound_declared, 0, true,
+                                              true, true);
+            self.types.pop_subst(declaration.substituted);
+            return views;
+        }
         SyntaxNode* ret_start = (SyntaxNode*)0;
         SyntaxNode* name = (SyntaxNode*)0;
         SyntaxNode* parameters = self.select_method(receiver_type, method, args_start,
@@ -1747,7 +1803,7 @@ impl ViewFlow {
             u32 slot = self.lookup(stmt.aux);
             if (slot != VIEW_NO_SLOT) {
                 self.clear_holder(state, slot);
-                state.revive(slot);
+                self.revive_tree(state, slot);
             }
         } else if (stmt.kind == StmtKind.Assign) {
             self.assign(state, stmt);
@@ -1811,11 +1867,15 @@ impl ViewFlow {
         self.check_writable(state, target, target_expr.span, false);
         ViewPlace where = self.place(state, target);
         bool whole = target_expr.kind == ExprKind.Var && !where.external;
-        if (whole && where.roots.len() == 1) { state.revive(where.roots.get(0)); }
+        if (whole && where.roots.len() == 1) { self.revive_tree(state, where.roots.get(0)); }
         // A plain `=` to a local or a field path of one replaces what that
         // path held; other paths of the local keep theirs.
         u32 holder = self.field_holder(target);
-        if (holder != VIEW_NO_SLOT && stmt.aux == 0) { self.clear_holder(state, holder); }
+        if (holder != VIEW_NO_SLOT && stmt.aux == 0) {
+            self.clear_holder(state, holder);
+            // `b.items = Vec.new()` gives `b.items` live storage again.
+            self.revive_tree(state, holder);
+        }
         if (self.carries(target_expr.inferred_type)) {
             if (holder != VIEW_NO_SLOT) {
                 Vec<u32> targets = Vec<u32>.new();

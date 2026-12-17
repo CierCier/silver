@@ -1,0 +1,33 @@
+// safety: compile-fail
+// error: this view of 'b' is used after 'b' was moved, dropped or went out of scope
+// error: a view borrowed from a parameter cannot be kept in a global or static
+// error: returned reference does not outlive the function
+//
+// A view of a field dies when that field is dropped, a view of `self`'s
+// storage is lent by the caller, and a bound's method returns a view of
+// the by-value receiver it is called on.
+import std.slice;
+import std.mem.vec;
+
+struct Bag { Vec<i64> items; }
+
+Slice<i64> saved;
+
+impl Bag {
+    void stash(&self) { saved = self.items.as_slice(); }
+}
+
+trait Get { Slice<i64> get(&self); }
+struct Pair { i64 x[2]; }
+impl Get for Pair { Slice<i64> get(&self) { return self.x[:]; } }
+
+Slice<i64> through<T{Get}>(T value) { return value.get(); }
+
+i32 main() {
+    Bag b;
+    b.items = Vec<i64>.new();
+    b.items.push(3);
+    Slice<i64> s = b.items.as_slice();
+    b.items.drop();
+    return (i32)s[0];
+}
