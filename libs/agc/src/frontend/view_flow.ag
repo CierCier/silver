@@ -52,9 +52,9 @@ const u32 VIEW_CALLER = 0xFFFFFFFD;
 /// The roots standing for `const` globals' storage: `VIEW_CONST_GLOBAL + i`
 /// for the i-th, never a local and never written.
 const u32 VIEW_CONST_GLOBAL = 0xF0000000;
-/// The lattice only grows, so loop states settle within a few passes; the
-/// bound only protects against a checker bug.
-const u32 MAX_VIEW_LOOP_PASSES = 32;
+/// The fewest passes a loop may take before `max_loop_passes` bounds it by
+/// the size of the lattice.
+const u32 MIN_VIEW_LOOP_PASSES = 32;
 
 /// Returns true when a value of `type_id` holds a reference (or, with
 /// `slices`, a `Slice`), directly or through fields, payloads and type
@@ -383,6 +383,10 @@ struct ViewFlow {
     /// The roots of each evaluated call's result, as `expr << 32 | root`, so
     /// a later place through the result (`v.as_slice()[0] = 1`) finds them.
     Vec<u64> call_roots;
+    /// Each slot's tombstone, as `slot << 32 | tombstone`; see `retire`.
+    Vec<u64> tombstones;
+    /// Each reached defer's visible-local count, as `stmt << 32 | count`.
+    Vec<u64> defer_locals;
     bool failed;
 }
 
@@ -410,6 +414,8 @@ impl ViewFlow {
         flow.const_globals = Vec<u32>.new();
         flow.const_globals_ready = false;
         flow.call_roots = Vec<u64>.new();
+        flow.tombstones = Vec<u64>.new();
+        flow.defer_locals = Vec<u64>.new();
         flow.failed = false;
         return move flow;
     }
@@ -737,13 +743,69 @@ impl ViewFlow {
     }
 
     /// Marks `slot` and its field slots live again: storage written whole.
+    /// Views of the storage they held before stay dead: see `retire`.
     void revive_tree(ViewFlow* self, ViewState* state, u32 slot) {
+        self.revive_tree_from(state, slot, false);
+    }
+
+    /// `revive_tree` below a slot whose old storage ended (`retiring`).
+    void revive_tree_from(ViewFlow* self, ViewState* state, u32 slot, bool retiring) {
+        bool ended = retiring || state.is_dead(slot);
+        if (ended) { self.retire(state, slot); }
         state.revive(slot);
         i64 i = 0;
         while (i < self.slots.len()) {
-            if (self.slots.get(i).parent == slot) { self.revive_tree(state, (u32)i); }
+            if (self.slots.get(i).parent == slot) { self.revive_tree_from(state, (u32)i, ended); }
             i += 1;
         }
+    }
+
+    /// Moves every view of `slot`'s current storage onto its tombstone, a
+    /// slot that is always dead, so new storage written to `slot` does not
+    /// revive views of the old one (`s = v.as_slice(); v.drop(); v = ...;`).
+    /// One tombstone per slot keeps loop states converging.
+    void retire(ViewFlow* self, ViewState* state, u32 slot) {
+        u32 tombstone = VIEW_NO_SLOT;
+        i64 i = 0;
+        while (i < self.tombstones.len()) {
+            u64 pair = self.tombstones.get(i);
+            if ((u32)(pair >> 32) == slot) { tombstone = (u32)pair; }
+            i += 1;
+        }
+        bool moved = false;
+        i = 0;
+        while (i < state.edges.len()) {
+            if ((u32)(state.edges.get(i) & 0xFFFFFFFF) == slot) { moved = true; }
+            i += 1;
+        }
+        if (!moved) { return; }
+        if (tombstone == VIEW_NO_SLOT) {
+            ViewSlot info = self.slots.get((i64)slot);
+            info.parent = VIEW_NO_SLOT;
+            info.is_static = false;
+            self.slots.push(info);
+            tombstone = (u32)(self.slots.len() - 1);
+            self.tombstones.push(((u64)slot << 32) | (u64)tombstone);
+        }
+        Vec<u64> edges = Vec<u64>.new();
+        i = 0;
+        while (i < state.edges.len()) {
+            u64 edge = state.edges.get(i);
+            if ((u32)(edge & 0xFFFFFFFF) == slot) {
+                edge = (edge & 0xFFFFFFFF00000000) | (u64)tombstone;
+            }
+            bool known = false;
+            i64 k = 0;
+            while (k < edges.len()) {
+                if (edges.get(k) == edge) { known = true; }
+                k += 1;
+            }
+            if (!known) { edges.push(edge); }
+            i += 1;
+        }
+        state.edges.drop();
+        state.edges = move edges;
+        self.add_dead(state, tombstone);
     }
 
     // ---- Roots and places -------------------------------------------------
@@ -769,6 +831,23 @@ impl ViewFlow {
         while (i < self.slots.len()) {
             if (self.slots.get(i).parent == holder) { self.holder_roots(state, (u32)i, out); }
             i += 1;
+        }
+    }
+
+    /// The roots a read of field slot `field` sees: the field's own views
+    /// and its subfields', plus those stored directly into each enclosing
+    /// slot (`h = make()` may fill any field), but not sibling fields'.
+    void field_read_roots(ViewFlow* self, ViewState* state, u32 field, Vec<u32>* out) {
+        self.holder_roots(state, field, out);
+        u32 parent = self.slots.get((i64)field).parent;
+        while (parent != VIEW_NO_SLOT) {
+            i64 i = 0;
+            while (i < state.edges.len()) {
+                u64 edge = state.edges.get(i);
+                if ((u32)(edge >> 32) == parent) { self.add_unique(out, (u32)(edge & 0xFFFFFFFF)); }
+                i += 1;
+            }
+            parent = self.slots.get((i64)parent).parent;
         }
     }
 
@@ -837,6 +916,9 @@ impl ViewFlow {
                 if (slot == VIEW_NO_SLOT) {
                     u32 constant = self.const_global_root(expr.aux);
                     if (constant != VIEW_NO_SLOT) { found.roots.push(constant); }
+                } else if (self.slots.get((i64)slot).is_const) {
+                    // A `static const` local: `root_is_const` sees the slot.
+                    found.roots.push(slot);
                 }
             } else {
                 found.roots.push(slot);
@@ -973,6 +1055,19 @@ impl ViewFlow {
             self.consume(state, id);
             return;
         }
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            // A field of a local reads only that field's views and what was
+            // stored into the local whole, not its other fields' views.
+            Vec<u32> roots = Vec<u32>.new();
+            self.field_read_roots(state, self.field_holder(id), &roots);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
+            if (carries) {
+                i64 i = 0;
+                while (i < roots.len()) { self.add_unique(out, roots.get(i)); i += 1; }
+            }
+            roots.drop();
+            return;
+        }
         if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index) {
             Vec<u32> base = Vec<u32>.new();
             self.eval(state, expr.inner0, &base);
@@ -1018,6 +1113,12 @@ impl ViewFlow {
                     && self.pool.mutable_borrows.test((i64)id));
                 if (explicit_mut && !raw) { self.check_writable(state, expr.inner0, expr.span, true); }
                 self.view_of_place(state, expr.inner0, !mutable, out);
+                return;
+            }
+            // `a[0]++` stores to its operand like an assignment.
+            if (expr.aux == (u32)TokenKind.Increment || expr.aux == (u32)TokenKind.Decrement) {
+                self.eval_subscripts(state, expr.inner0);
+                self.check_writable(state, expr.inner0, expr.span, false);
                 return;
             }
             Vec<u32> inner = Vec<u32>.new();
@@ -1171,7 +1272,13 @@ impl ViewFlow {
         if (id == 0) { return; }
         AstExpr expr = *self.pool.get_expr(id);
         Vec<u32> ignored = Vec<u32>.new();
-        if (expr.kind == ExprKind.Field) {
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            // Only this field's views are reached; its siblings may be dead.
+            Vec<u32> roots = Vec<u32>.new();
+            self.field_read_roots(state, self.field_holder(id), &roots);
+            self.check_live(state, &roots, expr.inferred_type, expr.span);
+            roots.drop();
+        } else if (expr.kind == ExprKind.Field) {
             self.eval_subscripts(state, expr.inner0);
         } else if (expr.kind == ExprKind.Index) {
             self.eval_subscripts(state, expr.inner0);
@@ -1425,12 +1532,13 @@ impl ViewFlow {
             i += 1;
         }
         u32 escaping = local != VIEW_NO_SLOT ? local : (lent ? VIEW_CALLER : VIEW_NO_SLOT);
-        if (escaping == VIEW_NO_SLOT) { return; }
-        bool reported = self.holds_slice(storage_type);
+        bool reported = escaping != VIEW_NO_SLOT && self.holds_slice(storage_type);
         if (external) {
             if (reported && (local != VIEW_NO_SLOT || global)) { self.report_escape(span, escaping); }
             return;
         }
+        // A local target keeps every root, including ones that cannot
+        // escape: `s = G[:]` must still mark `s` as viewing const `G`.
         i = 0;
         while (i < targets.len()) {
             u32 target = targets.get(i);
@@ -1439,8 +1547,9 @@ impl ViewFlow {
                 continue;
             }
             if (self.slots.get((i64)target).is_static) {
-                if (reported) { self.report_escape(span, escaping); }
-                return;
+                if (reported) { self.report_escape(span, escaping); return; }
+                i += 1;
+                continue;
             }
             state.add_roots(target, roots);
             i += 1;
@@ -1735,8 +1844,18 @@ impl ViewFlow {
             while (i >= 0) {
                 u64 entry = self.scope_defers.get(i);
                 if ((i64)(entry >> 32) == level) {
-                    AstStmt deferred = *self.pool.get_stmt((u32)(entry & 0xFFFFFFFF));
+                    u32 deferred_id = (u32)(entry & 0xFFFFFFFF);
+                    AstStmt deferred = *self.pool.get_stmt(deferred_id);
+                    // The body sees the locals visible where it was written,
+                    // not ones declared after it, as emission does.
+                    i64 visible = self.defer_visible_locals(deferred_id);
+                    Vec<ViewLocal> hidden = Vec<ViewLocal>.new();
+                    while (visible >= 0 && self.locals.len() > visible) {
+                        hidden.push(self.locals.pop());
+                    }
                     self.walk_block(state, deferred.inner0);
+                    while (hidden.len() > 0) { self.locals.push(hidden.pop()); }
+                    hidden.drop();
                 }
                 i -= 1;
             }
@@ -1766,11 +1885,23 @@ impl ViewFlow {
         self.pop_scope(state);
     }
 
+    /// How many locals were in scope where `defer` statement `stmt_id` was
+    /// written, or -1 when it was not reached yet.
+    i64 defer_visible_locals(ViewFlow* self, u32 stmt_id) {
+        i64 i = 0;
+        while (i < self.defer_locals.len()) {
+            u64 pair = self.defer_locals.get(i);
+            if ((u32)(pair >> 32) == stmt_id) { return (i64)(pair & 0xFFFFFFFF); }
+            i += 1;
+        }
+        return -1;
+    }
+
     void walk_loop(ViewFlow* self, ViewState* state, AstStmt stmt) {
         ViewState head = state.clone();
         ViewState exit = ViewState.new();
         u32 pass = 0;
-        while (pass < MAX_VIEW_LOOP_PASSES) {
+        while (true) {
             ViewState body = head.clone();
             Vec<u32> condition = Vec<u32>.new();
             self.eval(&body, stmt.inner0, &condition);
@@ -1790,8 +1921,25 @@ impl ViewFlow {
             head.join(&body);
             if (stable) { break; }
             pass += 1;
+            // Each unstable pass adds a fact to `head`, and there are at
+            // most slots * roots edges plus one death per slot, so this
+            // bound is never reached unless the checker has a bug. Then the
+            // head's facts are kept too, which only adds diagnostics.
+            if ((u64)pass > self.max_loop_passes()) {
+                exit.join(&head);
+                break;
+            }
         }
         *state = move exit;
+    }
+
+    /// An upper bound on the passes a loop needs to reach a fixed point:
+    /// one more than the number of facts a state can hold.
+    u64 max_loop_passes(ViewFlow* self) {
+        u64 slots = (u64)self.slots.len();
+        u64 roots = slots + (u64)self.const_globals.len() + 2;
+        u64 facts = slots * roots + slots;
+        return facts > (u64)MIN_VIEW_LOOP_PASSES ? facts + 1 : (u64)MIN_VIEW_LOOP_PASSES;
     }
 
     void walk_stmt(ViewFlow* self, ViewState* state, u32 stmt_id) {
@@ -1808,6 +1956,9 @@ impl ViewFlow {
                     i += 1;
                 }
                 if (!listed) { self.scope_defers.push(entry); }
+                if (self.defer_visible_locals(stmt_id) < 0) {
+                    self.defer_locals.push(((u64)stmt_id << 32) | (u64)self.locals.len());
+                }
             }
             return;
         }
@@ -1894,8 +2045,10 @@ impl ViewFlow {
         self.eval(state, stmt.inner1, &roots);
         u32 target = stmt.inner0;
         AstExpr target_expr = *self.pool.get_expr(target);
-        // Overwriting a whole local does not read the view it held.
-        if (target_expr.kind != ExprKind.Var || stmt.aux != 0) {
+        // Overwriting a whole local, or a field path of one, does not read
+        // the view it held.
+        if ((target_expr.kind != ExprKind.Var && self.field_holder(target) == VIEW_NO_SLOT)
+            || stmt.aux != 0) {
             self.eval_subscripts(state, target);
         }
         self.check_writable(state, target, target_expr.span, false);
@@ -1907,8 +2060,16 @@ impl ViewFlow {
         u32 holder = self.field_holder(target);
         if (holder != VIEW_NO_SLOT && stmt.aux == 0) {
             self.clear_holder(state, holder);
-            // `b.items = Vec.new()` gives `b.items` live storage again.
-            self.revive_tree(state, holder);
+            // `b.items = Vec.new()` gives `b.items` live storage again. A
+            // non-Copy owner's old value is dropped by the assignment, so
+            // its views end even when it was live.
+            u32 holder_type = self.slots.get((i64)holder).type_id;
+            if (holder_type != TYPE_UNKNOWN
+                && !typecheck_type_is_copy(self.root, self.types, holder_type)) {
+                self.revive_tree_from(state, holder, true);
+            } else {
+                self.revive_tree(state, holder);
+            }
         }
         if (self.carries(target_expr.inferred_type)) {
             if (holder != VIEW_NO_SLOT) {

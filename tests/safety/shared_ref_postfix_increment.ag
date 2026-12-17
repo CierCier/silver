@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// `a[0]++` stores through its operand like an assignment does.
+void bump(&i64[1] a) { a[0]++; }
+
+i32 main() { return 0; }
