@@ -1038,6 +1038,12 @@ impl ViewFlow {
             if (slot != VIEW_NO_SLOT) { self.holder_roots(state, slot, out); }
             return;
         }
+        // A field of a local holds only its own views and those stored into
+        // the local whole, not its sibling fields'.
+        if (expr.kind == ExprKind.Field && self.field_holder(id) != VIEW_NO_SLOT) {
+            self.field_read_roots(state, self.field_holder(id), out);
+            return;
+        }
         if (expr.kind == ExprKind.Field || expr.kind == ExprKind.Index
             || expr.kind == ExprKind.Move || expr.kind == ExprKind.Cast) {
             self.value_roots(state, expr.inner0, out);
