@@ -30,7 +30,7 @@ i32 main() {
         return 1;
     }
     filled = { { 2, 2, 2 }, row };
-    if (filled[0][0] != 2 || filled[0][2] != 2
+    if (filled[0][0] != 2 || filled[0][1] != 2 || filled[0][2] != 2
         || filled[1][0] != 7 || filled[1][1] != 8 || filled[1][2] != 9) {
         return 2;
     }
