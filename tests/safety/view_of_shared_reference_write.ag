@@ -1,15 +1,12 @@
 // safety: compile-fail
 // error: cannot write through a shared reference or a view of one
 //
-// A Slice view taken through a shared reference is read-only, whether it is
-// stored first, written as a temporary (`v.as_slice()[0]`, `a[:][0]`) or
-// changed by a `&mut self` call.
+// A Slice view taken through a shared reference is read-only once stored.
+// The view_of_shared_reference_* cases pin a temporary view, a slice of a
+// referenced array and a `&mut self` call.
 import std.slice;
 import std.mem.vec;
 
 void clear(&Vec<i64> v) { Slice<i64> s = v.as_slice(); s[0] = 0; }
-void clear_temporary(&Vec<i64> v) { v.as_slice()[0] = 0; }
-void zero(&i64[3] a) { a[:][0] = 0; }
-void turn(&i64[3] a) { a[:].reverse(); }
 
 i32 main() { return 0; }

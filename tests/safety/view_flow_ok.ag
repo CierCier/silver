@@ -1,4 +1,4 @@
-// safety: compile-pass
+// safety: run-pass
 //
 // Near misses the view checks must accept: a view used before its owner is
 // dropped, views of parameters returned, a field replaced with a view that

@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: cannot write through a shared reference or a view of one
+//
+// A temporary view a method returns through a shared reference is
+// read-only too.
+import std.slice;
+import std.mem.vec;
+
+void clear(&Vec<i64> v) { v.as_slice()[0] = 0; }
+
+i32 main() { return 0; }

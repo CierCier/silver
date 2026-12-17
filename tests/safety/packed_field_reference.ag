@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot view packed field
+//
+// A reference to a packed struct's array field would read its possibly
+// unaligned elements with their natural alignment.
+#[packed]
+struct Packet { u8 tag; i64 values[2]; }
+
+i32 main() {
+    Packet p = Packet { .tag = 1 };
+    &i64[2] whole = &p.values;
+    return (i32)whole[0];
+}

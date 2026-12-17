@@ -1,4 +1,4 @@
-// safety: compile-pass
+// safety: run-pass
 //
 // The elements of a 2D array are arrays, so iterating it hands each row out
 // by value: through `Optional<i64[3]>` from the iterator, through a

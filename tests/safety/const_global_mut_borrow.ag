@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: cannot mutate const variable 'G' through a mutable borrow or a view
+//
+// A `&mut` borrow of a `const` global would let the callee change it.
+const i64 G[3] = { 1, 2, 3 };
+
+void set(&mut i64[3] a) { a[0] = 9; }
+
+i32 main() {
+    set(&mut G);
+    return (i32)G[0];
+}
