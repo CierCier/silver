@@ -216,7 +216,9 @@ A shared reference is read-only. Assigning through `&T`, or calling a
 `&mut self` method through it, is an error; borrow with `&mut` instead. A
 `const` local or global cannot be changed through a `&mut` borrow, a
 `&mut self` call, or a view of it. A raw pointer (`T*`, `*self`) is not
-checked.
+checked. A `Slice<T>` passed by value is not checked either: the callee
+can write the elements of a `const` array's view, because `Slice<T>` has
+no read-only form yet.
 
 ```silver
 void clear(&i64[3] a) { a[0] = 0; }   // error: `a` is a shared reference
