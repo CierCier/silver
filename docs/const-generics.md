@@ -546,8 +546,10 @@ bind `N` to different lengths.
 ### Array traits and slice methods
 
 [Stage0 method lookup](../bootstrap/stage0/agc/src/semantic/typeck.rs)
-checks for a direct array method before borrowing a slice. Homogeneous
-tuples still borrow a slice. Calling `a.as_slice()` through that fallback
+checks for a direct array method before borrowing a slice. An array method
+hides the slice method of the same name, as an inherent method does, so
+`a.iter()` reaches `Slice.iter()` only when no array impl defines `iter`.
+Homogeneous tuples still borrow a slice. Calling `a.as_slice()` through that fallback
 is distinct from satisfying an `AsSlice<T>` trait bound on the array itself.
 
 The following stage0 impl provides that bound. Shared std modules still
@@ -563,7 +565,7 @@ impl<T, const i64 N> AsSlice<T> for Array<T, N> {
 }
 ```
 
-Resolve applicable array methods first. Preserve the slice fallback for
+Resolve array methods first. Preserve the slice fallback for other
 methods such as `iter()` and leave homogeneous tuples unchanged. Keep
 iteration over an array borrowed so existing loops preserve the array.
 Algorithms that work at any length can still share one
@@ -744,3 +746,20 @@ deferred until its own implementation passes those checks.
   such as `f(a < 1, 2 > (b))`, parenthesize the comparisons separately.
   The current LLVM array lowering accepts up to `2^32 - 1` elements per
   dimension, subject to the target's byte-size limit.
+- Const arguments are lowered before type-only monomorphization. A
+  declaration with only type parameters cannot pass one of them to a const
+  template, as in `struct Wrap<T> { Block<T, 3> value; }`. Give it a const
+  parameter as well, or apply the template to concrete types.
+- Specializing a generic impl does not check its own type bounds. An
+  `impl<T{Gate}, const i64 N> Allowed for Array<T, N>` applies to every
+  element type, whether or not the element implements `Gate`.
+- `@size` knows primitives, pointers, references, fixed arrays and tuples of
+  them. The size of a struct or enum is fixed during code generation, so a
+  value argument that needs one is rejected rather than estimated.
+- A module interface carries the integer, `bool` and `char` values of its
+  public constants. A string, float or aggregate constant used as a const
+  argument needs the source of its module. Only public templates travel
+  with a module interface, so a public template that uses a private const
+  template fails to specialize once the source is removed.
+- An integer literal above `i128::MAX` is out of range in a value argument,
+  including for `u128`.
