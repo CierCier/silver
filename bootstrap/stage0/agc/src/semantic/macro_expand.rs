@@ -1630,6 +1630,29 @@ fn substitute_type(ty: &mut ast::Type, subst: &HashMap<String, ast::Type>) {
             }
             substitute_type(&mut fn_type.return_type, subst);
         }
+        // A bound such as `T data[N]` names a const parameter in a value.
+        ast::TypeKind::Value(value) => {
+            if let ExpressionKind::Identifier(id) = value.kind.as_ref()
+                && let Some(replacement) = subst.get(&id.name)
+            {
+                *ty = replacement.clone();
+                return;
+            }
+            crate::parser::visit::expression(value, &mut |node| {
+                let ExpressionKind::Identifier(id) = node.kind.as_ref() else {
+                    return;
+                };
+                match subst.get(&id.name).map(|r| r.kind.as_ref()) {
+                    Some(ast::TypeKind::Value(replacement)) => *node = (**replacement).clone(),
+                    Some(ast::TypeKind::Named(named))
+                        if named.path.len() == 1 && named.generics.is_none() =>
+                    {
+                        *node.kind = ExpressionKind::Identifier(named.path[0].clone())
+                    }
+                    _ => {}
+                }
+            });
+        }
         _ => {}
     }
 }

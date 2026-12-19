@@ -1421,6 +1421,29 @@ impl<'a> ParallelGraphExecutor<'a> {
             ));
         }
 
+        // The same frontend step as a root build, so a source dependency
+        // publishes the same const templates as an explicitly emitted module.
+        let pointer_size = if crate::codegen::abi::target_is_wasm(self.loader.target.as_deref()) {
+            4
+        } else {
+            8
+        };
+        let const_generics = crate::semantic::const_generics::lower(
+            &mut ast,
+            &import_lowering.module_artifacts,
+            pointer_size,
+            file_id,
+        )
+        .map_err(|error| {
+            self.report(&crate::diagnostics::render(
+                error.span,
+                &error.message,
+                crate::diagnostics::Severity::Error,
+            ));
+            format!("const generic lowering failed in {}", node.source_path.display())
+        })?;
+        crate::semantic::trait_defaults::materialize_trait_defaults(&mut ast);
+
         let mut symbol_table = crate::symbol_table::CompilerSymbolTable::new();
         symbol_table.record_program_symbols(&ast, crate::symbol_table::CompilerPhase::Parse);
         crate::driver::run_semantic_hooks(
@@ -1435,6 +1458,7 @@ impl<'a> ParallelGraphExecutor<'a> {
         );
         let mut checker = crate::semantic::typeck::TypeChecker::new()
             .with_imported_modules(&import_lowering.module_artifacts);
+        checker.const_obligations = const_generics.obligations;
         let (type_errors, monomorphs) = checker.check_program_with_table(&ast, &mut symbol_table);
         checker.lower_lambdas(&mut ast);
         if !type_errors.is_empty() {
@@ -1530,7 +1554,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             }
         }
 
-        let artifact = crate::module_artifact::ModuleArtifact::from_program(
+        let mut artifact = crate::module_artifact::ModuleArtifact::from_program(
             node.module_path.clone(),
             node.module_path.clone(),
             node.source_path.display().to_string(),
@@ -1546,6 +1570,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             module_native_libs,
         );
 
+        artifact.const_templates = const_generics.templates;
         let agm_bytes = artifact
             .to_bytes()
             .map_err(|e| format!("failed to encode .agm: {e}"))?;

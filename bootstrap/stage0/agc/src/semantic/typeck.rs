@@ -4950,7 +4950,9 @@ impl TypeChecker {
         chain: Option<&ChainExpectation>,
         span: Span,
     ) -> Type {
-        // Prefer an array impl. Other sequence methods borrow receiver[:].
+        // An array method hides a Slice method of the same name, as an
+        // inherent method does; other sequence calls borrow receiver[:].
+        // Codegen applies the same name rule.
         let direct = self.methods.contains_key(&(self.method_key(receiver_ty), method.name.clone()));
         let slice_view = receiver_ty.strip_refs().sequence_element().filter(|_| !direct).map(|element| Type::Slice {
             element: Box::new(element.clone()),

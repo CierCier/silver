@@ -25,8 +25,139 @@ fn assignment(op: &B) -> Option<B> {
         _ => return None,
     })
 }
+/// The root local a node may write: an assignment, increment, mutable
+/// borrow or method receiver.
+fn written(e: &Expression) -> Option<&str> {
+    root(match e.kind.as_ref() {
+        E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
+        E::Postfix { operand, .. }
+        | E::Unary {
+            operand,
+            operator: U::Increment | U::Decrement,
+        } => operand,
+        E::Reference {
+            is_mutable: true,
+            expression,
+        } => expression,
+        E::MethodCall { receiver, .. } => receiver,
+        _ => return None,
+    })
+}
+/// Every root local that code which runs later or repeatedly may write.
+fn writes<'a>(
+    blocks: impl IntoIterator<Item = &'a Block>,
+    exprs: impl IntoIterator<Item = &'a Expression>,
+) -> Set<String> {
+    let mut names = Set::default();
+    let mut note = |e: &mut Expression| {
+        if let Some(n) = written(e) {
+            names.insert(n.to_owned());
+        }
+    };
+    for b in blocks {
+        crate::parser::visit::expressions_in_block(&mut b.clone(), &mut note);
+    }
+    for e in exprs {
+        crate::parser::visit::expression(&mut e.clone(), &mut note);
+    }
+    names
+}
+fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a Identifier>) {
+    match &p.kind {
+        PatternKind::Identifier(id) | PatternKind::Move(id) => out.push(id),
+        PatternKind::Tuple(items) => items.iter().for_each(|x| pattern_names(x, out)),
+        PatternKind::Struct { fields, .. } => {
+            for f in fields {
+                match &f.pattern {
+                    Some(x) => pattern_names(x, out),
+                    None => out.push(&f.name),
+                }
+            }
+        }
+        PatternKind::Enum { data: Some(x), .. } => pattern_names(x, out),
+        _ => {}
+    }
+}
+
+/// The outer entry a binding hides, restored when its scope ends.
+type Saved = Vec<(
+    String,
+    Option<Option<Type>>,
+    Option<Value>,
+    bool,
+    Option<Span>,
+    bool,
+)>;
 
 impl Env {
+    fn save<'a>(&self, names: impl IntoIterator<Item = &'a Identifier>) -> Saved {
+        names
+            .into_iter()
+            .map(|id| {
+                let n = &id.name;
+                (
+                    n.clone(),
+                    self.locals.get(n).cloned(),
+                    self.values.get(n).cloned(),
+                    self.constants.contains(n),
+                    self.declarations.get(n).copied(),
+                    self.escaped.contains(n),
+                )
+            })
+            .collect()
+    }
+    fn restore(&mut self, saved: Saved) {
+        for (n, local, value, constant, declaration, escaped) in saved.into_iter().rev() {
+            if let Some(span) = declaration {
+                self.declarations.insert(n.clone(), span);
+            } else {
+                self.declarations.remove(&n);
+            }
+            if escaped {
+                self.escaped.insert(n.clone());
+            } else {
+                self.escaped.remove(&n);
+            }
+            if let Some(t) = local {
+                self.locals.insert(n.clone(), t);
+            } else {
+                self.locals.remove(&n);
+            }
+            if let Some(v) = value {
+                self.values.insert(n.clone(), v);
+            } else {
+                self.values.remove(&n);
+            }
+            if constant {
+                self.constants.insert(n);
+            } else {
+                self.constants.remove(&n);
+            }
+        }
+    }
+    /// Bind a local, hiding every fact about an outer entity of that name.
+    fn bind(&mut self, id: &Identifier, ty: Option<Type>, value: Option<Value>) {
+        let n = &id.name;
+        self.locals.insert(n.clone(), ty);
+        self.declarations.insert(n.clone(), id.span);
+        self.escaped.remove(n);
+        self.constants.remove(n);
+        if let Some(v) = value {
+            self.values.insert(n.clone(), v);
+        } else {
+            self.values.remove(n);
+        }
+    }
+    /// Drop facts about locals that other code may write, and about every
+    /// local reachable through an escaped address.
+    fn forget(&mut self, names: &Set<String>) {
+        self.invalidate_aliases();
+        for n in names {
+            if !self.constants.contains(n) {
+                self.values.remove(n);
+            }
+        }
+    }
     fn merge(&mut self, a: Self, b: Self) {
         if a.diverges {
             *self = b;
@@ -58,29 +189,6 @@ impl Env {
     fn invalidate_aliases(&mut self) {
         self.values.retain(|n, _| !self.escaped.contains(n));
     }
-    fn loop_writes(&mut self, e: &mut Expression) {
-        let place = match e.kind.as_ref() {
-            E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
-            E::Postfix { operand, .. }
-            | E::Unary {
-                operand,
-                operator: U::Increment | U::Decrement,
-            } => operand,
-            E::Reference {
-                is_mutable: true,
-                expression,
-            } => expression,
-            E::MethodCall { receiver, .. } => receiver,
-            _ => return,
-        };
-        if let Some(n) = root(place) {
-            self.values.remove(n);
-        }
-    }
-    fn enter_loop(&mut self, body: &Block) {
-        self.invalidate_aliases();
-        crate::parser::visit::expressions_in_block(&mut body.clone(), &mut |e| self.loop_writes(e));
-    }
 }
 
 impl Engine {
@@ -102,6 +210,8 @@ impl Engine {
                 continue;
             }
             let span = b.span;
+            // Generated storage is not a source binding the linter may report.
+            self.lowered.reads.insert((span.file, span.start));
             let pattern = Pattern {
                 kind: PatternKind::Identifier(Identifier {
                     name: name.clone(),
@@ -128,52 +238,33 @@ impl Engine {
 
     pub(super) fn block(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
         let mut restore = vec![];
+        let mut deferred = vec![];
         for st in &mut b.statements {
-            if let S::Let(l) = &st.kind
-                && let PatternKind::Identifier(id) = &l.pattern.kind
-            {
-                let n = &id.name;
-                restore.push((
-                    n.clone(),
-                    env.locals.get(n).cloned(),
-                    env.values.get(n).cloned(),
-                    env.constants.contains(n),
-                    env.declarations.get(n).copied(),
-                    env.escaped.contains(n),
-                ));
+            match &mut st.kind {
+                S::Let(l) => restore.extend(self.declare(l, env)?),
+                S::Defer(_) => {
+                    self.statement(st, env)?;
+                    deferred.push(st.clone());
+                }
+                _ => self.statement(st, env)?,
             }
-            self.statement(st, env)?;
         }
-        for (n, local, value, constant, declaration, escaped) in restore.into_iter().rev() {
-            if let Some(span) = declaration {
-                env.declarations.insert(n.clone(), span);
-            } else {
-                env.declarations.remove(&n);
-            }
-            if escaped {
-                env.escaped.insert(n.clone());
-            } else {
-                env.escaped.remove(&n);
-            }
-            if let Some(t) = local {
-                env.locals.insert(n.clone(), t);
-            } else {
-                env.locals.remove(&n);
-            }
-            if let Some(v) = value {
-                env.values.insert(n.clone(), v);
-            } else {
-                env.values.remove(&n);
-            }
-            if constant {
-                env.constants.insert(n);
-            }
+        env.restore(restore);
+        if !deferred.is_empty() {
+            // Deferred statements run at scope exit, after every use above.
+            let body = Block {
+                statements: deferred,
+                span: b.span,
+            };
+            env.forget(&writes([&body], []));
         }
         Ok(())
     }
     fn statement(&mut self, st: &mut Statement, env: &mut Env) -> Result<()> {
         match &mut st.kind {
-            S::Let(l) => self.declare(l, env)?,
+            S::Let(l) => {
+                self.declare(l, env)?;
+            }
             S::Block(b) => self.block(b, env)?,
             S::Expression(x) => {
                 self.expression(x, env)?;
@@ -189,11 +280,14 @@ impl Engine {
                 let mut later = env.clone();
                 later.values.retain(|n, _| later.constants.contains(n));
                 self.statement(st, &mut later)?;
+                env.escaped.extend(later.escaped);
             }
         }
         Ok(())
     }
-    fn declare(&mut self, l: &mut LetStatement, env: &mut Env) -> Result<()> {
+    /// Analyze the initializer before hiding outer entries, because it still
+    /// names them.
+    fn declare(&mut self, l: &mut LetStatement, env: &mut Env) -> Result<Saved> {
         if let Some(t) = &mut l.type_annotation {
             self.resolve(t, env)?
         }
@@ -202,8 +296,10 @@ impl Engine {
         } else {
             None
         };
+        let mut names = vec![];
+        pattern_names(&l.pattern, &mut names);
+        let saved = env.save(names.iter().copied());
         if let PatternKind::Identifier(id) = &l.pattern.kind {
-            let n = &id.name;
             let value = if l.is_volatile || l.is_static {
                 None
             } else {
@@ -216,20 +312,16 @@ impl Engine {
                 .clone()
                 .or(inferred)
                 .or_else(|| value.as_ref().map(|v| v.ty.clone()));
-            env.locals.insert(n.clone(), t);
-            env.declarations.insert(n.clone(), id.span);
-            env.escaped.remove(n);
-            env.constants.remove(n);
-            if let Some(v) = value {
-                env.values.insert(n.clone(), v);
-            } else {
-                env.values.remove(n);
-            }
+            env.bind(id, t, value);
             if l.is_volatile || l.is_static {
-                env.escaped.insert(n.clone());
+                env.escaped.insert(id.name.clone());
+            }
+        } else {
+            for id in names {
+                env.bind(id, None, None);
             }
         }
-        Ok(())
+        Ok(saved)
     }
     fn write(&mut self, left: &Expression, op: B, right: &Expression, env: &mut Env) -> Result<()> {
         let Some(name) = root(left) else {
@@ -488,13 +580,17 @@ impl Engine {
                 env.merge(env.clone(), other);
             }
             E::Block(b) => self.block(b, env)?,
+            // A loop keeps only facts that no repeated part can change. The
+            // condition's own writes hold on entry to the body; the body's
+            // writes are dropped again on exit, since a break can leave them.
             E::While { condition, body } => {
-                env.enter_loop(body);
-                crate::parser::visit::expression(&mut condition.clone(), &mut |x| {
-                    env.loop_writes(x)
-                });
+                let repeated = writes([&*body], [&**condition]);
+                env.forget(&repeated);
                 self.expression(condition, env)?;
-                self.block(body, &mut env.clone())?;
+                let mut inner = env.clone();
+                self.block(body, &mut inner)?;
+                env.escaped.extend(inner.escaped);
+                env.forget(&writes([&*body], []));
             }
             E::For {
                 init,
@@ -502,18 +598,21 @@ impl Engine {
                 increment,
                 body,
             } => {
-                env.enter_loop(body);
-                crate::parser::visit::expression(&mut increment.clone(), &mut |x| {
-                    env.loop_writes(x)
-                });
-                let mut scope = env.clone();
-                self.declare(init, &mut scope)?;
-                crate::parser::visit::expression(&mut increment.clone(), &mut |x| {
-                    scope.loop_writes(x)
-                });
-                self.expression(condition, &mut scope)?;
-                self.block(body, &mut scope)?;
-                self.expression(increment, &mut scope)?;
+                // The initializer runs once, and its outer effects persist.
+                let saved = self.declare(init, env)?;
+                env.forget(&writes([&*body], [&**condition, &**increment]));
+                self.expression(condition, env)?;
+                let mut inner = env.clone();
+                self.block(body, &mut inner)?;
+                env.escaped.extend(inner.escaped);
+                // The increment follows both fallthrough and continue.
+                let after_body = writes([&*body], [&**increment]);
+                let mut step = env.clone();
+                step.forget(&after_body);
+                self.expression(increment, &mut step)?;
+                env.escaped.extend(step.escaped);
+                env.forget(&after_body);
+                env.restore(saved);
             }
             E::ForIn {
                 binding,
@@ -522,11 +621,11 @@ impl Engine {
                 ..
             } => {
                 self.expression(iterable, env)?;
-                env.enter_loop(body);
+                env.forget(&writes([&*body], []));
                 let mut local = env.clone();
-                local.values.remove(&binding.name);
-                local.locals.insert(binding.name.clone(), None);
+                local.bind(binding, None, None);
                 self.block(body, &mut local)?;
+                env.escaped.extend(local.escaped);
             }
             E::Match { expression, arms } => {
                 self.expression(expression, env)?;
@@ -534,10 +633,17 @@ impl Engine {
                 let mut merged = None;
                 for arm in arms {
                     let mut branch = prior.clone();
+                    let mut names = vec![];
+                    pattern_names(&arm.pattern, &mut names);
+                    let saved = branch.save(names.iter().copied());
+                    for id in names {
+                        branch.bind(id, None, None);
+                    }
                     if let Some(g) = &mut arm.guard {
                         self.expression(g, &mut branch)?;
                     }
                     self.expression(&mut arm.body, &mut branch)?;
+                    branch.restore(saved);
                     if let Some(prev) = merged {
                         env.merge(prev, branch);
                         merged = Some(env.clone())
@@ -550,15 +656,21 @@ impl Engine {
                 }
             }
             E::Lambda { parameters, body } => {
+                // Any later call may run the body, so a captured local it
+                // writes behaves like a local whose address escaped.
+                for n in writes([&*body], []) {
+                    if env.locals.contains_key(&n) {
+                        env.values.remove(&n);
+                        env.escaped.insert(n);
+                    }
+                }
                 let mut scope = env.clone();
                 scope.values.retain(|n, _| scope.constants.contains(n));
                 for p in parameters {
                     if let Some(t) = &mut p.type_annotation {
                         self.resolve(t, &scope)?
                     }
-                    scope
-                        .locals
-                        .insert(p.name.name.clone(), p.type_annotation.clone());
+                    scope.bind(&p.name, p.type_annotation.clone(), None);
                 }
                 self.block(body, &mut scope)?;
             }

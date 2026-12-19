@@ -1306,6 +1306,11 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 }
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let self_type_name = self_ty.canonical_key();
+                // Codegen names an array owner by its hashed token.
+                let symbol_owner = match impl_item.self_type.kind.as_ref() {
+                    ast::TypeKind::Array(_) => crate::mangling::array_owner(&self_type_name),
+                    _ => self_type_name.clone(),
+                };
                 for member in &impl_item.items {
                     let ast::ImplItemKind::Function(func) = member else {
                         continue;
@@ -1345,7 +1350,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     let ret_opt = if ret == "()" { None } else { Some(ret.as_str()) };
                     let link_name = function_link_name(&func.attributes)
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| crate::mangling::method_symbol(&self_type_name, method_name, &params, ret_opt, func.is_variadic));
+                        .unwrap_or_else(|| crate::mangling::method_symbol(&symbol_owner, method_name, &params, ret_opt, func.is_variadic));
                     // Trait provenance for bound checks downstream: the
                     // owning trait's final segment (mirrors typeck's
                     // collect_trait_impls), or None for inherent methods.

@@ -76,6 +76,15 @@ fn copy_defaults(
     trait_item: &ast::TraitItem,
     implemented: &[(String, Type, bool)],
 ) {
+    // `Self` of `impl Len for i32[N]` has no resolved type until const
+    // lowering specializes the impl; the driver materializes it then.
+    if impl_item.generics.as_ref().is_some_and(|g| {
+        g.params
+            .iter()
+            .any(|p| matches!(p, ast::GenericParam::Const { .. }))
+    }) {
+        return;
+    }
     let mut mapping: HashMap<String, Type> = HashMap::default();
     mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
     let params = trait_item.generics.as_ref().map(|generics| {
@@ -123,9 +132,20 @@ fn copy_defaults(
         }
         copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params));
     }
-    impl_item
-        .items
-        .extend(copies.into_iter().map(|f| ast::ImplItemKind::Function(Box::new(f))));
+    // A specialized instance's copies are instances too, so two modules
+    // that specialize the same impl do not define one symbol twice.
+    let instance = impl_item.items.iter().any(|member| {
+        matches!(member, ast::ImplItemKind::Function(f) if f.attributes.iter().any(|a| {
+            a.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR
+        }))
+    });
+    impl_item.items.extend(copies.into_iter().map(|mut f| {
+        if instance {
+            f.attributes
+                .push(crate::semantic::monomorph::monomorph_instance_attr());
+        }
+        ast::ImplItemKind::Function(Box::new(f))
+    }));
 }
 
 /// The type parameters an impl declares, explicitly or implicitly.

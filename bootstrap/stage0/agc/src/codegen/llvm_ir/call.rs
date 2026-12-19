@@ -1089,8 +1089,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if prepared.is_none()
             && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
             && let Some(element) = Type::from_ast(&receiver_ty).strip_refs().sequence_element()
-            && !Self::owner_name_candidates_from_type(&receiver_ty).iter()
-                .any(|owner| self.method_overload_signatures.contains_key(&(owner.clone(), method.name.clone())))
+            && !Self::owner_name_candidates_from_type(&receiver_ty).iter().any(|owner| {
+                // An array method, local or imported, hides the Slice method
+                // of its name, as in type checking.
+                self.method_overload_signatures.contains_key(&(owner.clone(), method.name.clone()))
+                    || self.imported_function_links.contains_key(&format!("{owner}::{}", method.name))
+            })
         {
             let view = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Slice {
@@ -1340,7 +1344,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         receiver_value
                     }
                 } else {
-                    let value = self.emit_expression_value(receiver)?;
+                    // An array receiver passes by value, not as a decayed pointer.
+                    let value = self.emit_value_with_target(
+                        receiver,
+                        signature.as_ref().and_then(|s| s.params.first()),
+                    )?;
                     // By-value receiver of a Drop type: the callee's parameter
                     // destructor runs on function exit, so ownership transfers
                     // to the callee. Clear the caller's drop flag, otherwise

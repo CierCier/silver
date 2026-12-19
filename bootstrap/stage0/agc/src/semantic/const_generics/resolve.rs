@@ -10,6 +10,27 @@ pub(super) fn owner(t: &Type) -> String {
     }
 }
 
+/// Whether `t` names a type parameter that stage0 has not bound yet.
+fn names_open(t: &Type, env: &Env) -> bool {
+    match t.kind.as_ref() {
+        K::Named(n) if n.path.len() == 1 && n.generics.is_none() => {
+            env.open.contains(&n.path[0].name) && !env.types.contains_key(&n.path[0].name)
+        }
+        K::Named(n) => n.generics.iter().flatten().any(|x| names_open(x, env)),
+        K::Generic(g) => g.args.iter().any(|x| names_open(x, env)),
+        K::Pointer(p) => names_open(&p.inner, env),
+        K::Reference(r) => names_open(&r.inner, env),
+        K::Array(a) => names_open(&a.element_type, env),
+        K::Slice(a) => names_open(&a.element_type, env),
+        K::Optional(a) => names_open(a, env),
+        K::Tuple(ts) => ts.iter().any(|x| names_open(x, env)),
+        K::Function(f) => {
+            f.parameters.iter().any(|x| names_open(x, env)) || names_open(&f.return_type, env)
+        }
+        K::Primitive(_) | K::Value(_) => false,
+    }
+}
+
 fn parameter(p: &G) -> &str {
     match p {
         G::Type(t) => &t.name.name,
@@ -63,6 +84,14 @@ fn value_expr(t: &Type) -> Result<Expression> {
         K::Named(_) if bare(t) == Some("_") => return fail(s, msg::HOLE),
         K::Named(n) if bare(t).is_some() => E::Identifier(n.path[0].clone()),
         K::Tuple(items) => E::Tuple(items.iter().map(value_expr).collect::<Result<_>>()?),
+        // `tile_width()` and `extent<3>(N)` parse as function types.
+        K::Function(f) if matches!(*f.return_type.kind, K::Named(_)) => E::Call {
+            function: Box::new(match bare(&f.return_type) {
+                Some(_) => value_expr(&f.return_type)?,
+                None => expr(E::TypeName(*f.return_type.clone()), s),
+            }),
+            arguments: f.parameters.iter().map(value_expr).collect::<Result<_>>()?,
+        },
         K::Array(a) => E::Index {
             object: Box::new(value_expr(&a.element_type)?),
             index: Box::new(expr(E::Literal(Literal::Integer(a.size.into())), s)),
@@ -81,21 +110,67 @@ fn value_expr(t: &Type) -> Result<Expression> {
     Ok(expr(e, s))
 }
 
+/// The spelling-independent shape of a dependent bound such as `N * 2`, with
+/// each generic parameter named by its position.
+fn shape(e: &Expression, ps: &[G]) -> Option<String> {
+    Some(match e.kind.as_ref() {
+        E::Identifier(id) => match ps.iter().position(|p| parameter(p) == id.name) {
+            Some(i) => format!("$arg{i}"),
+            None => id.name.clone(),
+        },
+        E::Literal(v) => format!("{v:?}"),
+        E::Binary {
+            left,
+            operator,
+            right,
+        } => format!("({} {operator:?} {})", shape(left, ps)?, shape(right, ps)?),
+        E::Unary { operator, operand } => format!("({operator:?} {})", shape(operand, ps)?),
+        E::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => format!(
+            "({} ? {} : {})",
+            shape(condition, ps)?,
+            shape(then_expr, ps)?,
+            shape(else_expr, ps)?
+        ),
+        E::Call {
+            function,
+            arguments,
+        } => format!(
+            "{}({})",
+            shape(function, ps)?,
+            arguments
+                .iter()
+                .map(|a| shape(a, ps))
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        ),
+        E::FieldAccess { object, field } => format!("{}.{}", shape(object, ps)?, field.name),
+        _ => return None,
+    })
+}
+
 pub(super) fn signature(f: &FunctionItem) -> Vec<String> {
     // A declarator bound such as T[N] carries an expression, while Array<T,N>
     // keeps a bare name. Compare both in the same argument namespace.
-    fn normalize(t: &mut Type) {
+    fn normalize(t: &mut Type, ps: &[G]) {
         match t.kind.as_mut() {
-            K::Reference(r) => normalize(&mut r.inner),
+            K::Reference(r) => normalize(&mut r.inner, ps),
             K::Named(n) => {
                 for x in n.generics.iter_mut().flatten() {
-                    normalize(x)
+                    normalize(x, ps)
                 }
             }
             K::Value(e) => match e.kind.as_ref() {
                 E::Identifier(id) => *t = named(&id.name, t.span),
                 E::Literal(v) => *t = named(&format!("$literal{v:?}"), t.span),
-                _ => {}
+                _ => {
+                    if let Some(k) = shape(e, ps) {
+                        *t = named(&format!("$expr{k}"), t.span)
+                    }
+                }
             },
             _ => {}
         }
@@ -114,11 +189,18 @@ pub(super) fn signature(f: &FunctionItem) -> Vec<String> {
         .iter()
         .map(|a| {
             let mut t = a.param_type.clone();
-            normalize(&mut t);
+            normalize(&mut t, &ps);
             Resolved::from_ast(&t).substitute(&subst).canonical_key()
         })
         .collect()
 }
+pub(super) struct Mark {
+    obligations: usize,
+    pending: usize,
+    applications: Map<String, Application>,
+    emitted: Set<String>,
+}
+
 impl Engine {
     pub(super) fn application_pattern(&self, t: &Type) -> bool {
         let K::Named(n) = t.kind.as_ref() else {
@@ -252,6 +334,9 @@ impl Engine {
                 let name = n.path[0].name.clone();
                 let ps = self.shapes[&name].clone();
                 let args = n.generics.as_deref().unwrap_or_default();
+                if args.iter().any(|a| names_open(a, env)) {
+                    return fail(s, msg::OUTER);
+                }
                 if ps.len() != args.len() {
                     return fail(s, msg::arity(&name, ps.len(), args.len()));
                 }
@@ -305,7 +390,20 @@ impl Engine {
                             _ => unreachable!(),
                         }
                         item.visibility = Visibility::Private;
-                        self.pending.push((item, scope));
+                        // Publish concrete fields now: a later call in the
+                        // same body can infer from `&a.data`.
+                        let fields = match &item.kind {
+                            ItemKind::Struct(d) => Some(d.fields.clone()),
+                            _ => None,
+                        };
+                        let instance = bare(t).unwrap_or_default().to_owned();
+                        self.pending.push((item, scope.clone()));
+                        if let Some(mut fields) = fields {
+                            for f in &mut fields {
+                                self.resolve(&mut f.field_type, &scope)?;
+                            }
+                            self.fields.insert(instance, fields);
+                        }
                         self.impls_for(t)?;
                     }
                 }
@@ -484,6 +582,23 @@ impl Engine {
         Ok(())
     }
 
+    /// Specialization state a rejected candidate must not leave behind.
+    fn mark(&self) -> Mark {
+        Mark {
+            obligations: self.lowered.obligations.len(),
+            pending: self.pending.len(),
+            applications: self.applications.clone(),
+            emitted: self.emitted.clone(),
+        }
+    }
+    fn rollback(&mut self, mark: Mark) {
+        self.lowered.obligations.truncate(mark.obligations);
+        self.pending.truncate(mark.pending);
+        self.applications = mark.applications;
+        self.emitted = mark.emitted;
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn candidate(
         &mut self,
         f: &mut FunctionItem,
@@ -491,10 +606,10 @@ impl Engine {
         explicit: &[Type],
         actual: &[(Option<Type>, Span)],
         caller: &Env,
+        mut env: Env,
         s: Span,
     ) -> Result<(Env, Vec<String>)> {
         let ps = params(&f.generics);
-        let mut env = Env::default();
         if f.parameters.len() != actual.len() {
             return fail(s, msg::ARG_COUNT);
         }
@@ -601,16 +716,35 @@ impl Engine {
                 args.push((Some(ty), t.span));
             }
             args.extend_from_slice(actual);
-            match self.candidate(&mut f, 0, &[], &args, env, name.span) {
+            // The receiver binds the impl's parameters, also for a static call.
+            let mut seed = Env::default();
+            let _ = self.infer(
+                &d.self_type,
+                receiver,
+                &params(&d.generics),
+                &mut seed,
+                t.span,
+            );
+            let mark = self.mark();
+            match self.candidate(&mut f, 0, &[], &args, env, seed, name.span) {
                 Ok((mut scope, keys)) => {
                     if selected.is_some() {
                         return fail(name.span, messages::ambiguous_overload(&name.name, &[]));
                     }
                     self.require_bounds(&f.generics, &scope, name.span);
+                    // Overloads of one owner can infer the same keys.
+                    let signature = f
+                        .parameters
+                        .iter()
+                        .map(|a| key(&a.param_type))
+                        .collect::<Vec<_>>();
                     let symbol = format!(
                         "{}__const_{}",
                         name.name,
-                        crate::mangling::signature_hash(&format!("{}:{keys:?}", key(receiver)))
+                        crate::mangling::signature_hash(&format!(
+                            "{}:{keys:?}:{signature:?}",
+                            key(receiver)
+                        ))
                     );
                     m.name.name = symbol.clone();
                     m.parameters = f.parameters;
@@ -624,7 +758,10 @@ impl Engine {
                     scope.types.insert("Self".into(), receiver.clone());
                     selected = Some((symbol, item, scope, f.return_type));
                 }
-                Err(err) => last = Some(err),
+                Err(err) => {
+                    self.rollback(mark);
+                    last = Some(err)
+                }
             }
         }
         let Some((symbol, item, mut scope, ret)) = selected else {
@@ -646,6 +783,8 @@ impl Engine {
         env: &Env,
     ) -> Result<Option<Type>> {
         let (name, explicit) = match func.kind.as_ref() {
+            // A local binding hides every global function of its name.
+            E::Identifier(id) if env.locals.contains_key(&id.name) => return Ok(None),
             E::Identifier(id) => (id.name.clone(), vec![]),
             E::TypeName(t) => match t.kind.as_ref() {
                 K::Named(n) if n.path.len() == 1 => (
@@ -672,17 +811,25 @@ impl Engine {
             let ItemKind::Function(f) = &mut item.kind else {
                 unreachable!()
             };
-            match self.candidate(f, count, &explicit, actual, env, func.span) {
+            let mark = self.mark();
+            match self.candidate(f, count, &explicit, actual, env, Env::default(), func.span) {
                 Ok((scope, keys)) => {
                     if selected.is_some() {
                         return fail(func.span, messages::ambiguous_overload(&name, &[]));
                     }
                     selected = Some((item, scope, keys));
                 }
-                Err(e) => last = Some(e),
+                Err(e) => {
+                    self.rollback(mark);
+                    last = Some(e)
+                }
             }
         }
         let Some((mut item, mut scope, keys)) = selected else {
+            // An ordinary overload of the name may still accept the call.
+            if explicit.is_empty() && self.ordinary_functions.contains(&name) {
+                return Ok(None);
+            }
             return Err(last.unwrap());
         };
         let ItemKind::Function(f) = &mut item.kind else {

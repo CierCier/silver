@@ -469,16 +469,22 @@ impl PRT_Parser {
         }
 
         // `Name<...> ident` and `Name[N] ident`: an expression statement never
-        // puts an identifier right after `>` or an index.
-        if matches!(
-            tokens.get(index + 1).map(|next| &next.kind),
-            Some(Token::Less | Token::LeftBracket)
-        ) && let Some((_, after_type)) = self.parse_type_prefix(tokens, index, tokens.len())
+        // puts an identifier right after `>`. After an index it can, as the
+        // right operand of `a[i] * f()`, so a declarator must end there.
+        let opener = tokens.get(index + 1).map(|next| &next.kind);
+        if matches!(opener, Some(Token::Less | Token::LeftBracket))
+            && let Some((_, after_type)) = self.parse_type_prefix(tokens, index, tokens.len())
         {
-            return matches!(
-                tokens.get(after_type).map(|next| &next.kind),
-                Some(Token::Identifier(_))
-            );
+            let declarator_ends = matches!(opener, Some(Token::Less))
+                || matches!(
+                    tokens.get(after_type + 1).map(|next| &next.kind),
+                    Some(Token::Assign | Token::Semicolon | Token::Comma | Token::LeftBracket)
+                );
+            return declarator_ends
+                && matches!(
+                    tokens.get(after_type).map(|next| &next.kind),
+                    Some(Token::Identifier(_))
+                );
         }
 
         if let Some(Token::Identifier(_)) = tokens.get(index + 1).map(|next| &next.kind) {
@@ -1287,8 +1293,26 @@ impl PRT_Parser {
         if !Self::token_matches(&open, &tokens[start].kind) {
             return None;
         }
+        // A grouped comparison or shift inside a generic list, as in
+        // `<const i32[(8 >> 1)] A>`, does not open or close the list.
+        let angles = matches!(open, Token::Less);
+        let mut group = 0usize;
         let mut depth = 0usize;
         for (idx, token) in tokens.iter().enumerate().take(end).skip(start) {
+            if angles {
+                match token.kind {
+                    Token::LeftParen | Token::LeftBracket | Token::LeftBrace => {
+                        group += 1;
+                        continue;
+                    }
+                    Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                        group = group.checked_sub(1)?;
+                        continue;
+                    }
+                    _ if group > 0 => continue,
+                    _ => {}
+                }
+            }
             if Self::token_matches(&open, &token.kind) {
                 depth += 1;
             } else if Self::token_matches(&close, &token.kind) {
@@ -6095,6 +6119,8 @@ impl PRT_Parser {
         let mut items = Vec::new();
 
         while !Self::at_eof(tokens, position) {
+            // A lookahead error from an item that parsed belongs to no failure.
+            self.type_error.replace(None);
             let (attributes, item_start) =
                 self.parse_attributes_prefix(tokens, position, tokens.len())?;
             let (visibility, item_start) =

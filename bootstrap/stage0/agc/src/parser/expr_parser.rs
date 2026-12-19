@@ -555,7 +555,7 @@ fn parse_named_type_expr_prefix(
         && args
             .iter()
             .any(|arg| matches!(arg.kind.as_ref(), ast::TypeKind::Value(_)))
-        && !value_args_read_as_generic(args, tokens.get(next).filter(|_| next < end))
+        && !value_args_read_as_generic(&tokens[start..next], tokens.get(next).filter(|_| next < end))
     {
         return None;
     }
@@ -563,25 +563,21 @@ fn parse_named_type_expr_prefix(
 }
 
 /// In an expression, `a < b && c > (d)` must stay a comparison. A list with a
-/// value argument reads as generic arguments only when no value argument has
-/// a top-level `&&` or `||` and the next token can follow a generic name.
+/// value argument reads as generic arguments only when it has no ungrouped
+/// `&&` or `||` and the next token can follow a generic name.
 /// Parenthesize such a value: `flag<(a && b)>()`.
-fn value_args_read_as_generic(args: &[ast::Type], next: Option<&LexToken>) -> bool {
-    let logical = args.iter().any(|arg| {
-        let ast::TypeKind::Value(value) = arg.kind.as_ref() else {
-            return false;
-        };
-        let top = match value.kind.as_ref() {
-            ast::ExpressionKind::Ternary { condition, .. } => condition,
-            _ => value,
-        };
-        matches!(
-            top.kind.as_ref(),
-            ast::ExpressionKind::Binary {
-                operator: ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr,
-                ..
+fn value_args_read_as_generic(list: &[LexToken], next: Option<&LexToken>) -> bool {
+    let mut group = 0usize;
+    let logical = list.iter().any(|token| {
+        match token.kind {
+            Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
+            Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                group = group.saturating_sub(1)
             }
-        )
+            Token::And | Token::Or => return group == 0,
+            _ => {}
+        }
+        false
     });
     let follows = match next {
         None => true,
@@ -683,24 +679,15 @@ fn parse_generic_arg(
     end: usize,
     parse_type: TypeParser<'_>,
 ) -> Option<ast::Type> {
+    // `tile_width()` also reads as a function type returning `tile_width`.
+    // It stays a type until the parameter it binds says which one it is.
     if let Some((ty, next)) = parse_type(tokens, start, end)
         && next == end
-        && !is_call_shaped(&ty)
     {
         return Some(ty);
     }
     let value = parse_value_expression(tokens, start, end)?;
     Some(value_type(value))
-}
-
-/// `name(...)` and `name<3>(...)` also read as function types returning
-/// `name`. In a generic slot they are calls, as in `Block<f64, tile_width()>`;
-/// a primitive return such as `void(i32)` stays a function type.
-fn is_call_shaped(ty: &ast::Type) -> bool {
-    let ast::TypeKind::Function(function) = ty.kind.as_ref() else {
-        return false;
-    };
-    matches!(function.return_type.kind.as_ref(), ast::TypeKind::Named(_))
 }
 
 fn value_type(value: ast::Expression) -> ast::Type {

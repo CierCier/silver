@@ -1343,6 +1343,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.imported_function_links
                             .insert(export.name.clone(), llvm_name.clone());
+                        // Method lookup names an array owner by its hashed token.
+                        if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && owner.starts_with("Array<")
+                        {
+                            self.imported_function_links.insert(
+                                format!("{}::{method}", crate::mangling::array_owner(owner)),
+                                llvm_name.clone(),
+                            );
+                        }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {
                             crate::module_artifact::ModuleAbi::C => ast::ExternLinkage::C,

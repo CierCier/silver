@@ -84,6 +84,9 @@ struct Env {
     declarations: Map<String, Span>,
     constants: Set<String>,
     escaped: Set<String>,
+    /// Type parameters of an ordinary generic declaration. Stage0 lowers
+    /// const arguments before type-only monomorphization binds them.
+    open: Set<String>,
     diverges: bool,
     expansion: u32,
 }
@@ -134,6 +137,9 @@ struct Engine {
     context: TypeContext,
     max_size: usize,
     globals: Map<String, GlobalVariableItem>,
+    /// Completed values of immutable globals, so shared initializers are
+    /// evaluated once per lowering run.
+    global_values: std::cell::RefCell<Map<String, Value>>,
     pure: Map<String, Option<FunctionItem>>,
     function_types: Map<String, Option<Type>>,
     returns: Map<String, Option<Type>>,
@@ -142,6 +148,10 @@ struct Engine {
     shapes: Map<String, Vec<G>>,
     data: Map<String, Item>,
     functions: Map<String, Vec<Template>>,
+    /// Names of functions that need no specialization, so a call that no
+    /// template accepts is left to ordinary overload resolution.
+    ordinary_functions: Set<String>,
+    type_names: Set<String>,
     methods: Map<(String, String), Vec<Item>>,
     implementations: Vec<Item>,
     applications: Map<String, Application>,
@@ -181,6 +191,7 @@ impl Engine {
                 i64::MAX as usize
             },
             globals: Map::default(),
+            global_values: Default::default(),
             pure: Map::default(),
             function_types: Map::default(),
             returns: Map::default(),
@@ -189,6 +200,8 @@ impl Engine {
             shapes: Map::from_iter([("Array".into(), array)]),
             data: Map::default(),
             functions: Map::default(),
+            ordinary_functions: Set::default(),
+            type_names: Set::default(),
             methods: Map::default(),
             implementations: vec![],
             applications: Map::default(),
@@ -206,8 +219,30 @@ impl Engine {
                     .iter()
                     .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty())))
         {
+            // The mapping carries only types, so a bound such as
+            // `Accepts<i32[N]>` needs its values resolved here.
+            let mut g = g.clone();
+            let mut bounds = vec![];
+            for p in &mut g.params {
+                if let G::Type(t) = p {
+                    bounds.extend(t.bounds.iter_mut());
+                }
+            }
+            for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
+                if let WherePredicate::Type { bounds: b, .. } = w {
+                    bounds.extend(b.iter_mut());
+                }
+            }
+            for b in bounds {
+                for arg in b.trait_ref.generics.iter_mut().flatten() {
+                    let mut resolved = arg.clone();
+                    if self.resolve(&mut resolved, env).is_ok() {
+                        *arg = resolved;
+                    }
+                }
+            }
             self.lowered.obligations.push(Obligation {
-                generics: g.clone(),
+                generics: g,
                 mapping: env
                     .types
                     .iter()
@@ -287,6 +322,19 @@ impl Engine {
     }
 
     fn register(&mut self, mut item: Item, ordinary: &mut Vec<Item>) -> Result<bool> {
+        // Specialization removes the template before the analyzer's
+        // duplicate check can see it.
+        let declared = match &item.kind {
+            ItemKind::Struct(d) => Some((&d.name, has_const(&d.generics))),
+            ItemKind::Enum(d) => Some((&d.name, has_const(&d.generics))),
+            _ => None,
+        };
+        if let Some((name, template)) = declared
+            && !self.type_names.insert(name.name.clone())
+            && (template || self.data.contains_key(&name.name))
+        {
+            return fail(name.span, messages::duplicate_symbol(&name.name));
+        }
         let mut has_methods = false;
         if let ItemKind::Impl(d) = &mut item.kind
             && d.trait_ref.is_none()
@@ -337,6 +385,7 @@ impl Engine {
                 let explicit = params(&f.generics).len();
                 self.expand_parameters(&mut f.parameters, &mut f.generics)?;
                 if !has_const(&f.generics) && explicit == params(&f.generics).len() {
+                    self.ordinary_functions.insert(f.name.name.clone());
                     ordinary.push(item);
                     return Ok(false);
                 }
@@ -358,6 +407,21 @@ impl Engine {
         Ok(true)
     }
     fn lower_item(&mut self, item: &mut Item, mut env: Env) -> Result<()> {
+        let generics = match &item.kind {
+            ItemKind::Function(f) => f.generics.as_ref(),
+            ItemKind::Struct(d) => d.generics.as_ref(),
+            ItemKind::Enum(d) => d.generics.as_ref(),
+            ItemKind::Impl(d) => {
+                env.open.extend(d.implicit_type_params.iter().cloned());
+                d.generics.as_ref()
+            }
+            _ => None,
+        };
+        for p in generics.iter().flat_map(|g| &g.params) {
+            if let G::Type(t) = p {
+                env.open.insert(t.name.name.clone());
+            }
+        }
         match &mut item.kind {
             ItemKind::Function(f) => {
                 self.signature(&mut f.parameters, &mut f.return_type, &mut env)?;
@@ -379,15 +443,18 @@ impl Engine {
                 if let Some(x) = &mut g.initializer {
                     self.expression(x, &mut env)?;
                 }
+                self.global_values.borrow_mut().remove(&g.name.name);
                 self.globals.insert(g.name.name.clone(), g.clone());
             }
             ItemKind::Struct(d) => {
+                self.defaults(&mut d.generics, &env)?;
                 for field in &mut d.fields {
                     self.resolve(&mut field.field_type, &env)?;
                 }
                 self.fields.insert(d.name.name.clone(), d.fields.clone());
             }
             ItemKind::Enum(d) => {
+                self.defaults(&mut d.generics, &env)?;
                 for v in &mut d.variants {
                     match &mut v.data {
                         EnumVariantData::Unit => {}
@@ -417,6 +484,13 @@ impl Engine {
                 }
                 for it in &mut d.items {
                     let mut method = env.clone();
+                    if let ImplItemKind::Function(f) = it {
+                        for p in f.generics.iter().flat_map(|g| &g.params) {
+                            if let G::Type(t) = p {
+                                method.open.insert(t.name.name.clone());
+                            }
+                        }
+                    }
                     if !env.constants.is_empty() {
                         method.types.insert("Self".into(), d.self_type.clone());
                     }
@@ -441,7 +515,40 @@ impl Engine {
                 &mut env,
             )?,
             ItemKind::ExternVariable(v) => self.resolve(&mut v.var_type, &env)?,
+            ItemKind::ExternBlock(b) => {
+                for f in &mut b.functions {
+                    self.signature(
+                        &mut f.signature.parameters,
+                        &mut f.signature.return_type,
+                        &mut env.clone(),
+                    )?
+                }
+                for v in &mut b.variables {
+                    self.resolve(&mut v.var_type, &env)?
+                }
+            }
+            ItemKind::Trait(d) => {
+                for member in &mut d.items {
+                    // Default bodies are lowered where impls copy them.
+                    if let TraitItemKind::Function(f) = member {
+                        self.signature(&mut f.parameters, &mut f.return_type, &mut env.clone())?;
+                    }
+                }
+            }
             _ => {}
+        }
+        Ok(())
+    }
+    /// A default such as `T = i32[3]` must name the same type as the
+    /// explicit argument. One that names an earlier parameter keeps it.
+    fn defaults(&mut self, generics: &mut Option<Generics>, env: &Env) -> Result<()> {
+        for p in generics.iter_mut().flat_map(|g| &mut g.params) {
+            if let G::Type(TypeParam {
+                default: Some(t), ..
+            }) = p
+            {
+                self.resolve(t, env)?
+            }
         }
         Ok(())
     }

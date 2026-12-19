@@ -220,7 +220,8 @@ fn generic_slots_hold_types_and_values() {
             "Block<f64, {(wide ? 1024 : 512)}>",
         ),
         ("Block<u8, @size(f64)>", "Block<u8, {@size(f64)}>"),
-        ("Block<f64, tile_width()>", "Block<f64, {tile_width()}>"),
+        ("Block<f64, tile_width()>", "Block<f64, tile_width()>"),
+        ("Holder<Out(i32)>", "Holder<Out(i32)>"),
         ("Block<f64, tile(4, 2)>", "Block<f64, {tile(4, 2)}>"),
         ("Block<f64, true>", "Block<f64, {true}>"),
         ("Block<f64, -1>", "Block<f64, {(Minus 1)}>"),
@@ -241,7 +242,7 @@ fn generic_slots_hold_types_and_values() {
         ("Vec<T*>", "Vec<T*>"),
         ("Vec<const T*>", "Vec<T*>"),
         ("Vec<void(i32)*>", "Vec<void(i32)*>"),
-        ("Block<f64, extent<3>()>", "Block<f64, {extent<{3}>()}>"),
+        ("Block<f64, extent<3>()>", "Block<f64, extent<{3}>()>"),
     ] {
         assert_eq!(item_type(source), expected, "{source}");
     }

@@ -126,9 +126,55 @@ fn rejects_unknown_and_incompatible_arguments_at_the_use() {
             "i32 a[3]; i32 b[4]; return same(&a,&b);",
             "expected 3, found 4",
         ),
+        // Writes that run later, repeatedly or through another binding.
+        (
+            "i32 n=1; { defer { n=2; } } return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=0; for (i32 i=0; (n+=1)<3; i+=1) {} return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=1; { let f=() => { n=2; }; f(); } return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=3; while ((n=3) > 0) { n=4; break; } return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i64 t=0; for (i32 n=1; n<3; t+=1) { t+=extent<n>(); n+=1; } return t;",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=0; for (i32 i=0; i<3; i+=extent<n>()) { if (input==1) { n=1; continue; } n=2; } return 0;",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=3; { i32 n=set(&mut n); } return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=3; for (i32 i=set(&mut n); false; i+=1) {} return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        // A new binding hides the outer value.
+        (
+            "i32 n=1; { let [n, m] = [input, 3]; return extent<n>(); }",
+            msg::UNKNOWN,
+        ),
+        (
+            "let pick = () => input; return extent<pick()>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "return extent<340282366920938463463374607431768211455>();",
+            msg::RANGE,
+        ),
     ] {
         let source = format!(
-            "i64 extent<const i64 N>(){{return N;}} void change(&mut i32 n){{*n=2;}} i64 same<const i64 N>(&i32[N] a,&i32[N] b){{return N;}} i64 use_it(i32 input){{{body}}}"
+            "i64 extent<const i64 N>(){{return N;}} void change(&mut i32 n){{*n=2;}} i32 set(&mut i32 n){{*n=4;return 0;}} i64 pick(){{return 3;}} i64 same<const i64 N>(&i32[N] a,&i32[N] b){{return N;}} i64 use_it(i32 input){{{body}}}"
         );
         let err = lower_source(&source).unwrap_err();
         assert!(err.message.contains(message), "{body}: {}", err.message);
@@ -172,4 +218,167 @@ void run(){
     };
     assert_eq!(instances("scale__"), 3);
     assert_eq!(instances("label__"), 2);
+}
+
+#[test]
+fn explicit_scalar_casts_follow_ordinary_conversions() {
+    let p = lower_source(
+        r#"
+bool flag<const bool B>(){return B;}
+i64 extent<const i64 N>(){return N;}
+void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); }
+"#,
+    )
+    .unwrap();
+    let instances = |name: &str| {
+        p.items
+            .iter()
+            .filter(|i| matches!(&i.kind,ItemKind::Function(f) if f.name.name.starts_with(name)))
+            .count()
+    };
+    assert_eq!(instances("flag__"), 1);
+    assert_eq!(instances("extent__"), 2);
+}
+
+#[test]
+fn existing_type_and_expression_forms_still_parse() {
+    lower_source(
+        r#"
+struct Out { i32 v; }
+struct Holder<T> { T f; }
+i32 bump(){return 1;}
+bool flag<const bool B>(){return B;}
+bool run(){
+    Holder<Out(i32)> h;
+    i32 a[2];
+    i32 i = 0;
+    a[i] * bump();
+    return flag<(true && false)>();
+}
+"#,
+    )
+    .unwrap();
+}
+
+fn function_names(p: &Program, prefix: &str) -> Vec<String> {
+    let mut names = vec![];
+    for i in &p.items {
+        match &i.kind {
+            ItemKind::Function(f) if f.name.name.starts_with(prefix) => {
+                names.push(f.name.name.clone())
+            }
+            ItemKind::Impl(d) => {
+                for m in &d.items {
+                    if let ImplItemKind::Function(f) = m
+                        && f.name.name.starts_with(prefix)
+                    {
+                        names.push(f.name.name.clone())
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    names
+}
+
+#[test]
+fn overloads_keep_their_own_identity() {
+    // An ordinary overload still accepts a call that no template accepts.
+    let p = lower_source(
+        "i64 f(i32 x){return 1;} i64 f<const i64 N>(&i32[N] a){return N;} void run(){ i32 a[2]; f(1); f(&a); }",
+    )
+    .unwrap();
+    assert_eq!(function_names(&p, "f__").len(), 1);
+    // Distinct dependent bounds are distinct signatures; equal ones are not.
+    lower_source(
+        "i64 f<const i64 N>(&i32[N*2] a){return 1;} i64 f<const i64 N>(&i32[N*3] a){return 2;} void run(){ i32 a[6]; f<3>(&a); }",
+    )
+    .unwrap();
+    assert_eq!(
+        lower_source("i64 f<const i64 N>(&i32[N*2] a){return 1;} i64 f<const i64 M>(&i32[M * 2] a){return 2;}")
+            .unwrap_err()
+            .message,
+        msg::DUPLICATE
+    );
+    // Method overloads that infer the same value differ in their symbol.
+    let p = lower_source(
+        r#"
+struct S { i32 x; }
+impl S {
+    i64 m<const i64 N>(&self, &i32[N] a, &i32[1] b){return 1;}
+    i64 m<const i64 N>(&self, &i32[N] a, &i32[2] b){return 2;}
+}
+void run(){ S s = { .x = 1 }; i32 a[3]; i32 b[1]; i32 c[2]; s.m(&a, &b); s.m(&a, &c); }
+"#,
+    )
+    .unwrap();
+    let mut methods = function_names(&p, "m__const_");
+    methods.dedup();
+    assert_eq!(methods.len(), 2);
+    // A static call binds the impl's parameters from the receiver.
+    lower_source(
+        r#"
+impl<T, const i64 N> Array<T, N> {
+    i64 pair<const i64 M>(&Array<T, M> other){return N + M;}
+}
+void run(){ i32 b[5]; Array<i32, 3>.pair(&b); }
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn duplicate_templates_are_reported() {
+    for source in [
+        "struct B<const i64 N>{i32 x;} struct B<const i64 N>{i64 y;}",
+        "struct B{i32 x;} enum B<const i64 N>{ One; }",
+    ] {
+        assert!(
+            lower_source(source)
+                .unwrap_err()
+                .message
+                .contains("duplicate symbol 'B'")
+        );
+    }
+}
+
+#[test]
+fn every_signature_and_layout_sees_concrete_arrays() {
+    let p = lower_source(
+        r#"
+struct Block<T, const i64 N> { T data[N]; }
+struct Holder<T = Array<i32, 3>> { T data; }
+trait Read { i32 read(&self, &i32[2 * 2] a); }
+extern "C" { void take(&Array<i32, 4> a); }
+i64 extent<const i64 N>(){return N;}
+i64 count<const i64 N>(&i32[N] a){return N;}
+void run(){ Block<i32, 3> b; count(&b.data); extent<@size(Array<i32, 4>)>(); }
+"#,
+    )
+    .unwrap();
+    let mut seen = vec![];
+    for i in &p.items {
+        match &i.kind {
+            ItemKind::Struct(d) if d.name.name == "Holder" => {
+                let Some(G::Type(t)) = d.generics.as_ref().map(|g| &g.params[0]) else {
+                    panic!()
+                };
+                seen.push(key(t.default.as_ref().unwrap()));
+            }
+            ItemKind::Trait(d) => {
+                let TraitItemKind::Function(f) = &d.items[0] else {
+                    panic!()
+                };
+                seen.push(key(&f.parameters[1].param_type));
+            }
+            ItemKind::ExternBlock(b) => {
+                seen.push(key(&b.functions[0].signature.parameters[0].param_type))
+            }
+            _ => {}
+        }
+    }
+    seen.sort();
+    assert_eq!(seen, ["&Array<i32, 4>", "&Array<i32, 4>", "Array<i32, 3>"]);
+    assert_eq!(function_names(&p, "extent__").len(), 1);
 }

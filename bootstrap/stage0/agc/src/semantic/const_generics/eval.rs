@@ -137,7 +137,12 @@ impl Value {
             if !explicit && TypeChecker::scalar_conversion_loss(from, to) != Some(None) {
                 return fail(span, msg::CONVERSION);
             }
+            let integer =
+                ConstIntShape::primitive(target).filter(|_| !matches!(to, P::Bool | P::Char));
             self.data = match (&self.data, to) {
+                // An explicit conversion to bool tests for zero.
+                (Data::Scalar(L::Integer(n)), P::Bool) => Data::Scalar(L::Bool(*n != 0)),
+                (Data::Scalar(L::Float(n)), P::Bool) => Data::Scalar(L::Bool(*n != 0.0)),
                 (Data::Scalar(L::Integer(n)), P::F32 | P::F64 | P::F80) => {
                     Data::Scalar(L::Float(*n as f64))
                 }
@@ -147,8 +152,25 @@ impl Value {
                         .and_then(char::from_u32)
                         .ok_or_else(|| error(span, msg::CONVERSION))?,
                 )),
-                (Data::Scalar(L::Integer(n)), _) if ConstIntShape::primitive(target).is_some() => {
+                (Data::Scalar(L::Integer(n)), _) if integer.is_some() => {
                     Data::Scalar(L::Integer(*n))
+                }
+                (Data::Scalar(L::Bool(b)), _) if integer.is_some() => {
+                    Data::Scalar(L::Integer(i128::from(*b)))
+                }
+                (Data::Scalar(L::Char(c)), _) if integer.is_some() => {
+                    Data::Scalar(L::Integer(i128::from(u32::from(*c))))
+                }
+                (Data::Scalar(L::Float(n)), _) if let Some(shape) = integer => {
+                    // Truncate toward zero. A value outside the target has no
+                    // defined result, so reject it instead of wrapping.
+                    let t = n.trunc();
+                    let fits = t.is_finite() && t >= i128::MIN as f64 && t < i128::MAX as f64;
+                    let v = t as i128;
+                    if !fits || shape.wrap(v) != v || shape.unsigned && v < 0 {
+                        return fail(span, msg::RANGE);
+                    }
+                    Data::Scalar(L::Integer(v))
                 }
                 (Data::Scalar(L::Float(n)), P::F32 | P::F64 | P::F80) => Data::Scalar(L::Float(*n)),
                 _ => return fail(span, msg::CONVERSION),
@@ -301,6 +323,9 @@ impl Engine {
         }
         let sub = |e: &Expression, ty: Option<&Type>| self.evaluate(e, ty, env, depth + 1);
         let v = match e.kind.as_ref() {
+            // The lexer stores a magnitude above i128::MAX as its bit pattern,
+            // and the evaluator has no unsigned 128-bit representation for it.
+            E::Literal(L::Integer(n)) if *n < 0 => return fail(s, msg::RANGE),
             E::Literal(lit) => literal(lit, s, expected)?,
             E::Identifier(id) => match env.values.get(&id.name) {
                 Some(v) => v.clone(),
@@ -316,19 +341,28 @@ impl Engine {
                     }
                 }
                 None if !env.locals.contains_key(&id.name) => {
+                    if let Some(v) = self.global_values.borrow().get(&id.name) {
+                        return v.clone().convert(expected, false, s);
+                    }
                     let g = self
                         .globals
                         .get(&id.name)
                         .filter(|g| !g.is_mutable && !g.is_volatile)
                         .ok_or_else(|| error(s, msg::UNKNOWN))?;
-                    self.evaluate(
+                    // Only a completed value is cached; a cycle still reaches
+                    // the depth limit.
+                    let v = self.evaluate(
                         g.initializer
                             .as_ref()
                             .ok_or_else(|| error(s, msg::UNKNOWN))?,
                         Some(&g.var_type),
                         &Env::default(),
                         depth + 1,
-                    )?
+                    )?;
+                    self.global_values
+                        .borrow_mut()
+                        .insert(id.name.clone(), v.clone());
+                    v
                 }
                 None => return fail(s, msg::UNKNOWN),
             },
@@ -414,7 +448,9 @@ impl Engine {
                 binary(l, operator, r, s)?
             }
             E::Unary { operator, operand } => {
-                if let (U::Minus, E::Literal(L::Integer(n))) = (operator, operand.kind.as_ref()) {
+                if let (U::Minus, E::Literal(L::Integer(n))) = (operator, operand.kind.as_ref())
+                    && *n >= 0
+                {
                     return literal(
                         &L::Integer(n.checked_neg().ok_or_else(|| error(s, msg::RANGE))?),
                         s,
@@ -520,6 +556,7 @@ impl Engine {
                     },
                     _ => return fail(s, msg::UNSUPPORTED),
                 };
+                let t = self.concrete_arrays(&t, env, depth + 1)?;
                 Value::integer(
                     self.layout(&t).ok_or_else(|| error(s, msg::UNKNOWN))? as i128,
                     s,
@@ -532,6 +569,9 @@ impl Engine {
                 let E::Identifier(id) = function.kind.as_ref() else {
                     return fail(s, msg::UNSUPPORTED);
                 };
+                if env.locals.contains_key(&id.name) {
+                    return fail(s, msg::UNKNOWN);
+                }
                 let f = self
                     .pure
                     .get(&id.name)
@@ -582,6 +622,51 @@ impl Engine {
             _ => return fail(s, msg::UNSUPPORTED),
         };
         v.convert(expected, false, s)
+    }
+
+    /// `Array<i32, 4>` names the same type as `i32[4]` for layout queries.
+    fn concrete_arrays(&self, t: &Type, env: &Env, depth: usize) -> Result<Type> {
+        let s = t.span;
+        let mut out = t.clone();
+        match out.kind.as_mut() {
+            K::Named(n) if bare(t).is_none() && n.path.len() == 1 && n.path[0].name == "Array" => {
+                let Some([element, length]) = n.generics.as_deref() else {
+                    return fail(s, msg::LENGTH);
+                };
+                let length = match length.kind.as_ref() {
+                    K::Value(e) => self.evaluate(e, Some(&primitive(P::I64, s)), env, depth)?,
+                    _ => {
+                        let e = expr(
+                            E::Identifier(
+                                bare(length)
+                                    .map(|n| Identifier {
+                                        name: n.into(),
+                                        span: s,
+                                    })
+                                    .ok_or_else(|| error(s, msg::LENGTH))?,
+                            ),
+                            s,
+                        );
+                        self.evaluate(&e, Some(&primitive(P::I64, s)), env, depth)?
+                    }
+                };
+                let size = length
+                    .as_int()
+                    .and_then(|n| i64::try_from(n).ok())
+                    .filter(|n| *n >= 0)
+                    .ok_or_else(|| error(s, msg::LENGTH))?;
+                *out.kind = K::Array(Box::new(ArrayType {
+                    element_type: Box::new(self.concrete_arrays(element, env, depth + 1)?),
+                    size,
+                    span: s,
+                }));
+            }
+            K::Array(a) => {
+                *a.element_type = self.concrete_arrays(&a.element_type, env, depth + 1)?
+            }
+            _ => {}
+        }
+        Ok(out)
     }
 
     fn aggregate(

@@ -24,6 +24,7 @@ pub mod const_generics {
     pub const LAYOUT: &str = "array size exceeds the target layout limit";
     pub const IMPORT: &str = "invalid const generic declaration in module interface";
     pub const WRITE: &str = "cannot modify a const generic parameter";
+    pub const OUTER: &str = "a const template argument cannot name an outer type parameter in stage0; give this declaration a const parameter and pass it through";
     pub fn arity(name: &str, expected: usize, found: usize) -> String {
         format!("'{name}' expects {expected} generic arguments, found {found}")
     }

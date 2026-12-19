@@ -2166,6 +2166,8 @@ pub fn run(cli: Cli) {
                     eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
                     std::process::exit(2);
                 });
+                // Specialized impls of const templates take their defaults now.
+                semantic::trait_defaults::materialize_trait_defaults(&mut ast);
 
                 profiler::begin_phase("symbol_table");
                 let mut symbol_table = CompilerSymbolTable::new();

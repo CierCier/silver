@@ -182,6 +182,29 @@ i32 main() {
 }
 
 #[test]
+fn source_dependencies_publish_const_templates() {
+    let p = Project::new("const-source-dependency");
+    p.write(
+        "helper.ag",
+        "struct Block<T, const i64 N> { T data[N]; }\n\
+         i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }\n\
+         impl i32[3] { i64 tag(&self) { return 5; } }\n\
+         impl i32*[3] { i64 tag(&self) { return 6; } }\n",
+    );
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() {\n\
+             Block<i32, 3> a = { .data = { 1, 2, 3 } };\n\
+             i32 x = 0;\n\
+             i32* p[3] = { &x, &x, &x };\n\
+             return length(&a) == 3 && a.data.tag() == 5 && p.tag() == 6 ? 0 : 1;\n\
+         }\n",
+    );
+    p.warm(&[]);
+}
+
+#[test]
 fn const_array_specializations_execute_with_and_without_optimization() {
     let project = Project::new("const-arrays");
     project.write(
@@ -192,6 +215,10 @@ import std.slice;
 impl<T, const i64 N> AsSlice<T> for Array<T, N> {
     Slice<T> as_slice(&self) { return self[:]; }
 }
+
+// A by-value receiver, and owners whose sanitized names would collide.
+impl i32[3] { i64 first(self) { return (i64)self[0]; } i64 tag(&self) { return 1; } }
+impl i32*[3] { i64 tag(&self) { return 2; } }
 
 i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
 i64 count(&Array<i32> a) { return a.len(); }
@@ -212,6 +239,8 @@ i32 main() {
     if (before != 3 || extent<n>() != 6) { return 1; }
     if (dot(&a, &b) != 32 || dot(&b, &a) != 32) { return 2; }
     if (length(&a) != 3 || count(&grid[1]) != 3) { return 3; }
+    i32* p[3] = { &n, &n, &n };
+    if (b.first() != 4 || b.tag() != 1 || p.tag() != 2) { return 5; }
     return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
 }
 "#,
