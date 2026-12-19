@@ -460,6 +460,7 @@ impl Analyzer {
 
     fn check_type(&mut self, ty: &ast::Type) {
         match ty.kind.as_ref() {
+            ast::TypeKind::Value(e) => self.check_expression(e),
             ast::TypeKind::Named(named) => {
                 if named.path.len() == 1 {
                     let name = &named.path[0].name;
@@ -858,6 +859,7 @@ impl Analyzer {
 
     fn collect_implicit_type_params(&self, ty: &ast::Type, params: &mut HashSet<String>) {
         match ty.kind.as_ref() {
+            ast::TypeKind::Value(_) => {}
             ast::TypeKind::Named(named) => {
                 if named.path.len() == 1 {
                     let name = &named.path[0].name;

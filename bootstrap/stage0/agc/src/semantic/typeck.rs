@@ -175,6 +175,7 @@ pub struct TypeError {
 
 #[derive(Default)]
 pub struct TypeChecker {
+    pub(crate) const_obligations: Vec<super::const_generics::Obligation>,
     callback_abi: callback_abi::CallbackAbiState,
     lambdas: lambda::LambdaState,
     errors: Vec<TypeError>,
@@ -463,6 +464,10 @@ impl TypeChecker {
         self.collect_known_types(program, table);
         self.register_imported_types();
         self.collect_trait_impls(program);
+        for obligation in std::mem::take(&mut self.const_obligations) {
+            let bounds = self.collect_bounds(Some(&obligation.generics));
+            self.bounds_satisfied(&bounds, &obligation.mapping, obligation.span);
+        }
         self.collect_functions(program, table);
         self.collect_extern_variables(program, table);
         self.collect_global_variables(program, table);
@@ -976,7 +981,7 @@ impl TypeChecker {
                                 .iter()
                                 .filter_map(|param| match param {
                                     ast::GenericParam::Type(param) => Some(param.default.clone()),
-                                    ast::GenericParam::Lifetime(_) => None,
+                                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -1015,7 +1020,7 @@ impl TypeChecker {
                                 .iter()
                                 .filter_map(|param| match param {
                                     ast::GenericParam::Type(param) => Some(param.default.clone()),
-                                    ast::GenericParam::Lifetime(_) => None,
+                                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                                 })
                                 .collect::<Vec<_>>()
                         })
@@ -3211,7 +3216,11 @@ impl TypeChecker {
                 let object_ty = self.check_expr(object, None);
                 let index_ty = self.check_expr(index, None);
                 let object_ty_display = object_ty.to_string();
-                match &object_ty {
+                let indexed = match &object_ty {
+                    Type::Reference { inner, .. } if matches!(**inner, Type::Array { .. }) => inner.as_ref(),
+                    other => other,
+                };
+                match indexed {
                     Type::Slice { element } => {
                         if !is_integer(&index_ty) {
                             self.error(
@@ -4941,9 +4950,9 @@ impl TypeChecker {
         chain: Option<&ChainExpectation>,
         span: Span,
     ) -> Type {
-        // Arrays and homogeneous tuples have no methods of their own; they
-        // lend a `Slice` view, which codegen builds as `receiver[:]`.
-        let slice_view = receiver_ty.sequence_element().map(|element| Type::Slice {
+        // Prefer an array impl. Other sequence methods borrow receiver[:].
+        let direct = self.methods.contains_key(&(self.method_key(receiver_ty), method.name.clone()));
+        let slice_view = receiver_ty.strip_refs().sequence_element().filter(|_| !direct).map(|element| Type::Slice {
             element: Box::new(element.clone()),
         });
         let receiver_ty = slice_view.as_ref().unwrap_or(receiver_ty);
@@ -7051,6 +7060,9 @@ impl TypeChecker {
         }
 
         match (expected, found) {
+            (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
+                size == len && self.infer_type_params(element, other, type_params, mapping)
+            }
             (Type::Primitive(_), _) | (Type::Unit, _) => {
                 expected == found || Self::void_compatible(expected, found)
             }
@@ -8075,7 +8087,7 @@ impl TypeChecker {
     /// Classifies an implicit conversion between scalar primitives (#214).
     /// `None`: not a scalar pair. `Some(None)`: lossless, so it is implicit.
     /// `Some(Some(reason))`: the value can change, so it needs `as`.
-    fn scalar_conversion_loss(
+    pub(super) fn scalar_conversion_loss(
         from: &ast::PrimitiveType,
         to: &ast::PrimitiveType,
     ) -> Option<Option<&'static str>> {
@@ -9428,6 +9440,7 @@ impl TypeChecker {
     /// matches the order they appear in the source.
     fn collect_implicit_type_params_ordered(&self, ty: &ast::Type, params: &mut Vec<String>) {
         match ty.kind.as_ref() {
+            ast::TypeKind::Value(_) => {}
             ast::TypeKind::Named(named) => {
                 if named.path.len() == 1 {
                     let name = &named.path[0].name;

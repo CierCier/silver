@@ -84,7 +84,7 @@ fn copy_defaults(
             .iter()
             .filter_map(|param| match param {
                 ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) => None,
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
             })
             .collect::<Vec<_>>()
     });

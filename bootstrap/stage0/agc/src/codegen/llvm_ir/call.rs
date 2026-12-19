@@ -1085,11 +1085,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             return self.emit_task_started(receiver, span).map(Some);
         }
-        // An array or homogeneous tuple calls `Slice<T>` methods on its
-        // `receiver[:]` view, as type checking resolved them.
+        // A direct array method takes precedence over the borrowed slice view.
         if prepared.is_none()
             && let Some(receiver_ty) = self.resolve_receiver_type(receiver)
-            && let Some(element) = Type::from_ast(&receiver_ty).sequence_element()
+            && let Some(element) = Type::from_ast(&receiver_ty).strip_refs().sequence_element()
+            && !Self::owner_name_candidates_from_type(&receiver_ty).iter()
+                .any(|owner| self.method_overload_signatures.contains_key(&(owner.clone(), method.name.clone())))
         {
             let view = ast::Expression {
                 kind: Box::new(ast::ExpressionKind::Slice {

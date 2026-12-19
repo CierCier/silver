@@ -568,6 +568,7 @@ fn expand_macro_invocation(
             .map(|param| match param {
                 ast::GenericParam::Type(tp) => tp.name.name.clone(),
                 ast::GenericParam::Lifetime(lp) => lp.name.name.clone(),
+                ast::GenericParam::Const { name, .. } => name.name.clone(),
             })
             .collect();
 
@@ -1079,7 +1080,7 @@ fn apply_hygiene_and_subst_in_expr(
 // ----------------------------------------------------------------------------
 
 #[derive(Clone, Debug, PartialEq)]
-enum ConstVal {
+pub(super) enum ConstVal {
     Magnitude(u128),
     Negative(u128),
     Float(f64),
@@ -1090,7 +1091,7 @@ enum ConstVal {
 }
 
 impl ConstVal {
-    fn from_literal(lit: &Literal) -> Self {
+    pub(super) fn from_literal(lit: &Literal) -> Self {
         match lit {
             Literal::Integer(n) => ConstVal::Magnitude(*n as u128),
             Literal::Float(f) => ConstVal::Float(*f),
@@ -1232,7 +1233,7 @@ fn try_eval_const_expr(expr: &Expression, env: &HashMap<String, ConstVal>) -> Op
     }
 }
 
-fn eval_binary_op(left: &ConstVal, op: &BinaryOperator, right: &ConstVal) -> Option<ConstVal> {
+pub(super) fn eval_binary_op(left: &ConstVal, op: &BinaryOperator, right: &ConstVal) -> Option<ConstVal> {
     match (left, right) {
         (ConstVal::Float(l), ConstVal::Float(r)) => match op {
             BinaryOperator::Add => Some(ConstVal::Float(l + r)),
@@ -1646,6 +1647,7 @@ fn get_struct_field_type(
             let param_name = match param {
                 ast::GenericParam::Type(tp) => &tp.name.name,
                 ast::GenericParam::Lifetime(lp) => &lp.name.name,
+                ast::GenericParam::Const { name, .. } => &name.name,
             };
             if i < args.len() {
                 subst.insert(param_name.clone(), args[i].clone());
@@ -1671,6 +1673,7 @@ fn get_struct_field_type_by_name(
             let param_name = match param {
                 ast::GenericParam::Type(tp) => &tp.name.name,
                 ast::GenericParam::Lifetime(lp) => &lp.name.name,
+                ast::GenericParam::Const { name, .. } => &name.name,
             };
             if i < args.len() {
                 subst.insert(param_name.clone(), args[i].clone());

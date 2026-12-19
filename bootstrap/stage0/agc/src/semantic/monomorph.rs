@@ -329,7 +329,7 @@ fn collect_local_generic_defaults(program: &ast::Program) -> Vec<(String, Vec<Op
                         .iter()
                         .filter_map(|param| match param {
                             ast::GenericParam::Type(param) => Some(param.default.clone()),
-                            ast::GenericParam::Lifetime(_) => None,
+                            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                         })
                         .collect(),
                 )
@@ -1291,7 +1291,7 @@ fn collect_type_instantiations(
                     .flat_map(|generics| generics.params.iter())
                     .filter_map(|param| match param {
                         ast::GenericParam::Type(param) => Some(param.default.clone()),
-                        ast::GenericParam::Lifetime(_) => None,
+                        ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                     })
                     .collect(),
             )
@@ -1329,6 +1329,7 @@ fn collect_type_instantiations(
     }
 
     match normalized.kind.as_ref() {
+        ast::TypeKind::Value(_) => {}
         ast::TypeKind::Named(named) => {
             if let Some(generics) = &named.generics {
                 for arg in generics {
@@ -2489,7 +2490,7 @@ impl MethodBinding {
             .flat_map(|generics| &generics.params)
             .filter_map(|param| match param {
                 ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) => None,
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
             })
             .collect::<HashSet<_>>();
         let params = method
@@ -2976,6 +2977,7 @@ fn pop_type_params(scopes: &mut Vec<HashSet<String>>) {
 
 fn collect_implicit_type_params(ty: &ast::Type, params: &mut HashSet<String>) {
     match ty.kind.as_ref() {
+        ast::TypeKind::Value(_) => {}
         ast::TypeKind::Named(named) => {
             if let Some(generics) = &named.generics {
                 for arg in generics {

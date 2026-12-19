@@ -148,6 +148,88 @@ impl Drop for Project {
 }
 
 #[test]
+fn const_templates_survive_source_removal_and_cache_reuse() {
+    let p = Project::new("const-templates");
+    p.write("helper.ag", r#"
+struct Block<T, const i64 N> { T data[N]; }
+i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }
+i64 extent<const i64 N>() { return N; }
+f64 scale<const f64 Gain>(f64 x) { return x * Gain; }
+str label<const str Name>() { return Name; }
+i64 area<const [i64, i64] Shape>() {
+    let [w, h] = Shape;
+    return w * h;
+}
+"#);
+    let module = Command::new(&p.compiler)
+        .current_dir(&p.root)
+        .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
+        .output().unwrap();
+    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    let consumer = r#"
+import helper;
+i32 main() {
+    Block<i32, 3> a = { .data = { 1, 2, 3 } };
+    return length(&a) == 3 && extent<2 + 3>() == 5 && scale<0.5>(8.0) == 4.0
+        && area<[3, 4]>() == 12 && label<"hi">()[0] == 'h' ? 0 : 1;
+}
+"#;
+    p.write("main.ag", consumer);
+    p.warm(&[]);
+    p.write("main.ag", &consumer.replace("2 + 3", "2 + 4"));
+    p.assert_rebuilt_like_fresh(&[]);
+}
+
+#[test]
+fn const_array_specializations_execute_with_and_without_optimization() {
+    let project = Project::new("const-arrays");
+    project.write(
+        "main.ag",
+        r#"
+import std.slice;
+
+impl<T, const i64 N> AsSlice<T> for Array<T, N> {
+    Slice<T> as_slice(&self) { return self[:]; }
+}
+
+i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
+i64 count(&Array<i32> a) { return a.len(); }
+i64 extent<const i64 N>() { return N; }
+i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b) {
+    i64 sum = 0;
+    for (i64 i = 0; i < N; i += 1) { sum += (i64)a[i] * b[i]; }
+    return sum;
+}
+
+i32 main() {
+    i32 n = 3;
+    Array<i32, n> a = { 1, 2, 3 };
+    i32 b[3] = { 4, 5, 6 };
+    i32[2][3] grid = { { 1, 2, 3 }, { 4, 5, 6 } };
+    i64 before = extent<n>();
+    n *= 2;
+    if (before != 3 || extent<n>() != 6) { return 1; }
+    if (dot(&a, &b) != 32 || dot(&b, &a) != 32) { return 2; }
+    if (length(&a) != 3 || count(&grid[1]) != 3) { return 3; }
+    return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
+}
+"#,
+    );
+    for opt in ["-O0", "-O2"] {
+        let bin = project.path("arrays").with_extension(std::env::consts::EXE_EXTENSION);
+        let build = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-cache", opt, "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o").arg(&bin).output().unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let result = Command::new(&bin).status().unwrap();
+        assert!(result.success(), "{opt} returned {result}");
+    }
+}
+
+#[test]
 fn reused_build_replays_warnings_and_matches_fresh_output() {
     let project = Project::new("replay");
     let first = project.cached(&[]);

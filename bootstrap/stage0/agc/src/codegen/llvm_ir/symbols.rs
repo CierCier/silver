@@ -802,6 +802,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
         match ty.kind.as_ref() {
+            ast::TypeKind::Array(_) => Some(Self::sanitize_monomorph(&Type::from_ast(ty).canonical_key())),
             ast::TypeKind::Named(named) => Some(Self::monomorph_owner_name_from_named(named)),
             ast::TypeKind::Reference(reference) => Self::owner_name_from_type(&reference.inner),
             ast::TypeKind::Pointer(pointer) => Self::owner_name_from_type(&pointer.inner),
@@ -812,6 +813,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_candidates_from_type(ty: &ast::Type) -> Vec<String> {
         match ty.kind.as_ref() {
+            ast::TypeKind::Array(_) => Self::owner_name_from_type(ty).into_iter().collect(),
             ast::TypeKind::Named(named) => {
                 let mut out = Vec::new();
                 let monomorph = Self::monomorph_owner_name_from_named(named);

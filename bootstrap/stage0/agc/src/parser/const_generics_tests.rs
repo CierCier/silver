@@ -1,0 +1,511 @@
+//! Parser cases for const generics (docs/const-generics.md): declarations,
+//! type and value arguments, symbolic array bounds, and explicit calls.
+
+use super::prt_parser::PRT_Parser;
+use super::{ParseError, Parser, ast};
+use crate::lexer::{self, LexToken, Token};
+
+fn tokens(source: &str) -> Vec<LexToken> {
+    lexer::lex(source)
+        .expect("source should lex")
+        .into_iter()
+        .filter(|token| !matches!(token.kind, Token::Eof))
+        .collect()
+}
+
+fn program(source: &str) -> ast::Program {
+    let (program, errors) = Parser::new(tokens(source)).parse_program();
+    assert!(errors.is_empty(), "{source}: {errors:?}");
+    program
+}
+
+fn parse_error(source: &str) -> (String, String) {
+    let (_, errors) = Parser::new(tokens(source)).parse_program();
+    let Some(ParseError::InvalidSyntax { message, span }) = errors.into_iter().next() else {
+        panic!("{source}: expected a syntax error");
+    };
+    (message, source[span.start..span.end].to_string())
+}
+
+/// Parse a whole type with the item parser's type grammar.
+fn item_type(source: &str) -> String {
+    let tokens = tokens(source);
+    let (ty, next) = PRT_Parser::new(None)
+        .parse_type_prefix(&tokens, 0, tokens.len())
+        .unwrap_or_else(|| panic!("{source}: no type"));
+    assert_eq!(next, tokens.len(), "{source}: type stopped early");
+    render_type(&ty)
+}
+
+fn render_types(types: &[ast::Type]) -> String {
+    types.iter().map(render_type).collect::<Vec<_>>().join(", ")
+}
+
+fn render_exprs(exprs: &[ast::Expression]) -> String {
+    exprs.iter().map(render_expr).collect::<Vec<_>>().join(", ")
+}
+
+/// Compact spelling: a value slot is `{expr}`, a concrete array `array(T, n)`.
+fn render_type(ty: &ast::Type) -> String {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Primitive(primitive) => format!("{primitive:?}").to_lowercase(),
+        ast::TypeKind::Named(named) => {
+            let path = named
+                .path
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join("::");
+            match &named.generics {
+                Some(args) => format!("{path}<{}>", render_types(args)),
+                None => path,
+            }
+        }
+        ast::TypeKind::Value(value) => format!("{{{}}}", render_expr(value)),
+        ast::TypeKind::Array(array) => {
+            format!(
+                "array({}, {})",
+                render_type(&array.element_type),
+                array.size
+            )
+        }
+        ast::TypeKind::Reference(reference) => format!(
+            "&{}{}",
+            if reference.is_mutable { "mut " } else { "" },
+            render_type(&reference.inner)
+        ),
+        ast::TypeKind::Pointer(pointer) => format!("{}*", render_type(&pointer.inner)),
+        ast::TypeKind::Slice(slice) => format!("slice({})", render_type(&slice.element_type)),
+        ast::TypeKind::Tuple(items) => format!("[{}]", render_types(items)),
+        ast::TypeKind::Function(function) => format!(
+            "{}({})",
+            render_type(&function.return_type),
+            render_types(&function.parameters)
+        ),
+        other => format!("{other:?}"),
+    }
+}
+
+fn render_expr(expr: &ast::Expression) -> String {
+    use ast::ExpressionKind as E;
+    match expr.kind.as_ref() {
+        E::Literal(ast::Literal::Integer(value)) => value.to_string(),
+        E::Literal(ast::Literal::Bool(value)) => value.to_string(),
+        E::Identifier(identifier) => identifier.name.clone(),
+        E::TypeName(ty) => render_type(ty),
+        E::Binary {
+            left,
+            operator,
+            right,
+        } => {
+            let operator = match operator {
+                ast::BinaryOperator::Add => "+",
+                ast::BinaryOperator::Subtract => "-",
+                ast::BinaryOperator::Multiply => "*",
+                ast::BinaryOperator::Divide => "/",
+                ast::BinaryOperator::Less => "<",
+                ast::BinaryOperator::Greater => ">",
+                ast::BinaryOperator::RightShift => ">>",
+                ast::BinaryOperator::LogicalAnd => "&&",
+                ast::BinaryOperator::LogicalOr => "||",
+                ast::BinaryOperator::Assign => "=",
+                other => return format!("{other:?}"),
+            };
+            format!("({} {operator} {})", render_expr(left), render_expr(right))
+        }
+        E::Unary { operator, operand } => format!("({operator:?} {})", render_expr(operand)),
+        E::Call {
+            function,
+            arguments,
+        } => format!("{}({})", render_expr(function), render_exprs(arguments)),
+        E::MethodCall {
+            receiver,
+            method,
+            arguments,
+        } => format!(
+            "{}.{}({})",
+            render_expr(receiver),
+            method.name,
+            render_exprs(arguments)
+        ),
+        E::FieldAccess { object, field } => format!("{}.{}", render_expr(object), field.name),
+        E::Index { object, index } => format!("{}[{}]", render_expr(object), render_expr(index)),
+        E::Ternary {
+            condition,
+            then_expr,
+            else_expr,
+        } => format!(
+            "({} ? {} : {})",
+            render_expr(condition),
+            render_expr(then_expr),
+            render_expr(else_expr)
+        ),
+        E::Tuple(items) => format!("[{}]", render_exprs(items)),
+        E::MacroCall { name, args } => {
+            let args = args
+                .iter()
+                .map(|arg| match arg {
+                    ast::MacroArg::Type(ty) => render_type(ty),
+                    ast::MacroArg::Expression(expr) => render_expr(expr),
+                    other => format!("{other:?}"),
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("@{}({args})", name.name)
+        }
+        other => format!("{other:?}"),
+    }
+}
+
+fn function<'p>(program: &'p ast::Program, name: &str) -> &'p ast::FunctionItem {
+    program
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::Function(function) if function.name.name == name => Some(function),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("function {name} not parsed"))
+}
+
+/// The local types and expression values of a function body, in order.
+fn body(program: &ast::Program, name: &str) -> Vec<String> {
+    function(program, name)
+        .body
+        .statements
+        .iter()
+        .map(|statement| match &statement.kind {
+            ast::StatementKind::Let(local) => local
+                .type_annotation
+                .as_ref()
+                .map(render_type)
+                .unwrap_or_else(|| "<inferred>".to_string()),
+            ast::StatementKind::Expression(expr) => render_expr(expr),
+            ast::StatementKind::Return(Some(expr)) => render_expr(expr),
+            other => format!("{other:?}"),
+        })
+        .collect()
+}
+
+fn generic_params(generics: &Option<ast::Generics>) -> Vec<String> {
+    generics
+        .iter()
+        .flat_map(|generics| &generics.params)
+        .map(|param| match param {
+            ast::GenericParam::Type(param) => param.name.name.clone(),
+            ast::GenericParam::Lifetime(param) => format!("'{}", param.name.name),
+            ast::GenericParam::Const { name, ty } => {
+                format!("const {} {}", render_type(ty), name.name)
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn generic_slots_hold_types_and_values() {
+    for (source, expected) in [
+        ("Block<f64, 1024>", "Block<f64, {1024}>"),
+        ("Block<f64, 512 * 2>", "Block<f64, {(512 * 2)}>"),
+        // Ambiguous names, `_` and tuples of names stay types.
+        ("Block<f64, KERNEL_SIZE>", "Block<f64, KERNEL_SIZE>"),
+        ("Block<f64, n>", "Block<f64, n>"),
+        ("Matrix<f64, _, 1024>", "Matrix<f64, _, {1024}>"),
+        ("Block<[A, B], 3>", "Block<[A, B], {3}>"),
+        (
+            "Block<[i32, i32], shape.width>",
+            "Block<[i32, i32], {shape.width}>",
+        ),
+        (
+            "Block<f64, wide ? 1024 : 512>",
+            "Block<f64, {(wide ? 1024 : 512)}>",
+        ),
+        ("Block<u8, @size(f64)>", "Block<u8, {@size(f64)}>"),
+        ("Block<f64, tile_width()>", "Block<f64, {tile_width()}>"),
+        ("Block<f64, tile(4, 2)>", "Block<f64, {tile(4, 2)}>"),
+        ("Block<f64, true>", "Block<f64, {true}>"),
+        ("Block<f64, -1>", "Block<f64, {(Minus 1)}>"),
+        ("Block<f64, i32>", "Block<f64, i32>"),
+        ("Block<1024, f64>", "Block<{1024}, f64>"),
+        ("Block<f64, N * M + 1>", "Block<f64, {((N * M) + 1)}>"),
+        ("Block<f64, a.b.c>", "Block<f64, {a.b.c}>"),
+        ("Block<f64, dims[i]>", "Block<f64, Array<dims, {i}>>"),
+        ("Block<f64, sizes.get(0)>", "Block<f64, {sizes.get(0)}>"),
+        // A grouped shift; the closing `>` wins otherwise.
+        ("Block<f64, (N >> 1)>", "Block<f64, {(N >> 1)}>"),
+        ("Vec<Block<u8, N>>", "Vec<Block<u8, N>>"),
+        ("Vec<Block<u8, N * 2>>", "Vec<Block<u8, {(N * 2)}>>"),
+        (
+            "Map<Vec<Block<u8, 4>>, Block<u8, 1 + 1>>",
+            "Map<Vec<Block<u8, {4}>>, Block<u8, {(1 + 1)}>>",
+        ),
+        ("Vec<T*>", "Vec<T*>"),
+        ("Vec<const T*>", "Vec<T*>"),
+        ("Vec<void(i32)*>", "Vec<void(i32)*>"),
+        ("Block<f64, extent<3>()>", "Block<f64, {extent<{3}>()}>"),
+    ] {
+        assert_eq!(item_type(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn array_suffixes_name_the_builtin_array() {
+    for (source, expected) in [
+        ("i32[3]", "array(i32, 3)"),
+        ("i32[2][3]", "array(array(i32, 3), 2)"),
+        ("f64[N]", "Array<f64, {N}>"),
+        ("f64[W * H]", "Array<f64, {(W * H)}>"),
+        ("i32[2][N]", "array(Array<i32, {N}>, 2)"),
+        ("i32[N][2]", "Array<array(i32, 2), {N}>"),
+        ("&f64[N]", "&Array<f64, {N}>"),
+        ("&mut f64[W * H]", "&mut Array<f64, {(W * H)}>"),
+        ("Vec<u8[16]>", "Vec<array(u8, 16)>"),
+        ("i32[3]*", "array(i32, 3)*"),
+        ("i32*[3]", "array(i32*, 3)"),
+        ("Block<f64, 4>[2]", "array(Block<f64, {4}>, 2)"),
+        ("[i32]", "slice(i32)"),
+    ] {
+        assert_eq!(item_type(source), expected, "{source}");
+    }
+}
+
+#[test]
+fn declarations_take_const_parameters() {
+    let program = program(
+        "struct Block<T, const i64 N> { T data[N]; T grid[N][2]; i32 fixed[3]; }\n\
+         enum Tag<const u8 K> { A; B; }\n\
+         trait AsSlice<T> { i64 len(&self); }\n\
+         impl<T, const i64 N> AsSlice<T> for Array<T, N> { i64 len(&self) { return N; } }\n\
+         i64 length<'a, T, const i64 N>(&'a Block<T, N> _block) { return N; }\n\
+         i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b, &i32[3] c, &mut f64[N * 2] d) { return 0; }\n\
+         Array<f64, N> reverse<const i64 N>(&Array<f64, N> values) { return *values; }\n\
+         i64 extent<const i64 N>() { return N; }\n",
+    );
+    let block = program
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::Struct(item) => Some(item),
+            _ => None,
+        })
+        .expect("struct");
+    assert_eq!(generic_params(&block.generics), ["T", "const i64 N"]);
+    let fields: Vec<_> = block
+        .fields
+        .iter()
+        .map(|f| render_type(&f.field_type))
+        .collect();
+    assert_eq!(
+        fields,
+        ["Array<T, {N}>", "Array<array(T, 2), {N}>", "array(i32, 3)"]
+    );
+
+    let tag = program
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::Enum(item) => Some(item),
+            _ => None,
+        })
+        .expect("enum");
+    assert_eq!(generic_params(&tag.generics), ["const u8 K"]);
+
+    let imp = program
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::Impl(item) => Some(item),
+            _ => None,
+        })
+        .expect("impl");
+    assert_eq!(generic_params(&imp.generics), ["T", "const i64 N"]);
+    assert_eq!(render_type(&imp.self_type), "Array<T, N>");
+    assert!(
+        imp.implicit_type_params.is_empty(),
+        "{:?}",
+        imp.implicit_type_params
+    );
+
+    let length = function(&program, "length");
+    assert_eq!(generic_params(&length.generics), ["'a", "T", "const i64 N"]);
+
+    let dot = function(&program, "dot");
+    let params: Vec<_> = dot
+        .parameters
+        .iter()
+        .map(|p| render_type(&p.param_type))
+        .collect();
+    assert_eq!(
+        params,
+        [
+            "&Array<i32, {N}>",
+            "&Array<i32, N>",
+            "&array(i32, 3)",
+            "&mut Array<f64, {(N * 2)}>"
+        ]
+    );
+    let reverse = function(&program, "reverse");
+    assert_eq!(
+        reverse.return_type.as_ref().map(render_type).as_deref(),
+        Some("Array<f64, N>")
+    );
+    assert_eq!(
+        generic_params(&function(&program, "extent").generics),
+        ["const i64 N"]
+    );
+}
+
+#[test]
+fn locals_and_globals_keep_symbolic_bounds() {
+    let program = program(
+        "struct Block<T, const i64 N> { T data[N]; }\n\
+         const i64 SIZE = 4;\n\
+         i32 table[SIZE * 2];\n\
+         i32 main() {\n\
+             Block<i32, 3> block = { .data = { 4, 5, 6 } };\n\
+             Block<f64, 512 * 2> wide;\n\
+             i32 grid[2][SIZE];\n\
+             i32[SIZE] row;\n\
+             Point[4] points;\n\
+             return 0;\n\
+         }\n",
+    );
+    let table = program
+        .items
+        .iter()
+        .find_map(|item| match &item.kind {
+            ast::ItemKind::GlobalVariable(global) if global.name.name == "table" => Some(global),
+            _ => None,
+        })
+        .expect("global");
+    assert_eq!(render_type(&table.var_type), "Array<i32, {(SIZE * 2)}>");
+    assert_eq!(
+        body(&program, "main"),
+        [
+            "Block<i32, {3}>",
+            "Block<f64, {(512 * 2)}>",
+            "array(Array<i32, {SIZE}>, 2)",
+            "Array<i32, {SIZE}>",
+            "array(Point, 4)",
+            "0",
+        ]
+    );
+}
+
+#[test]
+fn explicit_calls_take_value_arguments() {
+    let program = program(
+        "i64 calls() {\n\
+             extent<1024>();\n\
+             extent<512 * 2>();\n\
+             extent<(N >> 1)>();\n\
+             extent<N * 2 + 1>();\n\
+             tile_area<[16, 8]>();\n\
+             pick<i32, 3>(x);\n\
+             pick<i32, N>(x);\n\
+             pick<i32, shape.width>(x);\n\
+             pick<f64, wide ? 4 : 2>(x);\n\
+             Block<f64, 4>.zeroed();\n\
+             total = f(extent<4>(), 2);\n\
+             return extent<dims[0]>();\n\
+         }\n",
+    );
+    assert_eq!(
+        body(&program, "calls"),
+        [
+            "extent<{1024}>()",
+            "extent<{(512 * 2)}>()",
+            "extent<{(N >> 1)}>()",
+            "extent<{((N * 2) + 1)}>()",
+            "tile_area<{[16, 8]}>()",
+            "pick<i32, {3}>(x)",
+            "pick<i32, N>(x)",
+            "pick<i32, {shape.width}>(x)",
+            "pick<f64, {(wide ? 4 : 2)}>(x)",
+            "Block<f64, {4}>.zeroed()",
+            "(total = f(extent<{4}>(), 2))",
+            "extent<array(dims, 0)>()",
+        ]
+    );
+}
+
+#[test]
+fn comparisons_stay_comparisons() {
+    let program = program(
+        "i64 compare() {\n\
+             ok = a < b;\n\
+             ok = a < b && c > (d);\n\
+             ok = x < 0 || strlen(m) > 0;\n\
+             ok = f(a < 1, 2 > b);\n\
+             ok = i < n && j > k;\n\
+             ok = a < b ? c > d : e;\n\
+             return a < b;\n\
+         }\n",
+    );
+    assert_eq!(
+        body(&program, "compare"),
+        [
+            "(ok = (a < b))",
+            "(ok = ((a < b) && (c > d)))",
+            "(ok = ((x < 0) || (strlen(m) > 0)))",
+            "(ok = f((a < 1), (2 > b)))",
+            "(ok = ((i < n) && (j > k)))",
+            "(ok = ((a < b) ? (c > d) : e))",
+            "(a < b)",
+        ]
+    );
+}
+
+#[test]
+fn bad_generic_syntax_is_reported() {
+    for (source, message, at) in [
+        (
+            "i64 f(&Matrix<f64, , 1024> m) { return 0; }",
+            "expected a generic argument; empty slots are not allowed",
+            ",",
+        ),
+        (
+            "struct S { Matrix<f64,> m; }",
+            "expected a generic argument; empty slots are not allowed",
+            ">",
+        ),
+        (
+            "struct S<const i64 N = 3> { i64 n; }",
+            "const generic parameters cannot have defaults",
+            "=",
+        ),
+        (
+            "struct S<const N> { i64 n; }",
+            "expected const generic parameter name",
+            ">",
+        ),
+        (
+            "struct S<const> { i64 n; }",
+            "expected type after 'const' in generic parameter",
+            ">",
+        ),
+        (
+            "struct S<T = i32, const i64 N> { i64 n; }",
+            "generic parameters with defaults must be trailing",
+            "const",
+        ),
+        (
+            "struct S<const i64 N M> { i64 n; }",
+            "expected ',' or '>' after const generic parameter",
+            "M",
+        ),
+        (
+            "struct S { i32 data[]; }",
+            "expected array size expression",
+            "]",
+        ),
+        (
+            "struct S { i32 data[N =]; }",
+            "expected array size expression",
+            "N",
+        ),
+    ] {
+        let (found, span) = parse_error(source);
+        assert_eq!(found, message, "{source}");
+        assert_eq!(span, at, "{source}");
+    }
+}

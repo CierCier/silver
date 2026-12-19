@@ -276,6 +276,7 @@ pub fn build_artifact(
             .collect(),
         artifact_path: None,
         generic_templates: Vec::new(),
+        const_templates: Vec::new(),
     })
 }
 

@@ -1701,6 +1701,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Primitive(_)
             | ast::TypeKind::Function(_)
             | ast::TypeKind::Generic(_) => true,
+            ast::TypeKind::Value(_) => false,
             ast::TypeKind::Pointer(_)
             | ast::TypeKind::Reference(_)
             | ast::TypeKind::Slice(_) => true,

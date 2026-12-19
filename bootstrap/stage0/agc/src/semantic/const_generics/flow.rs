@@ -1,0 +1,609 @@
+//! Point-of-use constant propagation over structured Silver control flow.
+use super::*;
+use ast::{BinaryOperator as B, StatementKind as S, UnaryOperator as U};
+
+fn root(e: &Expression) -> Option<&str> {
+    match e.kind.as_ref() {
+        E::Identifier(id) => Some(&id.name),
+        E::Index { object, .. } | E::FieldAccess { object, .. } => root(object),
+        _ => None,
+    }
+}
+fn assignment(op: &B) -> Option<B> {
+    Some(match op {
+        B::Assign => B::Assign,
+        B::AddAssign => B::Add,
+        B::SubtractAssign => B::Subtract,
+        B::MultiplyAssign => B::Multiply,
+        B::DivideAssign => B::Divide,
+        B::ModuloAssign => B::Modulo,
+        B::BitwiseAndAssign => B::BitwiseAnd,
+        B::BitwiseOrAssign => B::BitwiseOr,
+        B::BitwiseXorAssign => B::BitwiseXor,
+        B::LeftShiftAssign => B::LeftShift,
+        B::RightShiftAssign => B::RightShift,
+        _ => return None,
+    })
+}
+
+impl Env {
+    fn merge(&mut self, a: Self, b: Self) {
+        if a.diverges {
+            *self = b;
+            return;
+        }
+        if b.diverges {
+            *self = a;
+            return;
+        }
+        self.escaped.extend(a.escaped);
+        self.escaped.extend(b.escaped);
+        self.values = a
+            .values
+            .into_iter()
+            .filter(|(k, v)| b.values.get(k).is_some_and(|w| w.key() == v.key()))
+            .collect();
+    }
+    fn invalidate(&mut self, place: &Expression) -> Result<()> {
+        if let Some(n) = root(place) {
+            if self.constants.contains(n) {
+                return fail(place.span, msg::WRITE);
+            }
+            self.values.remove(n);
+        } else {
+            self.invalidate_aliases()
+        }
+        Ok(())
+    }
+    fn invalidate_aliases(&mut self) {
+        self.values.retain(|n, _| !self.escaped.contains(n));
+    }
+    fn loop_writes(&mut self, e: &mut Expression) {
+        let place = match e.kind.as_ref() {
+            E::Binary { left, operator, .. } if assignment(operator).is_some() => left,
+            E::Postfix { operand, .. }
+            | E::Unary {
+                operand,
+                operator: U::Increment | U::Decrement,
+            } => operand,
+            E::Reference {
+                is_mutable: true,
+                expression,
+            } => expression,
+            E::MethodCall { receiver, .. } => receiver,
+            _ => return,
+        };
+        if let Some(n) = root(place) {
+            self.values.remove(n);
+        }
+    }
+    fn enter_loop(&mut self, body: &Block) {
+        self.invalidate_aliases();
+        crate::parser::visit::expressions_in_block(&mut body.clone(), &mut |e| self.loop_writes(e));
+    }
+}
+
+impl Engine {
+    // Aggregate expressions need a typed initializer and addressable storage
+    // for field access, indexing, borrows and ordinary cleanup.
+    pub(super) fn body(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
+        let mut declarations = vec![];
+        let mut names = env.constants.iter().collect::<Vec<_>>();
+        names.sort();
+        for name in names {
+            let Some(value) = env.values.get(name) else {
+                continue;
+            };
+            if !matches!(value.ty.kind.as_ref(), K::Array(_) | K::Named(_)) || name.starts_with('$')
+            {
+                continue;
+            }
+            if !matches!(value.data, eval::Data::Fields(_)) {
+                continue;
+            }
+            let span = b.span;
+            let pattern = Pattern {
+                kind: PatternKind::Identifier(Identifier {
+                    name: name.clone(),
+                    span,
+                }),
+                span,
+            };
+            declarations.push(Statement {
+                span,
+                kind: S::Let(LetStatement {
+                    pattern,
+                    type_annotation: Some(value.ty.clone()),
+                    initializer: Some(value.expr(span)),
+                    is_mutable: false,
+                    is_static: false,
+                    is_volatile: false,
+                }),
+            });
+        }
+        self.block(b, env)?;
+        b.statements.splice(0..0, declarations);
+        Ok(())
+    }
+
+    pub(super) fn block(&mut self, b: &mut Block, env: &mut Env) -> Result<()> {
+        let mut restore = vec![];
+        for st in &mut b.statements {
+            if let S::Let(l) = &st.kind
+                && let PatternKind::Identifier(id) = &l.pattern.kind
+            {
+                let n = &id.name;
+                restore.push((
+                    n.clone(),
+                    env.locals.get(n).cloned(),
+                    env.values.get(n).cloned(),
+                    env.constants.contains(n),
+                    env.declarations.get(n).copied(),
+                    env.escaped.contains(n),
+                ));
+            }
+            self.statement(st, env)?;
+        }
+        for (n, local, value, constant, declaration, escaped) in restore.into_iter().rev() {
+            if let Some(span) = declaration {
+                env.declarations.insert(n.clone(), span);
+            } else {
+                env.declarations.remove(&n);
+            }
+            if escaped {
+                env.escaped.insert(n.clone());
+            } else {
+                env.escaped.remove(&n);
+            }
+            if let Some(t) = local {
+                env.locals.insert(n.clone(), t);
+            } else {
+                env.locals.remove(&n);
+            }
+            if let Some(v) = value {
+                env.values.insert(n.clone(), v);
+            } else {
+                env.values.remove(&n);
+            }
+            if constant {
+                env.constants.insert(n);
+            }
+        }
+        Ok(())
+    }
+    fn statement(&mut self, st: &mut Statement, env: &mut Env) -> Result<()> {
+        match &mut st.kind {
+            S::Let(l) => self.declare(l, env)?,
+            S::Block(b) => self.block(b, env)?,
+            S::Expression(x) => {
+                self.expression(x, env)?;
+            }
+            S::Return(x) | S::Break(x) => {
+                if let Some(e) = x {
+                    self.expression(e, env)?;
+                }
+                env.diverges = true;
+            }
+            S::Continue => env.diverges = true,
+            S::Defer(st) => {
+                let mut later = env.clone();
+                later.values.retain(|n, _| later.constants.contains(n));
+                self.statement(st, &mut later)?;
+            }
+        }
+        Ok(())
+    }
+    fn declare(&mut self, l: &mut LetStatement, env: &mut Env) -> Result<()> {
+        if let Some(t) = &mut l.type_annotation {
+            self.resolve(t, env)?
+        }
+        let inferred = if let Some(x) = &mut l.initializer {
+            self.expression(x, env)?
+        } else {
+            None
+        };
+        if let PatternKind::Identifier(id) = &l.pattern.kind {
+            let n = &id.name;
+            let value = if l.is_volatile || l.is_static {
+                None
+            } else {
+                l.initializer
+                    .as_ref()
+                    .and_then(|x| self.eval(x, l.type_annotation.as_ref(), env).ok())
+            };
+            let t = l
+                .type_annotation
+                .clone()
+                .or(inferred)
+                .or_else(|| value.as_ref().map(|v| v.ty.clone()));
+            env.locals.insert(n.clone(), t);
+            env.declarations.insert(n.clone(), id.span);
+            env.escaped.remove(n);
+            env.constants.remove(n);
+            if let Some(v) = value {
+                env.values.insert(n.clone(), v);
+            } else {
+                env.values.remove(n);
+            }
+            if l.is_volatile || l.is_static {
+                env.escaped.insert(n.clone());
+            }
+        }
+        Ok(())
+    }
+    fn write(&mut self, left: &Expression, op: B, right: &Expression, env: &mut Env) -> Result<()> {
+        let Some(name) = root(left) else {
+            env.invalidate_aliases();
+            return Ok(());
+        };
+        if env.constants.contains(name) {
+            return fail(left.span, msg::WRITE);
+        }
+        let combined;
+        let value = if op == B::Assign {
+            right
+        } else {
+            combined = expr(
+                E::Binary {
+                    left: Box::new(left.clone()),
+                    operator: op,
+                    right: Box::new(right.clone()),
+                },
+                left.span,
+            );
+            &combined
+        };
+        match left.kind.as_ref() {
+            E::Identifier(_) if env.locals.contains_key(name) && !env.escaped.contains(name) => {
+                let t = env.locals.get(name).and_then(Option::as_ref);
+                if let Ok(v) = self.eval(value, t, env) {
+                    env.values.insert(name.into(), v);
+                    return Ok(());
+                }
+            }
+            E::FieldAccess { object, field } if matches!(*object.kind, E::Identifier(_)) => {
+                if let Some(mut old) = env.values.get(name).cloned()
+                    && let eval::Data::Fields(fields) = &mut old.data
+                    && let Some((_, slot)) = fields.iter_mut().find(|(n, _)| *n == field.name)
+                {
+                    // An unknown field drops out so later reads of it are rejected.
+                    if let Ok(v) = self.eval(value, Some(&slot.ty), env) {
+                        *slot = v;
+                    } else {
+                        fields.retain(|(n, _)| *n != field.name);
+                    }
+                    env.values.insert(name.into(), old);
+                    return Ok(());
+                }
+            }
+            _ => {}
+        }
+        env.invalidate(left)
+    }
+
+    pub(super) fn expression(&mut self, x: &mut Expression, env: &mut Env) -> Result<Option<Type>> {
+        if env.expansion != 0 {
+            x.span.expansion = env.expansion
+        }
+        let s = x.span;
+        match x.kind.as_mut() {
+            E::Identifier(id) => {
+                if env.constants.contains(&id.name)
+                    && let Some(v) = env.values.get(&id.name)
+                {
+                    if !matches!(v.data, eval::Data::Fields(_)) || matches!(*v.ty.kind, K::Tuple(_))
+                    {
+                        *x = v.expr(s);
+                    }
+                    return Ok(Some(v.ty.clone()));
+                }
+                return Ok(env
+                    .locals
+                    .get(&id.name)
+                    .cloned()
+                    .unwrap_or_else(|| self.globals.get(&id.name).map(|g| g.var_type.clone())));
+            }
+            E::Literal(_) => return Ok(self.eval(x, None, env).ok().map(|v| v.ty)),
+            E::TypeName(t) => {
+                self.resolve(t, env)?;
+                return Ok(Some(t.clone()));
+            }
+            E::Reference {
+                expression,
+                is_mutable,
+            } => {
+                if *is_mutable {
+                    env.invalidate(expression)?;
+                    if let Some(name) = root(expression) {
+                        env.escaped.insert(name.into());
+                    }
+                }
+                let value = self.expression(expression, env)?;
+                return Ok(value.map(|inner| {
+                    ty(
+                        K::Reference(ReferenceType {
+                            inner: Box::new(inner),
+                            is_mutable: *is_mutable,
+                            lifetime: None,
+                        }),
+                        s,
+                    )
+                }));
+            }
+            E::Cast {
+                expression,
+                target_type,
+            } => {
+                self.expression(expression, env)?;
+                self.resolve(target_type, env)?;
+                return Ok(Some(*target_type.clone()));
+            }
+            E::Call {
+                function,
+                arguments,
+            } => {
+                if !matches!(*function.kind, E::Identifier(_) | E::TypeName(_))
+                    || matches!(function.kind.as_ref(), E::Identifier(id) if env.constants.contains(&id.name))
+                {
+                    self.expression(function, env)?;
+                }
+                let mut actual = vec![];
+                let previous = env.escaped.clone();
+                for a in arguments {
+                    actual.push((self.expression(a, env)?, a.span));
+                }
+                let ret = self.call(function, &actual, env)?;
+                env.invalidate_aliases();
+                if ret
+                    .as_ref()
+                    .is_none_or(|t| matches!(*t.kind, K::Primitive(_)))
+                {
+                    env.escaped = previous;
+                }
+                return Ok(ret);
+            }
+            E::MethodCall {
+                receiver,
+                arguments,
+                method,
+            } => {
+                let receiver_ty = self.expression(receiver, env)?;
+                let mut actual = vec![];
+                for a in arguments {
+                    actual.push((self.expression(a, env)?, a.span));
+                }
+                let output = if let Some(t) = receiver_ty
+                    && !self.methods.is_empty()
+                {
+                    self.method(&t, method, &actual, env)?
+                } else {
+                    None
+                };
+                if let Some(name) = root(receiver)
+                    && !env.constants.contains(name)
+                {
+                    env.values.remove(name);
+                }
+                env.invalidate_aliases();
+                return Ok(output);
+            }
+            E::Binary {
+                left,
+                operator,
+                right,
+            } => {
+                if let Some(op) = assignment(operator) {
+                    if let Some(n) = root(left)
+                        && env.constants.contains(n)
+                    {
+                        return fail(left.span, msg::WRITE);
+                    }
+                    self.expression(left, env)?;
+                    self.expression(right, env)?;
+                    self.write(left, op, right, env)?;
+                } else {
+                    self.expression(left, env)?;
+                    if matches!(operator, B::LogicalAnd | B::LogicalOr) {
+                        let before = env.clone();
+                        self.expression(right, env)?;
+                        env.merge(before, env.clone());
+                    } else {
+                        self.expression(right, env)?;
+                    }
+                }
+            }
+            E::Unary { operand, operator } | E::Postfix { operand, operator } => {
+                if matches!(operator, U::Increment | U::Decrement) {
+                    env.invalidate(operand)?;
+                }
+                self.expression(operand, env)?;
+            }
+            E::FieldAccess { object, field } => {
+                if let Some(t) = self.expression(object, env)? {
+                    let k = Resolved::from_ast(&t).strip_refs().canonical_key();
+                    return Ok(self
+                        .fields
+                        .get(&k)
+                        .and_then(|fs| fs.iter().find(|f| f.name.name == field.name))
+                        .map(|f| f.field_type.clone()));
+                }
+            }
+            E::Index { object, index } => {
+                let container = self.expression(object, env)?;
+                self.expression(index, env)?;
+                if let Some(t) = container
+                    && let K::Array(a) = t.kind.as_ref()
+                {
+                    return Ok(Some(*a.element_type.clone()));
+                }
+            }
+            E::Slice {
+                object,
+                start,
+                end,
+                step,
+            } => {
+                self.expression(object, env)?;
+                for e in [start, end, step].into_iter().flatten() {
+                    self.expression(e, env)?;
+                }
+            }
+
+            E::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expression(condition, env)?;
+                let known = self
+                    .eval(condition, None, env)
+                    .ok()
+                    .and_then(|v| v.boolean());
+                let (mut a, mut b) = (env.clone(), env.clone());
+                self.block(then_branch, &mut a)?;
+                if let Some(block) = else_branch {
+                    self.block(block, &mut b)?
+                }
+                match known {
+                    Some(true) => *env = a,
+                    Some(false) => *env = b,
+                    None => env.merge(a, b),
+                }
+            }
+            E::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.expression(condition, env)?;
+                let (mut a, mut b) = (env.clone(), env.clone());
+                self.expression(then_expr, &mut a)?;
+                self.expression(else_expr, &mut b)?;
+                env.merge(a, b);
+            }
+            E::UnwrapOr { value, fallback } => {
+                self.expression(value, env)?;
+                let mut other = env.clone();
+                self.expression(fallback, &mut other)?;
+                env.merge(env.clone(), other);
+            }
+            E::Block(b) => self.block(b, env)?,
+            E::While { condition, body } => {
+                env.enter_loop(body);
+                crate::parser::visit::expression(&mut condition.clone(), &mut |x| {
+                    env.loop_writes(x)
+                });
+                self.expression(condition, env)?;
+                self.block(body, &mut env.clone())?;
+            }
+            E::For {
+                init,
+                condition,
+                increment,
+                body,
+            } => {
+                env.enter_loop(body);
+                crate::parser::visit::expression(&mut increment.clone(), &mut |x| {
+                    env.loop_writes(x)
+                });
+                let mut scope = env.clone();
+                self.declare(init, &mut scope)?;
+                crate::parser::visit::expression(&mut increment.clone(), &mut |x| {
+                    scope.loop_writes(x)
+                });
+                self.expression(condition, &mut scope)?;
+                self.block(body, &mut scope)?;
+                self.expression(increment, &mut scope)?;
+            }
+            E::ForIn {
+                binding,
+                iterable,
+                body,
+                ..
+            } => {
+                self.expression(iterable, env)?;
+                env.enter_loop(body);
+                let mut local = env.clone();
+                local.values.remove(&binding.name);
+                local.locals.insert(binding.name.clone(), None);
+                self.block(body, &mut local)?;
+            }
+            E::Match { expression, arms } => {
+                self.expression(expression, env)?;
+                let prior = env.clone();
+                let mut merged = None;
+                for arm in arms {
+                    let mut branch = prior.clone();
+                    if let Some(g) = &mut arm.guard {
+                        self.expression(g, &mut branch)?;
+                    }
+                    self.expression(&mut arm.body, &mut branch)?;
+                    if let Some(prev) = merged {
+                        env.merge(prev, branch);
+                        merged = Some(env.clone())
+                    } else {
+                        merged = Some(branch)
+                    }
+                }
+                if let Some(join) = merged {
+                    *env = join
+                }
+            }
+            E::Lambda { parameters, body } => {
+                let mut scope = env.clone();
+                scope.values.retain(|n, _| scope.constants.contains(n));
+                for p in parameters {
+                    if let Some(t) = &mut p.type_annotation {
+                        self.resolve(t, &scope)?
+                    }
+                    scope
+                        .locals
+                        .insert(p.name.name.clone(), p.type_annotation.clone());
+                }
+                self.block(body, &mut scope)?;
+            }
+            E::Initializer { items } => {
+                for i in items {
+                    match i {
+                        InitializerItem::Positional(value)
+                        | InitializerItem::Field { value, .. } => {
+                            self.expression(value, env)?;
+                        }
+                        InitializerItem::Index { index, value } => {
+                            self.expression(index, env)?;
+                            self.expression(value, env)?;
+                        }
+                    }
+                }
+            }
+            E::Tuple(items)
+            | E::Array(items)
+            | E::EnumVariant { fields: items, .. }
+            | E::Asm { inputs: items, .. } => {
+                for x in items {
+                    self.expression(x, env)?;
+                }
+            }
+            E::StructLiteral { fields, .. } => {
+                for f in fields {
+                    self.expression(&mut f.value, env)?;
+                }
+            }
+            E::Comptime(e) | E::Move(e) | E::Wait(e) | E::Launch(e) => {
+                return self.expression(e, env);
+            }
+            E::MacroCall { args, .. } => {
+                for a in args {
+                    match a {
+                        MacroArg::Expression(e) => {
+                            self.expression(e, env)?;
+                        }
+                        MacroArg::Type(t) => self.resolve(t, env)?,
+                        _ => {}
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+}

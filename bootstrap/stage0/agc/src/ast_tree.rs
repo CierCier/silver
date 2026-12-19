@@ -928,6 +928,7 @@ fn macro_arg_node(arg: &ast::MacroArg) -> Node {
 
 fn type_node(ty: &ast::Type) -> Node {
     let mut node = match ty.kind.as_ref() {
+        ast::TypeKind::Value(expr) => expression_node(expr),
         ast::TypeKind::Primitive(primitive) => {
             Node::new(format!("Type::Primitive {:?}", primitive))
         }
@@ -1025,6 +1026,11 @@ fn generics_node(generics: &ast::Generics) -> Node {
 
 fn generic_param_node(param: &ast::GenericParam) -> Node {
     match param {
+        ast::GenericParam::Const { name, ty } => {
+            let mut node = Node::new(format!("const {}", name.name));
+            node.children.push(type_node(ty));
+            node
+        }
         ast::GenericParam::Type(type_param) => {
             let mut node = Node::new(format!("type {}", type_param.name.name));
             if !type_param.bounds.is_empty() {
