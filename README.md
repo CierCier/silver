@@ -362,6 +362,7 @@ features; separate compiler unit, parity, and self-host test suites are retired.
 ## Documentation
 
 - [Syntax specification](SYNTAX.md)
+- [Const generics for stage0 (specification and implementation plan)](docs/const-generics.md)
 - [Compiler architecture reference](docs/compiler-guide.md)
 - [C ABI and FFI](docs/rust-ffi.md)
 - [WebAssembly target](docs/wasm-target.md)
