@@ -430,6 +430,36 @@ fn explicit_calls_take_value_arguments() {
 }
 
 #[test]
+fn nested_value_calls_parse_once_per_level() {
+    // A slot is read as a type, then as a value, and both readings parse the
+    // lists nested in it. Without reuse, 24 levels take about 2^24 parses.
+    for shape in ["f<{} + 1>()", "f<{} * n>()"] {
+        let mut call = "f<1>()".to_string();
+        for _ in 0..24 {
+            call = shape.replace("{}", &call);
+        }
+        // Each level recurses through the whole expression grammar, so a
+        // debug build needs more than the default test-thread stack.
+        let (rendered, elapsed) = std::thread::Builder::new()
+            .stack_size(64 << 20)
+            .spawn(move || {
+                let started = std::time::Instant::now();
+                let deep = program(&format!("i64 deep() {{ return {call}; }}\n"));
+                (body(&deep, "deep").join(""), started.elapsed())
+            })
+            .expect("spawn parser thread")
+            .join()
+            .expect("parse deep calls");
+        assert_eq!(rendered.matches("f<").count(), 25, "{rendered}");
+        assert!(elapsed.as_secs() < 10, "{shape}: {elapsed:?}");
+    }
+    assert_eq!(
+        body(&program("i64 two() { return f<f<1>() * n>(); }\n"), "two"),
+        ["f<{(f<{1}>() * n)}>()"]
+    );
+}
+
+#[test]
 fn comparisons_stay_comparisons() {
     let program = program(
         "i64 compare() {\n\

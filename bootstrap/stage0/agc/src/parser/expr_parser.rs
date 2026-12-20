@@ -3,6 +3,9 @@
 //! `prt_parser`; this module parses expression token ranges into AST
 //! nodes with a simple cursor.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::lexer::{LexToken, Span, Token};
 use crate::diagnostics::messages as msg;
 use crate::parser::{ParseError, ast};
@@ -446,8 +449,7 @@ fn parse_simple_type(
         if !path.is_empty() {
             let mut generics = None;
             if cursor < end && matches!(tokens[cursor].kind, Token::Less) {
-                let (args, next) =
-                    parse_generic_args(tokens, cursor, end, &parse_simple_type_prefix).ok()?;
+                let (args, next) = expression_generic_args(tokens, cursor, end).ok()?;
                 generics = Some(args);
                 cursor = next;
             }
@@ -594,6 +596,50 @@ fn value_args_read_as_generic(list: &[LexToken], next: Option<&LexToken>) -> boo
         ),
     };
     !logical && follows
+}
+
+type GenericArgs = Result<(Vec<ast::Type>, usize), GenericArgsError>;
+
+thread_local! {
+    /// Lists already parsed by the expression grammar, keyed by token buffer
+    /// and range. Present only while an outermost list is being parsed.
+    static EXPRESSION_GENERIC_ARGS: RefCell<Option<HashMap<(usize, usize, usize, usize), GenericArgs>>> =
+        const { RefCell::new(None) };
+}
+
+/// `parse_generic_args` with the expression type grammar, parsing each list
+/// once. A slot is tried as a type and then as a value, and both readings
+/// parse the lists nested in it, so without this the work doubles with each
+/// level of `f<f<1>() * n>()`.
+fn expression_generic_args(tokens: &[LexToken], open: usize, end: usize) -> GenericArgs {
+    let key = (tokens.as_ptr() as usize, tokens.len(), open, end);
+    let (outermost, cached) = EXPRESSION_GENERIC_ARGS.with_borrow_mut(|memo| match memo {
+        Some(memo) => (false, memo.get(&key).cloned()),
+        None => {
+            *memo = Some(HashMap::new());
+            (true, None)
+        }
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+    // Reset even on unwind: a later parse may reuse the buffer's address.
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if self.0 {
+                EXPRESSION_GENERIC_ARGS.set(None);
+            }
+        }
+    }
+    let _reset = Reset(outermost);
+    let parsed = parse_generic_args(tokens, open, end, &parse_simple_type_prefix);
+    EXPRESSION_GENERIC_ARGS.with_borrow_mut(|memo| {
+        if let Some(memo) = memo {
+            memo.insert(key, parsed.clone());
+        }
+    });
+    parsed
 }
 
 /// Why a `<...>` list did not parse as generic arguments.
