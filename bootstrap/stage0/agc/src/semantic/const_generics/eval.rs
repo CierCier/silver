@@ -370,7 +370,27 @@ impl Engine {
             E::Unary {
                 operator: U::Not, ..
             } => Some(primitive(P::Bool, s)),
+            E::Unary {
+                operator: U::Dereference,
+                operand,
+            } => match self.static_type(operand, None, env)?.kind.as_ref() {
+                K::Reference(r) => Some(*r.inner.clone()),
+                K::Pointer(p) => Some(*p.inner.clone()),
+                _ => None,
+            },
             E::Unary { operand, .. } => self.static_type(operand, expected, env),
+            // The declared return type, so a call that does not run is not
+            // evaluated to learn it.
+            E::Call { function, .. } => match function.kind.as_ref() {
+                E::Identifier(id) => match env.locals.get(&id.name) {
+                    Some(local) => match local.as_ref()?.kind.as_ref() {
+                        K::Function(f) => Some(*f.return_type.clone()),
+                        _ => None,
+                    },
+                    None => self.returns.get(&id.name).cloned().flatten(),
+                },
+                _ => None,
+            },
             E::Binary {
                 left,
                 operator,
@@ -506,11 +526,9 @@ impl Engine {
                 };
                 let value = sub(chosen, expected)?;
                 // The arms share a type, as in ordinary checking, but the
-                // other arm never runs: a guarded division by zero is valid.
-                let other_ty = self
-                    .static_type(other, expected, env)
-                    .or_else(|| sub(other, expected).ok().map(|v| v.ty));
-                if let Some(other_ty) = other_ty
+                // other arm never runs, so its type is read from its form: a
+                // guarded division by zero or recursive call is valid.
+                if let Some(other_ty) = self.static_type(other, expected, env)
                     && !Self::common_type(&value.ty, &other_ty, expected)
                 {
                     return fail(s, msg::CONVERSION);

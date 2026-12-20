@@ -67,6 +67,15 @@ fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
     )
     .unwrap();
     assert_eq!(extent_values(&program), [3, 4]);
+    // `*r` has the referenced type, and a call arm takes its declared
+    // return type without running, so `work` does not recurse.
+    let program = lower_source(
+        "const i64 G = 7; i64 pick(&i64 r){return true ? 6 : *r;} \
+         i64 work(){i64 a = true ? 1 : work(); i64 b = true ? 1 : work(); return a + b + 6;} \
+         i64 extent<const i64 N>(){return N;} i64 run(){return extent<pick(&G)>() + extent<work()>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [6, 8]);
 }
 
 #[test]
