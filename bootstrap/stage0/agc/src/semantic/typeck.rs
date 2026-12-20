@@ -1206,12 +1206,41 @@ impl TypeChecker {
             Self::resolve_type_aliases_in_type(&mut resolved, &aliases);
             *ty = Type::from_ast(&resolved);
         };
+        // Bounded types and trait arguments are compared with the expanded
+        // mapping, so they need the same expansion.
+        let resolve_bounds = |generics: &mut ast::Generics| {
+            let mut types = vec![];
+            for param in &mut generics.params {
+                if let ast::GenericParam::Type(param) = param {
+                    for bound in &mut param.bounds {
+                        types.extend(bound.trait_ref.generics.iter_mut().flatten());
+                    }
+                }
+            }
+            for predicate in generics.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
+                if let ast::WherePredicate::Type {
+                    bounded_type,
+                    bounds,
+                } = predicate
+                {
+                    types.push(bounded_type);
+                    for bound in bounds {
+                        types.extend(bound.trait_ref.generics.iter_mut().flatten());
+                    }
+                }
+            }
+            for ty in types {
+                Self::resolve_type_aliases_in_type(ty, &aliases);
+            }
+        };
         for condition in &mut self.const_conditions {
             resolve(&mut condition.owner);
             condition.obligation.mapping.values_mut().for_each(&resolve);
+            resolve_bounds(&mut condition.obligation.generics);
         }
         for obligation in &mut self.const_obligations {
             obligation.mapping.values_mut().for_each(&resolve);
+            resolve_bounds(&mut obligation.generics);
         }
     }
 
