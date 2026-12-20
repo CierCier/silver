@@ -276,32 +276,25 @@ fn modules_reject_public_templates_that_need_private_ones() {
     let build = p.fresh(&[]);
     assert!(!build.success && build.stderr.contains(expected), "{}", build.stderr);
 
-    // A local hides the template only until its block ends.
-    p.write(
-        "helper.ag",
-        &format!(
-            "{helper}i64 scoped<const i64 N>() {{ if (N == 0) {{ i64 width = 2; return width; }} return width<N>(); }}\n"
-        ),
-    );
-    let module = emit(&p);
-    let stderr = String::from_utf8_lossy(&module.stderr);
-    assert!(
-        !module.status.success() && stderr.contains("uses private template 'width'"),
-        "{stderr}"
-    );
-    // So does a loop binding, at the end of its loop.
-    p.write(
-        "helper.ag",
-        &format!(
-            "{helper}i64 counted<const i64 N>() {{ for (i64 width = 0; width < 1; width += 1) {{ }} return width<N>(); }}\n"
-        ),
-    );
-    let module = emit(&p);
-    let stderr = String::from_utf8_lossy(&module.stderr);
-    assert!(
-        !module.status.success() && stderr.contains("uses private template 'width'"),
-        "{stderr}"
-    );
+    // A binding hides the template only within its scope, and an explicit
+    // `width<N>()` always names the template.
+    for uses in [
+        "i64 scoped<const i64 N>() { if (N == 0) { i64 width = 2; return width; } return width<N>(); }",
+        "i64 counted<const i64 N>() { for (i64 width = 0; width < 1; width += 1) { } return width<N>(); }",
+        "i64 early<const i64 N>() { let width = width<N>(); return width; }",
+        "enum Maybe { Full(i64); Empty; }\n\
+         i64 arm<const i64 N>(Maybe m) { if let Full(width) = m { return width; } return width<N>(); }",
+        "trait Has { i64 has(&self); }\n\
+         impl<T, const i64 N> Has for Array<T, N> { i64 has(&self) { return width<N>(); } }",
+    ] {
+        p.write("helper.ag", &format!("{helper}{uses}\n"));
+        let module = emit(&p);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(
+            !module.status.success() && stderr.contains("uses private template 'width'"),
+            "{uses}: {stderr}"
+        );
+    }
 }
 
 #[test]

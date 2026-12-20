@@ -3,6 +3,7 @@
 //! as a non-generic declaration. Type-only templates stay in monomorph.rs.
 mod eval;
 mod flow;
+mod private;
 mod resolve;
 #[cfg(test)]
 mod tests;
@@ -682,94 +683,6 @@ fn template_name(item: &Item) -> Option<&Identifier> {
     }
 }
 
-/// The first private template that published template text names. A module
-/// carries only public templates, so an importer could not specialize it.
-/// Member names (`x.name`), field labels (`name: value`) and names the
-/// template declares (`i64 name`, `T name = ...`) are not uses: a parameter
-/// or local of that name hides the template.
-fn private_use<'a>(src: &str, private: &'a Set<String>) -> Option<&'a str> {
-    use crate::lexer::Token as T;
-    if private.is_empty() {
-        return None;
-    }
-    let tokens = crate::lexer::lex(src).ok()?;
-    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
-    // `i64 name`, `Box<T> name`, `T[3] name` or `T* name`, then what can
-    // follow a declared name.
-    let declares = |i: usize| {
-        i > 0
-            && matches!(
-                kind(i - 1),
-                Some(
-                    T::Identifier(_) | T::Greater | T::RightBracket | T::Star | T::Question
-                        | T::I8 | T::I16 | T::I32 | T::I64 | T::I128
-                        | T::U8 | T::U16 | T::U32 | T::U64 | T::U128
-                        | T::F32 | T::F64 | T::F80 | T::C32 | T::C64 | T::C80
-                        | T::Bool | T::Str | T::Char | T::Void
-                )
-            )
-            && matches!(
-                kind(i + 1),
-                Some(T::Assign | T::Semicolon | T::Comma | T::RightParen | T::LeftBracket)
-            )
-    };
-    let named = |i: usize| match kind(i) {
-        Some(T::Identifier(name)) => private.get(name),
-        _ => None,
-    };
-    // A declaration hides the template from that point to the end of its
-    // block; parameters sit outside the body and hide it everywhere.
-    // A `for` loop opens its own scope for its bindings, which ends with its
-    // body block.
-    let mut scopes: Vec<Vec<&String>> = vec![vec![]];
-    // Open loops: the parenthesis depth at `for`, then the scope count once
-    // the body opens.
-    let mut loops: Vec<(usize, Option<usize>)> = vec![];
-    let mut parens = 0usize;
-    // Every name in a `let` pattern or a `for ... in` binding is declared.
-    let mut binding = false;
-    for i in 0..tokens.len() {
-        match kind(i) {
-            Some(T::LeftParen) => parens += 1,
-            Some(T::RightParen) => parens = parens.saturating_sub(1),
-            Some(T::For) => {
-                scopes.push(vec![]);
-                loops.push((parens, None));
-                binding = !matches!(kind(i + 1), Some(T::LeftParen));
-            }
-            Some(T::Let) => binding = true,
-            Some(T::In | T::Assign) => binding = false,
-            Some(T::LeftBrace) => {
-                scopes.push(vec![]);
-                if let Some((depth, body @ None)) = loops.last_mut()
-                    && *depth == parens
-                {
-                    *body = Some(scopes.len());
-                }
-            }
-            Some(T::RightBrace) if scopes.len() > 1 => {
-                if loops.last().is_some_and(|&(_, body)| body == Some(scopes.len())) {
-                    loops.pop();
-                    scopes.pop();
-                }
-                scopes.pop();
-            }
-            _ => {}
-        }
-        let Some(name) = named(i) else { continue };
-        if binding || declares(i) {
-            scopes.last_mut()?.push(name);
-            continue;
-        }
-        let member = i > 0 && matches!(kind(i - 1), Some(T::Dot));
-        let label = matches!(kind(i + 1), Some(T::Colon));
-        if !member && !label && !scopes.iter().flatten().any(|&n| n == name) {
-            return Some(name.as_str());
-        }
-    }
-    None
-}
-
 /// Keep template sources for module publication, before specialization discards
 /// the original dependent declarations.
 pub fn lower(
@@ -842,19 +755,21 @@ pub fn lower(
         let span = item.span;
         let public = item.visibility == Visibility::Public;
         let name = template_name(&item).cloned();
+        let copy = (public && span.file == source).then(|| item.clone());
         if engine.register(item, &mut ordinary)? && span.file == source {
             if !public {
                 private.extend(name.map(|n| n.name));
             } else if let Some(file) = crate::lexer::source_file(source)
                 && let Some(src) = file.text.get(span.start..span.end)
+                && let Some(copy) = copy
             {
                 engine.lowered.templates.push(src.to_owned());
-                published.push((name.map_or(span, |n| n.span), src.to_owned()));
+                published.push((name.map_or(span, |n| n.span), copy));
             }
         }
     }
-    for (span, src) in published {
-        if let Some(name) = private_use(&src, &private) {
+    for (span, item) in published {
+        if let Some(name) = private::private_use(&item, &private) {
             engine
                 .lowered
                 .private_uses
