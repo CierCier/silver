@@ -61,6 +61,15 @@ fn a_function_parameter_calls_its_argument_not_a_global_of_its_name() {
 }
 
 #[test]
+fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
+    let program = lower_source(
+        "i64 extent<const i64 N>(){return N;} i64 run(){return extent<(true ? 3 : 1/0)>() + extent<(false ? 5 : (i32)4)>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [3, 4]);
+}
+
+#[test]
 fn lambda_locals_do_not_hide_an_outer_value() {
     let program = lower_source(
         "i64 extent<const i64 N>(){return N;} i64 run(){i64 n=3; let f=() => { i64 n=0; n=2; }; let g=(i64 n) => { n+=1; return n; }; f(); g(1); return extent<n>();}",
@@ -141,6 +150,7 @@ fn rejects_unknown_and_incompatible_arguments_at_the_use() {
         ("i32 n=2147483647; return extent<n+1>();", msg::RANGE),
         ("return extent<1/0>();", msg::ZERO),
         ("return extent<true>();", msg::CONVERSION),
+        ("return extent<(true ? 3 : false)>();", msg::CONVERSION),
         ("return extent<i32>();", msg::VALUE),
         ("Array<f64,-1> a;return 0;", msg::LENGTH),
         ("Array<u8,4294967296> a;return 0;", msg::LENGTH),

@@ -336,6 +336,71 @@ fn comparison<T: PartialOrd>(a: T, b: T, op: &B, span: Span) -> Result<Value> {
 }
 
 impl Engine {
+    /// Whether ternary arms of types `a` and `b` meet in one type: the
+    /// expected type, or either arm's type, by implicit conversion.
+    fn common_type(a: &Type, b: &Type, expected: Option<&Type>) -> bool {
+        let converts = |from: &Type, to: &Type| {
+            key(from) == key(to)
+                || matches!(
+                    (from.kind.as_ref(), to.kind.as_ref()),
+                    (K::Primitive(f), K::Primitive(t))
+                        if TypeChecker::scalar_conversion_loss(f, t) == Some(None)
+                )
+        };
+        match expected {
+            Some(t) => converts(a, t) && converts(b, t),
+            None => converts(a, b) || converts(b, a),
+        }
+    }
+
+    /// The type of `e` read from its form, without evaluating it.
+    fn static_type(&self, e: &Expression, expected: Option<&Type>, env: &Env) -> Option<Type> {
+        let s = e.span;
+        match e.kind.as_ref() {
+            E::Literal(lit) => literal(lit, s, expected).ok().map(|v| v.ty),
+            E::Cast { target_type, .. } => Some(*target_type.clone()),
+            E::Identifier(id) => match env.locals.get(&id.name) {
+                Some(local) => local.clone(),
+                None => env
+                    .values
+                    .get(&id.name)
+                    .map(|v| v.ty.clone())
+                    .or_else(|| self.globals.get(&id.name).map(|g| g.var_type.clone())),
+            },
+            E::Unary {
+                operator: U::Not, ..
+            } => Some(primitive(P::Bool, s)),
+            E::Unary { operand, .. } => self.static_type(operand, expected, env),
+            E::Binary {
+                left,
+                operator,
+                right,
+            } => match operator {
+                B::Equal
+                | B::NotEqual
+                | B::Less
+                | B::Greater
+                | B::LessEqual
+                | B::GreaterEqual
+                | B::LogicalAnd
+                | B::LogicalOr => Some(primitive(P::Bool, s)),
+                _ => {
+                    // A literal operand takes the other operand's type.
+                    let side = |x: &Expression, y: &Expression| {
+                        if matches!(*x.kind, E::Literal(_)) {
+                            self.static_type(y, expected, env)
+                                .or_else(|| self.static_type(x, expected, env))
+                        } else {
+                            self.static_type(x, expected, env)
+                        }
+                    };
+                    side(left, right)
+                }
+            },
+            E::Ternary { then_expr, .. } => self.static_type(then_expr, expected, env),
+            _ => None,
+        }
+    }
     pub fn eval(&self, e: &Expression, expected: Option<&Type>, env: &Env) -> Result<Value> {
         self.evaluate(e, expected, env, 0)
     }
@@ -434,7 +499,23 @@ impl Engine {
                 let yes = sub(condition, None)?
                     .boolean()
                     .ok_or_else(|| error(s, msg::CONVERSION))?;
-                sub(if yes { then_expr } else { else_expr }, expected)?
+                let (chosen, other) = if yes {
+                    (then_expr, else_expr)
+                } else {
+                    (else_expr, then_expr)
+                };
+                let value = sub(chosen, expected)?;
+                // The arms share a type, as in ordinary checking, but the
+                // other arm never runs: a guarded division by zero is valid.
+                let other_ty = self
+                    .static_type(other, expected, env)
+                    .or_else(|| sub(other, expected).ok().map(|v| v.ty));
+                if let Some(other_ty) = other_ty
+                    && !Self::common_type(&value.ty, &other_ty, expected)
+                {
+                    return fail(s, msg::CONVERSION);
+                }
+                value
             }
             E::Binary {
                 left,
