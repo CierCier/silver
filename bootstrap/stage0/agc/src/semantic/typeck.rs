@@ -472,6 +472,7 @@ impl TypeChecker {
         }
         self.collect_known_types(program, table);
         self.register_imported_types();
+        self.resolve_const_aliases(program);
         self.collect_trait_impls(program);
         self.collect_functions(program, table);
         self.collect_extern_variables(program, table);
@@ -1143,9 +1144,9 @@ impl TypeChecker {
         let params = Self::impl_type_parameters(impl_item);
         let mut bounds = self.collect_bounds(impl_item.generics.as_ref());
         let mut fixed = HashMap::default();
-        if let Some((condition, mapping)) = self.const_condition(impl_item, &self_ty) {
-            bounds.extend(condition);
-            fixed = mapping;
+        if let Some(condition) = self.const_condition(impl_item, &self_ty) {
+            bounds.extend(self.collect_bounds(Some(&condition.obligation.generics)));
+            fixed = condition.obligation.mapping.clone();
         }
         let implementation = TraitImpl {
             owner: self_ty,
@@ -1182,20 +1183,36 @@ impl TypeChecker {
         }
     }
 
-    /// The bounds a const specialization of `impl_item` at `self_ty` kept,
-    /// with the bindings they read.
+    /// The bounds a const specialization of `impl_item` at `self_ty` kept.
     fn const_condition(
         &self,
         impl_item: &ast::ImplItem,
         self_ty: &Type,
-    ) -> Option<(Vec<TypeBoundPredicate>, HashMap<String, Type>)> {
-        let condition = self.const_conditions.iter().find(|condition| {
+    ) -> Option<&super::const_generics::Condition> {
+        self.const_conditions.iter().find(|condition| {
             condition.obligation.span == impl_item.self_type.span && condition.owner == *self_ty
-        })?;
-        Some((
-            self.collect_bounds(Some(&condition.obligation.generics)),
-            condition.obligation.mapping.clone(),
-        ))
+        })
+    }
+
+    /// Const lowering runs before type aliases are resolved, so its owners
+    /// and bindings can still name an alias the program no longer uses.
+    fn resolve_const_aliases(&mut self, program: &ast::Program) {
+        let aliases = Self::type_aliases(program, &self.imported_modules);
+        if aliases.is_empty() {
+            return;
+        }
+        let resolve = |ty: &mut Type| {
+            let mut resolved = ty.to_ast();
+            Self::resolve_type_aliases_in_type(&mut resolved, &aliases);
+            *ty = Type::from_ast(&resolved);
+        };
+        for condition in &mut self.const_conditions {
+            resolve(&mut condition.owner);
+            condition.obligation.mapping.values_mut().for_each(&resolve);
+        }
+        for obligation in &mut self.const_obligations {
+            obligation.mapping.values_mut().for_each(&resolve);
+        }
     }
 
     fn is_inapplicable(&self, impl_item: &ast::ImplItem, self_ty: &Type) -> bool {
@@ -9392,13 +9409,28 @@ impl TypeChecker {
         // can be decided.
         for impl_item in &all_impls[..local_impl_count] {
             let self_ty = Type::from_ast(&impl_item.self_type);
-            if let Some((bounds, mapping)) = self.const_condition(impl_item, &self_ty)
-                && !self.bounds_hold(&bounds, &mapping, 0)
-            {
+            let Some(condition) = self.const_condition(impl_item, &self_ty) else {
+                continue;
+            };
+            let bounds = self.collect_bounds(Some(&condition.obligation.generics));
+            if !self.bounds_hold(&bounds, &condition.obligation.mapping, 0) {
                 self.inapplicable_impls
                     .push((impl_item.self_type.span, self_ty));
             }
         }
+        // A specialization whose body failed to lower is not in the program.
+        // Its error stands only where its bounds hold.
+        let failed: Vec<_> = self
+            .const_conditions
+            .iter()
+            .filter_map(|condition| {
+                let error = condition.error.clone()?;
+                let bounds = self.collect_bounds(Some(&condition.obligation.generics));
+                self.bounds_hold(&bounds, &condition.obligation.mapping, 0)
+                    .then_some(error)
+            })
+            .collect();
+        self.errors.extend(failed);
 
         for (index, impl_item) in all_impls.iter().enumerate() {
             let self_ty = Type::from_ast(&impl_item.self_type);
@@ -9861,6 +9893,15 @@ impl TypeChecker {
         program: &mut ast::Program,
         modules: &[ModuleArtifact],
     ) {
+        let aliases = Self::type_aliases(program, modules);
+        Self::resolve_type_aliases_in_program_with_aliases(program, &aliases);
+    }
+
+    /// The program's own type aliases, then those its modules export.
+    fn type_aliases(
+        program: &ast::Program,
+        modules: &[ModuleArtifact],
+    ) -> HashMap<String, ast::Type> {
         let mut aliases = Self::local_type_aliases(program);
         for module in modules {
             for export in &module.exports {
@@ -9876,7 +9917,7 @@ impl TypeChecker {
                 aliases.entry(export.name.clone()).or_insert(type_def);
             }
         }
-        Self::resolve_type_aliases_in_program_with_aliases(program, &aliases);
+        aliases
     }
 
     fn local_type_aliases(program: &ast::Program) -> HashMap<String, ast::Type> {

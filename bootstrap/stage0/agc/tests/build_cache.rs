@@ -378,8 +378,9 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              trait HasLength {{ i64 length(&self); }}\n\
              struct S {{ i64 v; }}\n\
              impl Marker for S {{ i64 mark(&self) {{ return self.v; }} }}\n\
+             type Number = i32;\n\
              impl<T{{Marker}}, const i64 N> HasLength for Array<T, N> {{\n\
-                 i64 length(&self) {{ return N + self[0].mark(); }}\n\
+                 i64 length(&self) {{ i32 scratch[1 / N]; return N + self[0].mark(); }}\n\
              }}\n\
              i64 measure<T{{HasLength}}>(&T v) {{ return v.length(); }}\n\
              i32 main() {{ {main} }}\n"
@@ -397,21 +398,22 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
             .unwrap();
         (output, bin)
     };
-    // An `i32[3]` that never uses the impl does not need `i32{Marker}`.
+    // An `i32[3]` that never uses the impl does not need `i32{Marker}`,
+    // and an `i32[0]` does not lower the impl's `1 / N`.
     project.write(
         "main.ag",
         &program(
-            "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; \
+            "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; i32 empty[0]; \
              return (i32)measure(&s) + plain[0];",
         ),
     );
     let (output, bin) = build(&project);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(Command::new(&bin).status().unwrap().code(), Some(8));
-    // Using it does.
+    // Using it does, also through an alias of `i32`.
     project.write(
         "main.ag",
-        &program("i32 plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);"),
+        &program("Number plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);"),
     );
     let (output, _) = build(&project);
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -419,6 +421,27 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         !output.status.success() && stderr.contains("missing impl for bound 'HasLength'"),
         "{stderr}"
     );
+    // An impl that applies reports its body's error.
+    project.write("main.ag", &program("S none[0]; return (i32)measure(&none);"));
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("division or remainder by zero"),
+        "{stderr}"
+    );
+    // A bound reads the specialized array as `Self`.
+    project.write(
+        "main.ag",
+        "trait Pairs<U> { i64 pair(&self); }\n\
+         trait Has { i64 has(&self); }\n\
+         impl Pairs<i32[3]> for i32 { i64 pair(&self) { return 1; } }\n\
+         impl<T{Pairs<Self>}, const i64 N> Has for Array<T, N> { i64 has(&self) { return N; } }\n\
+         i64 measure<T{Has}>(&T v) { return v.has(); }\n\
+         i32 main() { i32 a[3] = { 1, 2, 3 }; return (i32)measure(&a); }\n",
+    );
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
 }
 
 #[test]

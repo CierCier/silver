@@ -588,10 +588,14 @@ impl Engine {
             }
             // The bounds no longer fit a declaration without parameters, so
             // they make this specialization conditional when traits are checked.
-            if let Some(obligation) = self.bound_obligation(&d.generics, &scope, target.span) {
+            // A bound such as `T{Pairs<Self>}` reads the owner as `Self`.
+            let mut bounded = scope.clone();
+            bounded.types.insert("Self".into(), target.clone());
+            if let Some(obligation) = self.bound_obligation(&d.generics, &bounded, target.span) {
                 self.lowered.conditions.push(Condition {
                     owner: Resolved::from_ast(&target),
                     obligation,
+                    error: None,
                 });
             }
             d.self_type = target;
@@ -609,7 +613,7 @@ impl Engine {
     }
 
     /// Specialization state a rejected candidate must not leave behind.
-    fn mark(&self) -> Mark {
+    pub(super) fn mark(&self) -> Mark {
         Mark {
             obligations: self.lowered.obligations.len(),
             conditions: self.lowered.conditions.len(),
@@ -618,7 +622,7 @@ impl Engine {
             nested_fields: self.nested_fields,
         }
     }
-    fn rollback(&mut self, mark: Mark) {
+    pub(super) fn rollback(&mut self, mark: Mark) {
         self.lowered.obligations.truncate(mark.obligations);
         self.lowered.conditions.truncate(mark.conditions);
         self.pending.truncate(mark.pending);

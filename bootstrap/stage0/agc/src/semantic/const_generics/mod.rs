@@ -142,6 +142,9 @@ pub(crate) struct Obligation {
 pub(crate) struct Condition {
     pub owner: Resolved,
     pub obligation: Obligation,
+    /// Why lowering the impl's body failed; the impl is then left out of
+    /// the program. Reported only if the impl applies.
+    pub error: Option<TypeError>,
 }
 
 enum Added {
@@ -244,6 +247,16 @@ impl Engine {
         if let Some(obligation) = self.bound_obligation(generics, env, span) {
             self.lowered.obligations.push(obligation);
         }
+    }
+    /// The condition of a specialized impl, if its bounds made it conditional.
+    fn condition_of(&self, item: &Item) -> Option<usize> {
+        let ItemKind::Impl(d) = &item.kind else {
+            return None;
+        };
+        let owner = Resolved::from_ast(&d.self_type);
+        self.lowered.conditions.iter().position(|condition| {
+            condition.obligation.span == d.self_type.span && condition.owner == owner
+        })
     }
     /// The bounds of `generics` under the types `env` binds, if it has any.
     fn bound_obligation(
@@ -809,7 +822,18 @@ pub fn lower(
             continue;
         }
         for (mut item, env) in std::mem::take(&mut engine.pending) {
-            engine.lower_item(&mut item, env)?;
+            if let Some(index) = engine.condition_of(&item) {
+                let mark = engine.mark();
+                // An impl whose bounds fail is never instantiated, so its
+                // body's error waits for the bounds to be decided.
+                if let Err(error) = engine.lower_item(&mut item, env) {
+                    engine.rollback(mark);
+                    engine.lowered.conditions[index].error = Some(error);
+                    continue;
+                }
+            } else {
+                engine.lower_item(&mut item, env)?;
+            }
             if matches!(&item.kind, ItemKind::Impl(d) if d.trait_ref.is_some()) {
                 instances.push(ordinary.len());
             }
