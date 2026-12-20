@@ -186,8 +186,9 @@ What this means in practice:
   different orders can deadlock, and the compiler does not check it.
 - **Narrow platform support.** Stage1 builds native programs for x86_64 and
   aarch64 Linux only. WebAssembly (`wasm32-wasip1`) is stage0-only, and
-  WebAssembly has no threads. The Windows port is a design and partial
-  implementation, not a supported target.
+  WebAssembly has no threads. On Windows, stage0 builds and runs most of the
+  stdlib suite in CI; some std features and the stage1 backend remain
+  Linux-only, and Windows is not a supported release target.
 - **Small ecosystem.** The package manifest takes local-path and Git
   dependencies, and the repository documents no package registry.
 - **Known gaps.** A process can have at most 64 live tasks, lambdas are not

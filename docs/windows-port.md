@@ -1,6 +1,14 @@
 # Windows Port — Design & Gap Analysis
 
-Branch: `feat/windows` · Status: P1a + P1b landed (see §7) · Author: porting survey, 2026-09-11
+Status: stage0 native Windows parity pass landed (see §7) · Author: porting survey, 2026-09-11
+
+Stage0 builds `x86_64-pc-windows-msvc` programs and runs most of the stdlib
+suite on Windows. CI job `windows-x86_64` on `windows-2025` builds the
+bootstrap workspace and runs that suite with stage0. Still Linux-only: raw
+syscall and `clone(2)` tests, epoll/eventfd/io_uring, DMA-BUF, termios and
+`/dev/ptmx` ptys, OpenSSL TLS over winsock, and the native stage1 driver.
+Windows is not a supported release target; published archives are Linux
+x86_64 only.
 
 This document catalogs every Linux-only assumption in Silver and proposes the Windows
 equivalent for each, phased so the compiler builds first, then compiles correct COFF,
