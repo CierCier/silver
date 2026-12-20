@@ -573,7 +573,8 @@ Algorithms that work at any length can still share one
 
 An array cannot implement `Drop`: destructors belong to structs and
 enums, and an array drops its elements. Stage0 rejects `impl Drop for
-P[2]`, as it rejects `Drop` on a primitive.
+P[2]` and `impl<T, const i64 N> Drop for Array<T, N>`, as it rejects
+`Drop` on a primitive, a trait or a bare type parameter.
 
 ### Vectors and initialized storage
 

@@ -484,6 +484,16 @@ impl Engine {
                 if has_const(&d.generics)
                     || (d.generics.is_some() && self.application_pattern(&d.self_type)) =>
             {
+                // Checked once here rather than in every array type it would
+                // specialize for.
+                if d.trait_ref.as_ref().and_then(|t| t.path.last()).is_some_and(|t| t.name == "Drop")
+                    && resolve::owner(&d.self_type) == "Array"
+                {
+                    return fail(
+                        d.self_type.span,
+                        messages::drop_needs_named_type(&Resolved::from_ast(&d.self_type).to_string()),
+                    );
+                }
                 self.implementations.push(item);
             }
             ItemKind::Function(f) => {

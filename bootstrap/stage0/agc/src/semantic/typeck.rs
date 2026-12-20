@@ -1176,9 +1176,13 @@ impl TypeChecker {
             .or_default()
             .push(implementation);
         // Record the Drop-owner base name for generic templates too.
+        // Only a struct or enum is a known type here; a type parameter
+        // (`impl<T> Drop for T`) or a trait is not.
         if name == "Drop" {
             match impl_item.self_type.kind.as_ref() {
-                ast::TypeKind::Named(named) => {
+                ast::TypeKind::Named(named)
+                    if self.known_types.contains_key(&named.path[0].name) =>
+                {
                     self.drop_owner_bases.insert(named.path[0].name.clone());
                 }
                 _ => self.error(

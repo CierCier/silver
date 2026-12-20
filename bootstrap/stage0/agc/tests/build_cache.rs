@@ -565,21 +565,31 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     );
 
     // Destructors belong to structs and enums; an array impl of Drop would
-    // make every primitive look owned.
-    project.write(
-        "main.ag",
-        "struct P { i64 v; }\n\
-         impl Drop for P[2] { void drop(&mut self) { } }\n\
-         i32 main() { i64 a = 3; i64 b = a; return (i32)(a + b); }\n",
-    );
-    let (output, _) = build(&project);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success()
-            && stderr.contains("Drop can only be implemented for a struct or enum, not 'Array<P, 2>'")
-            && !stderr.contains("use of moved value"),
-        "{stderr}"
-    );
+    // make every primitive look owned. A generic array impl is rejected
+    // once, not for each array type.
+    for (owner, item) in [
+        ("Array<P, 2>", "impl Drop for P[2] { void drop(&mut self) { } }"),
+        ("Array<T, N>", "impl<T, const i64 N> Drop for Array<T, N> { void drop(&mut self) { } }"),
+        ("T", "impl<T> Drop for T { void drop(&mut self) { } }"),
+        ("Foo", "trait Foo { }\nimpl Drop for Foo { void drop(&mut self) { } }"),
+    ] {
+        project.write(
+            "main.ag",
+            &format!(
+                "struct P {{ i64 v; }}\n{item}\n\
+                 i32 main() {{ i64 a = 3; i64 b = a; return (i32)(a + b); }}\n"
+            ),
+        );
+        let (output, _) = build(&project);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!("Drop can only be implemented for a struct or enum, not '{owner}'");
+        assert!(
+            !output.status.success()
+                && stderr.matches(&expected).count() == 1
+                && !stderr.contains("use of moved value"),
+            "{item}: {stderr}"
+        );
+    }
 }
 
 #[test]
