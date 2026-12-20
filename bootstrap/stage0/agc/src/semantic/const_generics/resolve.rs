@@ -383,8 +383,10 @@ impl Engine {
                                 span: s,
                                 ..bounds.clone()
                             });
-                            if !self.conditioned {
-                                self.conditional_bounds.remove(&instance);
+                            if !self.conditioned
+                                && let Some(bounds) = self.conditional_bounds.remove(&instance)
+                            {
+                                self.added.push(Added::Unconditioned(instance.clone(), bounds));
                             }
                         }
                     } else {
@@ -642,7 +644,9 @@ impl Engine {
         self.lowered.conditions.truncate(mark.conditions);
         self.pending.truncate(mark.pending);
         self.nested_fields = mark.nested_fields;
-        for added in self.added.drain(mark.added..) {
+        // Newest first, so an application added and then reused in the rolled-back
+        // span ends up removed.
+        for added in self.added.drain(mark.added..).rev() {
             match added {
                 Added::Application(name) => {
                     self.applications.remove(&name);
@@ -653,6 +657,9 @@ impl Engine {
                 }
                 Added::Read(at) => {
                     self.lowered.reads.remove(&at);
+                }
+                Added::Unconditioned(name, bounds) => {
+                    self.conditional_bounds.insert(name, bounds);
                 }
             }
         }

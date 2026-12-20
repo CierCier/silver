@@ -542,6 +542,27 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
         "missing impl for bound 'Other'",
     );
+    // A losing overload that names the same specialization is rolled back
+    // without dropping its bounds.
+    project.write(
+        "main.ag",
+        "trait Gate { }\n\
+         trait Other { }\n\
+         trait Has { i64 has(&self); }\n\
+         struct Needs<T{Other}, const i64 K> { T v; }\n\
+         impl Gate for i32 { }\n\
+         impl<T{Gate}, const i64 N> Has for Array<T, N> { i64 has(&self) { Needs<T, N>* p; return N; } }\n\
+         i32 foo<const i64 N>(Needs<i32, N>* p) { return 3; }\n\
+         i32 foo<const i64 N>(i32 p) { return 5; }\n\
+         i32 inner<const i64 N>() { i32 a = foo<N>(1); Needs<i32, N>* q; return a; }\n\
+         i32 main() { i32 a[2] = { 1, 2 }; return inner<2>() + a[0]; }\n",
+    );
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("missing impl for bound 'Other'"),
+        "{stderr}"
+    );
 
     // Destructors belong to structs and enums; an array impl of Drop would
     // make every primitive look owned.

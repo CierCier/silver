@@ -156,6 +156,8 @@ enum Added {
     Application(String),
     Symbol(String),
     Read((u32, usize)),
+    /// An unconditioned use made this application's bounds unconditional.
+    Unconditioned(String, Obligation),
 }
 
 struct Engine {
