@@ -598,6 +598,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Index { object, index } => {
                 let obj_ty = self.resolve_argument_type(object)?;
+                // Indexing through a reference indexes its referent: `a[0]`
+                // on `&S[2]` is an `S`, not the array.
+                let obj_ty = match obj_ty.kind.as_ref() {
+                    ast::TypeKind::Reference(reference)
+                        if matches!(
+                            reference.inner.kind.as_ref(),
+                            ast::TypeKind::Array(_)
+                                | ast::TypeKind::Slice(_)
+                                | ast::TypeKind::Tuple(_)
+                                | ast::TypeKind::Named(_)
+                                | ast::TypeKind::Primitive(ast::PrimitiveType::Str)
+                        ) =>
+                    {
+                        (*reference.inner).clone()
+                    }
+                    _ => obj_ty,
+                };
                 match obj_ty.kind.as_ref() {
                     ast::TypeKind::Pointer(ptr) => Some((*ptr.inner).clone()),
                     ast::TypeKind::Reference(reference) => Some((*reference.inner).clone()),

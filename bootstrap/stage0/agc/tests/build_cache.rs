@@ -371,9 +371,8 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              trait HasLength {{ i64 length(&self); }}\n\
              struct S {{ i64 v; }}\n\
              impl Marker for S {{ i64 mark(&self) {{ return self.v; }} }}\n\
-             i64 mark_of<T{{Marker}}>(&T v) {{ return v.mark(); }}\n\
              impl<T{{Marker}}, const i64 N> HasLength for Array<T, N> {{\n\
-                 i64 length(&self) {{ return N + mark_of(&self[0]); }}\n\
+                 i64 length(&self) {{ return N + self[0].mark(); }}\n\
              }}\n\
              i64 measure<T{{HasLength}}>(&T v) {{ return v.length(); }}\n\
              i32 main() {{ {main} }}\n"
