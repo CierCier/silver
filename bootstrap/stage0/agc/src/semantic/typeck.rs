@@ -10185,7 +10185,10 @@ impl TypeChecker {
         }
     }
 
-    fn resolve_type_aliases_in_type(ty: &mut ast::Type, aliases: &HashMap<String, ast::Type>) {
+    pub(crate) fn resolve_type_aliases_in_type(
+        ty: &mut ast::Type,
+        aliases: &HashMap<String, ast::Type>,
+    ) {
         Self::resolve_type_aliases_in_type_with_visiting(ty, aliases, &mut HashSet::default());
     }
 

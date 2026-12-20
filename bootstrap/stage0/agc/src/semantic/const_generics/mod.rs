@@ -613,7 +613,11 @@ impl Engine {
                     }
                 }
             }
-            ItemKind::TypeAlias(a) => self.resolve(&mut a.type_def, &env)?,
+            ItemKind::TypeAlias(a) => {
+                self.resolve(&mut a.type_def, &env)?;
+                // Later uses see `Array<T, 3>` as the array type it names.
+                self.aliases.insert(a.name.name.clone(), a.type_def.clone());
+            }
             ItemKind::ExternFunction(f) => self.signature(
                 &mut f.signature.parameters,
                 &mut f.signature.return_type,
@@ -698,6 +702,12 @@ pub fn lower(
     let mut imported = vec![];
     for module in imports {
         for export in &module.exports {
+            if export.kind == crate::module_artifact::ExportKind::TypeAlias
+                && let Some(k) = &export.type_key
+                && let Ok(target) = crate::module_artifact::ast_type_from_canonical_key(k)
+            {
+                engine.aliases.entry(export.name.clone()).or_insert(target);
+            }
             if let (Some(raw), Some(k)) = (&export.const_value, &export.type_key)
                 && let (Ok(n), Ok(resolved)) =
                     (raw.parse::<i128>(), Resolved::from_canonical_key(k))

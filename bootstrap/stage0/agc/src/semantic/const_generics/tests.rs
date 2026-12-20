@@ -84,13 +84,18 @@ fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
     )
     .unwrap();
     assert_eq!(extent_values(&program), [3]);
-    // A return type spelled through an alias matches its target.
+    // A type spelled through an alias matches its target: in a return type
+    // whichever arm runs, inside a tuple, and as an array initializer's type.
     let program = lower_source(
-        "type Num = i64; Num pick(){return 5;} \
-         i64 extent<const i64 N>(){return N;} i64 run(){return extent<(true ? 3 : pick())>();}",
+        "type Num = i64; type Pair = Array<i64, 2>; Num pick(){return 5;} \
+         [Num, i64] both(){return [6, 2];} \
+         i64 extent<const i64 N>(){return N;} \
+         i64 run(){Pair p = {8, 9}; return extent<(true ? 3 : pick())>() + extent<(false ? 3 : pick())>() \
+         + extent<((true ? [4, 0] : both())[0])>() + extent<((false ? [4, 0] : both())[0])>() \
+         + extent<((true ? p : p)[0])>();}",
     )
     .unwrap();
-    assert_eq!(extent_values(&program), [3]);
+    assert_eq!(extent_values(&program), [3, 4, 5, 6, 8]);
 }
 
 #[test]

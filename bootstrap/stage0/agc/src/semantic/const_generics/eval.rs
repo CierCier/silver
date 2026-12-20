@@ -354,24 +354,11 @@ impl Engine {
     }
 
     /// `t` with type aliases expanded, so `Num` and its target `i64` compare
-    /// equal. The depth bound stops a cyclic alias, which the checker reports.
+    /// equal.
     fn unalias(&self, t: &Type) -> Type {
-        fn expand(aliases: &Map<String, Type>, t: &Type, depth: u32) -> Type {
-            let mut t = t.clone();
-            match t.kind.as_mut() {
-                K::Named(n) if n.generics.is_none() && n.path.len() == 1 && depth < 32 => {
-                    if let Some(target) = aliases.get(&n.path[0].name) {
-                        return expand(aliases, target, depth + 1);
-                    }
-                }
-                K::Reference(r) => *r.inner = expand(aliases, &r.inner, depth),
-                K::Pointer(p) => *p.inner = expand(aliases, &p.inner, depth),
-                K::Array(a) => *a.element_type = expand(aliases, &a.element_type, depth),
-                _ => {}
-            }
-            t
-        }
-        expand(&self.aliases, t, 0)
+        let mut t = t.clone();
+        TypeChecker::resolve_type_aliases_in_type(&mut t, &self.aliases);
+        t
     }
 
     /// The type of `e` read from its form, without evaluating it.
@@ -394,7 +381,7 @@ impl Engine {
             E::Unary {
                 operator: U::Dereference,
                 operand,
-            } => match self.static_type(operand, None, env)?.kind.as_ref() {
+            } => match self.unalias(&self.static_type(operand, None, env)?).kind.as_ref() {
                 K::Reference(r) => Some(*r.inner.clone()),
                 K::Pointer(p) => Some(*p.inner.clone()),
                 _ => None,
@@ -410,7 +397,7 @@ impl Engine {
                         None => env.values.get(&id.name).map(|v| &v.ty),
                     };
                     match bound {
-                        Some(ty) => match ty.kind.as_ref() {
+                        Some(ty) => match self.unalias(ty).kind.as_ref() {
                             K::Function(f) => Some(*f.return_type.clone()),
                             _ => None,
                         },
@@ -463,6 +450,15 @@ impl Engine {
         if depth > 96 {
             return fail(s, msg::CYCLE);
         }
+        // A value converts to an alias as to the type it names.
+        let unaliased;
+        let expected = match expected {
+            Some(t) if !self.aliases.is_empty() => {
+                unaliased = self.unalias(t);
+                Some(&unaliased)
+            }
+            other => other,
+        };
         let sub = |e: &Expression, ty: Option<&Type>| self.evaluate(e, ty, env, depth + 1);
         let v = match e.kind.as_ref() {
             // The lexer stores a magnitude above i128::MAX as its bit pattern,
@@ -560,7 +556,7 @@ impl Engine {
                     && !Self::common_type(
                         &self.unalias(&value.ty),
                         &self.unalias(&other_ty),
-                        expected.map(|t| self.unalias(t)).as_ref(),
+                        expected,
                     )
                 {
                     return fail(s, msg::CONVERSION);
