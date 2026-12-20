@@ -76,6 +76,14 @@ fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
     )
     .unwrap();
     assert_eq!(extent_values(&program), [6, 8]);
+    // A function parameter hides the global function of the same name.
+    let program = lower_source(
+        "bool pick(){return true;} i64 other(){return 5;} \
+         i64 apply(i64() pick){return true ? 3 : pick();} \
+         i64 extent<const i64 N>(){return N;} i64 run(){return extent<apply(other)>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [3]);
 }
 
 #[test]

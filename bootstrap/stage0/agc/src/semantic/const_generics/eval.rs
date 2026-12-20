@@ -382,13 +382,20 @@ impl Engine {
             // The declared return type, so a call that does not run is not
             // evaluated to learn it.
             E::Call { function, .. } => match function.kind.as_ref() {
-                E::Identifier(id) => match env.locals.get(&id.name) {
-                    Some(local) => match local.as_ref()?.kind.as_ref() {
-                        K::Function(f) => Some(*f.return_type.clone()),
-                        _ => None,
-                    },
-                    None => self.returns.get(&id.name).cloned().flatten(),
-                },
+                E::Identifier(id) => {
+                    // A local or a bound parameter hides a global function.
+                    let bound = match env.locals.get(&id.name) {
+                        Some(local) => Some(local.as_ref()?),
+                        None => env.values.get(&id.name).map(|v| &v.ty),
+                    };
+                    match bound {
+                        Some(ty) => match ty.kind.as_ref() {
+                            K::Function(f) => Some(*f.return_type.clone()),
+                            _ => None,
+                        },
+                        None => self.returns.get(&id.name).cloned().flatten(),
+                    }
+                }
                 _ => None,
             },
             E::Binary {
