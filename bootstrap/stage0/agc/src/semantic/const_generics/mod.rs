@@ -684,17 +684,45 @@ fn private_use<'a>(src: &str, private: &'a Set<String>) -> Option<&'a str> {
     };
     // A declaration hides the template from that point to the end of its
     // block; parameters sit outside the body and hide it everywhere.
+    // A `for` loop opens its own scope for its bindings, which ends with its
+    // body block.
     let mut scopes: Vec<Vec<&String>> = vec![vec![]];
+    // Open loops: the parenthesis depth at `for`, then the scope count once
+    // the body opens.
+    let mut loops: Vec<(usize, Option<usize>)> = vec![];
+    let mut parens = 0usize;
+    // Every name in a `let` pattern or a `for ... in` binding is declared.
+    let mut binding = false;
     for i in 0..tokens.len() {
         match kind(i) {
-            Some(T::LeftBrace) => scopes.push(vec![]),
+            Some(T::LeftParen) => parens += 1,
+            Some(T::RightParen) => parens = parens.saturating_sub(1),
+            Some(T::For) => {
+                scopes.push(vec![]);
+                loops.push((parens, None));
+                binding = !matches!(kind(i + 1), Some(T::LeftParen));
+            }
+            Some(T::Let) => binding = true,
+            Some(T::In | T::Assign) => binding = false,
+            Some(T::LeftBrace) => {
+                scopes.push(vec![]);
+                if let Some((depth, body @ None)) = loops.last_mut()
+                    && *depth == parens
+                {
+                    *body = Some(scopes.len());
+                }
+            }
             Some(T::RightBrace) if scopes.len() > 1 => {
+                if loops.last().is_some_and(|&(_, body)| body == Some(scopes.len())) {
+                    loops.pop();
+                    scopes.pop();
+                }
                 scopes.pop();
             }
             _ => {}
         }
         let Some(name) = named(i) else { continue };
-        if declares(i) {
+        if binding || declares(i) {
             scopes.last_mut()?.push(name);
             continue;
         }

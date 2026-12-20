@@ -242,7 +242,9 @@ fn modules_reject_public_templates_that_need_private_ones() {
                   i64 padded<const i64 N>(Pad p) { return p.width + N; }\n\
                   i64 shifted<const i64 N>(i64 width) { i64 w = width; return w + N; }\n\
                   i64 local<const i64 N>() { i64 width = 2; return width + N; }\n\
-                  i64 nested<const i64 N>() { if (N == 0) { i64 width = 2; return width; } return N; }\n";
+                  i64 nested<const i64 N>() { if (N == 0) { i64 width = 2; return width; } return N; }\n\
+                  i64 looped<const i64 N>() { i64 t = 0; for (i64 width = 0; width < N; width += 1) { t += width; } return t; }\n\
+                  i64 bound<const i64 N>() { let [width, _rest] = [N, 0]; return width; }\n";
     p.write("helper.ag", helper);
     p.write(
         "main.ag",
@@ -279,6 +281,19 @@ fn modules_reject_public_templates_that_need_private_ones() {
         "helper.ag",
         &format!(
             "{helper}i64 scoped<const i64 N>() {{ if (N == 0) {{ i64 width = 2; return width; }} return width<N>(); }}\n"
+        ),
+    );
+    let module = emit(&p);
+    let stderr = String::from_utf8_lossy(&module.stderr);
+    assert!(
+        !module.status.success() && stderr.contains("uses private template 'width'"),
+        "{stderr}"
+    );
+    // So does a loop binding, at the end of its loop.
+    p.write(
+        "helper.ag",
+        &format!(
+            "{helper}i64 counted<const i64 N>() {{ for (i64 width = 0; width < 1; width += 1) {{ }} return width<N>(); }}\n"
         ),
     );
     let module = emit(&p);
