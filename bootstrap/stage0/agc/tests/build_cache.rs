@@ -154,6 +154,16 @@ fn const_templates_survive_source_removal_and_cache_reuse() {
 struct Block<T, const i64 N> { T data[N]; }
 i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }
 i64 extent<const i64 N>() { return N; }
+const i64 NEG = -2;
+// The consumer folds `@cfg` in the template text as its producer did.
+i64 target_extent<const i64 N>(i64 _input) {
+    if (@cfg(os.plan9)) { return extent<_input>(); }
+    return extent<N>();
+}
+impl i32[2] {
+    i64 pick(&self, i32 a) { return 3; }
+    i64 pick(&self, i64 a, i64 b) { return 4; }
+}
 f64 scale<const f64 Gain>(f64 x) { return x * Gain; }
 str label<const str Name>() { return Name; }
 i64 area<const [i64, i64] Shape>() {
@@ -171,7 +181,9 @@ i64 area<const [i64, i64] Shape>() {
 import helper;
 i32 main() {
     Block<i32, 3> a = { .data = { 1, 2, 3 } };
-    return length(&a) == 3 && extent<2 + 3>() == 5 && scale<0.5>(8.0) == 4.0
+    i32 c[2] = { 1, 2 };
+    return length(&a) == 3 && extent<2 + 3>() == 5 && extent<NEG>() == -2 && scale<0.5>(8.0) == 4.0
+        && c.pick((i32)0) == 3 && c.pick(1, 2) == 4 && target_extent<4>(1) == 4
         && area<[3, 4]>() == 12 && label<"hi">()[0] == 'h' ? 0 : 1;
 }
 "#;
@@ -189,16 +201,22 @@ fn source_dependencies_publish_const_templates() {
         "struct Block<T, const i64 N> { T data[N]; }\n\
          i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }\n\
          impl i32[3] { i64 tag(&self) { return 5; } }\n\
-         impl i32*[3] { i64 tag(&self) { return 6; } }\n",
+         impl i32*[3] { i64 tag(&self) { return 6; } }\n\
+         trait Marker { i64 mark(&self); }\n\
+         struct S { i64 x; }\n\
+         impl Marker for S { i64 mark(&self) { return 1; } }\n",
     );
+    // `marked` is bounded by an impl that only the module artifact carries.
     p.write(
         "main.ag",
         "import helper;\n\
+         i64 marked<T{Marker}, const i64 N>(&T v) { return v.mark() + N; }\n\
          i32 main() {\n\
              Block<i32, 3> a = { .data = { 1, 2, 3 } };\n\
              i32 x = 0;\n\
              i32* p[3] = { &x, &x, &x };\n\
-             return length(&a) == 3 && a.data.tag() == 5 && p.tag() == 6 ? 0 : 1;\n\
+             S s = { .x = 0 };\n\
+             return length(&a) == 3 && a.data.tag() == 5 && p.tag() == 6 && marked<S, 2>(&s) == 3 ? 0 : 1;\n\
          }\n",
     );
     p.warm(&[]);
@@ -217,7 +235,11 @@ impl<T, const i64 N> AsSlice<T> for Array<T, N> {
 }
 
 // A by-value receiver, and owners whose sanitized names would collide.
-impl i32[3] { i64 first(self) { return (i64)self[0]; } i64 tag(&self) { return 1; } }
+impl i32[3] {
+    i64 first(self) { return (i64)self[0]; }
+    i64 head(&self) { return (i64)self[0]; }
+    i64 tag(&self) { return 1; }
+}
 impl i32*[3] { i64 tag(&self) { return 2; } }
 
 i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
@@ -241,6 +263,8 @@ i32 main() {
     if (length(&a) != 3 || count(&grid[1]) != 3) { return 3; }
     i32* p[3] = { &n, &n, &n };
     if (b.first() != 4 || b.tag() != 1 || p.tag() != 2) { return 5; }
+    // A ternary yields the address of the chosen array, not a spilled pointer.
+    if ((n > 100 ? a : b).head() != 4) { return 6; }
     return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
 }
 "#,

@@ -2106,8 +2106,56 @@ fn substitute_expression_types(expr: &mut ast::Expression, mapping: &HashMap<Str
 }
 
 pub(crate) fn substitute_ast_type(ty: &ast::Type, mapping: &HashMap<String, Type>) -> ast::Type {
-    let concrete = Type::from_ast(ty).substitute(mapping);
-    type_to_ast(&concrete, ty.span)
+    // The resolved model has no compile-time values, so a type holding one
+    // (`extent<3>`, `Block<T, N + 1>`) keeps its shape around each value.
+    if !holds_value(ty) {
+        let concrete = Type::from_ast(ty).substitute(mapping);
+        return type_to_ast(&concrete, ty.span);
+    }
+    let mut out = ty.clone();
+    for child in ast_type_children_mut(&mut out) {
+        *child = substitute_ast_type(child, mapping);
+    }
+    out
+}
+
+fn holds_value(ty: &ast::Type) -> bool {
+    matches!(ty.kind.as_ref(), ast::TypeKind::Value(_))
+        || ast_type_children(ty).into_iter().any(holds_value)
+}
+
+fn ast_type_children(ty: &ast::Type) -> Vec<&ast::Type> {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Named(named) => named.generics.iter().flatten().collect(),
+        ast::TypeKind::Generic(generic) => generic.args.iter().collect(),
+        ast::TypeKind::Reference(r) => vec![&r.inner],
+        ast::TypeKind::Pointer(p) => vec![&p.inner],
+        ast::TypeKind::Slice(s) => vec![&s.element_type],
+        ast::TypeKind::Array(a) => vec![&a.element_type],
+        ast::TypeKind::Optional(inner) => vec![inner],
+        ast::TypeKind::Function(f) => f.parameters.iter().chain([&*f.return_type]).collect(),
+        ast::TypeKind::Tuple(items) => items.iter().collect(),
+        ast::TypeKind::Primitive(_) | ast::TypeKind::Value(_) => vec![],
+    }
+}
+
+fn ast_type_children_mut(ty: &mut ast::Type) -> Vec<&mut ast::Type> {
+    match ty.kind.as_mut() {
+        ast::TypeKind::Named(named) => named.generics.iter_mut().flatten().collect(),
+        ast::TypeKind::Generic(generic) => generic.args.iter_mut().collect(),
+        ast::TypeKind::Reference(r) => vec![&mut r.inner],
+        ast::TypeKind::Pointer(p) => vec![&mut p.inner],
+        ast::TypeKind::Slice(s) => vec![&mut s.element_type],
+        ast::TypeKind::Array(a) => vec![&mut a.element_type],
+        ast::TypeKind::Optional(inner) => vec![inner],
+        ast::TypeKind::Function(f) => f
+            .parameters
+            .iter_mut()
+            .chain([&mut *f.return_type])
+            .collect(),
+        ast::TypeKind::Tuple(items) => items.iter_mut().collect(),
+        ast::TypeKind::Primitive(_) | ast::TypeKind::Value(_) => vec![],
+    }
 }
 
 /// One generic function instance's call-site rewrite.

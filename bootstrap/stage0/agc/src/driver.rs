@@ -2161,13 +2161,11 @@ pub fn run(cli: Cli) {
 
                 let pointer_size = if crate::codegen::abi::target_is_wasm(plan.target.as_deref()) { 4 } else { 8 };
                 let const_generics = semantic::const_generics::lower(
-                    &mut ast, &imported_modules, pointer_size, input_file,
+                    &mut ast, &imported_modules, pointer_size, input_file, &cfg_set,
                 ).unwrap_or_else(|error| {
                     eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
                     std::process::exit(2);
                 });
-                // Specialized impls of const templates take their defaults now.
-                semantic::trait_defaults::materialize_trait_defaults(&mut ast);
 
                 profiler::begin_phase("symbol_table");
                 let mut symbol_table = CompilerSymbolTable::new();

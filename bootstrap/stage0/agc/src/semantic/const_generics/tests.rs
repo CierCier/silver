@@ -5,7 +5,7 @@ fn lower_source(source: &str) -> Result<Program> {
     let tokens = crate::lexer::lex(source).unwrap();
     let (mut program, errors) = Parser::new(tokens).parse_program();
     assert!(errors.is_empty(), "{errors:?}");
-    lower(&mut program, &[], 8, 0)?;
+    lower(&mut program, &[], 8, 0, &Default::default())?;
     Ok(program)
 }
 
@@ -226,7 +226,7 @@ fn explicit_scalar_casts_follow_ordinary_conversions() {
         r#"
 bool flag<const bool B>(){return B;}
 i64 extent<const i64 N>(){return N;}
-void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); }
+void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); extent<(i64)true>(); extent<1>(); }
 "#,
     )
     .unwrap();
@@ -237,7 +237,60 @@ void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); ext
             .count()
     };
     assert_eq!(instances("flag__"), 1);
+    // 3.75 truncates to 3, and true converts to 1.
     assert_eq!(instances("extent__"), 2);
+}
+
+#[test]
+fn methods_specialize_only_for_their_own_owner() {
+    let calls = |owner: &str| {
+        let p = lower_source(&format!(
+            "impl Array<i32, 2> {{ i64 m<const i64 M>(&i32[M] a){{return M;}} }} void run(){{ i32 b[4]; {owner}.m(&b); }}"
+        ))
+        .unwrap();
+        function_names(&p, "m__const").len()
+    };
+    assert_eq!(calls("Array<i32, 2>"), 1);
+    assert_eq!(calls("Array<i32, 3>"), 0);
+}
+
+#[test]
+fn a_local_shadows_an_outer_parameter_in_every_spelling() {
+    for decl in ["i32 a[N];", "Array<i32, N> a;"] {
+        let p = lower_source(&format!(
+            "struct Holder<N>{{ N v; }} impl<N> Holder<N> {{ i64 f(&self){{ i64 N = 3; {decl} return 0; }} }}"
+        ));
+        assert!(p.is_ok(), "{decl}: {:?}", p.err());
+    }
+}
+
+#[test]
+fn where_clauses_bound_the_concrete_type() {
+    let tokens = crate::lexer::lex(
+        "trait Gate { i64 g(&self); } i64 f<const i64 N>(&i32[N] a) where i32[N]{Gate} { return N; } void run(){ i32 b[4]; f(&b); }",
+    )
+    .unwrap();
+    let (mut program, errors) = Parser::new(tokens).parse_program();
+    assert!(errors.is_empty(), "{errors:?}");
+    let lowered = lower(&mut program, &[], 8, 0, &Default::default()).unwrap();
+    let bounded = lowered
+        .obligations
+        .iter()
+        .flat_map(|o| o.generics.where_clause.iter().flat_map(|w| &w.predicates))
+        .map(|w| match w {
+            WherePredicate::Type { bounded_type, .. } => key(bounded_type),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(bounded, ["Array<i32, 4>"]);
+}
+
+#[test]
+fn ever_deeper_field_instances_do_not_converge() {
+    let err =
+        lower_source("struct Node<const i64 N>{ Node<N + 1>* next; } void run(){ Node<0> n; }")
+            .unwrap_err();
+    assert!(err.message.contains("did not converge"), "{}", err.message);
 }
 
 #[test]
@@ -280,6 +333,36 @@ fn function_names(p: &Program, prefix: &str) -> Vec<String> {
         }
     }
     names
+}
+
+#[test]
+fn specialized_impls_inherit_lowered_instance_defaults() {
+    // The impl is empty, and the inherited default calls a const template.
+    let p = lower_source(
+        "i64 extent<const i64 N>(){return N;} trait Tag { i64 tag(&self){ return extent<3>(); } } impl<const i64 N> Tag for i32[N] {} i64 run(){ i32 a[2]; return a.tag(); }",
+    )
+    .unwrap();
+    let mut tags = vec![];
+    for i in &p.items {
+        if let ItemKind::Impl(d) = &i.kind {
+            for m in &d.items {
+                if let ImplItemKind::Function(f) = m
+                    && f.name.name == "tag"
+                    && d.trait_ref.is_some()
+                {
+                    tags.push(f);
+                }
+            }
+        }
+    }
+    assert_eq!(tags.len(), 1, "{tags:?}");
+    assert!(
+        tags[0]
+            .attributes
+            .iter()
+            .any(|a| { a.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR })
+    );
+    assert_eq!(function_names(&p, "extent__").len(), 1);
 }
 
 #[test]

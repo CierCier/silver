@@ -133,6 +133,12 @@ pub(crate) struct Obligation {
     pub span: Span,
 }
 
+enum Added {
+    Application(String),
+    Symbol(String),
+    Read((u32, usize)),
+}
+
 struct Engine {
     context: TypeContext,
     max_size: usize,
@@ -156,7 +162,12 @@ struct Engine {
     implementations: Vec<Item>,
     applications: Map<String, Application>,
     emitted: Set<String>,
+    /// Insertions since lowering began, so a rejected overload candidate can
+    /// undo its own without copying the state it extends.
+    added: Vec<Added>,
     pending: Vec<(Item, Env)>,
+    /// Depth of struct instances whose fields are being resolved.
+    nested_fields: usize,
     generation: u32,
     lowered: Lowered,
     array_signatures: Set<(String, Vec<String>)>,
@@ -206,7 +217,9 @@ impl Engine {
             implementations: vec![],
             applications: Map::default(),
             emitted: Set::default(),
+            added: vec![],
             pending: vec![],
+            nested_fields: 0,
             generation: 0,
             lowered: Lowered::default(),
             array_signatures: Set::default(),
@@ -219,26 +232,33 @@ impl Engine {
                     .iter()
                     .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty())))
         {
-            // The mapping carries only types, so a bound such as
-            // `Accepts<i32[N]>` needs its values resolved here.
+            // The mapping carries only types, so `Accepts<i32[N]>` and
+            // `where i32[N]{Gate}` need their values resolved here.
             let mut g = g.clone();
-            let mut bounds = vec![];
+            let mut types = vec![];
             for p in &mut g.params {
                 if let G::Type(t) = p {
-                    bounds.extend(t.bounds.iter_mut());
+                    for b in &mut t.bounds {
+                        types.extend(b.trait_ref.generics.iter_mut().flatten());
+                    }
                 }
             }
             for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-                if let WherePredicate::Type { bounds: b, .. } = w {
-                    bounds.extend(b.iter_mut());
+                if let WherePredicate::Type {
+                    bounded_type,
+                    bounds,
+                } = w
+                {
+                    types.push(bounded_type);
+                    for b in bounds {
+                        types.extend(b.trait_ref.generics.iter_mut().flatten());
+                    }
                 }
             }
-            for b in bounds {
-                for arg in b.trait_ref.generics.iter_mut().flatten() {
-                    let mut resolved = arg.clone();
-                    if self.resolve(&mut resolved, env).is_ok() {
-                        *arg = resolved;
-                    }
+            for t in types {
+                let mut resolved = t.clone();
+                if self.resolve(&mut resolved, env).is_ok() {
+                    *t = resolved;
                 }
             }
             self.lowered.obligations.push(Obligation {
@@ -577,6 +597,7 @@ pub fn lower(
     imports: &[ModuleArtifact],
     pointer_size: usize,
     source: u32,
+    cfg: &crate::cfg::CfgSet,
 ) -> Result<Lowered> {
     let mut engine = Engine::new(pointer_size);
     let mut imported = vec![];
@@ -587,15 +608,15 @@ pub fn lower(
                     (raw.parse::<i128>(), Resolved::from_canonical_key(k))
             {
                 let span = Span::default();
-                let lit = match resolved {
-                    Resolved::Primitive(P::Bool) => Literal::Bool(n != 0),
+                let initializer = match resolved {
+                    Resolved::Primitive(P::Bool) => expr(E::Literal(Literal::Bool(n != 0)), span),
                     Resolved::Primitive(P::Char) => {
                         let Some(c) = u32::try_from(n).ok().and_then(char::from_u32) else {
                             continue;
                         };
-                        Literal::Char(c)
+                        expr(E::Literal(Literal::Char(c)), span)
                     }
-                    _ => Literal::Integer(n),
+                    _ => eval::integer(n, span),
                 };
                 engine.globals.insert(
                     export.name.clone(),
@@ -605,7 +626,7 @@ pub fn lower(
                             span,
                         },
                         var_type: resolved.to_ast(),
-                        initializer: Some(expr(E::Literal(lit), span)),
+                        initializer: Some(initializer),
                         is_mutable: false,
                         is_static: true,
                         is_volatile: false,
@@ -618,10 +639,14 @@ pub fn lower(
             let file = crate::lexer::register_source(&path, src);
             let tokens = crate::lexer::lex_with_source(src, file)
                 .map_err(|_| error(program.span, msg::IMPORT))?;
-            let (p, errors) = crate::parser::Parser::new_with_source(tokens, path).parse_program();
+            let (mut p, errors) =
+                crate::parser::Parser::new_with_source(tokens, path).parse_program();
             if !errors.is_empty() {
                 return fail(program.span, msg::IMPORT);
             }
+            // A template travels as source text, so it takes this build's
+            // cfg folding, which the rest of the program already had.
+            crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);
             imported.extend(p.items);
         }
     }
@@ -646,13 +671,50 @@ pub fn lower(
     for item in &mut ordinary {
         engine.lower_item(item, Env::default())?
     }
+    // Specialized trait impls, which take their defaults once settled.
+    let mut instances = vec![];
     for _ in 0..super::monomorph::MAX_FIXPOINT_GENERATIONS {
         if engine.pending.is_empty() {
-            program.items = ordinary;
-            return Ok(engine.lowered);
+            let copied = super::trait_defaults::materialize_instances(
+                &mut ordinary,
+                &std::mem::take(&mut instances),
+            );
+            if copied.is_empty() {
+                program.items = ordinary;
+                return Ok(engine.lowered);
+            }
+            // A copied body may name a const template, so it is lowered too.
+            for (index, start) in copied {
+                let item = &mut ordinary[index];
+                let ItemKind::Impl(d) = &mut item.kind else {
+                    continue;
+                };
+                let mut copies = Item {
+                    kind: ItemKind::Impl(ImplItem {
+                        generics: None,
+                        trait_ref: d.trait_ref.clone(),
+                        self_type: d.self_type.clone(),
+                        items: d.items.split_off(start),
+                        implicit_type_params: vec![],
+                    }),
+                    span: item.span,
+                    visibility: item.visibility.clone(),
+                    attributes: vec![],
+                };
+                engine.lower_item(&mut copies, Env::default())?;
+                if let (ItemKind::Impl(d), ItemKind::Impl(c)) =
+                    (&mut ordinary[index].kind, copies.kind)
+                {
+                    d.items.extend(c.items);
+                }
+            }
+            continue;
         }
         for (mut item, env) in std::mem::take(&mut engine.pending) {
             engine.lower_item(&mut item, env)?;
+            if matches!(&item.kind, ItemKind::Impl(d) if d.trait_ref.is_some()) {
+                instances.push(ordinary.len());
+            }
             ordinary.push(item);
         }
     }

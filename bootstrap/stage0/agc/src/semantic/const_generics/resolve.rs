@@ -13,8 +13,12 @@ pub(super) fn owner(t: &Type) -> String {
 /// Whether `t` names a type parameter that stage0 has not bound yet.
 fn names_open(t: &Type, env: &Env) -> bool {
     match t.kind.as_ref() {
+        // A local of the same name shadows the outer parameter, as in `T[N]`.
         K::Named(n) if n.path.len() == 1 && n.generics.is_none() => {
-            env.open.contains(&n.path[0].name) && !env.types.contains_key(&n.path[0].name)
+            let name = &n.path[0].name;
+            env.open.contains(name)
+                && !env.types.contains_key(name)
+                && !env.locals.contains_key(name)
         }
         K::Named(n) => n.generics.iter().flatten().any(|x| names_open(x, env)),
         K::Generic(g) => g.args.iter().any(|x| names_open(x, env)),
@@ -194,11 +198,15 @@ pub(super) fn signature(f: &FunctionItem) -> Vec<String> {
         })
         .collect()
 }
+/// How many nested struct instances publish their fields as soon as they
+/// are named; this bounds the recursion, not what can be specialized.
+const EAGER_FIELD_DEPTH: usize = 8;
+
 pub(super) struct Mark {
     obligations: usize,
     pending: usize,
-    applications: Map<String, Application>,
-    emitted: Set<String>,
+    added: usize,
+    nested_fields: usize,
 }
 
 impl Engine {
@@ -292,7 +300,7 @@ impl Engine {
                 if let E::Identifier(id) = x.kind.as_ref()
                     && let Some(at) = env.declarations.get(&id.name)
                 {
-                    self.lowered.reads.insert((at.file, at.start));
+                    self.read((at.file, at.start));
                 }
             });
             let mut expected = ty.clone();
@@ -368,6 +376,7 @@ impl Engine {
                     );
                     *t = named(&instance, s);
                     if !self.applications.contains_key(&instance) {
+                        self.added.push(Added::Application(instance.clone()));
                         self.applications.insert(
                             instance.clone(),
                             Application {
@@ -398,10 +407,17 @@ impl Engine {
                         };
                         let instance = bare(t).unwrap_or_default().to_owned();
                         self.pending.push((item, scope.clone()));
-                        if let Some(mut fields) = fields {
+                        // A field can name a deeper instance (`Node<N + 1>*`);
+                        // past a few levels the queue publishes it, under its
+                        // own convergence limit.
+                        if let Some(mut fields) = fields
+                            && self.nested_fields < EAGER_FIELD_DEPTH
+                        {
+                            self.nested_fields += 1;
                             for f in &mut fields {
                                 self.resolve(&mut f.field_type, &scope)?;
                             }
+                            self.nested_fields -= 1;
                             self.fields.insert(instance, fields);
                         }
                         self.impls_for(t)?;
@@ -547,7 +563,7 @@ impl Engine {
             return Ok(());
         }
         let k = key(t);
-        if !self.emitted.insert(format!("impl:{k}")) {
+        if !self.emit(format!("impl:{k}")) {
             return Ok(());
         }
         for mut item in self.implementations.clone() {
@@ -587,15 +603,41 @@ impl Engine {
         Mark {
             obligations: self.lowered.obligations.len(),
             pending: self.pending.len(),
-            applications: self.applications.clone(),
-            emitted: self.emitted.clone(),
+            added: self.added.len(),
+            nested_fields: self.nested_fields,
         }
     }
     fn rollback(&mut self, mark: Mark) {
         self.lowered.obligations.truncate(mark.obligations);
         self.pending.truncate(mark.pending);
-        self.applications = mark.applications;
-        self.emitted = mark.emitted;
+        self.nested_fields = mark.nested_fields;
+        for added in self.added.drain(mark.added..) {
+            match added {
+                Added::Application(name) => {
+                    self.applications.remove(&name);
+                }
+                Added::Symbol(name) => {
+                    self.emitted.remove(&name);
+                }
+                Added::Read(at) => {
+                    self.lowered.reads.remove(&at);
+                }
+            }
+        }
+    }
+    /// Record a specialization; false when it already exists.
+    fn emit(&mut self, symbol: String) -> bool {
+        let new = self.emitted.insert(symbol.clone());
+        if new {
+            self.added.push(Added::Symbol(symbol));
+        }
+        new
+    }
+    /// Mark a binding as read for the unused-binding lint.
+    pub(super) fn read(&mut self, at: (u32, usize)) {
+        if self.lowered.reads.insert(at) {
+            self.added.push(Added::Read(at));
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -718,13 +760,25 @@ impl Engine {
             args.extend_from_slice(actual);
             // The receiver binds the impl's parameters, also for a static call.
             let mut seed = Env::default();
-            let _ = self.infer(
-                &d.self_type,
-                receiver,
-                &params(&d.generics),
-                &mut seed,
-                t.span,
-            );
+            let owner_params = params(&d.generics);
+            let inferred = self.infer(&d.self_type, receiver, &owner_params, &mut seed, t.span);
+            // Every array shares the base `Array`, and `infer` passes shapes
+            // it does not compare, so a concrete or const owner must spell
+            // the receiver. An owner over type parameters alone is left to
+            // ordinary checking.
+            let typed =
+                !owner_params.is_empty() && owner_params.iter().all(|p| matches!(p, G::Type(_)));
+            if !typed {
+                let mut owner = d.self_type.clone();
+                let mark = self.mark();
+                let same = inferred.is_ok()
+                    && self.resolve(&mut owner, &seed).is_ok()
+                    && key(&owner) == key(receiver);
+                self.rollback(mark);
+                if !same {
+                    continue;
+                }
+            }
             let mark = self.mark();
             match self.candidate(&mut f, 0, &[], &args, env, seed, name.span) {
                 Ok((mut scope, keys)) => {
@@ -765,10 +819,11 @@ impl Engine {
             }
         }
         let Some((symbol, item, mut scope, ret)) = selected else {
-            return Err(last.unwrap());
+            // No impl of this receiver declares the method.
+            return last.map_or(Ok(None), Err);
         };
         name.name = symbol.clone();
-        if self.emitted.insert(symbol) {
+        if self.emit(symbol) {
             self.generation += 1;
             scope.expansion = u32::MAX - self.generation;
             self.pending.push((item, scope));
@@ -859,7 +914,7 @@ impl Engine {
             }),
             func.span,
         );
-        if self.emitted.insert(symbol) {
+        if self.emit(symbol) {
             item.visibility = Visibility::Private;
             item.attributes
                 .push(super::super::monomorph::monomorph_instance_attr());

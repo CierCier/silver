@@ -75,7 +75,10 @@ impl Value {
                 }
             }
             Data::Scalar(lit) => {
-                let literal = E::Literal(lit.clone());
+                let literal = match lit {
+                    L::Integer(n) => *integer(*n, span).kind,
+                    _ => E::Literal(lit.clone()),
+                };
                 if matches!(lit, L::Integer(_) | L::Float(_) | L::Complex(..)) {
                     E::Cast {
                         expression: Box::new(expr(literal, span)),
@@ -194,6 +197,32 @@ impl Value {
             _ => {}
         }
         Ok(self)
+    }
+}
+
+/// Spell a computed integer as source does: a negative value is a minus over
+/// its magnitude, since a negative literal payload means lexer overflow.
+pub(super) fn integer(n: i128, span: Span) -> Expression {
+    let minus = |operand: Expression| {
+        expr(
+            E::Unary {
+                operator: U::Minus,
+                operand: Box::new(operand),
+            },
+            span,
+        )
+    };
+    match n.checked_neg() {
+        _ if n >= 0 => expr(E::Literal(L::Integer(n)), span),
+        Some(magnitude) => minus(expr(E::Literal(L::Integer(magnitude)), span)),
+        None => expr(
+            E::Binary {
+                left: Box::new(minus(expr(E::Literal(L::Integer(i128::MAX)), span))),
+                operator: B::Subtract,
+                right: Box::new(expr(E::Literal(L::Integer(1)), span)),
+            },
+            span,
+        ),
     }
 }
 

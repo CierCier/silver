@@ -465,7 +465,9 @@ the impl's own type parameters always does, any other type needs an impl of
 the bound. Stage0 copies defaults the same way
 ([`trait_defaults.rs`](../bootstrap/stage0/agc/src/semantic/trait_defaults.rs)),
 right after cfg folding; it sees impls only in source-inlined modules, which is
-why `std/ops.ag` is not cached.
+why `std/ops.ag` is not cached. An impl over const parameters gets its
+defaults later, once const generic resolution has specialized it; those
+copies are lowered too and marked as instances.
 
 A bound that fixes an associated type (`Other: Iterator<Item = T>`) also
 infers a method type parameter the arguments leave open: once `Other` is

@@ -958,10 +958,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut candidates = Vec::new();
         for owner_name in owners {
             candidates.extend(self.overloaded_method_candidates(owner_name, &method.name));
+            // An imported overload set keeps every link; the single-link map
+            // holds only the last one registered.
             let method_key = format!("{owner_name}::{}", method.name);
-            if let Some(imported_link) = self.imported_function_links.get(&method_key) {
-                if !candidates.contains(imported_link) {
-                    candidates.push(imported_link.clone());
+            let imported = self
+                .source_function_symbols
+                .get(&method_key)
+                .into_iter()
+                .flatten()
+                .chain(self.imported_function_links.get(&method_key));
+            for link in imported {
+                if !candidates.contains(link) {
+                    candidates.push(link.clone());
                 }
             }
         }
@@ -1261,23 +1269,35 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let function_ctx = self.current_fn.ok_or_else(|| {
                             CodegenError::new("no active function for method call")
                         })?;
-                        let temp = self.create_entry_alloca(
-                            function_ctx,
-                            "method.recv.tmp",
-                            value.get_type(),
-                        )?;
-                        self.store_value(temp, value).map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to spill receiver for method call: {e}"),
-                                receiver.span,
-                            )
-                        })?;
+                        // An array value such as `(flag ? a : b)` lowers to the
+                        // address of its storage, which is already the receiver.
+                        let decayed = value.is_pointer_value()
+                            && receiver_ty.as_ref().is_some_and(|ty| {
+                                matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))
+                            });
+                        let temp = if decayed {
+                            value.into_pointer_value()
+                        } else {
+                            let temp = self.create_entry_alloca(
+                                function_ctx,
+                                "method.recv.tmp",
+                                value.get_type(),
+                            )?;
+                            self.store_value(temp, value).map_err(|e| {
+                                CodegenError::with_span(
+                                    format!("failed to spill receiver for method call: {e}"),
+                                    receiver.span,
+                                )
+                            })?;
+                            temp
+                        };
 
                         // If the spilled temporary owns heap memory (implements Drop),
                         // register a deferred cleanup so it doesn't leak.  Without this,
                         // chained calls like s.trim().replace(...).split(...) leak the
                         // intermediate String buffers.
                         if let Some(ref receiver_ty) = receiver_ty
+                            && !decayed
                             && !receiver_is_pointer
                             && !semantic_reference
                             && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
@@ -1303,7 +1323,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             receiver_temporary_flag = Some(flag_alloca);
                         }
 
-                        if semantic_reference {
+                        if semantic_reference && decayed {
+                            self.build_reference(temp, self.initialized_reference_state())?
+                        } else if semantic_reference {
                             let ty = receiver_ty.as_ref().ok_or_else(|| CodegenError::with_span(
                                 crate::diagnostics::messages::reference_state_unavailable(), receiver.span,
                             ))?;

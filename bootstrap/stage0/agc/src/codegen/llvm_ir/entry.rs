@@ -1343,14 +1343,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.imported_function_links
                             .insert(export.name.clone(), llvm_name.clone());
-                        // Method lookup names an array owner by its hashed token.
+                        // Method lookup names an array owner, also behind a
+                        // reference or pointer, by the array's hashed token.
                         if let Some((owner, method)) = export.name.rsplit_once("::")
-                            && owner.starts_with("Array<")
+                            && owner.contains("Array<")
+                            && let Ok(owner) = Type::from_canonical_key(owner)
+                            && let array @ Type::Array { .. } = owner.strip_refs()
                         {
-                            self.imported_function_links.insert(
-                                format!("{}::{method}", crate::mangling::array_owner(owner)),
-                                llvm_name.clone(),
+                            let alias = format!(
+                                "{}::{method}",
+                                crate::mangling::array_owner(&array.canonical_key())
                             );
+                            self.register_source_function_symbol(&alias, &llvm_name);
+                            self.imported_function_links.insert(alias, llvm_name.clone());
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {

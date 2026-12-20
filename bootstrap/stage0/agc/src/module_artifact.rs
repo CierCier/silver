@@ -1306,11 +1306,8 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 }
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let self_type_name = self_ty.canonical_key();
-                // Codegen names an array owner by its hashed token.
-                let symbol_owner = match impl_item.self_type.kind.as_ref() {
-                    ast::TypeKind::Array(_) => crate::mangling::array_owner(&self_type_name),
-                    _ => self_type_name.clone(),
-                };
+                let symbol_owner = array_symbol_owner(&impl_item.self_type)
+                    .unwrap_or_else(|| self_type_name.clone());
                 for member in &impl_item.items {
                     let ast::ImplItemKind::Function(func) = member else {
                         continue;
@@ -1707,6 +1704,19 @@ fn read_i128(bytes: &[u8], cursor: &mut usize) -> Result<i128, String> {
 
 use crate::mangling::fnv1a64;
 
+
+/// Codegen names an array owner, also behind a reference or pointer, by the
+/// hashed token of the array itself (see `owner_name_from_type`).
+fn array_symbol_owner(ty: &ast::Type) -> Option<String> {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Array(_) => {
+            Some(crate::mangling::array_owner(&Type::from_ast(ty).canonical_key()))
+        }
+        ast::TypeKind::Reference(reference) => array_symbol_owner(&reference.inner),
+        ast::TypeKind::Pointer(pointer) => array_symbol_owner(&pointer.inner),
+        _ => None,
+    }
+}
 
 fn is_type_or_named_generic(ty: &ast::Type) -> bool {
     match ty.kind.as_ref() {

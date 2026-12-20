@@ -464,10 +464,6 @@ impl TypeChecker {
         self.collect_known_types(program, table);
         self.register_imported_types();
         self.collect_trait_impls(program);
-        for obligation in std::mem::take(&mut self.const_obligations) {
-            let bounds = self.collect_bounds(Some(&obligation.generics));
-            self.bounds_satisfied(&bounds, &obligation.mapping, obligation.span);
-        }
         self.collect_functions(program, table);
         self.collect_extern_variables(program, table);
         self.collect_global_variables(program, table);
@@ -475,6 +471,11 @@ impl TypeChecker {
         self.check_c_callback_contracts(program);
         self.collect_bound_trait_sigs(program);
         self.collect_impl_methods(program, table);
+        // Bounds of const specializations, once imported impls are known too.
+        for obligation in std::mem::take(&mut self.const_obligations) {
+            let bounds = self.collect_bounds(Some(&obligation.generics));
+            self.bounds_satisfied(&bounds, &obligation.mapping, obligation.span);
+        }
         self.collect_struct_layouts(program);
         self.check_recursive_value_types(program);
         self.check_global_attributes(&program.attributes);

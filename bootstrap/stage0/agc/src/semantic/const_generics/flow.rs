@@ -211,7 +211,7 @@ impl Engine {
             }
             let span = b.span;
             // Generated storage is not a source binding the linter may report.
-            self.lowered.reads.insert((span.file, span.start));
+            self.read((span.file, span.start));
             let pattern = Pattern {
                 kind: PatternKind::Identifier(Identifier {
                     name: name.clone(),

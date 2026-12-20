@@ -1433,6 +1433,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             &import_lowering.module_artifacts,
             pointer_size,
             file_id,
+            &cfg_set,
         )
         .map_err(|error| {
             self.report(&crate::diagnostics::render(
@@ -1442,7 +1443,6 @@ impl<'a> ParallelGraphExecutor<'a> {
             ));
             format!("const generic lowering failed in {}", node.source_path.display())
         })?;
-        crate::semantic::trait_defaults::materialize_trait_defaults(&mut ast);
 
         let mut symbol_table = crate::symbol_table::CompilerSymbolTable::new();
         symbol_table.record_program_symbols(&ast, crate::symbol_table::CompilerPhase::Parse);
