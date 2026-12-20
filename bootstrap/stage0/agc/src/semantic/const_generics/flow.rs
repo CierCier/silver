@@ -377,6 +377,11 @@ impl Engine {
         if env.expansion != 0 {
             x.span.expansion = env.expansion
         }
+        if let Some(seen) = &mut self.captured_writes
+            && let Some(n) = written(x)
+        {
+            seen.push((n.to_owned(), env.declarations.get(n).copied()));
+        }
         let s = x.span;
         match x.kind.as_mut() {
             E::Identifier(id) => {
@@ -659,23 +664,39 @@ impl Engine {
                 }
             }
             E::Lambda { parameters, body } => {
-                // Any later call may run the body, so a captured local it
-                // writes behaves like a local whose address escaped.
-                for n in writes([&*body], []) {
-                    if env.locals.contains_key(&n) {
-                        env.values.remove(&n);
-                        env.escaped.insert(n);
-                    }
-                }
                 let mut scope = env.clone();
                 scope.values.retain(|n, _| scope.constants.contains(n));
+                // Inside the body, any outer local of a written name may
+                // change through another call.
+                scope.escaped.extend(
+                    writes([&*body], [])
+                        .into_iter()
+                        .filter(|n| env.locals.contains_key(n)),
+                );
                 for p in parameters {
                     if let Some(t) = &mut p.type_annotation {
                         self.resolve(t, &scope)?
                     }
                     scope.bind(&p.name, p.type_annotation.clone(), None);
                 }
-                self.block(body, &mut scope)?;
+                let enclosing = self.captured_writes.replace(vec![]);
+                let analyzed = self.block(body, &mut scope);
+                let seen = std::mem::replace(&mut self.captured_writes, enclosing)
+                    .unwrap_or_default();
+                analyzed?;
+                // Any later call may run the body, so a captured local it
+                // writes behaves like a local whose address escaped. A write
+                // that resolved to the lambda's own binding is not a capture.
+                for (n, declaration) in &seen {
+                    if env.locals.contains_key(n) && env.declarations.get(n) == declaration.as_ref()
+                    {
+                        env.values.remove(n);
+                        env.escaped.insert(n.clone());
+                    }
+                }
+                if let Some(outer) = &mut self.captured_writes {
+                    outer.extend(seen);
+                }
             }
             E::Initializer { items } => {
                 for i in items {

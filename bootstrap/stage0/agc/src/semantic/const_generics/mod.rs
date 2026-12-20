@@ -168,6 +168,9 @@ struct Engine {
     pending: Vec<(Item, Env)>,
     /// Depth of struct instances whose fields are being resolved.
     nested_fields: usize,
+    /// Writes in the lambda bodies being analyzed, each with the declaration
+    /// its name resolved to, so a lambda's own locals are not captures.
+    captured_writes: Option<Vec<(String, Option<Span>)>>,
     generation: u32,
     lowered: Lowered,
     array_signatures: Set<(String, Vec<String>)>,
@@ -220,6 +223,7 @@ impl Engine {
             added: vec![],
             pending: vec![],
             nested_fields: 0,
+            captured_writes: None,
             generation: 0,
             lowered: Lowered::default(),
             array_signatures: Set::default(),

@@ -61,6 +61,15 @@ fn a_function_parameter_calls_its_argument_not_a_global_of_its_name() {
 }
 
 #[test]
+fn lambda_locals_do_not_hide_an_outer_value() {
+    let program = lower_source(
+        "i64 extent<const i64 N>(){return N;} i64 run(){i64 n=3; let f=() => { i64 n=0; n=2; }; let g=(i64 n) => { n+=1; return n; }; f(); g(1); return extent<n>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [3]);
+}
+
+#[test]
 fn agree_at_join_and_restore_a_known_value() {
     lower_source(
         r#"
@@ -151,6 +160,14 @@ fn rejects_unknown_and_incompatible_arguments_at_the_use() {
         ),
         (
             "i32 n=1; { let f=() => { n=2; }; f(); } return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=1; let f=() => { { i32 n=0; n=1; } n=2; }; f(); return extent<n>();",
+            msg::UNKNOWN,
+        ),
+        (
+            "i32 n=1; let f=() => { let g=() => { n=2; }; g(); }; f(); return extent<n>();",
             msg::UNKNOWN,
         ),
         (
