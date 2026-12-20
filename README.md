@@ -203,7 +203,7 @@ What this means in practice:
 | Role | Bootstraps stage1; full command set | Self-hosting compiler, language server |
 | Native targets | x86_64 and aarch64 Linux | x86_64 Linux |
 | WebAssembly | `wasm32-wasip1` | No |
-| Debugging aids | DWARF, allocation leak tracking | `-g` is accepted but no DWARF is generated yet |
+| Debugging aids | DWARF, allocation leak tracking | Line-table DWARF; full DWARF with `-fsanitize`. `-g`/`-g0` do not change it |
 
 The [compiler guide](docs/compiler-guide.md) lists what each stage supports and
 the [syntax reference](SYNTAX.md) marks where they differ.
