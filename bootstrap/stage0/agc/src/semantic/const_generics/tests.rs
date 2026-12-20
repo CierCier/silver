@@ -84,6 +84,13 @@ fn a_ternary_checks_the_arm_it_does_not_run_by_type_only() {
     )
     .unwrap();
     assert_eq!(extent_values(&program), [3]);
+    // A return type spelled through an alias matches its target.
+    let program = lower_source(
+        "type Num = i64; Num pick(){return 5;} \
+         i64 extent<const i64 N>(){return N;} i64 run(){return extent<(true ? 3 : pick())>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [3]);
 }
 
 #[test]

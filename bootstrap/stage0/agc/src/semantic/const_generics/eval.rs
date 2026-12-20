@@ -353,6 +353,27 @@ impl Engine {
         }
     }
 
+    /// `t` with type aliases expanded, so `Num` and its target `i64` compare
+    /// equal. The depth bound stops a cyclic alias, which the checker reports.
+    fn unalias(&self, t: &Type) -> Type {
+        fn expand(aliases: &Map<String, Type>, t: &Type, depth: u32) -> Type {
+            let mut t = t.clone();
+            match t.kind.as_mut() {
+                K::Named(n) if n.generics.is_none() && n.path.len() == 1 && depth < 32 => {
+                    if let Some(target) = aliases.get(&n.path[0].name) {
+                        return expand(aliases, target, depth + 1);
+                    }
+                }
+                K::Reference(r) => *r.inner = expand(aliases, &r.inner, depth),
+                K::Pointer(p) => *p.inner = expand(aliases, &p.inner, depth),
+                K::Array(a) => *a.element_type = expand(aliases, &a.element_type, depth),
+                _ => {}
+            }
+            t
+        }
+        expand(&self.aliases, t, 0)
+    }
+
     /// The type of `e` read from its form, without evaluating it.
     fn static_type(&self, e: &Expression, expected: Option<&Type>, env: &Env) -> Option<Type> {
         let s = e.span;
@@ -536,7 +557,11 @@ impl Engine {
                 // other arm never runs, so its type is read from its form: a
                 // guarded division by zero or recursive call is valid.
                 if let Some(other_ty) = self.static_type(other, expected, env)
-                    && !Self::common_type(&value.ty, &other_ty, expected)
+                    && !Self::common_type(
+                        &self.unalias(&value.ty),
+                        &self.unalias(&other_ty),
+                        expected.map(|t| self.unalias(t)).as_ref(),
+                    )
                 {
                     return fail(s, msg::CONVERSION);
                 }

@@ -163,6 +163,8 @@ struct Engine {
     pure: Map<String, Option<FunctionItem>>,
     function_types: Map<String, Option<Type>>,
     returns: Map<String, Option<Type>>,
+    /// Type aliases, so a ternary compares an alias with its target.
+    aliases: Map<String, Type>,
     fields: Map<String, Vec<Field>>,
     enums: Map<String, EnumItem>,
     shapes: Map<String, Vec<G>>,
@@ -223,6 +225,7 @@ impl Engine {
             pure: Map::default(),
             function_types: Map::default(),
             returns: Map::default(),
+            aliases: Map::default(),
             fields: Map::default(),
             enums: Map::default(),
             shapes: Map::from_iter([("Array".into(), array)]),
@@ -335,6 +338,9 @@ impl Engine {
                 }
                 ItemKind::GlobalVariable(g) => {
                     self.globals.insert(g.name.name.clone(), g.clone());
+                }
+                ItemKind::TypeAlias(a) => {
+                    self.aliases.insert(a.name.name.clone(), a.type_def.clone());
                 }
                 ItemKind::Function(f) if !has_const(&f.generics) => {
                     if f.generics.is_none() && !f.is_variadic {
