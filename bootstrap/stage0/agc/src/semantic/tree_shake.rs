@@ -279,6 +279,9 @@ pub fn base_type_name(ty: &Type) -> Option<String> {
         TypeKind::Generic(g) => Some(g.name.name.clone()),
         TypeKind::Pointer(p) => base_type_name(&p.inner),
         TypeKind::Reference(r) => base_type_name(&r.inner),
+        // An array is named only through its element type, so its impl
+        // stays live with that type, as `walk_type` records it.
+        TypeKind::Array(a) => base_type_name(&a.element_type),
         TypeKind::Optional(_) => Some("Optional".to_string()),
         TypeKind::Slice(_) => Some("Slice".to_string()),
         TypeKind::Primitive(p) => Some(format!("{p:?}").to_lowercase()),

@@ -230,6 +230,20 @@ fn source_dependencies_publish_const_templates() {
          }\n",
     );
     p.warm(&[]);
+    // Without the cache `helper` is inlined as source, so tree shaking must
+    // keep the array impls that `main` calls.
+    let bin = p.path("inlined").with_extension(std::env::consts::EXE_EXTENSION);
+    let build = Command::new(&p.compiler)
+        .current_dir(&p.root)
+        .args(["build", "main.ag", "--no-cache", "-I"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let result = Command::new(&bin).status().unwrap();
+    assert!(result.success(), "inlined build returned {result}");
 }
 
 #[test]
