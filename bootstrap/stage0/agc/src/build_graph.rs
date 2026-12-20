@@ -1443,6 +1443,21 @@ impl<'a> ParallelGraphExecutor<'a> {
             ));
             format!("const generic lowering failed in {}", node.source_path.display())
         })?;
+        // Importers specialize this module's public templates from its
+        // artifact, which carries no private template they could need.
+        if !const_generics.private_uses.is_empty() {
+            for error in &const_generics.private_uses {
+                self.report(&crate::diagnostics::render(
+                    error.span,
+                    &error.message,
+                    crate::diagnostics::Severity::Error,
+                ));
+            }
+            return Err(format!(
+                "const generic lowering failed in {}",
+                node.source_path.display()
+            ));
+        }
 
         let mut symbol_table = crate::symbol_table::CompilerSymbolTable::new();
         symbol_table.record_program_symbols(&ast, crate::symbol_table::CompilerPhase::Parse);

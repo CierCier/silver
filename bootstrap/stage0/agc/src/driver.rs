@@ -2166,6 +2166,14 @@ pub fn run(cli: Cli) {
                     eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
                     std::process::exit(2);
                 });
+                // A module carries its public templates; one that needs a
+                // private template would fail in every importer.
+                if matches!(plan.emit, EmitKind::Module) && !const_generics.private_uses.is_empty() {
+                    for error in &const_generics.private_uses {
+                        eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
+                    }
+                    std::process::exit(2);
+                }
 
                 profiler::begin_phase("symbol_table");
                 let mut symbol_table = CompilerSymbolTable::new();

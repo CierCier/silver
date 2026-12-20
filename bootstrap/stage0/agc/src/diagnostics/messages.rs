@@ -34,6 +34,11 @@ pub mod const_generics {
     pub fn mismatch(name: &str, expected: &str, found: &str) -> String {
         format!("conflicting generic arguments for '{name}': expected {expected}, found {found}")
     }
+    pub fn private_dependency(name: &str) -> String {
+        format!(
+            "this public template uses private template '{name}', which a module interface does not carry; make '{name}' public"
+        )
+    }
     pub fn evaluation(reason: &str) -> String {
         format!("generic argument must be known at compile time: {reason}")
     }

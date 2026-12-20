@@ -123,6 +123,9 @@ struct Template {
 #[derive(Default)]
 pub struct Lowered {
     pub templates: Vec<String>,
+    /// Published templates that name a private template. A module build
+    /// reports them; a program that is not published ignores them.
+    pub private_uses: Vec<TypeError>,
     pub(crate) obligations: Vec<Obligation>,
     pub(crate) reads: Set<(u32, usize)>,
 }
@@ -594,6 +597,38 @@ impl Engine {
     }
 }
 
+/// The name a declaration is registered under.
+fn template_name(item: &Item) -> Option<&Identifier> {
+    match &item.kind {
+        ItemKind::Function(f) => Some(&f.name),
+        ItemKind::Struct(d) => Some(&d.name),
+        ItemKind::Enum(d) => Some(&d.name),
+        _ => None,
+    }
+}
+
+/// The first private template that published template text names. A module
+/// carries only public templates, so an importer could not specialize it.
+/// Member names (`x.name`) and field labels (`name: value`) are not uses; a
+/// local of the same name is counted, which only makes the check stricter.
+fn private_use<'a>(src: &str, private: &'a Set<String>) -> Option<&'a str> {
+    use crate::lexer::Token;
+    if private.is_empty() {
+        return None;
+    }
+    let tokens = crate::lexer::lex(src).ok()?;
+    tokens.iter().enumerate().find_map(|(i, token)| {
+        let Token::Identifier(name) = &token.kind else {
+            return None;
+        };
+        let member = i > 0 && matches!(tokens[i - 1].kind, Token::Dot);
+        let label = matches!(tokens.get(i + 1).map(|t| &t.kind), Some(Token::Colon));
+        (!member && !label)
+            .then(|| private.get(name).map(String::as_str))
+            .flatten()
+    })
+}
+
 /// Keep template sources for module publication, before specialization discards
 /// the original dependent declarations.
 pub fn lower(
@@ -657,19 +692,32 @@ pub fn lower(
     engine.register_shapes(&imported);
     engine.register_shapes(&program.items);
     let mut ordinary = vec![];
+    let mut private = Set::default();
+    let mut published = vec![];
     for item in imported
         .into_iter()
         .chain(std::mem::take(&mut program.items))
     {
         let span = item.span;
         let public = item.visibility == Visibility::Public;
-        if engine.register(item, &mut ordinary)?
-            && public
-            && span.file == source
-            && let Some(file) = crate::lexer::source_file(source)
-            && let Some(src) = file.text.get(span.start..span.end)
-        {
-            engine.lowered.templates.push(src.to_owned());
+        let name = template_name(&item).cloned();
+        if engine.register(item, &mut ordinary)? && span.file == source {
+            if !public {
+                private.extend(name.map(|n| n.name));
+            } else if let Some(file) = crate::lexer::source_file(source)
+                && let Some(src) = file.text.get(span.start..span.end)
+            {
+                engine.lowered.templates.push(src.to_owned());
+                published.push((name.map_or(span, |n| n.span), src.to_owned()));
+            }
+        }
+    }
+    for (span, src) in published {
+        if let Some(name) = private_use(&src, &private) {
+            engine
+                .lowered
+                .private_uses
+                .push(error(span, msg::private_dependency(name)));
         }
     }
     for item in &mut ordinary {

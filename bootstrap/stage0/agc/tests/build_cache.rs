@@ -233,6 +233,45 @@ fn source_dependencies_publish_const_templates() {
 }
 
 #[test]
+fn modules_reject_public_templates_that_need_private_ones() {
+    let p = Project::new("const-private-dependency");
+    // A member named like a private template is not a use of it.
+    let helper = "private i64 width<const i64 N>() { return N; }\n\
+                  struct Pad { i64 width; }\n\
+                  i64 padded<const i64 N>(Pad p) { return p.width + N; }\n";
+    p.write("helper.ag", helper);
+    p.write(
+        "main.ag",
+        "import helper;\ni32 main() { Pad p = { .width = 1 }; return padded<2>(p) == 3 ? 0 : 1; }\n",
+    );
+    let emit = |p: &Project| {
+        Command::new(&p.compiler)
+            .current_dir(&p.root)
+            .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
+            .output()
+            .unwrap()
+    };
+    let module = emit(&p);
+    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    assert!(p.fresh(&[]).success);
+
+    p.write(
+        "helper.ag",
+        &format!(
+            "{helper}private i64 inner<const i64 N>() {{ return N + 1; }}\n\
+             i64 outer<const i64 N>() {{ return inner<N>(); }}\n"
+        ),
+    );
+    let expected = "uses private template 'inner'";
+    let module = emit(&p);
+    let stderr = String::from_utf8_lossy(&module.stderr);
+    assert!(!module.status.success() && stderr.contains(expected), "{stderr}");
+    // A source dependency publishes the same interface.
+    let build = p.fresh(&[]);
+    assert!(!build.success && build.stderr.contains(expected), "{}", build.stderr);
+}
+
+#[test]
 fn const_array_specializations_execute_with_and_without_optimization() {
     let project = Project::new("const-arrays");
     project.write(

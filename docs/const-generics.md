@@ -759,8 +759,8 @@ deferred until its own implementation passes those checks.
 - A module interface carries the integer, `bool` and `char` values of its
   public constants. A string, float or aggregate constant used as a const
   argument needs the source of its module. Only public templates travel
-  with a module interface, so a public template that uses a private const
-  template fails to specialize once the source is removed. User macros do
+  with a module interface, so building a module rejects a public template
+  that names a private one; make the private template public. User macros do
   not travel with a module interface either, so a template that calls one
   also needs its module's source.
 - An integer literal above `i128::MAX` is out of range in a value argument,
