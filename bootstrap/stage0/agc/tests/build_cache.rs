@@ -541,6 +541,23 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
         "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
         "missing impl for bound 'Other'",
     );
+
+    // Destructors belong to structs and enums; an array impl of Drop would
+    // make every primitive look owned.
+    project.write(
+        "main.ag",
+        "struct P { i64 v; }\n\
+         impl Drop for P[2] { void drop(&mut self) { } }\n\
+         i32 main() { i64 a = 3; i64 b = a; return (i32)(a + b); }\n",
+    );
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success()
+            && stderr.contains("Drop can only be implemented for a struct or enum, not 'Array<P, 2>'")
+            && !stderr.contains("use of moved value"),
+        "{stderr}"
+    );
 }
 
 #[test]

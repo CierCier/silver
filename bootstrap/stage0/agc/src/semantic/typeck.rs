@@ -1176,10 +1176,16 @@ impl TypeChecker {
             .or_default()
             .push(implementation);
         // Record the Drop-owner base name for generic templates too.
-        if name == "Drop"
-            && let ast::TypeKind::Named(named) = impl_item.self_type.kind.as_ref()
-        {
-            self.drop_owner_bases.insert(named.path[0].name.clone());
+        if name == "Drop" {
+            match impl_item.self_type.kind.as_ref() {
+                ast::TypeKind::Named(named) => {
+                    self.drop_owner_bases.insert(named.path[0].name.clone());
+                }
+                _ => self.error(
+                    msg::drop_needs_named_type(&Type::from_ast(&impl_item.self_type).to_string()),
+                    impl_item.self_type.span,
+                ),
+            }
         }
     }
 

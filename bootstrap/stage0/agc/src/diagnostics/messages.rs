@@ -162,6 +162,11 @@ pub fn type_contains_itself(kind: &str, name: &str) -> String {
     format!("{kind} '{name}' contains itself by value; use a pointer")
 }
 
+/// Ownership tracks destructors by struct or enum name only.
+pub fn drop_needs_named_type(owner: &str) -> String {
+    format!("Drop can only be implemented for a struct or enum, not '{owner}'")
+}
+
 pub fn inherent_drop_not_trait_impl() -> &'static str {
     "inherent method 'drop' is not a Drop trait impl; consider 'impl Drop<T> for T' instead"
 }

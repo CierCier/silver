@@ -571,6 +571,10 @@ iteration over an array borrowed so existing loops preserve the array.
 Algorithms that work at any length can still share one
 [slice implementation](stdlib-sequences.md) across lengths.
 
+An array cannot implement `Drop`: destructors belong to structs and
+enums, and an array drops its elements. Stage0 rejects `impl Drop for
+P[2]`, as it rejects `Drop` on a primitive.
+
 ### Vectors and initialized storage
 
 Keep [`Vec<T>`](../std/mem/vec.ag) growable. Its capacity changes at runtime.
