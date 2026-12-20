@@ -188,8 +188,10 @@ What this means in practice:
   aarch64 Linux only. WebAssembly (`wasm32-wasip1`) is stage0-only, and
   WebAssembly has no threads. The Windows port is a design and partial
   implementation, not a supported target.
-- **Small ecosystem.** The package manifest takes local-path and Git
-  dependencies, and the repository documents no package registry.
+- **Small ecosystem.** The package manifest takes local-path dependencies.
+  Git dependencies are part of the package specification and handled by
+  stage0, but stage1 rejects them for now (#37). The repository documents
+  no package registry.
 - **Known gaps.** A process can have at most 64 live tasks, lambdas are not
   allowed inside generic functions, user macros are not hygienic in stage1, and
   the complex number types are incomplete.
