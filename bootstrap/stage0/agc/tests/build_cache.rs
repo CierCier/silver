@@ -457,6 +457,25 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let (output, bin) = build(&project);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+    // So does a `where` clause, which stage0 reads before the impl owner.
+    let gated = |body: &str| {
+        format!(
+            "trait Gate {{ }}\n\
+             trait Gated {{ i64 size(&self); }}\n\
+             impl Gate for i32[2] {{ }}\n\
+             impl<T, const i64 N> where Self{{Gate}} Gated for Array<T, N> {{ i64 size(&self) {{ return N; }} }}\n\
+             i64 measure<T{{Gated}}>(&T v) {{ return v.size(); }}\n\
+             i32 main() {{ {body} }}\n"
+        )
+    };
+    project.write("main.ag", &gated("i32 a[2] = { 1, 2 }; return (i32)measure(&a);"));
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(2));
+    project.write("main.ag", &gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"));
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("missing impl for bound 'Gated'"), "{stderr}");
 }
 
 #[test]
