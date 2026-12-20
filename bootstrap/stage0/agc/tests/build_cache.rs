@@ -255,13 +255,28 @@ impl i32*[3] { i64 tag(&self) { return 2; } }
 i32 g_drops = 0;
 struct Counted { i32 v; }
 impl Drop for Counted { void drop(*self) { g_drops += 1; } }
-impl Counted[2] { i32 head(&self) { return self[0].v; } }
+impl Counted[2] {
+    i32 head(&self) { return self[0].v; }
+    i32 raw(*self) { return (*self)[0].v; }
+    i32 take(self) { return self[0].v; }
+}
 
-// The ternary moves the chosen array into the receiver, which drops it.
+// The ternary moves the chosen array into the receiver, which drops it,
+// whichever receiver form the method takes.
 i32 moved_receiver(i32 n) {
     Counted c[2] = { { .v = 1 }, { .v = 2 } };
     Counted d[2] = { { .v = 3 }, { .v = 4 } };
     return (n > 100 ? c : d).head();
+}
+i32 moved_raw_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).raw();
+}
+i32 moved_value_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).take();
 }
 
 i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
@@ -288,6 +303,9 @@ i32 main() {
     // A ternary yields the address of the chosen array, not a spilled pointer.
     if ((n > 100 ? a : b).head() != 4) { return 6; }
     if (moved_receiver(n) != 3 || g_drops != 4) { return 7; }
+    if (moved_raw_receiver(n) != 3 || g_drops != 8) { return 8; }
+    if (moved_value_receiver(n) != 3 || g_drops != 12) { return 9; }
+    if ((n > 100 ? a : b).first() != 4) { return 10; }
     return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
 }
 "#,

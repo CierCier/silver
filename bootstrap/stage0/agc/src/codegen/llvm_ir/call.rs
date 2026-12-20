@@ -1077,6 +1077,30 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.emit_method_call_with_values(receiver, method, arguments, allow_void, span, None)
     }
 
+    /// An array value such as `(flag ? a : b)` lowers to the address of the
+    /// moved array. Loads the array itself, so the receiver that takes it
+    /// owns its elements; true when it did.
+    fn load_moved_array(
+        &mut self,
+        value: &mut BasicValueEnum<'ctx>,
+        ty: Option<&ast::Type>,
+        span: Span,
+    ) -> CodegenResult<bool> {
+        let Some(ty) = ty.filter(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))) else {
+            return Ok(false);
+        };
+        if !value.is_pointer_value() {
+            return Ok(false);
+        }
+        let array_ty = self.lower_basic_type(ty)?;
+        *value = self
+            .load_value(array_ty, value.into_pointer_value(), "method.recv.array")
+            .map_err(|e| {
+                CodegenError::with_span(format!("failed to load array receiver: {e}"), span)
+            })?;
+        Ok(true)
+    }
+
     pub(crate) fn emit_method_call_with_values(
         &mut self,
         receiver: &ast::Expression,
@@ -1269,27 +1293,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let function_ctx = self.current_fn.ok_or_else(|| {
                             CodegenError::new("no active function for method call")
                         })?;
-                        // An array value such as `(flag ? a : b)` lowers to the
-                        // address of the moved array. Spill the array itself,
-                        // so the temporary owns and drops its elements.
-                        if value.is_pointer_value()
-                            && let Some(ty) = receiver_ty.as_ref()
-                            && matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))
-                        {
-                            let array_ty = self.lower_basic_type(ty)?;
-                            value = self
-                                .load_value(
-                                    array_ty,
-                                    value.into_pointer_value(),
-                                    "method.recv.array",
-                                )
-                                .map_err(|e| {
-                                    CodegenError::with_span(
-                                        format!("failed to load array receiver: {e}"),
-                                        receiver.span,
-                                    )
-                                })?;
-                        }
+                        // The temporary owns a moved array and drops its
+                        // elements through its owner state, also for `*self`.
+                        let moved_array =
+                            self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
                         let temp = self.create_entry_alloca(
                             function_ctx,
                             "method.recv.tmp",
@@ -1309,6 +1316,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         if let Some(ref receiver_ty) = receiver_ty
                             && !receiver_is_pointer
                             && !semantic_reference
+                            && !moved_array
                             && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
                         {
                             let flag_name = format!("method.recv.tmp.{}.drop", self.temp_counter);
@@ -1332,7 +1340,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             receiver_temporary_flag = Some(flag_alloca);
                         }
 
-                        if semantic_reference {
+                        if semantic_reference || moved_array {
                             let ty = receiver_ty.as_ref().ok_or_else(|| CodegenError::with_span(
                                 crate::diagnostics::messages::reference_state_unavailable(), receiver.span,
                             ))?;
@@ -1340,6 +1348,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             self.temp_counter += 1;
                             let identifier = ast::Identifier { name, span: receiver.span };
                             self.register_owner_state(&identifier, ty, temp, true)?;
+                        }
+                        if semantic_reference {
                             let state = self.owner_node_for_storage(temp)
                                 .unwrap_or_else(|| self.initialized_reference_state());
                             self.build_reference(temp, state)?
@@ -1374,10 +1384,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 } else {
                     // An array receiver passes by value, not as a decayed pointer.
-                    let value = self.emit_value_with_target(
-                        receiver,
-                        signature.as_ref().and_then(|s| s.params.first()),
-                    )?;
+                    let value = if receiver_ty
+                        .as_ref()
+                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
+                    {
+                        let mut value = self.emit_expression_value(receiver)?;
+                        self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
+                        value
+                    } else {
+                        self.emit_value_with_target(
+                            receiver,
+                            signature.as_ref().and_then(|s| s.params.first()),
+                        )?
+                    };
                     // By-value receiver of a Drop type: the callee's parameter
                     // destructor runs on function exit, so ownership transfers
                     // to the callee. Clear the caller's drop flag, otherwise
