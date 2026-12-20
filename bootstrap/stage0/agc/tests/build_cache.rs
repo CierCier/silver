@@ -235,10 +235,13 @@ fn source_dependencies_publish_const_templates() {
 #[test]
 fn modules_reject_public_templates_that_need_private_ones() {
     let p = Project::new("const-private-dependency");
-    // A member named like a private template is not a use of it.
+    // Neither a member nor a parameter or local named like a private
+    // template is a use of it.
     let helper = "private i64 width<const i64 N>() { return N; }\n\
                   struct Pad { i64 width; }\n\
-                  i64 padded<const i64 N>(Pad p) { return p.width + N; }\n";
+                  i64 padded<const i64 N>(Pad p) { return p.width + N; }\n\
+                  i64 shifted<const i64 N>(i64 width) { i64 w = width; return w + N; }\n\
+                  i64 local<const i64 N>() { i64 width = 2; return width + N; }\n";
     p.write("helper.ag", helper);
     p.write(
         "main.ag",

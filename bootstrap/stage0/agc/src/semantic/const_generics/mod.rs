@@ -630,23 +630,48 @@ fn template_name(item: &Item) -> Option<&Identifier> {
 
 /// The first private template that published template text names. A module
 /// carries only public templates, so an importer could not specialize it.
-/// Member names (`x.name`) and field labels (`name: value`) are not uses; a
-/// local of the same name is counted, which only makes the check stricter.
+/// Member names (`x.name`), field labels (`name: value`) and names the
+/// template declares (`i64 name`, `T name = ...`) are not uses: a parameter
+/// or local of that name hides the template.
 fn private_use<'a>(src: &str, private: &'a Set<String>) -> Option<&'a str> {
-    use crate::lexer::Token;
+    use crate::lexer::Token as T;
     if private.is_empty() {
         return None;
     }
     let tokens = crate::lexer::lex(src).ok()?;
-    tokens.iter().enumerate().find_map(|(i, token)| {
-        let Token::Identifier(name) = &token.kind else {
-            return None;
-        };
-        let member = i > 0 && matches!(tokens[i - 1].kind, Token::Dot);
-        let label = matches!(tokens.get(i + 1).map(|t| &t.kind), Some(Token::Colon));
-        (!member && !label)
-            .then(|| private.get(name).map(String::as_str))
-            .flatten()
+    let kind = |i: usize| tokens.get(i).map(|t| &t.kind);
+    // `i64 name`, `Box<T> name`, `T[3] name` or `T* name`, then what can
+    // follow a declared name.
+    let declares = |i: usize| {
+        i > 0
+            && matches!(
+                kind(i - 1),
+                Some(
+                    T::Identifier(_) | T::Greater | T::RightBracket | T::Star | T::Question
+                        | T::I8 | T::I16 | T::I32 | T::I64 | T::I128
+                        | T::U8 | T::U16 | T::U32 | T::U64 | T::U128
+                        | T::F32 | T::F64 | T::F80 | T::C32 | T::C64 | T::C80
+                        | T::Bool | T::Str | T::Char | T::Void
+                )
+            )
+            && matches!(
+                kind(i + 1),
+                Some(T::Assign | T::Semicolon | T::Comma | T::RightParen | T::LeftBracket)
+            )
+    };
+    let named = |i: usize| match kind(i) {
+        Some(T::Identifier(name)) => private.get(name),
+        _ => None,
+    };
+    let declared: Set<&String> = (0..tokens.len())
+        .filter(|&i| declares(i))
+        .filter_map(named)
+        .collect();
+    (0..tokens.len()).find_map(|i| {
+        let member = i > 0 && matches!(kind(i - 1), Some(T::Dot));
+        let label = matches!(kind(i + 1), Some(T::Colon));
+        let name = named(i)?;
+        (!member && !label && !declared.contains(name)).then_some(name.as_str())
     })
 }
 
