@@ -317,6 +317,9 @@ i32 moved_value_receiver(i32 n) {
     Counted d[2] = { { .v = 3 }, { .v = 4 } };
     return (n > 100 ? c : d).take();
 }
+// A returned array is a temporary that owns its elements as well.
+Counted[2] make_counted() { Counted c[2] = { { .v = 5 }, { .v = 6 } }; return c; }
+i32 returned_raw_receiver() { return make_counted().raw(); }
 
 i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
 i64 count(&Array<i32> a) { return a.len(); }
@@ -344,6 +347,7 @@ i32 main() {
     if (moved_receiver(n) != 3 || g_drops != 4) { return 7; }
     if (moved_raw_receiver(n) != 3 || g_drops != 8) { return 8; }
     if (moved_value_receiver(n) != 3 || g_drops != 12) { return 9; }
+    if (returned_raw_receiver() != 5 || g_drops != 14) { return 11; }
     if ((n > 100 ? a : b).first() != 4) { return 10; }
     return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
 }
