@@ -176,6 +176,11 @@ pub struct TypeError {
 #[derive(Default)]
 pub struct TypeChecker {
     pub(crate) const_obligations: Vec<super::const_generics::Obligation>,
+    pub(crate) const_conditions: Vec<super::const_generics::Condition>,
+    /// Const specializations whose bounds fail, by self-type span and owner.
+    /// They register no methods, are not checked, and are dropped after
+    /// checking, as a generic impl whose bounds fail is never instantiated.
+    inapplicable_impls: Vec<(Span, Type)>,
     callback_abi: callback_abi::CallbackAbiState,
     lambdas: lambda::LambdaState,
     errors: Vec<TypeError>,
@@ -355,6 +360,10 @@ struct TraitImpl {
     params: Vec<String>,
     args: Vec<Type>,
     bounds: Vec<TypeBoundPredicate>,
+    /// Bindings `bounds` read that the owner does not hold: a const
+    /// specialization keeps its element type here, as in `T = i32` for
+    /// `impl<T{Marker}, const i64 N> Has for Array<T, N>` at `i32[3]`.
+    fixed: HashMap<String, Type>,
     /// The impl's associated types (`type Item = U;`), over `params`.
     associated: Vec<(String, Type)>,
 }
@@ -519,6 +528,9 @@ impl TypeChecker {
             }
             if let ast::ItemKind::Impl(impl_item) = &item.kind {
                 let self_ty = Type::from_ast(&impl_item.self_type);
+                if self.is_inapplicable(impl_item, &self_ty) {
+                    continue;
+                }
                 let mut type_params = Self::type_param_names(impl_item.generics.as_ref());
                 type_params.extend(impl_item.implicit_type_params.iter().cloned());
                 self.current_impl_generics = impl_item.generics.clone();
@@ -1129,6 +1141,12 @@ impl TypeChecker {
         }
         let self_ty = Type::from_ast(&impl_item.self_type);
         let params = Self::impl_type_parameters(impl_item);
+        let mut bounds = self.collect_bounds(impl_item.generics.as_ref());
+        let mut fixed = HashMap::default();
+        if let Some((condition, mapping)) = self.const_condition(impl_item, &self_ty) {
+            bounds.extend(condition);
+            fixed = mapping;
+        }
         let implementation = TraitImpl {
             owner: self_ty,
             params,
@@ -1139,7 +1157,8 @@ impl TypeChecker {
                 .iter()
                 .map(Type::from_ast)
                 .collect(),
-            bounds: self.collect_bounds(impl_item.generics.as_ref()),
+            bounds,
+            fixed,
             associated: impl_item
                 .items
                 .iter()
@@ -1161,6 +1180,42 @@ impl TypeChecker {
         {
             self.drop_owner_bases.insert(named.path[0].name.clone());
         }
+    }
+
+    /// The bounds a const specialization of `impl_item` at `self_ty` kept,
+    /// with the bindings they read.
+    fn const_condition(
+        &self,
+        impl_item: &ast::ImplItem,
+        self_ty: &Type,
+    ) -> Option<(Vec<TypeBoundPredicate>, HashMap<String, Type>)> {
+        let condition = self.const_conditions.iter().find(|condition| {
+            condition.obligation.span == impl_item.self_type.span && condition.owner == *self_ty
+        })?;
+        Some((
+            self.collect_bounds(Some(&condition.obligation.generics)),
+            condition.obligation.mapping.clone(),
+        ))
+    }
+
+    fn is_inapplicable(&self, impl_item: &ast::ImplItem, self_ty: &Type) -> bool {
+        self.inapplicable_impls
+            .iter()
+            .any(|(span, owner)| *span == impl_item.self_type.span && owner == self_ty)
+    }
+
+    /// Removes the const specializations whose bounds failed, so no later
+    /// pass sees a body that was never checked.
+    pub fn drop_inapplicable_impls(&self, program: &mut ast::Program) {
+        if self.inapplicable_impls.is_empty() {
+            return;
+        }
+        program.items.retain(|item| match &item.kind {
+            ast::ItemKind::Impl(impl_item) => {
+                !self.is_inapplicable(impl_item, &Type::from_ast(&impl_item.self_type))
+            }
+            _ => true,
+        });
     }
 
     fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
@@ -7659,7 +7714,7 @@ impl TypeChecker {
                     if implementation.args.len() != args.len() {
                         return false;
                     }
-                    let mut mapping = HashMap::default();
+                    let mut mapping = implementation.fixed.clone();
                     if !self.infer_type_params(
                         &implementation.owner,
                         ty,
@@ -7676,28 +7731,38 @@ impl TypeChecker {
                             return false;
                         }
                     }
-                    implementation.bounds.iter().all(|predicate| {
-                        let bounded = predicate.bounded.substitute(&mapping);
-                        predicate.bounds.iter().all(|bound| {
-                            let name = bound
-                                .trait_ref
-                                .path
-                                .last()
-                                .map(|id| id.name.as_str())
-                                .unwrap_or_default();
-                            let args = bound
-                                .trait_ref
-                                .generics
-                                .as_deref()
-                                .unwrap_or_default()
-                                .iter()
-                                .map(|arg| Type::from_ast(arg).substitute(&mapping))
-                                .collect::<Vec<_>>();
-                            self.has_trait_impl(name, &bounded, &args, depth + 1)
-                        })
-                    })
+                    self.bounds_hold(&implementation.bounds, &mapping, depth + 1)
                 })
             })
+    }
+
+    /// Whether every predicate holds under `mapping`, without reporting.
+    fn bounds_hold(
+        &self,
+        bounds: &[TypeBoundPredicate],
+        mapping: &HashMap<String, Type>,
+        depth: usize,
+    ) -> bool {
+        bounds.iter().all(|predicate| {
+            let bounded = predicate.bounded.substitute(mapping);
+            predicate.bounds.iter().all(|bound| {
+                let name = bound
+                    .trait_ref
+                    .path
+                    .last()
+                    .map(|id| id.name.as_str())
+                    .unwrap_or_default();
+                let args = bound
+                    .trait_ref
+                    .generics
+                    .as_deref()
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|arg| Type::from_ast(arg).substitute(mapping))
+                    .collect::<Vec<_>>();
+                self.has_trait_impl(name, &bounded, &args, depth)
+            })
+        })
     }
 
     pub(crate) fn print_typeck(
@@ -9323,9 +9388,23 @@ impl TypeChecker {
         for impl_item in all_impls.iter().skip(local_impl_count) {
             self.collect_trait_impl(impl_item);
         }
+        // Every impl is known now, so the bounds of const specializations
+        // can be decided.
+        for impl_item in &all_impls[..local_impl_count] {
+            let self_ty = Type::from_ast(&impl_item.self_type);
+            if let Some((bounds, mapping)) = self.const_condition(impl_item, &self_ty)
+                && !self.bounds_hold(&bounds, &mapping, 0)
+            {
+                self.inapplicable_impls
+                    .push((impl_item.self_type.span, self_ty));
+            }
+        }
 
         for (index, impl_item) in all_impls.iter().enumerate() {
             let self_ty = Type::from_ast(&impl_item.self_type);
+            if index < local_impl_count && self.is_inapplicable(impl_item, &self_ty) {
+                continue;
+            }
             let self_key = self.method_key(&self_ty);
 
             // One Arc per impl block, shared by every method's MethodSig:

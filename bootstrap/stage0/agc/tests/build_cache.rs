@@ -363,6 +363,59 @@ i32 main() {
 }
 
 #[test]
+fn bounded_array_impls_apply_only_where_their_bounds_hold() {
+    let project = Project::new("const-impl-bounds");
+    let program = |main: &str| {
+        format!(
+            "trait Marker {{ i64 mark(&self); }}\n\
+             trait HasLength {{ i64 length(&self); }}\n\
+             struct S {{ i64 v; }}\n\
+             impl Marker for S {{ i64 mark(&self) {{ return self.v; }} }}\n\
+             i64 mark_of<T{{Marker}}>(&T v) {{ return v.mark(); }}\n\
+             impl<T{{Marker}}, const i64 N> HasLength for Array<T, N> {{\n\
+                 i64 length(&self) {{ return N + mark_of(&self[0]); }}\n\
+             }}\n\
+             i64 measure<T{{HasLength}}>(&T v) {{ return v.length(); }}\n\
+             i32 main() {{ {main} }}\n"
+        )
+    };
+    let build = |project: &Project| {
+        let bin = project.path("bounds").with_extension(std::env::consts::EXE_EXTENSION);
+        let output = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-cache", "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        (output, bin)
+    };
+    // An `i32[3]` that never uses the impl does not need `i32{Marker}`.
+    project.write(
+        "main.ag",
+        &program(
+            "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; \
+             return (i32)measure(&s) + plain[0];",
+        ),
+    );
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(8));
+    // Using it does.
+    project.write(
+        "main.ag",
+        &program("i32 plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);"),
+    );
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("missing impl for bound 'HasLength'"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn reused_build_replays_warnings_and_matches_fresh_output() {
     let project = Project::new("replay");
     let first = project.cached(&[]);

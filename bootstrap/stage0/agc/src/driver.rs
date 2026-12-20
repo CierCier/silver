@@ -2206,9 +2206,11 @@ pub fn run(cli: Cli) {
                 );
                 let mut checker = TypeChecker::new().with_imported_modules(&imported_modules);
                 checker.const_obligations = const_generics.obligations;
+                checker.const_conditions = const_generics.conditions;
                 checker.target_triple = plan.target.clone().unwrap_or_default();
                 let (type_errors, mut monomorphs) =
                     checker.check_program_with_table(&ast, &mut symbol_table);
+                checker.drop_inapplicable_impls(&mut ast);
                 checker.lower_lambdas(&mut ast);
                 // Populate ForIn iterator_type from typeck-resolved types
                 let resolved_iter_types = checker.take_resolved_iter_types();

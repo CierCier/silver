@@ -127,6 +127,7 @@ pub struct Lowered {
     /// reports them; a program that is not published ignores them.
     pub private_uses: Vec<TypeError>,
     pub(crate) obligations: Vec<Obligation>,
+    pub(crate) conditions: Vec<Condition>,
     pub(crate) reads: Set<(u32, usize)>,
 }
 
@@ -134,6 +135,13 @@ pub(crate) struct Obligation {
     pub generics: Generics,
     pub mapping: Map<String, Resolved>,
     pub span: Span,
+}
+
+/// The bounds a specialized impl keeps: it applies to `owner` only where
+/// they hold. The obligation's span is that of the impl's self type.
+pub(crate) struct Condition {
+    pub owner: Resolved,
+    pub obligation: Obligation,
 }
 
 enum Added {
@@ -233,51 +241,64 @@ impl Engine {
         }
     }
     fn require_bounds(&mut self, generics: &Option<Generics>, env: &Env, span: Span) {
-        if let Some(g) = generics
-            && (g.where_clause.is_some()
-                || g.params
-                    .iter()
-                    .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty())))
-        {
-            // The mapping carries only types, so `Accepts<i32[N]>` and
-            // `where i32[N]{Gate}` need their values resolved here.
-            let mut g = g.clone();
-            let mut types = vec![];
-            for p in &mut g.params {
-                if let G::Type(t) = p {
-                    for b in &mut t.bounds {
-                        types.extend(b.trait_ref.generics.iter_mut().flatten());
-                    }
-                }
-            }
-            for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-                if let WherePredicate::Type {
-                    bounded_type,
-                    bounds,
-                } = w
-                {
-                    types.push(bounded_type);
-                    for b in bounds {
-                        types.extend(b.trait_ref.generics.iter_mut().flatten());
-                    }
-                }
-            }
-            for t in types {
-                let mut resolved = t.clone();
-                if self.resolve(&mut resolved, env).is_ok() {
-                    *t = resolved;
-                }
-            }
-            self.lowered.obligations.push(Obligation {
-                generics: g,
-                mapping: env
-                    .types
-                    .iter()
-                    .map(|(n, t)| (n.clone(), Resolved::from_ast(t)))
-                    .collect(),
-                span,
-            });
+        if let Some(obligation) = self.bound_obligation(generics, env, span) {
+            self.lowered.obligations.push(obligation);
         }
+    }
+    /// The bounds of `generics` under the types `env` binds, if it has any.
+    fn bound_obligation(
+        &mut self,
+        generics: &Option<Generics>,
+        env: &Env,
+        span: Span,
+    ) -> Option<Obligation> {
+        let g = generics.as_ref()?;
+        if g.where_clause.is_none()
+            && !g
+                .params
+                .iter()
+                .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty()))
+        {
+            return None;
+        }
+        // The mapping carries only types, so `Accepts<i32[N]>` and
+        // `where i32[N]{Gate}` need their values resolved here.
+        let mut g = g.clone();
+        let mut types = vec![];
+        for p in &mut g.params {
+            if let G::Type(t) = p {
+                for b in &mut t.bounds {
+                    types.extend(b.trait_ref.generics.iter_mut().flatten());
+                }
+            }
+        }
+        for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
+            if let WherePredicate::Type {
+                bounded_type,
+                bounds,
+            } = w
+            {
+                types.push(bounded_type);
+                for b in bounds {
+                    types.extend(b.trait_ref.generics.iter_mut().flatten());
+                }
+            }
+        }
+        for t in types {
+            let mut resolved = t.clone();
+            if self.resolve(&mut resolved, env).is_ok() {
+                *t = resolved;
+            }
+        }
+        Some(Obligation {
+            generics: g,
+            mapping: env
+                .types
+                .iter()
+                .map(|(n, t)| (n.clone(), Resolved::from_ast(t)))
+                .collect(),
+            span,
+        })
     }
 
     fn layout(&self, t: &Type) -> Option<usize> {

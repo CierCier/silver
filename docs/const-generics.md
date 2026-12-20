@@ -750,9 +750,11 @@ deferred until its own implementation passes those checks.
   declaration with only type parameters cannot pass one of them to a const
   template, as in `struct Wrap<T> { Block<T, 3> value; }`. Give it a const
   parameter as well, or apply the template to concrete types.
-- Specializing a generic impl does not check its own type bounds. An
-  `impl<T{Gate}, const i64 N> Allowed for Array<T, N>` applies to every
-  element type, whether or not the element implements `Gate`.
+- A bounded generic impl such as
+  `impl<T{Gate}, const i64 N> Allowed for Array<T, N>` is specialized for
+  every array type the program names, but applies only where its bounds
+  hold. Where `T` does not implement `Gate`, the array does not implement
+  `Allowed`, and the specialization's body is not checked or emitted.
 - `@size` knows primitives, pointers, references, fixed arrays and tuples of
   them. The size of a struct or enum is fixed during code generation, so a
   value argument that needs one is rejected rather than estimated.

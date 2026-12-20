@@ -178,6 +178,7 @@ const EAGER_FIELD_DEPTH: usize = 8;
 
 pub(super) struct Mark {
     obligations: usize,
+    conditions: usize,
     pending: usize,
     added: usize,
     nested_fields: usize,
@@ -585,6 +586,14 @@ impl Engine {
             if key(&target) != k {
                 continue;
             }
+            // The bounds no longer fit a declaration without parameters, so
+            // they make this specialization conditional when traits are checked.
+            if let Some(obligation) = self.bound_obligation(&d.generics, &scope, target.span) {
+                self.lowered.conditions.push(Condition {
+                    owner: Resolved::from_ast(&target),
+                    obligation,
+                });
+            }
             d.self_type = target;
             d.generics = None;
             d.implicit_type_params.clear();
@@ -603,6 +612,7 @@ impl Engine {
     fn mark(&self) -> Mark {
         Mark {
             obligations: self.lowered.obligations.len(),
+            conditions: self.lowered.conditions.len(),
             pending: self.pending.len(),
             added: self.added.len(),
             nested_fields: self.nested_fields,
@@ -610,6 +620,7 @@ impl Engine {
     }
     fn rollback(&mut self, mark: Mark) {
         self.lowered.obligations.truncate(mark.obligations);
+        self.lowered.conditions.truncate(mark.conditions);
         self.pending.truncate(mark.pending);
         self.nested_fields = mark.nested_fields;
         for added in self.added.drain(mark.added..) {

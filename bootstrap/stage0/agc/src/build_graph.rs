@@ -1474,7 +1474,9 @@ impl<'a> ParallelGraphExecutor<'a> {
         let mut checker = crate::semantic::typeck::TypeChecker::new()
             .with_imported_modules(&import_lowering.module_artifacts);
         checker.const_obligations = const_generics.obligations;
+        checker.const_conditions = const_generics.conditions;
         let (type_errors, monomorphs) = checker.check_program_with_table(&ast, &mut symbol_table);
+        checker.drop_inapplicable_impls(&mut ast);
         checker.lower_lambdas(&mut ast);
         if !type_errors.is_empty() {
             for error in &type_errors {
