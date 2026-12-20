@@ -280,6 +280,14 @@ impl<'a> FileImportResolverHook<'a> {
             }
         }
         self.close_transitive_deps(program, base_dir)?;
+        // A module imported as an artifact brings its macros as source, the
+        // way an inlined module brings its macro items. Local macros come
+        // later, so they still win a name clash.
+        let mut imported_macros = Vec::new();
+        for (_, artifact) in &self.module_imports {
+            imported_macros.extend(artifact.macro_items()?);
+        }
+        program.items.splice(0..0, imported_macros);
         apply_all_pending_selections(
             std::mem::take(&mut self.pending_selections),
             self.module_imports.as_mut_slice(),

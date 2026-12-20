@@ -214,6 +214,39 @@ fn added_and_removed_import_files_invalidate() {
 }
 
 #[test]
+fn imported_macros_expand_from_the_module_artifact() {
+    // A cached build sees `helper` only through its artifact, so the macro
+    // must travel with it, including into the generic template that calls it.
+    let project = Project::new("macros");
+    project.write(
+        "helper.ag",
+        "macro i64 twice(i64 value) { return value + value; }\n\
+         i64 doubled(i64 n) { return @twice(n); }\n\
+         i64 generic_doubled<T>(T n) { return @twice((i64)n); }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() { return (i32)(doubled(4) + @twice(1) + generic_doubled<i32>(5)); }\n",
+    );
+    project.warm(&[]);
+
+    let program = project
+        .path("program")
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    let build = Command::new(&project.compiler)
+        .current_dir(&project.root)
+        .args(["build", "main.ag", "--no-progress", "--cache-dir", "cache", "-I"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .arg("-o")
+        .arg(&program)
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_eq!(Command::new(&program).status().unwrap().code(), Some(20));
+}
+
+#[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
     // traits only through the module artifact. `own_params` is checked but

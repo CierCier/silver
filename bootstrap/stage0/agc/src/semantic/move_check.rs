@@ -846,6 +846,7 @@ impl Facts {
 
         // Generic impl exports are represented by source templates because a
         // method signature alone cannot identify their generic owner.
+        let macros = module.macro_items().unwrap_or_default();
         for template in &module.generic_templates {
             let file_id = crate::lexer::register_source(&module.source_path, template);
             let Ok(tokens) = crate::lexer::lex_with_source(template, file_id) else {
@@ -853,8 +854,9 @@ impl Facts {
             };
             let mut parser =
                 crate::parser::Parser::new_with_source(tokens, module.source_path.clone());
-            let (program, errors) = parser.parse_program();
+            let (mut program, errors) = parser.parse_program();
             if errors.is_empty() {
+                crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program);
                 for item in &program.items {
                     self.add_item(item);
                 }

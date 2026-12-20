@@ -227,7 +227,7 @@ impl ModuleArtifact {
         let exports = collect_exports(program, lib_file);
         let mut generic_templates = Vec::new();
         for item in &program.items {
-            let is_generic = match &item.kind {
+            let is_template = match &item.kind {
                 ast::ItemKind::Function(func) => func.generics.is_some(),
                 ast::ItemKind::Impl(impl_item) => {
                     impl_item.trait_ref.is_some()
@@ -237,9 +237,11 @@ impl ModuleArtifact {
                 ast::ItemKind::Struct(s) => s.generics.is_some(),
                 ast::ItemKind::Enum(e) => e.generics.is_some(),
                 ast::ItemKind::Trait(t) => t.generics.is_some(),
+                // Macros expand in the importer, so they travel as source.
+                ast::ItemKind::Macro(_) => true,
                 _ => false,
             };
-            if item.span.file == lib_file && is_generic {
+            if item.span.file == lib_file && is_template {
                 let start = item.span.start;
                 let end = item.span.end;
                 if end <= source_text.len() && start < end {
@@ -571,6 +573,33 @@ impl ModuleArtifact {
             generic_templates,
             artifact_path: None,
         })
+    }
+
+    /// The module's macro definitions, parsed from its published source so
+    /// an importer can expand them without the module's source file.
+    pub fn macro_items(&self) -> Result<Vec<ast::Item>, String> {
+        let mut items = Vec::new();
+        for template in self.generic_templates.iter().filter(|t| t.contains("macro")) {
+            let file_id = lexer::register_source(&self.source_path, template);
+            let tokens = lexer::lex_with_source(template, file_id)
+                .map_err(|e| format!("lexer errors in a template of {}: {e:?}", self.module_path))?;
+            let mut parser = parser::Parser::new_with_source(tokens, self.source_path.clone());
+            let (program, errors) = parser.parse_program();
+            if let Some(error) = errors.first() {
+                return Err(diagnostics::render(
+                    *error.span(),
+                    &error.format_with_help(),
+                    diagnostics::Severity::Error,
+                ));
+            }
+            items.extend(
+                program
+                    .items
+                    .into_iter()
+                    .filter(|item| matches!(item.kind, ast::ItemKind::Macro(_))),
+            );
+        }
+        Ok(items)
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {

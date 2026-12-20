@@ -87,6 +87,18 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     ctx.errors
 }
 
+/// Expands `macros` in items parsed apart from the program that defines
+/// them, such as the published templates of an imported module.
+pub fn expand_imported_macros(macros: &[Item], program: &mut ast::Program) -> Vec<SemanticError> {
+    if macros.is_empty() {
+        return Vec::new();
+    }
+    program.items.splice(0..0, macros.iter().cloned());
+    let errors = expand_macros_in_program(program);
+    program.items.drain(..macros.len());
+    errors
+}
+
 fn expand_macros_in_item(item: &mut Item, ctx: &mut MacroContext) {
     match &mut item.kind {
         ItemKind::Function(func) => {
