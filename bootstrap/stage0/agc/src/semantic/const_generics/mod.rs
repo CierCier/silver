@@ -131,6 +131,7 @@ pub struct Lowered {
     pub(crate) reads: Set<(u32, usize)>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Obligation {
     pub generics: Generics,
     pub mapping: Map<String, Resolved>,
@@ -145,6 +146,9 @@ pub(crate) struct Condition {
     /// Why lowering the impl's body failed; the impl is then left out of
     /// the program. Reported only if the impl applies.
     pub error: Option<TypeError>,
+    /// Bounds that lowering the impl's body required, as of a struct the body
+    /// names. They hold only where the impl applies.
+    pub obligations: Vec<Obligation>,
 }
 
 enum Added {
@@ -165,6 +169,12 @@ struct Engine {
     returns: Map<String, Option<Type>>,
     /// Type aliases, so a ternary compares an alias with its target.
     aliases: Map<String, Type>,
+    /// Set while a conditioned impl is lowered: what it requires holds only
+    /// where the impl applies.
+    conditioned: bool,
+    /// Bounds of applications first made by a conditioned impl. A later use
+    /// outside it records them again.
+    conditional_bounds: Map<String, Obligation>,
     fields: Map<String, Vec<Field>>,
     enums: Map<String, EnumItem>,
     shapes: Map<String, Vec<G>>,
@@ -226,6 +236,8 @@ impl Engine {
             function_types: Map::default(),
             returns: Map::default(),
             aliases: Map::default(),
+            conditioned: false,
+            conditional_bounds: Map::default(),
             fields: Map::default(),
             enums: Map::default(),
             shapes: Map::from_iter([("Array".into(), array)]),
@@ -245,6 +257,29 @@ impl Engine {
             lowered: Lowered::default(),
             array_signatures: Set::default(),
         }
+    }
+    /// Lowers `item`. An impl whose bounds fail is never instantiated, so
+    /// what lowering its body requires or reports waits on its condition:
+    /// false means the body failed and is left out of the program.
+    fn lower_conditioned(&mut self, item: &mut Item, env: Env) -> Result<bool> {
+        let Some(index) = self.condition_of(item) else {
+            self.lower_item(item, env)?;
+            return Ok(true);
+        };
+        let mark = self.mark();
+        let start = self.lowered.obligations.len();
+        let outer = std::mem::replace(&mut self.conditioned, true);
+        let lowered = self.lower_item(item, env);
+        self.conditioned = outer;
+        if let Err(error) = lowered {
+            self.rollback(mark);
+            let condition = &mut self.lowered.conditions[index];
+            condition.error.get_or_insert(error);
+            return Ok(false);
+        }
+        let nested = self.lowered.obligations.split_off(start);
+        self.lowered.conditions[index].obligations.extend(nested);
+        Ok(true)
     }
     fn require_bounds(&mut self, generics: &Option<Generics>, env: &Env, span: Span) {
         if let Some(obligation) = self.bound_obligation(generics, env, span) {
@@ -859,7 +894,11 @@ pub fn lower(
                     visibility: item.visibility.clone(),
                     attributes: vec![],
                 };
-                engine.lower_item(&mut copies, Env::default())?;
+                // Inherited defaults wait for the impl's bounds as its own
+                // body does.
+                if !engine.lower_conditioned(&mut copies, Env::default())? {
+                    continue;
+                }
                 if let (ItemKind::Impl(d), ItemKind::Impl(c)) =
                     (&mut ordinary[index].kind, copies.kind)
                 {
@@ -869,17 +908,8 @@ pub fn lower(
             continue;
         }
         for (mut item, env) in std::mem::take(&mut engine.pending) {
-            if let Some(index) = engine.condition_of(&item) {
-                let mark = engine.mark();
-                // An impl whose bounds fail is never instantiated, so its
-                // body's error waits for the bounds to be decided.
-                if let Err(error) = engine.lower_item(&mut item, env) {
-                    engine.rollback(mark);
-                    engine.lowered.conditions[index].error = Some(error);
-                    continue;
-                }
-            } else {
-                engine.lower_item(&mut item, env)?;
+            if !engine.lower_conditioned(&mut item, env)? {
+                continue;
             }
             if matches!(&item.kind, ItemKind::Impl(d) if d.trait_ref.is_some()) {
                 instances.push(ordinary.len());

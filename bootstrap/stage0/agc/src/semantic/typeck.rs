@@ -9448,18 +9448,19 @@ impl TypeChecker {
             }
         }
         // A specialization whose body failed to lower is not in the program.
-        // Its error stands only where its bounds hold.
-        let failed: Vec<_> = self
-            .const_conditions
-            .iter()
-            .filter_map(|condition| {
-                let error = condition.error.clone()?;
-                let bounds = self.collect_bounds(Some(&condition.obligation.generics));
-                self.bounds_hold(&bounds, &condition.obligation.mapping, 0)
-                    .then_some(error)
-            })
-            .collect();
+        // Its error, and the bounds its body required, stand only where its
+        // own bounds hold.
+        let mut failed = vec![];
+        let mut nested = vec![];
+        for condition in &self.const_conditions {
+            let bounds = self.collect_bounds(Some(&condition.obligation.generics));
+            if self.bounds_hold(&bounds, &condition.obligation.mapping, 0) {
+                failed.extend(condition.error.clone());
+                nested.extend(condition.obligations.iter().cloned());
+            }
+        }
         self.errors.extend(failed);
+        self.const_obligations.extend(nested);
 
         for (index, impl_item) in all_impls.iter().enumerate() {
             let self_ty = Type::from_ast(&impl_item.self_type);

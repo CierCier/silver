@@ -377,7 +377,17 @@ impl Engine {
                         crate::mangling::signature_hash(&format!("{args:?}"))
                     );
                     *t = named(&instance, s);
-                    if !self.applications.contains_key(&instance) {
+                    if self.applications.contains_key(&instance) {
+                        if let Some(bounds) = self.conditional_bounds.get(&instance) {
+                            self.lowered.obligations.push(Obligation {
+                                span: s,
+                                ..bounds.clone()
+                            });
+                            if !self.conditioned {
+                                self.conditional_bounds.remove(&instance);
+                            }
+                        }
+                    } else {
                         self.added.push(Added::Application(instance.clone()));
                         self.applications.insert(
                             instance.clone(),
@@ -387,18 +397,22 @@ impl Engine {
                             },
                         );
                         let mut item = self.data[&name].clone();
-                        match &mut item.kind {
+                        let generics = match &mut item.kind {
                             ItemKind::Struct(d) => {
-                                self.require_bounds(&d.generics, &scope, s);
-                                d.name.name = instance;
-                                d.generics = None;
+                                d.name.name = instance.clone();
+                                d.generics.take()
                             }
                             ItemKind::Enum(d) => {
-                                self.require_bounds(&d.generics, &scope, s);
-                                d.name.name = instance;
-                                d.generics = None;
+                                d.name.name = instance.clone();
+                                d.generics.take()
                             }
                             _ => unreachable!(),
+                        };
+                        if let Some(bounds) = self.bound_obligation(&generics, &scope, s) {
+                            if self.conditioned {
+                                self.conditional_bounds.insert(instance.clone(), bounds.clone());
+                            }
+                            self.lowered.obligations.push(bounds);
                         }
                         item.visibility = Visibility::Private;
                         // Publish concrete fields now: a later call in the
@@ -596,6 +610,7 @@ impl Engine {
                     owner: Resolved::from_ast(&target),
                     obligation,
                     error: None,
+                    obligations: vec![],
                 });
             }
             d.self_type = target;
@@ -631,6 +646,7 @@ impl Engine {
             match added {
                 Added::Application(name) => {
                     self.applications.remove(&name);
+                    self.conditional_bounds.remove(&name);
                 }
                 Added::Symbol(name) => {
                     self.emitted.remove(&name);

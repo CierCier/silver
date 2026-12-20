@@ -505,6 +505,42 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let (output, bin) = build(&project);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+
+    // An inherited default and the bounds the body needs wait on the impl's
+    // own bounds too; an independent use still checks its bounds.
+    let nested = |body: &str| {
+        format!(
+            "trait Gate {{ }}\n\
+             trait Other {{ }}\n\
+             trait Has {{ i64 has(&self); }}\n\
+             struct S {{ i64 v; }}\n\
+             impl Gate for S {{ }}\n\
+             i64 extent<const i64 N>() {{ return N; }}\n\
+             trait Deep {{ i64 deep(&self) {{ return extent<(1 / 0)>(); }} }}\n\
+             impl<T{{Gate}}, const i64 N> Deep for Array<T, N> {{ }}\n\
+             struct Needs<T{{Other}}, const i64 K> {{ T v[K]; }}\n\
+             impl<T{{Gate}}, const i64 N> Has for Array<T, N> {{ i64 has(&self) {{ Needs<T, N>* p; return N; }} }}\n\
+             i32 main() {{ {body} }}\n"
+        )
+    };
+    let fails = |body: &str, expected: &str| {
+        project.write("main.ag", &nested(body));
+        let (output, _) = build(&project);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && stderr.contains(expected), "{stderr}");
+    };
+    project.write("main.ag", &nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"));
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
+    fails(
+        "S b[1] = { { .v = 1 } }; return (i32)b.deep();",
+        "division or remainder by zero",
+    );
+    fails(
+        "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
+        "missing impl for bound 'Other'",
+    );
 }
 
 #[test]

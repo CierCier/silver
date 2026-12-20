@@ -755,8 +755,12 @@ deferred until its own implementation passes those checks.
   every array type the program names, but applies only where its bounds
   hold. Where `T` does not implement `Gate`, the array does not implement
   `Allowed`, and the specialization's body is not checked or emitted. Its
-  const arguments are still lowered before the bounds are known; a failure
-  there is rolled back and reported only where the impl applies.
+  const arguments, including those of inherited trait defaults, are still
+  lowered before the bounds are known; a failure there is rolled back and
+  reported only where the impl applies, as are the bounds of the types the
+  body names. A function or struct that the body specializes in turn is
+  lowered and checked as an independent declaration, so an error in it is
+  reported even where the impl does not apply.
 - `@size` knows primitives, pointers, references, fixed arrays and tuples of
   them. The size of a struct or enum is fixed during code generation, so a
   value argument that needs one is rejected rather than estimated.
