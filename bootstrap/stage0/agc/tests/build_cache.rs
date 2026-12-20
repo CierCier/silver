@@ -214,6 +214,48 @@ fn added_and_removed_import_files_invalidate() {
 }
 
 #[test]
+fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
+    // `impl S*` takes `self` as `S*` and `&self` as `&S*`.
+    let project = Project::new("pointer-owner");
+    project.write(
+        "helper.ag",
+        "struct S { i32 x; }\n\
+         impl S* {\n    \
+         i64 value(self) { return 9; }\n    \
+         i64 borrowed(&self) { return 1; }\n    \
+         void set(self, i32 v) { self.x = v; }\n\
+         }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() {\n    \
+         S s = { .x = 1 };\n    S* p = &s;\n    p.set(4);\n    \
+         return (i32)(p.value() + p.borrowed() + (i64)s.x);\n}\n",
+    );
+    // The cache compiles `helper` as its own unit; without it, `helper` is
+    // inlined as source.
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let program = project
+            .path("program")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        let _ = std::fs::remove_file(&program);
+        let build = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-progress"])
+            .args(cache)
+            .arg("-I")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&program).status().unwrap().code(), Some(14), "{cache:?}");
+    }
+}
+
+#[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
     // traits only through the module artifact. `own_params` is checked but

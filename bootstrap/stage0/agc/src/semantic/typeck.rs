@@ -738,29 +738,22 @@ impl TypeChecker {
                                         // itself (by value, pointer, or reference) — any
                                         // other first parameter makes this a static
                                         // method, even when it is a pointer (e.g.
-                                        // `Terminal.new(BufWriter*, ...)`).
-                                        let receiver_inner = match first {
-                                            Type::Pointer { inner, .. }
-                                            | Type::Reference { inner, .. } => Some(inner.as_ref()),
-                                            _ => None,
-                                        };
-                                        if let Some(inner) = receiver_inner {
-                                            if inner == &owner_ty {
-                                                let is_mutable = match first {
-                                                    Type::Pointer { is_mutable, .. }
-                                                    | Type::Reference { is_mutable, .. } => {
-                                                        *is_mutable
-                                                    }
-                                                    _ => false,
-                                                };
-                                                ast::MethodKind::InstancePointer { is_mutable }
-                                            } else {
-                                                ast::MethodKind::Static
+                                        // `Terminal.new(BufWriter*, ...)`). The owner is
+                                        // compared first, because a pointer owner such as
+                                        // `impl S*` takes `self` by value as `S*`.
+                                        match first {
+                                            _ if *first == owner_ty => {
+                                                ast::MethodKind::InstanceValue
                                             }
-                                        } else if *first == owner_ty {
-                                            ast::MethodKind::InstanceValue
-                                        } else {
-                                            ast::MethodKind::Static
+                                            Type::Pointer { inner, is_mutable, .. }
+                                            | Type::Reference { inner, is_mutable }
+                                                if **inner == owner_ty =>
+                                            {
+                                                ast::MethodKind::InstancePointer {
+                                                    is_mutable: *is_mutable,
+                                                }
+                                            }
+                                            _ => ast::MethodKind::Static,
                                         }
                                     } else {
                                         ast::MethodKind::Static
@@ -5404,16 +5397,8 @@ impl TypeChecker {
                 if style == MethodCallStyle::Instance {
                     let receiver_param =
                         self.substitute_self_type(&candidate.params[0], receiver_ty);
-                    let infer_expected = match &receiver_param {
-                        Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
-                            inner.as_ref()
-                        }
-                        _ => &receiver_param,
-                    };
-                    let infer_found = match &receiver_param {
-                        Type::Reference { .. } | Type::Pointer { .. } => owner_ty,
-                        _ => receiver_ty,
-                    };
+                    let (infer_expected, infer_found) =
+                        Self::receiver_inference(&receiver_param, &candidate.owner, receiver_ty, target_owner);
                     if !self.infer_type_params(
                         infer_expected,
                         infer_found,
@@ -5550,14 +5535,8 @@ impl TypeChecker {
                 && candidate.params.len() == arg_types.len() + 1
             {
                 let receiver_param = self.substitute_self_type(&candidate.params[0], receiver_ty);
-                let infer_expected = match &receiver_param {
-                    Type::Reference { inner, .. } | Type::Pointer { inner, .. } => inner.as_ref(),
-                    _ => &receiver_param,
-                };
-                let infer_found = match &receiver_param {
-                    Type::Reference { .. } | Type::Pointer { .. } => owner_ty,
-                    _ => receiver_ty,
-                };
+                let (infer_expected, infer_found) =
+                    Self::receiver_inference(&receiver_param, &candidate.owner, receiver_ty, target_owner);
                 if !self.infer_type_params(
                     infer_expected,
                     infer_found,
@@ -8286,6 +8265,24 @@ impl TypeChecker {
                 }
             }
             _ => None,
+        }
+    }
+
+    /// The receiver parameter type to infer from, and the type it must
+    /// match. `target_owner` is the receiver for a pointer owner and its
+    /// pointee otherwise.
+    fn receiver_inference<'t>(
+        receiver_param: &'t Type,
+        owner: &Type,
+        receiver: &'t Type,
+        target_owner: &'t Type,
+    ) -> (&'t Type, &'t Type) {
+        match receiver_param {
+            // By-value `self`, which is a pointer for a pointer owner (`impl S*`).
+            _ if receiver_param == owner => (receiver_param, receiver),
+            // `&self` and `*self` name the owner.
+            Type::Reference { inner, .. } | Type::Pointer { inner, .. } => (inner, target_owner),
+            _ => (receiver_param, receiver),
         }
     }
 

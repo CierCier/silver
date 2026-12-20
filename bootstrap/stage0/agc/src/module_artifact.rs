@@ -1289,6 +1289,9 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 }
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let self_type_name = self_ty.canonical_key();
+                // Codegen names a pointer or reference owner (`impl S*`) by
+                // its target, so the method symbol does too.
+                let symbol_owner = self_ty.strip_refs().canonical_key();
                 for member in &impl_item.items {
                     let ast::ImplItemKind::Function(func) = member else {
                         continue;
@@ -1328,7 +1331,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     let ret_opt = if ret == "()" { None } else { Some(ret.as_str()) };
                     let link_name = function_link_name(&func.attributes)
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| crate::mangling::method_symbol(&self_type_name, method_name, &params, ret_opt, func.is_variadic));
+                        .unwrap_or_else(|| crate::mangling::method_symbol(&symbol_owner, method_name, &params, ret_opt, func.is_variadic));
                     // Trait provenance for bound checks downstream: the
                     // owning trait's final segment (mirrors typeck's
                     // collect_trait_impls), or None for inherent methods.

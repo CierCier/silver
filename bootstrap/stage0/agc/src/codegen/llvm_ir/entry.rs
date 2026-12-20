@@ -1343,6 +1343,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.imported_function_links
                             .insert(export.name.clone(), llvm_name.clone());
+                        // Method lookup names a pointer or reference owner
+                        // (`impl S*`) by its target, as for a local impl.
+                        if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && let Ok(owner_ty @ (Type::Pointer { .. } | Type::Reference { .. })) =
+                                Type::from_canonical_key(owner)
+                            && let Some(target) = Self::owner_name_from_type(&owner_ty.to_ast())
+                        {
+                            let alias = format!("{target}::{method}");
+                            if !self.imported_function_links.contains_key(&alias) {
+                                self.register_source_function_symbol(&alias, &llvm_name);
+                                self.imported_function_links.insert(alias, llvm_name.clone());
+                            }
+                        }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {
                             crate::module_artifact::ModuleAbi::C => ast::ExternLinkage::C,
