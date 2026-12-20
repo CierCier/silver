@@ -629,7 +629,7 @@ impl Engine {
             }
             E::Match { expression, arms } => {
                 self.expression(expression, env)?;
-                let prior = env.clone();
+                let mut prior = env.clone();
                 let mut merged = None;
                 for arm in arms {
                     let mut branch = prior.clone();
@@ -641,6 +641,9 @@ impl Engine {
                     }
                     if let Some(g) = &mut arm.guard {
                         self.expression(g, &mut branch)?;
+                        // A guard that fails has still run, so later arms
+                        // see its writes.
+                        prior.forget(&writes([], [&*g]));
                     }
                     self.expression(&mut arm.body, &mut branch)?;
                     branch.restore(saved);

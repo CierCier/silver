@@ -50,32 +50,6 @@ fn binding(env: &Env, p: &G) -> Option<Arg> {
         _ => None,
     }
 }
-fn bind(env: &mut Env, p: &G, arg: Arg, s: Span) -> Result<()> {
-    let n = parameter(p);
-    if let Some(prev) = binding(env, p) {
-        if prev.key() != arg.key() {
-            return fail(s, msg::mismatch(n, &prev.display(), &arg.display()));
-        }
-        return Ok(());
-    }
-    match (p, arg) {
-        (G::Type(_), Arg::Type(t)) => {
-            env.types.insert(n.into(), t);
-        }
-        (G::Const { ty, .. }, Arg::Value(v)) => {
-            let expected = bare(ty).and_then(|n| env.types.get(n)).unwrap_or(ty);
-            if key(expected) != key(&v.ty) {
-                return fail(s, msg::CONVERSION);
-            }
-            env.values.insert(n.into(), v);
-            env.constants.insert(n.into());
-        }
-        (_, Arg::Type(_)) => return fail(s, msg::VALUE),
-        _ => return fail(s, msg::TYPE),
-    }
-    Ok(())
-}
-
 // The parser preserves ambiguous names, tuples and indexed names as types.
 fn value_expr(t: &Type) -> Result<Expression> {
     let s = t.span;
@@ -210,6 +184,33 @@ pub(super) struct Mark {
 }
 
 impl Engine {
+    fn bind(&self, env: &mut Env, p: &G, arg: Arg, s: Span) -> Result<()> {
+        let n = parameter(p);
+        if let Some(prev) = binding(env, p) {
+            if prev.key() != arg.key() {
+                return fail(s, msg::mismatch(n, &prev.display(), &arg.display()));
+            }
+            return Ok(());
+        }
+        match (p, arg) {
+            (G::Type(_), Arg::Type(t)) => {
+                env.types.insert(n.into(), t);
+            }
+            (G::Const { ty, .. }, Arg::Value(v)) => {
+                let expected = bare(ty).and_then(|n| env.types.get(n)).unwrap_or(ty);
+                // `i32[(2 + 2)]` names the same type as `i32[4]`.
+                let expected = self.concrete_arrays(expected, env, 0)?;
+                if key(&expected) != key(&v.ty) {
+                    return fail(s, msg::CONVERSION);
+                }
+                env.values.insert(n.into(), v);
+                env.constants.insert(n.into());
+            }
+            (_, Arg::Type(_)) => return fail(s, msg::VALUE),
+            _ => return fail(s, msg::TYPE),
+        }
+        Ok(())
+    }
     pub(super) fn application_pattern(&self, t: &Type) -> bool {
         let K::Named(n) = t.kind.as_ref() else {
             return false;
@@ -352,7 +353,7 @@ impl Engine {
                 let mut scope = Env::default();
                 for (p, a) in ps.iter().zip(args) {
                     let arg = self.argument(a, p, env, &scope)?;
-                    bind(&mut scope, p, arg.clone(), a.span)?;
+                    self.bind(&mut scope, p, arg.clone(), a.span)?;
                     actual.push(arg);
                 }
                 if name == "Array" {
@@ -507,7 +508,7 @@ impl Engine {
         span: Span,
     ) -> Result<()> {
         if let Some(p) = ps.iter().find(|p| Some(parameter(p)) == bare(pattern)) {
-            return bind(env, p, Arg::Type(actual.clone()), span);
+            return self.bind(env, p, Arg::Type(actual.clone()), span);
         }
         match (pattern.kind.as_ref(), actual.kind.as_ref()) {
             (K::Reference(a), K::Reference(b)) => self.infer(&a.inner, &b.inner, ps, env, span)?,
@@ -536,7 +537,7 @@ impl Engine {
                             if let E::Identifier(id) = e.kind.as_ref()
                                 && let Some(p) = ps.iter().find(|p| parameter(p) == id.name)
                             {
-                                bind(env, p, Arg::Value(v), span)?;
+                                self.bind(env, p, Arg::Value(v), span)?;
                             } else if let Ok(required) = self.eval(&e, Some(&v.ty), env)
                                 && required.key() != v.key()
                             {
@@ -660,7 +661,7 @@ impl Engine {
         }
         for (p, x) in ps.iter().zip(explicit) {
             let v = self.argument(x, p, caller, &env)?;
-            bind(&mut env, p, v, x.span)?;
+            self.bind(&mut env, p, v, x.span)?;
         }
         for (a, (value, span)) in f.parameters.iter().zip(actual) {
             if let Some(t) = value {
@@ -763,21 +764,17 @@ impl Engine {
             let owner_params = params(&d.generics);
             let inferred = self.infer(&d.self_type, receiver, &owner_params, &mut seed, t.span);
             // Every array shares the base `Array`, and `infer` passes shapes
-            // it does not compare, so a concrete or const owner must spell
-            // the receiver. An owner over type parameters alone is left to
-            // ordinary checking.
-            let typed =
-                !owner_params.is_empty() && owner_params.iter().all(|p| matches!(p, G::Type(_)));
-            if !typed {
-                let mut owner = d.self_type.clone();
-                let mark = self.mark();
-                let same = inferred.is_ok()
-                    && self.resolve(&mut owner, &seed).is_ok()
-                    && key(&owner) == key(receiver);
-                self.rollback(mark);
-                if !same {
-                    continue;
-                }
+            // it does not compare, so the owner must spell the receiver once
+            // its parameters are bound: `impl<T> Array<T, 2>` does not own
+            // `Array<i32, 3>`.
+            let mut owner = d.self_type.clone();
+            let mark = self.mark();
+            let same = inferred.is_ok()
+                && self.resolve(&mut owner, &seed).is_ok()
+                && key(&owner) == key(receiver);
+            self.rollback(mark);
+            if !same {
+                continue;
             }
             let mark = self.mark();
             match self.candidate(&mut f, 0, &[], &args, env, seed, name.span) {

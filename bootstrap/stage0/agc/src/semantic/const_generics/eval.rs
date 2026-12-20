@@ -601,9 +601,19 @@ impl Engine {
                 if env.locals.contains_key(&id.name) {
                     return fail(s, msg::UNKNOWN);
                 }
+                // A parameter bound to a function calls that function, not a
+                // global of the parameter's name.
+                let callee = match env.values.get(&id.name) {
+                    Some(Value {
+                        ty: bound,
+                        data: Data::Symbol(target),
+                    }) if matches!(bound.kind.as_ref(), K::Function(_)) => target,
+                    Some(_) => return fail(s, msg::UNKNOWN),
+                    None => &id.name,
+                };
                 let f = self
                     .pure
-                    .get(&id.name)
+                    .get(callee)
                     .and_then(Option::as_ref)
                     .ok_or_else(|| error(s, msg::UNSUPPORTED))?;
                 if f.parameters.len() != arguments.len() {
@@ -654,7 +664,7 @@ impl Engine {
     }
 
     /// `Array<i32, 4>` names the same type as `i32[4]` for layout queries.
-    fn concrete_arrays(&self, t: &Type, env: &Env, depth: usize) -> Result<Type> {
+    pub(super) fn concrete_arrays(&self, t: &Type, env: &Env, depth: usize) -> Result<Type> {
         let s = t.span;
         let mut out = t.clone();
         match out.kind.as_mut() {

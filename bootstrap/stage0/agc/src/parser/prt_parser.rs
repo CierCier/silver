@@ -757,11 +757,16 @@ impl PRT_Parser {
         let mut angle = 0usize;
         let mut in_where = false;
         let mut expecting_set = false;
+        // A grouped comparison or shift, as in `<const i32[(8 >> 1)] A>`,
+        // neither opens nor closes a generic list.
+        let mut group = 0usize;
         let mut idx = start;
         while idx < end {
             match &tokens[idx].kind {
-                Token::Less => angle += 1,
-                Token::Greater => angle = angle.saturating_sub(1),
+                Token::LeftParen | Token::LeftBracket => group += 1,
+                Token::RightParen | Token::RightBracket => group = group.saturating_sub(1),
+                Token::Less if group == 0 => angle += 1,
+                Token::Greater if group == 0 => angle = angle.saturating_sub(1),
                 // A clause follows a header part (`)`, `>` or a type name)
                 // and starts with the bounded type. `struct where {` and
                 // `macro <T> where() {` declare an item named `where`.

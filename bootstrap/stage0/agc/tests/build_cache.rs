@@ -189,6 +189,16 @@ i32 main() {
 "#;
     p.write("main.ag", consumer);
     p.warm(&[]);
+    // The checks run, not only compile.
+    let bin = p.path("consumer").with_extension(std::env::consts::EXE_EXTENSION);
+    let build = Command::new(&p.compiler)
+        .current_dir(&p.root)
+        .args(["build", "main.ag", "--no-cache", "-I"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .arg("-o").arg(&bin).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let result = Command::new(&bin).status().unwrap();
+    assert!(result.success(), "consumer returned {result}");
     p.write("main.ag", &consumer.replace("2 + 3", "2 + 4"));
     p.assert_rebuilt_like_fresh(&[]);
 }
@@ -242,6 +252,18 @@ impl i32[3] {
 }
 impl i32*[3] { i64 tag(&self) { return 2; } }
 
+i32 g_drops = 0;
+struct Counted { i32 v; }
+impl Drop for Counted { void drop(*self) { g_drops += 1; } }
+impl Counted[2] { i32 head(&self) { return self[0].v; } }
+
+// The ternary moves the chosen array into the receiver, which drops it.
+i32 moved_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).head();
+}
+
 i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
 i64 count(&Array<i32> a) { return a.len(); }
 i64 extent<const i64 N>() { return N; }
@@ -265,6 +287,7 @@ i32 main() {
     if (b.first() != 4 || b.tag() != 1 || p.tag() != 2) { return 5; }
     // A ternary yields the address of the chosen array, not a spilled pointer.
     if ((n > 100 ? a : b).head() != 4) { return 6; }
+    if (moved_receiver(n) != 3 || g_drops != 4) { return 7; }
     return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
 }
 "#,

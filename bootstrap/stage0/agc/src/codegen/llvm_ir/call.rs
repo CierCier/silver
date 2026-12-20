@@ -1265,39 +1265,48 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             self.reference_to_place(place, receiver.span, volatile)?
                         } else { place.ptr.as_basic_value_enum() }
                     } else {
-                        let value = self.emit_expression_value(receiver)?;
+                        let mut value = self.emit_expression_value(receiver)?;
                         let function_ctx = self.current_fn.ok_or_else(|| {
                             CodegenError::new("no active function for method call")
                         })?;
                         // An array value such as `(flag ? a : b)` lowers to the
-                        // address of its storage, which is already the receiver.
-                        let decayed = value.is_pointer_value()
-                            && receiver_ty.as_ref().is_some_and(|ty| {
-                                matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))
-                            });
-                        let temp = if decayed {
-                            value.into_pointer_value()
-                        } else {
-                            let temp = self.create_entry_alloca(
-                                function_ctx,
-                                "method.recv.tmp",
-                                value.get_type(),
-                            )?;
-                            self.store_value(temp, value).map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed to spill receiver for method call: {e}"),
-                                    receiver.span,
+                        // address of the moved array. Spill the array itself,
+                        // so the temporary owns and drops its elements.
+                        if value.is_pointer_value()
+                            && let Some(ty) = receiver_ty.as_ref()
+                            && matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))
+                        {
+                            let array_ty = self.lower_basic_type(ty)?;
+                            value = self
+                                .load_value(
+                                    array_ty,
+                                    value.into_pointer_value(),
+                                    "method.recv.array",
                                 )
-                            })?;
-                            temp
-                        };
+                                .map_err(|e| {
+                                    CodegenError::with_span(
+                                        format!("failed to load array receiver: {e}"),
+                                        receiver.span,
+                                    )
+                                })?;
+                        }
+                        let temp = self.create_entry_alloca(
+                            function_ctx,
+                            "method.recv.tmp",
+                            value.get_type(),
+                        )?;
+                        self.store_value(temp, value).map_err(|e| {
+                            CodegenError::with_span(
+                                format!("failed to spill receiver for method call: {e}"),
+                                receiver.span,
+                            )
+                        })?;
 
                         // If the spilled temporary owns heap memory (implements Drop),
                         // register a deferred cleanup so it doesn't leak.  Without this,
                         // chained calls like s.trim().replace(...).split(...) leak the
                         // intermediate String buffers.
                         if let Some(ref receiver_ty) = receiver_ty
-                            && !decayed
                             && !receiver_is_pointer
                             && !semantic_reference
                             && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
@@ -1323,9 +1332,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             receiver_temporary_flag = Some(flag_alloca);
                         }
 
-                        if semantic_reference && decayed {
-                            self.build_reference(temp, self.initialized_reference_state())?
-                        } else if semantic_reference {
+                        if semantic_reference {
                             let ty = receiver_ty.as_ref().ok_or_else(|| CodegenError::with_span(
                                 crate::diagnostics::messages::reference_state_unavailable(), receiver.span,
                             ))?;

@@ -24,6 +24,11 @@ i64 use_it() {
 "#,
     )
     .unwrap();
+    assert_eq!(extent_values(&program), [512, 1024]);
+}
+
+/// The sorted values of every `extent<N>` instance, whose body is `return N;`.
+fn extent_values(program: &Program) -> Vec<i128> {
     let mut values = vec![];
     for i in &program.items {
         if let ItemKind::Function(f) = &i.kind
@@ -43,7 +48,16 @@ i64 use_it() {
         }
     }
     values.sort();
-    assert_eq!(values, [512, 1024]);
+    values
+}
+
+#[test]
+fn a_function_parameter_calls_its_argument_not_a_global_of_its_name() {
+    let program = lower_source(
+        "i64 extent<const i64 N>(){return N;} i64 pick(){return 3;} i64 other(){return 5;} i64 apply(i64() pick){return pick();} i64 run(){return extent<apply(other)>();}",
+    )
+    .unwrap();
+    assert_eq!(extent_values(&program), [5]);
 }
 
 #[test]
@@ -159,6 +173,11 @@ fn rejects_unknown_and_incompatible_arguments_at_the_use() {
             "i32 n=3; for (i32 i=set(&mut n); false; i+=1) {} return extent<n>();",
             msg::UNKNOWN,
         ),
+        // A guard that fails has still run before the next arm.
+        (
+            "i32 n=3; return match (input) { 1, set(&mut n) == 1 : 0, _ : extent<n>() };",
+            msg::UNKNOWN,
+        ),
         // A new binding hides the outer value.
         (
             "i32 n=1; { let [n, m] = [input, 3]; return extent<n>(); }",
@@ -243,15 +262,18 @@ void run(){ flag<(bool)2>(); flag<true>(); extent<(i64)3.75>(); extent<3>(); ext
 
 #[test]
 fn methods_specialize_only_for_their_own_owner() {
-    let calls = |owner: &str| {
-        let p = lower_source(&format!(
-            "impl Array<i32, 2> {{ i64 m<const i64 M>(&i32[M] a){{return M;}} }} void run(){{ i32 b[4]; {owner}.m(&b); }}"
-        ))
-        .unwrap();
-        function_names(&p, "m__const").len()
-    };
-    assert_eq!(calls("Array<i32, 2>"), 1);
-    assert_eq!(calls("Array<i32, 3>"), 0);
+    // An owner over type parameters only must match the receiver too.
+    for declared in ["impl Array<i32, 2>", "impl<T> Array<T, 2>"] {
+        let calls = |owner: &str| {
+            let p = lower_source(&format!(
+                "{declared} {{ i64 m<const i64 M>(&i32[M] a){{return M;}} }} void run(){{ i32 b[4]; {owner}.m(&b); }}"
+            ))
+            .unwrap();
+            function_names(&p, "m__const").len()
+        };
+        assert_eq!(calls("Array<i32, 2>"), 1, "{declared}");
+        assert_eq!(calls("Array<i32, 3>"), 0, "{declared}");
+    }
 }
 
 #[test]
@@ -301,8 +323,12 @@ struct Out { i32 v; }
 struct Holder<T> { T f; }
 i32 bump(){return 1;}
 bool flag<const bool B>(){return B;}
+trait Bound {}
+impl Bound for i32 {}
+struct Shifted<const i32[(8 >> 1)] A, T{Bound}> { T v; }
 bool run(){
     Holder<Out(i32)> h;
+    Shifted<{1, 2, 3, 4}, i32> shifted;
     i32 a[2];
     i32 i = 0;
     a[i] * bump();
