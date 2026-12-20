@@ -676,16 +676,29 @@ fn private_use<'a>(src: &str, private: &'a Set<String>) -> Option<&'a str> {
         Some(T::Identifier(name)) => private.get(name),
         _ => None,
     };
-    let declared: Set<&String> = (0..tokens.len())
-        .filter(|&i| declares(i))
-        .filter_map(named)
-        .collect();
-    (0..tokens.len()).find_map(|i| {
+    // A declaration hides the template from that point to the end of its
+    // block; parameters sit outside the body and hide it everywhere.
+    let mut scopes: Vec<Vec<&String>> = vec![vec![]];
+    for i in 0..tokens.len() {
+        match kind(i) {
+            Some(T::LeftBrace) => scopes.push(vec![]),
+            Some(T::RightBrace) if scopes.len() > 1 => {
+                scopes.pop();
+            }
+            _ => {}
+        }
+        let Some(name) = named(i) else { continue };
+        if declares(i) {
+            scopes.last_mut()?.push(name);
+            continue;
+        }
         let member = i > 0 && matches!(kind(i - 1), Some(T::Dot));
         let label = matches!(kind(i + 1), Some(T::Colon));
-        let name = named(i)?;
-        (!member && !label && !declared.contains(name)).then_some(name.as_str())
-    })
+        if !member && !label && !scopes.iter().flatten().any(|&n| n == name) {
+            return Some(name.as_str());
+        }
+    }
+    None
 }
 
 /// Keep template sources for module publication, before specialization discards
