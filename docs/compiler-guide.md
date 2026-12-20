@@ -62,7 +62,7 @@ silver/
 │   │   │   │   │   ├── move_path.rs      # MovePathTree + InitState (Partial/Init/Uninit)
 │   │   │   │   │   ├── init.rs           # move_out / copy_from / initialize / read
 │   │   │   │   │   ├── type_properties.rs # TypeProperties {is_copy, needs_drop}
-│   │   │   │   │   ├── drop_elaborate.rs # Drop elaboration + hybrid flag plan
+│   │   │   │   │   ├── init_plan.rs      # Typed owner layouts and resolved places
 │   │   │   │   │   ├── move_check.rs / borrow_check.rs # Place-based analyses
 │   │   │   │   ├── symbol_table.rs  # Phase-aware compiler symbol registration & scopes
 │   │   │   │   ├── diagnostics/     # Centralized message catalog and error visualizer
@@ -245,7 +245,7 @@ flowchart TD
     Import --> SymInit[Symbol Table: Global Registration]
     SymInit --> Semantic[Semantic Analyzer: Symbol Validation & Comptime Hooks]
     Semantic --> TypeCheck[Type Checker: Resolves Aliases, Overloads, and Computes Layouts]
-    TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / Drop Elaborate]
+    TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / InitPlan]
     Ownership --> Monomorph[Monomorphization: Resolves Generics to Fixpoint]
     Monomorph --> Codegen[Codegen: System V ABI Struct Passing & LLVM IR Generation]
     Codegen --> Link[Linker: System CC / ld.lld Orchestration]
@@ -282,7 +282,7 @@ flowchart TD
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.
 
-#### 7. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `drop_elaborate.rs`)
+#### 7. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
 - `Place {local, projections}` with `is_prefix_of` / `overlaps` (Index `v[i]` vs `v[j]` conservative, `v` overlaps `v[i]`).
 - `TypeProperties {is_copy, needs_drop}`: primitives/ptr/all-Copy struct = Copy, `String`/`Vec`/`HashMap`/`HashSet`/`Deque` = Move. A type with its own `Drop` impl is a drop owner, so it moves even when every field is Copy.
 - `move_check.rs` walks statements in order. Loops repeat until the state is stable (at most 8 passes) and join their `break` states into the exit and their `continue` states before the step. `return`, `break`, and `continue` check the defers of the scopes they leave. A `let`, an assignment, or an initializer element that reads a tracked place moves it and records an owner transfer; codegen clears the source's drop state only at recorded transfers. A borrowed call argument is checked again after the other arguments, so `f(&t, move t)` is rejected. Moving an owned element out of a heap container by index is rejected, also as a by-value argument or a returned value. A conditional transfers each arm on its own path and joins the results. Statements after a terminating statement are not checked. A `match` arm declares its `move` bindings in a scope of its own, and a guarded refutable arm joins the guard-miss state into the next arm.
@@ -292,6 +292,9 @@ flowchart TD
   analysis to LLVM. Concrete generic instances complete their plans through the
   same semantic layout resolver. The native frontend uses `init_plan.ag` and
   builds owner plans with `build_owner_plans` before expression checking.
+- Drop emission is in `codegen/llvm_ir/scope.rs`. Runtime drop flags guard
+  cleanup at scope exit; `codegen/llvm_ir/owner_state.rs` consumes the owner
+  layouts from `init_plan.rs`.
 
 #### 8. Monomorphization (`semantic/monomorph.rs`)
 - Runs a fixpoint generation loop:
