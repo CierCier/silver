@@ -484,20 +484,28 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let (output, _) = build(&project);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success() && stderr.contains("missing impl for bound 'Gated'"), "{stderr}");
-    // An alias inside a bound's arguments names the same type as its target.
-    project.write(
-        "main.ag",
-        "trait Pairs<U> { i64 pair(&self); }\n\
-         trait Has { i64 has(&self); }\n\
-         type Number = i32;\n\
-         impl Pairs<i32> for i32 { i64 pair(&self) { return 1; } }\n\
-         impl<T{Pairs<Number>}, const i64 N> Has for Array<T, N> { i64 has(&self) { return N; } }\n\
-         i64 measure<T{Has}>(&T v) { return v.has(); }\n\
-         i32 main() { Number a[3] = { 1, 2, 3 }; return (i32)measure(&a); }\n",
-    );
-    let (output, bin) = build(&project);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+    // An alias names the same type as its target, whichever side of a bound
+    // or impl spells it, and in the bounds the body needs too. A type
+    // parameter hides an alias of its name.
+    for (implemented, bound) in [("i32", "Number"), ("Number", "Number"), ("Number", "i32")] {
+        project.write(
+            "main.ag",
+            &format!(
+                "trait Pairs<U> {{ i64 pair(&self); }}\n\
+                 trait Has {{ i64 has(&self); }}\n\
+                 type Number = i32;\n\
+                 impl Pairs<{implemented}> for i32 {{ i64 pair(&self) {{ return 1; }} }}\n\
+                 struct Needs<T{{Pairs<{bound}>}}, const i64 K> {{ T v[K]; }}\n\
+                 impl<T{{Pairs<{bound}>}}, const i64 N> Has for Array<T, N> {{ i64 has(&self) {{ Needs<T, N>* p; return N; }} }}\n\
+                 i64 measure<T{{Has}}>(&T v) {{ return v.has(); }}\n\
+                 i64 pick<T{{Pairs<Number>}}, Number>(&T v) {{ return 4; }}\n\
+                 i32 main() {{ Number a[3] = {{ 1, 2, 3 }}; return (i32)(measure(&a) + pick<i32, i32>(&a[0])); }}\n"
+            ),
+        );
+        let (output, bin) = build(&project);
+        assert!(output.status.success(), "{implemented}/{bound}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
+    }
 
     // An inherited default and the bounds the body needs wait on the impl's
     // own bounds too; an independent use still checks its bounds.

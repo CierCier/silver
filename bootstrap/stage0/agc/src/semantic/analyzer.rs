@@ -188,6 +188,9 @@ impl Analyzer {
                 ast::ItemKind::Trait(trait_item) => {
                     self.insert_symbol(&trait_item.name, SymbolKind::Trait);
                 }
+                ast::ItemKind::TypeAlias(alias) => {
+                    self.insert_symbol(&alias.name, SymbolKind::TypeAlias);
+                }
                 ast::ItemKind::Function(func) => {
                     self.insert_symbol(&func.name, SymbolKind::Function);
                 }

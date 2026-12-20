@@ -1212,42 +1212,17 @@ impl TypeChecker {
             Self::resolve_type_aliases_in_type(&mut resolved, &aliases);
             *ty = Type::from_ast(&resolved);
         };
-        // Bounded types and trait arguments are compared with the expanded
-        // mapping, so they need the same expansion.
-        let resolve_bounds = |generics: &mut ast::Generics| {
-            let mut types = vec![];
-            for param in &mut generics.params {
-                if let ast::GenericParam::Type(param) = param {
-                    for bound in &mut param.bounds {
-                        types.extend(bound.trait_ref.generics.iter_mut().flatten());
-                    }
-                }
-            }
-            for predicate in generics.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
-                if let ast::WherePredicate::Type {
-                    bounded_type,
-                    bounds,
-                } = predicate
-                {
-                    types.push(bounded_type);
-                    for bound in bounds {
-                        types.extend(bound.trait_ref.generics.iter_mut().flatten());
-                    }
-                }
-            }
-            for ty in types {
-                Self::resolve_type_aliases_in_type(ty, &aliases);
-            }
+        // Bounds are compared with impls whose trait arguments are expanded.
+        let resolve_obligation = |obligation: &mut super::const_generics::Obligation| {
+            obligation.mapping.values_mut().for_each(&resolve);
+            Self::resolve_type_aliases_in_generics(Some(&mut obligation.generics), &aliases);
         };
         for condition in &mut self.const_conditions {
             resolve(&mut condition.owner);
-            condition.obligation.mapping.values_mut().for_each(&resolve);
-            resolve_bounds(&mut condition.obligation.generics);
+            resolve_obligation(&mut condition.obligation);
+            condition.obligations.iter_mut().for_each(&resolve_obligation);
         }
-        for obligation in &mut self.const_obligations {
-            obligation.mapping.values_mut().for_each(&resolve);
-            resolve_bounds(&mut obligation.generics);
-        }
+        self.const_obligations.iter_mut().for_each(&resolve_obligation);
     }
 
     fn is_inapplicable(&self, impl_item: &ast::ImplItem, self_ty: &Type) -> bool {
@@ -9979,8 +9954,45 @@ impl TypeChecker {
         }
 
         for item in &mut program.items {
-            Self::resolve_type_aliases_in_item(item, &aliases);
+            match Self::aliases_visible_in(item, aliases) {
+                Some(visible) => Self::resolve_type_aliases_in_item(item, &visible),
+                None => Self::resolve_type_aliases_in_item(item, aliases),
+            }
         }
+    }
+
+    /// A generic parameter hides the alias of the same name in its item.
+    /// `None` when the item hides none.
+    fn aliases_visible_in(
+        item: &ast::Item,
+        aliases: &HashMap<String, ast::Type>,
+    ) -> Option<HashMap<String, ast::Type>> {
+        let generics = match &item.kind {
+            ast::ItemKind::Struct(d) => d.generics.as_ref(),
+            ast::ItemKind::Enum(d) => d.generics.as_ref(),
+            ast::ItemKind::Function(d) => d.generics.as_ref(),
+            ast::ItemKind::Impl(d) => d.generics.as_ref(),
+            ast::ItemKind::Trait(d) => d.generics.as_ref(),
+            _ => None,
+        }?;
+        let hidden: Vec<&str> = generics
+            .params
+            .iter()
+            .filter_map(|param| match param {
+                ast::GenericParam::Type(t) => Some(t.name.name.as_str()),
+                ast::GenericParam::Const { name, .. } => Some(name.name.as_str()),
+                ast::GenericParam::Lifetime(_) => None,
+            })
+            .filter(|name| aliases.contains_key(*name))
+            .collect();
+        if hidden.is_empty() {
+            return None;
+        }
+        let mut visible = aliases.clone();
+        for name in hidden {
+            visible.remove(name);
+        }
+        Some(visible)
     }
 
     fn expand_imported_type_aliases(ty: Type, aliases: &HashMap<String, ast::Type>) -> Type {
@@ -10056,11 +10068,13 @@ impl TypeChecker {
     fn resolve_type_aliases_in_item(item: &mut ast::Item, aliases: &HashMap<String, ast::Type>) {
         match &mut item.kind {
             ast::ItemKind::Struct(s) => {
+                Self::resolve_type_aliases_in_generics(s.generics.as_mut(), aliases);
                 for field in &mut s.fields {
                     Self::resolve_type_aliases_in_type(&mut field.field_type, aliases);
                 }
             }
             ast::ItemKind::Enum(e) => {
+                Self::resolve_type_aliases_in_generics(e.generics.as_mut(), aliases);
                 for variant in &mut e.variants {
                     match &mut variant.data {
                         ast::EnumVariantData::Tuple(types) => {
@@ -10078,6 +10092,7 @@ impl TypeChecker {
                 }
             }
             ast::ItemKind::Function(f) => {
+                Self::resolve_type_aliases_in_generics(f.generics.as_mut(), aliases);
                 for param in &mut f.parameters {
                     Self::resolve_type_aliases_in_type(&mut param.param_type, aliases);
                 }
@@ -10088,9 +10103,17 @@ impl TypeChecker {
             }
             ast::ItemKind::Impl(impl_item) => {
                 Self::resolve_type_aliases_in_type(&mut impl_item.self_type, aliases);
+                Self::resolve_type_aliases_in_generics(impl_item.generics.as_mut(), aliases);
+                if let Some(trait_ref) = &mut impl_item.trait_ref {
+                    Self::resolve_type_aliases_in_trait_ref(trait_ref, aliases);
+                }
                 for member in &mut impl_item.items {
                     match member {
                         ast::ImplItemKind::Function(func) => {
+                            Self::resolve_type_aliases_in_generics(func.generics.as_mut(), aliases);
+                            for predicate in &mut func.body_bounds {
+                                Self::resolve_type_aliases_in_predicate(predicate, aliases);
+                            }
                             for param in &mut func.parameters {
                                 Self::resolve_type_aliases_in_type(&mut param.param_type, aliases);
                             }
@@ -10111,9 +10134,14 @@ impl TypeChecker {
                 }
             }
             ast::ItemKind::Trait(trait_item) => {
+                Self::resolve_type_aliases_in_generics(trait_item.generics.as_mut(), aliases);
+                for bound in &mut trait_item.super_traits {
+                    Self::resolve_type_aliases_in_trait_ref(&mut bound.trait_ref, aliases);
+                }
                 for member in &mut trait_item.items {
                     match member {
                         ast::TraitItemKind::Function(func) => {
+                            Self::resolve_type_aliases_in_generics(func.generics.as_mut(), aliases);
                             for param in &mut func.parameters {
                                 Self::resolve_type_aliases_in_type(&mut param.param_type, aliases);
                             }
@@ -10225,6 +10253,66 @@ impl TypeChecker {
                 }
             }
             _ => {}
+        }
+    }
+
+    /// Bounds are compared with impls by their trait arguments, so both sides
+    /// need the same expansion.
+    fn resolve_type_aliases_in_generics(
+        generics: Option<&mut ast::Generics>,
+        aliases: &HashMap<String, ast::Type>,
+    ) {
+        let Some(generics) = generics else { return };
+        for param in &mut generics.params {
+            match param {
+                ast::GenericParam::Type(param) => {
+                    for bound in &mut param.bounds {
+                        Self::resolve_type_aliases_in_trait_ref(&mut bound.trait_ref, aliases);
+                    }
+                    if let Some(default) = &mut param.default {
+                        Self::resolve_type_aliases_in_type(default, aliases);
+                    }
+                }
+                ast::GenericParam::Const { ty, .. } => {
+                    Self::resolve_type_aliases_in_type(ty, aliases)
+                }
+                ast::GenericParam::Lifetime(_) => {}
+            }
+        }
+        for predicate in generics
+            .where_clause
+            .iter_mut()
+            .flat_map(|w| &mut w.predicates)
+        {
+            Self::resolve_type_aliases_in_predicate(predicate, aliases);
+        }
+    }
+
+    fn resolve_type_aliases_in_predicate(
+        predicate: &mut ast::WherePredicate,
+        aliases: &HashMap<String, ast::Type>,
+    ) {
+        if let ast::WherePredicate::Type {
+            bounded_type,
+            bounds,
+        } = predicate
+        {
+            Self::resolve_type_aliases_in_type(bounded_type, aliases);
+            for bound in bounds {
+                Self::resolve_type_aliases_in_trait_ref(&mut bound.trait_ref, aliases);
+            }
+        }
+    }
+
+    fn resolve_type_aliases_in_trait_ref(
+        trait_ref: &mut ast::TraitRef,
+        aliases: &HashMap<String, ast::Type>,
+    ) {
+        for ty in trait_ref.generics.iter_mut().flatten() {
+            Self::resolve_type_aliases_in_type(ty, aliases);
+        }
+        for (_, ty) in &mut trait_ref.assoc_bindings {
+            Self::resolve_type_aliases_in_type(ty, aliases);
         }
     }
 
