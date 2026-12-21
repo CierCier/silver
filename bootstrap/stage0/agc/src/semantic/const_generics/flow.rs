@@ -394,6 +394,14 @@ impl Engine {
                     }
                     return Ok(Some(v.ty.clone()));
                 }
+                if !env.locals.contains_key(&id.name)
+                    && let Some(bound) = env.types.get(&id.name)
+                {
+                    let mut concrete = bound.clone();
+                    concrete.span = s;
+                    *x.kind = E::TypeName(concrete.clone());
+                    return Ok(Some(concrete));
+                }
                 return Ok(env
                     .locals
                     .get(&id.name)

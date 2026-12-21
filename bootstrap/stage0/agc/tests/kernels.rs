@@ -78,6 +78,8 @@ struct MockGpu {
     i64 downloads;
     i64 memsets;
     i64 launches;
+    i64 retains;
+    i64 releases;
     bool fail_submit;
     bool fail_alloc;
     i64 fail_alloc_at;
@@ -133,9 +135,20 @@ struct TwoBufArgs {
     f32 factor;
 }
 
+void mock_noop_retain(void* raw) {
+    MockGpu* g = (MockGpu*)raw;
+    g.retains += 1;
+}
+
+void mock_noop_release(void* raw) {
+    MockGpu* g = (MockGpu*)raw;
+    g.releases += 1;
+}
+
 Result<i64, KernelError> mock_submit(void* raw, KernelLaunch* job) {
     MockGpu* g = (MockGpu*)raw;
     g.launches += 1;
+    job.launched = true;
     TwoBufArgs* args = (TwoBufArgs*)job.args;
     if (g.fail_submit) {
         // Simulate partial corruption before returning an error.
@@ -172,6 +185,8 @@ KernelBackend make_backend(MockGpu* g) {
     b.upload = mock_upload;
     b.download = mock_download;
     b.submit = mock_submit;
+    b.retain = mock_noop_retain;
+    b.release = mock_noop_release;
     return b;
 }
 
@@ -237,6 +252,8 @@ i32 main() {
     gpu_a_state.downloads = 0;
     gpu_a_state.memsets = 0;
     gpu_a_state.launches = 0;
+    gpu_a_state.retains = 0;
+    gpu_a_state.releases = 0;
     gpu_a_state.fail_submit = false;
     gpu_a_state.fail_alloc = false;
     gpu_a_state.fail_alloc_at = 0;
@@ -244,9 +261,7 @@ i32 main() {
     gpu_a_state.fail_download = false;
     gpu_a_state.mode = 1;
     KernelBackend backend_a = make_backend(&gpu_a_state);
-    Device dev_a;
-    dev_a.backend = &backend_a;
-    dev_a.cpu_threads = 0;
+    Device dev_a = Device.borrowed_backend(&backend_a);
 
     {
         Tensor<f32, 1> src = Tensor<f32, 1>.new({ 4 });
@@ -329,6 +344,8 @@ i32 main() {
         gpu_b_state.downloads = 0;
         gpu_b_state.memsets = 0;
         gpu_b_state.launches = 0;
+        gpu_b_state.retains = 0;
+        gpu_b_state.releases = 0;
         gpu_b_state.fail_submit = false;
         gpu_b_state.fail_alloc = false;
         gpu_b_state.fail_alloc_at = 0;
@@ -336,9 +353,7 @@ i32 main() {
         gpu_b_state.fail_download = false;
         gpu_b_state.mode = 1;
         KernelBackend backend_b = make_backend(&gpu_b_state);
-        Device dev_b;
-        dev_b.backend = &backend_b;
-        dev_b.cpu_threads = 0;
+        Device dev_b = Device.borrowed_backend(&backend_b);
 
         // `mid` is DeviceDirty on A: migrate to B as input, write into `dst_b`.
         Tensor<f32, 1> dst_b = Tensor<f32, 1>.new({ 4 });
@@ -417,25 +432,27 @@ i32 main() {
         if (!dev_a.run(&job1).is_ok() || state_tag(mig2.residency()) != 3) { return 48; }
 
         f32* slot_in = (f32*)0;
-        f32* slot_o1 = (f32*)0;
-        f32* slot_o2 = (f32*)0;
+        TwoBufArgs rargs;
+        rargs.a = (f32*)0;
+        rargs.b = (f32*)0;
+        rargs.factor = 1.0;
         KernelBuffer[3] rbufs;
         rbufs[0].buf = mid.kernel_buf();
         rbufs[0].slot = (void**)&slot_in;
         rbufs[0].output = false;
         rbufs[0].full_overwrite = false;
         rbufs[1].buf = mig1.kernel_buf();
-        rbufs[1].slot = (void**)&slot_o1;
+        rbufs[1].slot = (void**)&rargs.a;
         rbufs[1].output = true;
         rbufs[1].full_overwrite = true;
         rbufs[2].buf = mig2.kernel_buf();
-        rbufs[2].slot = (void**)&slot_o2;
+        rbufs[2].slot = (void**)&rargs.b;
         rbufs[2].output = true;
         rbufs[2].full_overwrite = true;
         KernelLaunch rjob;
         rjob.module = ".version 8.0";
         rjob.entry = "rollback_test";
-        rjob.args = (void*)&args1;
+        rjob.args = (void*)&rargs;
         rjob.args_bytes = @size(TwoBufArgs);
         rjob.count = 4;
         rjob.buffers = &rbufs[0];
@@ -449,11 +466,33 @@ i32 main() {
         // Staged allocation for `mig1` on B was rolled back and freed!
         if (gpu_b_state.allocs - gpu_b_state.frees != b_live_before) { return 50; }
         // Argument slots were never patched!
-        if (slot_in != (f32*)0 || slot_o1 != (f32*)0 || slot_o2 != (f32*)0) { return 51; }
+        if (slot_in != (f32*)0 || rargs.a != (f32*)0 || rargs.b != (f32*)0) { return 51; }
         // Both `mig1` and `mig2` remain DeviceDirty on A with original data!
         if (state_tag(mig1.residency()) != 3 || state_tag(mig2.residency()) != 3) { return 52; }
+
+        // Cross-device submission failure AFTER Pass-2 staging succeeds:
+        // `mock_submit` writes sentinel 9999.0 into the staged B buffer (`rargs.b`),
+        // both staged allocations on B are freed, their slots are cleared,
+        // and `mig1` + `mig2` stay DeviceDirty on A with original values!
+        gpu_b_state.fail_submit = true;
+        Result<i64, KernelError> r_sub_fail = dev_b.run(&rjob);
+        gpu_b_state.fail_submit = false;
+        if (!r_sub_fail.is_err() || error_tag(r_sub_fail.unwrap_err()) != 7) { return 55; }
+        if (gpu_b_state.allocs - gpu_b_state.frees != b_live_before) { return 56; }
+        if (rargs.a != (f32*)0 || rargs.b != (f32*)0) { return 57; }
+        if (state_tag(mig1.residency()) != 3 || state_tag(mig2.residency()) != 3) { return 58; }
+
         if (mig1.get({ 0 }) != 7.0 || mig1.get({ 3 }) != 28.0) { return 53; }
         if (mig2.get({ 0 }) != 9.0 || mig2.get({ 3 }) != 36.0) { return 54; }
+
+        // Owned backend handles acquire balanced retain/release pairs even if
+        // constructed multiple times for the same backend.
+        {
+            Device ow1 = Device.owned_backend(&backend_b);
+            Device ow2 = Device.owned_backend(&backend_b);
+            if (gpu_b_state.retains != 2 || gpu_b_state.releases != 0) { return 59; }
+        }
+        if (gpu_b_state.retains != 2 || gpu_b_state.releases != 2) { return 60; }
 
         // Aliasing preflight: duplicate input+output rejected; duplicate read-only allowed.
         bufs1[0].buf = src.kernel_buf();
@@ -641,6 +680,15 @@ import std.kernel;
 import std.mem.alloc;
 import std.mem.memory;
 
+// Opus #1 regression: a global named `T` must NOT shadow the type parameter `T`
+// inside `Tensor<T, D>`'s `@size(T)` / `@align(T)` expressions!
+const i64 T = 99;
+
+struct CpuAlignedElem {
+    i128 tag;
+    f32 val;
+}
+
 #[kernel]
 void saxpy_1d(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
     y.set(k, a * x.get(k.position) + y.get(k));
@@ -722,6 +770,8 @@ struct AttrMockGpu {
     i64 memsets;
     i64 launches;
     bool fail_download;
+    bool saw_ptx;
+    bool saw_entry;
 }
 
 Result<i64, KernelError> attr_mock_alloc(void* ctx, i64 bytes) {
@@ -769,12 +819,29 @@ struct SeedArgs {
     f32 base_val;
 }
 
+void attr_mock_noop_retain(void* ctx) {
+    void* _unused = ctx;
+}
+
+void attr_mock_noop_release(void* ctx) {
+    void* _unused = ctx;
+}
+
 Result<i64, KernelError> attr_mock_submit(void* ctx, KernelLaunch* job) {
     AttrMockGpu* m = (AttrMockGpu*)ctx;
     m.launches = m.launches + 1;
-    SeedArgs* a = (SeedArgs*)job.args;
-    for (i64 i = 0; i < job.count; i += 1) {
-        a.dst[i] = a.base_val + (f32)i * 10.0;
+    job.launched = true;
+    if (strlen(job.module) > 16 && job.module[0] == (u8)'/' && job.module[1] == (u8)'/') {
+        m.saw_ptx = true;
+    }
+    if (strlen(job.entry) > 0) {
+        m.saw_entry = true;
+    }
+    if (strlen(job.entry) == 4 && job.entry[0] == (u8)'s' && job.entry[1] == (u8)'e') {
+        SeedArgs* a = (SeedArgs*)job.args;
+        for (i64 i = 0; i < job.count; i += 1) {
+            a.dst[i] = a.base_val + (f32)i * 10.0;
+        }
     }
     return Result<i64, KernelError>.Ok(job.count);
 }
@@ -806,7 +873,12 @@ i32 main() {
     Device serial = Device.cpu_serial();
     Device par4 = Device.cpu_threads(4);
 
-    // 1. Non-generic 1D RMW kernel (saxpy_1d) preserves initial y.
+    // 1. Non-generic 1D RMW kernel (saxpy_1d) preserves initial y, and
+    //    `Tensor<CpuAlignedElem, 1>` sizes/aligns correctly even with global `const i64 T = 99`.
+    Tensor<CpuAlignedElem, 1> aligned_cpu = Tensor<CpuAlignedElem, 1>.new({ 8 });
+    if (aligned_cpu.bytes() != 8 * @size(CpuAlignedElem) || aligned_cpu.bytes() != 256) { return 43; }
+    if (aligned_cpu.kernel_buf().align != @align(CpuAlignedElem) || aligned_cpu.kernel_buf().align != 16) { return 44; }
+
     Tensor<f32, 1> x = Tensor<f32, 1>.new({ 4 });
     Tensor<f32, 1> y = Tensor<f32, 1>.new({ 4 });
     x.set({ 0 }, 1.0); x.set({ 1 }, 2.0); x.set({ 2 }, 3.0); x.set({ 3 }, 4.0);
@@ -887,6 +959,7 @@ i32 main() {
     AttrMockGpu mg;
     mg.allocs = 0; mg.frees = 0; mg.uploads = 0; mg.downloads = 0;
     mg.memsets = 0; mg.launches = 0; mg.fail_download = false;
+    mg.saw_ptx = false; mg.saw_entry = false;
     KernelBackend backend;
     backend.ctx = (void*)&mg;
     backend.alloc_buf = attr_mock_alloc;
@@ -895,19 +968,33 @@ i32 main() {
     backend.upload = attr_mock_upload;
     backend.download = attr_mock_download;
     backend.submit = attr_mock_submit;
-    Device gpu;
-    gpu.backend = &backend;
-    gpu.cpu_threads = 0;
+    backend.retain = attr_mock_noop_retain;
+    backend.release = attr_mock_noop_release;
+    Device gpu = Device.borrowed_backend(&backend);
 
     {
-        // Calling a #[kernel] on a custom GPU without PTX returns NoDeviceCode cleanly
-        // without allocating or transferring any buffers.
+        // Calling a #[kernel] on a custom GPU now delivers embedded NVPTX PTX
+        // and non-empty entry symbol, uploading input and eliding full-overwrite output upload!
         Tensor<f32, 1> g_in = Tensor<f32, 1>.new({ 4 });
         Tensor<f32, 1> g_out = Tensor<f32, 1>.new({ 4 });
         g_in.set({ 0 }, 2.0);
-        Result<i64, KernelError> r_nod = scale(&gpu, &g_in, &mut g_out, 2.0);
-        if (r_nod.is_ok() || attr_err_tag(r_nod.unwrap_err()) != 3) { return 13; }
-        if (mg.allocs != 0 || mg.uploads != 0 || mg.launches != 0) { return 14; }
+        g_out.set({ 0 }, 999.0);
+        Result<i64, KernelError> r_gpu = scale(&gpu, &g_in, &mut g_out, 2.0);
+        if (!r_gpu.is_ok() || r_gpu.unwrap() != 4) { return 13; }
+        if (!mg.saw_ptx || !mg.saw_entry) { return 14; }
+        if (g_in.uploads() != 1 || g_out.uploads() != 0 || g_out.dev_zeros() != 0) { return 41; }
+
+        // Empty module descriptor still cleanly returns KernelError.NoDeviceCode.
+        KernelLaunch empty_mod;
+        empty_mod.module = "";
+        empty_mod.entry = "seed";
+        empty_mod.args = (void*)0;
+        empty_mod.args_bytes = 0;
+        empty_mod.count = 4;
+        empty_mod.buffers = (KernelBuffer*)0;
+        empty_mod.buffer_count = 0;
+        Result<i64, KernelError> r_nod = gpu.run(&empty_mod);
+        if (!r_nod.is_err() || attr_err_tag(r_nod.unwrap_err()) != 3) { return 42; }
 
         // Seed two tensors directly on the mock GPU so both are DeviceDirty.
         Tensor<f32, 1> dirty_full = Tensor<f32, 1>.new({ 4 });
@@ -1280,6 +1367,11 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "impl<const i64 D> Kernel<D> { void redirect(&mut self) { self.position[0] = 0; } }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { k.redirect(); o.set(k, 1.0); }",
             "unsupported method '.redirect' on invocation parameter 'k'",
         ),
+        // Device is move-only (implements Drop) and cannot be used after move.
+        (
+            "void bad() { Device a = Device.cpu(); Device b = a; Device c = a; }",
+            "moved",
+        ),
     ] {
         let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
         project.write("main.ag", &source);
@@ -1291,4 +1383,533 @@ fn kernel_attribute_rejects_invalid_definitions() {
             output.status
         );
     }
+}
+
+#[test]
+fn nvptx_codegen_emits_valid_ptx_and_rejects_host_ops() {
+    // 1. Positive PTX check: 1D/2D/3D kernels, pure libm math, nested 16-byte
+    //    aligned i128 uniform, and no unresolved `.extern .func`.
+    let project = KernelProject::new("nvptx-ptx");
+    let source = r#"
+import std.kernel;
+import std.math;
+import std.io;
+
+struct AlignedUniform {
+    i128 wide;
+    f32 scale;
+}
+
+#[kernel]
+void math_k<const i64 D>(
+    Kernel<D> k,
+    Input<f32, D> src,
+    Output<f32, D> dst,
+    AlignedUniform u
+) {
+    f32 v = sqrtf(fabsf(src.get(k.position))) * u.scale + (f32)(i64)u.wide;
+    dst.set(k, floorf(v));
+}
+
+// Opus #2 regression: ternary signum folds to `llvm.scmp.*` under O2 and must
+// pass post-opt NVPTX validation without unresolved `.extern .func`.
+#[kernel]
+void signum_k(Kernel<1> k, Input<i64, 1> src, Output<i64, 1> dst) {
+    i64 x = src.get(k.position);
+    i64 s = x > 0 ? 1 : (x < 0 ? -1 : 0);
+    dst.set(k, s);
+}
+
+i32 main() {
+    Device cpu = Device.cpu_serial();
+    Tensor<f32, 2> s = Tensor<f32, 2>.new({ 2, 2 });
+    Tensor<f32, 2> d = Tensor<f32, 2>.new({ 2, 2 });
+    AlignedUniform u;
+    u.wide = (i128)3;
+    u.scale = 2.0;
+    s.set({ 1, 1 }, -9.0);
+    Result<i64, KernelError> r = math_k(&cpu, &s, &mut d, u);
+    if (!r.is_ok() || d.get({ 1, 1 }) != 9.0) { return 1; }
+    Tensor<i64, 1> si = Tensor<i64, 1>.new({ 3 });
+    Tensor<i64, 1> so = Tensor<i64, 1>.new({ 3 });
+    si.set({ 0 }, -5); si.set({ 1 }, 0); si.set({ 2 }, 7);
+    if (signum_k(&cpu, &si, &mut so).is_err()) { return 2; }
+    if (so.get({ 0 }) != -1 || so.get({ 1 }) != 0 || so.get({ 2 }) != 1) { return 3; }
+    println(@kernel_module());
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &["-g"], &[]);
+    assert!(
+        run.status.success(),
+        "nvptx ptx build/run failed: stderr={}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let ptx = String::from_utf8_lossy(&run.stdout);
+    assert!(ptx.contains(".version "), "missing .version in PTX:\n{ptx}");
+    assert!(
+        ptx.contains(".target sm_75"),
+        "missing .target sm_75 in PTX:\n{ptx}"
+    );
+    assert!(
+        ptx.contains(".address_size 64"),
+        "missing .address_size 64 in PTX:\n{ptx}"
+    );
+    assert!(
+        ptx.contains(".visible .entry __kernel_entry_math_k"),
+        "missing .visible .entry for math_k in PTX:\n{ptx}"
+    );
+    assert!(
+        ptx.contains(".param .align 16 .b8 "),
+        "expected 16-byte aligned byval parameter for i128 uniform in PTX:\n{ptx}"
+    );
+    assert!(
+        !ptx.contains(".extern .func"),
+        "unexpected .extern .func in PTX:\n{ptx}"
+    );
+
+    // 2. Compile-fail checks: NVPTX rejects mutable globals, unsupported extern
+    //    calls, inline host asm, and oversized (>4096B) parameter packs.
+    let fail_proj = KernelProject::new("nvptx-fail");
+    for (decl, expected) in [
+        (
+            "i64 g_mut = 0;\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { g_mut = 1; o.set(k, 1.0); }",
+            "mutable global",
+        ),
+        (
+            "extern \"C\" { i32 host_only_fn(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)host_only_fn(1)); }",
+            "unsupported host or external function",
+        ),
+        (
+            "struct Huge { i64[600] data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Huge h) { o.set(k, (f32)h.data[0]); }",
+            "exceeds the 4096-byte CUDA parameter limit",
+        ),
+        (
+            "i64 host_asm() { asm(\"nop\"); return 7; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)host_asm()); }",
+            "host inline assembly unsupported on GPU",
+        ),
+        (
+            "extern \"C\" { i32 sqrtf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, (f32)sqrtf(4)); }",
+            "unsupported host or external function",
+        ),
+    ] {
+        let src = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
+        fail_proj.write("main.ag", &src);
+        let (out, _) = fail_proj.build(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected),
+            "nvptx fail case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
+            out.status
+        );
+    }
+
+    // 3. User-defined `sqrtf` must NOT be hijacked into `llvm.sqrt.f32`.
+    let user_sym_proj = KernelProject::new("nvptx-user-sym");
+    let user_sym_src = r#"
+import std.kernel;
+import std.io;
+
+f32 sqrtf(f32 x) {
+    return x + 100.0;
+}
+
+#[kernel]
+void custom_sqrt(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {
+    dst.set(k, sqrtf(src.get(k.position)));
+}
+
+i32 main() {
+    Device cpu = Device.cpu_serial();
+    Tensor<f32, 1> s = Tensor<f32, 1>.new({ 2 });
+    Tensor<f32, 1> d = Tensor<f32, 1>.new({ 2 });
+    s.set({ 0 }, 9.0);
+    if (custom_sqrt(&cpu, &s, &mut d).is_err()) { return 1; }
+    if (d.get({ 0 }) != 109.0) { return 2; }
+    println(@kernel_module());
+    return 0;
+}
+"#;
+    let user_run = user_sym_proj.build_and_run(user_sym_src, &[], &[]);
+    assert!(
+        user_run.status.success(),
+        "user-defined sqrtf build/run failed: stderr={}",
+        String::from_utf8_lossy(&user_run.stderr)
+    );
+    let user_ptx = String::from_utf8_lossy(&user_run.stdout);
+    assert!(
+        !user_ptx.contains("sqrt.rn.f32") && !user_ptx.contains("sqrt.approx.f32"),
+        "user-defined sqrtf was unexpectedly rewritten to hardware sqrt:\n{user_ptx}"
+    );
+}
+
+#[test]
+fn std_kernel_cuda_end_to_end_on_gpu() {
+    // 1. Main GPU suite: links cleanly on CPU-only hosts too; when a CUDA GPU
+    //    is present (e.g. RTX 4050), runs full MinCopy, 2D/3D/uneven grids,
+    //    16-byte aligned i128 uniform, multi-output, PTX caching, wrong-thread
+    //    rejection, foreign-thread tensor drop, and tensor-outlives-device tests.
+    let project = KernelProject::new("cuda-e2e");
+    let source = r#"
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+import std.thread;
+
+struct WideParam {
+    i128 bias;
+    f32 scale;
+}
+
+struct AlignedElem {
+    i128 tag;
+    f32 val;
+}
+
+#[kernel]
+void map_aligned(Kernel<1> k, Input<AlignedElem, 1> src, Output<AlignedElem, 1> dst) {
+    AlignedElem e = src.get(k.position);
+    AlignedElem out;
+    out.tag = e.tag + (i128)k.index();
+    out.val = e.val * 2.0 + 1.0;
+    dst.set(k, out);
+}
+
+#[kernel]
+void scale<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 gain) {
+    dst.set(k, src.get(k.position) * gain);
+}
+
+#[kernel]
+void add_sqrt<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 bias) {
+    dst.set(k, sqrtf(src.get(k.position) + bias));
+}
+
+#[kernel]
+void split_wide(
+    Kernel<1> k,
+    Input<f32, 1> src,
+    Output<f32, 1> lo,
+    Output<f32, 1> hi,
+    WideParam p
+) {
+    f32 v = src.get(k.position);
+    lo.set(k, v * p.scale);
+    hi.set(k, v + (f32)(i64)p.bias);
+}
+
+#[kernel]
+void cond_zero(Kernel<1> k, Output<f32, 1> dst, f32 val) {
+    if (k.index() == 0) {
+        dst.set(k, val);
+    }
+}
+
+i64 err_tag(KernelError e) {
+    return match e {
+        ShapeMismatch : 1,
+        InvalidSize(msg) : 2,
+        NoDeviceCode : 3,
+        WrongThread : 4,
+        AliasedBuffer : 5,
+        Poisoned : 6,
+        Device(msg) : 7,
+    };
+}
+
+#[safe]
+struct WrongThreadArg {
+    Device* dev;
+    Tensor<f32, 1>* src;
+    Tensor<f32, 1>* dst;
+}
+
+i64 wrong_thread_worker(WrongThreadArg arg) {
+    Result<i64, KernelError> r = scale<1>(&*arg.dev, &*arg.src, &mut *arg.dst, 2.0);
+    if (r.is_ok()) {
+        return 0;
+    }
+    return err_tag(r.unwrap_err());
+}
+
+#[safe]
+struct ForeignDropArg {
+    Tensor<f32, 1> tensor;
+}
+
+i64 foreign_drop_worker(ForeignDropArg arg) {
+    return arg.tensor.len();
+}
+
+i32 main() {
+    // Negative and out-of-range ordinals fail cleanly regardless of GPU presence.
+    Result<CudaDevice, KernelError> neg = CudaDevice.open(-1);
+    if (!neg.is_err() || err_tag(neg.unwrap_err()) != 2) { return 1; }
+    Result<CudaDevice, KernelError> oob = CudaDevice.open(999);
+    if (!oob.is_err() || err_tag(oob.unwrap_err()) != 7) { return 2; }
+
+    if (CudaDevice.count() < 1) {
+        // CPU-only host: CudaDevice.open(0) must return KernelError.Device cleanly.
+        Result<CudaDevice, KernelError> none = CudaDevice.open(0);
+        if (!none.is_err() || err_tag(none.unwrap_err()) != 7) { return 3; }
+        return 0;
+    }
+
+    Result<CudaDevice, KernelError> opened = CudaDevice.open(0);
+    if (opened.is_err()) { return 4; }
+    CudaDevice cuda = opened.unwrap();
+    if (cuda.total_memory() <= 0 || cuda.name().len() == 0) { return 5; }
+
+    Device cpu = Device.cpu_threads(4);
+
+    // 1. 2-stage MinCopy pipeline over 64x64 = 4096 elements.
+    Tensor<f32, 2> src2 = Tensor<f32, 2>.new({ 64, 64 });
+    Tensor<f32, 2> mid2 = Tensor<f32, 2>.new({ 64, 64 });
+    Tensor<f32, 2> dst2 = Tensor<f32, 2>.new({ 64, 64 });
+    for (i64 r = 0; r < 64; r += 1) {
+        for (i64 c = 0; c < 64; c += 1) {
+            src2.set({ r, c }, (f32)(r * 64 + c));
+        }
+    }
+    if (scale(cuda.device(), &src2, &mut mid2, 2.0).is_err()) { return 6; }
+    if (add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 7; }
+    // Repeated launch exercises content-verified PTX module cache hit.
+    if (add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 8; }
+    if (src2.uploads() != 1 || mid2.uploads() != 0 || mid2.downloads() != 0 || dst2.uploads() != 0) {
+        return 9;
+    }
+    Tensor<f32, 2> ref_m = Tensor<f32, 2>.new({ 64, 64 });
+    Tensor<f32, 2> ref_d = Tensor<f32, 2>.new({ 64, 64 });
+    if (scale(&cpu, &src2, &mut ref_m, 2.0).is_err()) { return 10; }
+    if (add_sqrt(&cpu, &ref_m, &mut ref_d, 1.0).is_err()) { return 11; }
+    for (i64 r = 0; r < 64; r += 1) {
+        for (i64 c = 0; c < 64; c += 1) {
+            f32 diff = dst2.get({ r, c }) - ref_d.get({ r, c });
+            if (diff < 0.0) { diff = -diff; }
+            if (diff > 0.0001) { return 12; }
+        }
+    }
+    if (dst2.downloads() != 1 || mid2.downloads() != 0) { return 13; }
+
+    // 2. 3D grid (8x8x8 = 512) and uneven 1D grid (10003 elements across 40 blocks).
+    Tensor<f32, 3> s3 = Tensor<f32, 3>.new({ 8, 8, 8 });
+    Tensor<f32, 3> d3 = Tensor<f32, 3>.new({ 8, 8, 8 });
+    s3.set({ 5, 6, 7 }, 11.0);
+    if (scale(cuda.device(), &s3, &mut d3, 3.0).is_err()) { return 14; }
+    if (d3.get({ 5, 6, 7 }) != 33.0 || d3.get({ 0, 0, 0 }) != 0.0) { return 15; }
+
+    Tensor<f32, 1> s10k = Tensor<f32, 1>.new({ 10003 });
+    Tensor<f32, 1> lo10k = Tensor<f32, 1>.new({ 10003 });
+    Tensor<f32, 1> hi10k = Tensor<f32, 1>.new({ 10003 });
+    for (i64 i = 0; i < 10003; i += 1) {
+        s10k.set({ i }, (f32)(i % 97));
+    }
+    WideParam wp;
+    wp.bias = (i128)7;
+    wp.scale = 2.5;
+    if (split_wide(cuda.device(), &s10k, &mut lo10k, &mut hi10k, wp).is_err()) { return 16; }
+    for (i64 i = 0; i < 10003; i += 1) {
+        f32 v = (f32)(i % 97);
+        if (lo10k.get({ i }) != v * 2.5 || hi10k.get({ i }) != v + 7.0) { return 17; }
+    }
+
+    // 3. Conditional partial write preserves prefilled host elements on GPU.
+    Tensor<f32, 1> part = Tensor<f32, 1>.new({ 16 });
+    part.set({ 7 }, 55.0);
+    if (cond_zero(cuda.device(), &mut part, 12.0).is_err()) { return 18; }
+    if (part.uploads() != 1 || part.get({ 0 }) != 12.0 || part.get({ 7 }) != 55.0) { return 19; }
+
+    // 4. Owned Device via `into_device()` and tensor outliving its device.
+    Tensor<f32, 1> survivor = Tensor<f32, 1>.new({ 8 });
+    {
+        Device owned_gpu = CudaDevice.open(0).unwrap().into_device();
+        Tensor<f32, 1> tmp_in = Tensor<f32, 1>.new({ 8 });
+        tmp_in.set({ 4 }, 9.0);
+        if (scale(&owned_gpu, &tmp_in, &mut survivor, 5.0).is_err()) { return 20; }
+    }
+    if (survivor.get({ 4 }) != 45.0) { return 21; }
+
+    // 5. Wrong-thread launch rejected with KernelError.WrongThread AND
+    //    leaves the warmed DeviceDirty output unpoisoned with original data.
+    Tensor<f32, 1> wt_in = Tensor<f32, 1>.new({ 4 });
+    Tensor<f32, 1> wt_out = Tensor<f32, 1>.new({ 4 });
+    wt_in.set({ 0 }, 3.0);
+    // Warm up on owner thread first so buffers exist before wrong-thread call.
+    if (scale(cuda.device(), &wt_in, &mut wt_out, 2.0).is_err()) { return 22; }
+    WrongThreadArg wta;
+    wta.dev = (Device*)cuda.device();
+    wta.src = &wt_in;
+    wta.dst = &wt_out;
+    Task<i64> wt_task = launch wrong_thread_worker(wta);
+    i64 wt_code = wait wt_task;
+    if (wt_code != 4) { return 23; }
+    if (wt_out.get({ 0 }) != 6.0) { return 26; }
+
+    // 6. Foreign-thread FINAL teardown: open a separate CudaDevice, produce one
+    //    surviving tensor (caching PTX in that CudaState), drop the CudaDevice
+    //    and input on the main thread, then move the sole surviving tensor to a
+    //    worker thread so the worker runs final module/context/dlclose teardown.
+    Tensor<f32, 1> final_surv = Tensor<f32, 1>.new({ 8 });
+    {
+        CudaDevice isolated = CudaDevice.open(0).unwrap();
+        Tensor<f32, 1> f_in = Tensor<f32, 1>.new({ 8 });
+        f_in.set({ 1 }, 4.0);
+        if (scale(isolated.device(), &f_in, &mut final_surv, 3.0).is_err()) { return 24; }
+    }
+    ForeignDropArg fda;
+    fda.tensor = move final_surv;
+    Task<i64> fd_task = launch foreign_drop_worker(move fda);
+    if (wait fd_task != 8) { return 25; }
+
+    // 7. Padded 16-byte-aligned aggregate tensor element round-trip on GPU.
+    Tensor<AlignedElem, 1> a_in = Tensor<AlignedElem, 1>.new({ 8 });
+    Tensor<AlignedElem, 1> a_out = Tensor<AlignedElem, 1>.new({ 8 });
+    if (a_in.bytes() != 8 * @size(AlignedElem) || s3.bytes() != 512 * @size(f32)) { return 29; }
+    if (a_in.kernel_buf().align != @align(AlignedElem) || a_in.kernel_buf().align != 16) { return 30; }
+    for (i64 i = 0; i < 8; i += 1) {
+        AlignedElem e;
+        e.tag = (i128)(1000 + i * 10);
+        e.val = (f32)i;
+        a_in.set({ i }, e);
+    }
+    if (map_aligned(cuda.device(), &a_in, &mut a_out).is_err()) { return 27; }
+    for (i64 i = 0; i < 8; i += 1) {
+        AlignedElem got = a_out.get({ i });
+        if (got.tag != (i128)(1000 + i * 11) || got.val != (f32)i * 2.0 + 1.0) { return 28; }
+    }
+
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &[], &[]);
+    assert!(
+        run.status.success(),
+        "cuda e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // 2. Cached multi-module GPU test: both a non-generic kernel defined in
+    //    `klib.ag` and a generic kernel imported from `klib.agm` execute on GPU.
+    let mod_proj = KernelProject::new("cuda-mod");
+    mod_proj.write(
+        "klib.ag",
+        r#"
+import std.kernel;
+
+#[kernel]
+void mod_scale<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 gain) {
+    dst.set(k, src.get(k.position) * gain);
+}
+
+#[kernel]
+void mod_inc1d(Kernel<1> k, Output<f32, 1> dst, f32 delta) {
+    dst.set(k, dst.get(k) + delta);
+}
+"#,
+    );
+    mod_proj.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import std.kernel.cuda;
+import klib;
+
+i32 main() {
+    if (CudaDevice.count() < 1) { return 0; }
+    CudaDevice cuda = CudaDevice.open(0).unwrap();
+    Tensor<f32, 2> s = Tensor<f32, 2>.new({ 4, 4 });
+    Tensor<f32, 2> d = Tensor<f32, 2>.new({ 4, 4 });
+    s.set({ 3, 2 }, 5.0);
+    if (mod_scale(cuda.device(), &s, &mut d, 4.0).is_err()) { return 1; }
+    if (d.get({ 3, 2 }) != 20.0) { return 2; }
+
+    Tensor<f32, 1> v = Tensor<f32, 1>.new({ 8 });
+    v.set({ 6 }, 10.0);
+    if (mod_inc1d(cuda.device(), &mut v, 2.5).is_err()) { return 3; }
+    if (v.get({ 6 }) != 12.5) { return 4; }
+    return 0;
+}
+"#,
+    );
+    let mod_bin = mod_proj.root.join("app");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mod_build = Command::new(&mod_proj.compiler)
+        .current_dir(&mod_proj.root)
+        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o"])
+        .arg(&mod_bin)
+        .arg("-I")
+        .arg(&checkout)
+        .output()
+        .unwrap();
+    assert!(
+        mod_build.status.success(),
+        "cuda cached module build failed:\n{}",
+        String::from_utf8_lossy(&mod_build.stderr)
+    );
+    let mod_run = Command::new(&mod_bin).output().unwrap();
+    assert!(
+        mod_run.status.success(),
+        "cuda cached module run failed (status={:?}):\n{}",
+        mod_run.status,
+        String::from_utf8_lossy(&mod_run.stderr)
+    );
+
+    // 3. Isolated child-process GPU trap test: out-of-bounds kernel read traps
+    //    via PTX `trap;`, fails the launch, poisons the DeviceDirty output, and
+    //    marks the CUDA context terminally faulted for subsequent launches.
+    let trap_proj = KernelProject::new("cuda-trap");
+    let trap_src = r#"
+import std.kernel;
+import std.kernel.cuda;
+
+#[kernel]
+void oob_read(Kernel<1> k, Input<f32, 1> src, Output<f32, 1> dst) {
+    dst.set(k, src.get({ 999 }));
+}
+
+#[kernel]
+void ok_write(Kernel<1> k, Output<f32, 1> dst) {
+    dst.set(k, 1.0);
+}
+
+i64 err_tag(KernelError e) {
+    return match e {
+        ShapeMismatch : 1,
+        InvalidSize(msg) : 2,
+        NoDeviceCode : 3,
+        WrongThread : 4,
+        AliasedBuffer : 5,
+        Poisoned : 6,
+        Device(msg) : 7,
+    };
+}
+
+i32 main() {
+    if (CudaDevice.count() < 1) { return 0; }
+    CudaDevice cuda = CudaDevice.open(0).unwrap();
+    Tensor<f32, 1> src = Tensor<f32, 1>.new({ 4 });
+    Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 4 });
+    // Seed dst as DeviceDirty first so the trap poisons it.
+    if (ok_write(cuda.device(), &mut dst).is_err()) { return 1; }
+    Result<i64, KernelError> r_trap = oob_read(cuda.device(), &src, &mut dst);
+    if (!r_trap.is_err() || err_tag(r_trap.unwrap_err()) != 7) { return 2; }
+    // Output must now be Poisoned.
+    Result<i64, KernelError> r_sync = dst.sync();
+    if (!r_sync.is_err() || err_tag(r_sync.unwrap_err()) != 6) { return 3; }
+    // Subsequent launch on the faulted CUDA context must fail terminally.
+    Tensor<f32, 1> fresh = Tensor<f32, 1>.new({ 4 });
+    Result<i64, KernelError> r_after = ok_write(cuda.device(), &mut fresh);
+    if (!r_after.is_err() || err_tag(r_after.unwrap_err()) != 7) { return 4; }
+    return 0;
+}
+"#;
+    let trap_run = trap_proj.build_and_run(trap_src, &[], &[]);
+    assert!(
+        trap_run.status.success(),
+        "cuda isolated trap test failed (status={:?}):\nstderr: {}",
+        trap_run.status,
+        String::from_utf8_lossy(&trap_run.stderr)
+    );
 }

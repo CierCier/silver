@@ -81,15 +81,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Record source info for the runtime backtrace table. The lexer's
         // source registry holds every file's path; spans carry the line.
         let src_line = fn_span.start_line.max(1);
-        let src_file = crate::lexer::source_file(fn_span.file)
+        let (src_file, is_std_memory) = crate::lexer::source_file(fn_span.file)
             .map(|sf| {
-                std::path::Path::new(&sf.path)
+                let path = std::path::Path::new(&sf.path);
+                let basename = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("unknown.ag")
-                    .to_string()
+                    .to_string();
+                let is_std_mem = path.ends_with("std/mem/memory.ag");
+                (basename, is_std_mem)
             })
-            .unwrap_or_else(|| "unknown.ag".to_string());
+            .unwrap_or_else(|| ("unknown.ag".to_string(), false));
 
         let nested_emission = self.debug_nested;
         let ret_di = if nested_emission {
@@ -156,7 +159,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let param_sizes = param_types.iter().map(|ty| target_data.get_abi_size(ty)).collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
-            FnSourceInfo { file: src_file, line: src_line, param_sizes },
+            FnSourceInfo {
+                file: src_file,
+                is_std_memory,
+                line: src_line,
+                param_sizes,
+            },
         );
         let returns_in_memory = self
             .lower_result_type(return_type)?

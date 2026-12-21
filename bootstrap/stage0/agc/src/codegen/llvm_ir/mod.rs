@@ -7,7 +7,7 @@ use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::Module;
 use inkwell::types::StructType;
-use inkwell::values::{FunctionValue, PointerValue};
+use inkwell::values::{FunctionValue, GlobalValue, PointerValue};
 
 use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
@@ -57,10 +57,25 @@ impl PartialEq for FunctionSig {
     }
 }
 
+/// One `@kernel_entry(...)` site recorded for NVPTX device codegen.
+#[derive(Clone, Debug)]
+pub(crate) struct KernelEntryMeta<'ctx> {
+    pub(crate) symbol: String,
+    /// Named LLVM struct of `struct __kernel_args_<name>` for lowered
+    /// `#[kernel]` entries (`None` for manual `@kernel_entry` on plain functions).
+    pub(crate) args_struct_name: Option<String>,
+    /// Lowered LLVM element types for every `Input<T, D>` and `Output<T, D>`
+    /// parameter, verified against NVPTX layout separately because LLVM opaque
+    /// pointers hide `T` inside view structs.
+    pub(crate) elem_types: Vec<(String, inkwell::types::BasicTypeEnum<'ctx>)>,
+}
+
 /// What the runtime backtrace table records about a function it defines.
 pub(crate) struct FnSourceInfo {
     /// Source file basename.
     pub(crate) file: String,
+    /// True when defined in the standard library's `std/mem/memory.ag`.
+    pub(crate) is_std_memory: bool,
     /// Declaration line.
     pub(crate) line: u32,
     /// ABI size of each source-level parameter; the internal ABI may pass one
@@ -213,7 +228,10 @@ pub struct LlvmIrGenerator<'ctx> {
     /// `#[no_sanitize("address")]`, so only its own instances are exempted.
     pub(crate) generic_function_templates: HashMap<String, Vec<(ast::FunctionItem, bool)>>,
     /// LLVM symbols registered via `@kernel_entry(...)` for device codegen.
-    pub(crate) kernel_entries: Vec<String>,
+    pub(crate) kernel_entries: Vec<KernelEntryMeta<'ctx>>,
+    /// Per-module placeholder global returned by `@kernel_module()` and
+    /// replaced with the emitted PTX constant at the end of `generate_program`.
+    pub(crate) kernel_ptx_placeholder: Option<GlobalValue<'ctx>>,
     pub(crate) drop_trait_impl_owners: HashSet<String>,
     /// Concrete owners with an `impl Display for Owner` (populated in the
     /// pass-1 impl scan, mirroring `drop_trait_impl_owners`). The `@print`
@@ -288,6 +306,7 @@ pub(crate) mod aggregate;
 pub(crate) mod partition;
 pub(crate) mod generate;
 pub(crate) mod json;
+pub(crate) mod nvptx;
 pub(crate) mod operators;
 pub(crate) mod scope;
 pub(crate) mod owner_state;

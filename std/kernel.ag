@@ -188,7 +188,7 @@ impl<T{Copy}, const i64 D> Output<T, D> {
 struct KernelBuf {
     void* host;
     i64 dev_ptr;
-    KernelBackend* backend;
+    private KernelBackend* backend;
     KernelBufState state;
     i64 bytes;
     i64 align;
@@ -224,6 +224,11 @@ struct KernelLaunch {
     i64 count;
     KernelBuffer* buffers;
     i64 buffer_count;
+    /// Reset to `false` by `Device.run` before `submit`; backends set this to
+    /// `true` once device execution is actually attempted so pre-launch
+    /// rejections (e.g. `WrongThread`, module load failure) do not poison
+    /// untouched `DeviceDirty` outputs.
+    bool launched;
 }
 
 /// A GPU backend's persistent memory and synchronous launch callbacks. The
@@ -243,6 +248,10 @@ struct KernelBackend {
     Result<i64, KernelError>(void*, void*, i64, i64) download;
     /// Runs `job` synchronously through completion after buffer preparation.
     Result<i64, KernelError>(void*, KernelLaunch*) submit;
+    /// Retains one handle reference when an owning `Device` adopts this backend.
+    void(void*) retain;
+    /// Releases one handle reference when an owning `Device` drops.
+    void(void*) release;
 }
 
 /// Allocates and explicitly initializes a `KernelBuf` in the `Zero` state.
@@ -795,9 +804,12 @@ void kernel_cpu_parallel(i64 count, i64 threads, void* ctx, void(void*, i64, i64
 /// Where kernels run. `Device.cpu()` runs across available CPU cores (or
 /// inline for small grids); `Device.cpu_serial()` runs on the calling thread;
 /// any device with a `KernelBackend` sends launches through MinCopy residency.
+/// `Device` is move-only (implements `Drop`) so owning GPU backends cannot
+/// dangle after their handle is released.
 struct Device {
-    KernelBackend* backend;
-    i64 cpu_threads;
+    private KernelBackend* backend;
+    private i64 cpu_threads;
+    private bool owns_backend;
 }
 
 impl Device {
@@ -806,6 +818,7 @@ impl Device {
         Device device;
         device.backend = (KernelBackend*)0;
         device.cpu_threads = 0;
+        device.owns_backend = false;
         return device;
     }
 
@@ -814,6 +827,7 @@ impl Device {
         Device device;
         device.backend = (KernelBackend*)0;
         device.cpu_threads = 1;
+        device.owns_backend = false;
         return device;
     }
 
@@ -822,7 +836,38 @@ impl Device {
         Device device;
         device.backend = (KernelBackend*)0;
         device.cpu_threads = threads > 0 ? threads : 1;
+        device.owns_backend = false;
         return device;
+    }
+
+    /// Wraps a caller-managed backend without transferring ownership.
+    Device borrowed_backend(KernelBackend* backend) {
+        Device device;
+        device.backend = backend;
+        device.cpu_threads = 0;
+        device.owns_backend = false;
+        return device;
+    }
+
+    /// Wraps a backend whose lifecycle is managed by its `retain`/`release`
+    /// callbacks. Acquires one reference via `backend.retain`.
+    Device owned_backend(KernelBackend* backend) {
+        Device device;
+        device.backend = backend;
+        device.cpu_threads = 0;
+        if (backend != (KernelBackend*)0) {
+            void(void*) ret = backend.retain;
+            ret(backend.ctx);
+            device.owns_backend = true;
+        } else {
+            device.owns_backend = false;
+        }
+        return device;
+    }
+
+    /// Configured CPU worker thread count (0 = automatic).
+    i64 cpu_thread_count(&self) {
+        return self.cpu_threads;
     }
 
     /// Whether invocations run on the CPU rather than a GPU backend.
@@ -916,59 +961,86 @@ impl Device {
                 }
             }
         }
-        // Commit all staged full-overwrite allocations now that nothing before
-        // `submit` can fail, then patch every argument slot.
+        // Patch every argument slot using staged pointers where present, while
+        // keeping each buffer's previous allocation and residency untouched
+        // until `submit` succeeds.
         for (i64 i = 0; i < job.buffer_count; i += 1) {
             KernelBuffer* b = &job.buffers[i];
             i64 new_ptr = staged.get(i);
             if (new_ptr != 0) {
-                if (b.buf.dev_ptr != 0 && b.buf.backend != (KernelBackend*)0) {
-                    KernelBackend* old_backend = b.buf.backend;
-                    i64 old_ptr = b.buf.dev_ptr;
-                    void(void*, i64) free_old = old_backend.free_buf;
-                    free_old(old_backend.ctx, old_ptr);
-                }
-                b.buf.dev_ptr = new_ptr;
-                b.buf.backend = self.backend;
-            }
-            if (b.buf.bytes > 0) {
+                *b.slot = (void*)new_ptr;
+            } else if (b.buf.bytes > 0) {
                 *b.slot = (void*)b.buf.dev_ptr;
             } else {
                 *b.slot = (void*)0;
             }
         }
+        job.launched = false;
         Result<i64, KernelError>(void*, KernelLaunch*) submit = self.backend.submit;
         Result<i64, KernelError> res = submit(self.backend.ctx, job);
         if (res.is_ok()) {
             for (i64 i = 0; i < job.buffer_count; i += 1) {
                 KernelBuffer* b = &job.buffers[i];
+                i64 new_ptr = staged.get(i);
+                if (new_ptr != 0) {
+                    if (b.buf.dev_ptr != 0 && b.buf.backend != (KernelBackend*)0) {
+                        KernelBackend* old_backend = b.buf.backend;
+                        i64 old_ptr = b.buf.dev_ptr;
+                        void(void*, i64) free_old = old_backend.free_buf;
+                        free_old(old_backend.ctx, old_ptr);
+                    }
+                    b.buf.dev_ptr = new_ptr;
+                    b.buf.backend = self.backend;
+                }
                 if (b.output && b.buf.bytes > 0) {
                     b.buf.state = KernelBufState.DeviceDirty;
                 }
             }
         } else {
-            // A failed launch may have partially overwritten device outputs:
-            // `Synced` reverts to `HostDirty` (clean host copy survives), while
-            // `DeviceDirty` becomes `Poisoned` (no clean copy exists until a
-            // proven full overwrite replaces every element).
+            // Release any staged full-overwrite buffers so every previous
+            // allocation and residency state survives a rejected or failed
+            // migration untouched.
+            void(void*, i64) free_staged = self.backend.free_buf;
             for (i64 i = 0; i < job.buffer_count; i += 1) {
                 KernelBuffer* b = &job.buffers[i];
-                if (b.output && b.buf.bytes > 0) {
-                    i64 prev = match b.buf.state {
-                        Zero : 0,
-                        HostDirty : 1,
-                        Synced : 2,
-                        DeviceDirty : 3,
-                        Poisoned : 4,
-                    };
-                    if (prev == 2) {
-                        b.buf.state = KernelBufState.HostDirty;
-                    } else if (prev == 3) {
-                        b.buf.state = KernelBufState.Poisoned;
+                i64 new_ptr = staged.get(i);
+                if (new_ptr != 0) {
+                    free_staged(self.backend.ctx, new_ptr);
+                    *b.slot = (void*)0;
+                } else if (job.launched) {
+                    // Execution was attempted in-place on `b.buf.dev_ptr` and
+                    // failed, so device outputs may hold partial writes:
+                    // `Synced` reverts to `HostDirty` (clean host copy survives),
+                    // while `DeviceDirty` becomes `Poisoned` until a proven full
+                    // overwrite replaces every element. Pre-launch rejections
+                    // (`job.launched == false`, e.g. `WrongThread` or module
+                    // load error) leave outputs intact.
+                    if (b.output && b.buf.bytes > 0) {
+                        i64 prev = match b.buf.state {
+                            Zero : 0,
+                            HostDirty : 1,
+                            Synced : 2,
+                            DeviceDirty : 3,
+                            Poisoned : 4,
+                        };
+                        if (prev == 2) {
+                            b.buf.state = KernelBufState.HostDirty;
+                        } else if (prev == 3) {
+                            b.buf.state = KernelBufState.Poisoned;
+                        }
                     }
                 }
             }
         }
         return res;
+    }
+}
+
+impl Drop for Device {
+    void drop(*self) {
+        if (self.owns_backend && self.backend != (KernelBackend*)0) {
+            void(void*) rel = self.backend.release;
+            rel(self.backend.ctx);
+        }
     }
 }

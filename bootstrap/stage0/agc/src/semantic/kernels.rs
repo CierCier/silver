@@ -1807,7 +1807,7 @@ fn emit_kernel_items(spec: KernelSpec) -> Vec<Item> {
             None,
             vec![
                 id_expr("__agk_count", base),
-                field_access(id_expr("__agk_dev", base), "cpu_threads", base),
+                method_call(id_expr("__agk_dev", base), "cpu_thread_count", vec![], base),
                 cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base),
                 worker_lambda,
             ],

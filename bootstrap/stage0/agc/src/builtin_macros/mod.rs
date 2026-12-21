@@ -485,9 +485,7 @@ impl MacroHandler for KernelModuleHandler {
         _expr: &ast::Expression,
         _args: &[ast::MacroArg],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        generator
-            .intern_string_literal("")
-            .map(|ptr| ptr.as_basic_value_enum())
+        Ok(generator.kernel_ptx_placeholder_ptr())
     }
 }
 
@@ -570,8 +568,100 @@ impl MacroHandler for KernelEntryHandler {
                 function.span,
             ));
         }
-        if !generator.kernel_entries.iter().any(|s| s == &symbol) {
-            generator.kernel_entries.push(symbol.clone());
+        let mut args_struct_name: Option<String> = None;
+        let mut elem_types: Vec<(String, inkwell::types::BasicTypeEnum<'ctx>)> = Vec::new();
+        if ident.name.starts_with("__kernel_entry_")
+            && let Some(first_arg) = arguments.first()
+        {
+            let ast_ty = first_arg.ty.get().or_else(|| {
+                if let ast::ExpressionKind::Identifier(arg_id) = first_arg.kind.as_ref() {
+                    generator
+                        .variables
+                        .iter()
+                        .rev()
+                        .find_map(|scope| scope.get(&arg_id.name).map(|v| v.ty.clone()))
+                } else {
+                    None
+                }
+            });
+            if let Some(ast_ty) = ast_ty {
+                let lowered = generator.lower_basic_type(&ast_ty)?;
+                if let inkwell::types::BasicTypeEnum::StructType(st) = lowered
+                    && let Some(name) = st.get_name().and_then(|c| c.to_str().ok())
+                {
+                    let args_name = name.to_string();
+                    args_struct_name = Some(args_name.clone());
+
+                    let Some(args_fields) = LlvmIrGenerator::owner_name_candidates_from_type(&ast_ty)
+                        .into_iter()
+                        .find_map(|cand| generator.struct_fields.get(&cand).cloned())
+                        .or_else(|| generator.struct_fields.get(&args_name).cloned())
+                    else {
+                        return Err(CodegenError::with_span(
+                            format!(
+                                "@kernel_entry '{}' could not resolve fields for argument struct '{args_name}'",
+                                ident.name
+                            ),
+                            first_arg.span,
+                        ));
+                    };
+
+                    for (field_name, field_ty) in args_fields {
+                        if !field_name.starts_with("__agk_in_")
+                            && !field_name.starts_with("__agk_out_")
+                        {
+                            continue;
+                        }
+                        let _ = generator.lower_basic_type(&field_ty)?;
+                        let view_data_ty =
+                            LlvmIrGenerator::owner_name_candidates_from_type(&field_ty)
+                                .into_iter()
+                                .find_map(|cand| generator.struct_fields.get(&cand))
+                                .and_then(|fields| {
+                                    fields.iter().find(|(n, _)| n == "data").map(|(_, t)| t.clone())
+                                });
+                        let elem_ast_ty = match view_data_ty.as_ref().map(|t| t.kind.as_ref()) {
+                            Some(ast::TypeKind::Pointer(ptr)) => Some((*ptr.inner).clone()),
+                            _ => match field_ty.kind.as_ref() {
+                                ast::TypeKind::Named(named) => named
+                                    .generics
+                                    .as_ref()
+                                    .and_then(|gs| gs.first().cloned()),
+                                _ => None,
+                            },
+                        };
+                        let Some(elem_ast_ty) = elem_ast_ty else {
+                            return Err(CodegenError::with_span(
+                                format!(
+                                    "@kernel_entry '{}' could not resolve element type for view field '{field_name}'",
+                                    ident.name
+                                ),
+                                first_arg.span,
+                            ));
+                        };
+                        let elem_ll_ty = generator.lower_basic_type(&elem_ast_ty)?;
+                        elem_types.push((format!("{args_name}.{field_name}[]"), elem_ll_ty));
+                    }
+                }
+            }
+            if args_struct_name.is_none() {
+                return Err(CodegenError::with_span(
+                    format!(
+                        "@kernel_entry '{}' could not resolve its concrete kernel argument struct",
+                        ident.name
+                    ),
+                    first_arg.span,
+                ));
+            }
+        }
+        if !generator.kernel_entries.iter().any(|m| m.symbol == symbol) {
+            generator.kernel_entries.push(
+                crate::codegen::llvm_ir::KernelEntryMeta {
+                    symbol: symbol.clone(),
+                    args_struct_name,
+                    elem_types,
+                },
+            );
         }
         generator
             .intern_string_literal(&symbol)
