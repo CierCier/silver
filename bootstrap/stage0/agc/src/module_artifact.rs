@@ -32,6 +32,8 @@ pub struct ModuleArtifact {
     pub generic_templates: Vec<String>,
     pub const_templates: Vec<String>,
     pub artifact_path: Option<PathBuf>,
+    /// Active cfg flags of the current build when this artifact was imported.
+    pub active_cfg: crate::cfg::CfgSet,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -252,6 +254,7 @@ impl ModuleArtifact {
                 }
             }
         }
+        let active_cfg = Self::default_cfg_for_target(&target_triple);
         Self {
             module_name,
             module_path,
@@ -268,6 +271,7 @@ impl ModuleArtifact {
             generic_templates,
             const_templates: Vec::new(),
             artifact_path: None,
+            active_cfg,
         }
     }
 
@@ -573,6 +577,7 @@ impl ModuleArtifact {
         if cursor != bytes.len() {
             return Err("trailing bytes in module interface".to_string());
         }
+        let active_cfg = Self::default_cfg_for_target(&target_triple);
         Ok(Self {
             module_name,
             module_path,
@@ -589,7 +594,19 @@ impl ModuleArtifact {
             generic_templates,
             const_templates,
             artifact_path: None,
+            active_cfg,
         })
+    }
+
+    fn default_cfg_for_target(target_triple: &str) -> crate::cfg::CfgSet {
+        let mut cfg = crate::cfg::CfgSet::default();
+        let target = if target_triple.is_empty() || target_triple == "unknown" {
+            None
+        } else {
+            Some(target_triple)
+        };
+        crate::cfg::add_derived_cfgs(&mut cfg, None, target);
+        cfg
     }
 
     /// The module's macro definitions, parsed from its published source so
@@ -597,7 +614,7 @@ impl ModuleArtifact {
     pub fn macro_items(&self) -> Result<Vec<ast::Item>, String> {
         let mut items = Vec::new();
         for template in self.generic_templates.iter().filter(|t| t.contains("macro")) {
-            let file_id = lexer::register_source(&self.source_path, template);
+            let file_id = lexer::register_source_fragment(&self.source_path, template);
             let tokens = lexer::lex_with_source(template, file_id)
                 .map_err(|e| format!("lexer errors in a template of {}: {e:?}", self.module_path))?;
             let mut parser = parser::Parser::new_with_source(tokens, self.source_path.clone());

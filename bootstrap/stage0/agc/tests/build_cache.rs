@@ -660,26 +660,58 @@ fn added_and_removed_import_files_invalidate() {
 
 #[test]
 fn imported_macros_expand_from_the_module_artifact() {
-    // A cached build sees `helper` only through its artifact, so the macro
-    // must travel with it, including into the generic template that calls it.
+    // A cached build sees `helper` only through its artifact, so the macros
+    // must travel with it, fold `@cfg` before expanding in imported templates,
+    // and keep distinct source spans per macro fragment.
     let project = Project::new("macros");
     project.write(
         "helper.ag",
         "macro i64 twice(i64 value) { return value + value; }\n\
+         macro i64 cfg_bias(i64 value) {\n\
+             i64 out = value + 1;\n\
+             if (@cfg(extra_bias)) { out = value + 3; }\n\
+             return out;\n\
+         }\n\
+         macro i64 bad_second(i64 value) { return missing_macro_sym + value; }\n\
          i64 doubled(i64 n) { return @twice(n); }\n\
-         i64 generic_doubled<T>(T n) { return @twice((i64)n); }\n",
+         i64 generic_doubled<T>(T n) { return @twice((i64)n); }\n\
+         i64 generic_biased<T>(T n) { return @cfg_bias((i64)n); }\n",
     );
     project.write(
         "main.ag",
         "import helper;\n\
-         i32 main() { return (i32)(doubled(4) + @twice(1) + generic_doubled<i32>(5)); }\n",
+         i32 main() {\n\
+             return (i32)(doubled(4) + @twice(1) + generic_doubled<i32>(5) + generic_biased<i32>(2));\n\
+         }\n",
     );
     project.warm(&[]);
 
     let program = project
         .path("program")
         .with_extension(std::env::consts::EXE_EXTENSION);
-    let build = Command::new(&project.compiler)
+    for (extra, expected) in [(&[][..], 23), (&["--cfg", "extra_bias"][..], 25)] {
+        let _ = std::fs::remove_file(&program);
+        let build = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-progress", "--cache-dir", "cache", "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .args(extra)
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&build.stderr));
+        assert_eq!(Command::new(&program).status().unwrap().code(), Some(expected), "{extra:?}");
+    }
+
+    // An error inside a later macro from the module artifact must point at
+    // that macro's own source fragment, not the first macro's text.
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() { return (i32)@bad_second(1); }\n",
+    );
+    let fail = Command::new(&project.compiler)
         .current_dir(&project.root)
         .args(["build", "main.ag", "--no-progress", "--cache-dir", "cache", "-I"])
         .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
@@ -687,8 +719,13 @@ fn imported_macros_expand_from_the_module_artifact() {
         .arg(&program)
         .output()
         .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    assert_eq!(Command::new(&program).status().unwrap().code(), Some(20));
+    let stderr = String::from_utf8_lossy(&fail.stderr);
+    assert!(
+        !fail.status.success()
+            && stderr.contains("missing_macro_sym")
+            && !stderr.contains("value + value"),
+        "{stderr}"
+    );
 }
 
 #[test]

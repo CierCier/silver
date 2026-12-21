@@ -87,13 +87,20 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     ctx.errors
 }
 
-/// Expands `macros` in items parsed apart from the program that defines
-/// them, such as the published templates of an imported module.
-pub fn expand_imported_macros(macros: &[Item], program: &mut ast::Program) -> Vec<SemanticError> {
+/// Folds `@cfg` in `macros` and `program` and expands `macros` in items
+/// parsed apart from the program that defines them, such as the published
+/// templates of an imported module.
+pub fn expand_imported_macros(
+    macros: &[Item],
+    program: &mut ast::Program,
+    cfg: &crate::cfg::CfgSet,
+) -> Vec<SemanticError> {
     if macros.is_empty() {
+        crate::semantic::cfg_hook::fold_and_prune(program, cfg);
         return Vec::new();
     }
     program.items.splice(0..0, macros.iter().cloned());
+    crate::semantic::cfg_hook::fold_and_prune(program, cfg);
     let errors = expand_macros_in_program(program);
     program.items.drain(..macros.len());
     errors
