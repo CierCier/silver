@@ -3,6 +3,9 @@
 //! `prt_parser`; this module parses expression token ranges into AST
 //! nodes with a simple cursor.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::lexer::{LexToken, Span, Token};
 use crate::diagnostics::messages as msg;
 use crate::parser::{ParseError, ast};
@@ -356,6 +359,17 @@ fn parse_simple_type_prefix(
     start: usize,
     end: usize,
 ) -> Option<(ast::Type, usize)> {
+    parse_simple_type(tokens, start, end, true)
+}
+
+/// `array_suffix` is false where the type starts an expression, so that
+/// `path::name[i]` stays an index rather than an array type.
+fn parse_simple_type(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+    array_suffix: bool,
+) -> Option<(ast::Type, usize)> {
     if start >= end {
         return None;
     }
@@ -435,39 +449,9 @@ fn parse_simple_type_prefix(
         if !path.is_empty() {
             let mut generics = None;
             if cursor < end && matches!(tokens[cursor].kind, Token::Less) {
-                let mut depth = 0usize;
-                let mut close = cursor;
-                while close < end {
-                    match tokens[close].kind {
-                        Token::Less => depth += 1,
-                        Token::Greater => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                    close += 1;
-                }
-                if close >= end || !matches!(tokens[close].kind, Token::Greater) {
-                    return None;
-                }
-                let mut args = Vec::new();
-                let mut arg_cursor = cursor + 1;
-                while arg_cursor < close {
-                    let (arg, next_arg) = parse_simple_type_prefix(tokens, arg_cursor, close)?;
-                    args.push(arg);
-                    arg_cursor = next_arg;
-                    if arg_cursor < close {
-                        if !matches!(tokens[arg_cursor].kind, Token::Comma) {
-                            return None;
-                        }
-                        arg_cursor += 1;
-                    }
-                }
+                let (args, next) = expression_generic_args(tokens, cursor, end).ok()?;
                 generics = Some(args);
-                cursor = close + 1;
+                cursor = next;
             }
 
             ast::Type {
@@ -530,17 +514,28 @@ fn parse_simple_type_prefix(
         }
     };
 
-    while cursor < end && matches!(tokens[cursor].kind, Token::Star) {
-        let is_mutable = !is_const;
-        ty = ast::Type {
-            kind: Box::new(ast::TypeKind::Pointer(ast::PointerType {
-                is_mutable,
-                is_volatile: type_volatile,
-                inner: Box::new(ty),
-            })),
-            span: tokens[start].span.extend_to(&tokens[cursor].span),
-        };
-        cursor += 1;
+    // `*` and `[N]` suffixes apply in source order: `T[3]*` points to an
+    // array, `T*[3]` is an array of pointers.
+    while cursor < end {
+        match tokens[cursor].kind {
+            Token::Star => {
+                ty = ast::Type {
+                    kind: Box::new(ast::TypeKind::Pointer(ast::PointerType {
+                        is_mutable: !is_const,
+                        is_volatile: type_volatile,
+                        inner: Box::new(ty),
+                    })),
+                    span: tokens[start].span.extend_to(&tokens[cursor].span),
+                };
+                cursor += 1;
+            }
+            Token::LeftBracket if array_suffix => {
+                let (bounds, next) = parse_array_bounds(tokens, cursor, end).ok()?;
+                ty = wrap_array_dims(ty, bounds);
+                cursor = next;
+            }
+            _ => break,
+        }
     }
 
     Some((ty, cursor))
@@ -551,15 +546,313 @@ fn parse_named_type_expr_prefix(
     start: usize,
     end: usize,
 ) -> Option<(ast::Type, usize)> {
-    let (ty, next) = parse_simple_type_prefix(tokens, start, end)?;
+    let (ty, next) = parse_simple_type(tokens, start, end, false)?;
     let ast::TypeKind::Named(named) = ty.kind.as_ref() else {
         return None;
     };
-    if named.generics.is_some() || named.path.len() > 1 {
-        Some((ty, next))
-    } else {
-        None
+    if named.generics.is_none() && named.path.len() == 1 {
+        return None;
     }
+    if let Some(args) = &named.generics
+        && args
+            .iter()
+            .any(|arg| matches!(arg.kind.as_ref(), ast::TypeKind::Value(_)))
+        && !value_args_read_as_generic(&tokens[start..next], tokens.get(next).filter(|_| next < end))
+    {
+        return None;
+    }
+    Some((ty, next))
+}
+
+/// In an expression, `a < b && c > (d)` must stay a comparison. A list with a
+/// value argument reads as generic arguments only when it has no ungrouped
+/// `&&` or `||` and the next token can follow a generic name.
+/// Parenthesize such a value: `flag<(a && b)>()`.
+fn value_args_read_as_generic(list: &[LexToken], next: Option<&LexToken>) -> bool {
+    let mut group = 0usize;
+    let logical = list.iter().any(|token| {
+        match token.kind {
+            Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
+            Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                group = group.saturating_sub(1)
+            }
+            Token::And | Token::Or => return group == 0,
+            _ => {}
+        }
+        false
+    });
+    let follows = match next {
+        None => true,
+        Some(token) => matches!(
+            token.kind,
+            Token::LeftParen
+                | Token::RightParen
+                | Token::RightBracket
+                | Token::RightBrace
+                | Token::Dot
+                | Token::DoubleColon
+                | Token::Comma
+                | Token::Semicolon
+        ),
+    };
+    !logical && follows
+}
+
+type GenericArgs = Result<(Vec<ast::Type>, usize), GenericArgsError>;
+
+thread_local! {
+    /// Lists already parsed by the expression grammar, keyed by token buffer
+    /// and range. Present only while an outermost list is being parsed.
+    static EXPRESSION_GENERIC_ARGS: RefCell<Option<HashMap<(usize, usize, usize, usize), GenericArgs>>> =
+        const { RefCell::new(None) };
+}
+
+/// `parse_generic_args` with the expression type grammar, parsing each list
+/// once. A slot is tried as a type and then as a value, and both readings
+/// parse the lists nested in it, so without this the work doubles with each
+/// level of `f<f<1>() * n>()`.
+fn expression_generic_args(tokens: &[LexToken], open: usize, end: usize) -> GenericArgs {
+    let key = (tokens.as_ptr() as usize, tokens.len(), open, end);
+    let (outermost, cached) = EXPRESSION_GENERIC_ARGS.with_borrow_mut(|memo| match memo {
+        Some(memo) => (false, memo.get(&key).cloned()),
+        None => {
+            *memo = Some(HashMap::new());
+            (true, None)
+        }
+    });
+    if let Some(cached) = cached {
+        return cached;
+    }
+    // Reset even on unwind: a later parse may reuse the buffer's address.
+    struct Reset(bool);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            if self.0 {
+                EXPRESSION_GENERIC_ARGS.set(None);
+            }
+        }
+    }
+    let _reset = Reset(outermost);
+    let parsed = parse_generic_args(tokens, open, end, &parse_simple_type_prefix);
+    EXPRESSION_GENERIC_ARGS.with_borrow_mut(|memo| {
+        if let Some(memo) = memo {
+            memo.insert(key, parsed.clone());
+        }
+    });
+    parsed
+}
+
+/// Why a `<...>` list did not parse as generic arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum GenericArgsError {
+    /// Not an argument list; the caller may try another reading (`a < b`).
+    NotArguments,
+    /// A slot is empty, as in `Matrix<f64, , 1024>` or `Matrix<f64,>`.
+    EmptySlot(Span),
+}
+
+/// The type grammar of the caller: the item parser and the expression parser
+/// each have one, and both share the argument grammar below.
+pub(crate) type TypeParser<'p> =
+    &'p dyn Fn(&[LexToken], usize, usize) -> Option<(ast::Type, usize)>;
+
+/// Index of the `,` or closing `>` that ends the generic argument slot at
+/// `start`. `<` and `>` nest only outside `()`, `[]` and `{}`, so a closing
+/// `>` takes priority over a comparison or shift unless it is grouped, as in
+/// `extent<(N >> 1)>`.
+fn generic_slot_end(tokens: &[LexToken], start: usize, end: usize) -> Option<usize> {
+    let mut group = 0usize;
+    let mut angle = 0usize;
+    for (idx, token) in tokens.iter().enumerate().take(end).skip(start) {
+        match token.kind {
+            Token::LeftParen | Token::LeftBracket | Token::LeftBrace => group += 1,
+            Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                group = group.checked_sub(1)?;
+            }
+            Token::Semicolon if group == 0 => return None,
+            Token::Less if group == 0 => angle += 1,
+            Token::Greater if group == 0 => {
+                if angle == 0 {
+                    return Some(idx);
+                }
+                angle -= 1;
+            }
+            Token::Comma if group == 0 && angle == 0 => return Some(idx),
+            _ => {}
+        }
+    }
+    None
+}
+
+/// Parse the generic argument list whose `<` is at `open`; returns the
+/// arguments and the index after `>`. A slot that parses completely as a type
+/// is a type, so a bare name, `_` and a tuple of names stay types until name
+/// resolution. Any other slot is a value expression (`TypeKind::Value`).
+pub(crate) fn parse_generic_args(
+    tokens: &[LexToken],
+    open: usize,
+    end: usize,
+    parse_type: TypeParser<'_>,
+) -> Result<(Vec<ast::Type>, usize), GenericArgsError> {
+    if !matches!(tokens.get(open).map(|t| &t.kind), Some(Token::Less)) {
+        return Err(GenericArgsError::NotArguments);
+    }
+    let mut args = Vec::new();
+    let mut slot = open + 1;
+    loop {
+        let slot_end = generic_slot_end(tokens, slot, end).ok_or(GenericArgsError::NotArguments)?;
+        let closes = matches!(tokens[slot_end].kind, Token::Greater);
+        if slot_end == slot {
+            // `Foo<>` is an empty list; any other empty slot is an error.
+            if closes && args.is_empty() {
+                return Ok((args, slot_end + 1));
+            }
+            return Err(GenericArgsError::EmptySlot(tokens[slot_end].span));
+        }
+        let arg = parse_generic_arg(tokens, slot, slot_end, parse_type)
+            .ok_or(GenericArgsError::NotArguments)?;
+        args.push(arg);
+        if closes {
+            return Ok((args, slot_end + 1));
+        }
+        slot = slot_end + 1;
+    }
+}
+
+fn parse_generic_arg(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+    parse_type: TypeParser<'_>,
+) -> Option<ast::Type> {
+    // `tile_width()` also reads as a function type returning `tile_width`.
+    // It stays a type until the parameter it binds says which one it is.
+    if let Some((ty, next)) = parse_type(tokens, start, end)
+        && next == end
+    {
+        return Some(ty);
+    }
+    let value = parse_value_expression(tokens, start, end)?;
+    Some(value_type(value))
+}
+
+fn value_type(value: ast::Expression) -> ast::Type {
+    ast::Type {
+        span: value.span,
+        kind: Box::new(ast::TypeKind::Value(Box::new(value))),
+    }
+}
+
+/// Parse `[start, end)` as a compile-time value: any expression except an
+/// assignment.
+fn parse_value_expression(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+) -> Option<ast::Expression> {
+    let value = parse_expression(tokens, start, end, None).ok()?;
+    if let ast::ExpressionKind::Binary { operator, .. } = value.kind.as_ref()
+        && matches!(
+            operator,
+            ast::BinaryOperator::Assign
+                | ast::BinaryOperator::AddAssign
+                | ast::BinaryOperator::SubtractAssign
+                | ast::BinaryOperator::MultiplyAssign
+                | ast::BinaryOperator::DivideAssign
+                | ast::BinaryOperator::ModuloAssign
+                | ast::BinaryOperator::BitwiseAndAssign
+                | ast::BinaryOperator::BitwiseOrAssign
+                | ast::BinaryOperator::BitwiseXorAssign
+                | ast::BinaryOperator::LeftShiftAssign
+                | ast::BinaryOperator::RightShiftAssign
+        )
+    {
+        return None;
+    }
+    Some(value)
+}
+
+/// Parse consecutive `[bound]` suffixes at `start`, in source order. Returns
+/// each bound with the span of its brackets, and the index after the last
+/// `]`. `Err` holds the span of a missing or invalid bound.
+pub(crate) fn parse_array_bounds(
+    tokens: &[LexToken],
+    start: usize,
+    end: usize,
+) -> Result<(Vec<(ast::Expression, Span)>, usize), Span> {
+    let mut bounds = Vec::new();
+    let mut cursor = start;
+    while cursor < end && matches!(tokens[cursor].kind, Token::LeftBracket) {
+        let mut depth = 0usize;
+        let mut close = None;
+        for (idx, token) in tokens.iter().enumerate().take(end).skip(cursor) {
+            match token.kind {
+                Token::LeftBracket => depth += 1,
+                Token::RightBracket => {
+                    depth -= 1;
+                    if depth == 0 {
+                        close = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        let Some(close) = close else {
+            return Err(tokens[cursor].span);
+        };
+        if close == cursor + 1 {
+            return Err(tokens[close].span);
+        }
+        let bound =
+            parse_value_expression(tokens, cursor + 1, close).ok_or(tokens[cursor + 1].span)?;
+        bounds.push((bound, tokens[cursor].span.extend_to(&tokens[close].span)));
+        cursor = close + 1;
+    }
+    Ok((bounds, cursor))
+}
+
+/// Wrap `element` in the array dimensions `bounds`, first dimension outermost
+/// (`i32[2][3]` is `Array<Array<i32, 3>, 2>`). An integer literal bound keeps
+/// the concrete `TypeKind::Array`. Any other bound becomes the built-in
+/// `Array<T, Value(bound)>` until it can be evaluated.
+pub(crate) fn wrap_array_dims(
+    element: ast::Type,
+    bounds: Vec<(ast::Expression, Span)>,
+) -> ast::Type {
+    // Every dimension spans the whole spelling, as the declarator form did.
+    let span = match bounds.last() {
+        Some((_, brackets)) => element.span.extend_to(brackets),
+        None => element.span,
+    };
+    let mut ty = element;
+    for (bound, brackets) in bounds.into_iter().rev() {
+        let literal = match bound.kind.as_ref() {
+            ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
+                i64::try_from(*value).ok()
+            }
+            _ => None,
+        };
+        let kind = match literal {
+            Some(size) => ast::TypeKind::Array(Box::new(ast::ArrayType {
+                element_type: Box::new(ty),
+                size,
+                span,
+            })),
+            None => ast::TypeKind::Named(ast::NamedType {
+                path: vec![ast::Identifier {
+                    name: "Array".to_string(),
+                    span: brackets,
+                }],
+                generics: Some(vec![ty, value_type(bound)]),
+            }),
+        };
+        ty = ast::Type {
+            kind: Box::new(kind),
+            span,
+        };
+    }
+    ty
 }
 
 fn find_matching_brace(tokens: &[LexToken], start: usize, end: usize) -> Option<usize> {

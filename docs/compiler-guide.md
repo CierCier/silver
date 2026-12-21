@@ -62,7 +62,7 @@ silver/
 │   │   │   │   │   ├── move_path.rs      # MovePathTree + InitState (Partial/Init/Uninit)
 │   │   │   │   │   ├── init.rs           # move_out / copy_from / initialize / read
 │   │   │   │   │   ├── type_properties.rs # TypeProperties {is_copy, needs_drop}
-│   │   │   │   │   ├── drop_elaborate.rs # Drop elaboration + hybrid flag plan
+│   │   │   │   │   ├── init_plan.rs      # Typed owner layouts and resolved places
 │   │   │   │   │   ├── move_check.rs / borrow_check.rs # Place-based analyses
 │   │   │   │   ├── symbol_table.rs  # Phase-aware compiler symbol registration & scopes
 │   │   │   │   ├── diagnostics/     # Centralized message catalog and error visualizer
@@ -174,10 +174,10 @@ implements. An accepted spelling alone does not establish behavior.
 | `--emit=module` | Produce frontend AGM metadata plus its native object. Rich ABI/layout metadata parity remains open. `--shared` does not select shared native output. |
 | Output-kind conflicts and other `--emit` values | More than one of `-c`, `-S`, and `--emit-llvm` is rejected; `--emit` overrides them, as in stage0. `run` rejects unlinked output kinds. Native builds reject `--emit` values `check`, `tokens`, `ast`, and `grammar`; use the frontend commands for checking and dumps. Unlinked outputs default to `./<stem>.<ext>`. |
 | `-I DIR`, `-IDIR`, `--include DIR`, `--include=DIR`, `--include-path DIR` | Add source import roots. `--root DIR` is accepted but does not set a native import root. |
-| `--target TRIPLE` or `--target=TRIPLE` | Exact LLVM host triple only for native output, as described above. |
+| `--target TRIPLE` or `--target=TRIPLE` | Native builds accept x86_64 or aarch64 Linux triples from either host; other targets fail before output is created. `check` accepts any target for cfg. |
 | `--cfg KEY=VALUE,...` | Add cfg values; repeated flags are accepted. Explicit cfg values can coexist with derived values. |
 | `-O`, `-O LEVEL`, `-O1`/`2`/`3`/`s`/`z`/`fast`, `--opt-level LEVEL`, `--opt-level=LEVEL` | Native builds apply the stage0 IR pass sequence and select the corresponding target-machine codegen level. Bare `-O` means level 2. Nonzero levels select release cfg and prune debug assertions; `-O0` retains debug cfg and skips the IR pass sequence. Invalid levels fail before source compilation. Size and `fast` spellings currently follow stage0's limited pass mapping, not full LLVM size pipelines or fast-math semantics. |
-| `-g`, `--debug-info`, `-g0`, `--g0` | Accepted without native DWARF generation or suppression. The debug cfg flag controls assertions, not DWARF. |
+| `-g`, `--debug-info`, `-g0`, `--g0` | Accepted; they do not change native DWARF. Stage1 emits line-table DWARF. Under `-fsanitize`, LLVM full emission is used for `.ag:line` lookup; types and locals are not emitted. The debug cfg flag controls assertions, not DWARF. |
 | `--leak-check` | Accepted without enabling native allocator instrumentation. The generated `__silver_leak_check_enabled` global remains false. |
 | `-fsanitize=LIST`, `--sanitize LIST`, `-fno-sanitize=LIST`, `--no-sanitize LIST` | Enable or disable `address` and `leak` sanitizers (static frontend checks, LLVM ASAN pass + full DWARF + `libasan` linking on Linux, and Silver source-snippet reviews). Rejects unknown names, `--static`, and `--leak-check`. See [sanitizers.md](sanitizers.md) and [sanitizer-architecture.md](sanitizer-architecture.md). |
 | `-L DIR`/`-LDIR`, `-l LIB`/`-lLIB`, `--static` | Forward native library/search/static-link inputs. Long `--library-path`, `--lib-path`, and `--library` spellings are accepted but not forwarded. |
@@ -245,7 +245,7 @@ flowchart TD
     Import --> SymInit[Symbol Table: Global Registration]
     SymInit --> Semantic[Semantic Analyzer: Symbol Validation & Comptime Hooks]
     Semantic --> TypeCheck[Type Checker: Resolves Aliases, Overloads, and Computes Layouts]
-    TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / Drop Elaborate]
+    TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / InitPlan]
     Ownership --> Monomorph[Monomorphization: Resolves Generics to Fixpoint]
     Monomorph --> Codegen[Codegen: System V ABI Struct Passing & LLVM IR Generation]
     Codegen --> Link[Linker: System CC / ld.lld Orchestration]
@@ -266,7 +266,13 @@ flowchart TD
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
-  - **Precompiled Module Imports**: Reads compiled `.agm` binary artifacts. Stage0 writes and reads version 16 (header `AGM\x00\x00\x10`), which records trait supertraits, type parameters (the trait's and each method's) and whether a trait is an alias; stage1 reads version 12 (`AGM\x00\x00\x0C`). Each compiler rejects any other version. These exports are cached as type signatures in `module_imports` and not merged directly into the AST items. The exception is the module's macro definitions: they are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+  - **Precompiled modules** use the [AGM format](agm-format.md). Stage0 reads v16 and v17. Modules exporting const generic declarations use the v17 template section. Stage1 reads v12. A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+
+After imports, configuration and macro expansion, [stage0 const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
+binds each dependent declaration to a concrete set of types and values.
+It normalizes fixed arrays to `Type::Array` and queues concrete declarations
+for ordinary symbol registration, type checking, bound validation and
+ownership analysis. The existing monomorphizer handles type-only templates.
 
 #### 4. Symbol Table Init (`symbol_table.rs`)
 - Registers top-level functions, structs, globals, and traits.
@@ -282,7 +288,7 @@ flowchart TD
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.
 
-#### 7. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `drop_elaborate.rs`)
+#### 7. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
 - `Place {local, projections}` with `is_prefix_of` / `overlaps` (Index `v[i]` vs `v[j]` conservative, `v` overlaps `v[i]`).
 - `TypeProperties {is_copy, needs_drop}`: primitives/ptr/all-Copy struct = Copy, `String`/`Vec`/`HashMap`/`HashSet`/`Deque` = Move. A type with its own `Drop` impl is a drop owner, so it moves even when every field is Copy.
 - `move_check.rs` walks statements in order. Loops repeat until the state is stable (at most 8 passes) and join their `break` states into the exit and their `continue` states before the step. `return`, `break`, and `continue` check the defers of the scopes they leave. A `let`, an assignment, or an initializer element that reads a tracked place moves it and records an owner transfer; codegen clears the source's drop state only at recorded transfers. A borrowed call argument is checked again after the other arguments, so `f(&t, move t)` is rejected. Moving an owned element out of a heap container by index is rejected, also as a by-value argument or a returned value. A conditional transfers each arm on its own path and joins the results. Statements after a terminating statement are not checked. A `match` arm declares its `move` bindings in a scope of its own, and a guarded refutable arm joins the guard-miss state into the next arm.
@@ -292,6 +298,9 @@ flowchart TD
   analysis to LLVM. Concrete generic instances complete their plans through the
   same semantic layout resolver. The native frontend uses `init_plan.ag` and
   builds owner plans with `build_owner_plans` before expression checking.
+- Drop emission is in `codegen/llvm_ir/scope.rs`. Runtime drop flags guard
+  cleanup at scope exit; `codegen/llvm_ir/owner_state.rs` consumes the owner
+  layouts from `init_plan.rs`.
 
 #### 8. Monomorphization (`semantic/monomorph.rs`)
 - Runs a fixpoint generation loop:
@@ -459,7 +468,9 @@ the impl's own type parameters always does, any other type needs an impl of
 the bound. Stage0 copies defaults the same way
 ([`trait_defaults.rs`](../bootstrap/stage0/agc/src/semantic/trait_defaults.rs)),
 right after cfg folding; it sees impls only in source-inlined modules, which is
-why `std/ops.ag` is not cached.
+why `std/ops.ag` is not cached. An impl over const parameters gets its
+defaults later, once const generic resolution has specialized it; those
+copies are lowered too and marked as instances.
 
 A bound that fixes an associated type (`Other: Iterator<Item = T>`) also
 infers a method type parameter the arguments leave open: once `Other` is

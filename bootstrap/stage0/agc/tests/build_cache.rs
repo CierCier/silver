@@ -148,6 +148,451 @@ impl Drop for Project {
 }
 
 #[test]
+fn const_templates_survive_source_removal_and_cache_reuse() {
+    let p = Project::new("const-templates");
+    p.write("helper.ag", r#"
+struct Block<T, const i64 N> { T data[N]; }
+i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }
+i64 extent<const i64 N>() { return N; }
+const i64 NEG = -2;
+// The consumer folds `@cfg` in the template text as its producer did.
+i64 target_extent<const i64 N>(i64 _input) {
+    if (@cfg(os.plan9)) { return extent<_input>(); }
+    return extent<N>();
+}
+impl i32[2] {
+    i64 pick(&self, i32 a) { return 3; }
+    i64 pick(&self, i64 a, i64 b) { return 4; }
+}
+f64 scale<const f64 Gain>(f64 x) { return x * Gain; }
+str label<const str Name>() { return Name; }
+i64 area<const [i64, i64] Shape>() {
+    let [w, h] = Shape;
+    return w * h;
+}
+"#);
+    let module = Command::new(&p.compiler)
+        .current_dir(&p.root)
+        .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
+        .output().unwrap();
+    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    std::fs::remove_file(p.path("helper.ag")).unwrap();
+    let consumer = r#"
+import helper;
+i32 main() {
+    Block<i32, 3> a = { .data = { 1, 2, 3 } };
+    i32 c[2] = { 1, 2 };
+    return length(&a) == 3 && extent<2 + 3>() == 5 && extent<NEG>() == -2 && scale<0.5>(8.0) == 4.0
+        && c.pick((i32)0) == 3 && c.pick(1, 2) == 4 && target_extent<4>(1) == 4
+        && area<[3, 4]>() == 12 && label<"hi">()[0] == 'h' ? 0 : 1;
+}
+"#;
+    p.write("main.ag", consumer);
+    p.warm(&[]);
+    // The checks run, not only compile.
+    let bin = p.path("consumer").with_extension(std::env::consts::EXE_EXTENSION);
+    let build = Command::new(&p.compiler)
+        .current_dir(&p.root)
+        .args(["build", "main.ag", "--no-cache", "-I"])
+        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+        .arg("-o").arg(&bin).output().unwrap();
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    let result = Command::new(&bin).status().unwrap();
+    assert!(result.success(), "consumer returned {result}");
+    p.write("main.ag", &consumer.replace("2 + 3", "2 + 4"));
+    p.assert_rebuilt_like_fresh(&[]);
+}
+
+#[test]
+fn source_dependencies_publish_const_templates() {
+    let p = Project::new("const-source-dependency");
+    p.write(
+        "helper.ag",
+        "struct Block<T, const i64 N> { T data[N]; }\n\
+         i64 length<T, const i64 N>(&Block<T, N> _a) { return N; }\n\
+         impl i32[3] { i64 tag(&self) { return 5; } }\n\
+         impl i32*[3] { i64 tag(&self) { return 6; } }\n\
+         trait Marker { i64 mark(&self); }\n\
+         struct S { i64 x; }\n\
+         impl Marker for S { i64 mark(&self) { return 1; } }\n",
+    );
+    // `marked` is bounded by an impl that only the module artifact carries.
+    p.write(
+        "main.ag",
+        "import helper;\n\
+         i64 marked<T{Marker}, const i64 N>(&T v) { return v.mark() + N; }\n\
+         i32 main() {\n\
+             Block<i32, 3> a = { .data = { 1, 2, 3 } };\n\
+             i32 x = 0;\n\
+             i32* p[3] = { &x, &x, &x };\n\
+             S s = { .x = 0 };\n\
+             return length(&a) == 3 && a.data.tag() == 5 && p.tag() == 6 && marked<S, 2>(&s) == 3 ? 0 : 1;\n\
+         }\n",
+    );
+    p.warm(&[]);
+}
+
+#[test]
+fn modules_reject_public_templates_that_need_private_ones() {
+    let p = Project::new("const-private-dependency");
+    // Neither a member nor a parameter or local named like a private
+    // template is a use of it.
+    let helper = "private i64 width<const i64 N>() { return N; }\n\
+                  struct Pad { i64 width; }\n\
+                  i64 padded<const i64 N>(Pad p) { return p.width + N; }\n\
+                  i64 shifted<const i64 N>(i64 width) { i64 w = width; return w + N; }\n\
+                  i64 local<const i64 N>() { i64 width = 2; return width + N; }\n\
+                  i64 nested<const i64 N>() { if (N == 0) { i64 width = 2; return width; } return N; }\n\
+                  i64 looped<const i64 N>() { i64 t = 0; for (i64 width = 0; width < N; width += 1) { t += width; } return t; }\n\
+                  i64 bound<const i64 N>() { let [width, _rest] = [N, 0]; return width; }\n";
+    p.write("helper.ag", helper);
+    p.write(
+        "main.ag",
+        "import helper;\ni32 main() { Pad p = { .width = 1 }; return padded<2>(p) == 3 ? 0 : 1; }\n",
+    );
+    let emit = |p: &Project| {
+        Command::new(&p.compiler)
+            .current_dir(&p.root)
+            .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
+            .output()
+            .unwrap()
+    };
+    let module = emit(&p);
+    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    assert!(p.fresh(&[]).success);
+
+    p.write(
+        "helper.ag",
+        &format!(
+            "{helper}private i64 inner<const i64 N>() {{ return N + 1; }}\n\
+             i64 outer<const i64 N>() {{ return inner<N>(); }}\n"
+        ),
+    );
+    let expected = "uses private template 'inner'";
+    let module = emit(&p);
+    let stderr = String::from_utf8_lossy(&module.stderr);
+    assert!(!module.status.success() && stderr.contains(expected), "{stderr}");
+    // A source dependency publishes the same interface.
+    let build = p.fresh(&[]);
+    assert!(!build.success && build.stderr.contains(expected), "{}", build.stderr);
+
+    // A binding hides the template only within its scope, and an explicit
+    // `width<N>()` always names the template.
+    for uses in [
+        "i64 scoped<const i64 N>() { if (N == 0) { i64 width = 2; return width; } return width<N>(); }",
+        "i64 counted<const i64 N>() { for (i64 width = 0; width < 1; width += 1) { } return width<N>(); }",
+        "i64 early<const i64 N>() { let width = width<N>(); return width; }",
+        "enum Maybe { Full(i64); Empty; }\n\
+         i64 arm<const i64 N>(Maybe m) { if let Full(width) = m { return width; } return width<N>(); }",
+        "trait Has { i64 has(&self); }\n\
+         impl<T, const i64 N> Has for Array<T, N> { i64 has(&self) { return width<N>(); } }",
+    ] {
+        p.write("helper.ag", &format!("{helper}{uses}\n"));
+        let module = emit(&p);
+        let stderr = String::from_utf8_lossy(&module.stderr);
+        assert!(
+            !module.status.success() && stderr.contains("uses private template 'width'"),
+            "{uses}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn const_array_specializations_execute_with_and_without_optimization() {
+    let project = Project::new("const-arrays");
+    project.write(
+        "main.ag",
+        r#"
+import std.slice;
+
+impl<T, const i64 N> AsSlice<T> for Array<T, N> {
+    Slice<T> as_slice(&self) { return self[:]; }
+}
+
+// A by-value receiver, and owners whose sanitized names would collide.
+impl i32[3] {
+    i64 first(self) { return (i64)self[0]; }
+    i64 head(&self) { return (i64)self[0]; }
+    i64 tag(&self) { return 1; }
+}
+impl i32*[3] { i64 tag(&self) { return 2; } }
+
+i32 g_drops = 0;
+struct Counted { i32 v; }
+impl Drop for Counted { void drop(*self) { g_drops += 1; } }
+impl Counted[2] {
+    i32 head(&self) { return self[0].v; }
+    i32 raw(*self) { return (*self)[0].v; }
+    i32 take(self) { return self[0].v; }
+}
+
+// The ternary moves the chosen array into the receiver, which drops it,
+// whichever receiver form the method takes.
+i32 moved_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).head();
+}
+i32 moved_raw_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).raw();
+}
+i32 moved_value_receiver(i32 n) {
+    Counted c[2] = { { .v = 1 }, { .v = 2 } };
+    Counted d[2] = { { .v = 3 }, { .v = 4 } };
+    return (n > 100 ? c : d).take();
+}
+// A returned array is a temporary that owns its elements as well.
+Counted[2] make_counted() { Counted c[2] = { { .v = 5 }, { .v = 6 } }; return c; }
+i32 returned_raw_receiver() { return make_counted().raw(); }
+
+i64 length<S{AsSlice<i32>}>(&S a) { return a.as_slice().len(); }
+i64 count(&Array<i32> a) { return a.len(); }
+i64 extent<const i64 N>() { return N; }
+i64 dot<const i64 N>(&i32[N] a, &Array<i32, N> b) {
+    i64 sum = 0;
+    for (i64 i = 0; i < N; i += 1) { sum += (i64)a[i] * b[i]; }
+    return sum;
+}
+
+i32 main() {
+    i32 n = 3;
+    Array<i32, n> a = { 1, 2, 3 };
+    i32 b[3] = { 4, 5, 6 };
+    i32[2][3] grid = { { 1, 2, 3 }, { 4, 5, 6 } };
+    i64 before = extent<n>();
+    n *= 2;
+    if (before != 3 || extent<n>() != 6) { return 1; }
+    if (dot(&a, &b) != 32 || dot(&b, &a) != 32) { return 2; }
+    if (length(&a) != 3 || count(&grid[1]) != 3) { return 3; }
+    i32* p[3] = { &n, &n, &n };
+    if (b.first() != 4 || b.tag() != 1 || p.tag() != 2) { return 5; }
+    // A ternary yields the address of the chosen array, not a spilled pointer.
+    if ((n > 100 ? a : b).head() != 4) { return 6; }
+    if (moved_receiver(n) != 3 || g_drops != 4) { return 7; }
+    if (moved_raw_receiver(n) != 3 || g_drops != 8) { return 8; }
+    if (moved_value_receiver(n) != 3 || g_drops != 12) { return 9; }
+    if (returned_raw_receiver() != 5 || g_drops != 14) { return 11; }
+    if ((n > 100 ? a : b).first() != 4) { return 10; }
+    return a.iter().sum() == 6 && grid.len() == 2 ? 0 : 4;
+}
+"#,
+    );
+    for opt in ["-O0", "-O2"] {
+        let bin = project.path("arrays").with_extension(std::env::consts::EXE_EXTENSION);
+        let build = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-cache", opt, "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o").arg(&bin).output().unwrap();
+        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+        let result = Command::new(&bin).status().unwrap();
+        assert!(result.success(), "{opt} returned {result}");
+    }
+}
+
+#[test]
+fn bounded_array_impls_apply_only_where_their_bounds_hold() {
+    let project = Project::new("const-impl-bounds");
+    let program = |main: &str| {
+        format!(
+            "trait Marker {{ i64 mark(&self); }}\n\
+             trait HasLength {{ i64 length(&self); }}\n\
+             struct S {{ i64 v; }}\n\
+             impl Marker for S {{ i64 mark(&self) {{ return self.v; }} }}\n\
+             type Number = i32;\n\
+             impl<T{{Marker}}, const i64 N> HasLength for Array<T, N> {{\n\
+                 i64 length(&self) {{ i32 scratch[1 / N]; return N + self[0].mark(); }}\n\
+             }}\n\
+             i64 measure<T{{HasLength}}>(&T v) {{ return v.length(); }}\n\
+             i32 main() {{ {main} }}\n"
+        )
+    };
+    let build = |project: &Project| {
+        let bin = project.path("bounds").with_extension(std::env::consts::EXE_EXTENSION);
+        let output = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-cache", "-I"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o")
+            .arg(&bin)
+            .output()
+            .unwrap();
+        (output, bin)
+    };
+    // An `i32[3]` that never uses the impl does not need `i32{Marker}`,
+    // and an `i32[0]` does not lower the impl's `1 / N`.
+    project.write(
+        "main.ag",
+        &program(
+            "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; i32 empty[0]; \
+             return (i32)measure(&s) + plain[0];",
+        ),
+    );
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(8));
+    // Using it does, also through an alias of `i32`.
+    project.write(
+        "main.ag",
+        &program("Number plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);"),
+    );
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("missing impl for bound 'HasLength'"),
+        "{stderr}"
+    );
+    // An impl that applies reports its body's error.
+    project.write("main.ag", &program("S none[0]; return (i32)measure(&none);"));
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("division or remainder by zero"),
+        "{stderr}"
+    );
+    // A bound reads the specialized array as `Self`.
+    project.write(
+        "main.ag",
+        "trait Pairs<U> { i64 pair(&self); }\n\
+         trait Has { i64 has(&self); }\n\
+         impl Pairs<i32[3]> for i32 { i64 pair(&self) { return 1; } }\n\
+         impl<T{Pairs<Self>}, const i64 N> Has for Array<T, N> { i64 has(&self) { return N; } }\n\
+         i64 measure<T{Has}>(&T v) { return v.has(); }\n\
+         i32 main() { i32 a[3] = { 1, 2, 3 }; return (i32)measure(&a); }\n",
+    );
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
+    // So does a `where` clause, which stage0 reads before the impl owner.
+    let gated = |body: &str| {
+        format!(
+            "trait Gate {{ }}\n\
+             trait Gated {{ i64 size(&self); }}\n\
+             impl Gate for i32[2] {{ }}\n\
+             impl<T, const i64 N> where Self{{Gate}} Gated for Array<T, N> {{ i64 size(&self) {{ return N; }} }}\n\
+             i64 measure<T{{Gated}}>(&T v) {{ return v.size(); }}\n\
+             i32 main() {{ {body} }}\n"
+        )
+    };
+    project.write("main.ag", &gated("i32 a[2] = { 1, 2 }; return (i32)measure(&a);"));
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(2));
+    project.write("main.ag", &gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"));
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success() && stderr.contains("missing impl for bound 'Gated'"), "{stderr}");
+    // An alias names the same type as its target, whichever side of a bound
+    // or impl spells it, and in the bounds the body needs too. A type
+    // parameter hides an alias of its name.
+    for (implemented, bound) in [("i32", "Number"), ("Number", "Number"), ("Number", "i32")] {
+        project.write(
+            "main.ag",
+            &format!(
+                "trait Pairs<U> {{ i64 pair(&self); }}\n\
+                 trait Has {{ i64 has(&self); }}\n\
+                 type Number = i32;\n\
+                 impl Pairs<{implemented}> for i32 {{ i64 pair(&self) {{ return 1; }} }}\n\
+                 struct Needs<T{{Pairs<{bound}>}}, const i64 K> {{ T v[K]; }}\n\
+                 impl<T{{Pairs<{bound}>}}, const i64 N> Has for Array<T, N> {{ i64 has(&self) {{ Needs<T, N>* p; return N; }} }}\n\
+                 i64 measure<T{{Has}}>(&T v) {{ return v.has(); }}\n\
+                 i64 pick<T{{Pairs<Number>}}, Number>(&T v) {{ return 4; }}\n\
+                 i32 main() {{ Number a[3] = {{ 1, 2, 3 }}; return (i32)(measure(&a) + pick<i32, i32>(&a[0])); }}\n"
+            ),
+        );
+        let (output, bin) = build(&project);
+        assert!(output.status.success(), "{implemented}/{bound}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
+    }
+
+    // An inherited default and the bounds the body needs wait on the impl's
+    // own bounds too; an independent use still checks its bounds.
+    let nested = |body: &str| {
+        format!(
+            "trait Gate {{ }}\n\
+             trait Other {{ }}\n\
+             trait Has {{ i64 has(&self); }}\n\
+             struct S {{ i64 v; }}\n\
+             impl Gate for S {{ }}\n\
+             i64 extent<const i64 N>() {{ return N; }}\n\
+             trait Deep {{ i64 deep(&self) {{ return extent<(1 / 0)>(); }} }}\n\
+             impl<T{{Gate}}, const i64 N> Deep for Array<T, N> {{ }}\n\
+             struct Needs<T{{Other}}, const i64 K> {{ T v[K]; }}\n\
+             impl<T{{Gate}}, const i64 N> Has for Array<T, N> {{ i64 has(&self) {{ Needs<T, N>* p; return N; }} }}\n\
+             i32 main() {{ {body} }}\n"
+        )
+    };
+    let fails = |body: &str, expected: &str| {
+        project.write("main.ag", &nested(body));
+        let (output, _) = build(&project);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success() && stderr.contains(expected), "{stderr}");
+    };
+    project.write("main.ag", &nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"));
+    let (output, bin) = build(&project);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
+    fails(
+        "S b[1] = { { .v = 1 } }; return (i32)b.deep();",
+        "division or remainder by zero",
+    );
+    fails(
+        "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
+        "missing impl for bound 'Other'",
+    );
+    // A losing overload that names the same specialization is rolled back
+    // without dropping its bounds.
+    project.write(
+        "main.ag",
+        "trait Gate { }\n\
+         trait Other { }\n\
+         trait Has { i64 has(&self); }\n\
+         struct Needs<T{Other}, const i64 K> { T v; }\n\
+         impl Gate for i32 { }\n\
+         impl<T{Gate}, const i64 N> Has for Array<T, N> { i64 has(&self) { Needs<T, N>* p; return N; } }\n\
+         i32 foo<const i64 N>(Needs<i32, N>* p) { return 3; }\n\
+         i32 foo<const i64 N>(i32 p) { return 5; }\n\
+         i32 inner<const i64 N>() { i32 a = foo<N>(1); Needs<i32, N>* q; return a; }\n\
+         i32 main() { i32 a[2] = { 1, 2 }; return inner<2>() + a[0]; }\n",
+    );
+    let (output, _) = build(&project);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success() && stderr.contains("missing impl for bound 'Other'"),
+        "{stderr}"
+    );
+
+    // Destructors belong to structs and enums; an array impl of Drop would
+    // make every primitive look owned. A generic array impl is rejected
+    // once, not for each array type.
+    for (owner, item) in [
+        ("Array<P, 2>", "impl Drop for P[2] { void drop(&mut self) { } }"),
+        ("Array<T, N>", "impl<T, const i64 N> Drop for Array<T, N> { void drop(&mut self) { } }"),
+        ("T", "impl<T> Drop for T { void drop(&mut self) { } }"),
+        ("Foo", "trait Foo { }\nimpl Drop for Foo { void drop(&mut self) { } }"),
+    ] {
+        project.write(
+            "main.ag",
+            &format!(
+                "struct P {{ i64 v; }}\n{item}\n\
+                 i32 main() {{ i64 a = 3; i64 b = a; return (i32)(a + b); }}\n"
+            ),
+        );
+        let (output, _) = build(&project);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected = format!("Drop can only be implemented for a struct or enum, not '{owner}'");
+        assert!(
+            !output.status.success()
+                && stderr.matches(&expected).count() == 1
+                && !stderr.contains("use of moved value"),
+            "{item}: {stderr}"
+        );
+    }
+}
+
+#[test]
 fn reused_build_replays_warnings_and_matches_fresh_output() {
     let project = Project::new("replay");
     let first = project.cached(&[]);

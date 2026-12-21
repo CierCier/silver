@@ -287,6 +287,11 @@ pub struct Generics {
 pub enum GenericParam {
     Type(TypeParam),
     Lifetime(LifetimeParam),
+    /// `const Type name`: binds one typed compile-time value.
+    Const {
+        name: Identifier,
+        ty: Type,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -375,6 +380,10 @@ pub enum TypeKind {
     Optional(Box<Type>),
     Function(FunctionType),
     Tuple(Vec<Type>),
+    /// A value in a generic argument slot (`Block<f64, N * 2>`) or a symbolic
+    /// array bound (`T[N]` is `Array<T, Value(N)>`). Only unambiguous value
+    /// syntax lands here; a bare name stays `Named` until resolution.
+    Value(Box<Expression>),
 }
 
 impl TypeKind {
@@ -542,7 +551,7 @@ pub fn apply_generic_defaults(
                     visit(item, defaults)?;
                 }
             }
-            TypeKind::Primitive(_) => {}
+            TypeKind::Primitive(_) | TypeKind::Value(_) => {}
         }
         Ok(())
     }

@@ -108,6 +108,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         }
         match ty.kind.as_ref() {
+            ast::TypeKind::Value(_) => Err(CodegenError::with_span(
+                crate::diagnostics::messages::const_generics::TYPE, ty.span,
+            )),
             ast::TypeKind::Primitive(primitive) => {
                 let basic = match primitive {
                     ast::PrimitiveType::I8 | ast::PrimitiveType::U8 => {

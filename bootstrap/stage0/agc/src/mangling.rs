@@ -30,6 +30,13 @@ pub fn signature_hash(key: &str) -> String {
 /// Sanitize a canonical type key into a mangled-name-safe token:
 /// non-alphanumeric characters collapse to a single underscore, and
 /// `*`/`&` become `ptr_`/`ref_`.
+/// Owner token for methods on a fixed array type. Sanitizing alone maps
+/// `i32[2]` and `i32*[2]` to one name, so the canonical key's hash keeps
+/// distinct array types apart.
+pub fn array_owner(key: &str) -> String {
+    format!("{}_{}", sanitize(key), signature_hash(key))
+}
+
 pub fn sanitize_type_key(value: &str) -> String {
     sanitize(&value.replace('*', "ptr_").replace('&', "ref_"))
 }

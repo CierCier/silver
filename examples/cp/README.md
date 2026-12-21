@@ -6,19 +6,6 @@ a stdin scanner, generic algorithms, and collections.
 Compile any example with `cargo run -p agc -- <file> -O2 -o <binary>` and
 pipe the sample input. All examples read from stdin and write to stdout.
 
-## A + B
-
-```bash
-cargo run -p agc -- examples/cp/a_plus_b.ag -O2 -o /tmp/a_plus_b
-printf '2 40\n' | /tmp/a_plus_b
-```
-
-Expected output:
-
-```
-42
-```
-
 ## Sort N numbers
 
 ```bash

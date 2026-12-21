@@ -608,7 +608,7 @@ impl Facts {
                             .iter()
                             .filter_map(|param| match param {
                                 ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                                ast::GenericParam::Lifetime(_) => None,
+                                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                             })
                             .collect()
                     })
@@ -660,7 +660,7 @@ impl Facts {
                             .iter()
                             .filter_map(|param| match param {
                                 ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                                ast::GenericParam::Lifetime(_) => None,
+                                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
                             })
                             .collect()
                     })

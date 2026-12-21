@@ -40,6 +40,10 @@ pub struct PRT_Parser {
     /// in another file.
     declared_type_names: HashSet<String>,
     known_ident_names: HashSet<String>,
+    /// The latest type-syntax error found by an `Option`-returning type
+    /// parse, such as an empty generic argument slot. A failed parse reports
+    /// it instead of the caller's generic "expected type" error.
+    type_error: std::cell::RefCell<Option<ParseError>>,
 }
 
 enum ParsedExternDeclaration {
@@ -66,6 +70,7 @@ impl PRT_Parser {
             known_type_names: HashSet::default(),
             declared_type_names: HashSet::default(),
             known_ident_names: HashSet::default(),
+            type_error: std::cell::RefCell::new(None),
         };
         parser.install_bootstrap_grammar();
         parser
@@ -463,15 +468,23 @@ impl PRT_Parser {
             return true;
         }
 
-        if matches!(
-            tokens.get(index + 1).map(|next| &next.kind),
-            Some(Token::Less)
-        ) && let Some((_, after_type)) = self.parse_type_prefix(tokens, index, tokens.len())
+        // `Name<...> ident` and `Name[N] ident`: an expression statement never
+        // puts an identifier right after `>`. After an index it can, as the
+        // right operand of `a[i] * f()`, so a declarator must end there.
+        let opener = tokens.get(index + 1).map(|next| &next.kind);
+        if matches!(opener, Some(Token::Less | Token::LeftBracket))
+            && let Some((_, after_type)) = self.parse_type_prefix(tokens, index, tokens.len())
         {
-            return matches!(
-                tokens.get(after_type).map(|next| &next.kind),
-                Some(Token::Identifier(_))
-            );
+            let declarator_ends = matches!(opener, Some(Token::Less))
+                || matches!(
+                    tokens.get(after_type + 1).map(|next| &next.kind),
+                    Some(Token::Assign | Token::Semicolon | Token::Comma | Token::LeftBracket)
+                );
+            return declarator_ends
+                && matches!(
+                    tokens.get(after_type).map(|next| &next.kind),
+                    Some(Token::Identifier(_))
+                );
         }
 
         if let Some(Token::Identifier(_)) = tokens.get(index + 1).map(|next| &next.kind) {
@@ -744,11 +757,16 @@ impl PRT_Parser {
         let mut angle = 0usize;
         let mut in_where = false;
         let mut expecting_set = false;
+        // A grouped comparison or shift, as in `<const i32[(8 >> 1)] A>`,
+        // neither opens nor closes a generic list.
+        let mut group = 0usize;
         let mut idx = start;
         while idx < end {
             match &tokens[idx].kind {
-                Token::Less => angle += 1,
-                Token::Greater => angle = angle.saturating_sub(1),
+                Token::LeftParen | Token::LeftBracket => group += 1,
+                Token::RightParen | Token::RightBracket => group = group.saturating_sub(1),
+                Token::Less if group == 0 => angle += 1,
+                Token::Greater if group == 0 => angle = angle.saturating_sub(1),
                 // A clause follows a header part (`)`, `>` or a type name)
                 // and starts with the bounded type. `struct where {` and
                 // `macro <T> where() {` declare an item named `where`.
@@ -1145,23 +1163,24 @@ impl PRT_Parser {
             if !path.is_empty() {
                 let mut generics = None;
                 if cursor < end && matches!(tokens[cursor].kind, Token::Less) {
-                    let close =
-                        self.find_matching_token(tokens, cursor, end, Token::Less, Token::Greater)?;
-                    let mut args = Vec::new();
-                    let mut arg_cursor = cursor + 1;
-                    while arg_cursor < close {
-                        let (arg, next_arg) = self.parse_type_prefix(tokens, arg_cursor, close)?;
-                        args.push(arg);
-                        arg_cursor = next_arg;
-                        if arg_cursor < close {
-                            if !matches!(tokens[arg_cursor].kind, Token::Comma) {
-                                return None;
-                            }
-                            arg_cursor += 1;
+                    let parse_type = |tokens: &[LexToken], start: usize, end: usize| {
+                        self.parse_type_prefix(tokens, start, end)
+                    };
+                    match expr_parser::parse_generic_args(tokens, cursor, end, &parse_type) {
+                        Ok((args, next)) => {
+                            generics = Some(args);
+                            cursor = next;
                         }
+                        Err(expr_parser::GenericArgsError::EmptySlot(span)) => {
+                            self.record_type_error(ParseError::InvalidSyntax {
+                                message: "expected a generic argument; empty slots are not allowed"
+                                    .to_string(),
+                                span,
+                            });
+                            return None;
+                        }
+                        Err(expr_parser::GenericArgsError::NotArguments) => return None,
                     }
-                    generics = Some(args);
-                    cursor = close + 1;
                 }
 
                 let kind = ast::TypeKind::Named(ast::NamedType { path, generics });
@@ -1227,19 +1246,31 @@ impl PRT_Parser {
             }
         }
 
+        // `*` and `[N]` suffixes apply in source order: `T[3]*` points to an
+        // array, `T*[3]` is an array of pointers.
         let mut current_is_const = is_const;
-        while cursor < end && matches!(tokens[cursor].kind, Token::Star) {
-            let is_mutable = !current_is_const;
-            ty = ast::Type {
-                kind: Box::new(ast::TypeKind::Pointer(ast::PointerType {
-                    is_mutable,
-                    is_volatile: type_volatile,
-                    inner: Box::new(ty),
-                })),
-                span: tokens[start].span.extend_to(&tokens[cursor].span),
-            };
-            current_is_const = false;
-            cursor += 1;
+        while cursor < end {
+            match tokens[cursor].kind {
+                Token::Star => {
+                    ty = ast::Type {
+                        kind: Box::new(ast::TypeKind::Pointer(ast::PointerType {
+                            is_mutable: !current_is_const,
+                            is_volatile: type_volatile,
+                            inner: Box::new(ty),
+                        })),
+                        span: tokens[start].span.extend_to(&tokens[cursor].span),
+                    };
+                    current_is_const = false;
+                    cursor += 1;
+                }
+                Token::LeftBracket => {
+                    let (bounds, next) =
+                        expr_parser::parse_array_bounds(tokens, cursor, end).ok()?;
+                    ty = expr_parser::wrap_array_dims(ty, bounds);
+                    cursor = next;
+                }
+                _ => break,
+            }
         }
 
         // `volatile` in type position only makes sense on a pointer pointee
@@ -1267,8 +1298,26 @@ impl PRT_Parser {
         if !Self::token_matches(&open, &tokens[start].kind) {
             return None;
         }
+        // A grouped comparison or shift inside a generic list, as in
+        // `<const i32[(8 >> 1)] A>`, does not open or close the list.
+        let angles = matches!(open, Token::Less);
+        let mut group = 0usize;
         let mut depth = 0usize;
         for (idx, token) in tokens.iter().enumerate().take(end).skip(start) {
+            if angles {
+                match token.kind {
+                    Token::LeftParen | Token::LeftBracket | Token::LeftBrace => {
+                        group += 1;
+                        continue;
+                    }
+                    Token::RightParen | Token::RightBracket | Token::RightBrace => {
+                        group = group.checked_sub(1)?;
+                        continue;
+                    }
+                    _ if group > 0 => continue,
+                    _ => {}
+                }
+            }
             if Self::token_matches(&open, &token.kind) {
                 depth += 1;
             } else if Self::token_matches(&close, &token.kind) {
@@ -1474,41 +1523,17 @@ impl PRT_Parser {
             let mut declarator_end = name_token.span.end;
             cursor += 1;
 
-            // Parse array size suffixes [N][M]... for fixed-size array fields
-            // (C FFI compatible, row-major: [N][M] = N rows of M elements —
-            // the first suffix is the outermost dimension).
-            let mut sizes = Vec::new();
-            while cursor < end && matches!(tokens[cursor].kind, Token::LeftBracket) {
-                cursor += 1;
-                let Token::IntLiteral(size_val) = &tokens[cursor].kind else {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected integer literal for array size".to_string(),
-                        span: tokens[cursor].span,
-                    });
-                };
-                let size = *size_val as i64;
-                cursor += 1;
-                if cursor >= end || !matches!(tokens[cursor].kind, Token::RightBracket) {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected ']' after array size".to_string(),
-                        span: tokens[cursor.min(end - 1)].span,
-                    });
-                }
-                cursor += 1;
+            // Array suffixes `[N][M]` after the name (row-major; the first
+            // suffix is the outermost dimension).
+            let (bounds, after_bounds) = expr_parser::parse_array_bounds(tokens, cursor, end)
+                .map_err(|span| ParseError::InvalidSyntax {
+                    message: "expected array size expression".to_string(),
+                    span,
+                })?;
+            if after_bounds > cursor {
+                cursor = after_bounds;
                 declarator_end = tokens[cursor - 1].span.end;
-                sizes.push(size);
-            }
-            // The first suffix is the outermost dimension (C semantics):
-            // build from the innermost suffix outwards.
-            for &size in sizes.iter().rev() {
-                decl_ty = ast::Type {
-                    kind: Box::new(ast::TypeKind::Array(Box::new(ast::ArrayType {
-                        element_type: Box::new(decl_ty),
-                        size,
-                        span: base_type.span.extend_to(&tokens[cursor - 1].span),
-                    }))),
-                    span: base_type.span.extend_to(&tokens[cursor - 1].span),
-                };
+                decl_ty = expr_parser::wrap_array_dims(decl_ty, bounds);
             }
 
             let tags = if allow_tags {
@@ -2947,52 +2972,23 @@ impl PRT_Parser {
         // items). Nested suffixes nest the array types ([N][M] = N rows of
         // M elements, row-major).
         if after_type + 2 < decl_end && matches!(tokens[after_type + 1].kind, Token::LeftBracket) {
-            let mut bracket_cursor = after_type + 1;
-            let mut sizes = Vec::new();
-            loop {
-                bracket_cursor += 1;
-                let size_token = &tokens[bracket_cursor];
-                let size = match &size_token.kind {
-                    Token::IntLiteral(val) => *val,
-                    _ => {
-                        return Err(ParseError::InvalidSyntax {
-                            message: "expected integer array size".to_string(),
-                            span: size_token.span,
-                        });
-                    }
-                };
-                let close_bracket = bracket_cursor + 1;
-                if close_bracket >= decl_end
-                    || !matches!(tokens[close_bracket].kind, Token::RightBracket)
-                {
-                    return Err(ParseError::InvalidSyntax {
-                        message: "expected `]` after array size".to_string(),
-                        span: tokens[bracket_cursor + 1].span,
-                    });
-                }
-                sizes.push(size as i64);
-                bracket_cursor = close_bracket + 1;
-                if bracket_cursor >= decl_end
-                    || !matches!(tokens[bracket_cursor].kind, Token::LeftBracket)
-                {
-                    break;
-                }
-            }
-            // The first suffix is the outermost dimension (C semantics):
-            // build from the innermost suffix outwards.
-            for size in sizes.into_iter().rev() {
-                var_type = ast::Type {
-                    kind: Box::new(ast::TypeKind::Array(Box::new(ast::ArrayType {
-                        element_type: Box::new(var_type),
-                        size,
-                        span: tokens[start]
-                            .span
-                            .extend_to(&tokens[bracket_cursor - 1].span),
-                    }))),
-                    span: tokens[start]
-                        .span
-                        .extend_to(&tokens[bracket_cursor - 1].span),
-                };
+            let (bounds, bracket_cursor) =
+                expr_parser::parse_array_bounds(tokens, after_type + 1, decl_end).map_err(
+                    |span| ParseError::InvalidSyntax {
+                        message: "expected array size expression".to_string(),
+                        span,
+                    },
+                )?;
+            var_type = expr_parser::wrap_array_dims(var_type, bounds);
+            // Concrete dimensions of a global span its qualifiers too.
+            let full = tokens[start]
+                .span
+                .extend_to(&tokens[bracket_cursor - 1].span);
+            let mut dim = &mut var_type;
+            while let ast::TypeKind::Array(array) = dim.kind.as_mut() {
+                dim.span = full;
+                array.span = full;
+                dim = &mut array.element_type;
             }
             if bracket_cursor < decl_end && matches!(tokens[bracket_cursor].kind, Token::Assign) {
                 initializer =
@@ -3590,6 +3586,34 @@ impl PRT_Parser {
                 continue;
             }
 
+            if matches!(name_token.kind, Token::Const) {
+                let (param, next) = self.parse_const_generic_param(tokens, cursor + 1, close)?;
+                if params.iter().any(|param| {
+                    matches!(
+                        param,
+                        ast::GenericParam::Type(type_param) if type_param.default.is_some()
+                    )
+                }) {
+                    return Err(ParseError::InvalidSyntax {
+                        message: "generic parameters with defaults must be trailing".to_string(),
+                        span: name_token.span,
+                    });
+                }
+                params.push(param);
+                cursor = next;
+                if cursor < close {
+                    if !matches!(tokens[cursor].kind, Token::Comma) {
+                        return Err(ParseError::InvalidSyntax {
+                            message: "expected ',' or '>' after const generic parameter"
+                                .to_string(),
+                            span: tokens[cursor].span,
+                        });
+                    }
+                    cursor += 1;
+                }
+                continue;
+            }
+
             let name: &str = match &name_token.kind {
                 Token::Identifier(n) => n.as_str(),
                 Token::SelfType => "Self",
@@ -3728,6 +3752,44 @@ impl PRT_Parser {
             }),
             close + 1,
         ))
+    }
+
+    /// Parse `Type name` after `const` in a generic parameter list ending at
+    /// `close`. Const parameters take no default.
+    fn parse_const_generic_param(
+        &self,
+        tokens: &[LexToken],
+        start: usize,
+        close: usize,
+    ) -> Result<(ast::GenericParam, usize), ParseError> {
+        let at = |index: usize| tokens[index.min(close)].span;
+        let (ty, cursor) = self
+            .parse_type_prefix(tokens, start, close)
+            .ok_or_else(|| ParseError::InvalidSyntax {
+                message: "expected type after 'const' in generic parameter".to_string(),
+                span: at(start),
+            })?;
+        let Some(Token::Identifier(name)) = tokens
+            .get(cursor)
+            .filter(|_| cursor < close)
+            .map(|t| &t.kind)
+        else {
+            return Err(ParseError::InvalidSyntax {
+                message: "expected const generic parameter name".to_string(),
+                span: at(cursor),
+            });
+        };
+        if cursor + 1 < close && matches!(tokens[cursor + 1].kind, Token::Assign) {
+            return Err(ParseError::InvalidSyntax {
+                message: "const generic parameters cannot have defaults".to_string(),
+                span: tokens[cursor + 1].span,
+            });
+        }
+        let name = ast::Identifier {
+            name: name.clone(),
+            span: tokens[cursor].span,
+        };
+        Ok((ast::GenericParam::Const { name, ty }, cursor + 1))
     }
 
     fn parse_where_clause_prefix(
@@ -5049,7 +5111,12 @@ impl PRT_Parser {
         // names — generic parameters shadow global types inside the impl.
         let mut implicit_type_params = Vec::new();
         if !generics.as_ref().is_some_and(|generics| {
-            generics.params.iter().any(|param| matches!(param, ast::GenericParam::Type(_)))
+            generics.params.iter().any(|param| {
+                matches!(
+                    param,
+                    ast::GenericParam::Type(_) | ast::GenericParam::Const { .. }
+                )
+            })
         }) {
             Self::collect_file_local_type_params(
                 &self_type,
@@ -6035,6 +6102,16 @@ impl PRT_Parser {
     }
 
     pub fn parse_program(&mut self, tokens: &[LexToken]) -> Result<ast::Program, ParseError> {
+        self.type_error.replace(None);
+        self.parse_program_items(tokens)
+            .map_err(|error| self.type_error.take().unwrap_or(error))
+    }
+
+    fn record_type_error(&self, error: ParseError) {
+        self.type_error.replace(Some(error));
+    }
+
+    fn parse_program_items(&mut self, tokens: &[LexToken]) -> Result<ast::Program, ParseError> {
         self.seed_known_types_from_tokens(tokens);
         let span = tokens.last().map(|token| token.span).unwrap_or_default();
         let source = self
@@ -6047,6 +6124,8 @@ impl PRT_Parser {
         let mut items = Vec::new();
 
         while !Self::at_eof(tokens, position) {
+            // A lookahead error from an item that parsed belongs to no failure.
+            self.type_error.replace(None);
             let (attributes, item_start) =
                 self.parse_attributes_prefix(tokens, position, tokens.len())?;
             let (visibility, item_start) =

@@ -88,6 +88,7 @@ struct Binding {
 
 struct Linter<'a> {
     config: &'a WarningConfig,
+    const_reads: Option<&'a rustc_hash::FxHashSet<(u32,usize)>>,
     warnings: Vec<LintWarning>,
     scopes: Vec<Vec<Binding>>,
 }
@@ -96,6 +97,7 @@ impl<'a> Linter<'a> {
     fn new(config: &'a WarningConfig) -> Self {
         Self {
             config,
+            const_reads: None,
             warnings: Vec::new(),
             scopes: Vec::new(),
         }
@@ -151,7 +153,7 @@ impl<'a> Linter<'a> {
                 name: name.to_string(),
                 span,
                 is_param,
-                used: false,
+                used: self.const_reads.is_some_and(|reads| reads.contains(&(span.file,span.start))),
             });
         }
     }
@@ -493,6 +495,13 @@ fn statement_terminates(stmt: &ast::Statement) -> bool {
 /// Run all lint warning checks on `program`.
 pub fn lint_program(program: &ast::Program, config: &WarningConfig) -> Vec<LintWarning> {
     let mut linter = Linter::new(config);
+    linter.lint_program(program);
+    linter.warnings
+}
+
+pub(crate) fn lint_with_const_reads(program: &ast::Program, config: &WarningConfig, reads: &rustc_hash::FxHashSet<(u32,usize)>) -> Vec<LintWarning> {
+    let mut linter = Linter::new(config);
+    linter.const_reads = Some(reads);
     linter.lint_program(program);
     linter.warnings
 }

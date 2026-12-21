@@ -12,6 +12,8 @@ use crate::types::{Type, TypeContext, TypeLayout, parse_struct_attributes, struc
 // methods as `fn(params) -> ret`. v15 marks trait aliases. v16 records a
 // trait method's own type parameters.
 const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x10";
+// v17 appends dependent declarations. Ordinary stage0 modules retain v16.
+const CONST_MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x11";
 
 #[derive(Debug, Clone)]
 pub struct ModuleArtifact {
@@ -28,6 +30,7 @@ pub struct ModuleArtifact {
     pub native_libs: Vec<String>,
     pub native_lib_paths: Vec<String>,
     pub generic_templates: Vec<String>,
+    pub const_templates: Vec<String>,
     pub artifact_path: Option<PathBuf>,
 }
 
@@ -263,13 +266,14 @@ impl ModuleArtifact {
             native_libs,
             native_lib_paths: Vec::new(),
             generic_templates,
+            const_templates: Vec::new(),
             artifact_path: None,
         }
     }
 
     pub fn to_bytes(&self) -> Result<Vec<u8>, String> {
         let mut out = Vec::new();
-        out.extend_from_slice(MODULE_MAGIC);
+        out.extend_from_slice(if self.const_templates.is_empty() { MODULE_MAGIC } else { CONST_MODULE_MAGIC });
         write_string(&mut out, &self.module_name)?;
         write_string(&mut out, &self.module_path)?;
         write_string(&mut out, &self.source_path)?;
@@ -362,12 +366,18 @@ impl ModuleArtifact {
         for template in &self.generic_templates {
             write_string(&mut out, template)?;
         }
+        if !self.const_templates.is_empty() {
+            write_len(&mut out, self.const_templates.len())?;
+            for template in &self.const_templates {
+                write_string(&mut out, template)?;
+            }
+        }
         Ok(out)
     }
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, String> {
         let mut cursor = 0;
         let magic = read_exact(bytes, &mut cursor, MODULE_MAGIC.len())?;
-        if magic != MODULE_MAGIC {
+        if magic != MODULE_MAGIC && magic != CONST_MODULE_MAGIC {
             return Err("invalid module interface header".to_string());
         }
         let module_name = read_string(bytes, &mut cursor)?;
@@ -554,6 +564,12 @@ impl ModuleArtifact {
             }
             templates
         };
+        let mut const_templates = Vec::new();
+        if magic == CONST_MODULE_MAGIC {
+            for _ in 0..read_len(bytes, &mut cursor)? {
+                const_templates.push(read_string(bytes, &mut cursor)?);
+            }
+        }
         if cursor != bytes.len() {
             return Err("trailing bytes in module interface".to_string());
         }
@@ -571,6 +587,7 @@ impl ModuleArtifact {
             native_libs,
             native_lib_paths,
             generic_templates,
+            const_templates,
             artifact_path: None,
         })
     }
@@ -1318,6 +1335,8 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 }
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let self_type_name = self_ty.canonical_key();
+                let symbol_owner = array_symbol_owner(&impl_item.self_type)
+                    .unwrap_or_else(|| self_type_name.clone());
                 for member in &impl_item.items {
                     let ast::ImplItemKind::Function(func) = member else {
                         continue;
@@ -1357,7 +1376,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                     let ret_opt = if ret == "()" { None } else { Some(ret.as_str()) };
                     let link_name = function_link_name(&func.attributes)
                         .map(|s| s.to_string())
-                        .unwrap_or_else(|| crate::mangling::method_symbol(&self_type_name, method_name, &params, ret_opt, func.is_variadic));
+                        .unwrap_or_else(|| crate::mangling::method_symbol(&symbol_owner, method_name, &params, ret_opt, func.is_variadic));
                     // Trait provenance for bound checks downstream: the
                     // owning trait's final segment (mirrors typeck's
                     // collect_trait_impls), or None for inherent methods.
@@ -1714,6 +1733,19 @@ fn read_i128(bytes: &[u8], cursor: &mut usize) -> Result<i128, String> {
 
 use crate::mangling::fnv1a64;
 
+
+/// Codegen names an array owner, also behind a reference or pointer, by the
+/// hashed token of the array itself (see `owner_name_from_type`).
+fn array_symbol_owner(ty: &ast::Type) -> Option<String> {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Array(_) => {
+            Some(crate::mangling::array_owner(&Type::from_ast(ty).canonical_key()))
+        }
+        ast::TypeKind::Reference(reference) => array_symbol_owner(&reference.inner),
+        ast::TypeKind::Pointer(pointer) => array_symbol_owner(&pointer.inner),
+        _ => None,
+    }
+}
 
 fn is_type_or_named_generic(ty: &ast::Type) -> bool {
     match ty.kind.as_ref() {

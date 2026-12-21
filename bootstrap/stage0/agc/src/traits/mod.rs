@@ -732,7 +732,7 @@ fn copy_rules(
             .flat_map(|generics| &generics.params)
             .filter_map(|param| match param {
                 ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) => None,
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
             })
             .collect()
     };
@@ -945,6 +945,9 @@ fn unify_type(
 
     match (&expected, found) {
         (Type::Unknown, _) => true,
+        (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
+            size == len && unify_type(element, other, subst, impl_generics, impl_subst)
+        }
         (Type::Primitive(_), _) | (Type::Unit, _) => &expected == found,
         (
             Type::Named { path, generics },
