@@ -528,6 +528,18 @@ impl Engine {
             ItemKind::Enum(d) => d.generics.as_ref(),
             ItemKind::Impl(d) => {
                 env.open.extend(d.implicit_type_params.iter().cloned());
+                env.open.extend(d.items.iter().filter_map(|it| match it {
+                    ImplItemKind::AssociatedType(a) => Some(a.name.name.clone()),
+                    _ => None,
+                }));
+                d.generics.as_ref()
+            }
+            // An associated type such as `Output` hides a template of that name.
+            ItemKind::Trait(d) => {
+                env.open.extend(d.items.iter().filter_map(|it| match it {
+                    TraitItemKind::AssociatedType(a) => Some(a.name.name.clone()),
+                    _ => None,
+                }));
                 d.generics.as_ref()
             }
             _ => None,
@@ -650,7 +662,13 @@ impl Engine {
                 for member in &mut d.items {
                     // Default bodies are lowered where impls copy them.
                     if let TraitItemKind::Function(f) = member {
-                        self.signature(&mut f.parameters, &mut f.return_type, &mut env.clone())?;
+                        let mut method = env.clone();
+                        for p in f.generics.iter().flat_map(|g| &g.params) {
+                            if let G::Type(t) = p {
+                                method.open.insert(t.name.name.clone());
+                            }
+                        }
+                        self.signature(&mut f.parameters, &mut f.return_type, &mut method)?;
                     }
                 }
             }

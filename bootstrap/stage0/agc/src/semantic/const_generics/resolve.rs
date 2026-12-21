@@ -334,6 +334,9 @@ impl Engine {
                 t.span = s;
                 return Ok(());
             }
+            if env.open.contains(name) {
+                return Ok(());
+            }
             if env.constants.contains(name) {
                 return fail(s, msg::TYPE);
             }

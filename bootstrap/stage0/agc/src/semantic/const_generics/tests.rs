@@ -547,3 +547,26 @@ void run(){ Block<i32, 3> b; count(&b.data); extent<@size(Array<i32, 4>)>(); }
     assert_eq!(seen, ["&Array<i32, 4>", "&Array<i32, 4>", "Array<i32, 3>"]);
     assert_eq!(function_names(&p, "extent__").len(), 1);
 }
+
+#[test]
+fn trait_associated_types_and_method_params_shadow_const_templates() {
+    lower_source(
+        r#"
+struct Output<T, const i64 D> { T* data; i64 shape[D]; }
+struct Extra<const i64 N> { i64 v[N]; }
+trait SliceLike {
+    type Output;
+    Output slice(&self);
+    Extra map<Extra>(&self, Extra x);
+}
+struct Boxed { i64 v; }
+impl SliceLike for Boxed {
+    type Output = i64;
+    Output slice(&self) { return self.v; }
+    Extra map<Extra>(&self, Extra x) { return x; }
+}
+void use_both(Output<i64, 2> out, Extra<3> e) { }
+"#,
+    )
+    .unwrap();
+}
