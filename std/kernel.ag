@@ -1,0 +1,341 @@
+// std/kernel.ag: data-parallel kernels over tensors of a fixed rank.
+//
+// A `#[kernel]` function runs once per element of its output grid. Stage0
+// turns it into a dispatcher of the same name that takes a `&Device`, a
+// `&Tensor` for each `Input` parameter and a `&mut Tensor` for each `Output`.
+// Stage1 does not support kernels yet.
+//
+// This module never links libc. A GPU backend such as std.kernel.cuda fills
+// in a `Device` callback, the same way std.net.tls registers a transport.
+
+import std.display;
+import std.result;
+import std.mem.alloc;
+import std.mem.memory;
+
+/// Why a kernel launch or backend operation failed.
+enum KernelError {
+    /// The outputs of one launch have different shapes.
+    ShapeMismatch;
+    /// The grid or launch descriptor has a negative or unsupported size.
+    InvalidSize(str);
+    /// The program has no device code, or it was built for a 32-bit host.
+    NoDeviceCode;
+    /// A GPU device was used from a thread other than the one that opened it.
+    WrongThread;
+    /// The device or backend rejected or failed the launch.
+    Device(str);
+}
+
+impl Display for KernelError {
+    void fmt(*self, BufWriter* out) {
+        match *self {
+            ShapeMismatch : out.write_str("kernel output shapes do not match"),
+            InvalidSize(msg) : {
+                out.write_str("invalid kernel size: ");
+                out.write_str(msg);
+            },
+            NoDeviceCode : out.write_str("program has no kernel device code"),
+            WrongThread : out.write_str("kernel device used from another thread"),
+            Device(msg) : {
+                out.write_str("kernel device error: ");
+                out.write_str(msg);
+            },
+        }
+    }
+}
+
+/// One invocation's place in a grid of rank `D`. `position` is the element
+/// this invocation owns and `shape` is the whole grid, in row-major order.
+struct Kernel<const i64 D> {
+    i64[D] position;
+    i64[D] shape;
+}
+
+impl<const i64 D> Kernel<D> {
+    /// The grid that covers `shape`, positioned at its first element. Aborts
+    /// when an axis is negative or the element count overflows `i64`.
+    Kernel<D> grid(i64[D] shape) {
+        kernel_shape_count(shape);
+        Kernel<D> k;
+        for (i64 d = 0; d < D; d += 1) {
+            k.position[d] = 0;
+        }
+        k.shape = shape;
+        return k;
+    }
+
+    /// Number of elements in the grid.
+    i64 count(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// The invocation at row-major `index` of the same grid. Aborts when
+    /// `index` is outside `[0, count)`.
+    Kernel<D> at(&self, i64 index) {
+        if (index < 0 || index >= self.count()) {
+            abort();
+        }
+        Kernel<D> k;
+        k.shape = self.shape;
+        i64 rest = index;
+        for (i64 d = D - 1; d >= 0; d -= 1) {
+            k.position[d] = rest % self.shape[d];
+            rest = rest / self.shape[d];
+        }
+        return k;
+    }
+
+    /// Row-major index of `position` in the grid. Aborts outside the grid.
+    i64 index(&self) {
+        return kernel_offset(self.shape, self.position);
+    }
+}
+
+/// Read-only view of a tensor inside a kernel. Any invocation may read any
+/// element.
+struct Input<T{Copy}, const i64 D> {
+    T* data;
+    i64[D] shape;
+}
+
+impl<T{Copy}, const i64 D> Input<T, D> {
+    /// Number of elements.
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Whether `position` lies inside the shape.
+    bool contains(&self, i64[D] position) {
+        return kernel_in_bounds(self.shape, position);
+    }
+
+    /// The element at `position`. Outside the shape it aborts on the CPU and
+    /// fails the launch on a GPU.
+    T get(&self, i64[D] position) {
+        return self.data[kernel_offset(self.shape, position)];
+    }
+}
+
+/// Writable view of a tensor inside a kernel. Its shape is the grid, and an
+/// invocation reaches only the element at its own position, so no two
+/// invocations write the same element.
+struct Output<T{Copy}, const i64 D> {
+    T* data;
+    i64[D] shape;
+}
+
+impl<T{Copy}, const i64 D> Output<T, D> {
+    /// Number of elements.
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Stores the element that `k` owns. Aborts if `k.position` lies outside
+    /// this view's shape.
+    void set(&mut self, Kernel<D> k, T value) {
+        self.data[kernel_offset(self.shape, k.position)] = value;
+    }
+
+    /// The current value of the element that `k` owns. Aborts if `k.position`
+    /// lies outside this view's shape.
+    T get(&self, Kernel<D> k) {
+        return self.data[kernel_offset(self.shape, k.position)];
+    }
+}
+
+/// Contiguous row-major storage of `T` with rank `D`. `T` must be `Copy`:
+/// the tensor frees its buffer on drop and runs no element destructors.
+struct Tensor<T{Copy}, const i64 D> {
+    T* data;
+    i64[D] shape;
+}
+
+impl<T{Copy}, const i64 D> Tensor<T, D> {
+    /// A zero-filled tensor. Aborts when an axis is negative, the size
+    /// overflows or allocation fails.
+    Tensor<T, D> new(i64[D] shape) {
+        Tensor<T, D> t;
+        t.shape = shape;
+        t.data = alloc_n<T>(kernel_shape_count(shape));
+        return move t;
+    }
+
+    /// Number of elements.
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Whether `position` lies inside the shape.
+    bool contains(&self, i64[D] position) {
+        return kernel_in_bounds(self.shape, position);
+    }
+
+    /// The element at `position`. Aborts outside the shape.
+    T get(&self, i64[D] position) {
+        return self.data[kernel_offset(self.shape, position)];
+    }
+
+    /// Stores `value` at `position`. Aborts outside the shape.
+    void set(&mut self, i64[D] position, T value) {
+        self.data[kernel_offset(self.shape, position)] = value;
+    }
+
+    /// A read-only kernel view of the elements.
+    Input<T, D> input(&self) {
+        Input<T, D> view;
+        view.data = self.data;
+        view.shape = self.shape;
+        return view;
+    }
+
+    /// A writable kernel view of the elements.
+    Output<T, D> output(&mut self) {
+        Output<T, D> view;
+        view.data = self.data;
+        view.shape = self.shape;
+        return view;
+    }
+
+    /// Size of the buffer in bytes.
+    i64 bytes(&self) {
+        return self.len() * @size(T);
+    }
+}
+
+impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
+    void drop(*self) {
+        free((void*)self.data);
+    }
+}
+
+/// Whether `position` lies inside `shape` on every axis.
+bool kernel_in_bounds<const i64 D>(i64[D] shape, i64[D] position) {
+    for (i64 d = 0; d < D; d += 1) {
+        if (position[d] < 0 || position[d] >= shape[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Number of elements in `shape`. Aborts when an axis is negative or the
+/// product overflows `i64`.
+i64 kernel_shape_count<const i64 D>(i64[D] shape) {
+    i64 n = 1;
+    for (i64 d = 0; d < D; d += 1) {
+        i64 axis = shape[d];
+        if (axis < 0 || (axis > 0 && n > 9223372036854775807 / axis)) {
+            abort();
+        }
+        n *= axis;
+    }
+    return n;
+}
+
+/// Row-major offset of `position` in `shape`. Aborts outside the shape.
+i64 kernel_offset<const i64 D>(i64[D] shape, i64[D] position) {
+    i64 offset = 0;
+    for (i64 d = 0; d < D; d += 1) {
+        if (position[d] < 0 || position[d] >= shape[d]) {
+            abort();
+        }
+        offset = offset * shape[d] + position[d];
+    }
+    return offset;
+}
+
+/// Whether two shapes are equal axis by axis.
+bool kernel_shapes_equal<const i64 D>(i64[D] a, i64[D] b) {
+    for (i64 d = 0; d < D; d += 1) {
+        if (a[d] != b[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// One host buffer that a device launch copies to the device before the
+/// launch and, for an output, back afterwards. `slot` is the view's `data`
+/// field inside the argument block; the backend points it at device memory.
+struct KernelBuffer {
+    void** slot;
+    i64 bytes;
+    bool output;
+}
+
+/// Everything a GPU backend needs for one launch. The dispatcher owns every
+/// pointer for the duration of the call.
+struct KernelLaunch {
+    /// PTX text of every kernel entry in this program, NUL-terminated.
+    str module;
+    /// Symbol of the entry to run.
+    str entry;
+    /// Argument block, passed to the entry by value.
+    void* args;
+    /// Bytes in the argument block.
+    i64 args_bytes;
+    /// Number of invocations.
+    i64 count;
+    KernelBuffer* buffers;
+    i64 buffer_count;
+}
+
+/// A GPU backend's launch callback and its context. The backend owns both
+/// and keeps them alive while any `Device` points at them.
+struct KernelBackend {
+    void* ctx;
+    Result<i64, KernelError>(void*, KernelLaunch*) submit;
+}
+
+/// Where kernels run. `Device.cpu()` runs every invocation in order on the
+/// calling thread; any other device sends launches to its backend.
+struct Device {
+    KernelBackend* backend;
+}
+
+impl Device {
+    /// The calling thread, one invocation after another.
+    Device cpu() {
+        Device device;
+        device.backend = (KernelBackend*)0;
+        return device;
+    }
+
+    /// Whether invocations run on the calling thread.
+    bool is_cpu(&self) {
+        return self.backend == (KernelBackend*)0;
+    }
+
+    /// Sends `job` to the backend. Returns the number of invocations. An
+    /// empty grid succeeds without touching the backend. Fails on a CPU
+    /// device or a malformed launch descriptor.
+    Result<i64, KernelError> run(&self, KernelLaunch* job) {
+        if (self.is_cpu()) {
+            return Result.err(KernelError.Device("cpu device has no backend"));
+        }
+        if (job == (KernelLaunch*)0) {
+            return Result.err(KernelError.Device("null kernel launch"));
+        }
+        if (job.count < 0 || job.args_bytes < 0 || job.buffer_count < 0) {
+            return Result.err(KernelError.InvalidSize("negative kernel launch size"));
+        }
+        if (job.buffer_count > 0 && job.buffers == (KernelBuffer*)0) {
+            return Result.err(KernelError.Device("null kernel buffer table"));
+        }
+        if (job.args_bytes > 0 && job.args == (void*)0) {
+            return Result.err(KernelError.Device("null kernel argument block"));
+        }
+        if (job.count == 0) {
+            return Result.ok(0);
+        }
+        if (strlen(job.module) == 0) {
+            return Result.err(KernelError.NoDeviceCode);
+        }
+        if (strlen(job.entry) == 0) {
+            return Result.err(KernelError.Device("empty kernel entry name"));
+        }
+        Result<i64, KernelError>(void*, KernelLaunch*) submit = self.backend.submit;
+        return submit(self.backend.ctx, job);
+    }
+}
