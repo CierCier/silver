@@ -6,6 +6,7 @@ pub mod analyzer;
 pub mod borrow_check;
 pub mod cfg_hook;
 pub mod comptime_cast_hook;
+pub mod const_generics;
 pub mod escape_check;
 pub mod linter;
 pub mod macro_expand;

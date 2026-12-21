@@ -250,6 +250,7 @@ fn is_copy_inner(
 ) -> bool {
     match ty.kind.as_ref() {
         ast::TypeKind::Primitive(p) => is_copy_primitive(p),
+        ast::TypeKind::Value(_) => false,
         ast::TypeKind::Pointer(_) => true,
         ast::TypeKind::Reference(_) => true,
         ast::TypeKind::Array(a) => is_copy_inner(&a.element_type, context, visited),
@@ -310,7 +311,7 @@ fn needs_drop_inner(
     visited: &mut HashSet<String>,
 ) -> bool {
     match ty.kind.as_ref() {
-        ast::TypeKind::Primitive(_) => false,
+        ast::TypeKind::Primitive(_) | ast::TypeKind::Value(_) => false,
         ast::TypeKind::Pointer(_) => false,
         ast::TypeKind::Reference(_) => false,
         ast::TypeKind::Array(a) => needs_drop_inner(&a.element_type, context, visited),

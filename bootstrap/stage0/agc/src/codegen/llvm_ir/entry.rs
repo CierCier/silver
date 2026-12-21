@@ -1343,6 +1343,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.imported_function_links
                             .insert(export.name.clone(), llvm_name.clone());
+                        // Method lookup names an array owner, also behind a
+                        // reference or pointer, by the array's hashed token.
+                        if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && owner.contains("Array<")
+                            && let Ok(owner) = Type::from_canonical_key(owner)
+                            && let array @ Type::Array { .. } = owner.strip_refs()
+                        {
+                            let alias = format!(
+                                "{}::{method}",
+                                crate::mangling::array_owner(&array.canonical_key())
+                            );
+                            self.register_source_function_symbol(&alias, &llvm_name);
+                            self.imported_function_links.insert(alias, llvm_name.clone());
+                        }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {
                             crate::module_artifact::ModuleAbi::C => ast::ExternLinkage::C,
@@ -1701,6 +1715,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Primitive(_)
             | ast::TypeKind::Function(_)
             | ast::TypeKind::Generic(_) => true,
+            ast::TypeKind::Value(_) => false,
             ast::TypeKind::Pointer(_)
             | ast::TypeKind::Reference(_)
             | ast::TypeKind::Slice(_) => true,

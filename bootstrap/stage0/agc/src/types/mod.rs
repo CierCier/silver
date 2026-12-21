@@ -411,6 +411,7 @@ impl Type {
 
     pub fn from_ast(ty: &ast::Type) -> Self {
         match ty.kind.as_ref() {
+            ast::TypeKind::Value(_) => Type::Unknown,
             ast::TypeKind::Primitive(p) => Type::Primitive(p.clone()),
             ast::TypeKind::Named(named) => {
                 let path: Vec<String> = named.path.iter().map(|id| id.name.clone()).collect();

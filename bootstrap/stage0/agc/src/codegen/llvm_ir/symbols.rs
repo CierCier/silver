@@ -598,6 +598,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             ast::ExpressionKind::Index { object, index } => {
                 let obj_ty = self.resolve_argument_type(object)?;
+                // Indexing through a reference indexes its referent: `a[0]`
+                // on `&S[2]` is an `S`, not the array.
+                let obj_ty = match obj_ty.kind.as_ref() {
+                    ast::TypeKind::Reference(reference)
+                        if matches!(
+                            reference.inner.kind.as_ref(),
+                            ast::TypeKind::Array(_)
+                                | ast::TypeKind::Slice(_)
+                                | ast::TypeKind::Tuple(_)
+                                | ast::TypeKind::Named(_)
+                                | ast::TypeKind::Primitive(ast::PrimitiveType::Str)
+                        ) =>
+                    {
+                        (*reference.inner).clone()
+                    }
+                    _ => obj_ty,
+                };
                 match obj_ty.kind.as_ref() {
                     ast::TypeKind::Pointer(ptr) => Some((*ptr.inner).clone()),
                     ast::TypeKind::Reference(reference) => Some((*reference.inner).clone()),
@@ -802,6 +819,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
         match ty.kind.as_ref() {
+            ast::TypeKind::Array(_) => Some(crate::mangling::array_owner(&Type::from_ast(ty).canonical_key())),
             ast::TypeKind::Named(named) => Some(Self::monomorph_owner_name_from_named(named)),
             ast::TypeKind::Reference(reference) => Self::owner_name_from_type(&reference.inner),
             ast::TypeKind::Pointer(pointer) => Self::owner_name_from_type(&pointer.inner),
@@ -812,6 +830,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_candidates_from_type(ty: &ast::Type) -> Vec<String> {
         match ty.kind.as_ref() {
+            ast::TypeKind::Array(_) => Self::owner_name_from_type(ty).into_iter().collect(),
             ast::TypeKind::Named(named) => {
                 let mut out = Vec::new();
                 let monomorph = Self::monomorph_owner_name_from_named(named);

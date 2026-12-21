@@ -5,6 +5,45 @@
 
 use std::fmt::Display;
 
+pub mod const_generics {
+    pub const UNKNOWN: &str = "value is unknown at this use";
+    pub const UNSUPPORTED: &str = "expression cannot be evaluated at compile time";
+    pub const RANGE: &str = "integer overflow during compile-time evaluation";
+    pub const ZERO: &str = "integer division or remainder by zero";
+    pub const CONVERSION: &str = "value does not match the declared const parameter type";
+    pub const CYCLE: &str = "cyclic or excessively nested constant expression";
+    pub const INDEX: &str = "constant index out of bounds";
+    pub const AGGREGATE: &str = "expected a complete constant aggregate";
+    pub const ARG_COUNT: &str = "wrong number of arguments to const generic function";
+    pub const POSITION: &str = "cannot determine this argument's static type for const inference";
+    pub const DUPLICATE: &str = "duplicate generic signature after inference";
+    pub const VALUE: &str = "expected a compile-time value in this generic argument";
+    pub const TYPE: &str = "expected a type in this generic argument";
+    pub const HOLE: &str = "a generic argument may be skipped only on a function parameter";
+    pub const LENGTH: &str = "array length must be a nonnegative integer representable on the target";
+    pub const LAYOUT: &str = "array size exceeds the target layout limit";
+    pub const IMPORT: &str = "invalid const generic declaration in module interface";
+    pub const WRITE: &str = "cannot modify a const generic parameter";
+    pub const OUTER: &str = "a const template argument cannot name an outer type parameter in stage0; give this declaration a const parameter and pass it through";
+    pub fn arity(name: &str, expected: usize, found: usize) -> String {
+        format!("'{name}' expects {expected} generic arguments, found {found}")
+    }
+    pub fn unknown(name: &str) -> String {
+        format!("cannot infer generic argument for '{name}' from the argument types")
+    }
+    pub fn mismatch(name: &str, expected: &str, found: &str) -> String {
+        format!("conflicting generic arguments for '{name}': expected {expected}, found {found}")
+    }
+    pub fn private_dependency(name: &str) -> String {
+        format!(
+            "this public template uses private template '{name}', which a module interface does not carry; make '{name}' public"
+        )
+    }
+    pub fn evaluation(reason: &str) -> String {
+        format!("generic argument must be known at compile time: {reason}")
+    }
+}
+
 pub fn reference_carrier_expected() -> &'static str {
     "internal reference requires a data pointer and initialization-state capability"
 }
@@ -121,6 +160,11 @@ pub fn duplicate_symbol(name: &str) -> String {
 /// `kind` is `struct` or `enum`.
 pub fn type_contains_itself(kind: &str, name: &str) -> String {
     format!("{kind} '{name}' contains itself by value; use a pointer")
+}
+
+/// Ownership tracks destructors by struct or enum name only.
+pub fn drop_needs_named_type(owner: &str) -> String {
+    format!("Drop can only be implemented for a struct or enum, not '{owner}'")
 }
 
 pub fn inherent_drop_not_trait_impl() -> &'static str {

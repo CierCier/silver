@@ -20,8 +20,22 @@ use super::monomorph::{substitute_ast_type, substitute_block_types};
 
 /// Gives every trait impl in `program` the default methods it lacks.
 pub fn materialize_trait_defaults(program: &mut ast::Program) {
+    let targets = (0..program.items.len()).collect::<Vec<_>>();
+    materialize(&mut program.items, &targets, false);
+}
+
+/// Gives the trait impls at `targets`, specialized instances of const
+/// templates, their defaults now that `Self` is concrete. Each copy is an
+/// instance too, so two modules that specialize the same impl do not define
+/// one symbol twice. Returns each changed impl with the index of its first
+/// copy.
+pub fn materialize_instances(items: &mut [ast::Item], targets: &[usize]) -> Vec<(usize, usize)> {
+    materialize(items, targets, true)
+}
+
+fn materialize(items: &mut [ast::Item], targets: &[usize], instance: bool) -> Vec<(usize, usize)> {
     let mut traits: HashMap<String, ast::TraitItem> = HashMap::default();
-    for item in &program.items {
+    for item in items.iter() {
         if let ast::ItemKind::Trait(trait_item) = &item.kind
             && trait_has_defaults(trait_item)
         {
@@ -31,12 +45,12 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
         }
     }
     if traits.is_empty() {
-        return;
+        return Vec::new();
     }
     // (trait name, implementing type, whether that type is over the impl's
     // own parameters) of every trait impl, for `where` bounds.
     let mut implemented: Vec<(String, Type, bool)> = Vec::new();
-    for item in &program.items {
+    for item in items.iter() {
         if let ast::ItemKind::Impl(impl_item) = &item.kind
             && let Some(trait_name) = impl_item
                 .trait_ref
@@ -48,8 +62,9 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
             implemented.push((trait_name.name.clone(), self_type, open));
         }
     }
-    for item in &mut program.items {
-        let ast::ItemKind::Impl(impl_item) = &mut item.kind else {
+    let mut changed = Vec::new();
+    for &index in targets {
+        let ast::ItemKind::Impl(impl_item) = &mut items[index].kind else {
             continue;
         };
         let Some(trait_name) = impl_item
@@ -60,9 +75,14 @@ pub fn materialize_trait_defaults(program: &mut ast::Program) {
             continue;
         };
         if let Some(trait_item) = traits.get(&trait_name.name) {
-            copy_defaults(impl_item, trait_item, &implemented);
+            let start = impl_item.items.len();
+            copy_defaults(impl_item, trait_item, &implemented, instance);
+            if impl_item.items.len() > start {
+                changed.push((index, start));
+            }
         }
     }
+    changed
 }
 
 fn trait_has_defaults(trait_item: &ast::TraitItem) -> bool {
@@ -75,7 +95,17 @@ fn copy_defaults(
     impl_item: &mut ast::ImplItem,
     trait_item: &ast::TraitItem,
     implemented: &[(String, Type, bool)],
+    instance: bool,
 ) {
+    // `Self` of `impl Len for i32[N]` has no resolved type until const
+    // lowering specializes the impl, which then materializes its defaults.
+    if impl_item.generics.as_ref().is_some_and(|g| {
+        g.params
+            .iter()
+            .any(|p| matches!(p, ast::GenericParam::Const { .. }))
+    }) {
+        return;
+    }
     let mut mapping: HashMap<String, Type> = HashMap::default();
     mapping.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
     let params = trait_item.generics.as_ref().map(|generics| {
@@ -84,7 +114,7 @@ fn copy_defaults(
             .iter()
             .filter_map(|param| match param {
                 ast::GenericParam::Type(type_param) => Some(type_param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) => None,
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
             })
             .collect::<Vec<_>>()
     });
@@ -123,9 +153,13 @@ fn copy_defaults(
         }
         copies.push(instantiate(function, body, &impl_item.self_type, &mapping, &impl_params));
     }
-    impl_item
-        .items
-        .extend(copies.into_iter().map(|f| ast::ImplItemKind::Function(Box::new(f))));
+    impl_item.items.extend(copies.into_iter().map(|mut f| {
+        if instance {
+            f.attributes
+                .push(crate::semantic::monomorph::monomorph_instance_attr());
+        }
+        ast::ImplItemKind::Function(Box::new(f))
+    }));
 }
 
 /// The type parameters an impl declares, explicitly or implicitly.

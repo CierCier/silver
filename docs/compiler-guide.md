@@ -266,7 +266,13 @@ flowchart TD
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
-  - **Precompiled Module Imports**: Reads compiled `.agm` binary artifacts. Stage0 writes and reads version 16 (header `AGM\x00\x00\x10`), which records trait supertraits, type parameters (the trait's and each method's) and whether a trait is an alias; stage1 reads version 12 (`AGM\x00\x00\x0C`). Each compiler rejects any other version. These exports are cached as type signatures in `module_imports` and not merged directly into the AST items.
+  - **Precompiled modules** use the [AGM format](agm-format.md). Stage0 reads v16 and v17. Modules exporting const generic declarations use the v17 template section. Stage1 reads v12.
+
+After imports, configuration and macro expansion, [stage0 const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
+binds each dependent declaration to a concrete set of types and values.
+It normalizes fixed arrays to `Type::Array` and queues concrete declarations
+for ordinary symbol registration, type checking, bound validation and
+ownership analysis. The existing monomorphizer handles type-only templates.
 
 #### 4. Symbol Table Init (`symbol_table.rs`)
 - Registers top-level functions, structs, globals, and traits.
@@ -462,7 +468,9 @@ the impl's own type parameters always does, any other type needs an impl of
 the bound. Stage0 copies defaults the same way
 ([`trait_defaults.rs`](../bootstrap/stage0/agc/src/semantic/trait_defaults.rs)),
 right after cfg folding; it sees impls only in source-inlined modules, which is
-why `std/ops.ag` is not cached.
+why `std/ops.ag` is not cached. An impl over const parameters gets its
+defaults later, once const generic resolution has specialized it; those
+copies are lowered too and marked as instances.
 
 A bound that fixes an associated type (`Other: Iterator<Item = T>`) also
 infers a method type parameter the arguments leave open: once `Other` is

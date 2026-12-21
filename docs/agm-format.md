@@ -1,10 +1,14 @@
 # AGM module artifact format
 
-Both compilers read and publish **v12 only**. This version requires the internal borrow-state reference ABI. Rebuild older modules and their compiled objects before importing them. The metadata record layout is unchanged from v11; the new header prevents linking objects whose references use the old thin internal ABI. Extern-C references retain their thin-pointer ABI.
+Stage1 reads and writes **v12**. Stage0 reads **v16 and v17**. It writes
+v16 for ordinary modules and v17 for modules exporting const generic
+templates. Rebuild modules and their compiled objects with the consuming
+compiler. The headers prevent an older reader from silently skipping
+dependent declarations.
 
 All integers are little-endian. Strings are `u32 byte_length` followed by exactly that many UTF-8 bytes (no terminator). Optional strings are a one-byte tag (`0` absent, `1` present) followed by a string for tag `1`. Counts are `u32`. Boolean fields occupy one byte.
 
-The current v12 file is laid out as:
+### Stage1 v12
 
 1. Six bytes `41 47 4d 00 00 0c` (`AGM\0\0\x0c`).
 2. Module name, module path, source path strings.
@@ -15,14 +19,28 @@ The current v12 file is laid out as:
 7. Export count, then each export in deterministic `(kind byte, name, signature)` ascending order: kind byte (`1` function, `2` struct, `3` enum, `4` trait, `5` constant, `6` global, `7` type alias), name and signature strings, type-parameter count and strings, optional link-name, optional ABI byte (`1` C, `2` Silver, `3` system, `4` Rust, `5` cdecl, `6` stdcall, `7` fastcall), variadic boolean, optional canonical type key, fields (count then name/type-key strings and tag maps), optional layout (size and alignment optional `u64`s, then packed boolean), optional enum backing type, variants (name, signed 128-bit little-endian value, payload type strings, payload fields), trait items (name/signature pairs), optional constant value, mutable boolean, and optional implementation-trait string.
 8. Native-library count and strings; native-library-path count and strings; generic-template count and strings.
 
+### Stage0 v16 and v17
+
+The [stage0 reader and writer](../bootstrap/stage0/agc/src/module_artifact.rs)
+use the same outer record order with version byte `10` or `11` in hex.
+Each trait item also carries a count and strings for its type parameters.
+The trait item list is followed by the supertrait count and records
+(name, counted generic arguments and counted associated type bindings),
+then a trait alias boolean. The export ends with a thread safety boolean.
+
 Stage0 stores source declarations in the template section for generic items and
 all trait implementations. Complete implementation declarations preserve trait
 arguments, owner parameters, and bounds, including implementations with no methods.
 Bound checking uses these templates rather than inferring an implementation from
 the optional trait name on a method export.
 
-Versions through v11 are rejected, including their historical trailer variants.
-Stage0 cache keys include `borrow-state-abi2` and the identity of the `agc`
+Version 17 appends a count followed by source strings for const generic
+templates. Each declaration retains its parameter kinds, declared types,
+dependent expressions and body. A consumer reparses these declarations
+before specialization. The [cache test](../bootstrap/stage0/agc/tests/build_cache.rs)
+builds a consumer after removing the module source.
+
+Stage0 cache keys include `internal-call-abi5` and the identity of the `agc`
 executable; native object cache keys use
 `silver-stage1-native-object-v4-borrow-state-abi1`. Neither compiler may reuse an
 object compiled with the earlier internal reference ABI.
