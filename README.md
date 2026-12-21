@@ -201,7 +201,7 @@ What this means in practice:
 | | Stage0 (Rust) | Stage1 (Silver) |
 |---|---|---|
 | Role | Bootstraps stage1; full command set | Self-hosting compiler, language server |
-| Native targets | x86_64 and aarch64 Linux | x86_64 Linux |
+| Native targets | x86_64 and aarch64 Linux | x86_64 and aarch64 Linux |
 | WebAssembly | `wasm32-wasip1` | No |
 | Debugging aids | DWARF, allocation leak tracking | `-g` is accepted but no DWARF is generated yet |
 
