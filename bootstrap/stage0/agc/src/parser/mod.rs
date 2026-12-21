@@ -1,4 +1,6 @@
 pub mod ast;
+#[cfg(test)]
+mod const_generics_tests;
 pub mod error;
 pub mod expr_parser;
 pub mod import_hook;

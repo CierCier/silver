@@ -127,6 +127,7 @@ fn mentions_type_parameter(ty: &ast::Type, declared: &HashSet<String>) -> bool {
     use ast::TypeKind as K;
     match ty.kind.as_ref() {
         K::Primitive(_) => false,
+        K::Value(_) => true,
         K::Named(named) => {
             let short_param = named.path.len() == 1
                 && named.generics.is_none()

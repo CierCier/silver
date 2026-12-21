@@ -339,13 +339,14 @@ them. Stage1 infers unsafety; stage0 does not.
 
 ### Arrays, tuples, and slices
 
-Fixed-size array declarations put `[N]` after the variable name. Array literals
-use braces.
+Both compilers accept fixed-size arrays with `[N]` after the variable name.
+Stage0 also accepts [array types and computed bounds](#const-generics-stage0).
+Array literals use braces.
 
 ```silver
 i32 fixed_arr[10];      // 10-element array of i32
 u8 buf[512];            // local array
-DnsCacheEntry cache[64]; // global array (size must be an integer literal)
+DnsCacheEntry cache[64]; // global array
 i32 values[3] = { 1, 2, 3 };
 ```
 
@@ -363,8 +364,8 @@ The standard library also exposes the named `Slice<T>` type in
 `value[2:]`. Slicing arrays, vectors, strings, and slices produces a borrowed
 slice view. A tuple whose elements all have one type slices like an array.
 
-Arrays and such tuples have no methods of their own. A method call on one
-uses its `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
+Stage0 checks for an array impl first. Other method calls on arrays and
+homogeneous tuples use a `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
 `for x in a` work, and the array stays unchanged. These need
 `import std.slice;`, which declares `Slice<T>`. Iterating it by value
 needs a `Copy` element type, like any `Slice<T>`. A tuple with different
@@ -409,6 +410,41 @@ Vec<i32> numbers;
 HashMap<str, f64> scores;
 Optional<str> name;
 ```
+
+#### Const generics (stage0)
+
+A parameter declared as `const i64 N` binds a value of its declared type
+when the compiler specializes a declaration. Each generic slot takes a type or a value as
+specified by that parameter. Stage0 accepts a value when it can determine
+it at the point of use, including through local assignments and arithmetic.
+
+```silver
+i64 extent<const i64 N>() {
+	return N;
+}
+
+i64 count<T, const i64 N>(&T[N] _values) {
+	return N;
+}
+
+i32 main() {
+	i32 n = 3;
+	Array<i32, n> a = { 1, 2, 3 };
+	n *= 2;
+	return count(&a) == 3 && extent<n>() == 6 ? 0 : 1;
+}
+```
+
+`T[N]`, `Array<T, N>` and the declaration `T a[N]` use the same fixed array
+type. The first dimension of `T[H][W]` is outermost. Different lengths
+identify distinct types. In function parameters, `&Array<f64>` and
+`&Array<f64, _>` infer the length independently at each occurrence.
+Repeat a named `N` to require equal lengths. A runtime slice length cannot
+bind a const parameter.
+
+See the [stage0 specification](docs/const-generics.md) for value identity,
+inference, supported expressions and current limitations. Stage1 and the
+Silver language server do not support const generic declarations.
 
 ### Tuples
 

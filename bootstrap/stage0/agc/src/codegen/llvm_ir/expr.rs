@@ -3166,6 +3166,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         target: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         match (expr.kind.as_ref(), target) {
+            (ast::ExpressionKind::Identifier(id), Some(t))
+                if matches!(*t.kind, ast::TypeKind::Array(_))
+                && let Some((ptr, actual)) = self.lookup_storage(&id.name)
+                && Type::from_ast(&actual) == Type::from_ast(t) =>
+            {
+                let llvm_ty = self.lower_basic_type(t)?;
+                if self.lvalue_is_volatile(expr) {
+                    self.emit_volatile_load(llvm_ty, ptr, &id.name)
+                } else {
+                    self.load_value(llvm_ty, ptr, &id.name)
+                        .map_err(|e| CodegenError::with_span(e.to_string(), expr.span))
+                }
+            }
             (ast::ExpressionKind::Initializer { items }, Some(target)) => {
                 self.emit_typed_initializer_value(items, target, &expr.span)
             }

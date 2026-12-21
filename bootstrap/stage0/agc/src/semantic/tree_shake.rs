@@ -683,6 +683,7 @@ impl NameCollector {
 
     pub fn walk_type(&mut self, ty: &Type) {
         match ty.kind.as_ref() {
+            TypeKind::Value(expr) => self.walk_expr(expr),
             TypeKind::Named(n) => {
                 for id in &n.path {
                     self.names.insert(id.name.clone());

@@ -25,10 +25,10 @@ Silver executable. The compiler's existing native-library propagation and
 The C header is at [`include/silver_ffi.h`](include/silver_ffi.h). Programs
 written in C may include it directly. The Silver declarations, small RAII
 wrappers, and the native-ergonomic layer are in
-[`../../std/ffi.ag`](../../std/ffi.ag) (re-exporting
+[`../../../std/ffi.ag`](../../../std/ffi.ag) (re-exporting
 [`../../../std/ffi/rust_abi.ag`](../../../std/ffi/rust_abi.ag) and
 [`../../../std/ffi/rust.ag`](../../../std/ffi/rust.ag)), and the development-tool
-example is [`../../examples/rust_ffi_tool.ag`](../../examples/rust_ffi_tool.ag).
+example is [`../../../examples/rust_ffi_tool.ag`](../../../examples/rust_ffi_tool.ag).
 
 ## Native Silver layer
 

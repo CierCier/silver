@@ -1343,9 +1343,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.imported_function_links
                             .insert(export.name.clone(), llvm_name.clone());
-                        // Method lookup names a pointer or reference owner
-                        // (`impl S*`) by its target, as for a local impl.
+                        // Method lookup names an array owner, also behind a
+                        // reference or pointer, by the array's hashed token.
                         if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && owner.contains("Array<")
+                            && let Ok(owner) = Type::from_canonical_key(owner)
+                            && let array @ Type::Array { .. } = owner.strip_refs()
+                        {
+                            let alias = format!(
+                                "{}::{method}",
+                                crate::mangling::array_owner(&array.canonical_key())
+                            );
+                            self.register_source_function_symbol(&alias, &llvm_name);
+                            self.imported_function_links.insert(alias, llvm_name.clone());
+                        } else if let Some((owner, method)) = export.name.rsplit_once("::")
                             && let Ok(owner_ty @ (Type::Pointer { .. } | Type::Reference { .. })) =
                                 Type::from_canonical_key(owner)
                             && let Some(target) = Self::owner_name_from_type(&owner_ty.to_ast())
@@ -1714,6 +1725,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Primitive(_)
             | ast::TypeKind::Function(_)
             | ast::TypeKind::Generic(_) => true,
+            ast::TypeKind::Value(_) => false,
             ast::TypeKind::Pointer(_)
             | ast::TypeKind::Reference(_)
             | ast::TypeKind::Slice(_) => true,

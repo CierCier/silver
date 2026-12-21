@@ -2159,6 +2159,22 @@ pub fn run(cli: Cli) {
                         .retain(|item| !crate::attributes::is_test_function(&item.attributes));
                 }
 
+                let pointer_size = if crate::codegen::abi::target_is_wasm(plan.target.as_deref()) { 4 } else { 8 };
+                let const_generics = semantic::const_generics::lower(
+                    &mut ast, &imported_modules, pointer_size, input_file, &cfg_set,
+                ).unwrap_or_else(|error| {
+                    eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
+                    std::process::exit(2);
+                });
+                // A module carries its public templates; one that needs a
+                // private template would fail in every importer.
+                if matches!(plan.emit, EmitKind::Module) && !const_generics.private_uses.is_empty() {
+                    for error in &const_generics.private_uses {
+                        eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
+                    }
+                    std::process::exit(2);
+                }
+
                 profiler::begin_phase("symbol_table");
                 let mut symbol_table = CompilerSymbolTable::new();
                 symbol_table.touch_phase(CompilerPhase::Parse, "parse complete");
@@ -2189,9 +2205,12 @@ pub fn run(cli: Cli) {
                     &imported_modules,
                 );
                 let mut checker = TypeChecker::new().with_imported_modules(&imported_modules);
+                checker.const_obligations = const_generics.obligations;
+                checker.const_conditions = const_generics.conditions;
                 checker.target_triple = plan.target.clone().unwrap_or_default();
                 let (type_errors, mut monomorphs) =
                     checker.check_program_with_table(&ast, &mut symbol_table);
+                checker.drop_inapplicable_impls(&mut ast);
                 checker.lower_lambdas(&mut ast);
                 // Populate ForIn iterator_type from typeck-resolved types
                 let resolved_iter_types = checker.take_resolved_iter_types();
@@ -2368,7 +2387,9 @@ pub fn run(cli: Cli) {
                     std::process::exit(2);
                 }
 
-                let warnings = crate::semantic::linter::lint_program(&ast, &plan.warning_config);
+                let warnings = crate::semantic::linter::lint_with_const_reads(
+                    &ast, &plan.warning_config, &const_generics.reads,
+                );
                 let mut had_warning_error = false;
                 for w in &warnings {
                     let severity = if plan.warning_config.warnings_as_errors {
@@ -2506,7 +2527,7 @@ pub fn run(cli: Cli) {
                             .unwrap_or("<unknown>")
                             .to_string()
                     });
-                    let artifact = ModuleArtifact::from_program(
+                    let mut artifact = ModuleArtifact::from_program(
                         module_name_from_path(input),
                         module_path_from_source_path(&plan, input),
                         input.display().to_string(),
@@ -2521,6 +2542,7 @@ pub fn run(cli: Cli) {
                         transitive_module_deps,
                         native_libs.clone(),
                     );
+                    artifact.const_templates = const_generics.templates;
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {

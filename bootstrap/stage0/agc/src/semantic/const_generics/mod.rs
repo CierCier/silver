@@ -1,0 +1,861 @@
+//! Resolve typed value arguments before ordinary symbol registration. Each
+//! concrete declaration goes through the same checker and ownership passes
+//! as a non-generic declaration. Type-only templates stay in monomorph.rs.
+mod eval;
+mod flow;
+mod private;
+mod resolve;
+#[cfg(test)]
+mod tests;
+
+use super::typeck::TypeError;
+use crate::diagnostics::messages::{self, const_generics as msg};
+use crate::lexer::Span;
+use crate::module_artifact::ModuleArtifact;
+use crate::parser::ast::{self, *};
+use crate::types::{Type as Resolved, TypeContext};
+use ast::{ExpressionKind as E, GenericParam as G, PrimitiveType as P, TypeKind as K};
+use eval::Value;
+use rustc_hash::{FxHashMap as Map, FxHashSet as Set};
+
+type Result<T> = std::result::Result<T, TypeError>;
+fn error(span: Span, message: impl Into<String>) -> TypeError {
+    TypeError {
+        span,
+        message: message.into(),
+    }
+}
+fn fail<T>(span: Span, message: impl Into<String>) -> Result<T> {
+    Err(error(span, message))
+}
+fn key(t: &Type) -> String {
+    Resolved::from_ast(t).canonical_key()
+}
+fn ty(kind: K, span: Span) -> Type {
+    Type {
+        kind: Box::new(kind),
+        span,
+    }
+}
+fn primitive(p: P, s: Span) -> Type {
+    ty(K::Primitive(p), s)
+}
+fn expr(kind: E, span: Span) -> Expression {
+    Expression {
+        kind: Box::new(kind),
+        span,
+        ty: Default::default(),
+    }
+}
+fn named(name: &str, span: Span) -> Type {
+    ty(
+        K::Named(NamedType {
+            path: vec![Identifier {
+                name: name.into(),
+                span,
+            }],
+            generics: None,
+        }),
+        span,
+    )
+}
+fn bare(t: &Type) -> Option<&str> {
+    match t.kind.as_ref() {
+        K::Named(n) if n.path.len() == 1 && n.generics.is_none() => Some(&n.path[0].name),
+        _ => None,
+    }
+}
+fn params(g: &Option<Generics>) -> Vec<G> {
+    g.iter()
+        .flat_map(|g| g.params.iter())
+        .filter(|p| !matches!(p, G::Lifetime(_)))
+        .cloned()
+        .collect()
+}
+fn has_const(g: &Option<Generics>) -> bool {
+    g.as_ref()
+        .is_some_and(|g| g.params.iter().any(|p| matches!(p, G::Const { .. })))
+}
+
+#[derive(Default, Clone)]
+struct Env {
+    types: Map<String, Type>,
+    values: Map<String, Value>,
+    locals: Map<String, Option<Type>>,
+    declarations: Map<String, Span>,
+    constants: Set<String>,
+    escaped: Set<String>,
+    /// Type parameters of an ordinary generic declaration. Stage0 lowers
+    /// const arguments before type-only monomorphization binds them.
+    open: Set<String>,
+    diverges: bool,
+    expansion: u32,
+}
+
+#[derive(Clone)]
+enum Arg {
+    Type(Type),
+    Value(Value),
+}
+impl Arg {
+    fn key(&self) -> String {
+        match self {
+            Self::Type(t) => format!("T{}", key(t)),
+            Self::Value(v) => format!("V{}", v.key()),
+        }
+    }
+    fn display(&self) -> String {
+        match self {
+            Self::Value(v) if v.as_int().is_some() => v.as_int().unwrap().to_string(),
+            _ => self.key(),
+        }
+    }
+}
+#[derive(Clone)]
+struct Application {
+    name: String,
+    args: Vec<Arg>,
+}
+struct Template {
+    item: Item,
+    explicit: usize,
+}
+
+#[derive(Default)]
+pub struct Lowered {
+    pub templates: Vec<String>,
+    /// Published templates that name a private template. A module build
+    /// reports them; a program that is not published ignores them.
+    pub private_uses: Vec<TypeError>,
+    pub(crate) obligations: Vec<Obligation>,
+    pub(crate) conditions: Vec<Condition>,
+    pub(crate) reads: Set<(u32, usize)>,
+}
+
+#[derive(Clone)]
+pub(crate) struct Obligation {
+    pub generics: Generics,
+    pub mapping: Map<String, Resolved>,
+    pub span: Span,
+}
+
+/// The bounds a specialized impl keeps: it applies to `owner` only where
+/// they hold. The obligation's span is that of the impl's self type.
+pub(crate) struct Condition {
+    pub owner: Resolved,
+    pub obligation: Obligation,
+    /// Why lowering the impl's body failed; the impl is then left out of
+    /// the program. Reported only if the impl applies.
+    pub error: Option<TypeError>,
+    /// Bounds that lowering the impl's body required, as of a struct the body
+    /// names. They hold only where the impl applies.
+    pub obligations: Vec<Obligation>,
+}
+
+enum Added {
+    Application(String),
+    Symbol(String),
+    Read((u32, usize)),
+    /// An unconditioned use made this application's bounds unconditional.
+    Unconditioned(String, Obligation),
+}
+
+struct Engine {
+    context: TypeContext,
+    max_size: usize,
+    globals: Map<String, GlobalVariableItem>,
+    /// Completed values of immutable globals, so shared initializers are
+    /// evaluated once per lowering run.
+    global_values: std::cell::RefCell<Map<String, Value>>,
+    pure: Map<String, Option<FunctionItem>>,
+    function_types: Map<String, Option<Type>>,
+    returns: Map<String, Option<Type>>,
+    /// Type aliases, so a ternary compares an alias with its target.
+    aliases: Map<String, Type>,
+    /// Set while a conditioned impl is lowered: what it requires holds only
+    /// where the impl applies.
+    conditioned: bool,
+    /// Bounds of applications first made by a conditioned impl. A later use
+    /// outside it records them again.
+    conditional_bounds: Map<String, Obligation>,
+    fields: Map<String, Vec<Field>>,
+    enums: Map<String, EnumItem>,
+    shapes: Map<String, Vec<G>>,
+    data: Map<String, Item>,
+    functions: Map<String, Vec<Template>>,
+    /// Names of functions that need no specialization, so a call that no
+    /// template accepts is left to ordinary overload resolution.
+    ordinary_functions: Set<String>,
+    type_names: Set<String>,
+    methods: Map<(String, String), Vec<Item>>,
+    implementations: Vec<Item>,
+    applications: Map<String, Application>,
+    emitted: Set<String>,
+    /// Insertions since lowering began, so a rejected overload candidate can
+    /// undo its own without copying the state it extends.
+    added: Vec<Added>,
+    pending: Vec<(Item, Env)>,
+    /// Depth of struct instances whose fields are being resolved.
+    nested_fields: usize,
+    /// Writes in the lambda bodies being analyzed, each with the declaration
+    /// its name resolved to, so a lambda's own locals are not captures.
+    captured_writes: Option<Vec<(String, Option<Span>)>>,
+    generation: u32,
+    lowered: Lowered,
+    array_signatures: Set<(String, Vec<String>)>,
+}
+
+impl Engine {
+    fn new(pointer_size: usize) -> Self {
+        let s = Span::default();
+        let array = vec![
+            G::Type(TypeParam {
+                name: Identifier {
+                    name: "T".into(),
+                    span: s,
+                },
+                bounds: vec![],
+                default: None,
+                span: s,
+            }),
+            G::Const {
+                name: Identifier {
+                    name: "N".into(),
+                    span: s,
+                },
+                ty: primitive(P::I64, s),
+            },
+        ];
+        Self {
+            context: TypeContext::new(pointer_size),
+            max_size: if pointer_size == 4 {
+                i32::MAX as usize
+            } else {
+                i64::MAX as usize
+            },
+            globals: Map::default(),
+            global_values: Default::default(),
+            pure: Map::default(),
+            function_types: Map::default(),
+            returns: Map::default(),
+            aliases: Map::default(),
+            conditioned: false,
+            conditional_bounds: Map::default(),
+            fields: Map::default(),
+            enums: Map::default(),
+            shapes: Map::from_iter([("Array".into(), array)]),
+            data: Map::default(),
+            functions: Map::default(),
+            ordinary_functions: Set::default(),
+            type_names: Set::default(),
+            methods: Map::default(),
+            implementations: vec![],
+            applications: Map::default(),
+            emitted: Set::default(),
+            added: vec![],
+            pending: vec![],
+            nested_fields: 0,
+            captured_writes: None,
+            generation: 0,
+            lowered: Lowered::default(),
+            array_signatures: Set::default(),
+        }
+    }
+    /// Lowers `item`. An impl whose bounds fail is never instantiated, so
+    /// what lowering its body requires or reports waits on its condition:
+    /// false means the body failed and is left out of the program.
+    fn lower_conditioned(&mut self, item: &mut Item, env: Env) -> Result<bool> {
+        let Some(index) = self.condition_of(item) else {
+            self.lower_item(item, env)?;
+            return Ok(true);
+        };
+        let mark = self.mark();
+        let start = self.lowered.obligations.len();
+        let outer = std::mem::replace(&mut self.conditioned, true);
+        let lowered = self.lower_item(item, env);
+        self.conditioned = outer;
+        if let Err(error) = lowered {
+            self.rollback(mark);
+            let condition = &mut self.lowered.conditions[index];
+            condition.error.get_or_insert(error);
+            return Ok(false);
+        }
+        let nested = self.lowered.obligations.split_off(start);
+        self.lowered.conditions[index].obligations.extend(nested);
+        Ok(true)
+    }
+    fn require_bounds(&mut self, generics: &Option<Generics>, env: &Env, span: Span) {
+        if let Some(obligation) = self.bound_obligation(generics, env, span) {
+            self.lowered.obligations.push(obligation);
+        }
+    }
+    /// The condition of a specialized impl, if its bounds made it conditional.
+    fn condition_of(&self, item: &Item) -> Option<usize> {
+        let ItemKind::Impl(d) = &item.kind else {
+            return None;
+        };
+        let owner = Resolved::from_ast(&d.self_type);
+        self.lowered.conditions.iter().position(|condition| {
+            condition.obligation.span == d.self_type.span && condition.owner == owner
+        })
+    }
+    /// The bounds of `generics` under the types `env` binds, if it has any.
+    fn bound_obligation(
+        &mut self,
+        generics: &Option<Generics>,
+        env: &Env,
+        span: Span,
+    ) -> Option<Obligation> {
+        let g = generics.as_ref()?;
+        if g.where_clause.is_none()
+            && !g
+                .params
+                .iter()
+                .any(|p| matches!(p, G::Type(t) if !t.bounds.is_empty()))
+        {
+            return None;
+        }
+        // The mapping carries only types, so `Accepts<i32[N]>` and
+        // `where i32[N]{Gate}` need their values resolved here.
+        let mut g = g.clone();
+        let mut types = vec![];
+        for p in &mut g.params {
+            if let G::Type(t) = p {
+                for b in &mut t.bounds {
+                    types.extend(b.trait_ref.generics.iter_mut().flatten());
+                }
+            }
+        }
+        for w in g.where_clause.iter_mut().flat_map(|w| &mut w.predicates) {
+            if let WherePredicate::Type {
+                bounded_type,
+                bounds,
+            } = w
+            {
+                types.push(bounded_type);
+                for b in bounds {
+                    types.extend(b.trait_ref.generics.iter_mut().flatten());
+                }
+            }
+        }
+        for t in types {
+            let mut resolved = t.clone();
+            if self.resolve(&mut resolved, env).is_ok() {
+                *t = resolved;
+            }
+        }
+        Some(Obligation {
+            generics: g,
+            mapping: env
+                .types
+                .iter()
+                .map(|(n, t)| (n.clone(), Resolved::from_ast(t)))
+                .collect(),
+            span,
+        })
+    }
+
+    fn layout(&self, t: &Type) -> Option<usize> {
+        if let K::Array(a) = t.kind.as_ref() {
+            self.layout(&a.element_type)?
+                .checked_mul(usize::try_from(a.size).ok()?)
+        } else {
+            self.context.layout_of(&Resolved::from_ast(t)).size
+        }
+    }
+    fn register_shapes(&mut self, items: &[Item]) {
+        for item in items {
+            match &item.kind {
+                ItemKind::Struct(d) => {
+                    self.shapes.insert(d.name.name.clone(), params(&d.generics));
+                    self.fields.insert(d.name.name.clone(), d.fields.clone());
+                }
+                ItemKind::Enum(d) => {
+                    self.shapes.insert(d.name.name.clone(), params(&d.generics));
+                    self.enums.insert(d.name.name.clone(), d.clone());
+                }
+                ItemKind::GlobalVariable(g) => {
+                    self.globals.insert(g.name.name.clone(), g.clone());
+                }
+                ItemKind::TypeAlias(a) => {
+                    self.aliases.insert(a.name.name.clone(), a.type_def.clone());
+                }
+                ItemKind::Function(f) if !has_const(&f.generics) => {
+                    if f.generics.is_none() && !f.is_variadic {
+                        self.function_types
+                            .entry(f.name.name.clone())
+                            .and_modify(|t| *t = None)
+                            .or_insert_with(|| {
+                                Some(ty(
+                                    K::Function(FunctionType {
+                                        parameters: f
+                                            .parameters
+                                            .iter()
+                                            .map(|p| p.param_type.clone())
+                                            .collect(),
+                                        return_type: Box::new(
+                                            f.return_type
+                                                .clone()
+                                                .unwrap_or_else(|| primitive(P::Void, f.name.span)),
+                                        ),
+                                    }),
+                                    f.name.span,
+                                ))
+                            });
+                    }
+                    self.returns
+                        .entry(f.name.name.clone())
+                        .and_modify(|v| *v = None)
+                        .or_insert_with(|| f.return_type.clone());
+                    self.pure
+                        .entry(f.name.name.clone())
+                        .and_modify(|v| *v = None)
+                        .or_insert_with(|| {
+                            (f.generics.is_none()
+                                && f.body.statements.iter().all(|s| {
+                                    matches!(
+                                        s.kind,
+                                        StatementKind::Let(_) | StatementKind::Return(_)
+                                    )
+                                }))
+                            .then(|| f.clone())
+                        });
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn register(&mut self, mut item: Item, ordinary: &mut Vec<Item>) -> Result<bool> {
+        // Specialization removes the template before the analyzer's
+        // duplicate check can see it.
+        let declared = match &item.kind {
+            ItemKind::Struct(d) => Some((&d.name, has_const(&d.generics))),
+            ItemKind::Enum(d) => Some((&d.name, has_const(&d.generics))),
+            _ => None,
+        };
+        if let Some((name, template)) = declared
+            && !self.type_names.insert(name.name.clone())
+            && (template || self.data.contains_key(&name.name))
+        {
+            return fail(name.span, messages::duplicate_symbol(&name.name));
+        }
+        let mut has_methods = false;
+        if let ItemKind::Impl(d) = &mut item.kind
+            && d.trait_ref.is_none()
+        {
+            // Only a method's own placeholders require call-site inference.
+            // Impl parameters are bound by the receiver when the type is used.
+            let members = std::mem::take(&mut d.items);
+            let header = d.clone();
+            for mut member in members {
+                if let ImplItemKind::Function(f) = &mut member {
+                    let original = params(&f.generics).len();
+                    self.expand_parameters(&mut f.parameters, &mut f.generics)?;
+                    if has_const(&f.generics) || original != params(&f.generics).len() {
+                        let index = (resolve::owner(&d.self_type), f.name.name.clone());
+                        self.methods.entry(index).or_default().push(Item {
+                            span: item.span,
+                            visibility: item.visibility.clone(),
+                            attributes: item.attributes.clone(),
+                            kind: ItemKind::Impl(ImplItem {
+                                items: vec![member],
+                                ..header.clone()
+                            }),
+                        });
+                        has_methods = true;
+                        continue;
+                    }
+                }
+                d.items.push(member);
+            }
+            if has_methods && d.items.is_empty() {
+                return Ok(true);
+            }
+        }
+        match &mut item.kind {
+            ItemKind::Struct(d) if has_const(&d.generics) => {
+                self.data.insert(d.name.name.clone(), item);
+            }
+            ItemKind::Enum(d) if has_const(&d.generics) => {
+                self.data.insert(d.name.name.clone(), item);
+            }
+            ItemKind::Impl(d)
+                if has_const(&d.generics)
+                    || (d.generics.is_some() && self.application_pattern(&d.self_type)) =>
+            {
+                // Checked once here rather than in every array type it would
+                // specialize for.
+                if d.trait_ref.as_ref().and_then(|t| t.path.last()).is_some_and(|t| t.name == "Drop")
+                    && resolve::owner(&d.self_type) == "Array"
+                {
+                    return fail(
+                        d.self_type.span,
+                        messages::drop_needs_named_type(&Resolved::from_ast(&d.self_type).to_string()),
+                    );
+                }
+                self.implementations.push(item);
+            }
+            ItemKind::Function(f) => {
+                let explicit = params(&f.generics).len();
+                self.expand_parameters(&mut f.parameters, &mut f.generics)?;
+                if !has_const(&f.generics) && explicit == params(&f.generics).len() {
+                    self.ordinary_functions.insert(f.name.name.clone());
+                    ordinary.push(item);
+                    return Ok(false);
+                }
+                let name = f.name.name.clone();
+                let cases = self.functions.entry(name).or_default();
+                if cases.iter().any(|prev| match &prev.item.kind {
+                    ItemKind::Function(old) => resolve::signature(old) == resolve::signature(f),
+                    _ => false,
+                }) {
+                    return fail(f.name.span, msg::DUPLICATE);
+                }
+                cases.push(Template { item, explicit });
+            }
+            _ => {
+                ordinary.push(item);
+                return Ok(has_methods);
+            }
+        }
+        Ok(true)
+    }
+    fn lower_item(&mut self, item: &mut Item, mut env: Env) -> Result<()> {
+        let generics = match &item.kind {
+            ItemKind::Function(f) => f.generics.as_ref(),
+            ItemKind::Struct(d) => d.generics.as_ref(),
+            ItemKind::Enum(d) => d.generics.as_ref(),
+            ItemKind::Impl(d) => {
+                env.open.extend(d.implicit_type_params.iter().cloned());
+                d.generics.as_ref()
+            }
+            _ => None,
+        };
+        for p in generics.iter().flat_map(|g| &g.params) {
+            if let G::Type(t) = p {
+                env.open.insert(t.name.name.clone());
+            }
+        }
+        match &mut item.kind {
+            ItemKind::Function(f) => {
+                self.signature(&mut f.parameters, &mut f.return_type, &mut env)?;
+                if f.parameters.iter().any(|p| {
+                    matches!(
+                        Resolved::from_ast(&p.param_type).strip_refs(),
+                        Resolved::Array { .. }
+                    )
+                }) && !self
+                    .array_signatures
+                    .insert((f.name.name.clone(), resolve::signature(f)))
+                {
+                    return fail(f.name.span, msg::DUPLICATE);
+                }
+                self.body(&mut f.body, &mut env)?;
+            }
+            ItemKind::GlobalVariable(g) => {
+                self.resolve(&mut g.var_type, &env)?;
+                if let Some(x) = &mut g.initializer {
+                    self.expression(x, &mut env)?;
+                }
+                self.global_values.borrow_mut().remove(&g.name.name);
+                self.globals.insert(g.name.name.clone(), g.clone());
+            }
+            ItemKind::Struct(d) => {
+                self.defaults(&mut d.generics, &env)?;
+                for field in &mut d.fields {
+                    self.resolve(&mut field.field_type, &env)?;
+                }
+                self.fields.insert(d.name.name.clone(), d.fields.clone());
+            }
+            ItemKind::Enum(d) => {
+                self.defaults(&mut d.generics, &env)?;
+                for v in &mut d.variants {
+                    match &mut v.data {
+                        EnumVariantData::Unit => {}
+                        EnumVariantData::Tuple(ts) => {
+                            for t in ts {
+                                self.resolve(t, &env)?
+                            }
+                        }
+                        EnumVariantData::Struct(fs) => {
+                            for f in fs {
+                                self.resolve(&mut f.field_type, &env)?
+                            }
+                        }
+                    }
+                }
+                self.enums.insert(d.name.name.clone(), d.clone());
+            }
+            ItemKind::Impl(d) => {
+                self.resolve(&mut d.self_type, &env)?;
+                if let Some(tr) = &mut d.trait_ref {
+                    for arg in tr.generics.iter_mut().flatten() {
+                        self.resolve(arg, &env)?
+                    }
+                    for (_, arg) in &mut tr.assoc_bindings {
+                        self.resolve(arg, &env)?
+                    }
+                }
+                for it in &mut d.items {
+                    let mut method = env.clone();
+                    if let ImplItemKind::Function(f) = it {
+                        for p in f.generics.iter().flat_map(|g| &g.params) {
+                            if let G::Type(t) = p {
+                                method.open.insert(t.name.name.clone());
+                            }
+                        }
+                    }
+                    if !env.constants.is_empty() {
+                        method.types.insert("Self".into(), d.self_type.clone());
+                    }
+                    match it {
+                        ImplItemKind::Function(f) => {
+                            self.signature(&mut f.parameters, &mut f.return_type, &mut method)?;
+                            self.body(&mut f.body, &mut method)?;
+                        }
+                        ImplItemKind::Cast(c) => {
+                            self.resolve(&mut c.target_type, &env)?;
+                            self.signature(&mut c.parameters, &mut None, &mut method)?;
+                            self.block(&mut c.body, &mut method)?;
+                        }
+                        ImplItemKind::AssociatedType(a) => self.resolve(&mut a.type_def, &env)?,
+                    }
+                }
+            }
+            ItemKind::TypeAlias(a) => {
+                self.resolve(&mut a.type_def, &env)?;
+                // Later uses see `Array<T, 3>` as the array type it names.
+                self.aliases.insert(a.name.name.clone(), a.type_def.clone());
+            }
+            ItemKind::ExternFunction(f) => self.signature(
+                &mut f.signature.parameters,
+                &mut f.signature.return_type,
+                &mut env,
+            )?,
+            ItemKind::ExternVariable(v) => self.resolve(&mut v.var_type, &env)?,
+            ItemKind::ExternBlock(b) => {
+                for f in &mut b.functions {
+                    self.signature(
+                        &mut f.signature.parameters,
+                        &mut f.signature.return_type,
+                        &mut env.clone(),
+                    )?
+                }
+                for v in &mut b.variables {
+                    self.resolve(&mut v.var_type, &env)?
+                }
+            }
+            ItemKind::Trait(d) => {
+                for member in &mut d.items {
+                    // Default bodies are lowered where impls copy them.
+                    if let TraitItemKind::Function(f) = member {
+                        self.signature(&mut f.parameters, &mut f.return_type, &mut env.clone())?;
+                    }
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    /// A default such as `T = i32[3]` must name the same type as the
+    /// explicit argument. One that names an earlier parameter keeps it.
+    fn defaults(&mut self, generics: &mut Option<Generics>, env: &Env) -> Result<()> {
+        for p in generics.iter_mut().flat_map(|g| &mut g.params) {
+            if let G::Type(TypeParam {
+                default: Some(t), ..
+            }) = p
+            {
+                self.resolve(t, env)?
+            }
+        }
+        Ok(())
+    }
+    fn signature(
+        &mut self,
+        ps: &mut [Parameter],
+        ret: &mut Option<Type>,
+        env: &mut Env,
+    ) -> Result<()> {
+        for p in ps {
+            self.resolve(&mut p.param_type, env)?;
+            env.locals
+                .insert(p.name.name.clone(), Some(p.param_type.clone()));
+        }
+        if let Some(t) = ret {
+            self.resolve(t, env)?
+        }
+        Ok(())
+    }
+}
+
+/// The name a declaration is registered under.
+fn template_name(item: &Item) -> Option<&Identifier> {
+    match &item.kind {
+        ItemKind::Function(f) => Some(&f.name),
+        ItemKind::Struct(d) => Some(&d.name),
+        ItemKind::Enum(d) => Some(&d.name),
+        _ => None,
+    }
+}
+
+/// Keep template sources for module publication, before specialization discards
+/// the original dependent declarations.
+pub fn lower(
+    program: &mut Program,
+    imports: &[ModuleArtifact],
+    pointer_size: usize,
+    source: u32,
+    cfg: &crate::cfg::CfgSet,
+) -> Result<Lowered> {
+    let mut engine = Engine::new(pointer_size);
+    let mut imported = vec![];
+    for module in imports {
+        for export in &module.exports {
+            if export.kind == crate::module_artifact::ExportKind::TypeAlias
+                && let Some(k) = &export.type_key
+                && let Ok(target) = crate::module_artifact::ast_type_from_canonical_key(k)
+            {
+                engine.aliases.entry(export.name.clone()).or_insert(target);
+            }
+            if let (Some(raw), Some(k)) = (&export.const_value, &export.type_key)
+                && let (Ok(n), Ok(resolved)) =
+                    (raw.parse::<i128>(), Resolved::from_canonical_key(k))
+            {
+                let span = Span::default();
+                let initializer = match resolved {
+                    Resolved::Primitive(P::Bool) => expr(E::Literal(Literal::Bool(n != 0)), span),
+                    Resolved::Primitive(P::Char) => {
+                        let Some(c) = u32::try_from(n).ok().and_then(char::from_u32) else {
+                            continue;
+                        };
+                        expr(E::Literal(Literal::Char(c)), span)
+                    }
+                    _ => eval::integer(n, span),
+                };
+                engine.globals.insert(
+                    export.name.clone(),
+                    GlobalVariableItem {
+                        name: Identifier {
+                            name: export.name.clone(),
+                            span,
+                        },
+                        var_type: resolved.to_ast(),
+                        initializer: Some(initializer),
+                        is_mutable: false,
+                        is_static: true,
+                        is_volatile: false,
+                    },
+                );
+            }
+        }
+        for (i, src) in module.const_templates.iter().enumerate() {
+            let path = format!("{}#const{i}", module.source_path);
+            let file = crate::lexer::register_source(&path, src);
+            let tokens = crate::lexer::lex_with_source(src, file)
+                .map_err(|_| error(program.span, msg::IMPORT))?;
+            let (mut p, errors) =
+                crate::parser::Parser::new_with_source(tokens, path).parse_program();
+            if !errors.is_empty() {
+                return fail(program.span, msg::IMPORT);
+            }
+            // A template travels as source text, so it takes this build's
+            // cfg folding, which the rest of the program already had.
+            crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);
+            imported.extend(p.items);
+        }
+    }
+    engine.register_shapes(&imported);
+    engine.register_shapes(&program.items);
+    let mut ordinary = vec![];
+    let mut private = Set::default();
+    let mut published = vec![];
+    for item in imported
+        .into_iter()
+        .chain(std::mem::take(&mut program.items))
+    {
+        let span = item.span;
+        let public = item.visibility == Visibility::Public;
+        let name = template_name(&item).cloned();
+        let copy = (public && span.file == source).then(|| item.clone());
+        if engine.register(item, &mut ordinary)? && span.file == source {
+            if !public {
+                private.extend(name.map(|n| n.name));
+            } else if let Some(file) = crate::lexer::source_file(source)
+                && let Some(src) = file.text.get(span.start..span.end)
+                && let Some(copy) = copy
+            {
+                engine.lowered.templates.push(src.to_owned());
+                published.push((name.map_or(span, |n| n.span), copy));
+            }
+        }
+    }
+    for (span, item) in published {
+        if let Some(name) = private::private_use(&item, &private) {
+            engine
+                .lowered
+                .private_uses
+                .push(error(span, msg::private_dependency(name)));
+        }
+    }
+    for item in &mut ordinary {
+        engine.lower_item(item, Env::default())?
+    }
+    // Specialized trait impls, which take their defaults once settled.
+    let mut instances = vec![];
+    for _ in 0..super::monomorph::MAX_FIXPOINT_GENERATIONS {
+        if engine.pending.is_empty() {
+            let copied = super::trait_defaults::materialize_instances(
+                &mut ordinary,
+                &std::mem::take(&mut instances),
+            );
+            if copied.is_empty() {
+                program.items = ordinary;
+                return Ok(engine.lowered);
+            }
+            // A copied body may name a const template, so it is lowered too.
+            for (index, start) in copied {
+                let item = &mut ordinary[index];
+                let ItemKind::Impl(d) = &mut item.kind else {
+                    continue;
+                };
+                let mut copies = Item {
+                    kind: ItemKind::Impl(ImplItem {
+                        generics: None,
+                        trait_ref: d.trait_ref.clone(),
+                        self_type: d.self_type.clone(),
+                        items: d.items.split_off(start),
+                        implicit_type_params: vec![],
+                    }),
+                    span: item.span,
+                    visibility: item.visibility.clone(),
+                    attributes: vec![],
+                };
+                // Inherited defaults wait for the impl's bounds as its own
+                // body does.
+                if !engine.lower_conditioned(&mut copies, Env::default())? {
+                    continue;
+                }
+                if let (ItemKind::Impl(d), ItemKind::Impl(c)) =
+                    (&mut ordinary[index].kind, copies.kind)
+                {
+                    d.items.extend(c.items);
+                }
+            }
+            continue;
+        }
+        for (mut item, env) in std::mem::take(&mut engine.pending) {
+            if !engine.lower_conditioned(&mut item, env)? {
+                continue;
+            }
+            if matches!(&item.kind, ItemKind::Impl(d) if d.trait_ref.is_some()) {
+                instances.push(ordinary.len());
+            }
+            ordinary.push(item);
+        }
+    }
+    fail(
+        program.span,
+        messages::generic_requests_did_not_converge(super::monomorph::MAX_FIXPOINT_GENERATIONS),
+    )
+}
