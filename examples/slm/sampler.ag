@@ -1,0 +1,68 @@
+// sampler.ag: autoregressive text generation.
+
+import std.kernel;
+import std.math;
+import std.mem.vec;
+import std.string;
+import model;
+import ops;
+import tokenizer;
+
+/// How many tokens in `row` are likelier than `id`. Ties go to the lower id.
+private i64 rank(&Tensor<f32, 2> probs, i64 row, i64 id) {
+    f32 p = probs.get({ row, id });
+    i64 ahead = 0;
+    for (i64 j = 0; j < probs.dim(1); j += 1) {
+        f32 other = probs.get({ row, j });
+        if (other > p || (other == p && j < id)) { ahead += 1; }
+    }
+    return ahead;
+}
+
+/// Draws a token id from `probs[row]` among its `top_k` likeliest tokens.
+/// `temp <= 0` always picks the likeliest; `top_k <= 0` keeps the whole vocabulary.
+i64 sample_next(&Tensor<f32, 2> probs, i64 row, f32 temp, i64 top_k, u64* rng_state) {
+    i64 vocab = probs.dim(1);
+    bool greedy = temp <= 0.0;
+    i64 keep = greedy ? 1 : (top_k <= 0 ? vocab : top_k);
+    // p^(1/temp) is proportional to softmax(logits / temp).
+    f32 sharpen = greedy ? 1.0 : 1.0 / temp;
+
+    Vec<f32> weights = Vec<f32>.with_capacity(vocab);
+    f32 total = 0.0;
+    i64 best = 0;
+    for (i64 id = 0; id < vocab; id += 1) {
+        i64 r = rank(probs, row, id);
+        if (r == 0) { best = id; }
+        f32 weight = 0.0;
+        if (r < keep) { weight = powf(probs.get({ row, id }), sharpen); }
+        weights.push(weight);
+        total += weight;
+    }
+
+    f32 draw = random_unit(rng_state) * total;
+    for (i64 id = 0; id < vocab; id += 1) {
+        draw -= weights[id];
+        if (draw < 0.0) { return id; }
+    }
+    return best; // rounding can leave a sliver of `draw`
+}
+
+/// Extends a non-empty `prompt` by `max_new_tokens`, one token at a time. The
+/// model sees at most its last `seq_len` tokens. Returns prompt and completion.
+String generate(
+    &Slm model, &Device dev, &Tokenizer tok, str prompt,
+    i64 max_new_tokens, f32 temp, i64 top_k, u64* rng_state
+) {
+    Vec<i64> ids = tok.encode(prompt);
+    for (i64 n = 0; n < max_new_tokens; n += 1) {
+        i64 start = ids.len() > model.cfg.seq_len ? ids.len() - model.cfg.seq_len : 0;
+        i64 len = ids.len() - start;
+        Tensor<i64, 1> window = Tensor<i64, 1>.from_slice({ len }, ids[start:]);
+        Tensor<f32, 2> logits = model.forward_logits(dev, &window);
+        Tensor<f32, 2> probs = Tensor<f32, 2>.zeros(logits.shape());
+        softmax_rows(dev, &logits, &mut probs).unwrap();
+        ids.push(sample_next(&probs, len - 1, temp, top_k, rng_state));
+    }
+    return tok.decode(&ids);
+}
