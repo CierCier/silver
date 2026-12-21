@@ -705,6 +705,11 @@ void sugar_matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> 
 }
 
 #[kernel]
+void sugar_coords(Kernel<2> k, Output<f32, 2> dst) {
+    dst[k] = k.row_f32() * 10.0 + k.col_f32() + k.u() + k.v();
+}
+
+#[kernel]
 void saxpy_1d(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
     y.set(k, a * x.get(k.position) + y.get(k));
 }
@@ -918,6 +923,23 @@ i32 main() {
     if (mc.get({ 0, 0 }) != 19.0 || mc.get({ 1, 1 }) != 50.0) { return 50; }
     mc.fill(7.5);
     if (mc.get({ 0, 1 }) != 7.5 || mc.get({ 1, 0 }) != 7.5) { return 51; }
+
+    // 1c. Zero-cast float/normalized coords, arange/linspace, flat_get/flat_set, Device.kind.
+    Tensor<f32, 1> ar = arange_f32(1.0, 5.0, 1.0);
+    if (ar.len() != 4 || ar.flat_get(0) != 1.0 || ar.flat_get(3) != 4.0) { return 52; }
+    ar.flat_set(2, 9.5);
+    if (ar.get({ 2 }) != 9.5) { return 53; }
+    Tensor<f32, 1> ls = linspace_f32(0.0, 1.0, 5);
+    if (ls.len() != 5 || ls.flat_get(0) != 0.0 || ls.flat_get(2) != 0.5 || ls.flat_get(4) != 1.0) { return 54; }
+    Tensor<f64, 1> ar64 = arange_f64(0.0, 3.0, 1.5);
+    if (ar64.len() != 2 || ar64.flat_get(1) != 1.5) { return 55; }
+    Tensor<f64, 1> ls64 = linspace_f64(2.0, 6.0, 3);
+    if (ls64.len() != 3 || ls64.flat_get(1) != 4.0 || ls64.flat_get(2) != 6.0) { return 56; }
+    Tensor<f32, 2> cf = Tensor<f32, 2>.zeros({ 2, 4 });
+    if (sugar_coords(&serial, &mut cf).is_err()) { return 57; }
+    // At (row=1, col=2) in 2x4: 1*10 + 2 + 2/4 + 1/2 = 13.0
+    if (cf.get({ 1, 2 }) != 13.0) { return 58; }
+    if (strlen(serial.kind()) != 3) { return 59; }
 
     // 2. Rank-generic scale<D> across D=1, D=2 (32x32 parallel 4 threads), D=3.
     Tensor<f32, 1> s1 = Tensor<f32, 1>.new({ 4 });

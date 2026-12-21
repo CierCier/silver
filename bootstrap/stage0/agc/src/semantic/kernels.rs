@@ -910,7 +910,10 @@ impl<'a> BodyCheck<'a> {
                     && id.name == self.grid_param
                 {
                     match method.name.as_str() {
-                        "index" | "count" | "axis" | "row" | "col" | "depth" => {
+                        "index" | "count" | "axis" | "row" | "col" | "depth" | "axis_f32"
+                        | "axis_f64" | "row_f32" | "col_f32" | "depth_f32" | "row_f64"
+                        | "col_f64" | "depth_f64" | "norm_f32" | "norm_f64" | "u" | "v"
+                        | "u_f64" | "v_f64" => {
                             for a in arguments {
                                 self.check_expr(a)?;
                             }

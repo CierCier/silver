@@ -148,6 +148,76 @@ impl<const i64 D> Kernel<D> {
         return self.axis(2);
     }
 
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    f32 axis_f32(&self, i64 d) {
+        return (f32)self.axis(d);
+    }
+
+    f32 row_f32(&self) {
+        return self.axis_f32(0);
+    }
+
+    f32 col_f32(&self) {
+        return self.axis_f32(1);
+    }
+
+    f32 depth_f32(&self) {
+        return self.axis_f32(2);
+    }
+
+    /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    f32 norm_f32(&self, i64 d) {
+        if (d < 0 || d >= D || self.shape[d] <= 0) {
+            abort();
+        }
+        return (f32)self.position[d] / (f32)self.shape[d];
+    }
+
+    /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    f32 u(&self) {
+        return self.norm_f32(D > 1 ? 1 : 0);
+    }
+
+    /// Normalized vertical coordinate.
+    f32 v(&self) {
+        return self.norm_f32(0);
+    }
+
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    f64 axis_f64(&self, i64 d) {
+        return (f64)self.axis(d);
+    }
+
+    f64 row_f64(&self) {
+        return self.axis_f64(0);
+    }
+
+    f64 col_f64(&self) {
+        return self.axis_f64(1);
+    }
+
+    f64 depth_f64(&self) {
+        return self.axis_f64(2);
+    }
+
+    /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    f64 norm_f64(&self, i64 d) {
+        if (d < 0 || d >= D || self.shape[d] <= 0) {
+            abort();
+        }
+        return (f64)self.position[d] / (f64)self.shape[d];
+    }
+
+    /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    f64 u_f64(&self) {
+        return self.norm_f64(D > 1 ? 1 : 0);
+    }
+
+    /// Normalized vertical coordinate.
+    f64 v_f64(&self) {
+        return self.norm_f64(0);
+    }
+
     /// Row-major index of `position` in the grid. Aborts outside the grid.
     i64 index(&self) {
         return kernel_offset(self.shape, self.position);
@@ -677,6 +747,32 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         ptr[off] = value;
     }
 
+    /// Reads a row-major element. Aborts on an invalid index or sync failure.
+    T flat_get(&self, i64 index) {
+        if (index < 0 || index >= self.len()) {
+            abort();
+        }
+        Result<i64, KernelError> r = self.sync();
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        return ptr[index];
+    }
+
+    /// Writes a row-major element. Aborts on an invalid index or sync failure.
+    void flat_set(&mut self, i64 index, T value) {
+        if (index < 0 || index >= self.len()) {
+            abort();
+        }
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        ptr[index] = value;
+    }
+
     /// Overwrites every element without downloading device data.
     void fill(&mut self, T value) {
         i64 count = self.len();
@@ -792,6 +888,105 @@ impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
     void drop(*self) {
         kernel_buf_drop(self.buf);
     }
+}
+
+private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
+    if (!(step > 0.0 || step < 0.0)) {
+        abort();
+    }
+    if ((step > 0.0 && start >= stop) || (step < 0.0 && start <= stop)) {
+        return 0;
+    }
+    f64 span = (stop - start) / step;
+    // Check before converting, since the largest i64 rounds up to 2^63.
+    if (!(span >= 0.0 && span < (f64)9223372036854775807)) {
+        abort();
+    }
+    i64 count = (i64)span;
+    if ((f64)count < span) {
+        count += 1;
+    }
+    return count;
+}
+
+private void* kernel_overwrite_host(KernelBuf* buf) {
+    Result<i64, KernelError> r = kernel_buf_host_write_prep(buf, true);
+    if (r.is_err()) {
+        abort();
+    }
+    return buf.host;
+}
+
+/// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
+/// or NaN step or an unrepresentable length.
+Tensor<f32, 1> arange_f32(f32 start, f32 stop, f32 step) {
+    i64 count = kernel_range_count((f64)start, (f64)stop, (f64)step);
+    if (count == 0) {
+        return Tensor<f32, 1>.zeros({ 0 });
+    }
+    Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
+    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count; i += 1) {
+        ptr[i] = start + (f32)i * step;
+    }
+    return move t;
+}
+
+/// Evenly spaced values including both endpoints. A single value is `start`.
+/// Aborts on a negative count.
+Tensor<f32, 1> linspace_f32(f32 start, f32 stop, i64 count) {
+    if (count < 0) {
+        abort();
+    }
+    if (count == 0) {
+        return Tensor<f32, 1>.zeros({ 0 });
+    }
+    if (count == 1) {
+        return Tensor<f32, 1>.full({ 1 }, start);
+    }
+    Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
+    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count - 1; i += 1) {
+        ptr[i] = start + (stop - start) * ((f32)i / (f32)(count - 1));
+    }
+    ptr[count - 1] = stop;
+    return move t;
+}
+
+/// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
+/// or NaN step or an unrepresentable length.
+Tensor<f64, 1> arange_f64(f64 start, f64 stop, f64 step) {
+    i64 count = kernel_range_count(start, stop, step);
+    if (count == 0) {
+        return Tensor<f64, 1>.zeros({ 0 });
+    }
+    Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
+    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count; i += 1) {
+        ptr[i] = start + (f64)i * step;
+    }
+    return move t;
+}
+
+/// Evenly spaced values including both endpoints. A single value is `start`.
+/// Aborts on a negative count.
+Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
+    if (count < 0) {
+        abort();
+    }
+    if (count == 0) {
+        return Tensor<f64, 1>.zeros({ 0 });
+    }
+    if (count == 1) {
+        return Tensor<f64, 1>.full({ 1 }, start);
+    }
+    Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
+    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count - 1; i += 1) {
+        ptr[i] = start + (stop - start) * ((f64)i / (f64)(count - 1));
+    }
+    ptr[count - 1] = stop;
+    return move t;
 }
 
 /// Whether `position` lies inside `shape` on every axis.
@@ -989,6 +1184,11 @@ impl Device {
     /// Whether invocations run on the CPU rather than a GPU backend.
     bool is_cpu(&self) {
         return self.backend == (KernelBackend*)0;
+    }
+
+    /// Execution device category.
+    str kind(&self) {
+        return self.is_cpu() ? "CPU" : "GPU";
     }
 
     /// Prepares all `KernelBuffer` residency states via MinCopy and sends

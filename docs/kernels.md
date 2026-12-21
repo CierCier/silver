@@ -39,7 +39,7 @@ Result<i64, KernelError> scale_sqrt<const i64 D>(
 
 The compiler enforces race-freedom and device portability statically:
 
-- **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), compound assignments `dst[k] += / -= / *= / /= value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods (only `k.index()`, `k.count()`, `k.axis(d)`, `k.row()`, `k.col()`, `k.depth()`, `k.position`, and `k.shape`).
+- **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), compound assignments `dst[k] += / -= / *= / /= value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods (supported read-only methods: `k.index()`, `k.count()`, `k.axis(d)`, `k.row()`, `k.col()`, `k.depth()`, float variants `axis_f32`/`f64`, `row_f32`/`f64`, `col_f32`/`f64`, `depth_f32`/`f64`, normalized `[0, 1)` coordinates `norm_f32`/`f64`, `u()`, `v()`, `u_f64()`, `v_f64()`, plus `k.position` and `k.shape`).
 - **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
 - **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure `std.math` helpers (`sqrt`, `sqrtf`, `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `truncf`, `round`, `roundf`, `fmin`, `fminf`, `fmax`, `fmaxf`, `copysign`, `copysignf`) lower to native LLVM/NVPTX intrinsics. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
@@ -123,7 +123,7 @@ When the compiler proves a kernel unconditionally executes `dst.set(k, expr);` a
 - On CPU, `full_overwrite` outputs skip downloading stale `DeviceDirty` bytes from the GPU.
 - `Device.run` stages allocations in two passes so a failed transfer or allocation never discards an existing authoritative copy.
 
-Telemetry accessors on `Tensor<T, D>` (`uploads()`, `downloads()`, `dev_zeros()`, `residency()`, `sync()`) expose exact transfer counts for testing and profiling.
+Telemetry and construction helpers on `Tensor<T, D>` include `zeros(shape)`, `full(shape, value)`, `from_slice(shape, slice)`, `fill(value)`, `dim(axis)`, `ndim()`, `flat_get(i)`, `flat_set(i, val)`, `uploads()`, `downloads()`, `dev_zeros()`, `residency()`, and `sync()`, plus top-level `arange_f32`/`f64` and `linspace_f32`/`f64` 1D constructors and `dev.kind()` (`"CPU"` or `"GPU"`).
 
 ## Error handling (`KernelError`)
 
