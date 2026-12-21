@@ -339,7 +339,7 @@ python3 scripts/check_lsp.py --server /tmp/aglsp-stage1
 python3 tests/run_tests.py --compiler /tmp/agc-stage1 --no-tui --jobs 4
 ```
 
-The stdlib suite has 118 programs and is capped at 124. Extend an existing module
+The stdlib suite is capped at 124 programs. Extend an existing module
 test for new behavior. Compiler builds and standard library use exercise language
 features; separate compiler unit, parity, and self-host test suites are retired.
 
