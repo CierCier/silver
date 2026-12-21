@@ -660,14 +660,22 @@ fn added_and_removed_import_files_invalidate() {
 
 #[test]
 fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
-    // `impl S*` takes `self` as `S*` and `&self` as `&S*`.
+    // `impl S*` takes `self` as `S*` and `&self` as `&S*`. Borrowing `self`
+    // must take the address of the `S*` slot, and later overloads must stay
+    // reachable through the module artifact while direct `impl S` exports win.
     let project = Project::new("pointer-owner");
     project.write(
         "helper.ag",
         "struct S { i32 x; }\n\
+         impl S {\n    \
+         i64 tag(&self) { return 3; }\n\
+         }\n\
          impl S* {\n    \
          i64 value(self) { return 9; }\n    \
-         i64 borrowed(&self) { return 1; }\n    \
+         S* get(&self) { return *self; }\n    \
+         i32 read_via_self(&self) { return (*self).x; }\n    \
+         i64 pick(self) { return 10; }\n    \
+         i64 pick(self, i64 n) { return 20 + n; }\n    \
          void set(self, i32 v) { self.x = v; }\n\
          }\n",
     );
@@ -676,7 +684,9 @@ fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
         "import helper;\n\
          i32 main() {\n    \
          S s = { .x = 1 };\n    S* p = &s;\n    p.set(4);\n    \
-         return (i32)(p.value() + p.borrowed() + (i64)s.x);\n}\n",
+         S* got = p.get();\n    \
+         S* rval = (&s).get();\n    \
+         return (i32)(p.value() + (i64)got.x + (i64)rval.x + (i64)p.read_via_self() + p.pick() + p.pick(5) + p.tag());\n}\n",
     );
     // The cache compiles `helper` as its own unit; without it, `helper` is
     // inlined as source.
@@ -696,7 +706,8 @@ fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
             .output()
             .unwrap();
         assert!(build.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&build.stderr));
-        assert_eq!(Command::new(&program).status().unwrap().code(), Some(14), "{cache:?}");
+        // 9 + 4 + 4 + 4 + 10 + 25 + 3 = 59
+        assert_eq!(Command::new(&program).status().unwrap().code(), Some(59), "{cache:?}");
     }
 }
 

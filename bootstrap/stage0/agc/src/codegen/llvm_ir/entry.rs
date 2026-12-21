@@ -1314,6 +1314,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // behavior in the loop below.
         self.lay_out_imported_types(imported_modules)?;
 
+        // Pointer/reference-owner method aliases (`S*::m` -> `S::m`) are
+        // registered after direct exports so every imported overload stays
+        // reachable while direct `S::m` exports keep precedence.
+        let mut pointer_owner_aliases: Vec<(String, String)> = Vec::new();
         for module in imported_modules {
             for export in &module.exports {
                 match export.kind {
@@ -1361,11 +1365,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 Type::from_canonical_key(owner)
                             && let Some(target) = Self::owner_name_from_type(&owner_ty.to_ast())
                         {
-                            let alias = format!("{target}::{method}");
-                            if !self.imported_function_links.contains_key(&alias) {
-                                self.register_source_function_symbol(&alias, &llvm_name);
-                                self.imported_function_links.insert(alias, llvm_name.clone());
-                            }
+                            pointer_owner_aliases.push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {
@@ -1557,6 +1557,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
             }
+        }
+        for (alias, llvm_name) in pointer_owner_aliases {
+            self.register_source_function_symbol(&alias, &llvm_name);
+            self.imported_function_links.entry(alias).or_insert(llvm_name);
         }
 
         Ok(())
