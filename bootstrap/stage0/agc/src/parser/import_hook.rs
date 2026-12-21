@@ -280,6 +280,21 @@ impl<'a> FileImportResolverHook<'a> {
             }
         }
         self.close_transitive_deps(program, base_dir)?;
+        // Record the importer's active cfg flags on each artifact so imported
+        // generic templates fold `@cfg` before expanding module macros, and
+        // bring the module's macros into the importing program before expansion.
+        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
+        crate::cfg::add_derived_cfgs(
+            &mut cfg_set,
+            self.loader.opt_level.as_deref(),
+            self.loader.target.as_deref(),
+        );
+        let mut imported_macros = Vec::new();
+        for (_, artifact) in &mut self.module_imports {
+            artifact.active_cfg = cfg_set.clone();
+            imported_macros.extend(artifact.macro_items()?);
+        }
+        program.items.splice(0..0, imported_macros);
         apply_all_pending_selections(
             std::mem::take(&mut self.pending_selections),
             self.module_imports.as_mut_slice(),

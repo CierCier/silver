@@ -375,6 +375,27 @@ pub fn register_source(path: &str, text: &str) -> u32 {
     })
 }
 
+/// Register a source fragment (such as a macro or generic template parsed
+/// from a module artifact). Deduplicates by both `path` and `text`, so
+/// separate fragments from the same file keep their own spans and text.
+pub fn register_source_fragment(path: &str, text: &str) -> u32 {
+    SOURCE_REGISTRY.with(|registry| {
+        let mut files = registry.borrow_mut();
+        if let Some((idx, _)) = files
+            .iter()
+            .enumerate()
+            .find(|(_, f)| f.path == path && f.text == text)
+        {
+            return idx as u32 + 1;
+        }
+        files.push(SourceFile {
+            path: path.to_string(),
+            text: text.to_string(),
+        });
+        files.len() as u32
+    })
+}
+
 /// Look up a registered source file by id (0 = unregistered).
 pub fn source_file(file: u32) -> Option<SourceFile> {
     if file == 0 {

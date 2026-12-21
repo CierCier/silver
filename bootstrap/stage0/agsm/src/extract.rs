@@ -277,6 +277,7 @@ pub fn build_artifact(
         artifact_path: None,
         generic_templates: Vec::new(),
         const_templates: Vec::new(),
+        active_cfg: agc::cfg::CfgSet::default(),
     })
 }
 

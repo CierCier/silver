@@ -57,6 +57,12 @@ Free names resolve in the expanded context, and local shadowing is not a
 portable macro technique. Keep macro locals scoped and distinctive. Avoid
 depending on stage0's broader compile-time evaluator when targeting stage1.
 
+An importer can call the macros of a module it imports. Stage0 stores each
+macro's source in the module's `.agm` file, so this also works when only the
+`.agm` is available. That module's generic templates can call its own macros,
+but not macros from the modules it imports. Stage1 module files do not record
+macros yet.
+
 The stdlib exercises macros through formatting and JSON serialization.
 See `tests/format_bytes_test.ag`, `tests/fmt_test.ag`, and `tests/json_test.ag`.
 Dedicated language macro fixtures are retired under the stdlib-only test policy.
