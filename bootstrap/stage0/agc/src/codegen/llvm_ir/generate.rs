@@ -1376,6 +1376,19 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
         for item in &program.items {
             self.generate_item(item)?;
         }
+        // Verify every `@kernel_entry` symbol resolved to a defined function
+        // in this module (rejects `extern` declarations with no body).
+        for entry in &self.kernel_entries {
+            let defined = self
+                .module
+                .get_function(entry)
+                .is_some_and(|f| f.count_basic_blocks() > 0);
+            if !defined {
+                return Err(CodegenError::new(format!(
+                    "@kernel_entry symbol '{entry}' has no emitted function definition"
+                )));
+            }
+        }
         Ok(())
     }
 

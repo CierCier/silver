@@ -7355,6 +7355,240 @@ impl TypeChecker {
             .contains_key(&(self.method_key(from), self.method_key(to)))
     }
 
+    pub(crate) fn validate_kernel_entry_call(&mut self, span: Span, inner: &ast::Expression) {
+        let ast::ExpressionKind::Call {
+            function,
+            arguments,
+        } = inner.kind.as_ref()
+        else {
+            self.error("@kernel_entry argument must be a function call", inner.span);
+            return;
+        };
+        let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() else {
+            self.error("@kernel_entry callee must be a named free function", function.span);
+            return;
+        };
+        let is_var = self.scopes.iter().rev().any(|s| s.contains_key(&id.name))
+            || self.global_variables.contains_key(&id.name)
+            || self.extern_variables.contains_key(&id.name);
+        if is_var {
+            self.error(
+                format!(
+                    "@kernel_entry callee '{}' must be a free function, not a variable",
+                    id.name
+                ),
+                function.span,
+            );
+            return;
+        }
+        if !self.functions.contains_key(&id.name) && !self.imported_functions.contains_key(&id.name) {
+            self.error(
+                format!(
+                    "@kernel_entry callee '{}' does not name a free function",
+                    id.name
+                ),
+                function.span,
+            );
+            return;
+        }
+        let _ = self.check_expr(inner, None);
+
+        // Recursively validate every concrete element and uniform type in a
+        // lowered `#[kernel]` argument block after generic specialization.
+        if id.name.starts_with("__kernel_entry_")
+            && let Some(first_arg) = arguments.first()
+            && let Some(ast_ty) = first_arg.ty.get()
+        {
+            let args_ty = Type::from_ast(&ast_ty);
+            if let Type::Named { path, generics } = &args_ty
+                && let Some(struct_name) = path.last()
+                && let Some(def) = self.struct_defs.get(struct_name).cloned()
+            {
+                let mut mapping = HashMap::default();
+                for (param, arg) in def.type_params.iter().zip(generics.iter()) {
+                    mapping.insert(param.clone(), arg.clone());
+                }
+                for (field_name, field_ty) in &def.fields {
+                    if field_name == "__agk_grid" {
+                        continue;
+                    }
+                    let concrete_field = if mapping.is_empty() {
+                        field_ty.clone()
+                    } else {
+                        self.substitute_type(field_ty, &mapping)
+                    };
+                    let check_ty = if field_name.starts_with("__agk_in_")
+                        || field_name.starts_with("__agk_out_")
+                    {
+                        match self.extract_kernel_view_element(&concrete_field) {
+                            Some(elem) => elem,
+                            None => {
+                                self.error(
+                                    "#[kernel] view parameter did not resolve to Input<T, D> or Output<T, D>",
+                                    span,
+                                );
+                                continue;
+                            }
+                        }
+                    } else {
+                        // Uniform parameter: validate the type directly without
+                        // ever mistaking a user struct for a kernel view.
+                        concrete_field
+                    };
+                    let mut visiting = Vec::new();
+                    if let Err(reason) =
+                        self.check_kernel_data_type(&check_ty, &mut visiting, 0)
+                    {
+                        self.error(
+                            format!("#[kernel] invalid element or uniform type: {reason}"),
+                            span,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn extract_kernel_view_element(&self, ty: &Type) -> Option<Type> {
+        let Type::Named { path, generics } = ty else {
+            return None;
+        };
+        let name = path.last()?;
+        let is_view = name == "Input"
+            || name == "Output"
+            || name.starts_with("Input__const_")
+            || name.starts_with("Output__const_");
+        if !is_view {
+            return None;
+        }
+        let def = self.struct_defs.get(name)?;
+        let mut mapping = HashMap::default();
+        for (param, arg) in def.type_params.iter().zip(generics.iter()) {
+            mapping.insert(param.clone(), arg.clone());
+        }
+        let data_ty = def.fields.get("data")?;
+        let resolved = if mapping.is_empty() {
+            data_ty.clone()
+        } else {
+            self.substitute_type(data_ty, &mapping)
+        };
+        match resolved {
+            Type::Pointer { inner, .. } => Some(*inner),
+            _ => None,
+        }
+    }
+
+    fn check_kernel_data_type(
+        &self,
+        ty: &Type,
+        visiting: &mut Vec<Type>,
+        depth: usize,
+    ) -> Result<(), String> {
+        if depth >= 64 {
+            return Err("type nesting exceeds maximum depth (64)".to_string());
+        }
+        match ty {
+            Type::Primitive(p) => match p {
+                ast::PrimitiveType::Str => Err("type 'str' contains a host pointer".to_string()),
+                ast::PrimitiveType::Void => Err("type 'void' is not valid kernel data".to_string()),
+                _ => Ok(()),
+            },
+            Type::Unit => Ok(()),
+            Type::Array { element, .. } => {
+                self.check_kernel_data_type(element, visiting, depth + 1)
+            }
+            Type::Optional { inner } => self.check_kernel_data_type(inner, visiting, depth + 1),
+            Type::Tuple(items) => {
+                for item in items {
+                    self.check_kernel_data_type(item, visiting, depth + 1)?;
+                }
+                Ok(())
+            }
+            Type::Pointer { .. } => {
+                Err("raw pointer types cannot be passed as kernel elements or uniforms".to_string())
+            }
+            Type::Reference { .. } => {
+                Err("reference types cannot be passed as kernel elements or uniforms".to_string())
+            }
+            Type::Slice { .. } => {
+                Err("slice types cannot be passed as kernel elements or uniforms".to_string())
+            }
+            Type::Function { .. } => {
+                Err("function pointers cannot be passed as kernel elements or uniforms".to_string())
+            }
+            Type::Task(_) => {
+                Err("Task handles cannot be passed as kernel elements or uniforms".to_string())
+            }
+            Type::Never | Type::Unknown => Ok(()),
+            Type::Named { path, generics } => {
+                let Some(name) = path.last() else {
+                    return Err("unnamed type is not valid kernel data".to_string());
+                };
+                if self.drop_owner_bases.contains(name) {
+                    return Err(format!(
+                        "owning type '{}' implements Drop and cannot be shared across kernel invocations",
+                        name
+                    ));
+                }
+                if visiting.iter().any(|v| v == ty) {
+                    return Ok(());
+                }
+                visiting.push(ty.clone());
+                let res = if let Some(def) = self.struct_defs.get(name) {
+                    let mut mapping = HashMap::default();
+                    for (param, arg) in def.type_params.iter().zip(generics.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    let mut out = Ok(());
+                    for (fname, fty) in &def.fields {
+                        let resolved = if mapping.is_empty() {
+                            fty.clone()
+                        } else {
+                            self.substitute_type(fty, &mapping)
+                        };
+                        if let Err(reason) =
+                            self.check_kernel_data_type(&resolved, visiting, depth + 1)
+                        {
+                            out = Err(format!("field '{name}.{fname}': {reason}"));
+                            break;
+                        }
+                    }
+                    out
+                } else if let Some(def) = self.enum_defs.get(name) {
+                    let mut mapping = HashMap::default();
+                    for (param, arg) in def.type_params.iter().zip(generics.iter()) {
+                        mapping.insert(param.clone(), arg.clone());
+                    }
+                    let mut out = Ok(());
+                    'outer: for (vname, variant) in &def.variants {
+                        for payload in &variant.payload {
+                            let pty = Type::from_ast(payload);
+                            let resolved = if mapping.is_empty() {
+                                pty
+                            } else {
+                                self.substitute_type(&pty, &mapping)
+                            };
+                            if let Err(reason) =
+                                self.check_kernel_data_type(&resolved, visiting, depth + 1)
+                            {
+                                out = Err(format!("variant '{name}.{vname}': {reason}"));
+                                break 'outer;
+                            }
+                        }
+                    }
+                    out
+                } else {
+                    Err(format!(
+                        "type '{}' has no visible struct or enum definition and cannot be verified as pointer-free kernel data",
+                        name
+                    ))
+                };
+                visiting.pop();
+                res
+            }
+        }
+    }
+
     pub(crate) fn size_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
         if args.len() != 1 {
             self.error(msg::size_exactly_one(), expr.span);

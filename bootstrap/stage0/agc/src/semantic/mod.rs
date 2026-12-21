@@ -13,6 +13,7 @@ pub mod macro_expand;
 pub mod monomorph;
 pub mod init;
 pub mod init_plan;
+pub mod kernels;
 pub mod move_check;
 pub mod move_path;
 pub mod place;

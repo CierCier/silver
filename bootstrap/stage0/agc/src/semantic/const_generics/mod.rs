@@ -778,8 +778,9 @@ pub fn lower(
                 return fail(program.span, msg::IMPORT);
             }
             // A template travels as source text, so it takes this build's
-            // cfg folding, which the rest of the program already had.
+            // cfg folding and kernel lowering, which the rest of the program already had.
             crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);
+            crate::semantic::kernels::lower(&mut p)?;
             imported.extend(p.items);
         }
     }
@@ -788,13 +789,20 @@ pub fn lower(
     let mut ordinary = vec![];
     let mut private = Set::default();
     let mut published = vec![];
-    for item in imported
-        .into_iter()
-        .chain(std::mem::take(&mut program.items))
-    {
+    let mut local_kernel_bodies: Map<String, Item> = Map::default();
+    for item in imported {
+        let _ = engine.register(item, &mut ordinary)?;
+    }
+    for item in std::mem::take(&mut program.items) {
         let span = item.span;
         let public = item.visibility == Visibility::Public;
         let name = template_name(&item).cloned();
+        if public
+            && let Some(n) = &name
+            && n.name.starts_with("__kernel_body_")
+        {
+            local_kernel_bodies.insert(n.name.clone(), item.clone());
+        }
         let copy = (public && span.file == source).then(|| item.clone());
         if engine.register(item, &mut ordinary)? && span.file == source {
             if !public {
@@ -810,6 +818,15 @@ pub fn lower(
     }
     for (span, item) in published {
         if let Some(name) = private::private_use(&item, &private) {
+            engine
+                .lowered
+                .private_uses
+                .push(error(span, msg::private_dependency(name)));
+        } else if let Some(fn_name) = template_name(&item)
+            && let Some(body_item) =
+                local_kernel_bodies.get(&format!("__kernel_body_{}", fn_name.name))
+            && let Some(name) = private::private_use(body_item, &private)
+        {
             engine
                 .lowered
                 .private_uses

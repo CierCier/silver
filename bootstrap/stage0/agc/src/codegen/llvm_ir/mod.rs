@@ -212,6 +212,8 @@ pub struct LlvmIrGenerator<'ctx> {
     /// monomorph pass never requested. The flag is true when the template has
     /// `#[no_sanitize("address")]`, so only its own instances are exempted.
     pub(crate) generic_function_templates: HashMap<String, Vec<(ast::FunctionItem, bool)>>,
+    /// LLVM symbols registered via `@kernel_entry(...)` for device codegen.
+    pub(crate) kernel_entries: Vec<String>,
     pub(crate) drop_trait_impl_owners: HashSet<String>,
     /// Concrete owners with an `impl Display for Owner` (populated in the
     /// pass-1 impl scan, mirroring `drop_trait_impl_owners`). The `@print`

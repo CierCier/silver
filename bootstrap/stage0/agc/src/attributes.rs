@@ -195,6 +195,16 @@ pub fn is_test_function(attributes: &[ast::Attribute]) -> bool {
     attributes.iter().any(|attr| attr.name.name == "test")
 }
 
+/// Returns the `#[kernel]` attribute on an item, if present.
+pub fn kernel_attribute(attributes: &[ast::Attribute]) -> Option<&ast::Attribute> {
+    attributes.iter().find(|attr| attr.name.name == "kernel")
+}
+
+/// True when the item carries `#[kernel]`.
+pub fn is_kernel_function(attributes: &[ast::Attribute]) -> bool {
+    kernel_attribute(attributes).is_some()
+}
+
 /// Collect every `#[target_feature("...")]` name on a function into an LLVM
 /// `target-features` attribute value ("+a,+b"), or `None` when none are
 /// present. Multiple attributes AND-compose.

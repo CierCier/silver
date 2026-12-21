@@ -63,6 +63,8 @@ impl MacroRegistry {
         registry.register("line", Box::new(LineHandler));
         registry.register("column", Box::new(ColumnHandler));
         registry.register("dbg", Box::new(DbgHandler));
+        registry.register("kernel_module", Box::new(KernelModuleHandler));
+        registry.register("kernel_entry", Box::new(KernelEntryHandler));
         registry
     }
 
@@ -454,6 +456,125 @@ impl MacroHandler for FileHandler {
             .unwrap_or_else(|| "<unknown>".to_string());
         generator
             .intern_string_literal(&file_path)
+            .map(|ptr| ptr.as_basic_value_enum())
+    }
+}
+
+pub struct KernelModuleHandler;
+
+/// `@kernel_module()` -> `str`: PTX text for all kernel entries compiled into
+/// this module (empty string until NVPTX device emission populates it).
+impl MacroHandler for KernelModuleHandler {
+    fn type_check(
+        &self,
+        checker: &mut TypeChecker,
+        _name: &str,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+    ) -> Type {
+        if !args.is_empty() {
+            checker.error("@kernel_module expects no arguments", expr.span);
+        }
+        Type::Primitive(ast::PrimitiveType::Str)
+    }
+
+    fn codegen<'ctx>(
+        &self,
+        generator: &mut LlvmIrGenerator<'ctx>,
+        _name: &str,
+        _expr: &ast::Expression,
+        _args: &[ast::MacroArg],
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        generator
+            .intern_string_literal("")
+            .map(|ptr| ptr.as_basic_value_enum())
+    }
+}
+
+pub struct KernelEntryHandler;
+
+/// `@kernel_entry(entry(args...))` -> `str`: type-checks the synthetic entry
+/// call so specialization and monomorphization keep the entry alive, records
+/// its mangled LLVM symbol on the generator, and yields that symbol as `str`
+/// without executing the call.
+impl MacroHandler for KernelEntryHandler {
+    fn type_check(
+        &self,
+        checker: &mut TypeChecker,
+        _name: &str,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+    ) -> Type {
+        if args.len() != 1 {
+            checker.error("@kernel_entry expects one entry call expression", expr.span);
+            return Type::Primitive(ast::PrimitiveType::Str);
+        }
+        let ast::MacroArg::Expression(inner) = &args[0] else {
+            checker.error("@kernel_entry expects one entry call expression", expr.span);
+            return Type::Primitive(ast::PrimitiveType::Str);
+        };
+        checker.validate_kernel_entry_call(expr.span, inner);
+        Type::Primitive(ast::PrimitiveType::Str)
+    }
+
+    fn codegen<'ctx>(
+        &self,
+        generator: &mut LlvmIrGenerator<'ctx>,
+        _name: &str,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let Some(ast::MacroArg::Expression(inner)) = args.first() else {
+            return Err(CodegenError::with_span(
+                "@kernel_entry expects one entry call expression",
+                expr.span,
+            ));
+        };
+        let ast::ExpressionKind::Call {
+            function,
+            arguments,
+        } = inner.kind.as_ref()
+        else {
+            return Err(CodegenError::with_span(
+                "@kernel_entry argument must be a function call",
+                inner.span,
+            ));
+        };
+        let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
+            return Err(CodegenError::with_span(
+                "@kernel_entry callee must be a named function",
+                function.span,
+            ));
+        };
+        let is_local = generator
+            .variables
+            .iter()
+            .rev()
+            .any(|scope| scope.contains_key(&ident.name));
+        if is_local || generator.global_variables.contains_key(&ident.name) {
+            return Err(CodegenError::with_span(
+                format!(
+                    "@kernel_entry callee '{}' must be a free function, not a variable",
+                    ident.name
+                ),
+                function.span,
+            ));
+        }
+        let symbol = generator.resolve_free_function_symbol(&ident.name, arguments)?;
+        if generator.module.get_function(&symbol).is_none() {
+            return Err(CodegenError::with_span(
+                format!(
+                    "@kernel_entry callee '{}' does not resolve to an emitted function",
+                    ident.name
+                ),
+                function.span,
+            ));
+        }
+        if !generator.kernel_entries.iter().any(|s| s == &symbol) {
+            generator.kernel_entries.push(symbol.clone());
+        }
+        generator
+            .intern_string_literal(&symbol)
             .map(|ptr| ptr.as_basic_value_enum())
     }
 }

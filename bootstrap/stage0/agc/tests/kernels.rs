@@ -1,5 +1,5 @@
-//! End-to-end tests for `std.kernel` structures, bounds, ownership, and
-//! backend dispatch on stage0.
+//! End-to-end tests for `std.kernel` structures, MinCopy residency, parallel
+//! CPU execution, bounds, ownership, and backend dispatch on stage0.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -61,30 +61,118 @@ impl Drop for KernelProject {
 }
 
 #[test]
-fn std_kernel_types_dispatch_and_cleanup() {
+fn std_kernel_mincopy_parallel_cpu_and_cleanup() {
     let project = KernelProject::new("core");
     let source = r#"
 import std.kernel;
 import std.ops;
 import std.slice;
 import std.string;
+import std.mem.alloc;
+import std.mem.memory;
 
-struct MockCtx {
-    i64 calls;
-    i64 last_count;
-    i64 last_args_bytes;
-    i64 last_buffers;
-    str last_entry;
+struct MockGpu {
+    i64 allocs;
+    i64 frees;
+    i64 uploads;
+    i64 downloads;
+    i64 memsets;
+    i64 launches;
+    bool fail_submit;
+    bool fail_alloc;
+    i64 fail_alloc_at;
+    i64 alloc_attempts;
+    bool fail_download;
+    i64 mode;
 }
 
-Result<i64, KernelError> mock_submit(void* raw_ctx, KernelLaunch* job) {
-    MockCtx* ctx = (MockCtx*)raw_ctx;
-    ctx.calls += 1;
-    ctx.last_count = job.count;
-    ctx.last_args_bytes = job.args_bytes;
-    ctx.last_buffers = job.buffer_count;
-    ctx.last_entry = job.entry;
-    return Result.ok(job.count);
+Result<i64, KernelError> mock_alloc(void* raw, i64 bytes) {
+    MockGpu* g = (MockGpu*)raw;
+    g.alloc_attempts += 1;
+    if (g.fail_alloc || (g.fail_alloc_at > 0 && g.alloc_attempts == g.fail_alloc_at)) {
+        return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_OOM"));
+    }
+    g.allocs += 1;
+    void* p = (void*)alloc_uninit_n<u8>(bytes);
+    return Result<i64, KernelError>.Ok((i64)p);
+}
+
+void mock_free(void* raw, i64 dev_ptr) {
+    MockGpu* g = (MockGpu*)raw;
+    g.frees += 1;
+    free((void*)dev_ptr);
+}
+
+Result<i64, KernelError> mock_memset_zero(void* raw, i64 dev_ptr, i64 bytes) {
+    MockGpu* g = (MockGpu*)raw;
+    g.memsets += 1;
+    silver_rt_memset((u8*)dev_ptr, (u8)0, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> mock_upload(void* raw, i64 dev_ptr, const void* src, i64 bytes) {
+    MockGpu* g = (MockGpu*)raw;
+    g.uploads += 1;
+    silver_rt_memcpy((u8*)dev_ptr, (u8*)src, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> mock_download(void* raw, void* dst, i64 dev_ptr, i64 bytes) {
+    MockGpu* g = (MockGpu*)raw;
+    if (g.fail_download) {
+        return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_DOWNLOAD_FAIL"));
+    }
+    g.downloads += 1;
+    silver_rt_memcpy((u8*)dst, (u8*)dev_ptr, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+struct TwoBufArgs {
+    f32* a;
+    f32* b;
+    f32 factor;
+}
+
+Result<i64, KernelError> mock_submit(void* raw, KernelLaunch* job) {
+    MockGpu* g = (MockGpu*)raw;
+    g.launches += 1;
+    TwoBufArgs* args = (TwoBufArgs*)job.args;
+    if (g.fail_submit) {
+        // Simulate partial corruption before returning an error.
+        if (args != (TwoBufArgs*)0 && args.b != (f32*)0 && job.count > 0) {
+            args.b[0] = 9999.0;
+        }
+        return Result<i64, KernelError>.Err(KernelError.Device("SIMULATED_LAUNCH_FAIL"));
+    }
+    if (g.mode == 1) {
+        // Full overwrite: b[i] = a[i] * factor
+        for (i64 i = 0; i < job.count; i += 1) {
+            args.b[i] = args.a[i] * args.factor;
+        }
+    } else if (g.mode == 2) {
+        // Read-modify-write: b[i] = b[i] + a[i]
+        for (i64 i = 0; i < job.count; i += 1) {
+            args.b[i] = args.b[i] + args.a[i];
+        }
+    } else if (g.mode == 3) {
+        // Conditional partial write: only index 0 modified
+        if (job.count > 0) {
+            args.b[0] = args.a[0] + 50.0;
+        }
+    }
+    return Result<i64, KernelError>.Ok(job.count);
+}
+
+KernelBackend make_backend(MockGpu* g) {
+    KernelBackend b;
+    b.ctx = (void*)g;
+    b.alloc_buf = mock_alloc;
+    b.free_buf = mock_free;
+    b.memset_zero = mock_memset_zero;
+    b.upload = mock_upload;
+    b.download = mock_download;
+    b.submit = mock_submit;
+    return b;
 }
 
 i64 error_tag(KernelError err) {
@@ -93,12 +181,34 @@ i64 error_tag(KernelError err) {
         InvalidSize(msg) : 2,
         NoDeviceCode : 3,
         WrongThread : 4,
-        Device(msg) : 5,
+        AliasedBuffer : 5,
+        Poisoned : 6,
+        Device(msg) : 7,
     };
 }
 
-void write_scaled<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 gain) {
-    dst.set(k, src.get(k.position) * gain);
+i64 state_tag(KernelBufState s) {
+    return match s {
+        Zero : 0,
+        HostDirty : 1,
+        Synced : 2,
+        DeviceDirty : 3,
+        Poisoned : 4,
+    };
+}
+
+struct ParallelCtx {
+    Input<i64, 2> src;
+    Output<i64, 2> dst;
+    Kernel<2> grid;
+}
+
+void parallel_worker(void* raw, i64 start, i64 end) {
+    ParallelCtx* c = (ParallelCtx*)raw;
+    for (i64 i = start; i < end; i += 1) {
+        Kernel<2> k = c.grid.at(i);
+        c.dst.set(k, c.src.get(k.position) * 3 + k.position[0] + k.position[1]);
+    }
 }
 
 struct ShapeWrap {
@@ -112,141 +222,295 @@ i64 copy_array_forms(i64[2] shape) {
 }
 
 i32 main() {
-    // Array value assignment, typed local init, and struct field init.
     if (copy_array_forms({ 3, 4 }) != 338) { return 1; }
 
-    // 1D, 2D, 3D tensors, views, and grid round-trip.
-    Tensor<i64, 1> v = Tensor<i64, 1>.new({ 4 });
-    if (v.len() != 4 || v.bytes() != 32) { return 2; }
-    if (!v.contains({ 3 }) || v.contains({ -1 }) || v.contains({ 4 })) { return 3; }
-    v.set({ 2 }, 77);
-    if (v.get({ 2 }) != 77 || v.get({ 0 }) != 0) { return 4; }
+    // 1. Fresh Zero tensor read on host stays Zero (does not become HostDirty).
+    Tensor<f32, 1> z = Tensor<f32, 1>.new({ 4 });
+    if (z.get({ 0 }) != 0.0) { return 2; }
+    if (state_tag(z.residency()) != 0) { return 3; }
 
-    Tensor<f32, 2> src = Tensor<f32, 2>.new({ 2, 3 });
-    Tensor<f32, 2> dst = Tensor<f32, 2>.new({ 2, 3 });
-    if (!kernel_shapes_equal(src.shape, dst.shape)) { return 5; }
-    if (kernel_shapes_equal<2>({ 2, 3 }, { 3, 2 })) { return 6; }
+    // 2. MinCopy 3-stage GPU pipeline: src -> mid (dropped unread!) -> dst.
+    MockGpu gpu_a_state;
+    gpu_a_state.allocs = 0;
+    gpu_a_state.frees = 0;
+    gpu_a_state.uploads = 0;
+    gpu_a_state.downloads = 0;
+    gpu_a_state.memsets = 0;
+    gpu_a_state.launches = 0;
+    gpu_a_state.fail_submit = false;
+    gpu_a_state.fail_alloc = false;
+    gpu_a_state.fail_alloc_at = 0;
+    gpu_a_state.alloc_attempts = 0;
+    gpu_a_state.fail_download = false;
+    gpu_a_state.mode = 1;
+    KernelBackend backend_a = make_backend(&gpu_a_state);
+    Device dev_a;
+    dev_a.backend = &backend_a;
+    dev_a.cpu_threads = 0;
 
-    Kernel<2> grid = Kernel<2>.grid(dst.shape);
-    if (grid.count() != 6) { return 7; }
-    for (i64 i = 0; i < grid.count(); i += 1) {
-        Kernel<2> k = grid.at(i);
-        if (k.index() != i) { return 8; }
-        src.set(k.position, (f32)(i + 1));
+    {
+        Tensor<f32, 1> src = Tensor<f32, 1>.new({ 4 });
+        for (i64 i = 0; i < 4; i += 1) {
+            src.set({ i }, (f32)(i + 1));
+        }
+        Tensor<f32, 1> mid = Tensor<f32, 1>.new({ 4 });
+        Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 4 });
+
+        // Stage 1: mid = src * 2 (full_overwrite=true -> 0 upload/memset for mid).
+        TwoBufArgs args1;
+        args1.a = (f32*)0;
+        args1.b = (f32*)0;
+        args1.factor = 2.0;
+        KernelBuffer bufs1[2];
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[0].slot = (void**)&args1.a;
+        bufs1[0].output = false;
+        bufs1[0].full_overwrite = false;
+        bufs1[1].buf = mid.kernel_buf();
+        bufs1[1].slot = (void**)&args1.b;
+        bufs1[1].output = true;
+        bufs1[1].full_overwrite = true;
+        KernelLaunch job1;
+        job1.module = ".version 8.0";
+        job1.entry = "scale";
+        job1.args = (void*)&args1;
+        job1.args_bytes = @size(TwoBufArgs);
+        job1.count = 4;
+        job1.buffers = &bufs1[0];
+        job1.buffer_count = 2;
+        Result<i64, KernelError> r1 = dev_a.run(&job1);
+        if (!r1.is_ok() || r1.unwrap() != 4) { return 4; }
+        if (src.uploads() != 1 || src.downloads() != 0) { return 5; }
+        if (mid.uploads() != 0 || mid.downloads() != 0 || mid.dev_zeros() != 0) { return 6; }
+        if (state_tag(mid.residency()) != 3) { return 7; }
+
+        // Stage 2: dst = mid * 3 (mid stays on GPU: 0 upload, 0 download!).
+        args1.factor = 3.0;
+        bufs1[0].buf = mid.kernel_buf();
+        bufs1[1].buf = dst.kernel_buf();
+        Result<i64, KernelError> r2 = dev_a.run(&job1);
+        if (!r2.is_ok() || r2.unwrap() != 4) { return 8; }
+        if (mid.uploads() != 0 || mid.downloads() != 0) { return 9; }
+        if (dst.uploads() != 0 || dst.downloads() != 0) { return 10; }
+
+        // Stage 3: GPU read of `z` (still Zero despite host read!) -> memset_zero, 0 upload!
+        gpu_a_state.mode = 2;
+        bufs1[0].buf = z.kernel_buf();
+        bufs1[1].buf = dst.kernel_buf();
+        bufs1[1].full_overwrite = false;
+        Result<i64, KernelError> r3 = dev_a.run(&job1);
+        if (!r3.is_ok()) { return 11; }
+        if (z.dev_zeros() != 1 || z.uploads() != 0) { return 12; }
+
+        // Read dst on host: single download, then 0 copies for subsequent reads.
+        Result<i64, KernelError> sy = dst.sync();
+        if (!sy.is_ok()) { return 13; }
+        if (dst.downloads() != 1 || state_tag(dst.residency()) != 2) { return 14; }
+        if (dst.get({ 0 }) != 6.0 || dst.get({ 3 }) != 24.0) { return 15; }
+        if (dst.downloads() != 1) { return 16; }
+
+        // Conditional output (full_overwrite=false) preserves pre-existing host elements.
+        Tensor<f32, 1> partial = Tensor<f32, 1>.new({ 4 });
+        partial.set({ 1 }, 77.0);
+        gpu_a_state.mode = 3;
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[1].buf = partial.kernel_buf();
+        bufs1[1].full_overwrite = false;
+        Result<i64, KernelError> r4 = dev_a.run(&job1);
+        if (!r4.is_ok()) { return 17; }
+        if (partial.uploads() != 1) { return 18; }
+        if (partial.get({ 0 }) != 51.0 || partial.get({ 1 }) != 77.0) { return 19; }
+
+        // Cross-device migration GPU A -> GPU B.
+        MockGpu gpu_b_state;
+        gpu_b_state.allocs = 0;
+        gpu_b_state.frees = 0;
+        gpu_b_state.uploads = 0;
+        gpu_b_state.downloads = 0;
+        gpu_b_state.memsets = 0;
+        gpu_b_state.launches = 0;
+        gpu_b_state.fail_submit = false;
+        gpu_b_state.fail_alloc = false;
+        gpu_b_state.fail_alloc_at = 0;
+        gpu_b_state.alloc_attempts = 0;
+        gpu_b_state.fail_download = false;
+        gpu_b_state.mode = 1;
+        KernelBackend backend_b = make_backend(&gpu_b_state);
+        Device dev_b;
+        dev_b.backend = &backend_b;
+        dev_b.cpu_threads = 0;
+
+        // `mid` is DeviceDirty on A: migrate to B as input, write into `dst_b`.
+        Tensor<f32, 1> dst_b = Tensor<f32, 1>.new({ 4 });
+        args1.factor = 5.0;
+        bufs1[0].buf = mid.kernel_buf();
+        bufs1[1].buf = dst_b.kernel_buf();
+        bufs1[1].full_overwrite = true;
+        Result<i64, KernelError> r5 = dev_b.run(&job1);
+        if (!r5.is_ok()) { return 20; }
+        // `mid` downloaded once from A and uploaded once to B.
+        if (mid.downloads() != 1 || mid.uploads() != 1) { return 21; }
+        if (dst_b.get({ 0 }) != 10.0 || dst_b.get({ 3 }) != 40.0) { return 22; }
+
+        // CPU full-overwrite download elision: `dst_b` is Synced, make it DeviceDirty on B first.
+        Result<i64, KernelError> r5b = dev_b.run(&job1);
+        if (!r5b.is_ok() || state_tag(dst_b.residency()) != 3) { return 23; }
+        i64 dl_before = dst_b.downloads();
+        Result<Output<f32, 1>, KernelError> co = dst_b.cpu_output(true);
+        if (!co.is_ok() || dst_b.downloads() != dl_before) { return 24; }
+        if (state_tag(dst_b.residency()) != 1) { return 25; }
+
+        // Failed submit with partial sentinel write reverts Synced output to HostDirty
+        // (preserving clean host copy) and poisons DeviceDirty output until full overwrite.
+        gpu_a_state.fail_submit = true;
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[1].buf = dst.kernel_buf();
+        bufs1[1].full_overwrite = false;
+        Result<i64, KernelError> rf = dev_a.run(&job1);
+        if (!rf.is_err() || error_tag(rf.unwrap_err()) != 7) { return 26; }
+        if (state_tag(dst.residency()) != 1) { return 27; }
+        // Clean host copy of `dst` is untouched (not 9999.0!).
+        if (dst.get({ 0 }) == 9999.0) { return 40; }
+
+        // Now poison a DeviceDirty output (with no clean host copy).
+        Tensor<f32, 1> pois = Tensor<f32, 1>.new({ 4 });
+        gpu_a_state.fail_submit = false;
+        gpu_a_state.mode = 1;
+        args1.factor = 5.0;
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[1].buf = pois.kernel_buf();
+        bufs1[1].full_overwrite = true;
+        if (!dev_a.run(&job1).is_ok() || state_tag(pois.residency()) != 3) { return 41; }
+        // Fail a partial write on DeviceDirty `pois`: must transition to Poisoned.
+        gpu_a_state.fail_submit = true;
+        bufs1[1].full_overwrite = false;
+        Result<i64, KernelError> rp = dev_a.run(&job1);
+        if (!rp.is_err() || state_tag(pois.residency()) != 4) { return 42; }
+        // Reading or syncing a Poisoned tensor must fail with KernelError.Poisoned.
+        Result<i64, KernelError> ps = pois.sync();
+        if (!ps.is_err() || error_tag(ps.unwrap_err()) != 6) { return 43; }
+        // Non-full-overwrite launch using Poisoned buffer must fail with Poisoned.
+        gpu_a_state.fail_submit = false;
+        Result<i64, KernelError> p2 = dev_a.run(&job1);
+        if (!p2.is_err() || error_tag(p2.unwrap_err()) != 6) { return 44; }
+        // A proven full_overwrite launch recovers the Poisoned buffer!
+        bufs1[1].full_overwrite = true;
+        Result<i64, KernelError> prec = dev_a.run(&job1);
+        if (!prec.is_ok() || state_tag(pois.residency()) != 3) { return 45; }
+        if (pois.get({ 0 }) != 5.0) { return 46; }
+
+        // Full-overwrite cross-device migration (A -> B) Pass-2 staged rollback:
+        // Input (`mid`) is already resident on B so Pass 1 succeeds; two
+        // DeviceDirty outputs (`mig1`, `mig2`) migrate from A -> B, and B fails
+        // on the SECOND staged allocation. B must free `mig1`'s staged buffer,
+        // leave both `mig1` and `mig2` DeviceDirty on A with original data, and
+        // leave argument slots untouched.
+        Tensor<f32, 1> mig1 = Tensor<f32, 1>.new({ 4 });
+        Tensor<f32, 1> mig2 = Tensor<f32, 1>.new({ 4 });
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[1].buf = mig1.kernel_buf();
+        bufs1[1].full_overwrite = true;
+        args1.factor = 7.0;
+        if (!dev_a.run(&job1).is_ok() || state_tag(mig1.residency()) != 3) { return 47; }
+        bufs1[1].buf = mig2.kernel_buf();
+        args1.factor = 9.0;
+        if (!dev_a.run(&job1).is_ok() || state_tag(mig2.residency()) != 3) { return 48; }
+
+        f32* slot_in = (f32*)0;
+        f32* slot_o1 = (f32*)0;
+        f32* slot_o2 = (f32*)0;
+        KernelBuffer[3] rbufs;
+        rbufs[0].buf = mid.kernel_buf();
+        rbufs[0].slot = (void**)&slot_in;
+        rbufs[0].output = false;
+        rbufs[0].full_overwrite = false;
+        rbufs[1].buf = mig1.kernel_buf();
+        rbufs[1].slot = (void**)&slot_o1;
+        rbufs[1].output = true;
+        rbufs[1].full_overwrite = true;
+        rbufs[2].buf = mig2.kernel_buf();
+        rbufs[2].slot = (void**)&slot_o2;
+        rbufs[2].output = true;
+        rbufs[2].full_overwrite = true;
+        KernelLaunch rjob;
+        rjob.module = ".version 8.0";
+        rjob.entry = "rollback_test";
+        rjob.args = (void*)&args1;
+        rjob.args_bytes = @size(TwoBufArgs);
+        rjob.count = 4;
+        rjob.buffers = &rbufs[0];
+        rjob.buffer_count = 3;
+
+        i64 b_live_before = gpu_b_state.allocs - gpu_b_state.frees;
+        gpu_b_state.fail_alloc_at = gpu_b_state.alloc_attempts + 2;
+        Result<i64, KernelError> r_oom = dev_b.run(&rjob);
+        gpu_b_state.fail_alloc_at = 0;
+        if (!r_oom.is_err() || error_tag(r_oom.unwrap_err()) != 7) { return 49; }
+        // Staged allocation for `mig1` on B was rolled back and freed!
+        if (gpu_b_state.allocs - gpu_b_state.frees != b_live_before) { return 50; }
+        // Argument slots were never patched!
+        if (slot_in != (f32*)0 || slot_o1 != (f32*)0 || slot_o2 != (f32*)0) { return 51; }
+        // Both `mig1` and `mig2` remain DeviceDirty on A with original data!
+        if (state_tag(mig1.residency()) != 3 || state_tag(mig2.residency()) != 3) { return 52; }
+        if (mig1.get({ 0 }) != 7.0 || mig1.get({ 3 }) != 28.0) { return 53; }
+        if (mig2.get({ 0 }) != 9.0 || mig2.get({ 3 }) != 36.0) { return 54; }
+
+        // Aliasing preflight: duplicate input+output rejected; duplicate read-only allowed.
+        bufs1[0].buf = src.kernel_buf();
+        bufs1[1].buf = src.kernel_buf();
+        bufs1[1].output = true;
+        Result<i64, KernelError> ra = dev_a.run(&job1);
+        if (!ra.is_err() || error_tag(ra.unwrap_err()) != 5) { return 28; }
+        bufs1[1].output = false;
+        gpu_a_state.mode = 0;
+        Result<i64, KernelError> rdup = dev_a.run(&job1);
+        if (!rdup.is_ok()) { return 29; }
+
+        // Drop all tensors in this block: `mid` and `dst_b` live on B (2 allocs + 1 rolled-back alloc).
+        if (gpu_b_state.allocs - gpu_b_state.frees != 2) { return 30; }
     }
-    Input<f32, 2> iv = src.input();
-    Output<f32, 2> ov = dst.output();
-    if (iv.len() != 6 || ov.len() != 6) { return 9; }
-    if (!iv.contains({ 1, 2 }) || iv.contains({ 2, 0 })) { return 10; }
-    for (i64 i = 0; i < grid.count(); i += 1) {
-        Kernel<2> k = grid.at(i);
-        write_scaled(k, iv, ov, 2.0);
-        if (ov.get(k) != (f32)((i + 1) * 2)) { return 11; }
+    // z is still live on A (1 alloc); all other A allocations were freed.
+    if (gpu_a_state.allocs != gpu_a_state.frees + 1) { return 31; }
+
+    // 3. Parallel CPU execution over 32x32 = 1024 elements with 4 workers.
+    Tensor<i64, 2> psrc = Tensor<i64, 2>.new({ 32, 32 });
+    Tensor<i64, 2> pdst = Tensor<i64, 2>.new({ 32, 32 });
+    for (i64 r = 0; r < 32; r += 1) {
+        for (i64 c = 0; c < 32; c += 1) {
+            psrc.set({ r, c }, r * 32 + c);
+        }
     }
-    if (dst.get({ 1, 2 }) != 12.0) { return 12; }
-
-    // 3D row-major indexing.
-    Tensor<i32, 3> cube = Tensor<i32, 3>.new({ 2, 3, 4 });
-    Kernel<3> g3 = Kernel<3>.grid({ 2, 3, 4 });
-    if (g3.count() != 24) { return 13; }
-    Kernel<3> k3 = g3.at(19);
-    // 19 = 1*(3*4) + 1*4 + 3 -> { 1, 1, 3 }
-    if (k3.position[0] != 1 || k3.position[1] != 1 || k3.position[2] != 3 || k3.index() != 19) {
-        return 14;
+    ParallelCtx pctx;
+    pctx.src = psrc.input();
+    pctx.dst = pdst.output();
+    pctx.grid = Kernel<2>.grid(pdst.shape());
+    kernel_cpu_parallel(pctx.grid.count(), 4, (void*)&pctx, parallel_worker);
+    for (i64 r = 0; r < 32; r += 1) {
+        for (i64 c = 0; c < 32; c += 1) {
+            i64 expected = (r * 32 + c) * 3 + r + c;
+            if (pdst.get({ r, c }) != expected) { return 32; }
+        }
     }
-    cube.set({ 1, 1, 3 }, 91);
-    if (cube.get({ 1, 1, 3 }) != 91) { return 15; }
 
-    // Zero-length axis: allocates sentinel, drops cleanly, count is 0.
-    Tensor<f32, 2> empty = Tensor<f32, 2>.new({ 0, 4 });
-    if (empty.len() != 0 || empty.bytes() != 0 || empty.contains({ 0, 0 })) { return 16; }
-    Kernel<2> empty_grid = Kernel<2>.grid({ 0, 4 });
-    if (empty_grid.count() != 0) { return 17; }
-
-    // Device.cpu and Device.run boundary validation.
-    Device cpu = Device.cpu();
-    if (!cpu.is_cpu()) { return 18; }
-    KernelLaunch job;
-    job.module = ".version 8.0";
-    job.entry = "scale_entry";
-    job.args = (void*)0;
-    job.args_bytes = 0;
-    job.count = 6;
-    job.buffers = (KernelBuffer*)0;
-    job.buffer_count = 0;
-    Result<i64, KernelError> r_cpu = cpu.run(&job);
-    if (!r_cpu.is_err() || error_tag(r_cpu.unwrap_err()) != 5) { return 19; }
-
-    MockCtx ctx;
-    ctx.calls = 0;
-    KernelBackend backend;
-    backend.ctx = (void*)&ctx;
-    backend.submit = mock_submit;
-    Device gpu;
-    gpu.backend = &backend;
-    if (gpu.is_cpu()) { return 20; }
-
-    // Null job.
-    Result<i64, KernelError> r_null = gpu.run((KernelLaunch*)0);
-    if (!r_null.is_err() || error_tag(r_null.unwrap_err()) != 5) { return 21; }
-
-    // Negative count.
-    job.count = -1;
-    Result<i64, KernelError> r_neg = gpu.run(&job);
-    if (!r_neg.is_err() || error_tag(r_neg.unwrap_err()) != 2) { return 22; }
-
-    // Null buffer table with positive buffer_count.
-    job.count = 6;
-    job.buffer_count = 1;
-    Result<i64, KernelError> r_buf = gpu.run(&job);
-    if (!r_buf.is_err() || error_tag(r_buf.unwrap_err()) != 5) { return 23; }
-    job.buffer_count = 0;
-
-    // Null args with positive args_bytes.
-    job.args_bytes = 8;
-    Result<i64, KernelError> r_args = gpu.run(&job);
-    if (!r_args.is_err() || error_tag(r_args.unwrap_err()) != 5) { return 24; }
-    job.args_bytes = 0;
-
-    // Empty grid succeeds without invoking backend.
-    job.count = 0;
-    Result<i64, KernelError> r_zero = gpu.run(&job);
-    if (!r_zero.is_ok() || r_zero.unwrap() != 0 || ctx.calls != 0) { return 25; }
-
-    // Missing device code.
-    job.count = 6;
-    job.module = "";
-    Result<i64, KernelError> r_mod = gpu.run(&job);
-    if (!r_mod.is_err() || error_tag(r_mod.unwrap_err()) != 3) { return 26; }
-
-    // Empty entry name.
-    job.module = ".version 8.0";
-    job.entry = "";
-    Result<i64, KernelError> r_ent = gpu.run(&job);
-    if (!r_ent.is_err() || error_tag(r_ent.unwrap_err()) != 5) { return 27; }
-
-    // Display formatting of KernelError variants.
+    // 4. Display formatting of KernelError variants.
     String formatted = String.new();
-    KernelError d_err = KernelError.Device("CUDA_ERROR_OUT_OF_MEMORY");
+    KernelError d_err = KernelError.AliasedBuffer;
     formatted.push_display(&d_err);
-    if (formatted != "kernel device error: CUDA_ERROR_OUT_OF_MEMORY") { return 30; }
+    if (formatted != "kernel launch aliases an output buffer") { return 33; }
 
-    // Valid launch reaches the backend with intact fields.
-    i64 dummy_arg = 42;
-    KernelBuffer buf_desc;
-    buf_desc.slot = (void**)0;
-    buf_desc.bytes = 24;
-    buf_desc.output = true;
-    job.entry = "scale_entry";
-    job.args = (void*)&dummy_arg;
-    job.args_bytes = 8;
-    job.buffers = &buf_desc;
-    job.buffer_count = 1;
-    Result<i64, KernelError> r_ok = gpu.run(&job);
-    if (!r_ok.is_ok() || r_ok.unwrap() != 6) { return 28; }
-    if (ctx.calls != 1 || ctx.last_count != 6 || ctx.last_args_bytes != 8 || ctx.last_buffers != 1) {
-        return 29;
-    }
+    // 5. Device.cpu() rejects direct Device.run().
+    Device cpu = Device.cpu();
+    if (!cpu.is_cpu()) { return 34; }
+    KernelLaunch dummy;
+    dummy.module = ".version 8.0";
+    dummy.entry = "e";
+    dummy.args = (void*)0;
+    dummy.args_bytes = 0;
+    dummy.count = 1;
+    dummy.buffers = (KernelBuffer*)0;
+    dummy.buffer_count = 0;
+    Result<i64, KernelError> rcpu = cpu.run(&dummy);
+    if (!rcpu.is_err() || error_tag(rcpu.unwrap_err()) != 7) { return 35; }
 
     return 0;
 }
@@ -365,6 +629,666 @@ i32 main() {
             !run.status.success(),
             "case {case} unexpectedly succeeded (status={:?})",
             run.status
+        );
+    }
+}
+
+#[test]
+fn kernel_attribute_lowers_cpu_gpu_mincopy_and_generics() {
+    let project = KernelProject::new("attr-e2e");
+    let source = r#"
+import std.kernel;
+import std.mem.alloc;
+import std.mem.memory;
+
+#[kernel]
+void saxpy_1d(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
+    y.set(k, a * x.get(k.position) + y.get(k));
+}
+
+#[kernel]
+void scale<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 gain) {
+    dst.set(k, src.get(k.position) * gain);
+}
+
+#[kernel]
+void copy_t<T{Copy}, const i64 D>(Kernel<D> k, Input<T, D> src, Output<T, D> dst) {
+    dst.set(k, src.get(k.position));
+}
+
+#[kernel]
+void cond_write<const i64 D>(Kernel<D> k, Output<f32, D> dst, f32 val) {
+    if (k.index() == 0) {
+        dst.set(k, val);
+    }
+}
+
+#[kernel]
+void split_scale<const i64 D>(
+    Kernel<D> k,
+    Input<f32, D> src,
+    Output<f32, D> lo,
+    Output<f32, D> hi,
+    f32 factor
+) {
+    f32 v = src.get(k.position);
+    lo.set(k, v * factor);
+    hi.set(k, v + factor);
+}
+
+#[kernel]
+void add_inputs(Kernel<1> k, Input<f32, 1> a, Input<f32, 1> b, Output<f32, 1> out) {
+    out.set(k, a.get(k.position) + b.get(k.position));
+}
+
+// Finding 3 regression: nested returning match inside an array initializer
+// before a top-level set must NOT be classified as full_overwrite.
+#[kernel]
+void nested_early_ret(Kernel<1> k, Output<f32, 1> dst, f32 val) {
+    i64[1] probe = { match k.index() { 0 : 1, _ : { return; } } };
+    dst.set(k, val + (f32)probe[0]);
+}
+
+// Finding 4 regression: full-overwrite output listed BEFORE an input must NOT
+// discard DeviceDirty output contents if the input download fails.
+#[kernel]
+void ov_first(Kernel<1> k, Output<f32, 1> dst, Input<f32, 1> src) {
+    dst.set(k, src.get(k.position));
+}
+
+// Finding 8 regression: user parameter names matching old generated names.
+#[kernel]
+void param_collision(
+    Kernel<1> k,
+    Input<f32, 1> __grid,
+    Output<f32, 1> __args,
+    f32 __count,
+    f32 __dev
+) {
+    __args.set(k, __grid.get(k.position) + __count + __dev);
+}
+
+// Uneven grid (103 invocations across 4 workers) visited-once kernel.
+#[kernel]
+void bump_once(Kernel<1> k, Output<i64, 1> hits) {
+    hits.set(k, hits.get(k) + 1);
+}
+
+struct AttrMockGpu {
+    i64 allocs;
+    i64 frees;
+    i64 uploads;
+    i64 downloads;
+    i64 memsets;
+    i64 launches;
+    bool fail_download;
+}
+
+Result<i64, KernelError> attr_mock_alloc(void* ctx, i64 bytes) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    m.allocs = m.allocs + 1;
+    void* p = malloc(bytes);
+    if (p == (void*)0) {
+        return Result<i64, KernelError>.Err(KernelError.Device("oom"));
+    }
+    return Result<i64, KernelError>.Ok((i64)p);
+}
+
+void attr_mock_free(void* ctx, i64 dev_ptr) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    m.frees = m.frees + 1;
+    free((void*)dev_ptr);
+}
+
+Result<i64, KernelError> attr_mock_zero(void* ctx, i64 dev_ptr, i64 bytes) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    m.memsets = m.memsets + 1;
+    silver_rt_memset((u8*)dev_ptr, (u8)0, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> attr_mock_upload(void* ctx, i64 dev_ptr, const void* src, i64 bytes) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    m.uploads = m.uploads + 1;
+    silver_rt_memcpy((u8*)dev_ptr, (u8*)src, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+Result<i64, KernelError> attr_mock_download(void* ctx, void* dst, i64 dev_ptr, i64 bytes) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    if (m.fail_download) {
+        return Result<i64, KernelError>.Err(KernelError.Device("download_fail"));
+    }
+    m.downloads = m.downloads + 1;
+    silver_rt_memcpy((u8*)dst, (u8*)dev_ptr, bytes);
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+struct SeedArgs {
+    f32* dst;
+    f32 base_val;
+}
+
+Result<i64, KernelError> attr_mock_submit(void* ctx, KernelLaunch* job) {
+    AttrMockGpu* m = (AttrMockGpu*)ctx;
+    m.launches = m.launches + 1;
+    SeedArgs* a = (SeedArgs*)job.args;
+    for (i64 i = 0; i < job.count; i += 1) {
+        a.dst[i] = a.base_val + (f32)i * 10.0;
+    }
+    return Result<i64, KernelError>.Ok(job.count);
+}
+
+i64 attr_err_tag(KernelError e) {
+    return match e {
+        ShapeMismatch : 1,
+        InvalidSize(msg) : 2,
+        NoDeviceCode : 3,
+        WrongThread : 4,
+        AliasedBuffer : 5,
+        Poisoned : 6,
+        Device(msg) : 7,
+    };
+}
+
+i64 attr_state_tag(KernelBufState s) {
+    return match s {
+        Zero : 0,
+        HostDirty : 1,
+        Synced : 2,
+        DeviceDirty : 3,
+        Poisoned : 4,
+    };
+}
+
+i32 main() {
+    Device cpu = Device.cpu();
+    Device serial = Device.cpu_serial();
+    Device par4 = Device.cpu_threads(4);
+
+    // 1. Non-generic 1D RMW kernel (saxpy_1d) preserves initial y.
+    Tensor<f32, 1> x = Tensor<f32, 1>.new({ 4 });
+    Tensor<f32, 1> y = Tensor<f32, 1>.new({ 4 });
+    x.set({ 0 }, 1.0); x.set({ 1 }, 2.0); x.set({ 2 }, 3.0); x.set({ 3 }, 4.0);
+    y.set({ 0 }, 10.0); y.set({ 1 }, 20.0); y.set({ 2 }, 30.0); y.set({ 3 }, 40.0);
+    Result<i64, KernelError> r0 = saxpy_1d(&serial, &x, &mut y, 2.0);
+    if (!r0.is_ok() || r0.unwrap() != 4) { return 1; }
+    if (y.get({ 0 }) != 12.0 || y.get({ 3 }) != 48.0) { return 2; }
+
+    // 2. Rank-generic scale<D> across D=1, D=2 (32x32 parallel 4 threads), D=3.
+    Tensor<f32, 1> s1 = Tensor<f32, 1>.new({ 4 });
+    Tensor<f32, 1> d1 = Tensor<f32, 1>.new({ 4 });
+    s1.set({ 2 }, 5.0);
+    Result<i64, KernelError> r1 = scale(&cpu, &s1, &mut d1, 3.0);
+    if (!r1.is_ok() || r1.unwrap() != 4 || d1.get({ 2 }) != 15.0) { return 3; }
+
+    Tensor<f32, 2> s2 = Tensor<f32, 2>.new({ 32, 32 });
+    Tensor<f32, 2> d2 = Tensor<f32, 2>.new({ 32, 32 });
+    i64 row = 0;
+    while (row < 32) {
+        i64 col = 0;
+        while (col < 32) {
+            s2.set({ row, col }, (f32)(row * 32 + col));
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+    Result<i64, KernelError> r2 = scale(&par4, &s2, &mut d2, 2.0);
+    if (!r2.is_ok() || r2.unwrap() != 1024) { return 4; }
+    row = 0;
+    while (row < 32) {
+        i64 col = 0;
+        while (col < 32) {
+            if (d2.get({ row, col }) != (f32)((row * 32 + col) * 2)) { return 5; }
+            col = col + 1;
+        }
+        row = row + 1;
+    }
+
+    Tensor<f32, 3> s3 = Tensor<f32, 3>.new({ 2, 3, 4 });
+    Tensor<f32, 3> d3 = Tensor<f32, 3>.new({ 2, 3, 4 });
+    s3.set({ 1, 2, 3 }, 7.0);
+    Result<i64, KernelError> r3 = scale(&cpu, &s3, &mut d3, 4.0);
+    if (!r3.is_ok() || r3.unwrap() != 24 || d3.get({ 1, 2, 3 }) != 28.0) { return 6; }
+
+    // 3. Type+rank generic copy_t<T, D> on i64(1D) and f32(2D).
+    Tensor<i64, 1> ci = Tensor<i64, 1>.new({ 3 });
+    Tensor<i64, 1> co = Tensor<i64, 1>.new({ 3 });
+    ci.set({ 1 }, 99);
+    Result<i64, KernelError> rc1 = copy_t(&cpu, &ci, &mut co);
+    if (!rc1.is_ok() || co.get({ 1 }) != 99) { return 7; }
+
+    // 4. Multi-output kernel + shape mismatch + empty matching shapes.
+    Tensor<f32, 2> lo = Tensor<f32, 2>.new({ 2, 2 });
+    Tensor<f32, 2> hi = Tensor<f32, 2>.new({ 2, 2 });
+    Tensor<f32, 2> src2 = Tensor<f32, 2>.new({ 2, 2 });
+    src2.set({ 1, 1 }, 6.0);
+    Result<i64, KernelError> rm = split_scale(&par4, &src2, &mut lo, &mut hi, 3.0);
+    if (!rm.is_ok() || lo.get({ 1, 1 }) != 18.0 || hi.get({ 1, 1 }) != 9.0) { return 8; }
+
+    Tensor<f32, 2> bad_hi = Tensor<f32, 2>.new({ 2, 3 });
+    Result<i64, KernelError> rbad = split_scale(&cpu, &src2, &mut lo, &mut bad_hi, 3.0);
+    if (rbad.is_ok() || attr_err_tag(rbad.unwrap_err()) != 1) { return 9; }
+
+    Tensor<f32, 2> ez0 = Tensor<f32, 2>.new({ 0, 4 });
+    Tensor<f32, 2> ez1 = Tensor<f32, 2>.new({ 0, 5 });
+    Tensor<f32, 2> ez2 = Tensor<f32, 2>.new({ 0, 4 });
+    Result<i64, KernelError> re_bad = split_scale(&cpu, &ez0, &mut ez2, &mut ez1, 2.0);
+    if (re_bad.is_ok() || attr_err_tag(re_bad.unwrap_err()) != 1) { return 10; }
+    Result<i64, KernelError> re_ok = scale(&cpu, &ez0, &mut ez2, 2.0);
+    if (!re_ok.is_ok() || re_ok.unwrap() != 0) { return 11; }
+
+    // 5. Duplicate read-only input is allowed.
+    Tensor<f32, 1> dup_out = Tensor<f32, 1>.new({ 4 });
+    Result<i64, KernelError> rdup = add_inputs(&cpu, &x, &x, &mut dup_out);
+    if (!rdup.is_ok() || dup_out.get({ 2 }) != 6.0) { return 12; }
+
+    // 6. Strict full_overwrite vs partial write on DeviceDirty tensors + NoDeviceCode on GPU.
+    AttrMockGpu mg;
+    mg.allocs = 0; mg.frees = 0; mg.uploads = 0; mg.downloads = 0;
+    mg.memsets = 0; mg.launches = 0; mg.fail_download = false;
+    KernelBackend backend;
+    backend.ctx = (void*)&mg;
+    backend.alloc_buf = attr_mock_alloc;
+    backend.free_buf = attr_mock_free;
+    backend.memset_zero = attr_mock_zero;
+    backend.upload = attr_mock_upload;
+    backend.download = attr_mock_download;
+    backend.submit = attr_mock_submit;
+    Device gpu;
+    gpu.backend = &backend;
+    gpu.cpu_threads = 0;
+
+    {
+        // Calling a #[kernel] on a custom GPU without PTX returns NoDeviceCode cleanly
+        // without allocating or transferring any buffers.
+        Tensor<f32, 1> g_in = Tensor<f32, 1>.new({ 4 });
+        Tensor<f32, 1> g_out = Tensor<f32, 1>.new({ 4 });
+        g_in.set({ 0 }, 2.0);
+        Result<i64, KernelError> r_nod = scale(&gpu, &g_in, &mut g_out, 2.0);
+        if (r_nod.is_ok() || attr_err_tag(r_nod.unwrap_err()) != 3) { return 13; }
+        if (mg.allocs != 0 || mg.uploads != 0 || mg.launches != 0) { return 14; }
+
+        // Seed two tensors directly on the mock GPU so both are DeviceDirty.
+        Tensor<f32, 1> dirty_full = Tensor<f32, 1>.new({ 4 });
+        Tensor<f32, 1> dirty_cond = Tensor<f32, 1>.new({ 4 });
+        SeedArgs sa;
+        sa.dst = (f32*)0;
+        sa.base_val = 10.0;
+        KernelBuffer[1] sb;
+        sb[0].buf = dirty_full.kernel_buf();
+        sb[0].slot = (void**)&sa.dst;
+        sb[0].output = true;
+        sb[0].full_overwrite = true;
+        KernelLaunch sj;
+        sj.module = "ptx";
+        sj.entry = "seed";
+        sj.args = (void*)&sa;
+        sj.args_bytes = @size(SeedArgs);
+        sj.count = 4;
+        sj.buffers = &sb[0];
+        sj.buffer_count = 1;
+        if (gpu.run(&sj).is_err()) { return 15; }
+        if (attr_state_tag(dirty_full.residency()) != 3) { return 16; }
+
+        sb[0].buf = dirty_cond.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 17; }
+        if (attr_state_tag(dirty_cond.residency()) != 3) { return 18; }
+
+        // Running full-overwrite `scale` on CPU MUST elide the GPU download!
+        Result<i64, KernelError> c1 = scale(&cpu, &s1, &mut dirty_full, 10.0);
+        if (!c1.is_ok()) { return 19; }
+        if (dirty_full.downloads() != 0 || dirty_full.get({ 2 }) != 50.0) { return 20; }
+
+        // Running partial `cond_write` on CPU MUST download first and preserve [1..3]!
+        Result<i64, KernelError> c2 = cond_write(&cpu, &mut dirty_cond, 77.0);
+        if (!c2.is_ok()) { return 21; }
+        if (dirty_cond.downloads() != 1) { return 22; }
+        if (dirty_cond.get({ 0 }) != 77.0 || dirty_cond.get({ 1 }) != 20.0 || dirty_cond.get({ 3 }) != 40.0) {
+            return 23;
+        }
+
+        // Finding 3: nested returning match inside array initializer MUST NOT be full_overwrite!
+        Tensor<f32, 1> dirty_nested = Tensor<f32, 1>.new({ 4 });
+        sb[0].buf = dirty_nested.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 25; }
+        Result<i64, KernelError> c3 = nested_early_ret(&cpu, &mut dirty_nested, 90.0);
+        if (!c3.is_ok()) { return 26; }
+        if (dirty_nested.downloads() != 1) { return 27; }
+        if (dirty_nested.get({ 0 }) != 91.0 || dirty_nested.get({ 1 }) != 20.0 || dirty_nested.get({ 3 }) != 40.0) {
+            return 28;
+        }
+
+        // Finding 4: full-overwrite output listed before input MUST stay DeviceDirty
+        // with intact GPU data if input download fails!
+        Tensor<f32, 1> ov_dst = Tensor<f32, 1>.new({ 4 });
+        Tensor<f32, 1> bad_src = Tensor<f32, 1>.new({ 4 });
+        sa.base_val = 100.0;
+        sb[0].buf = ov_dst.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 29; }
+        sa.base_val = 1.0;
+        sb[0].buf = bad_src.kernel_buf();
+        if (gpu.run(&sj).is_err()) { return 30; }
+        mg.fail_download = true;
+        Result<i64, KernelError> c4 = ov_first(&cpu, &mut ov_dst, &bad_src);
+        if (!c4.is_err() || attr_err_tag(c4.unwrap_err()) != 7) { return 31; }
+        mg.fail_download = false;
+        if (attr_state_tag(ov_dst.residency()) != 3) { return 32; }
+        if (ov_dst.get({ 0 }) != 100.0 || ov_dst.get({ 2 }) != 120.0) { return 33; }
+
+        // Zero-length generated dispatch on GPU: zero backend callbacks for both
+        // matching empty shapes and mismatched empty shapes.
+        i64 pre_allocs = mg.allocs;
+        i64 pre_launches = mg.launches;
+        Result<i64, KernelError> g_ez_ok = scale(&gpu, &ez0, &mut ez2, 2.0);
+        if (!g_ez_ok.is_ok() || g_ez_ok.unwrap() != 0) { return 34; }
+        Result<i64, KernelError> g_ez_bad = split_scale(&gpu, &ez0, &mut ez2, &mut ez1, 2.0);
+        if (!g_ez_bad.is_err() || attr_err_tag(g_ez_bad.unwrap_err()) != 1) { return 35; }
+        if (mg.allocs != pre_allocs || mg.launches != pre_launches) { return 36; }
+    }
+    if (mg.allocs != mg.frees) { return 24; }
+
+    // 7. Finding 8: user parameter names `__grid`, `__args`, `__count`, `__dev` compile & run.
+    Tensor<f32, 1> col_out = Tensor<f32, 1>.new({ 4 });
+    Result<i64, KernelError> rcol = param_collision(&cpu, &x, &mut col_out, 5.0, 2.0);
+    if (!rcol.is_ok() || col_out.get({ 2 }) != 10.0) { return 37; }
+
+    // 8. Uneven grid (103 invocations across 4 workers): every element visited exactly once.
+    Tensor<i64, 1> hits = Tensor<i64, 1>.new({ 103 });
+    Result<i64, KernelError> r103 = bump_once(&par4, &mut hits);
+    if (!r103.is_ok() || r103.unwrap() != 103) { return 38; }
+    for (i64 i = 0; i < 103; i += 1) {
+        if (hits.get({ i }) != 1) { return 39; }
+    }
+
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &["--leak-check"], &[]);
+    assert!(
+        run.status.success(),
+        "attr e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn kernel_attribute_imported_generic_from_compiled_module() {
+    let project = KernelProject::new("attr-mod");
+    project.write(
+        "klib.ag",
+        r#"
+import std.kernel;
+
+#[kernel]
+void mod_scale<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, f32 gain) {
+    dst.set(k, src.get(k.position) * gain);
+}
+
+#[kernel]
+void mod_inc1d(Kernel<1> k, Output<f32, 1> dst, f32 delta) {
+    dst.set(k, dst.get(k) + delta);
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import klib;
+
+i32 main() {
+    Device dev = Device.cpu_threads(2);
+    Tensor<f32, 2> src = Tensor<f32, 2>.new({ 3, 4 });
+    Tensor<f32, 2> dst = Tensor<f32, 2>.new({ 3, 4 });
+    src.set({ 2, 3 }, 5.0);
+    Result<i64, KernelError> r1 = mod_scale(&dev, &src, &mut dst, 4.0);
+    if (!r1.is_ok() || r1.unwrap() != 12 || dst.get({ 2, 3 }) != 20.0) { return 1; }
+
+    Tensor<f32, 1> v = Tensor<f32, 1>.new({ 4 });
+    v.set({ 1 }, 10.0);
+    Result<i64, KernelError> r2 = mod_inc1d(&dev, &mut v, 2.5);
+    if (!r2.is_ok() || v.get({ 1 }) != 12.5) { return 2; }
+    return 0;
+}
+"#,
+    );
+    let bin = project.root.join("app");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    // Build with module cache enabled so `klib` is compiled as a separate unit
+    // and `main` imports `mod_scale` from its `.agm` template.
+    let build = Command::new(&project.compiler)
+        .current_dir(&project.root)
+        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o"])
+        .arg(&bin)
+        .arg("-I")
+        .arg(&checkout)
+        .output()
+        .unwrap();
+    assert!(
+        build.status.success(),
+        "cached module build failed:\n{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+    let run = Command::new(&bin).output().unwrap();
+    assert!(
+        run.status.success(),
+        "imported module kernel failed (status={:?}):\nstderr: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+
+    // Finding 9 regression: a public generic `#[kernel]` calling a private
+    // const-generic helper must be rejected by cached-module private-use checking.
+    let priv_proj = KernelProject::new("attr-mod-priv");
+    priv_proj.write(
+        "kpriv.ag",
+        r#"
+import std.kernel;
+
+private i64 secret_rank<const i64 D>() {
+    return D;
+}
+
+#[kernel]
+void leaky_kernel<const i64 D>(Kernel<D> k, Output<f32, D> dst) {
+    dst.set(k, (f32)secret_rank<D>());
+}
+"#,
+    );
+    priv_proj.write(
+        "main.ag",
+        r#"
+import std.kernel;
+import kpriv;
+
+i32 main() {
+    Device dev = Device.cpu_serial();
+    Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 2 });
+    Result<i64, KernelError> r = leaky_kernel(&dev, &mut dst);
+    return r.is_ok() ? 0 : 1;
+}
+"#,
+    );
+    let priv_build = Command::new(&priv_proj.compiler)
+        .current_dir(&priv_proj.root)
+        .args([
+            "build",
+            "main.ag",
+            "--cache-dir",
+            "cache",
+            "--no-progress",
+            "-o",
+            "app",
+        ])
+        .arg("-I")
+        .arg(&checkout)
+        .output()
+        .unwrap();
+    let priv_stderr = String::from_utf8_lossy(&priv_build.stderr);
+    assert!(
+        !priv_build.status.success() && priv_stderr.contains("secret_rank"),
+        "expected private dependency rejection for public generic #[kernel], got status={:?}\n{priv_stderr}",
+        priv_build.status
+    );
+}
+
+#[test]
+fn kernel_attribute_rejects_invalid_definitions() {
+    let project = KernelProject::new("attr-fail");
+    for (decl, expected) in [
+        (
+            "#[kernel(1)]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, 1.0); }",
+            "takes no arguments",
+        ),
+        (
+            "#[kernel]\nstruct Bad { i64 x; }",
+            "only be applied to top-level functions",
+        ),
+        (
+            "#[kernel]\ni32 bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, 1.0); return 0; }",
+            "must return void",
+        ),
+        (
+            "#[kernel]\nvoid bad(Output<f32, 1> o) { }",
+            "first parameter must be Kernel<D>",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x) { }",
+            "at least one Output<T, D>",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<2> k, Output<f32, 1> o) { }",
+            "Output rank must match Kernel<D>",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, i32* p) { o.set(k, 1.0); }",
+            "cannot be pointers, references, slices, or functions",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, &i32 p) { o.set(k, 1.0); }",
+            "cannot be pointers, references, slices, or functions",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { k = Kernel<1>.grid({ 1 }).at(0); o.set(k, 1.0); }",
+            "cannot be modified",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { k.position[0] = 0; o.set(k, 1.0); }",
+            "cannot be modified",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { f32* p = x.data; o.set(k, p[0]); }",
+            "cannot access raw '.data'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.set(Kernel<1>.grid({ 1 }).at(0), 1.0); }",
+            "must write through invocation parameter",
+        ),
+        (
+            "void helper(Output<f32, 1> o) {}\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { helper(o); }",
+            "can only be used with",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Output<f32, 1> o2 = o; o2.set(k, 1.0); }",
+            "can only be used with",
+        ),
+        (
+            "void helper(Input<f32, 1> x) {}\n#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { helper(x); o.set(k, 1.0); }",
+            "can only be used with",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Kernel<1> k = Kernel<1>.grid({ 1 }).at(0); o.set(k, 1.0); }",
+            "cannot shadow kernel invocation or view parameter",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.shape[0] = 99; o.set(k, 1.0); }",
+            "cannot be modified",
+        ),
+        (
+            "#[kernel]\nvoid bad<T{Copy}>(Kernel<1> k, Output<f32, 1> o, T tag) { o.set(k, 1.0); }",
+            "requires a const rank parameter",
+        ),
+        (
+            "import std.string;\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, String s) { o.set(k, 1.0); }",
+            "is not Copy",
+        ),
+        // Finding 1: raw address-taking of protected roots (`&k.position[0]`, `&o.shape[0]`).
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { i64* p = &k.position[0]; p[0] = 0; o.set(k, 1.0); }",
+            "cannot take address of or borrow parameter 'k'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { i64* p = &o.shape[0]; p[0] = 99; o.set(k, 1.0); }",
+            "cannot take address of or borrow parameter 'o'",
+        ),
+        // Finding 2: lambdas inside #[kernel] bodies (shadowing / view capture).
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { let w = (Kernel<1> k) => { o.set(k, 1.0); }; w(Kernel<1>.grid({ 1 }).at(0)); }",
+            "bodies cannot contain lambdas",
+        ),
+        // Finding 7: pointer-bearing structs and pointer elements (direct and generic).
+        (
+            "struct PtrBox { i64* p; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, PtrBox b) { o.set(k, 1.0); }",
+            "raw pointer types cannot be passed as kernel elements or uniforms",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<i64*, 1> x, Output<f32, 1> o) { o.set(k, 1.0); }",
+            "raw pointer types cannot be passed as kernel elements or uniforms",
+        ),
+        (
+            "struct PtrBox { i64* p; }\n#[kernel]\nvoid bad<T{Copy}, const i64 D>(Kernel<D> k, Input<T, D> x, Output<f32, D> o) { o.set(k, 1.0); }\nvoid trigger() { Device d = Device.cpu(); Tensor<PtrBox, 1> a = Tensor<PtrBox, 1>.new({ 1 }); Tensor<f32, 1> b = Tensor<f32, 1>.new({ 1 }); bad(&d, &a, &mut b); }",
+            "raw pointer types cannot be passed as kernel elements or uniforms",
+        ),
+        // Finding 8: reserved `__agk_` parameter prefix.
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> __agk_x) { __agk_x.set(k, 1.0); }",
+            "reserved by the compiler",
+        ),
+        // Finding 10: `@kernel_entry` callee must be a free function, not a local variable.
+        (
+            "void dummy(i64 x) {}\nstr bad_entry() { void(i64) fp = dummy; return @kernel_entry(fp(1)); }",
+            "must be a free function, not a variable",
+        ),
+        // Re-check blocker 1: slice escape and projection method calls on protected roots.
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> pos = k.position[:]; pos.data[0] = 0; o.set(k, 1.0); }",
+            "cannot slice protected parameter 'k'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> sh = o.shape[:]; sh.data[0] = 99; o.set(k, 1.0); }",
+            "cannot slice protected parameter 'o'",
+        ),
+        (
+            "import std.slice;\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { Slice<i64> pos = k.position.as_slice(); pos.data[0] = 0; o.set(k, 1.0); }",
+            "cannot call method '.as_slice' on projection of parameter 'k'",
+        ),
+        // Re-check blocker 2: uniform struct named `Input__const_*` must NOT be mistaken for a view.
+        (
+            "struct Input__const_Fake { i64* data; }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, Input__const_Fake u) { o.set(k, 1.0); }",
+            "raw pointer types cannot be passed as kernel elements or uniforms",
+        ),
+        // Re-check gap 4: `@kernel_entry` referencing an extern declaration with no body.
+        (
+            "extern \"C\" { void ext_only(i64 x); }\nstr bad_entry() { return @kernel_entry(ext_only(1)); }",
+            "has no emitted function definition",
+        ),
+        // Final sign-off blocker: user-defined mutable method on `Kernel<D>` parameter `k`.
+        (
+            "impl<const i64 D> Kernel<D> { void redirect(&mut self) { self.position[0] = 0; } }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { k.redirect(); o.set(k, 1.0); }",
+            "unsupported method '.redirect' on invocation parameter 'k'",
+        ),
+    ] {
+        let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
+        project.write("main.ag", &source);
+        let (output, _) = project.build(&[]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
+            output.status
         );
     }
 }
