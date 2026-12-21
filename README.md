@@ -189,8 +189,10 @@ What this means in practice:
   WebAssembly has no threads. On Windows, stage0 builds and runs most of the
   stdlib suite in CI; some std features and the stage1 backend remain
   Linux-only, and Windows is not a supported release target.
-- **Small ecosystem.** The package manifest takes local-path and Git
-  dependencies, and the repository documents no package registry.
+- **Small ecosystem.** The package manifest takes local-path dependencies.
+  Git dependencies are part of the package specification and handled by
+  stage0, but stage1 rejects them for now (#37). The repository documents
+  no package registry.
 - **Known gaps.** A process can have at most 64 live tasks, lambdas are not
   allowed inside generic functions, user macros are not hygienic in stage1, and
   the complex number types are incomplete.
@@ -202,9 +204,9 @@ What this means in practice:
 | | Stage0 (Rust) | Stage1 (Silver) |
 |---|---|---|
 | Role | Bootstraps stage1; full command set | Self-hosting compiler, language server |
-| Native targets | x86_64 and aarch64 Linux | x86_64 Linux |
+| Native targets | x86_64 and aarch64 Linux | x86_64 and aarch64 Linux |
 | WebAssembly | `wasm32-wasip1` | No |
-| Debugging aids | DWARF, allocation leak tracking | `-g` is accepted but no DWARF is generated yet |
+| Debugging aids | DWARF, allocation leak tracking | Line-table DWARF; `-fsanitize` uses LLVM full emission without types or locals. `-g`/`-g0` do not change it |
 
 The [compiler guide](docs/compiler-guide.md) lists what each stage supports and
 the [syntax reference](SYNTAX.md) marks where they differ.
@@ -340,7 +342,7 @@ python3 scripts/check_lsp.py --server /tmp/aglsp-stage1
 python3 tests/run_tests.py --compiler /tmp/agc-stage1 --no-tui --jobs 4
 ```
 
-The stdlib suite has 118 programs and is capped at 124. Extend an existing module
+The stdlib suite is capped at 124 programs. Extend an existing module
 test for new behavior. Compiler builds and standard library use exercise language
 features; separate compiler unit, parity, and self-host test suites are retired.
 
