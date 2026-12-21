@@ -3224,7 +3224,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             Ok(aggregate.as_basic_value_enum())
         } else {
-            let val = self.emit_expression_value(expr)?;
+            let val = self.emit_value_with_target(expr, Some(expected_type))?;
             self.cast_expr_to_ast_type(val, Some(expr), expected_type, &expr.span)
         }
     }

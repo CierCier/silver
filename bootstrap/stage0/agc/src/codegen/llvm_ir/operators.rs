@@ -474,7 +474,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 {
                     self.emit_typed_initializer_value(items, &target_ty, &right.span)?
                 } else {
-                    let rhs = self.emit_expression_value(right)?;
+                    let rhs = self.emit_value_with_target(right, Some(&target_ty))?;
                     self.cast_expr_to_ast_type(rhs, Some(right), &target_ty, &right.span)?
                 };
                 self.transfer_owner_value(right)?;

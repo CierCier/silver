@@ -1001,7 +1001,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.emit_typed_initializer_value(items, annotation, &init_expr.span)?
                     } else {
-                        self.emit_expression_value(init_expr)?
+                        self.emit_value_with_target(init_expr, let_stmt.type_annotation.as_ref())?
                     };
 
                     let storage_ty = if let Some(annotation) = &let_stmt.type_annotation {
