@@ -1,0 +1,55 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.result;
+import std.math;
+
+#[kernel]
+void scale_add(Kernel<1> k, Input<f32, 1> src, Input<f32, 1> y, Output<f32, 1> mid, f32 a) {
+    mid[k] = a * src[k] + y[k];
+}
+
+#[kernel]
+void relu_sqrt(Kernel<1> k, Input<f32, 1> mid, Output<f32, 1> dst) {
+    dst[k] = sqrtf(fmaxf(0.0, mid[k]));
+}
+
+private void transfers(str name, &Tensor<f32, 1> t) {
+    @println("{}: uploads={} downloads={} dev_zeros={}", name, t.uploads(), t.downloads(), t.dev_zeros());
+}
+
+i32 main() {
+    Device dev = CudaDevice.auto();
+    @println("Device: {}", dev.is_cpu() ? "CPU" : "GPU");
+    i64 n = 1024;
+    Tensor<f32, 1> src = Tensor<f32, 1>.zeros({ n });
+    Tensor<f32, 1> y = Tensor<f32, 1>.zeros({ n });
+    Tensor<f32, 1> mid = Tensor<f32, 1>.zeros({ n });
+    Tensor<f32, 1> dst = Tensor<f32, 1>.zeros({ n });
+    for (i64 i = 0; i < n; i += 1) {
+        src.set({ i }, (f32)i);
+        y.set({ i }, (f32)(i - 512));
+    }
+
+    Result<i64, KernelError> first = scale_add(&dev, &src, &y, &mut mid, 2.0);
+    if (first.is_err()) { return 1; }
+    // On CUDA, the second launch reads mid directly from VRAM.
+    Result<i64, KernelError> second = relu_sqrt(&dev, &mid, &mut dst);
+    if (second.is_err()) { return 1; }
+
+    transfers("src", &src);
+    transfers("y", &y);
+    transfers("mid", &mid);
+    transfers("dst before read", &dst);
+    for (i64 i = 0; i < n; i += 1) {
+        f32 expected = sqrtf(fmaxf(0.0, (f32)(3 * i - 512)));
+        f32 actual = dst.get({ i });
+        if (!(fabsf(actual - expected) < 0.00001)) {
+            @println("dst[{}]: expected {}, got {}", i, expected, actual);
+            return 1;
+        }
+    }
+    transfers("dst after reads", &dst);
+    @println("Verified {} values", n);
+    return 0;
+}

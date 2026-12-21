@@ -710,6 +710,19 @@ impl CudaDevice {
         return (i64)n;
     }
 
+    /// Opens GPU `ordinal`, falling back to the CPU on any error.
+    Device open_or_cpu(i64 ordinal) {
+        return match CudaDevice.open(ordinal) {
+            Ok(move cuda) : cuda.into_device(),
+            Err(_err) : Device.cpu(),
+        };
+    }
+
+    /// Opens the first CUDA GPU or falls back to the CPU.
+    Device auto() {
+        return CudaDevice.open_or_cpu(0);
+    }
+
     /// Opens the CUDA GPU at `ordinal` (0-indexed) on the calling thread.
     Result<CudaDevice, KernelError> open(i64 ordinal) {
         if (ordinal < 0 || ordinal > 2147483647) {

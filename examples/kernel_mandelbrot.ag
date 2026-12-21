@@ -1,0 +1,50 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.result;
+
+struct Viewport {
+    f32 x_min;
+    f32 y_min;
+    f32 dx;
+    f32 dy;
+    i32 max_iter;
+}
+
+#[kernel]
+void mandelbrot(Kernel<2> k, Output<i32, 2> iters, Viewport view) {
+    f32 cx = view.x_min + (f32)k.col() * view.dx;
+    f32 cy = view.y_min + (f32)k.row() * view.dy;
+    f32 x = 0.0;
+    f32 y = 0.0;
+    i32 n = 0;
+    while (n < view.max_iter && x * x + y * y <= 4.0) {
+        f32 next_x = x * x - y * y + cx;
+        y = 2.0 * x * y + cy;
+        x = next_x;
+        n += 1;
+    }
+    iters[k] = n;
+}
+
+i32 main() {
+    Device dev = CudaDevice.auto();
+    @println("Device: {}", dev.is_cpu() ? "CPU" : "GPU");
+    i64 rows = 24;
+    i64 cols = 64;
+    Viewport view = { .x_min = -2.1, .y_min = -1.15, .dx = 0.05, .dy = 0.1, .max_iter = 64 };
+    Tensor<i32, 2> iters = Tensor<i32, 2>.zeros({ rows, cols });
+    Result<i64, KernelError> render = mandelbrot(&dev, &mut iters, view);
+    if (render.is_err()) { return 1; }
+
+    str[9] shades = { " ", ".", ":", "-", "=", "+", "*", "%", "#" };
+    for (i64 r = 0; r < rows; r += 1) {
+        for (i64 col = 0; col < cols; col += 1) {
+            i32 n = iters.get({ r, col });
+            @print("{}", n == view.max_iter ? "@" : shades[n < 8 ? n : 8]);
+        }
+        @println("");
+    }
+    @println("iters: uploads={} downloads={} dev_zeros={}", iters.uploads(), iters.downloads(), iters.dev_zeros());
+    return 0;
+}

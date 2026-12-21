@@ -93,7 +93,7 @@ fn syn_span(base: Span) -> Span {
 }
 
 fn validate_kernel(
-    func: FunctionItem,
+    mut func: FunctionItem,
     visibility: Visibility,
     mut attrs: Vec<Attribute>,
     span: Span,
@@ -210,6 +210,14 @@ fn validate_kernel(
             "#[kernel] function must declare at least one Output<T, D> parameter",
         ));
     }
+
+    IndexSugar {
+        grid_param: &grid_param.name,
+        inputs: &input_names,
+        outputs: &output_set,
+        locals: Vec::new(),
+    }
+    .block(&mut func.body)?;
 
     // Validate invocation-owned writes and raw-access restrictions, and collect
     // which outputs are read or escaped anywhere in the body.
@@ -330,6 +338,434 @@ fn expr_structural_key(expr: &Expression) -> String {
     }
 }
 
+/// Rewrites `view[idx]` sugar into the `Input`/`Output` accessor calls it
+/// stands for. Runs before `BodyCheck`, so ownership checks and the
+/// full-overwrite proof see one form only.
+struct IndexSugar<'a> {
+    grid_param: &'a str,
+    inputs: &'a HashSet<String>,
+    outputs: &'a HashSet<String>,
+    /// Local bindings in scope, innermost last. An index on a shadowed view
+    /// name stays as written.
+    locals: Vec<String>,
+}
+
+impl IndexSugar<'_> {
+    /// The view parameter `object` names, unless a local binding shadows it.
+    fn view_name<'e>(&self, object: &'e Expression) -> Option<&'e Identifier> {
+        match object.kind.as_ref() {
+            ExpressionKind::Identifier(id)
+                if (self.inputs.contains(&id.name) || self.outputs.contains(&id.name))
+                    && !self.locals.contains(&id.name) =>
+            {
+                Some(id)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether this is `src[k]`. `Input.get` takes a coordinate, unlike
+    /// `Output.get`, and stage0 cannot overload it for brace initializers.
+    fn is_input_at_invocation(&self, view: &Expression, index: &Expression) -> bool {
+        matches!(view.kind.as_ref(), ExpressionKind::Identifier(id) if self.inputs.contains(&id.name))
+            && matches!(index.kind.as_ref(), ExpressionKind::Identifier(id) if id.name == self.grid_param)
+    }
+
+    /// The `Input` parameter whose element `place` names (`src[i]`, `src[i].x`).
+    fn input_element<'e>(&self, mut place: &'e Expression) -> Option<&'e Identifier> {
+        loop {
+            place = match place.kind.as_ref() {
+                ExpressionKind::Index { object, .. } => {
+                    if let Some(id) = self.view_name(object) {
+                        return self.inputs.contains(&id.name).then_some(id);
+                    }
+                    object
+                }
+                ExpressionKind::FieldAccess { object, .. } => object,
+                _ => return None,
+            };
+        }
+    }
+
+    fn reject_input_write(&self, place: &Expression) -> Result<(), TypeError> {
+        match self.input_element(place) {
+            Some(id) => Err(err(
+                place.span,
+                format!(
+                    "#[kernel] cannot write to read-only Input parameter '{}'",
+                    id.name
+                ),
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn bind_pattern(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Identifier(id) | PatternKind::Move(id) => {
+                self.locals.push(id.name.clone());
+            }
+            PatternKind::Tuple(items) => {
+                for p in items {
+                    self.bind_pattern(p);
+                }
+            }
+            PatternKind::Struct { fields, .. } => {
+                for f in fields {
+                    match &f.pattern {
+                        Some(p) => self.bind_pattern(p),
+                        None => self.locals.push(f.name.name.clone()),
+                    }
+                }
+            }
+            PatternKind::Enum { data, .. } => {
+                if let Some(p) = data {
+                    self.bind_pattern(p);
+                }
+            }
+            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::Range { .. } => {}
+        }
+    }
+
+    fn block(&mut self, block: &mut Block) -> Result<(), TypeError> {
+        let scope = self.locals.len();
+        for stmt in &mut block.statements {
+            self.stmt(stmt)?;
+        }
+        self.locals.truncate(scope);
+        Ok(())
+    }
+
+    fn stmt(&mut self, stmt: &mut Statement) -> Result<(), TypeError> {
+        match &mut stmt.kind {
+            StatementKind::Block(b) => self.block(b),
+            StatementKind::Expression(e) => self.expr(e),
+            StatementKind::Let(l) => self.let_binding(l),
+            StatementKind::Return(e) | StatementKind::Break(e) => self.exprs(e),
+            StatementKind::Continue => Ok(()),
+            StatementKind::Defer(inner) => self.stmt(inner),
+        }
+    }
+
+    fn let_binding(&mut self, l: &mut LetStatement) -> Result<(), TypeError> {
+        self.exprs(&mut l.initializer)?;
+        self.bind_pattern(&l.pattern);
+        Ok(())
+    }
+
+    fn exprs<'e>(
+        &mut self,
+        exprs: impl IntoIterator<Item = &'e mut Expression>,
+    ) -> Result<(), TypeError> {
+        exprs.into_iter().try_for_each(|e| self.expr(e))
+    }
+
+    /// Walks an expression used as a place (written, borrowed, sliced, or a
+    /// method receiver, which borrows implicitly). An index on a view stays an
+    /// `Index` so `BodyCheck` rejects it: `get` would turn the place into a
+    /// temporary copy and lose writes to it.
+    fn place(&mut self, place: &mut Expression) -> Result<(), TypeError> {
+        match place.kind.as_mut() {
+            ExpressionKind::FieldAccess { object, .. } => self.place(object),
+            ExpressionKind::Index { object, index } => {
+                self.place(object)?;
+                self.expr(index)
+            }
+            _ => self.expr(place),
+        }
+    }
+
+    fn assignment(&mut self, expr: &mut Expression) -> Result<(), TypeError> {
+        let span = expr.span;
+        let ExpressionKind::Binary {
+            left,
+            operator,
+            right,
+        } = expr.kind.as_mut()
+        else {
+            return Ok(());
+        };
+        self.reject_input_write(left)?;
+        let compound = match operator {
+            BinaryOperator::Assign => None,
+            BinaryOperator::AddAssign => Some(BinaryOperator::Add),
+            BinaryOperator::SubtractAssign => Some(BinaryOperator::Subtract),
+            BinaryOperator::MultiplyAssign => Some(BinaryOperator::Multiply),
+            BinaryOperator::DivideAssign => Some(BinaryOperator::Divide),
+            // Not part of the sugar; `BodyCheck` rejects these on a view.
+            _ => {
+                self.place(left)?;
+                return self.expr(right);
+            }
+        };
+        let left_span = left.span;
+        let (view, index) = match left.kind.as_mut() {
+            ExpressionKind::Index { object, index } if self.view_name(object).is_some() => {
+                (object, index)
+            }
+            _ => {
+                self.place(left)?;
+                return self.expr(right);
+            }
+        };
+        self.expr(index)?;
+        self.expr(right)?;
+        let (view, index, right) = (take_expr(view), take_expr(index), take_expr(right));
+        let value = match compound {
+            None => right,
+            Some(operator) => {
+                // `BodyCheck` only accepts `k` here, so repeating the index
+                // cannot repeat a side effect.
+                let read = accessor_call(
+                    respan_identifier(view.clone()),
+                    "get",
+                    vec![respan_identifier(index.clone())],
+                    left_span,
+                );
+                let operator_span = gap_span(left_span, right.span, span);
+                self::expr(
+                    ExpressionKind::Binary {
+                        left: Box::new(read),
+                        operator,
+                        right: Box::new(right),
+                    },
+                    operator_span,
+                )
+            }
+        };
+        *expr = accessor_call(view, "set", vec![index, value], span);
+        Ok(())
+    }
+
+    fn expr(&mut self, expr: &mut Expression) -> Result<(), TypeError> {
+        let span = expr.span;
+        match expr.kind.as_mut() {
+            ExpressionKind::Binary { operator, .. } if is_assignment_op(operator) => {
+                self.assignment(expr)
+            }
+            ExpressionKind::Binary { left, right, .. } => {
+                self.expr(left)?;
+                self.expr(right)
+            }
+            ExpressionKind::Index { object, index } => {
+                self.expr(index)?;
+                if self.view_name(object).is_none() {
+                    return self.expr(object);
+                }
+                let (view, mut index) = (take_expr(object), take_expr(index));
+                if self.is_input_at_invocation(&view, &index) {
+                    index = field_access(index, "position", span);
+                }
+                *expr = accessor_call(view, "get", vec![index], span);
+                Ok(())
+            }
+            ExpressionKind::Unary {
+                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
+                operand,
+            }
+            | ExpressionKind::Postfix { operand, .. } => {
+                self.reject_input_write(operand)?;
+                self.place(operand)
+            }
+            ExpressionKind::Reference { expression, .. } => self.place(expression),
+            ExpressionKind::Slice {
+                object,
+                start,
+                end,
+                step,
+            } => {
+                self.place(object)?;
+                self.exprs([start, end, step].into_iter().flatten().map(Box::as_mut))
+            }
+            ExpressionKind::Unary {
+                operand: expression,
+                ..
+            }
+            | ExpressionKind::Cast { expression, .. }
+            | ExpressionKind::FieldAccess {
+                object: expression, ..
+            }
+            | ExpressionKind::Move(expression)
+            | ExpressionKind::Comptime(expression)
+            | ExpressionKind::Launch(expression)
+            | ExpressionKind::Wait(expression) => self.expr(expression),
+            ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
+                self.expr(function)?;
+                self.exprs(arguments)
+            }
+            ExpressionKind::MethodCall {
+                receiver,
+                arguments,
+                ..
+            } => {
+                self.place(receiver)?;
+                self.exprs(arguments)
+            }
+            ExpressionKind::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.expr(condition)?;
+                self.block(then_branch)?;
+                match else_branch {
+                    Some(b) => self.block(b),
+                    None => Ok(()),
+                }
+            }
+            ExpressionKind::Ternary {
+                condition,
+                then_expr,
+                else_expr,
+            } => {
+                self.expr(condition)?;
+                self.expr(then_expr)?;
+                self.expr(else_expr)
+            }
+            ExpressionKind::UnwrapOr { value, fallback } => {
+                self.expr(value)?;
+                self.expr(fallback)
+            }
+            ExpressionKind::While { condition, body } => {
+                self.expr(condition)?;
+                self.block(body)
+            }
+            ExpressionKind::For {
+                init,
+                condition,
+                increment,
+                body,
+            } => {
+                let scope = self.locals.len();
+                self.let_binding(init)?;
+                self.expr(condition)?;
+                self.expr(increment)?;
+                self.block(body)?;
+                self.locals.truncate(scope);
+                Ok(())
+            }
+            ExpressionKind::ForIn {
+                binding,
+                iterable,
+                body,
+                ..
+            } => {
+                self.expr(iterable)?;
+                self.locals.push(binding.name.clone());
+                self.block(body)?;
+                self.locals.pop();
+                Ok(())
+            }
+            ExpressionKind::Match { expression, arms } => {
+                self.expr(expression)?;
+                for arm in arms {
+                    let scope = self.locals.len();
+                    self.bind_pattern(&arm.pattern);
+                    self.exprs(&mut arm.guard)?;
+                    self.expr(&mut arm.body)?;
+                    self.locals.truncate(scope);
+                }
+                Ok(())
+            }
+            ExpressionKind::Block(b) => self.block(b),
+            ExpressionKind::Array(items)
+            | ExpressionKind::Tuple(items)
+            | ExpressionKind::EnumVariant { fields: items, .. }
+            | ExpressionKind::Asm { inputs: items, .. } => self.exprs(items),
+            ExpressionKind::StructLiteral { fields, .. } => {
+                self.exprs(fields.iter_mut().map(|f| &mut f.value))
+            }
+            ExpressionKind::Initializer { items } => {
+                for item in items {
+                    match item {
+                        InitializerItem::Positional(value)
+                        | InitializerItem::Field { value, .. } => self.expr(value)?,
+                        InitializerItem::Index { index, value } => {
+                            self.expr(index)?;
+                            self.expr(value)?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+            ExpressionKind::MacroCall { args, .. } => {
+                for arg in args {
+                    match arg {
+                        MacroArg::Expression(e) => self.expr(e)?,
+                        MacroArg::Statement(s) => self.stmt(s)?,
+                        MacroArg::Type(_)
+                        | MacroArg::Pattern(_)
+                        | MacroArg::Item(_)
+                        | MacroArg::Literal(_)
+                        | MacroArg::Identifier(_) => {}
+                    }
+                }
+                Ok(())
+            }
+            // `BodyCheck` rejects every lambda, so its body stays as written.
+            ExpressionKind::Lambda { .. }
+            | ExpressionKind::Literal(_)
+            | ExpressionKind::Identifier(_)
+            | ExpressionKind::TypeName(_) => Ok(()),
+        }
+    }
+}
+
+/// Moves `slot` out, leaving a placeholder in a node about to be replaced.
+fn take_expr(slot: &mut Expression) -> Expression {
+    std::mem::replace(
+        slot,
+        expr(ExpressionKind::Tuple(Vec::new()), Span::default()),
+    )
+}
+
+/// A view accessor call that keeps the source span of the sugar it replaces.
+fn accessor_call(
+    view: Expression,
+    method: &str,
+    arguments: Vec<Expression>,
+    span: Span,
+) -> Expression {
+    expr(
+        ExpressionKind::MethodCall {
+            receiver: Box::new(view),
+            method: ident(method, span),
+            arguments,
+        },
+        span,
+    )
+}
+
+/// Gives a duplicated identifier its own span, because later passes key
+/// resolution results by span.
+fn respan_identifier(mut e: Expression) -> Expression {
+    if let ExpressionKind::Identifier(id) = e.kind.as_mut() {
+        e.span = syn_span(e.span);
+        id.span = e.span;
+    }
+    e
+}
+
+/// The source between two operands, which holds only the operator. No other
+/// expression has this span, and diagnostics still point at the right file.
+fn gap_span(left: Span, right: Span, whole: Span) -> Span {
+    if left.file != right.file || left.expansion != right.expansion || left.end >= right.start {
+        return syn_span(whole);
+    }
+    Span {
+        start: left.end,
+        end: right.start,
+        start_line: left.end_line,
+        start_col: left.end_col,
+        end_line: right.start_line,
+        end_col: right.start_col,
+        ..left
+    }
+}
+
 struct BodyCheck<'a> {
     grid_param: &'a str,
     inputs: &'a HashSet<String>,
@@ -419,14 +855,14 @@ impl<'a> BodyCheck<'a> {
             ExpressionKind::Identifier(id) if self.outputs.contains(&id.name) => Err(err(
                 id.span,
                 format!(
-                    "#[kernel] Output '{}' can only be used with .set({}, value), .get({}), .len(), or .shape",
-                    id.name, self.grid_param, self.grid_param
+                    "#[kernel] Output '{0}' can only be used with [{1}], .set({1}, value), .get({1}), .len(), .dim(axis), .ndim(), or .shape",
+                    id.name, self.grid_param
                 ),
             )),
             ExpressionKind::Identifier(id) if self.inputs.contains(&id.name) => Err(err(
                 id.span,
                 format!(
-                    "#[kernel] Input '{}' can only be used with .get(pos), .contains(pos), .len(), or .shape",
+                    "#[kernel] Input '{}' can only be used with [pos], .get(pos), .contains(pos), .len(), .dim(axis), .ndim(), or .shape",
                     id.name
                 ),
             )),
@@ -474,7 +910,7 @@ impl<'a> BodyCheck<'a> {
                     && id.name == self.grid_param
                 {
                     match method.name.as_str() {
-                        "index" | "count" => {
+                        "index" | "count" | "axis" | "row" | "col" | "depth" => {
                             for a in arguments {
                                 self.check_expr(a)?;
                             }
@@ -495,7 +931,7 @@ impl<'a> BodyCheck<'a> {
                     && self.inputs.contains(&id.name)
                 {
                     match method.name.as_str() {
-                        "get" | "contains" | "len" => {
+                        "get" | "at" | "contains" | "len" | "dim" | "ndim" => {
                             for a in arguments {
                                 self.check_expr(a)?;
                             }
@@ -558,7 +994,7 @@ impl<'a> BodyCheck<'a> {
                             self.output_reads_or_escapes.insert(id.name.clone());
                             return Ok(());
                         }
-                        "len" => {
+                        "len" | "dim" | "ndim" => {
                             for a in arguments {
                                 self.check_expr(a)?;
                             }
@@ -794,8 +1230,10 @@ impl<'a> BodyCheck<'a> {
             }
             ExpressionKind::MacroCall { args, .. } => {
                 for arg in args {
-                    if let MacroArg::Expression(e) = arg {
-                        self.check_expr(e)?;
+                    match arg {
+                        MacroArg::Expression(e) => self.check_expr(e)?,
+                        MacroArg::Statement(s) => self.check_stmt(s)?,
+                        _ => {}
                     }
                 }
                 Ok(())

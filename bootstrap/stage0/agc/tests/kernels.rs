@@ -689,6 +689,21 @@ struct CpuAlignedElem {
     f32 val;
 }
 
+// Index sugar + compound assignment + axis/dim/at helpers.
+#[kernel]
+void sugar_saxpy(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
+    y[k] += a * x[k];
+}
+
+#[kernel]
+void sugar_matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
+
 #[kernel]
 void saxpy_1d(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
     y.set(k, a * x.get(k.position) + y.get(k));
@@ -886,6 +901,23 @@ i32 main() {
     Result<i64, KernelError> r0 = saxpy_1d(&serial, &x, &mut y, 2.0);
     if (!r0.is_ok() || r0.unwrap() != 4) { return 1; }
     if (y.get({ 0 }) != 12.0 || y.get({ 3 }) != 48.0) { return 2; }
+
+    // 1b. NumPy-style Tensor constructors (zeros, full, fill, from_slice, dim, ndim)
+    //     and [] index sugar + compound assignment (+=).
+    Tensor<f32, 1> sy = Tensor<f32, 1>.full({ 4 }, 10.0);
+    if (sy.dim(0) != 4 || sy.ndim() != 1 || sy.get({ 2 }) != 10.0) { return 45; }
+    if (sugar_saxpy(&serial, &x, &mut sy, 3.0).is_err()) { return 46; }
+    if (sy.get({ 0 }) != 13.0 || sy.get({ 3 }) != 22.0) { return 47; }
+    f32[4] raw_a = { 1.0, 2.0, 3.0, 4.0 };
+    f32[4] raw_b = { 5.0, 6.0, 7.0, 8.0 };
+    Tensor<f32, 2> ma = Tensor<f32, 2>.from_slice({ 2, 2 }, raw_a[:]);
+    Tensor<f32, 2> mb = Tensor<f32, 2>.from_slice({ 2, 2 }, raw_b[:]);
+    Tensor<f32, 2> mc = Tensor<f32, 2>.zeros({ 2, 2 });
+    if (ma.dim(0) != 2 || ma.dim(1) != 2 || ma.ndim() != 2) { return 48; }
+    if (sugar_matmul(&serial, &ma, &mb, &mut mc).is_err()) { return 49; }
+    if (mc.get({ 0, 0 }) != 19.0 || mc.get({ 1, 1 }) != 50.0) { return 50; }
+    mc.fill(7.5);
+    if (mc.get({ 0, 1 }) != 7.5 || mc.get({ 1, 0 }) != 7.5) { return 51; }
 
     // 2. Rank-generic scale<D> across D=1, D=2 (32x32 parallel 4 threads), D=3.
     Tensor<f32, 1> s1 = Tensor<f32, 1>.new({ 4 });
@@ -1371,6 +1403,31 @@ fn kernel_attribute_rejects_invalid_definitions() {
         (
             "void bad() { Device a = Device.cpu(); Device b = a; Device c = a; }",
             "moved",
+        ),
+        // Index sugar safety checks: read-only Input, non-k Output write, address-of element, postfix++.
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { x[k] = 1.0; o[k] = 1.0; }",
+            "cannot write to read-only Input parameter 'x'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { x[k] += 1.0; o[k] = 1.0; }",
+            "cannot write to read-only Input parameter 'x'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[Kernel<1>.grid({ 1 }).at(0)] = 1.0; }",
+            "must write through invocation parameter 'k'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { f32* p = &o[k]; o[k] = *p; }",
+            "cannot take address of or borrow parameter 'o'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { f32* p = &x[k]; o[k] = *p; }",
+            "cannot take address of or borrow parameter 'x'",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k]++; }",
+            "cannot be modified",
         ),
     ] {
         let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");

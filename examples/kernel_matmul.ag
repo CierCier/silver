@@ -1,0 +1,53 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.result;
+import std.math;
+
+#[kernel]
+void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
+
+i32 main() {
+    Device dev = CudaDevice.auto();
+    @println("Device: {}", dev.is_cpu() ? "CPU" : "GPU");
+    Device cpu = Device.cpu();
+    i64 rows = 32;
+    i64 inner = 16;
+    i64 cols = 24;
+    @println("Matrix product: {}x{} * {}x{}", rows, inner, inner, cols);
+    Tensor<f32, 2> a = Tensor<f32, 2>.zeros({ rows, inner });
+    Tensor<f32, 2> b = Tensor<f32, 2>.zeros({ inner, cols });
+    Tensor<f32, 2> c = Tensor<f32, 2>.zeros({ rows, cols });
+    Tensor<f32, 2> reference = Tensor<f32, 2>.zeros({ rows, cols });
+    for (i64 j = 0; j < inner; j += 1) {
+        for (i64 r = 0; r < rows; r += 1) {
+            a.set({ r, j }, (f32)(r + j) / 32.0);
+        }
+        for (i64 col = 0; col < cols; col += 1) {
+            b.set({ j, col }, (f32)(j - col) / 16.0);
+        }
+    }
+
+    Result<i64, KernelError> product = matmul(&dev, &a, &b, &mut c);
+    if (product.is_err()) { return 1; }
+    Result<i64, KernelError> check = matmul(&cpu, &a, &b, &mut reference);
+    if (check.is_err()) { return 1; }
+
+    f32 max_err = 0.0;
+    for (i64 r = 0; r < rows; r += 1) {
+        for (i64 col = 0; col < cols; col += 1) {
+            f32 err = fabsf(c.get({ r, col }) - reference.get({ r, col }));
+            if (err != err) { return 1; }
+            max_err = fmaxf(max_err, err);
+        }
+    }
+    @println("C[0,0]={}, C[{},{}]={}", c.get({ 0, 0 }), rows - 1, cols - 1, c.get({ rows - 1, cols - 1 }));
+    @println("Max error: {}", max_err);
+    return max_err < 0.0001 ? 0 : 1;
+}

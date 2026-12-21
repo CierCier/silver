@@ -16,6 +16,7 @@
 
 import std.display;
 import std.result;
+import std.slice;
 import std.mem.alloc;
 import std.mem.memory;
 import std.mem.vec;
@@ -124,6 +125,29 @@ impl<const i64 D> Kernel<D> {
         return k;
     }
 
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    i64 axis(&self, i64 d) {
+        if (d < 0 || d >= D) {
+            abort();
+        }
+        return self.position[d];
+    }
+
+    /// Coordinate along axis 0.
+    i64 row(&self) {
+        return self.axis(0);
+    }
+
+    /// Coordinate along axis 1. Requires at least two axes.
+    i64 col(&self) {
+        return self.axis(1);
+    }
+
+    /// Coordinate along axis 2. Requires at least three axes.
+    i64 depth(&self) {
+        return self.axis(2);
+    }
+
     /// Row-major index of `position` in the grid. Aborts outside the grid.
     i64 index(&self) {
         return kernel_offset(self.shape, self.position);
@@ -138,6 +162,19 @@ struct Input<T{Copy}, const i64 D> {
 }
 
 impl<T{Copy}, const i64 D> Input<T, D> {
+    /// Size of an axis. Aborts outside `[0, D)`.
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.shape[axis];
+    }
+
+    /// Number of axes.
+    i64 ndim(&self) {
+        return D;
+    }
+
     /// Number of elements.
     i64 len(&self) {
         return kernel_shape_count(self.shape);
@@ -153,6 +190,11 @@ impl<T{Copy}, const i64 D> Input<T, D> {
     T get(&self, i64[D] position) {
         return self.data[kernel_offset(self.shape, position)];
     }
+
+    /// The element at the invocation's position in this input.
+    T at(&self, Kernel<D> k) {
+        return self.data[kernel_offset(self.shape, k.position)];
+    }
 }
 
 /// Writable view of a tensor inside a kernel. Its shape is the grid, and an
@@ -164,6 +206,19 @@ struct Output<T{Copy}, const i64 D> {
 }
 
 impl<T{Copy}, const i64 D> Output<T, D> {
+    /// Size of an axis. Aborts outside `[0, D)`.
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.shape[axis];
+    }
+
+    /// Number of axes.
+    i64 ndim(&self) {
+        return D;
+    }
+
     /// Number of elements.
     i64 len(&self) {
         return kernel_shape_count(self.shape);
@@ -527,9 +582,54 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         return move t;
     }
 
+    /// A logically zero-filled tensor with lazy storage.
+    Tensor<T, D> zeros(i64[D] shape) {
+        return Tensor<T, D>.new(shape);
+    }
+
+    /// A tensor with every element set to `value`.
+    Tensor<T, D> full(i64[D] shape, T value) {
+        Tensor<T, D> t = Tensor<T, D>.new(shape);
+        t.fill(value);
+        return move t;
+    }
+
+    /// Copies row-major values. Aborts if the length differs from the element count.
+    Tensor<T, D> from_slice(i64[D] shape, Slice<T> values) {
+        i64 count = kernel_shape_count(shape);
+        if (values.len != count) {
+            abort();
+        }
+        Tensor<T, D> t = Tensor<T, D>.new(shape);
+        if (count > 0) {
+            Result<i64, KernelError> r = kernel_buf_host_write_prep(t.buf, true);
+            if (r.is_err()) {
+                abort();
+            }
+            T* ptr = (T*)t.buf.host;
+            for (i64 i = 0; i < count; i += 1) {
+                ptr[i] = values.data[i];
+            }
+        }
+        return move t;
+    }
+
     /// Copy of the tensor's shape.
     i64[D] shape(&self) {
         return self.dims;
+    }
+
+    /// Size of an axis. Aborts outside `[0, D)`.
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.dims[axis];
+    }
+
+    /// Number of axes.
+    i64 ndim(&self) {
+        return D;
     }
 
     /// Number of elements.
@@ -575,6 +675,22 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         }
         T* ptr = (T*)self.buf.host;
         ptr[off] = value;
+    }
+
+    /// Overwrites every element without downloading device data.
+    void fill(&mut self, T value) {
+        i64 count = self.len();
+        if (count == 0) {
+            return;
+        }
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, true);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        for (i64 i = 0; i < count; i += 1) {
+            ptr[i] = value;
+        }
     }
 
     /// Number of host-to-device uploads performed for this tensor.

@@ -20,7 +20,7 @@ void scale_sqrt<const i64 D>(
     Output<f32, D> dst,
     f32 gain
 ) {
-    dst.set(k, sqrtf(src.get(k.position) * gain));
+    dst[k] = sqrtf(src[k] * gain);
 }
 ```
 
@@ -39,8 +39,8 @@ Result<i64, KernelError> scale_sqrt<const i64 D>(
 
 The compiler enforces race-freedom and device portability statically:
 
-- **Invocation-owned writes.** `Output.set(k, value)` and `Output.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods (only `k.index()`, `k.count()`, `k.position`, and `k.shape`).
-- **No raw view escape.** `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, or have their `.shape` mutated or sliced.
+- **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), compound assignments `dst[k] += / -= / *= / /= value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods (only `k.index()`, `k.count()`, `k.axis(d)`, `k.row()`, `k.col()`, `k.depth()`, `k.position`, and `k.shape`).
+- **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
 - **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure `std.math` helpers (`sqrt`, `sqrtf`, `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `truncf`, `round`, `roundf`, `fmin`, `fminf`, `fmax`, `fmaxf`, `copysign`, `copysignf`) lower to native LLVM/NVPTX intrinsics. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
 - **GPU target.** Emitted PTX targets `sm_75` (PTX 6.3, Turing and newer GPUs via `libcuda` JIT).
@@ -72,13 +72,10 @@ import std.kernel;
 import std.kernel.cuda;
 
 i32 main() {
-    Device dev = match CudaDevice.open(0) {
-        Ok(move cuda) : cuda.into_device(),
-        Err(_error) : Device.cpu(),
-    };
-    Tensor<f32, 2> src = Tensor<f32, 2>.new({ 64, 64 });
-    Tensor<f32, 2> mid = Tensor<f32, 2>.new({ 64, 64 });
-    Tensor<f32, 2> dst = Tensor<f32, 2>.new({ 64, 64 });
+    Device dev = CudaDevice.auto();
+    Tensor<f32, 2> src = Tensor<f32, 2>.zeros({ 64, 64 });
+    Tensor<f32, 2> mid = Tensor<f32, 2>.zeros({ 64, 64 });
+    Tensor<f32, 2> dst = Tensor<f32, 2>.zeros({ 64, 64 });
     src.set({ 0, 0 }, 4.0);
 
     // Stage 1 uploads `src`, runs on GPU, and keeps `mid` in VRAM.
@@ -97,6 +94,8 @@ i32 main() {
 | --- | --- |
 | `CudaDevice.count()` | Number of CUDA-capable GPUs, or `0` if unavailable. |
 | `CudaDevice.open(ordinal)` | Opens GPU `ordinal` on the calling thread (`Result<CudaDevice, KernelError>`). |
+| `CudaDevice.open_or_cpu(ordinal)` | Opens GPU `ordinal`, falling back to `Device.cpu()` on any error. |
+| `CudaDevice.auto()` | Opens GPU `0` or falls back to `Device.cpu()`. |
 | `cuda.device()` | Borrows `&Device` tied to `cuda`'s lifetime. |
 | `cuda.into_device()` | Consumes `cuda` and returns an owning move-only `Device`. |
 | `cuda.name()` | Device name (`String`). |
