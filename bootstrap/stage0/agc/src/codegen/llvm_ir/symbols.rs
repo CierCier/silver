@@ -456,11 +456,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         arguments: &[ast::Expression],
     ) -> Option<ast::Type> {
         let owners = self.receiver_owner_candidates(receiver);
-        if self.overloaded_method_names.contains(&method.name) {
+        let imported_overloads: usize = owners
+            .iter()
+            .filter_map(|owner| self.source_function_symbols.get(&format!("{owner}::{}", method.name)))
+            .map(Vec::len)
+            .sum();
+        if self.overloaded_method_names.contains(&method.name) || imported_overloads > 1 {
             let overloads: usize = owners
                 .iter()
                 .map(|owner| self.overloaded_method_candidates(owner, &method.name).len())
-                .sum();
+                .sum::<usize>()
+                + imported_overloads;
             if overloads > 1
                 && let Ok(Some((symbol, _))) =
                     self.select_method_overload_among(&owners, receiver, method, arguments)
@@ -478,11 +484,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
             let method_key = format!("{owner_name}::{}", method.name);
-            if let Some(imported_link) = self.imported_function_links.get(&method_key)
-                && let Some(sig) = self.signature_for_name(imported_link)
-                && sig.return_type.is_some()
+            for imported_link in self
+                .source_function_symbols
+                .get(&method_key)
+                .into_iter()
+                .flatten()
+                .chain(self.imported_function_links.get(&method_key))
             {
-                return sig.return_type;
+                if let Some(sig) = self.signature_for_name(imported_link)
+                    && sig.return_type.is_some()
+                {
+                    return sig.return_type;
+                }
             }
         }
         self.signature_for_name(&method.name).and_then(|sig| sig.return_type)

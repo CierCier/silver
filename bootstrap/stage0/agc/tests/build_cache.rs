@@ -743,6 +743,59 @@ fn imported_macros_expand_from_the_module_artifact() {
 }
 
 #[test]
+fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
+    // `impl S*` takes `self` as `S*` and `&self` as `&S*`. Borrowing `self`
+    // must take the address of the `S*` slot, and later overloads must stay
+    // reachable through the module artifact while direct `impl S` exports win.
+    let project = Project::new("pointer-owner");
+    project.write(
+        "helper.ag",
+        "struct S { i32 x; }\n\
+         impl S {\n    \
+         i64 tag(&self) { return 3; }\n\
+         }\n\
+         impl S* {\n    \
+         i64 value(self) { return 9; }\n    \
+         S* get(&self) { return *self; }\n    \
+         i32 read_via_self(&self) { return (*self).x; }\n    \
+         i64 pick(self) { return 10; }\n    \
+         i64 pick(self, i64 n) { return 20 + n; }\n    \
+         void set(self, i32 v) { self.x = v; }\n\
+         }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         i32 main() {\n    \
+         S s = { .x = 1 };\n    S* p = &s;\n    p.set(4);\n    \
+         S* got = p.get();\n    \
+         S* rval = (&s).get();\n    \
+         return (i32)(p.value() + (i64)got.x + (i64)rval.x + (i64)p.read_via_self() + p.pick() + p.pick(5) + p.tag());\n}\n",
+    );
+    // The cache compiles `helper` as its own unit; without it, `helper` is
+    // inlined as source.
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let program = project
+            .path("program")
+            .with_extension(std::env::consts::EXE_EXTENSION);
+        let _ = std::fs::remove_file(&program);
+        let build = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["build", "main.ag", "--no-progress"])
+            .args(cache)
+            .arg("-I")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .arg("-o")
+            .arg(&program)
+            .output()
+            .unwrap();
+        assert!(build.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&build.stderr));
+        // 9 + 4 + 4 + 4 + 10 + 25 + 3 = 59
+        assert_eq!(Command::new(&program).status().unwrap().code(), Some(59), "{cache:?}");
+    }
+}
+
+#[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
     // traits only through the module artifact. `own_params` is checked but

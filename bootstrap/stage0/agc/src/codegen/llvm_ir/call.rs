@@ -1218,18 +1218,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The drop flag of a spilled receiver temporary, cleared by an explicit `drop()`.
         let mut receiver_temporary_flag = None;
         if inject_receiver {
+            fn indirection_depth(mut ty: &ast::Type) -> usize {
+                let mut depth = 0;
+                loop {
+                    match ty.kind.as_ref() {
+                        ast::TypeKind::Pointer(p) => {
+                            depth += 1;
+                            ty = &p.inner;
+                        }
+                        ast::TypeKind::Reference(r) => {
+                            depth += 1;
+                            ty = &r.inner;
+                        }
+                        _ => return depth,
+                    }
+                }
+            }
             let semantic_reference = signature.as_ref().and_then(|sig| sig.params.first())
                 .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
             let receiver_ty = self.resolve_receiver_type(receiver);
-            let receiver_is_pointer = receiver_ty
-                .as_ref()
-                .map(|ty| {
-                    matches!(
-                        ty.kind.as_ref(),
-                        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                    )
-                })
-                .unwrap_or(false);
+            let recv_depth = receiver_ty.as_ref().map_or(0, indirection_depth);
+            let receiver_is_pointer = recv_depth > 0;
 
             let expects_ref = signature
                 .as_ref()
@@ -1248,7 +1257,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .map(|param| param.is_pointer_type())
                         .unwrap_or(false)
                 });
-            let expected_receiver_llvm_ty = if expects_ref {
+            let first_depth = signature
+                .as_ref()
+                .and_then(|sig| sig.params.first())
+                .map_or_else(|| usize::from(expects_ref), indirection_depth);
+            // Compare pointer/reference depth so `impl S* { f(&self) }`
+            // (depth 2) borrows `p` (depth 1) instead of wrapping `p` itself,
+            // while `impl S { f(&self) }` (depth 1) still auto-borrows `*p`.
+            let borrow_receiver = first_depth > recv_depth;
+            let deref_receiver = first_depth < recv_depth;
+            let expected_receiver_llvm_ty = if !deref_receiver {
                 None
             } else if let Some(signature) = &signature {
                 if let Some(first_param) = signature.params.first() {
@@ -1261,111 +1279,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
 
             let receiver_arg = if let Some((place, value)) = prepared {
-                if expects_ref {
+                if borrow_receiver {
                     if semantic_reference {
                         let volatile = self.lvalue_is_volatile(receiver);
                         self.reference_to_place(place, receiver.span, volatile)?
                     } else { place.ptr.as_basic_value_enum() }
-                } else {
-                    if signature.as_ref().is_some_and(|sig| sig.linkage.is_none())
-                        && receiver_ty.as_ref().is_some_and(|ty| {
-                            self.param_type_drops_on_exit(ty).unwrap_or(false)
-                        })
-                    {
-                        self.clear_drop_flag_of(receiver)?;
-                    }
-                    value
-                }
-            } else if expects_ref {
-                if receiver_is_pointer {
-                    let value = self.emit_expression_value(receiver)?;
-                    if semantic_reference && value.is_pointer_value() {
-                        self.build_reference(value.into_pointer_value(), self.initialized_reference_state())?
-                    } else { value }
-                } else {
-                    if let Ok(place) = self.resolve_lvalue_place(receiver) {
-                        if semantic_reference {
-                            let volatile = self.lvalue_is_volatile(receiver);
-                            self.reference_to_place(place, receiver.span, volatile)?
-                        } else { place.ptr.as_basic_value_enum() }
-                    } else {
-                        let mut value = self.emit_expression_value(receiver)?;
-                        let function_ctx = self.current_fn.ok_or_else(|| {
-                            CodegenError::new("no active function for method call")
-                        })?;
-                        // The temporary owns an array receiver, whether moved
-                        // from a place or returned by value, and drops its
-                        // elements through its owner state, also for `*self`.
-                        self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
-                        let owned_array = receiver_ty
-                            .as_ref()
-                            .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
-                        let temp = self.create_entry_alloca(
-                            function_ctx,
-                            "method.recv.tmp",
-                            value.get_type(),
-                        )?;
-                        self.store_value(temp, value).map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to spill receiver for method call: {e}"),
-                                receiver.span,
-                            )
-                        })?;
-
-                        // If the spilled temporary owns heap memory (implements Drop),
-                        // register a deferred cleanup so it doesn't leak.  Without this,
-                        // chained calls like s.trim().replace(...).split(...) leak the
-                        // intermediate String buffers.
-                        if let Some(ref receiver_ty) = receiver_ty
-                            && !receiver_is_pointer
-                            && !semantic_reference
-                            && !owned_array
-                            && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
-                        {
-                            let flag_name = format!("method.recv.tmp.{}.drop", self.temp_counter);
-                            self.temp_counter += 1;
-                            let flag_alloca =
-                                self.create_entry_drop_flag(function_ctx, &flag_name)?;
-                            self.builder
-                                .build_store(
-                                    flag_alloca,
-                                    self.context.bool_type().const_int(1, false),
-                                )
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed to init temp drop flag: {e}"))
-                                })?;
-                            if let Some(scope) = self.defers.last_mut() {
-                                scope.push(DeferredEntry {
-                                    action: DeferAction::DropCall(drop_fn_name, temp),
-                                    flag: Some(flag_alloca),
-                                });
-                            }
-                            receiver_temporary_flag = Some(flag_alloca);
-                        }
-
-                        if semantic_reference || owned_array {
-                            let ty = receiver_ty.as_ref().ok_or_else(|| CodegenError::with_span(
-                                crate::diagnostics::messages::reference_state_unavailable(), receiver.span,
-                            ))?;
-                            let name = format!("method.recv.owner.{}", self.temp_counter);
-                            self.temp_counter += 1;
-                            let identifier = ast::Identifier { name, span: receiver.span };
-                            self.register_owner_state(&identifier, ty, temp, true)?;
-                        }
-                        if semantic_reference {
-                            let state = self.owner_node_for_storage(temp)
-                                .unwrap_or_else(|| self.initialized_reference_state());
-                            self.build_reference(temp, state)?
-                        } else { temp.as_basic_value_enum() }
-                    }
-                }
-            } else {
-                if receiver_is_pointer {
-                    let receiver_value = self.emit_expression_value(receiver)?;
+                } else if deref_receiver {
                     let receiver_ptr = if receiver_ty.as_ref()
                         .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))) {
-                        self.reference_data(receiver_value, receiver.span)?
-                    } else if let BasicValueEnum::PointerValue(pointer) = receiver_value {
+                        self.reference_data(value, receiver.span)?
+                    } else if let BasicValueEnum::PointerValue(pointer) = value {
                         pointer
                     } else {
                         return Err(CodegenError::with_span(
@@ -1383,49 +1306,168 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 )
                             })?
                     } else {
-                        receiver_value
-                    }
-                } else {
-                    // An array receiver passes by value, not as a decayed pointer.
-                    let value = if receiver_ty
-                        .as_ref()
-                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
-                    {
-                        let mut value = self.emit_expression_value(receiver)?;
-                        self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
                         value
-                    } else {
-                        self.emit_value_with_target(
-                            receiver,
-                            signature.as_ref().and_then(|s| s.params.first()),
-                        )?
-                    };
-                    // By-value receiver of a Drop type: the callee's parameter
-                    // destructor runs on function exit, so ownership transfers
-                    // to the callee. Clear the caller's drop flag, otherwise
-                    // both the callee's copy and the original free the same
-                    // resources (double free). Extern functions never drop
-                    // their parameters and are excluded.
-                    let receiver_drops = if let Some(receiver_ty) = &receiver_ty {
-                        self.param_type_drops_on_exit(receiver_ty).unwrap_or(false)
-                    } else if let Some(signature) = &signature {
-                        signature
-                            .params
-                            .first()
-                            .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false))
-                    } else {
-                        false
-                    };
-                    if receiver_drops
-                        && signature
-                            .as_ref()
-                            .map(|s| s.linkage.is_none())
-                            .unwrap_or(true)
+                    }
+                } else if expects_ref {
+                    if semantic_reference && value.is_pointer_value() {
+                        self.build_reference(value.into_pointer_value(), self.initialized_reference_state())?
+                    } else { value }
+                } else {
+                    if signature.as_ref().is_some_and(|sig| sig.linkage.is_none())
+                        && receiver_ty.as_ref().is_some_and(|ty| {
+                            self.param_type_drops_on_exit(ty).unwrap_or(false)
+                        })
                     {
                         self.clear_drop_flag_of(receiver)?;
                     }
                     value
                 }
+            } else if deref_receiver {
+                let receiver_value = self.emit_expression_value(receiver)?;
+                let receiver_ptr = if receiver_ty.as_ref()
+                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))) {
+                    self.reference_data(receiver_value, receiver.span)?
+                } else if let BasicValueEnum::PointerValue(pointer) = receiver_value {
+                    pointer
+                } else {
+                    return Err(CodegenError::with_span(
+                        "pointer receiver did not lower to a pointer",
+                        receiver.span,
+                    ));
+                };
+                if let Some(expected_receiver_ty) = expected_receiver_llvm_ty {
+                    self.load_value(expected_receiver_ty, receiver_ptr, "method.recv.load")
+                        .map(|value| value.as_basic_value_enum())
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("failed to load pointer receiver: {e}"),
+                                receiver.span,
+                            )
+                        })?
+                } else {
+                    receiver_value
+                }
+            } else if borrow_receiver {
+                if let Ok(place) = self.resolve_lvalue_place(receiver) {
+                    if semantic_reference {
+                        let volatile = self.lvalue_is_volatile(receiver);
+                        self.reference_to_place(place, receiver.span, volatile)?
+                    } else { place.ptr.as_basic_value_enum() }
+                } else {
+                    let mut value = self.emit_expression_value(receiver)?;
+                    let function_ctx = self.current_fn.ok_or_else(|| {
+                        CodegenError::new("no active function for method call")
+                    })?;
+                    // The temporary owns an array receiver, whether moved
+                    // from a place or returned by value, and drops its
+                    // elements through its owner state, also for `*self`.
+                    self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
+                    let owned_array = receiver_ty
+                        .as_ref()
+                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
+                    let temp = self.create_entry_alloca(
+                        function_ctx,
+                        "method.recv.tmp",
+                        value.get_type(),
+                    )?;
+                    self.store_value(temp, value).map_err(|e| {
+                        CodegenError::with_span(
+                            format!("failed to spill receiver for method call: {e}"),
+                            receiver.span,
+                        )
+                    })?;
+
+                    // If the spilled temporary owns heap memory (implements Drop),
+                    // register a deferred cleanup so it doesn't leak.  Without this,
+                    // chained calls like s.trim().replace(...).split(...) leak the
+                    // intermediate String buffers.
+                    if let Some(ref receiver_ty) = receiver_ty
+                        && !receiver_is_pointer
+                        && !semantic_reference
+                        && !owned_array
+                        && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
+                    {
+                        let flag_name = format!("method.recv.tmp.{}.drop", self.temp_counter);
+                        self.temp_counter += 1;
+                        let flag_alloca =
+                            self.create_entry_drop_flag(function_ctx, &flag_name)?;
+                        self.builder
+                            .build_store(
+                                flag_alloca,
+                                self.context.bool_type().const_int(1, false),
+                            )
+                            .map_err(|e| {
+                                CodegenError::new(format!("failed to init temp drop flag: {e}"))
+                            })?;
+                        if let Some(scope) = self.defers.last_mut() {
+                            scope.push(DeferredEntry {
+                                action: DeferAction::DropCall(drop_fn_name, temp),
+                                flag: Some(flag_alloca),
+                            });
+                        }
+                        receiver_temporary_flag = Some(flag_alloca);
+                    }
+
+                    if semantic_reference || owned_array {
+                        let ty = receiver_ty.as_ref().ok_or_else(|| CodegenError::with_span(
+                            crate::diagnostics::messages::reference_state_unavailable(), receiver.span,
+                        ))?;
+                        let name = format!("method.recv.owner.{}", self.temp_counter);
+                        self.temp_counter += 1;
+                        let identifier = ast::Identifier { name, span: receiver.span };
+                        self.register_owner_state(&identifier, ty, temp, true)?;
+                    }
+                    if semantic_reference {
+                        let state = self.owner_node_for_storage(temp)
+                            .unwrap_or_else(|| self.initialized_reference_state());
+                        self.build_reference(temp, state)?
+                    } else { temp.as_basic_value_enum() }
+                }
+            } else if expects_ref {
+                let value = self.emit_expression_value(receiver)?;
+                if semantic_reference && value.is_pointer_value() {
+                    self.build_reference(value.into_pointer_value(), self.initialized_reference_state())?
+                } else { value }
+            } else {
+                // An array receiver passes by value, not as a decayed pointer.
+                let value = if receiver_ty
+                    .as_ref()
+                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
+                {
+                    let mut value = self.emit_expression_value(receiver)?;
+                    self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
+                    value
+                } else {
+                    self.emit_value_with_target(
+                        receiver,
+                        signature.as_ref().and_then(|s| s.params.first()),
+                    )?
+                };
+                // By-value receiver of a Drop type: the callee's parameter
+                // destructor runs on function exit, so ownership transfers
+                // to the callee. Clear the caller's drop flag, otherwise
+                // both the callee's copy and the original free the same
+                // resources (double free). Extern functions never drop
+                // their parameters and are excluded.
+                let receiver_drops = if let Some(receiver_ty) = &receiver_ty {
+                    self.param_type_drops_on_exit(receiver_ty).unwrap_or(false)
+                } else if let Some(signature) = &signature {
+                    signature
+                        .params
+                        .first()
+                        .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false))
+                } else {
+                    false
+                };
+                if receiver_drops
+                    && signature
+                        .as_ref()
+                        .map(|s| s.linkage.is_none())
+                        .unwrap_or(true)
+                {
+                    self.clear_drop_flag_of(receiver)?;
+                }
+                value
             };
 
             let receiver_arg = if let Some(signature) = &signature {

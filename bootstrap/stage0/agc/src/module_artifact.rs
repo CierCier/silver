@@ -1352,8 +1352,11 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 }
                 let self_ty = Type::from_ast(&impl_item.self_type);
                 let self_type_name = self_ty.canonical_key();
+                // Codegen names an array owner by its hashed token and a
+                // pointer or reference owner (`impl S*`) by its target, so
+                // the method symbol does too.
                 let symbol_owner = array_symbol_owner(&impl_item.self_type)
-                    .unwrap_or_else(|| self_type_name.clone());
+                    .unwrap_or_else(|| self_ty.strip_refs().canonical_key());
                 for member in &impl_item.items {
                     let ast::ImplItemKind::Function(func) = member else {
                         continue;
