@@ -3387,6 +3387,66 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// - `if.expr.then`
     /// - `if.expr.else`
     /// - `if.expr.cont` (contains the PHI)
+    fn coerce_phi_incoming(
+        &self,
+        incoming: &mut [(BasicValueEnum<'ctx>, inkwell::basic_block::BasicBlock<'ctx>)],
+        span: &Span,
+        err_msg: &str,
+    ) -> CodegenResult<inkwell::types::BasicTypeEnum<'ctx>> {
+        let mut phi_ty = incoming[0].0.get_type();
+        // Unsuffixed float literals emit as f64; when another branch has type
+        // f32, typeck has already unified the expression to f32, so narrow the
+        // literal arm(s) to f32 regardless of branch order.
+        if phi_ty.is_float_type()
+            && incoming.iter().all(|(v, _)| v.get_type().is_float_type())
+            && incoming
+                .iter()
+                .any(|(v, _)| v.get_type() == self.context.f32_type().as_basic_type_enum())
+        {
+            phi_ty = self.context.f32_type().as_basic_type_enum();
+        }
+
+        for (value, bb) in incoming.iter_mut() {
+            if value.get_type() == phi_ty {
+                continue;
+            }
+            if phi_ty.is_int_type() && value.get_type().is_int_type() {
+                let target_ty = phi_ty.into_int_type();
+                let int_val = value.into_int_value();
+                // The arm already branched to the join; cast before it.
+                let branch = bb
+                    .get_terminator()
+                    .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
+                self.builder.position_before(&branch);
+                let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
+                    self.builder
+                        .build_int_truncate(int_val, target_ty, "phi.trunc")
+                        .map_err(|e| CodegenError::new(format!("{e}")))?
+                } else {
+                    self.builder
+                        .build_int_s_extend(int_val, target_ty, "phi.sext")
+                        .map_err(|e| CodegenError::new(format!("{e}")))?
+                };
+                *value = casted.as_basic_value_enum();
+            } else if phi_ty.is_float_type() && value.get_type().is_float_type() {
+                let target_ty = phi_ty.into_float_type();
+                let float_val = value.into_float_value();
+                let branch = bb
+                    .get_terminator()
+                    .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
+                self.builder.position_before(&branch);
+                let casted = self
+                    .builder
+                    .build_float_cast(float_val, target_ty, "phi.fcast")
+                    .map_err(|e| CodegenError::new(format!("{e}")))?;
+                *value = casted.as_basic_value_enum();
+            } else {
+                return Err(CodegenError::with_span(err_msg, *span));
+            }
+        }
+        Ok(phi_ty)
+    }
+
     pub(crate) fn emit_if_expression_value(
         &mut self,
         condition: &ast::Expression,
@@ -3450,35 +3510,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(self.context.i8_type().get_undef().as_basic_value_enum());
         }
 
-        let phi_ty = incoming[0].0.get_type();
-        for (value, bb) in incoming.iter_mut().skip(1) {
-            if value.get_type() != phi_ty {
-                if phi_ty.is_int_type() && value.get_type().is_int_type() {
-                    let target_ty = phi_ty.into_int_type();
-                    let int_val = value.into_int_value();
-                    // The arm already branched to the join; cast before it.
-                    let branch = bb.get_terminator().ok_or_else(|| {
-                        CodegenError::new("if expression arm has no branch")
-                    })?;
-                    self.builder.position_before(&branch);
-                    let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
-                        self.builder
-                            .build_int_truncate(int_val, target_ty, "if.trunc")
-                            .map_err(|e| CodegenError::new(format!("{e}")))?
-                    } else {
-                        self.builder
-                            .build_int_s_extend(int_val, target_ty, "if.sext")
-                            .map_err(|e| CodegenError::new(format!("{e}")))?
-                    };
-                    *value = casted.as_basic_value_enum();
-                } else {
-                    return Err(CodegenError::with_span(
-                        "if expression branches produce different types",
-                        *span,
-                    ));
-                }
-            }
-        }
+        let phi_ty = self.coerce_phi_incoming(
+            &mut incoming,
+            span,
+            "if expression branches produce different types",
+        )?;
 
         self.builder.position_at_end(cont_bb);
         let phi = self
@@ -4098,15 +4134,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         }
 
-        let phi_ty = incoming[0].0.get_type();
-        for (value, _) in incoming.iter().skip(1) {
-            if value.get_type() != phi_ty {
-                return Err(CodegenError::with_span(
-                    "match expression arms produce different types",
-                    *span,
-                ));
-            }
-        }
+        let phi_ty = self.coerce_phi_incoming(
+            &mut incoming,
+            span,
+            "match expression arms produce different types",
+        )?;
 
         self.builder.position_at_end(end_bb);
         let phi = self

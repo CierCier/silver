@@ -34,8 +34,7 @@ i64 sample_next(&Tensor<f32, 2> probs, i64 row, f32 temp, i64 top_k, u64* rng_st
     for (i64 id = 0; id < vocab; id += 1) {
         i64 r = rank(probs, row, id);
         if (r == 0) { best = id; }
-        f32 weight = 0.0;
-        if (r < keep) { weight = powf(probs.get({ row, id }), sharpen); }
+        f32 weight = r < keep ? powf(probs.get({ row, id }), sharpen) : 0.0;
         weights.push(weight);
         total += weight;
     }

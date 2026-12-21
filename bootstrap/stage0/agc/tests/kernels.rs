@@ -1514,6 +1514,11 @@ i32 main() {
     si.set({ 0 }, -5); si.set({ 1 }, 0); si.set({ 2 }, 7);
     if (signum_k(&cpu, &si, &mut so).is_err()) { return 2; }
     if (so.get({ 0 }) != -1 || so.get({ 1 }) != 0 || so.get({ 2 }) != 1) { return 3; }
+    // Regression: f32 ternary/match arms mixed with unsuffixed float literal (f64).
+    f32 tf1 = true ? sqrtf(16.0) : 0.0;
+    f32 tf2 = false ? 0.0 : sqrtf(16.0);
+    f32 mf1 = match 1 { 0 : 0.0, _ : sqrtf(16.0) };
+    if (tf1 != 4.0 || tf2 != 4.0 || mf1 != 4.0) { return 4; }
     println(@kernel_module());
     return 0;
 }
