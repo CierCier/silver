@@ -29,6 +29,23 @@ private const i64 CUDA_MAX_ARGS_BYTES = 4096;
 
 private type CuSyncFn = i32();
 
+// Serializes every libcuda call in the process. Silver's `launch` threads share
+// one glibc TLS block, so libcuda and libdl would otherwise see every thread as
+// the same thread and corrupt their per-thread state (current context stack).
+//
+// Not reentrant. Lock order: this lock, then `CudaState.deferred_lock`. Never
+// call `cuda_state_release` while holding it: the final release acquires it.
+private i64 cuda_driver_lock_word = 0;
+
+private void cuda_driver_lock() {
+    while (!__atomic_cmpxchg_i64(&cuda_driver_lock_word, (i64)0, (i64)1, ATOMIC_SEQ_CST, ATOMIC_SEQ_CST)) {
+    }
+}
+
+private void cuda_driver_unlock() {
+    __atomic_store_i64(&cuda_driver_lock_word, (i64)0, ATOMIC_SEQ_CST);
+}
+
 /// Cached compiled CUDA module paired with an owned copy of its PTX source so
 /// cache hits are content-verified even if a caller reuses a buffer address.
 private struct CudaCachedModule {
@@ -75,10 +92,9 @@ private struct CudaState {
     i64 mod_count;
     i64 mod_cap;
 
-    // Deferred VRAM frees queued by foreign threads so they never call into
-    // libcuda concurrently with the owner thread (Silver's `launch` shares
-    // glibc TLS with its parent thread). Drained on the owner thread or by
-    // the sole finalizer when `live_refs` drops from 1 to 0.
+    // Deferred VRAM frees queued by foreign threads so their drops never wait
+    // for `cuda_driver_lock` behind a long launch. Drained on the owner thread
+    // or by the sole finalizer when `live_refs` drops from 1 to 0.
     AtomicI64 deferred_lock;
     i64* deferred_ptrs;
     i64 deferred_count;
@@ -238,6 +254,7 @@ private void cuda_push_deferred_free(CudaState* st, i64 dev_ptr) {
 }
 
 /// Drains deferred foreign-thread frees under an already-pushed CUDA context.
+/// The caller holds `cuda_driver_lock`.
 private void cuda_drain_deferred_locked_ctx(CudaState* st) {
     cuda_lock_deferred(st);
     i64* ptrs = st.deferred_ptrs;
@@ -277,6 +294,8 @@ private void cuda_state_release(void* raw) {
     // Sole finalizer: drain deferred VRAM frees, unload cached PTX modules
     // under context, restore caller context, release primary context, close
     // libcuda, and free heap blocks.
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     if (st.cu_ctx != (void*)0) {
         i32(void*) push_ctx = st.cu_ctx_push_current;
         i32(void**) pop_ctx = st.cu_ctx_pop_current;
@@ -342,6 +361,8 @@ private Result<i64, KernelError> cuda_alloc_buf(void* raw, i64 bytes) {
     if (bytes <= 0) {
         return Result<i64, KernelError>.Err(KernelError.InvalidSize("non-positive CUDA allocation"));
     }
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     i32(void*) push_ctx = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
@@ -383,15 +404,17 @@ private void cuda_free_buf(void* raw, i64 dev_ptr) {
     }
     CudaState* st = (CudaState*)raw;
     if (sys_gettid() != st.owner_tid) {
-        // Queue the device pointer without touching libcuda on a foreign
-        // thread (Silver's `launch` shares glibc TLS with its parent thread).
-        // The owner drains it on its next CUDA call, or the sole finalizer
-        // drains it if this drop decrements `live_refs` from 1 to 0.
+        // Queue the device pointer without taking `cuda_driver_lock`, so this
+        // drop never waits for a running launch. The owner drains it on its
+        // next allocation, free, or launch, or the sole finalizer drains it if
+        // this drop decrements `live_refs` from 1 to 0.
         cuda_push_deferred_free(st, dev_ptr);
         cuda_state_release(raw);
         return;
     }
     if (st.cu_ctx != (void*)0) {
+        cuda_driver_lock();
+        defer cuda_driver_unlock();
         i32(void*) push_ctx = st.cu_ctx_push_current;
         i32(void**) pop_ctx = st.cu_ctx_pop_current;
         if (push_ctx(st.cu_ctx) == 0) {
@@ -404,7 +427,8 @@ private void cuda_free_buf(void* raw, i64 dev_ptr) {
             pop_ctx(&popped);
         }
     }
-    // Always release the allocation reference even if context activation or free failed.
+    // Always release the allocation reference even if context activation or free
+    // failed. The scope above has already dropped `cuda_driver_lock`.
     cuda_state_release(raw);
 }
 
@@ -417,6 +441,8 @@ private Result<i64, KernelError> cuda_memset_zero(void* raw, i64 dev_ptr, i64 by
     if (bytes <= 0) {
         return Result<i64, KernelError>.Ok((i64)0);
     }
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     i32(void*) push_ctx = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
@@ -446,6 +472,8 @@ private Result<i64, KernelError> cuda_upload(void* raw, i64 dev_ptr, const void*
     if (bytes <= 0) {
         return Result<i64, KernelError>.Ok((i64)0);
     }
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     i32(void*) push_ctx = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
@@ -475,6 +503,8 @@ private Result<i64, KernelError> cuda_download(void* raw, void* dst, i64 dev_ptr
     if (bytes <= 0) {
         return Result<i64, KernelError>.Ok((i64)0);
     }
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     i32(void*) push_ctx = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
@@ -568,6 +598,8 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
         );
     }
 
+    cuda_driver_lock();
+    defer cuda_driver_unlock();
     i32(void*) push_ctx = st.cu_ctx_push_current;
     i32 pr = push_ctx(st.cu_ctx);
     if (pr != 0) {
@@ -651,6 +683,8 @@ struct CudaDevice {
 impl CudaDevice {
     /// Returns the number of CUDA-capable GPUs, or 0 if no CUDA driver is available.
     i64 count() {
+        cuda_driver_lock();
+        defer cuda_driver_unlock();
         void* lib = cuda_dlopen_driver();
         if (lib == (void*)0) {
             return 0;
@@ -683,8 +717,10 @@ impl CudaDevice {
                 KernelError.InvalidSize("invalid CUDA device ordinal")
             );
         }
+        cuda_driver_lock();
         void* lib = cuda_dlopen_driver();
         if (lib == (void*)0) {
+            cuda_driver_unlock();
             return Result<CudaDevice, KernelError>.Err(
                 KernelError.Device("libcuda.so.1 not available")
             );
@@ -706,6 +742,7 @@ impl CudaDevice {
 
         if (!cuda_resolve_symbols(st)) {
             dlclose(lib);
+            cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(
                 KernelError.Device("missing required CUDA driver symbols")
@@ -717,6 +754,7 @@ impl CudaDevice {
         if (ir != 0) {
             str msg = cuda_err_name(ir);
             dlclose(lib);
+            cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
@@ -727,6 +765,7 @@ impl CudaDevice {
         if (cr != 0 || count <= (i32)ordinal) {
             str msg = cr != 0 ? cuda_err_name(cr) : "CUDA device ordinal out of range";
             dlclose(lib);
+            cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
@@ -736,6 +775,7 @@ impl CudaDevice {
         if (dr != 0) {
             str msg = cuda_err_name(dr);
             dlclose(lib);
+            cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
@@ -745,9 +785,12 @@ impl CudaDevice {
         if (rr != 0 || st.cu_ctx == (void*)0) {
             str msg = cuda_err_name(rr);
             dlclose(lib);
+            cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
         }
+
+        cuda_driver_unlock();
 
         st.backend.ctx = (void*)st;
         st.backend.alloc_buf = cuda_alloc_buf;
@@ -779,6 +822,8 @@ impl CudaDevice {
     String name(&self) {
         u8[256] buf;
         silver_rt_memset(&buf[0], (u8)0, 256);
+        cuda_driver_lock();
+        defer cuda_driver_unlock();
         i32(u8*, i32, i32) get_name = self.state.cu_device_get_name;
         if (get_name(&buf[0], (i32)256, self.state.cu_dev) == 0) {
             return String.from_str((str)&buf[0]);
@@ -789,6 +834,8 @@ impl CudaDevice {
     /// Total GPU VRAM in bytes.
     i64 total_memory(&self) {
         u64 bytes = (u64)0;
+        cuda_driver_lock();
+        defer cuda_driver_unlock();
         i32(u64*, i32) total_mem = self.state.cu_device_total_mem;
         if (total_mem(&bytes, self.state.cu_dev) == 0) {
             return (i64)bytes;

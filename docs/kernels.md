@@ -74,7 +74,7 @@ import std.kernel.cuda;
 i32 main() {
     Device dev = match CudaDevice.open(0) {
         Ok(move cuda) : cuda.into_device(),
-        Err(_) : Device.cpu(),
+        Err(_error) : Device.cpu(),
     };
     Tensor<f32, 2> src = Tensor<f32, 2>.new({ 64, 64 });
     Tensor<f32, 2> mid = Tensor<f32, 2>.new({ 64, 64 });
@@ -102,7 +102,9 @@ i32 main() {
 | `cuda.name()` | Device name (`String`). |
 | `cuda.total_memory()` | Total VRAM in bytes (`i64`). |
 
-A `CudaDevice` enforces owner-thread affinity on launches and transfers (`KernelError.WrongThread`), pushes/pops its primary context cleanly around every driver call, and uses atomic reference counting with a deferred foreign-thread free queue so resident tensors safely release VRAM even if they outlive the device or drop on another thread (foreign drops queue their device pointer without touching `libcuda` concurrently with the owner; the owner drains the queue on its next allocation, free, or launch, or the final dropper drains it during teardown). Because Silver `launch` threads currently share glibc TLS, only one thread per process should drive `std.kernel.cuda` at a time.
+A `CudaDevice` enforces owner-thread affinity on launches and transfers (`KernelError.WrongThread`), pushes/pops its primary context cleanly around every driver call, and uses atomic reference counting with a deferred foreign-thread free queue so resident tensors safely release VRAM even if they outlive the device or drop on another thread (foreign drops queue their device pointer without touching `libcuda`; the owner drains the queue on its next allocation, free, or launch, or the final dropper drains it during teardown).
+
+Multiple threads may each open and use their own `CudaDevice` concurrently, including several handles to the same GPU. Because Silver `launch` threads share glibc TLS, `std.kernel.cuda` serializes its driver calls process-wide: a launch holds the driver lock until the GPU finishes, so launches from different threads run one after another, and waiting threads spin. Dropping a tensor on a foreign thread does not wait for that lock, unless the drop releases the last reference to its device and therefore runs the final teardown.
 
 ## MinCopy residency model
 

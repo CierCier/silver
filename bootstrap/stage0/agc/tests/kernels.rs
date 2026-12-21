@@ -1548,9 +1548,11 @@ fn std_kernel_cuda_end_to_end_on_gpu() {
     // 1. Main GPU suite: links cleanly on CPU-only hosts too; when a CUDA GPU
     //    is present (e.g. RTX 4050), runs full MinCopy, 2D/3D/uneven grids,
     //    16-byte aligned i128 uniform, multi-output, PTX caching, wrong-thread
-    //    rejection, foreign-thread tensor drop, and tensor-outlives-device tests.
+    //    rejection, foreign-thread tensor drop, tensor-outlives-device, and
+    //    concurrent multi-handle tests.
     let project = KernelProject::new("cuda-e2e");
     let source = r#"
+import std.atomic;
 import std.kernel;
 import std.kernel.cuda;
 import std.math;
@@ -1639,6 +1641,47 @@ struct ForeignDropArg {
 
 i64 foreign_drop_worker(ForeignDropArg arg) {
     return arg.tensor.len();
+}
+
+#[kernel]
+void fill(Kernel<1> k, Output<f32, 1> dst, f32 val) {
+    dst.set(k, val);
+}
+
+// One allocate, launch, download, verify and free cycle plus device queries.
+// `seed` differs per thread and iteration so crossed results are detected.
+i64 drive_once(&CudaDevice gpu, i64 seed) {
+    Tensor<f32, 1> src = Tensor<f32, 1>.new({ 1024 });
+    Tensor<f32, 1> mid = Tensor<f32, 1>.new({ 1024 });
+    Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 1024 });
+    for (i64 i = 0; i < 1024; i += 1) {
+        src.set({ i }, (f32)(seed + i));
+    }
+    if (scale(gpu.device(), &src, &mut mid, 2.0).is_err()) { return 1; }
+    if (scale(gpu.device(), &mid, &mut dst, 0.5).is_err()) { return 2; }
+    for (i64 i = 0; i < 1024; i += 1) {
+        if (mid.get({ i }) != (f32)((seed + i) * 2)) { return 3; }
+        if (dst.get({ i }) != (f32)(seed + i)) { return 4; }
+    }
+    if (gpu.total_memory() <= 0) { return 5; }
+    String name = gpu.name();
+    if (name.len() == 0 || name == "unknown CUDA device") { return 6; }
+    return 0;
+}
+
+i64 concurrent_worker(&AtomicI64 done) {
+    defer done.set((i64)1);
+    // Reopening makes open and teardown overlap the main thread's launches too.
+    for (i64 round = 0; round < 4; round += 1) {
+        Result<CudaDevice, KernelError> opened = CudaDevice.open(0);
+        if (opened.is_err()) { return 10; }
+        CudaDevice own = opened.unwrap();
+        for (i64 i = 0; i < 50; i += 1) {
+            i64 code = drive_once(&own, 100000 + round * 5000 + i);
+            if (code != 0) { return code; }
+        }
+    }
+    return 0;
 }
 
 i32 main() {
@@ -1777,6 +1820,32 @@ i32 main() {
         AlignedElem got = a_out.get({ i });
         if (got.tag != (i128)(1000 + i * 11) || got.val != (f32)i * 2.0 + 1.0) { return 28; }
     }
+
+    // 8. Two threads drive their own CudaDevice handles concurrently. The main
+    //    thread keeps launching for the worker's whole lifetime.
+    AtomicI64 worker_done = AtomicI64.new((i64)0);
+    i64 main_code = 0;
+    Task<i64> cc_task = launch concurrent_worker(&worker_done);
+    for (i64 i = 0; main_code == 0 && (i < 50 || worker_done.get() == 0); i += 1) {
+        main_code = drive_once(&cuda, i % 5000);
+    }
+    i64 worker_code = wait cc_task;
+    if (worker_code != 0) { return (i32)(40 + worker_code); }
+    if (main_code != 0) { return (i32)(60 + main_code); }
+
+    // 9. Live foreign-thread drops drained by the owner. The rounds together
+    //    allocate more than all of VRAM, so an undrained queue runs out of memory.
+    i64 big_len = 64 * 1024 * 1024;
+    i64 rounds = cuda.total_memory() / (big_len * 4) + 1;
+    for (i64 i = 0; i < rounds; i += 1) {
+        Tensor<f32, 1> big = Tensor<f32, 1>.new({ big_len });
+        if (fill(cuda.device(), &mut big, 1.0).is_err()) { return 31; }
+        ForeignDropArg live;
+        live.tensor = move big;
+        Task<i64> live_task = launch foreign_drop_worker(move live);
+        if (wait live_task != big_len) { return 32; }
+    }
+    if (drive_once(&cuda, 7) != 0) { return 33; }
 
     return 0;
 }
