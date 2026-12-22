@@ -12,10 +12,10 @@ agc run examples/slm/main.ag -I .
 
 `#[kernel]` needs the stage0 compiler (`target/debug/agc` after
 `cargo build -p agc`). Without a CUDA GPU the program falls back to the CPU,
-which is far slower (roughly 0.4 s per step against 9 ms on an RTX 4050), so
+which is slower (about 50 ms per step on 12 threads against 7 ms on an RTX 4050), so
 lower `STEPS` in `main.ag` first. Add `-O2` to speed up the host side.
 
-On an RTX 4050 with `-O2`, the 1,500 steps take about 13 seconds:
+On an RTX 4050 with `-O2`, the 1,500 steps take about 10 seconds:
 
 ```
 device: GPU
@@ -25,7 +25,7 @@ step 1: loss 3.821
 step 150: mean loss 2.198
 ...
 step 1500: mean loss 0.351
-trained 1500 steps in 13405 ms
+trained 1500 steps in 10124 ms
 lm_head weights: uploads=1 downloads=0 dev_zeros=0
 lm_head moments: uploads=0 downloads=0 dev_zeros=1
 
