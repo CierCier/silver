@@ -32,7 +32,22 @@ i32 main() {
 
 The first parameter must be `Kernel<D>`, the position of the element in a grid of rank `D`. The others may appear in any order: `Input<T, D>` views of any rank, and uniforms, which are pointer-free `Copy` values.
 
-A caller passes `&Device`, then a `&Tensor` for each `Input` and the uniforms, in declaration order. Type and rank parameters are inferred.
+A caller passes `&Device`, then a `&Tensor` for each `Input` and the uniforms, in declaration order. Type and rank parameters are inferred. Kernels cannot be overloaded, so each needs its own name.
+
+### Position in the grid
+
+`src[k]` and `dst[k]` address the current element. `k` also gives its coordinates:
+
+| Call | Meaning |
+| --- | --- |
+| `k.axis(d)` | Coordinate along axis `d`. |
+| `k.row()`, `k.col()`, `k.depth()` | Coordinates along axes 0, 1 and 2. |
+| `k.norm_f32(d)` | Coordinate along axis `d` divided by its length, in `[0, 1)`. |
+| `k.u()`, `k.v()` | Horizontal and vertical `norm_f32`: axes 1 and 0. In a 1D grid, both are axis 0. |
+| `k.index()`, `k.count()` | Row-major index of the element, and number of elements. |
+| `k.position`, `k.shape` | The coordinates and the axis lengths as `i64[D]`. |
+
+`axis`, `row`, `col` and `depth` have `_f32` and `_f64` variants. The `f64` forms of the others are `norm_f64`, `u_f64` and `v_f64`. Asking for an axis that the grid does not have aborts, so `k.col()` needs a grid of rank 2 or more.
 
 ### Returning an element or writing outputs
 
@@ -73,7 +88,7 @@ When an invocation reads outside an `Input`, a CPU device prints the index and s
 
 The compiler enforces race-freedom and device portability statically:
 
-- **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), compound assignments `dst[k] += / -= / *= / /= value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods (supported read-only methods: `k.index()`, `k.count()`, `k.axis(d)`, `k.row()`, `k.col()`, `k.depth()`, float variants `axis_f32`/`f64`, `row_f32`/`f64`, `col_f32`/`f64`, `depth_f32`/`f64`, normalized `[0, 1)` coordinates `norm_f32`/`f64`, `u()`, `v()`, `u_f64()`, `v_f64()`, plus `k.position` and `k.shape`).
+- **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), every compound assignment such as `dst[k] += value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods.
 - **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
 - **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure `std.math` helpers (`sqrt`, `sqrtf`, `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `truncf`, `round`, `roundf`, `fmin`, `fminf`, `fmax`, `fmaxf`, `copysign`, `copysignf`) lower to native LLVM/NVPTX intrinsics. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
@@ -88,6 +103,8 @@ The compiler enforces race-freedom and device portability statically:
 - `Device.cpu()` runs across available logical CPU cores for grids of at least 256 elements (inline for smaller grids).
 - `Device.cpu_serial()` runs on the calling thread.
 - `Device.cpu_threads(n)` runs with up to `n` workers (`n <= 0` clamps to `1`, capped at 32 workers and bounded by the runtime thread registry, with automatic inline fallback if spawning fails).
+
+WASI has no threads, so on `wasm32-wasip1` every CPU device runs on the calling thread.
 
 ```silver
 let dev = Device.cpu();
@@ -158,7 +175,8 @@ The result of a kernel that returns its element is always marked `full_overwrite
 
 | Task | Calls |
 | --- | --- |
-| Create | `zeros(shape)`, `full(shape, value)`, `from_slice(shape, slice)`, `t.zeros_like()`, and the 1D `arange_f32`/`f64` and `linspace_f32`/`f64` |
+| Create | `Tensor<T, D>.zeros(shape)`, `.full(shape, value)`, `.from_slice(shape, slice)`, `t.zeros_like()` |
+| Create a 1D range | The functions `arange_f32(start, stop, step)`, without `stop`, and `linspace_f32(start, stop, count)`, with both ends. Both have `_f64` variants. |
 | Read and write | `t[{ i, j }]`, `t[{ i, j }] = v`, `t[{ i, j }] += v`, `flat_get(i)`, `flat_set(i, v)`, `fill(v)` |
 | Inspect | `shape()`, `dim(axis)`, `ndim()`, `len()`, `contains(position)` |
 | Print | `@println("{}", t)` prints nested rows. Above 1,000 elements, it shows the first and last three of each long axis. |
