@@ -34,6 +34,12 @@ pub(crate) fn monomorph_instance_attr() -> ast::Attribute {
     }
 }
 
+pub(crate) fn is_monomorph_instance(attributes: &[ast::Attribute]) -> bool {
+    attributes
+        .iter()
+        .any(|attr| attr.name.name == MONOMORPH_INSTANCE_ATTR)
+}
+
 /// Report a non-converging monomorphization fixpoint at `span` and stop
 /// expanding. We deliberately do not abort the process: the missing
 /// instantiations surface as ordinary downstream errors (and the LSP shares

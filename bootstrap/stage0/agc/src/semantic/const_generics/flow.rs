@@ -526,11 +526,12 @@ impl Engine {
             E::FieldAccess { object, field } => {
                 if let Some(t) = self.expression(object, env)? {
                     let k = Resolved::from_ast(&t).strip_refs().canonical_key();
-                    return Ok(self
+                    let declared = self
                         .fields
                         .get(&k)
                         .and_then(|fs| fs.iter().find(|f| f.name.name == field.name))
-                        .map(|f| f.field_type.clone()));
+                        .map(|f| f.field_type.clone());
+                    return Ok(declared.map(|t| self.settled(t, &Env::default())));
                 }
             }
             E::Index { object, index } => {

@@ -438,12 +438,9 @@ fn specialized_impls_inherit_lowered_instance_defaults() {
         }
     }
     assert_eq!(tags.len(), 1, "{tags:?}");
-    assert!(
-        tags[0]
-            .attributes
-            .iter()
-            .any(|a| { a.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR })
-    );
+    assert!(crate::semantic::monomorph::is_monomorph_instance(
+        &tags[0].attributes
+    ));
     assert_eq!(function_names(&p, "extent__").len(), 1);
 }
 
@@ -581,6 +578,7 @@ impl<T, const i64 D> Grid<T, D> {
     Self same(&self) { return Grid<T, D>.make(); }
 }
 Grid<i64, 1> line() { return Grid<i64, 1>.make(); }
+Grid<i64, 1> line(i64 _step) { return line(); }
 i64 rank<T, const i64 D>(T fill, &Grid<T, D> grid) { return D; }
 i64 run() {
     let a = Grid<f32, 2>.make();

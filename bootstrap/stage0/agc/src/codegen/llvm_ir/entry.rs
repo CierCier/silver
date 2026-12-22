@@ -55,9 +55,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // methods, so monomorph tags those with the synthetic
         // `silver_monomorph_instance` attribute instead.
         let is_monomorph = (0..=9).any(|d| fn_name.contains(&format!("__{d}_")))
-            || attributes
-                .iter()
-                .any(|attr| attr.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR);
+            || crate::semantic::monomorph::is_monomorph_instance(attributes);
         if is_monomorph {
             function.set_linkage(Linkage::LinkOnceODR);
             // COFF has no dedup for bare weak symbols: without an explicit COMDAT,

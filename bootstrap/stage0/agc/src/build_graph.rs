@@ -1596,7 +1596,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             module_native_libs,
         );
 
-        artifact.const_templates = const_generics.templates;
+        artifact.const_templates = const_generics.published.sources(&artifact.exports);
         let agm_bytes = artifact
             .to_bytes()
             .map_err(|e| format!("failed to encode .agm: {e}"))?;

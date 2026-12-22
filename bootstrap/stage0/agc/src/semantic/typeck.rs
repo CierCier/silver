@@ -9771,6 +9771,20 @@ impl TypeChecker {
                         );
                         debug_assert_eq!(table.symbol_id(&symbol_key), Some(symbol_id));
                         debug_assert_eq!(table.symbol_key(symbol_id), Some(symbol_key.as_str()));
+                        let candidates = self
+                            .methods
+                            .entry((self_key.clone(), func.name.name.clone()))
+                            .or_default();
+                        // A module that exports the same specialization declares
+                        // this method too. The linker keeps one definition.
+                        if super::monomorph::is_monomorph_instance(&func.attributes) {
+                            candidates.retain(|id| {
+                                self.method_symbols.get(id).is_none_or(|known| {
+                                    !known.source_impl.items.is_empty() || known.params != params
+                                })
+                            });
+                        }
+                        candidates.push(symbol_id);
                         self.method_symbols.insert(
                             symbol_id,
                             MethodSig {
@@ -9783,10 +9797,6 @@ impl TypeChecker {
                                 source_method: std::sync::Arc::new((**func).clone()),
                             },
                         );
-                        self.methods
-                            .entry((self_key.clone(), func.name.name.clone()))
-                            .or_default()
-                            .push(symbol_id);
                     }
                     ast::ImplItemKind::Cast(cast) => {
                         let from_ty = Type::from_ast(&impl_item.self_type);

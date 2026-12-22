@@ -1236,6 +1236,8 @@ i32 main() {
     if (try_mod_square(&dev, &v).unwrap().get({ 1 }) != 169.0) { return 5; }
     Tensor<f32, 2> sum = mod_axpy(&dev, 3.0, &src, &dst);
     if (sum.get({ 2, 3 }) != 25.0) { return 6; }
+    let again = mod_square(&dev, &mod_square(&dev, &v));
+    if (again[{ 1 }] != 28561.0) { return 7; }
     return 0;
 }
 "#,

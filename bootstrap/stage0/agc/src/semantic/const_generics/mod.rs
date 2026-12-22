@@ -13,7 +13,9 @@ use super::typeck::TypeError;
 use crate::diagnostics::messages::{self, const_generics as msg};
 use crate::diagnostics::{INSTANCE_MARK, name_instance, readable};
 use crate::lexer::Span;
-use crate::module_artifact::ModuleArtifact;
+use crate::module_artifact::{
+    ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key,
+};
 use crate::parser::ast::{self, *};
 use crate::types::{Type as Resolved, TypeContext};
 use ast::{ExpressionKind as E, GenericParam as G, PrimitiveType as P, TypeKind as K};
@@ -109,7 +111,7 @@ impl Arg {
     fn display(&self) -> String {
         match self {
             Self::Type(t) => readable(&Resolved::from_ast(t).to_string()).into_owned(),
-            Self::Value(v) => v.as_int().map_or_else(|| v.key(), |n| n.to_string()),
+            Self::Value(v) => v.spelling(),
         }
     }
 }
@@ -146,6 +148,13 @@ struct Application {
     name: String,
     args: Vec<Arg>,
 }
+impl Application {
+    /// The type as a source program writes it.
+    fn spelling(&self) -> String {
+        let args: Vec<_> = self.args.iter().map(Arg::display).collect();
+        format!("{}<{}>", self.name, args.join(", "))
+    }
+}
 struct Template {
     item: Item,
     explicit: usize,
@@ -153,13 +162,48 @@ struct Template {
 
 #[derive(Default)]
 pub struct Lowered {
-    pub templates: Vec<String>,
+    pub published: Published,
     /// Published templates that name a private template. A module build
     /// reports them; a program that is not published ignores them.
     pub private_uses: Vec<TypeError>,
     pub(crate) obligations: Vec<Obligation>,
     pub(crate) conditions: Vec<Condition>,
     pub(crate) reads: Set<(u32, usize)>,
+}
+
+/// What an importer specializes a module's declarations from.
+#[derive(Default)]
+pub struct Published {
+    /// Sources of the public templates.
+    templates: Vec<String>,
+    /// Symbol and spelling of each instance the program uses.
+    instances: Vec<(String, String)>,
+}
+
+impl Published {
+    /// The templates, and `type <symbol> = <spelling>;` for each instance that
+    /// `exports` name: a symbol only hashes its arguments, so an importer could
+    /// not specialize the type of an exported function or field from it.
+    pub fn sources(mut self, exports: &[ModuleExport]) -> Vec<String> {
+        let interface = format!("{exports:?}");
+        self.instances.sort();
+        let aliases = self
+            .instances
+            .into_iter()
+            .filter(|(symbol, _)| interface.contains(symbol.as_str()))
+            .map(|(symbol, spelling)| format!("type {symbol} = {spelling};"))
+            .filter(|source| parses(source));
+        self.templates.extend(aliases);
+        self.templates
+    }
+}
+
+/// Whether `source` is complete Silver syntax. Not every type prints as such.
+fn parses(source: &str) -> bool {
+    crate::lexer::lex(source).is_ok_and(|tokens| {
+        let (_, errors) = crate::parser::Parser::new(tokens).parse_program();
+        errors.is_empty()
+    })
 }
 
 #[derive(Clone)]
@@ -199,7 +243,11 @@ struct Engine {
     global_values: std::cell::RefCell<Map<String, Value>>,
     pure: Map<String, Option<FunctionItem>>,
     function_types: Map<String, Option<Type>>,
-    returns: Map<String, Option<Type>>,
+    /// Declared return types of the overloads of each function, and of each
+    /// method as `Owner::name`. `None` stands for `void`.
+    returns: Map<String, Vec<Option<Type>>>,
+    /// Source types of the instances that imported interfaces name.
+    instances: Map<String, Type>,
     /// Type aliases, so a ternary compares an alias with its target.
     aliases: Map<String, Type>,
     /// Set while a conditioned impl is lowered: what it requires holds only
@@ -268,6 +316,7 @@ impl Engine {
             pure: Map::default(),
             function_types: Map::default(),
             returns: Map::default(),
+            instances: Map::default(),
             aliases: Map::default(),
             conditioned: false,
             conditional_bounds: Map::default(),
@@ -433,10 +482,7 @@ impl Engine {
                                 ))
                             });
                     }
-                    self.returns
-                        .entry(f.name.name.clone())
-                        .and_modify(|v| *v = None)
-                        .or_insert_with(|| f.return_type.clone());
+                    self.declare_return(f.name.name.clone(), f.return_type.clone());
                     self.pure
                         .entry(f.name.name.clone())
                         .and_modify(|v| *v = None)
@@ -451,8 +497,54 @@ impl Engine {
                             .then(|| f.clone())
                         });
                 }
+                ItemKind::Impl(d) if d.generics.is_none() && bare(&d.self_type).is_some() => {
+                    for member in &d.items {
+                        if let ImplItemKind::Function(f) = member {
+                            let name = format!("{}::{}", resolve::owner(&d.self_type), f.name.name);
+                            self.declare_return(name, f.return_type.clone());
+                        }
+                    }
+                }
                 _ => {}
             }
+        }
+    }
+
+    fn declare_return(&mut self, name: String, declared: Option<Type>) {
+        self.returns.entry(name).or_default().push(declared);
+    }
+
+    /// Types that calls to and fields of imported declarations have.
+    fn register_export(&mut self, export: &ModuleExport) {
+        if !export.type_params.is_empty() {
+            return;
+        }
+        let parse = |key: &str| ast_type_from_canonical_key(key).ok();
+        match export.kind {
+            ExportKind::Function => {
+                let declared = parse(&export.signature).and_then(|t| match *t.kind {
+                    K::Function(f) => Some(*f.return_type),
+                    _ => None,
+                });
+                self.declare_return(export.name.clone(), declared);
+            }
+            ExportKind::Struct => {
+                let span = Span::default();
+                let fields = export.fields.iter().filter_map(|field| {
+                    Some(Field {
+                        name: Identifier {
+                            name: field.name.clone(),
+                            span,
+                        },
+                        field_type: parse(&field.type_key)?,
+                        visibility: Visibility::Public,
+                        tags: Default::default(),
+                        span,
+                    })
+                });
+                self.fields.insert(export.name.clone(), fields.collect());
+            }
+            _ => {}
         }
     }
 
@@ -760,9 +852,10 @@ pub fn lower(
     let mut imported = vec![];
     for module in imports {
         for export in &module.exports {
-            if export.kind == crate::module_artifact::ExportKind::TypeAlias
+            engine.register_export(export);
+            if export.kind == ExportKind::TypeAlias
                 && let Some(k) = &export.type_key
-                && let Ok(target) = crate::module_artifact::ast_type_from_canonical_key(k)
+                && let Ok(target) = ast_type_from_canonical_key(k)
             {
                 engine.aliases.entry(export.name.clone()).or_insert(target);
             }
@@ -811,7 +904,15 @@ pub fn lower(
             // cfg folding and kernel lowering, which the rest of the program already had.
             crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);
             crate::semantic::kernels::lower(&mut p)?;
-            imported.extend(p.items);
+            for item in p.items {
+                if let ItemKind::TypeAlias(a) = item.kind {
+                    let span = a.type_def.span;
+                    name_instance(&a.name.name, src[span.start..span.end].to_owned());
+                    engine.instances.insert(a.name.name, a.type_def);
+                } else {
+                    imported.push(item);
+                }
+            }
         }
     }
     engine.register_shapes(&imported);
@@ -842,7 +943,7 @@ pub fn lower(
                 && !src.is_empty()
                 && let Some(copy) = copy
             {
-                engine.lowered.templates.push(src.to_owned());
+                engine.lowered.published.templates.push(src.to_owned());
                 published.push((name.map_or(span, |n| n.span), copy));
             }
         }
@@ -878,6 +979,11 @@ pub fn lower(
             );
             if copied.is_empty() {
                 program.items = ordinary;
+                engine.lowered.published.instances = engine
+                    .applications
+                    .iter()
+                    .map(|(symbol, a)| (symbol.clone(), a.spelling()))
+                    .collect();
                 return Ok(engine.lowered);
             }
             // A copied body may name a const template, so it is lowered too.

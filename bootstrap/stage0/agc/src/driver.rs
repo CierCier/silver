@@ -2550,7 +2550,7 @@ pub fn run(cli: Cli) {
                         transitive_module_deps,
                         native_libs.clone(),
                     );
-                    artifact.const_templates = const_generics.templates;
+                    artifact.const_templates = const_generics.published.sources(&artifact.exports);
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {
