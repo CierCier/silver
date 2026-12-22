@@ -18,6 +18,13 @@ use crate::lexer::Span;
 use crate::parser::ast;
 use crate::types::Type;
 
+/// See `overload_rank`. Ordered best first: `misfit` outweighs `conversions`.
+#[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
+struct OverloadRank {
+    misfit: bool,
+    conversions: usize,
+}
+
 impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_expression_statement(
         &mut self,
@@ -769,47 +776,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(s2.as_basic_value_enum())
     }
 
-    /// Whether `arguments` match the callee's parameter types, skipping the
-    /// first `skip` params (the receiver for instance methods). Returns true
-    /// when the signature is unknown so arity alone decides. Argument types
-    /// come from a side-effect-free resolver, so casts (`(i64)x`) participate
-    /// in matching as their target type.
-    fn argument_types_match(
-        &mut self,
+    /// How well typed `arguments` fit `signature`, by the checker's rules: the
+    /// number of arguments that convert, so 0 is an exact match and the lowest
+    /// rank is the overload the checker chose. A call the checker accepted never
+    /// uses a signature marked `misfit`. An unknown signature fits, so that
+    /// arity alone decides. Parameters before `skip` (a method receiver) take no
+    /// argument.
+    fn overload_rank(
         signature: Option<&FunctionSig>,
         arguments: &[ast::Expression],
+        argument_types: &[Option<Type>],
         skip: usize,
-    ) -> bool {
+    ) -> OverloadRank {
+        use crate::semantic::typeck::TypeChecker;
+        let mut rank = OverloadRank::default();
         let Some(sig) = signature else {
-            return true;
-        };
-        if sig.params.len() < skip + arguments.len() {
-            return false;
-        }
-        for (i, argument) in arguments.iter().enumerate() {
-            let param_ty = Type::from_ast(&sig.params[skip + i]);
-            let Some(arg_ty) = self.resolve_argument_type(argument) else {
-                return false;
-            };
-            let arg_ty = Type::from_ast(&arg_ty);
-            let borrowed_match = matches!(&param_ty, Type::Reference { is_mutable: false, inner } if inner.as_ref() == &arg_ty);
-            if arg_ty != param_ty && !borrowed_match {
-                return false;
-            }
-        }
-        true
-    }
-
-    /// True when a literal argument's value does not fit its parameter in
-    /// `signature`, as `300` does not fit a `u8`.
-    /// Parameters before `skip` (a method receiver) take no argument.
-    fn literal_argument_misfits(
-        signature: Option<&FunctionSig>,
-        arguments: &[ast::Expression],
-        skip: usize,
-    ) -> bool {
-        let Some(sig) = signature else {
-            return false;
+            return rank;
         };
         // A typed variadic `u8... xs` packs its trailing arguments into a
         // slice of u8, so they are checked against the element type.
@@ -822,26 +804,47 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ast::TypeKind::Slice(slice) => Some(slice.element_type.as_ref()),
                 _ => None,
             });
-        arguments.iter().enumerate().any(|(index, argument)| {
+        for (index, (argument, found)) in arguments.iter().zip(argument_types).enumerate() {
             let position = skip + index;
             let param = if position < fixed { sig.params.get(position) } else { rest_element };
-            let Some(param) = param else {
-                return false;
+            let Some(param) = param.map(Type::from_ast) else {
+                continue;
             };
-            matches!(param.kind.as_ref(), ast::TypeKind::Primitive(prim)
-                if crate::semantic::typeck::TypeChecker::is_context_typed_literal(argument)
-                    // Some(_) is any misfit, including one past i128, as
-                    // the checker's `is_argument_castable` reads it.
-                    && crate::semantic::typeck::TypeChecker::const_literal_misfit(argument, prim)
-                        .is_some())
-        })
+            if let Type::Primitive(to) = &param {
+                rank.misfit |= match found {
+                    Some(Type::Primitive(from)) => {
+                        !TypeChecker::scalar_argument_fits(Some(argument), from, to)
+                            .unwrap_or(from == to)
+                    }
+                    _ => {
+                        TypeChecker::is_context_typed_literal(argument)
+                            && TypeChecker::const_literal_misfit(argument, to).is_some()
+                    }
+                };
+            }
+            let exact = found.as_ref().is_some_and(|found| {
+                *found == param
+                    || matches!(&param, Type::Reference { is_mutable: false, inner } if **inner == *found)
+            });
+            rank.conversions += usize::from(!exact);
+        }
+        rank
+    }
+
+    /// Argument types come from a side-effect-free resolver, so casts
+    /// (`(i64)x`) take part in overload selection as their target type.
+    fn overload_argument_types(&mut self, arguments: &[ast::Expression]) -> Vec<Option<Type>> {
+        arguments
+            .iter()
+            .map(|argument| self.resolve_argument_type(argument).as_ref().map(Type::from_ast))
+            .collect()
     }
 
     /// Resolve the LLVM symbol for a direct call to a (non-generic) free
     /// function. Single-signature names resolve through the plain-name
     /// fallback (extern, #[link_name], imported, and un-overloaded functions
-    /// alike); overloaded names pick the candidate whose arity and argument
-    /// types match, mirroring method-call resolution.
+    /// alike); overloaded names pick the candidate of matching arity with the
+    /// lowest `overload_rank`, mirroring method-call resolution.
     pub(crate) fn resolve_free_function_symbol(
         &mut self,
         name: &str,
@@ -861,8 +864,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .next()
                 .unwrap_or_else(|| name.to_string()));
         }
-        let mut arity_match: Option<String> = None;
-        let mut type_match: Option<String> = None;
+        let argument_types = self.overload_argument_types(arguments);
+        let mut best: Option<(OverloadRank, &String)> = None;
         for candidate in &candidates {
             let signature = self.signature_for_name(candidate);
             let declared = signature
@@ -888,26 +891,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if slice_variadic && arguments.len() < declared.saturating_sub(1) {
                 continue;
             }
-            // The checker ruled out a candidate whose parameter cannot hold
-            // a literal argument (`pick(300)` is not `pick(u8)`), so the
-            // arity fallback must not pick it either (#214).
-            if Self::literal_argument_misfits(signature.as_ref(), arguments, 0) {
-                continue;
-            }
-            if variadic
-                || slice_variadic
-                || self.argument_types_match(signature.as_ref(), arguments, 0)
-            {
-                type_match = Some(candidate.clone());
-                break;
-            }
-            if arity_match.is_none() {
-                arity_match = Some(candidate.clone());
+            let rank = Self::overload_rank(signature.as_ref(), arguments, &argument_types, 0);
+            if best.as_ref().is_none_or(|(known, _)| rank < *known) {
+                best = Some((rank, candidate));
             }
         }
-        Ok(type_match
-            .or(arity_match)
-            .unwrap_or_else(|| name.to_string()))
+        Ok(best.map_or_else(|| name.to_string(), |(_, candidate)| candidate.clone()))
     }
 
     /// Whether a method receiver names a type (a static call) rather than
@@ -977,10 +966,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // Overload resolution: filter candidates by arity (instance methods
         // declare `args + 1` params, static/by-value-receiver methods `args`),
-        // then prefer an exact argument-type match against the parameter
-        // types. A type match beats the instance/static ordering; when no
-        // argument types can be proven (or none match), fall back to the
-        // first arity match so untypable expressions keep resolving.
+        // then take the lowest `overload_rank`, the first one on a tie.
         // A type receiver must select the static form (params == args); a
         // value receiver the instance form (params == args + 1). Arity alone
         // is ambiguous when a static method happens to take args + 1
@@ -989,10 +975,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // identifier that fails type resolution is a type name (mirrors
         // receiver_owner_candidates); imported/unknown types stay static.
         let receiver_is_type = self.receiver_names_type(receiver);
-        let mut instance_type: Option<(String, FunctionValue<'ctx>)> = None;
-        let mut static_type: Option<(String, FunctionValue<'ctx>)> = None;
-        let mut instance_fallback: Option<(String, FunctionValue<'ctx>)> = None;
-        let mut static_fallback: Option<(String, FunctionValue<'ctx>)> = None;
+        let argument_types = self.overload_argument_types(arguments);
+        let mut best: Option<(OverloadRank, (String, FunctionValue<'ctx>))> = None;
         for name in &candidates {
             let function = if let Some(function) = self.module.get_function(name) {
                 function
@@ -1035,35 +1019,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             if variadic || arity_matches {
                 let offset = if receiver_is_type { 0 } else { 1 };
-                // As for free functions: the checker ruled out a method
-                // whose parameter cannot hold a literal argument (#214).
-                if Self::literal_argument_misfits(signature.as_ref(), arguments, offset) {
-                    continue;
-                }
-                if variadic
-                    || slice_variadic
-                    || self.argument_types_match(signature.as_ref(), arguments, offset)
-                {
-                    if receiver_is_type {
-                        if static_type.is_none() {
-                            static_type = Some((name.clone(), function));
-                        }
-                    } else if instance_type.is_none() {
-                        instance_type = Some((name.clone(), function));
-                    }
-                } else if receiver_is_type {
-                    if static_fallback.is_none() {
-                        static_fallback = Some((name.clone(), function));
-                    }
-                } else if instance_fallback.is_none() {
-                    instance_fallback = Some((name.clone(), function));
+                let rank =
+                    Self::overload_rank(signature.as_ref(), arguments, &argument_types, offset);
+                if best.as_ref().is_none_or(|(known, _)| rank < *known) {
+                    best = Some((rank, (name.clone(), function)));
                 }
             }
         }
-        Ok(instance_type
-            .or(static_type)
-            .or(instance_fallback)
-            .or(static_fallback))
+        Ok(best.map(|(_, selected)| selected))
     }
 
     pub(crate) fn emit_method_call_expression(
