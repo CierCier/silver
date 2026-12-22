@@ -4,13 +4,13 @@ import std.kernel.cuda;
 import std.math;
 
 #[kernel]
-void scale_add(Kernel<1> k, Input<f32, 1> src, Input<f32, 1> y, Output<f32, 1> mid, f32 a) {
-    mid[k] = a * src[k] + y[k];
+f32 scale_add(Kernel<1> k, f32 a, Input<f32, 1> x, Input<f32, 1> y) {
+    return a * x[k] + y[k];
 }
 
 #[kernel]
-void relu_sqrt(Kernel<1> k, Input<f32, 1> mid, Output<f32, 1> dst) {
-    dst[k] = sqrtf(fmaxf(0.0, mid[k]));
+f32 relu_sqrt(Kernel<1> k, Input<f32, 1> x) {
+    return sqrtf(fmaxf(0.0, x[k]));
 }
 
 private void transfers(str name, &Tensor<f32, 1> t) {
@@ -18,17 +18,15 @@ private void transfers(str name, &Tensor<f32, 1> t) {
 }
 
 i32 main() {
-    Device dev = CudaDevice.auto();
+    let dev = CudaDevice.auto();
     @println("Device: {}", dev.kind());
 
-    Tensor<f32, 1> src = arange_f32(0.0, 1024.0, 1.0);
-    Tensor<f32, 1> y = arange_f32(-512.0, 512.0, 1.0);
-    Tensor<f32, 1> mid = Tensor<f32, 1>.zeros({ src.len() });
-    Tensor<f32, 1> dst = Tensor<f32, 1>.zeros({ src.len() });
+    let src = arange_f32(0.0, 1024.0, 1.0);
+    let y = arange_f32(-512.0, 512.0, 1.0);
 
-    scale_add(&dev, &src, &y, &mut mid, 2.0).unwrap();
+    let mid = scale_add(&dev, 2.0, &src, &y);
     // On CUDA, the second launch reads mid directly from VRAM.
-    relu_sqrt(&dev, &mid, &mut dst).unwrap();
+    let dst = relu_sqrt(&dev, &mid);
 
     transfers("src", &src);
     transfers("y", &y);
@@ -36,8 +34,8 @@ i32 main() {
     transfers("dst before read", &dst);
 
     for (i64 i = 0; i < src.len(); i += 1) {
-        f32 expected = sqrtf(fmaxf(0.0, 2.0 * src.flat_get(i) + y.flat_get(i)));
-        f32 actual = dst.flat_get(i);
+        f32 expected = sqrtf(fmaxf(0.0, 2.0 * src[{ i }] + y[{ i }]));
+        f32 actual = dst[{ i }];
         if (!(fabsf(actual - expected) < 0.00001)) {
             @println("dst[{}]: expected {}, got {}", i, expected, actual);
             return 1;

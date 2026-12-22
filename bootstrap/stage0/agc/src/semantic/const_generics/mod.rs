@@ -8,6 +8,7 @@ mod resolve;
 #[cfg(test)]
 mod tests;
 
+use super::kernels::KERNEL_BODY_PREFIXES;
 use super::typeck::TypeError;
 use crate::diagnostics::messages::{self, const_generics as msg};
 use crate::diagnostics::{INSTANCE_MARK, name_instance, readable};
@@ -828,7 +829,7 @@ pub fn lower(
         let name = template_name(&item).cloned();
         if public
             && let Some(n) = &name
-            && n.name.starts_with("__kernel_body_")
+            && KERNEL_BODY_PREFIXES.iter().any(|p| n.name.starts_with(p))
         {
             local_kernel_bodies.insert(n.name.clone(), item.clone());
         }
@@ -838,6 +839,7 @@ pub fn lower(
                 private.extend(name.map(|n| n.name));
             } else if let Some(file) = crate::lexer::source_file(source)
                 && let Some(src) = file.text.get(span.start..span.end)
+                && !src.is_empty()
                 && let Some(copy) = copy
             {
                 engine.lowered.templates.push(src.to_owned());
@@ -852,9 +854,10 @@ pub fn lower(
                 .private_uses
                 .push(error(span, msg::private_dependency(name)));
         } else if let Some(fn_name) = template_name(&item)
-            && let Some(body_item) =
-                local_kernel_bodies.get(&format!("__kernel_body_{}", fn_name.name))
-            && let Some(name) = private::private_use(body_item, &private)
+            && let Some(name) = KERNEL_BODY_PREFIXES.iter().find_map(|prefix| {
+                let body = local_kernel_bodies.get(&format!("{prefix}{}", fn_name.name))?;
+                private::private_use(body, &private)
+            })
         {
             engine
                 .lowered

@@ -5,7 +5,7 @@
 //! validates host-vs-NVPTX ABI layout compatibility, wraps every lowered
 //! `__kernel_entry_*` function as a `ptx_kernel` (CC 71) with a `byval`
 //! argument pack and overflow-safe unsigned `i64` grid-stride loop, lowers
-//! `abort` to `llvm.trap`, maps supported pure `libm` calls to LLVM intrinsics,
+//! std abort paths to `llvm.trap`, maps supported pure `libm` calls to LLVM intrinsics,
 //! rejects host-only operations/globals, runs LLVM `globaldce` + `default<O2>`,
 //! and patches `@kernel_module()`'s placeholder global with the emitted PTX.
 
@@ -23,7 +23,7 @@ use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     TargetTriple,
 };
-use inkwell::types::{AnyType, AsTypeRef, StructType};
+use inkwell::types::{AnyType, AsTypeRef, BasicMetadataTypeEnum, StructType};
 use inkwell::values::{AsValueRef, BasicValue, BasicValueEnum, FunctionValue};
 use llvm_sys::analysis::{LLVMVerifierFailureAction, LLVMVerifyModule};
 use llvm_sys::bit_writer::LLVMWriteBitcodeToMemoryBuffer;
@@ -89,6 +89,21 @@ const LIBM_TO_INTRINSIC: &[(&str, &str, LibmKind)] = &[
     ("fmaxf", "llvm.maxnum.f32", LibmKind::F32Binary),
     ("copysign", "llvm.copysign.f64", LibmKind::F64Binary),
     ("copysignf", "llvm.copysign.f32", LibmKind::F32Binary),
+];
+
+/// A std function that never returns and that device code replaces with a trap.
+pub(super) struct DeviceTrap {
+    symbol: &'static str,
+    /// Defining file, so a user function of the same name is not replaced.
+    pub(super) source: &'static str,
+    /// Pointer parameters, followed by this many `i64` parameters.
+    params: (usize, usize),
+}
+
+pub(super) const DEVICE_TRAPS: &[DeviceTrap] = &[
+    DeviceTrap { symbol: "abort", source: "std/mem/memory.ag", params: (0, 0) },
+    DeviceTrap { symbol: "silver_abort", source: "std/mem/memory.ag", params: (0, 0) },
+    DeviceTrap { symbol: "kernel_out_of_bounds", source: "std/kernel.ag", params: (2, 1) },
 ];
 
 /// Host-only string function attributes that must not survive into the NVPTX module.
@@ -305,17 +320,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             wrapper_names.insert(meta.symbol.clone());
         }
 
-        // 2. Replace Silver's `std/mem/memory.ag` `abort` with `@llvm.trap()`
-        //    + `unreachable`, and map supported pure `libm` calls to intrinsics.
-        let std_abort_syms: Vec<&str> = ["abort", "silver_abort"]
-            .into_iter()
-            .filter(|sym| {
-                self.fn_source_info
-                    .get(*sym)
-                    .is_some_and(|info| info.is_std_memory)
-            })
-            .collect();
-        rewrite_abort_to_trap(&nv_ctx, &nv_mod, &std_abort_syms)?;
+        // 2. Replace std functions that never return with `@llvm.trap()` +
+        //    `unreachable`, and map supported pure `libm` calls to intrinsics.
+        for trap in DEVICE_TRAPS {
+            let is_std_def = self
+                .fn_source_info
+                .get(trap.symbol)
+                .is_some_and(|info| info.trap_source == Some(trap.source));
+            rewrite_to_trap(&nv_ctx, &nv_mod, trap, is_std_def)?;
+        }
         rewrite_libm_calls(&nv_ctx, &nv_mod);
 
         // 3. Internalize every non-wrapper function and every global so LLVM's
@@ -672,49 +685,49 @@ fn declare_intrinsic_i64_uadd_ov<'nv>(
     })
 }
 
-/// Redirects calls to Silver's `std.mem.memory.abort` / `silver_abort` (verified
-/// via compiler source provenance) or an external `void abort()` declaration to
-/// a device-local `internal` helper that executes `llvm.trap(); unreachable`.
-fn rewrite_abort_to_trap<'nv>(
+/// Redirects calls to `trap.symbol` to a device-local `internal` helper that
+/// executes `llvm.trap(); unreachable`. Applies to the std definition
+/// (`is_std_def`, verified by source path) or an external declaration with the
+/// exact expected signature.
+fn rewrite_to_trap<'nv>(
     ctx: &'nv Context,
     nv_mod: &Module<'nv>,
-    std_abort_syms: &[&str],
+    trap: &DeviceTrap,
+    is_std_def: bool,
 ) -> CodegenResult<()> {
-    let expected_ty = ctx.void_type().fn_type(&[], false);
-    let mut dev_abort: Option<FunctionValue<'nv>> = None;
-    for sym in ["abort", "silver_abort"] {
-        let Some(abort_fn) = nv_mod.get_function(sym) else {
-            continue;
-        };
-        let f_ty = abort_fn.get_type();
-        let is_extern_decl =
-            abort_fn.count_basic_blocks() == 0 && abort_fn.get_linkage() == Linkage::External;
-        let is_std_def = abort_fn.count_basic_blocks() > 0 && std_abort_syms.contains(&sym);
-        if f_ty != expected_ty || f_ty.is_var_arg() || !(is_extern_decl || is_std_def) {
-            continue;
-        }
-        let target = if let Some(existing) = dev_abort {
-            existing
-        } else {
-            let f = nv_mod.add_function("__agk_device_abort", expected_ty, Some(Linkage::Internal));
-            let trap = nv_mod.get_function("llvm.trap").unwrap_or_else(|| {
-                nv_mod.add_function("llvm.trap", expected_ty, None)
-            });
-            let bb = ctx.append_basic_block(f, "entry");
-            let builder = ctx.create_builder();
-            builder.position_at_end(bb);
-            builder
-                .build_call(trap, &[], "")
-                .map_err(|e| CodegenError::new(format!("nvptx trap call: {e}")))?;
-            builder
-                .build_unreachable()
-                .map_err(|e| CodegenError::new(format!("nvptx trap unreachable: {e}")))?;
-            dev_abort = Some(f);
-            f
-        };
-        unsafe {
-            LLVMReplaceAllUsesWith(abort_fn.as_value_ref(), target.as_value_ref());
-        }
+    let Some(host_fn) = nv_mod.get_function(trap.symbol) else {
+        return Ok(());
+    };
+    let (pointers, integers) = trap.params;
+    let pointer = BasicMetadataTypeEnum::from(ctx.ptr_type(AddressSpace::default()));
+    let mut params = vec![pointer; pointers];
+    params.resize(pointers + integers, ctx.i64_type().into());
+    let expected_ty = ctx.void_type().fn_type(&params, false);
+    let is_decl = host_fn.count_basic_blocks() == 0;
+    let replaceable = if is_decl {
+        host_fn.get_linkage() == Linkage::External
+    } else {
+        is_std_def
+    };
+    if host_fn.get_type() != expected_ty || !replaceable {
+        return Ok(());
+    }
+    let trap_ty = ctx.void_type().fn_type(&[], false);
+    let intrinsic = nv_mod
+        .get_function("llvm.trap")
+        .unwrap_or_else(|| nv_mod.add_function("llvm.trap", trap_ty, None));
+    let name = format!("__agk_device_{}", trap.symbol);
+    let device_fn = nv_mod.add_function(&name, expected_ty, Some(Linkage::Internal));
+    let builder = ctx.create_builder();
+    builder.position_at_end(ctx.append_basic_block(device_fn, "entry"));
+    builder
+        .build_call(intrinsic, &[], "")
+        .map_err(|e| CodegenError::new(format!("nvptx trap call: {e}")))?;
+    builder
+        .build_unreachable()
+        .map_err(|e| CodegenError::new(format!("nvptx trap unreachable: {e}")))?;
+    unsafe {
+        LLVMReplaceAllUsesWith(host_fn.as_value_ref(), device_fn.as_value_ref());
     }
     Ok(())
 }

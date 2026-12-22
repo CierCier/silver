@@ -74,8 +74,9 @@ pub(crate) struct KernelEntryMeta<'ctx> {
 pub(crate) struct FnSourceInfo {
     /// Source file basename.
     pub(crate) file: String,
-    /// True when defined in the standard library's `std/mem/memory.ag`.
-    pub(crate) is_std_memory: bool,
+    /// Standard library file that defines a function which device code traps
+    /// on instead of calling (see `nvptx::DEVICE_TRAPS`).
+    pub(crate) trap_source: Option<&'static str>,
     /// Declaration line.
     pub(crate) line: u32,
     /// ABI size of each source-level parameter; the internal ABI may pass one

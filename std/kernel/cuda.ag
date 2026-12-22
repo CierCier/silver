@@ -153,7 +153,7 @@ private str cuda_err_name(i32 code) {
         716 : "CUDA_ERROR_MISALIGNED_ADDRESS",
         717 : "CUDA_ERROR_INVALID_ADDRESS_SPACE",
         718 : "CUDA_ERROR_INVALID_PC",
-        719 : "CUDA_ERROR_LAUNCH_FAILED",
+        719 : "CUDA_ERROR_LAUNCH_FAILED (an invocation aborted, usually by reading outside an Input; Device.cpu() reports the index)",
         999 : "CUDA_ERROR_UNKNOWN",
         _ : "CUDA_DRIVER_ERROR",
     };

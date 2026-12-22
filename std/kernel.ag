@@ -1,8 +1,10 @@
 // std/kernel.ag: data-parallel kernels over tensors of a fixed rank.
 //
 // A `#[kernel]` function runs once per element of its output grid. Stage0
-// turns it into a dispatcher of the same name that takes a `&Device`, a
+// turns it into a function of the same name that takes a `&Device`, a
 // `&Tensor` for each `Input` parameter and a `&mut Tensor` for each `Output`.
+// A kernel that returns its element gives the caller a new `Tensor`. A failed
+// launch aborts with a report; `try_<name>` returns the `KernelError` instead.
 // Stage1 does not support kernels yet.
 //
 // Residency follows a MinCopy coherence state machine (`KernelBufState`):
@@ -27,9 +29,15 @@ const i64 KERNEL_CPU_MIN_PARALLEL = 256;
 /// Upper bound on CPU kernel workers so launches stay within the thread registry.
 const i64 KERNEL_CPU_MAX_WORKERS = 32;
 
+/// Largest tensor that prints in full.
+const i64 KERNEL_PRINT_MAX = 1000;
+/// Elements kept at each end of an axis when a larger tensor prints.
+const i64 KERNEL_PRINT_EDGE = 3;
+
 /// Why a kernel launch or backend operation failed.
 enum KernelError {
-    /// The outputs of one launch have different shapes.
+    /// The outputs of one launch, or the inputs that give a kernel returning
+    /// its element its grid, have different shapes.
     ShapeMismatch;
     /// The grid or launch descriptor has a negative or unsupported size.
     InvalidSize(str);
@@ -50,7 +58,7 @@ enum KernelError {
 impl Display for KernelError {
     void fmt(*self, BufWriter* out) {
         match *self {
-            ShapeMismatch : out.write_str("kernel output shapes do not match"),
+            ShapeMismatch : out.write_str("the tensors that define the grid have different shapes"),
             InvalidSize(msg) : {
                 out.write_str("invalid kernel size: ");
                 out.write_str(msg);
@@ -684,6 +692,11 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         return move t;
     }
 
+    /// A zero-filled tensor of the same shape.
+    Tensor<T, D> zeros_like(&self) {
+        return Tensor<T, D>.new(self.dims);
+    }
+
     /// Copy of the tensor's shape.
     i64[D] shape(&self) {
         return self.dims;
@@ -745,6 +758,16 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         }
         T* ptr = (T*)self.buf.host;
         ptr[off] = value;
+    }
+
+    /// `t[{ i, j }]` reads the element at a position, like `get`.
+    T __index_get(&self, i64[D] position) {
+        return self.get(position);
+    }
+
+    /// `t[{ i, j }] = value` stores the element at a position, like `set`.
+    void __index_set(&mut self, i64[D] position, T value) {
+        self.set(position, value);
     }
 
     /// Reads a row-major element. Aborts on an invalid index or sync failure.
@@ -818,6 +841,13 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         return self.buf;
     }
 
+    /// Prints one tensor argument of a failed launch as `Input x: { 4, 4 }`.
+    void kernel_report_shape(&self, str role, str name) {
+        @eprint("  {} {}: ", role, name);
+        kernel_print_dims(&self.dims[0], D);
+        @eprintln("");
+    }
+
     /// A read-only host kernel view. Syncs dirty device bytes to host.
     Input<T, D> input(&self) {
         Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
@@ -888,6 +918,54 @@ impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
     void drop(*self) {
         kernel_buf_drop(self.buf);
     }
+}
+
+/// Nested rows such as `[[1, 2], [3, 4]]`, one row per line. A tensor with more
+/// than `KERNEL_PRINT_MAX` elements shows only the ends of each long axis.
+/// Aborts if the tensor cannot be synchronized from the device.
+impl<T{Copy}, const i64 D> Display for Tensor<T, D> {
+    void fmt(*self, BufWriter* out) {
+        i64 count = self.len();
+        T* data = (T*)0;
+        if (count > 0) {
+            data = self.input().data;
+        }
+        tensor_print_axis<T, D>(out, data, self.dims, 0, 0, count > KERNEL_PRINT_MAX);
+    }
+}
+
+private void tensor_print_axis<T{Copy}, const i64 D>(
+    BufWriter* out,
+    T* data,
+    i64[D] shape,
+    i64 axis,
+    i64 offset,
+    bool shorten
+) {
+    out.write_str("[");
+    i64 size = shape[axis];
+    i64 i = 0;
+    while (i < size) {
+        if (i > 0) {
+            out.write_str(axis + 1 < D ? ",\n" : ", ");
+            for (i64 pad = 0; axis + 1 < D && pad <= axis; pad += 1) {
+                out.write_str(" ");
+            }
+        }
+        if (shorten && i == KERNEL_PRINT_EDGE && size > 2 * KERNEL_PRINT_EDGE) {
+            out.write_str("...");
+            i = size - KERNEL_PRINT_EDGE;
+            continue;
+        }
+        i64 at = offset * size + i;
+        if (axis + 1 < D) {
+            tensor_print_axis<T, D>(out, data, shape, axis + 1, at, shorten);
+        } else {
+            @fprint(out, "{}", data[at]);
+        }
+        i += 1;
+    }
+    out.write_str("]");
 }
 
 private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
@@ -1013,12 +1091,30 @@ i64 kernel_shape_count<const i64 D>(i64[D] shape) {
     return n;
 }
 
+private void kernel_print_dims(i64* dims, i64 rank) {
+    for (i64 d = 0; d < rank; d += 1) {
+        @eprint("{}{}", d == 0 ? "{ " : ", ", dims[d]);
+    }
+    @eprint(" }");
+}
+
+/// Reports a position outside a tensor and aborts. Device code traps instead.
+#[noreturn]
+void kernel_out_of_bounds(i64* position, i64* shape, i64 rank) {
+    @eprint("index ");
+    kernel_print_dims(position, rank);
+    @eprint(" is out of bounds for shape ");
+    kernel_print_dims(shape, rank);
+    @eprintln("");
+    abort();
+}
+
 /// Row-major offset of `position` in `shape`. Aborts outside the shape.
 i64 kernel_offset<const i64 D>(i64[D] shape, i64[D] position) {
     i64 offset = 0;
     for (i64 d = 0; d < D; d += 1) {
         if (position[d] < 0 || position[d] >= shape[d]) {
-            abort();
+            kernel_out_of_bounds(&position[0], &shape[0], D);
         }
         offset = offset * shape[d] + position[d];
     }
@@ -1033,6 +1129,11 @@ bool kernel_shapes_equal<const i64 D>(i64[D] a, i64[D] b) {
         }
     }
     return true;
+}
+
+/// Prints why kernel `name` failed to launch. Emitted by `#[kernel]` lowering.
+void kernel_report_failure(str name, KernelError error) {
+    @eprintln("kernel '{}' failed: {}", name, error);
 }
 
 /// Compile-time `Copy` check emitted by `#[kernel]` lowering for uniform parameters.

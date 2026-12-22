@@ -52,8 +52,8 @@ void matmul_at(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) 
 }
 
 #[kernel]
-void add_2d(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> out) {
-    out[k] = a[k] + b[k];
+f32 add(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b) {
+    return a[k] + b[k];
 }
 
 private f32 inv_rms(f32 squares, i64 width) {
@@ -61,18 +61,17 @@ private f32 inv_rms(f32 squares, i64 width) {
 }
 
 #[kernel]
-void rmsnorm_fwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g, Output<f32, 2> out) {
+f32 rmsnorm_fwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g) {
     f32 squares = 0.0;
     for (i64 j = 0; j < x.dim(1); j += 1) {
         f32 z = x[{ k.row(), j }];
         squares += z * z;
     }
-    out[k] = x[k] * inv_rms(squares, x.dim(1)) * g[{ k.col() }];
+    return x[k] * inv_rms(squares, x.dim(1)) * g[{ k.col() }];
 }
 
 #[kernel]
-void rmsnorm_bwd_x(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g,
-                   Input<f32, 2> dy, Output<f32, 2> dx) {
+f32 rmsnorm_bwd_x(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g, Input<f32, 2> dy) {
     f32 squares = 0.0;
     f32 dot = 0.0;
     for (i64 j = 0; j < x.dim(1); j += 1) {
@@ -81,7 +80,7 @@ void rmsnorm_bwd_x(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g,
         dot += z * dy[{ k.row(), j }] * g[{ j }];
     }
     f32 inv = inv_rms(squares, x.dim(1));
-    dx[k] = inv * (dy[k] * g[{ k.col() }] - x[k] * inv * inv * dot / (f32)x.dim(1));
+    return inv * (dy[k] * g[{ k.col() }] - x[k] * inv * inv * dot / (f32)x.dim(1));
 }
 
 #[kernel]
@@ -99,8 +98,8 @@ void rmsnorm_bwd_g(Kernel<1> k, Input<f32, 2> x, Input<f32, 2> dy, Output<f32, 1
 }
 
 #[kernel]
-void causal_attn_fwd(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
-                       Input<f32, 2> v, Output<f32, 2> out, i64 n_heads) {
+f32 causal_attn_fwd(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
+                    Input<f32, 2> v, i64 n_heads) {
     i64 width = q.dim(1) / n_heads;
     i64 start = k.col() / width * width;
     f32 scale = 1.0 / sqrtf((f32)width);
@@ -129,12 +128,12 @@ void causal_attn_fwd(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
         total += weight;
         weighted += weight * v[{ j, k.col() }];
     }
-    out[k] = weighted / total;
+    return weighted / total;
 }
 
 #[kernel]
-void causal_attn_bwd_q(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
-                       Input<f32, 2> v, Input<f32, 2> dout, Output<f32, 2> dq, i64 n_heads) {
+f32 causal_attn_bwd_q(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
+                      Input<f32, 2> v, Input<f32, 2> dout, i64 n_heads) {
     i64 width = q.dim(1) / n_heads;
     i64 start = k.col() / width * width;
     f32 scale = 1.0 / sqrtf((f32)width);
@@ -192,7 +191,7 @@ void causal_attn_bwd_q(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
         grad += ds * kk[{ j, k.col() }];
     }
     grad += dpeak * kk[{ best, k.col() }];
-    dq[k] = grad * scale;
+    return grad * scale;
 }
 
 #[kernel]
@@ -269,15 +268,15 @@ void causal_attn_bwd_kv(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
 }
 
 #[kernel]
-void relu_sq_fwd(Kernel<2> k, Input<f32, 2> x, Output<f32, 2> out) {
+f32 relu_sq_fwd(Kernel<2> k, Input<f32, 2> x) {
     f32 r = fmaxf(0.0, x[k]);
-    out[k] = r * r;
+    return r * r;
 }
 
 #[kernel]
-void relu_sq_bwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 2> dy, Output<f32, 2> dx) {
+f32 relu_sq_bwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 2> dy) {
     f32 r = fmaxf(0.0, x[k]);
-    dx[k] = 2.0 * r * dy[k];
+    return 2.0 * r * dy[k];
 }
 
 #[kernel]
@@ -287,7 +286,7 @@ void embed_fwd(Kernel<2> k, Input<i64, 1> tokens, Input<f32, 2> wte,
 }
 
 #[kernel]
-void softmax_rows(Kernel<2> k, Input<f32, 2> logits, Output<f32, 2> probs) {
+f32 softmax_rows(Kernel<2> k, Input<f32, 2> logits) {
     f32 peak = logits[{ k.row(), 0 }];
     for (i64 j = 1; j < logits.dim(1); j += 1) {
         peak = fmaxf(peak, logits[{ k.row(), j }]);
@@ -296,14 +295,13 @@ void softmax_rows(Kernel<2> k, Input<f32, 2> logits, Output<f32, 2> probs) {
     for (i64 j = 0; j < logits.dim(1); j += 1) {
         total += device_expf(logits[{ k.row(), j }] - peak);
     }
-    probs[k] = device_expf(logits[k] - peak) / total;
+    return device_expf(logits[k] - peak) / total;
 }
 
 #[kernel]
-void ce_grad(Kernel<2> k, Input<f32, 2> probs, Input<i64, 1> targets,
-             Output<f32, 2> dlogits, f32 inv_t) {
+f32 ce_grad(Kernel<2> k, Input<f32, 2> probs, Input<i64, 1> targets, f32 inv_t) {
     f32 target = k.col() == targets[{ k.row() }] ? 1.0 : 0.0;
-    dlogits[k] = (probs[k] - target) * inv_t;
+    return (probs[k] - target) * inv_t;
 }
 
 // bc1 and bc2 are reciprocal bias corrections, 1 / (1 - beta^step).

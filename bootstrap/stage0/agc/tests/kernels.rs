@@ -903,7 +903,7 @@ i32 main() {
     Tensor<f32, 1> y = Tensor<f32, 1>.new({ 4 });
     x.set({ 0 }, 1.0); x.set({ 1 }, 2.0); x.set({ 2 }, 3.0); x.set({ 3 }, 4.0);
     y.set({ 0 }, 10.0); y.set({ 1 }, 20.0); y.set({ 2 }, 30.0); y.set({ 3 }, 40.0);
-    Result<i64, KernelError> r0 = saxpy_1d(&serial, &x, &mut y, 2.0);
+    Result<i64, KernelError> r0 = try_saxpy_1d(&serial, &x, &mut y, 2.0);
     if (!r0.is_ok() || r0.unwrap() != 4) { return 1; }
     if (y.get({ 0 }) != 12.0 || y.get({ 3 }) != 48.0) { return 2; }
 
@@ -911,7 +911,7 @@ i32 main() {
     //     and [] index sugar + compound assignment (+=).
     Tensor<f32, 1> sy = Tensor<f32, 1>.full({ 4 }, 10.0);
     if (sy.dim(0) != 4 || sy.ndim() != 1 || sy.get({ 2 }) != 10.0) { return 45; }
-    if (sugar_saxpy(&serial, &x, &mut sy, 3.0).is_err()) { return 46; }
+    if (try_sugar_saxpy(&serial, &x, &mut sy, 3.0).is_err()) { return 46; }
     if (sy.get({ 0 }) != 13.0 || sy.get({ 3 }) != 22.0) { return 47; }
     f32[4] raw_a = { 1.0, 2.0, 3.0, 4.0 };
     f32[4] raw_b = { 5.0, 6.0, 7.0, 8.0 };
@@ -919,7 +919,7 @@ i32 main() {
     Tensor<f32, 2> mb = Tensor<f32, 2>.from_slice({ 2, 2 }, raw_b[:]);
     Tensor<f32, 2> mc = Tensor<f32, 2>.zeros({ 2, 2 });
     if (ma.dim(0) != 2 || ma.dim(1) != 2 || ma.ndim() != 2) { return 48; }
-    if (sugar_matmul(&serial, &ma, &mb, &mut mc).is_err()) { return 49; }
+    if (try_sugar_matmul(&serial, &ma, &mb, &mut mc).is_err()) { return 49; }
     if (mc.get({ 0, 0 }) != 19.0 || mc.get({ 1, 1 }) != 50.0) { return 50; }
     mc.fill(7.5);
     if (mc.get({ 0, 1 }) != 7.5 || mc.get({ 1, 0 }) != 7.5) { return 51; }
@@ -936,7 +936,7 @@ i32 main() {
     Tensor<f64, 1> ls64 = linspace_f64(2.0, 6.0, 3);
     if (ls64.len() != 3 || ls64.flat_get(1) != 4.0 || ls64.flat_get(2) != 6.0) { return 56; }
     Tensor<f32, 2> cf = Tensor<f32, 2>.zeros({ 2, 4 });
-    if (sugar_coords(&serial, &mut cf).is_err()) { return 57; }
+    if (try_sugar_coords(&serial, &mut cf).is_err()) { return 57; }
     // At (row=1, col=2) in 2x4: 1*10 + 2 + 2/4 + 1/2 = 13.0
     if (cf.get({ 1, 2 }) != 13.0) { return 58; }
     if (strlen(serial.kind()) != 3) { return 59; }
@@ -945,7 +945,7 @@ i32 main() {
     Tensor<f32, 1> s1 = Tensor<f32, 1>.new({ 4 });
     Tensor<f32, 1> d1 = Tensor<f32, 1>.new({ 4 });
     s1.set({ 2 }, 5.0);
-    Result<i64, KernelError> r1 = scale(&cpu, &s1, &mut d1, 3.0);
+    Result<i64, KernelError> r1 = try_scale(&cpu, &s1, &mut d1, 3.0);
     if (!r1.is_ok() || r1.unwrap() != 4 || d1.get({ 2 }) != 15.0) { return 3; }
 
     Tensor<f32, 2> s2 = Tensor<f32, 2>.new({ 32, 32 });
@@ -959,7 +959,7 @@ i32 main() {
         }
         row = row + 1;
     }
-    Result<i64, KernelError> r2 = scale(&par4, &s2, &mut d2, 2.0);
+    Result<i64, KernelError> r2 = try_scale(&par4, &s2, &mut d2, 2.0);
     if (!r2.is_ok() || r2.unwrap() != 1024) { return 4; }
     row = 0;
     while (row < 32) {
@@ -974,14 +974,14 @@ i32 main() {
     Tensor<f32, 3> s3 = Tensor<f32, 3>.new({ 2, 3, 4 });
     Tensor<f32, 3> d3 = Tensor<f32, 3>.new({ 2, 3, 4 });
     s3.set({ 1, 2, 3 }, 7.0);
-    Result<i64, KernelError> r3 = scale(&cpu, &s3, &mut d3, 4.0);
+    Result<i64, KernelError> r3 = try_scale(&cpu, &s3, &mut d3, 4.0);
     if (!r3.is_ok() || r3.unwrap() != 24 || d3.get({ 1, 2, 3 }) != 28.0) { return 6; }
 
     // 3. Type+rank generic copy_t<T, D> on i64(1D) and f32(2D).
     Tensor<i64, 1> ci = Tensor<i64, 1>.new({ 3 });
     Tensor<i64, 1> co = Tensor<i64, 1>.new({ 3 });
     ci.set({ 1 }, 99);
-    Result<i64, KernelError> rc1 = copy_t(&cpu, &ci, &mut co);
+    Result<i64, KernelError> rc1 = try_copy_t(&cpu, &ci, &mut co);
     if (!rc1.is_ok() || co.get({ 1 }) != 99) { return 7; }
 
     // 4. Multi-output kernel + shape mismatch + empty matching shapes.
@@ -989,24 +989,24 @@ i32 main() {
     Tensor<f32, 2> hi = Tensor<f32, 2>.new({ 2, 2 });
     Tensor<f32, 2> src2 = Tensor<f32, 2>.new({ 2, 2 });
     src2.set({ 1, 1 }, 6.0);
-    Result<i64, KernelError> rm = split_scale(&par4, &src2, &mut lo, &mut hi, 3.0);
+    Result<i64, KernelError> rm = try_split_scale(&par4, &src2, &mut lo, &mut hi, 3.0);
     if (!rm.is_ok() || lo.get({ 1, 1 }) != 18.0 || hi.get({ 1, 1 }) != 9.0) { return 8; }
 
     Tensor<f32, 2> bad_hi = Tensor<f32, 2>.new({ 2, 3 });
-    Result<i64, KernelError> rbad = split_scale(&cpu, &src2, &mut lo, &mut bad_hi, 3.0);
+    Result<i64, KernelError> rbad = try_split_scale(&cpu, &src2, &mut lo, &mut bad_hi, 3.0);
     if (rbad.is_ok() || attr_err_tag(rbad.unwrap_err()) != 1) { return 9; }
 
     Tensor<f32, 2> ez0 = Tensor<f32, 2>.new({ 0, 4 });
     Tensor<f32, 2> ez1 = Tensor<f32, 2>.new({ 0, 5 });
     Tensor<f32, 2> ez2 = Tensor<f32, 2>.new({ 0, 4 });
-    Result<i64, KernelError> re_bad = split_scale(&cpu, &ez0, &mut ez2, &mut ez1, 2.0);
+    Result<i64, KernelError> re_bad = try_split_scale(&cpu, &ez0, &mut ez2, &mut ez1, 2.0);
     if (re_bad.is_ok() || attr_err_tag(re_bad.unwrap_err()) != 1) { return 10; }
-    Result<i64, KernelError> re_ok = scale(&cpu, &ez0, &mut ez2, 2.0);
+    Result<i64, KernelError> re_ok = try_scale(&cpu, &ez0, &mut ez2, 2.0);
     if (!re_ok.is_ok() || re_ok.unwrap() != 0) { return 11; }
 
     // 5. Duplicate read-only input is allowed.
     Tensor<f32, 1> dup_out = Tensor<f32, 1>.new({ 4 });
-    Result<i64, KernelError> rdup = add_inputs(&cpu, &x, &x, &mut dup_out);
+    Result<i64, KernelError> rdup = try_add_inputs(&cpu, &x, &x, &mut dup_out);
     if (!rdup.is_ok() || dup_out.get({ 2 }) != 6.0) { return 12; }
 
     // 6. Strict full_overwrite vs partial write on DeviceDirty tensors + NoDeviceCode on GPU.
@@ -1033,7 +1033,7 @@ i32 main() {
         Tensor<f32, 1> g_out = Tensor<f32, 1>.new({ 4 });
         g_in.set({ 0 }, 2.0);
         g_out.set({ 0 }, 999.0);
-        Result<i64, KernelError> r_gpu = scale(&gpu, &g_in, &mut g_out, 2.0);
+        Result<i64, KernelError> r_gpu = try_scale(&gpu, &g_in, &mut g_out, 2.0);
         if (!r_gpu.is_ok() || r_gpu.unwrap() != 4) { return 13; }
         if (!mg.saw_ptx || !mg.saw_entry) { return 14; }
         if (g_in.uploads() != 1 || g_out.uploads() != 0 || g_out.dev_zeros() != 0) { return 41; }
@@ -1077,12 +1077,12 @@ i32 main() {
         if (attr_state_tag(dirty_cond.residency()) != 3) { return 18; }
 
         // Running full-overwrite `scale` on CPU MUST elide the GPU download!
-        Result<i64, KernelError> c1 = scale(&cpu, &s1, &mut dirty_full, 10.0);
+        Result<i64, KernelError> c1 = try_scale(&cpu, &s1, &mut dirty_full, 10.0);
         if (!c1.is_ok()) { return 19; }
         if (dirty_full.downloads() != 0 || dirty_full.get({ 2 }) != 50.0) { return 20; }
 
         // Running partial `cond_write` on CPU MUST download first and preserve [1..3]!
-        Result<i64, KernelError> c2 = cond_write(&cpu, &mut dirty_cond, 77.0);
+        Result<i64, KernelError> c2 = try_cond_write(&cpu, &mut dirty_cond, 77.0);
         if (!c2.is_ok()) { return 21; }
         if (dirty_cond.downloads() != 1) { return 22; }
         if (dirty_cond.get({ 0 }) != 77.0 || dirty_cond.get({ 1 }) != 20.0 || dirty_cond.get({ 3 }) != 40.0) {
@@ -1093,7 +1093,7 @@ i32 main() {
         Tensor<f32, 1> dirty_nested = Tensor<f32, 1>.new({ 4 });
         sb[0].buf = dirty_nested.kernel_buf();
         if (gpu.run(&sj).is_err()) { return 25; }
-        Result<i64, KernelError> c3 = nested_early_ret(&cpu, &mut dirty_nested, 90.0);
+        Result<i64, KernelError> c3 = try_nested_early_ret(&cpu, &mut dirty_nested, 90.0);
         if (!c3.is_ok()) { return 26; }
         if (dirty_nested.downloads() != 1) { return 27; }
         if (dirty_nested.get({ 0 }) != 91.0 || dirty_nested.get({ 1 }) != 20.0 || dirty_nested.get({ 3 }) != 40.0) {
@@ -1111,7 +1111,7 @@ i32 main() {
         sb[0].buf = bad_src.kernel_buf();
         if (gpu.run(&sj).is_err()) { return 30; }
         mg.fail_download = true;
-        Result<i64, KernelError> c4 = ov_first(&cpu, &mut ov_dst, &bad_src);
+        Result<i64, KernelError> c4 = try_ov_first(&cpu, &mut ov_dst, &bad_src);
         if (!c4.is_err() || attr_err_tag(c4.unwrap_err()) != 7) { return 31; }
         mg.fail_download = false;
         if (attr_state_tag(ov_dst.residency()) != 3) { return 32; }
@@ -1121,9 +1121,9 @@ i32 main() {
         // matching empty shapes and mismatched empty shapes.
         i64 pre_allocs = mg.allocs;
         i64 pre_launches = mg.launches;
-        Result<i64, KernelError> g_ez_ok = scale(&gpu, &ez0, &mut ez2, 2.0);
+        Result<i64, KernelError> g_ez_ok = try_scale(&gpu, &ez0, &mut ez2, 2.0);
         if (!g_ez_ok.is_ok() || g_ez_ok.unwrap() != 0) { return 34; }
-        Result<i64, KernelError> g_ez_bad = split_scale(&gpu, &ez0, &mut ez2, &mut ez1, 2.0);
+        Result<i64, KernelError> g_ez_bad = try_split_scale(&gpu, &ez0, &mut ez2, &mut ez1, 2.0);
         if (!g_ez_bad.is_err() || attr_err_tag(g_ez_bad.unwrap_err()) != 1) { return 35; }
         if (mg.allocs != pre_allocs || mg.launches != pre_launches) { return 36; }
     }
@@ -1131,12 +1131,12 @@ i32 main() {
 
     // 7. Finding 8: user parameter names `__grid`, `__args`, `__count`, `__dev` compile & run.
     Tensor<f32, 1> col_out = Tensor<f32, 1>.new({ 4 });
-    Result<i64, KernelError> rcol = param_collision(&cpu, &x, &mut col_out, 5.0, 2.0);
+    Result<i64, KernelError> rcol = try_param_collision(&cpu, &x, &mut col_out, 5.0, 2.0);
     if (!rcol.is_ok() || col_out.get({ 2 }) != 10.0) { return 37; }
 
     // 8. Uneven grid (103 invocations across 4 workers): every element visited exactly once.
     Tensor<i64, 1> hits = Tensor<i64, 1>.new({ 103 });
-    Result<i64, KernelError> r103 = bump_once(&par4, &mut hits);
+    Result<i64, KernelError> r103 = try_bump_once(&par4, &mut hits);
     if (!r103.is_ok() || r103.unwrap() != 103) { return 38; }
     for (i64 i = 0; i < 103; i += 1) {
         if (hits.get({ i }) != 1) { return 39; }
@@ -1172,6 +1172,16 @@ void mod_scale<const i64 D>(Kernel<D> k, Input<f32, D> src, Output<f32, D> dst, 
 void mod_inc1d(Kernel<1> k, Output<f32, 1> dst, f32 delta) {
     dst.set(k, dst.get(k) + delta);
 }
+
+#[kernel]
+T mod_axpy<T{Copy}, const i64 D>(Kernel<D> k, T a, Input<T, D> x, Input<T, D> y) {
+    return a * x[k] + y[k];
+}
+
+#[kernel]
+f32 mod_square(Kernel<1> k, Input<f32, 1> x) {
+    return x[k] * x[k];
+}
 "#,
     );
     project.write(
@@ -1185,13 +1195,22 @@ i32 main() {
     Tensor<f32, 2> src = Tensor<f32, 2>.new({ 3, 4 });
     Tensor<f32, 2> dst = Tensor<f32, 2>.new({ 3, 4 });
     src.set({ 2, 3 }, 5.0);
-    Result<i64, KernelError> r1 = mod_scale(&dev, &src, &mut dst, 4.0);
+    Result<i64, KernelError> r1 = try_mod_scale(&dev, &src, &mut dst, 4.0);
     if (!r1.is_ok() || r1.unwrap() != 12 || dst.get({ 2, 3 }) != 20.0) { return 1; }
 
     Tensor<f32, 1> v = Tensor<f32, 1>.new({ 4 });
     v.set({ 1 }, 10.0);
-    Result<i64, KernelError> r2 = mod_inc1d(&dev, &mut v, 2.5);
+    Result<i64, KernelError> r2 = try_mod_inc1d(&dev, &mut v, 2.5);
     if (!r2.is_ok() || v.get({ 1 }) != 12.5) { return 2; }
+
+    mod_scale(&dev, &src, &mut dst, 2.0);
+    if (dst.get({ 2, 3 }) != 10.0) { return 3; }
+    mod_inc1d(&dev, &mut v, 0.5);
+    Tensor<f32, 1> squared = mod_square(&dev, &v);
+    if (squared.get({ 1 }) != 169.0) { return 4; }
+    if (try_mod_square(&dev, &v).unwrap().get({ 1 }) != 169.0) { return 5; }
+    Tensor<f32, 2> sum = mod_axpy(&dev, 3.0, &src, &dst);
+    if (sum.get({ 2, 3 }) != 25.0) { return 6; }
     return 0;
 }
 "#,
@@ -1237,6 +1256,11 @@ private i64 secret_rank<const i64 D>() {
 void leaky_kernel<const i64 D>(Kernel<D> k, Output<f32, D> dst) {
     dst.set(k, (f32)secret_rank<D>());
 }
+
+#[kernel]
+f32 leaky_value<const i64 D>(Kernel<D> k, Input<f32, D> src) {
+    return src[k] + (f32)secret_rank<D>();
+}
 "#,
     );
     priv_proj.write(
@@ -1248,7 +1272,7 @@ import kpriv;
 i32 main() {
     Device dev = Device.cpu_serial();
     Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 2 });
-    Result<i64, KernelError> r = leaky_kernel(&dev, &mut dst);
+    Result<i64, KernelError> r = try_leaky_kernel(&dev, &mut dst);
     return r.is_ok() ? 0 : 1;
 }
 "#,
@@ -1270,7 +1294,7 @@ i32 main() {
         .unwrap();
     let priv_stderr = String::from_utf8_lossy(&priv_build.stderr);
     assert!(
-        !priv_build.status.success() && priv_stderr.contains("secret_rank"),
+        !priv_build.status.success() && priv_stderr.matches("uses private template 'secret_rank'").count() == 2,
         "expected private dependency rejection for public generic #[kernel], got status={:?}\n{priv_stderr}",
         priv_build.status
     );
@@ -1290,7 +1314,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
         ),
         (
             "#[kernel]\ni32 bad(Kernel<1> k, Output<f32, 1> o) { o.set(k, 1.0); return 0; }",
-            "must return void",
+            "either returns its element or writes to Output<T, D> parameters",
         ),
         (
             "#[kernel]\nvoid bad(Output<f32, 1> o) { }",
@@ -1298,7 +1322,19 @@ fn kernel_attribute_rejects_invalid_definitions() {
         ),
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x) { }",
-            "at least one Output<T, D>",
+            "must return its element",
+        ),
+        (
+            "#[kernel]\nf32 bad(Kernel<2> k, Input<f32, 1> x) { return x.get({ 0 }); }",
+            "takes its grid from an Input<T, D> of rank D",
+        ),
+        (
+            "#[kernel]\nTensor<f32, 1> bad(Kernel<1> k, Input<f32, 1> x) { return Tensor<f32, 1>.zeros({ 1 }); }",
+            "returns one element",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Tensor<f32, 1> x, Output<f32, 1> o) { o[k] = x[k]; }",
+            "take Input<T, D> to read a tensor",
         ),
         (
             "#[kernel]\nvoid bad(Kernel<2> k, Output<f32, 1> o) { }",
@@ -1507,12 +1543,12 @@ i32 main() {
     u.wide = (i128)3;
     u.scale = 2.0;
     s.set({ 1, 1 }, -9.0);
-    Result<i64, KernelError> r = math_k(&cpu, &s, &mut d, u);
+    Result<i64, KernelError> r = try_math_k(&cpu, &s, &mut d, u);
     if (!r.is_ok() || d.get({ 1, 1 }) != 9.0) { return 1; }
     Tensor<i64, 1> si = Tensor<i64, 1>.new({ 3 });
     Tensor<i64, 1> so = Tensor<i64, 1>.new({ 3 });
     si.set({ 0 }, -5); si.set({ 1 }, 0); si.set({ 2 }, 7);
-    if (signum_k(&cpu, &si, &mut so).is_err()) { return 2; }
+    if (try_signum_k(&cpu, &si, &mut so).is_err()) { return 2; }
     if (so.get({ 0 }) != -1 || so.get({ 1 }) != 0 || so.get({ 2 }) != 1) { return 3; }
     // Regression: f32 ternary/match arms mixed with unsuffixed float literal (f64).
     f32 tf1 = true ? sqrtf(16.0) : 0.0;
@@ -1608,7 +1644,7 @@ i32 main() {
     Tensor<f32, 1> s = Tensor<f32, 1>.new({ 2 });
     Tensor<f32, 1> d = Tensor<f32, 1>.new({ 2 });
     s.set({ 0 }, 9.0);
-    if (custom_sqrt(&cpu, &s, &mut d).is_err()) { return 1; }
+    if (try_custom_sqrt(&cpu, &s, &mut d).is_err()) { return 1; }
     if (d.get({ 0 }) != 109.0) { return 2; }
     println(@kernel_module());
     return 0;
@@ -1711,7 +1747,7 @@ struct WrongThreadArg {
 }
 
 i64 wrong_thread_worker(WrongThreadArg arg) {
-    Result<i64, KernelError> r = scale<1>(&*arg.dev, &*arg.src, &mut *arg.dst, 2.0);
+    Result<i64, KernelError> r = try_scale<1>(&*arg.dev, &*arg.src, &mut *arg.dst, 2.0);
     if (r.is_ok()) {
         return 0;
     }
@@ -1741,8 +1777,8 @@ i64 drive_once(&CudaDevice gpu, i64 seed) {
     for (i64 i = 0; i < 1024; i += 1) {
         src.set({ i }, (f32)(seed + i));
     }
-    if (scale(gpu.device(), &src, &mut mid, 2.0).is_err()) { return 1; }
-    if (scale(gpu.device(), &mid, &mut dst, 0.5).is_err()) { return 2; }
+    if (try_scale(gpu.device(), &src, &mut mid, 2.0).is_err()) { return 1; }
+    if (try_scale(gpu.device(), &mid, &mut dst, 0.5).is_err()) { return 2; }
     for (i64 i = 0; i < 1024; i += 1) {
         if (mid.get({ i }) != (f32)((seed + i) * 2)) { return 3; }
         if (dst.get({ i }) != (f32)(seed + i)) { return 4; }
@@ -1798,17 +1834,17 @@ i32 main() {
             src2.set({ r, c }, (f32)(r * 64 + c));
         }
     }
-    if (scale(cuda.device(), &src2, &mut mid2, 2.0).is_err()) { return 6; }
-    if (add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 7; }
+    if (try_scale(cuda.device(), &src2, &mut mid2, 2.0).is_err()) { return 6; }
+    if (try_add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 7; }
     // Repeated launch exercises content-verified PTX module cache hit.
-    if (add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 8; }
+    if (try_add_sqrt(cuda.device(), &mid2, &mut dst2, 1.0).is_err()) { return 8; }
     if (src2.uploads() != 1 || mid2.uploads() != 0 || mid2.downloads() != 0 || dst2.uploads() != 0) {
         return 9;
     }
     Tensor<f32, 2> ref_m = Tensor<f32, 2>.new({ 64, 64 });
     Tensor<f32, 2> ref_d = Tensor<f32, 2>.new({ 64, 64 });
-    if (scale(&cpu, &src2, &mut ref_m, 2.0).is_err()) { return 10; }
-    if (add_sqrt(&cpu, &ref_m, &mut ref_d, 1.0).is_err()) { return 11; }
+    if (try_scale(&cpu, &src2, &mut ref_m, 2.0).is_err()) { return 10; }
+    if (try_add_sqrt(&cpu, &ref_m, &mut ref_d, 1.0).is_err()) { return 11; }
     for (i64 r = 0; r < 64; r += 1) {
         for (i64 c = 0; c < 64; c += 1) {
             f32 diff = dst2.get({ r, c }) - ref_d.get({ r, c });
@@ -1822,7 +1858,7 @@ i32 main() {
     Tensor<f32, 3> s3 = Tensor<f32, 3>.new({ 8, 8, 8 });
     Tensor<f32, 3> d3 = Tensor<f32, 3>.new({ 8, 8, 8 });
     s3.set({ 5, 6, 7 }, 11.0);
-    if (scale(cuda.device(), &s3, &mut d3, 3.0).is_err()) { return 14; }
+    if (try_scale(cuda.device(), &s3, &mut d3, 3.0).is_err()) { return 14; }
     if (d3.get({ 5, 6, 7 }) != 33.0 || d3.get({ 0, 0, 0 }) != 0.0) { return 15; }
 
     Tensor<f32, 1> s10k = Tensor<f32, 1>.new({ 10003 });
@@ -1834,7 +1870,7 @@ i32 main() {
     WideParam wp;
     wp.bias = (i128)7;
     wp.scale = 2.5;
-    if (split_wide(cuda.device(), &s10k, &mut lo10k, &mut hi10k, wp).is_err()) { return 16; }
+    if (try_split_wide(cuda.device(), &s10k, &mut lo10k, &mut hi10k, wp).is_err()) { return 16; }
     for (i64 i = 0; i < 10003; i += 1) {
         f32 v = (f32)(i % 97);
         if (lo10k.get({ i }) != v * 2.5 || hi10k.get({ i }) != v + 7.0) { return 17; }
@@ -1843,7 +1879,7 @@ i32 main() {
     // 3. Conditional partial write preserves prefilled host elements on GPU.
     Tensor<f32, 1> part = Tensor<f32, 1>.new({ 16 });
     part.set({ 7 }, 55.0);
-    if (cond_zero(cuda.device(), &mut part, 12.0).is_err()) { return 18; }
+    if (try_cond_zero(cuda.device(), &mut part, 12.0).is_err()) { return 18; }
     if (part.uploads() != 1 || part.get({ 0 }) != 12.0 || part.get({ 7 }) != 55.0) { return 19; }
 
     // 4. Owned Device via `into_device()` and tensor outliving its device.
@@ -1852,7 +1888,7 @@ i32 main() {
         Device owned_gpu = CudaDevice.open(0).unwrap().into_device();
         Tensor<f32, 1> tmp_in = Tensor<f32, 1>.new({ 8 });
         tmp_in.set({ 4 }, 9.0);
-        if (scale(&owned_gpu, &tmp_in, &mut survivor, 5.0).is_err()) { return 20; }
+        if (try_scale(&owned_gpu, &tmp_in, &mut survivor, 5.0).is_err()) { return 20; }
     }
     if (survivor.get({ 4 }) != 45.0) { return 21; }
 
@@ -1862,7 +1898,7 @@ i32 main() {
     Tensor<f32, 1> wt_out = Tensor<f32, 1>.new({ 4 });
     wt_in.set({ 0 }, 3.0);
     // Warm up on owner thread first so buffers exist before wrong-thread call.
-    if (scale(cuda.device(), &wt_in, &mut wt_out, 2.0).is_err()) { return 22; }
+    if (try_scale(cuda.device(), &wt_in, &mut wt_out, 2.0).is_err()) { return 22; }
     WrongThreadArg wta;
     wta.dev = (Device*)cuda.device();
     wta.src = &wt_in;
@@ -1881,7 +1917,7 @@ i32 main() {
         CudaDevice isolated = CudaDevice.open(0).unwrap();
         Tensor<f32, 1> f_in = Tensor<f32, 1>.new({ 8 });
         f_in.set({ 1 }, 4.0);
-        if (scale(isolated.device(), &f_in, &mut final_surv, 3.0).is_err()) { return 24; }
+        if (try_scale(isolated.device(), &f_in, &mut final_surv, 3.0).is_err()) { return 24; }
     }
     ForeignDropArg fda;
     fda.tensor = move final_surv;
@@ -1899,7 +1935,7 @@ i32 main() {
         e.val = (f32)i;
         a_in.set({ i }, e);
     }
-    if (map_aligned(cuda.device(), &a_in, &mut a_out).is_err()) { return 27; }
+    if (try_map_aligned(cuda.device(), &a_in, &mut a_out).is_err()) { return 27; }
     for (i64 i = 0; i < 8; i += 1) {
         AlignedElem got = a_out.get({ i });
         if (got.tag != (i128)(1000 + i * 11) || got.val != (f32)i * 2.0 + 1.0) { return 28; }
@@ -1923,7 +1959,7 @@ i32 main() {
     i64 rounds = cuda.total_memory() / (big_len * 4) + 1;
     for (i64 i = 0; i < rounds; i += 1) {
         Tensor<f32, 1> big = Tensor<f32, 1>.new({ big_len });
-        if (fill(cuda.device(), &mut big, 1.0).is_err()) { return 31; }
+        if (try_fill(cuda.device(), &mut big, 1.0).is_err()) { return 31; }
         ForeignDropArg live;
         live.tensor = move big;
         Task<i64> live_task = launch foreign_drop_worker(move live);
@@ -1975,12 +2011,12 @@ i32 main() {
     Tensor<f32, 2> s = Tensor<f32, 2>.new({ 4, 4 });
     Tensor<f32, 2> d = Tensor<f32, 2>.new({ 4, 4 });
     s.set({ 3, 2 }, 5.0);
-    if (mod_scale(cuda.device(), &s, &mut d, 4.0).is_err()) { return 1; }
+    if (try_mod_scale(cuda.device(), &s, &mut d, 4.0).is_err()) { return 1; }
     if (d.get({ 3, 2 }) != 20.0) { return 2; }
 
     Tensor<f32, 1> v = Tensor<f32, 1>.new({ 8 });
     v.set({ 6 }, 10.0);
-    if (mod_inc1d(cuda.device(), &mut v, 2.5).is_err()) { return 3; }
+    if (try_mod_inc1d(cuda.device(), &mut v, 2.5).is_err()) { return 3; }
     if (v.get({ 6 }) != 12.5) { return 4; }
     return 0;
 }
@@ -2014,6 +2050,7 @@ i32 main() {
     //    marks the CUDA context terminally faulted for subsequent launches.
     let trap_proj = KernelProject::new("cuda-trap");
     let trap_src = r#"
+import std.args;
 import std.kernel;
 import std.kernel.cuda;
 
@@ -2040,20 +2077,26 @@ i64 err_tag(KernelError e) {
 }
 
 i32 main() {
-    if (CudaDevice.count() < 1) { return 0; }
+    if (CudaDevice.count() < 1) {
+        @println("no gpu");
+        return 0;
+    }
     CudaDevice cuda = CudaDevice.open(0).unwrap();
     Tensor<f32, 1> src = Tensor<f32, 1>.new({ 4 });
     Tensor<f32, 1> dst = Tensor<f32, 1>.new({ 4 });
     // Seed dst as DeviceDirty first so the trap poisons it.
-    if (ok_write(cuda.device(), &mut dst).is_err()) { return 1; }
-    Result<i64, KernelError> r_trap = oob_read(cuda.device(), &src, &mut dst);
+    if (try_ok_write(cuda.device(), &mut dst).is_err()) { return 1; }
+    if (args().len() > 1) {
+        oob_read(cuda.device(), &src, &mut dst);
+    }
+    Result<i64, KernelError> r_trap = try_oob_read(cuda.device(), &src, &mut dst);
     if (!r_trap.is_err() || err_tag(r_trap.unwrap_err()) != 7) { return 2; }
     // Output must now be Poisoned.
     Result<i64, KernelError> r_sync = dst.sync();
     if (!r_sync.is_err() || err_tag(r_sync.unwrap_err()) != 6) { return 3; }
     // Subsequent launch on the faulted CUDA context must fail terminally.
     Tensor<f32, 1> fresh = Tensor<f32, 1>.new({ 4 });
-    Result<i64, KernelError> r_after = ok_write(cuda.device(), &mut fresh);
+    Result<i64, KernelError> r_after = try_ok_write(cuda.device(), &mut fresh);
     if (!r_after.is_err() || err_tag(r_after.unwrap_err()) != 7) { return 4; }
     return 0;
 }
@@ -2065,4 +2108,199 @@ i32 main() {
         trap_run.status,
         String::from_utf8_lossy(&trap_run.stderr)
     );
+
+    // The plain call reports the same trap and aborts.
+    if !String::from_utf8_lossy(&trap_run.stdout).contains("no gpu") {
+        let loud = Command::new(trap_proj.root.join("app")).arg("loud").output().unwrap();
+        let stderr = String::from_utf8_lossy(&loud.stderr);
+        assert!(!loud.status.success(), "{stderr}");
+        for expected in [
+            "kernel 'oob_read' failed: kernel device error: CUDA_ERROR_",
+            "Device.cpu() reports the index",
+            "Input src: { 4 }",
+            "Output dst: { 4 }",
+        ] {
+            assert!(stderr.contains(expected), "missing {expected:?}:\n{stderr}");
+        }
+    }
+}
+
+#[test]
+fn kernels_that_return_their_element_build_the_result_tensor() {
+    let project = KernelProject::new("value");
+    let source = r#"
+import std.args;
+import std.kernel;
+import std.result;
+
+#[kernel]
+T axpy<T{Copy}, const i64 D>(Kernel<D> k, T a, Input<T, D> x, Input<T, D> y) {
+    if (a == a) {
+        return a * x[k] + y[k];
+    }
+    return y[k];
+}
+
+#[kernel]
+f32 row_mean(Kernel<1> k, Input<f32, 1> scale, Input<f32, 2> rows) {
+    f32 total = 0.0;
+    for (i64 i = 0; i < rows.dim(1); i += 1) {
+        total += rows[{ k.row(), i }];
+    }
+    return scale[k] * total;
+}
+
+#[kernel]
+bool positive(Kernel<1> k, Input<i64, 1> x) {
+    return x[k] > 0;
+}
+
+#[kernel]
+void first(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> a, Output<f32, 1> b) {
+    a[k] = x[k];
+    b[k] = x[k];
+}
+
+struct Pair { i32 a; i32 b; }
+
+bool is_shape_mismatch(KernelError e) {
+    return match e {
+        ShapeMismatch : true,
+        InvalidSize(msg) : false,
+        NoDeviceCode : false,
+        WrongThread : false,
+        AliasedBuffer : false,
+        Poisoned : false,
+        Device(msg) : false,
+    };
+}
+
+i32 main() {
+    let argv = args();
+    str mode = argv.len() > 1 ? argv.get_ref(1).to_str() : "";
+    let dev = Device.cpu();
+    let x = Tensor<f32, 2>.full({ 2, 3 }, 2.0);
+    let y = x.zeros_like();
+    y[{ 1, 2 }] = 1.0;
+    i64[2] corner = { 1, 2 };
+    y[corner] += 0.5;
+    y[{ 1, 2 }] *= 2.0;
+    if (y[corner] != 3.0) { return 1; }
+
+    // Every argument is inferred, including a literal for the element type.
+    let z = axpy(&dev, 3.0, &x, &y);
+    if (z[{ 0, 0 }] != 6.0 || z[corner] != 9.0) { return 2; }
+    let ints = Tensor<i64, 1>.full({ 4 }, 5);
+    ints[{ 3 }] = -2;
+    if (axpy(&dev, -1, &ints, &ints)[{ 0 }] != 0) { return 3; }
+    if (!positive(&dev, &ints)[{ 0 }] || positive(&dev, &ints)[{ 3 }]) { return 4; }
+
+    // Only inputs of the grid's rank take part in the shape check.
+    let scale = Tensor<f32, 1>.full({ 2 }, 0.5);
+    if (row_mean(&dev, &scale, &x)[{ 1 }] != 3.0) { return 5; }
+
+    let wide = Tensor<f32, 2>.zeros({ 2, 4 });
+    let bad = try_axpy(&dev, 1.0, &x, &wide);
+    if (!bad.is_err() || !is_shape_mismatch(bad.unwrap_err())) { return 6; }
+    let good = try_axpy(&dev, 1.0, &x, &y);
+    if (!good.is_ok() || good.unwrap()[corner] != 5.0) { return 7; }
+    let empty = Tensor<f32, 2>.zeros({ 0, 3 });
+    if (axpy(&dev, 1.0, &empty, &empty).len() != 0) { return 8; }
+
+    if (mode == "print") {
+        @println("{}", z);
+        @println("{} {}", ints, empty);
+        @println("{}", Tensor<i32, 3>.zeros({ 2, 1, 2 }));
+        let big = Tensor<i32, 2>.zeros({ 40, 30 });
+        big[{ 39, 29 }] = 7;
+        @println("{}", big);
+        // A tensor of an element type that does not print still compiles.
+        @println("{}", Tensor<Pair, 1>.zeros({ 2 }).len());
+    } else if (mode == "value") {
+        axpy(&dev, 1.0, &x, &wide);
+    } else if (mode == "void") {
+        let a = Tensor<f32, 1>.zeros({ 4 });
+        let b = Tensor<f32, 1>.zeros({ 5 });
+        first(&dev, &scale, &mut a, &mut b);
+    } else if (mode == "index") {
+        return x[{ 2, 0 }] == 0.0 ? 0 : 1;
+    }
+    return 0;
+}
+"#;
+    let ok = project.build_and_run(source, &["--leak-check"], &[]);
+    assert!(
+        ok.status.success(),
+        "status={:?}\n{}",
+        ok.status,
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let run = |mode: &str| Command::new(project.root.join("app")).arg(mode).output().unwrap();
+
+    let printed = run("print");
+    assert!(printed.status.success());
+    let row = " [0, 0, 0, ..., 0, 0, 0],\n";
+    assert_eq!(
+        String::from_utf8_lossy(&printed.stdout),
+        format!(
+            "[[6, 6, 6],\n [6, 6, 9]]\n\
+             [5, 5, 5, -2] []\n\
+             [[[0, 0]],\n [[0, 0]]]\n\
+             [{}{row}{row} ...,\n{row}{row} [0, 0, 0, ..., 0, 0, 7]]\n\
+             2\n",
+            &row[1..]
+        )
+    );
+
+    for (mode, expected) in [
+        (
+            "value",
+            &[
+                "kernel 'axpy' failed: the tensors that define the grid have different shapes",
+                "  Input x: { 2, 3 }\n  Input y: { 2, 4 }\n",
+            ][..],
+        ),
+        (
+            "void",
+            &[
+                "kernel 'first' failed:",
+                "  Input x: { 2 }\n  Output a: { 4 }\n  Output b: { 5 }\n",
+                "first at main.ag:",
+            ],
+        ),
+        ("index", &["index { 2, 0 } is out of bounds for shape { 2, 3 }"]),
+    ] {
+        let failed = run(mode);
+        let stderr = String::from_utf8_lossy(&failed.stderr);
+        assert!(!failed.status.success(), "'{mode}' did not abort:\n{stderr}");
+        for text in expected {
+            assert!(stderr.contains(text), "'{mode}' lacks {text:?}:\n{stderr}");
+        }
+    }
+}
+
+#[test]
+fn diagnostics_spell_const_generic_types_as_in_the_source() {
+    let project = KernelProject::new("spelling");
+    project.write(
+        "main.ag",
+        r#"
+import std.kernel;
+#[kernel]
+f32 dbl(Kernel<2> k, Input<f32, 2> x) { return x[k] * 2.0; }
+i32 main() {
+    let flat = Tensor<f32, 1>.zeros({ 4 });
+    dbl(&Device.cpu(), &flat);
+    return 0;
+}
+"#,
+    );
+    let (build, _) = project.build(&[]);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(!build.status.success());
+    assert!(
+        stderr.contains("Tensor<f32, 1>") && stderr.contains("dbl(&Device, &Tensor<f32, 2>)"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("__const_"), "{stderr}");
 }

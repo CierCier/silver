@@ -23,8 +23,8 @@ void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
 }
 
 i32 main() {
-    Device dev = CudaDevice.auto();
-    Device cpu = Device.cpu();
+    let dev = CudaDevice.auto();
+    let cpu = Device.cpu();
     @println("Device: {}", dev.kind());
 
     i64 rows = 32;
@@ -32,16 +32,16 @@ i32 main() {
     i64 cols = 24;
     @println("Matrix product: {}x{} * {}x{}", rows, inner, inner, cols);
 
-    Tensor<f32, 2> a = Tensor<f32, 2>.zeros({ rows, inner });
-    Tensor<f32, 2> b = Tensor<f32, 2>.zeros({ inner, cols });
-    Tensor<f32, 2> c = Tensor<f32, 2>.zeros({ rows, cols });
-    Tensor<f32, 2> reference = Tensor<f32, 2>.zeros({ rows, cols });
+    let a = Tensor<f32, 2>.zeros({ rows, inner });
+    let b = Tensor<f32, 2>.zeros({ inner, cols });
+    let c = Tensor<f32, 2>.zeros({ rows, cols });
+    let reference = c.zeros_like();
 
     // Generate inputs directly on the device (0 uploads), then multiply.
-    init_a(&dev, &mut a).unwrap();
-    init_b(&dev, &mut b).unwrap();
-    matmul(&dev, &a, &b, &mut c).unwrap();
-    matmul(&cpu, &a, &b, &mut reference).unwrap();
+    init_a(&dev, &mut a);
+    init_b(&dev, &mut b);
+    matmul(&dev, &a, &b, &mut c);
+    matmul(&cpu, &a, &b, &mut reference);
 
     f32 max_err = 0.0;
     for (i64 i = 0; i < c.len(); i += 1) {
@@ -49,7 +49,7 @@ i32 main() {
         if (err != err) { return 1; }
         max_err = fmaxf(max_err, err);
     }
-    @println("C[0,0]={}, C[{},{}]={}", c.get({ 0, 0 }), rows - 1, cols - 1, c.get({ rows - 1, cols - 1 }));
+    @println("C[0,0]={}, C[{},{}]={}", c[{ 0, 0 }], rows - 1, cols - 1, c[{ rows - 1, cols - 1 }]);
     @println("Max error: {}", max_err);
     return max_err < 0.0001 ? 0 : 1;
 }

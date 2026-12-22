@@ -4,7 +4,7 @@ import std.kernel.cuda;
 import std.math;
 
 #[kernel]
-void box_blur(Kernel<2> k, Input<f32, 2> src, Output<f32, 2> dst) {
+f32 box_blur(Kernel<2> k, Input<f32, 2> src) {
     f32 sum = 0.0;
     f32 count = 0.0;
     for (i64 dr = -1; dr <= 1; dr += 1) {
@@ -16,22 +16,21 @@ void box_blur(Kernel<2> k, Input<f32, 2> src, Output<f32, 2> dst) {
             }
         }
     }
-    dst[k] = sum / count;
+    return sum / count;
 }
 
 i32 main() {
-    Device dev = CudaDevice.auto();
+    let dev = CudaDevice.auto();
     @println("Device: {}", dev.kind());
 
-    Tensor<f32, 2> image = Tensor<f32, 2>.full({ 16, 16 }, 1.0);
-    image.set({ 8, 8 }, 10.0);
-    Tensor<f32, 2> blurred = Tensor<f32, 2>.zeros({ 16, 16 });
+    let image = Tensor<f32, 2>.full({ 16, 16 }, 1.0);
+    image[{ 8, 8 }] = 10.0;
 
-    box_blur(&dev, &image, &mut blurred).unwrap();
+    let blurred = box_blur(&dev, &image);
 
     // Center 3x3 average: (8 * 1.0 + 10.0) / 9.0 = 2.0; corner stays 1.0.
-    f32 center = blurred.get({ 8, 8 });
-    f32 corner = blurred.get({ 0, 0 });
+    f32 center = blurred[{ 8, 8 }];
+    f32 corner = blurred[{ 0, 0 }];
     @println("center={} corner={} (uploads={} downloads={})", center, corner, blurred.uploads(), blurred.downloads());
     if (!(fabsf(center - 2.0) < 0.0001) || !(fabsf(corner - 1.0) < 0.0001)) {
         return 1;

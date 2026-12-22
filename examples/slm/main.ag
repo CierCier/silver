@@ -84,8 +84,8 @@ private void train(&mut Slm model, &Device dev, &Vec<i64> corpus, u64* rng) {
     for (i64 step = 0; step < STEPS; step += 1) {
         // Targets are the same window shifted by one token.
         i64 at = (i64)(random_unit(rng) * (f32)(corpus.len() - seq_len));
-        Tensor<i64, 1> tokens = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at:at + seq_len]);
-        Tensor<i64, 1> targets = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at + 1:at + 1 + seq_len]);
+        let tokens = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at:at + seq_len]);
+        let targets = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at + 1:at + 1 + seq_len]);
 
         f32 loss = model.train_step(dev, &tokens, &targets, learning_rate(step));
         window_loss += loss;
@@ -100,7 +100,7 @@ private void train(&mut Slm model, &Device dev, &Vec<i64> corpus, u64* rng) {
 }
 
 i32 main() {
-    Device dev = CudaDevice.auto();
+    let dev = CudaDevice.auto();
     Tokenizer tok = Tokenizer.from_corpus(CORPUS);
     Vec<i64> corpus = tok.encode(CORPUS);
 

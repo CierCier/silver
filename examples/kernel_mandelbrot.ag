@@ -27,20 +27,20 @@ void mandelbrot(Kernel<2> k, Output<i32, 2> iters, Viewport view) {
 }
 
 i32 main() {
-    Device dev = CudaDevice.auto();
+    let dev = CudaDevice.auto();
     @println("Device: {}", dev.kind());
 
     i64 rows = 24;
     i64 cols = 64;
     Viewport view = { .x_min = -2.1, .y_min = -1.15, .width = 3.2, .height = 2.4, .max_iter = 64 };
-    Tensor<i32, 2> iters = Tensor<i32, 2>.zeros({ rows, cols });
+    let iters = Tensor<i32, 2>.zeros({ rows, cols });
 
-    mandelbrot(&dev, &mut iters, view).unwrap();
+    mandelbrot(&dev, &mut iters, view);
 
     str[9] shades = { " ", ".", ":", "-", "=", "+", "*", "%", "#" };
     for (i64 r = 0; r < rows; r += 1) {
         for (i64 col = 0; col < cols; col += 1) {
-            i32 n = iters.get({ r, col });
+            i32 n = iters[{ r, col }];
             @print("{}", n == view.max_iter ? "@" : shades[n < 8 ? n : 8]);
         }
         @println("");

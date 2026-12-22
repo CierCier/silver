@@ -10,10 +10,10 @@ import tokenizer;
 
 /// How many tokens in `row` are likelier than `id`. Ties go to the lower id.
 private i64 rank(&Tensor<f32, 2> probs, i64 row, i64 id) {
-    f32 p = probs.get({ row, id });
+    f32 p = probs[{ row, id }];
     i64 ahead = 0;
     for (i64 j = 0; j < probs.dim(1); j += 1) {
-        f32 other = probs.get({ row, j });
+        f32 other = probs[{ row, j }];
         if (other > p || (other == p && j < id)) { ahead += 1; }
     }
     return ahead;
@@ -34,7 +34,7 @@ i64 sample_next(&Tensor<f32, 2> probs, i64 row, f32 temp, i64 top_k, u64* rng_st
     for (i64 id = 0; id < vocab; id += 1) {
         i64 r = rank(probs, row, id);
         if (r == 0) { best = id; }
-        f32 weight = r < keep ? powf(probs.get({ row, id }), sharpen) : 0.0;
+        f32 weight = r < keep ? powf(probs[{ row, id }], sharpen) : 0.0;
         weights.push(weight);
         total += weight;
     }
@@ -57,10 +57,9 @@ String generate(
     for (i64 n = 0; n < max_new_tokens; n += 1) {
         i64 start = ids.len() > model.cfg.seq_len ? ids.len() - model.cfg.seq_len : 0;
         i64 len = ids.len() - start;
-        Tensor<i64, 1> window = Tensor<i64, 1>.from_slice({ len }, ids[start:]);
-        Tensor<f32, 2> logits = model.forward_logits(dev, &window);
-        Tensor<f32, 2> probs = Tensor<f32, 2>.zeros(logits.shape());
-        softmax_rows(dev, &logits, &mut probs).unwrap();
+        let window = Tensor<i64, 1>.from_slice({ len }, ids[start:]);
+        let logits = model.forward_logits(dev, &window);
+        let probs = softmax_rows(dev, &logits);
         ids.push(sample_next(&probs, len - 1, temp, top_k, rng_state));
     }
     return tok.decode(&ids);
