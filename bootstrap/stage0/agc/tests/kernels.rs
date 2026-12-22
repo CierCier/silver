@@ -2451,6 +2451,25 @@ i32 main() {
 /// Backtrace tables are added after a first emit, which must not leave LLVM's
 /// rewritten IR for the second one.
 #[test]
+fn kernels_compile_for_wasi_without_threads() {
+    let project = KernelProject::new("wasi");
+    project.write(
+        "main.ag",
+        "import std.kernel;\n\
+         #[kernel]\nf32 twice(Kernel<1> k, Input<f32, 1> x) { return x[k] * 2.0; }\n\
+         i32 main() {\n    let x = Tensor<f32, 1>.full({ 300 }, 3.0);\n    \
+         let y = twice(&Device.cpu(), &x);\n    return y[{ 299 }] == 6.0 ? 0 : 1;\n}\n",
+    );
+    // `-c`, because linking needs a wasm-ld.
+    let (build, _) = project.build(&["--target", "wasm32-wasip1", "-c"]);
+    assert!(
+        build.status.success(),
+        "{}",
+        String::from_utf8_lossy(&build.stderr)
+    );
+}
+
+#[test]
 fn optimized_sanitized_kernels_keep_their_locals_apart() {
     let project = KernelProject::new("sanitized");
     let source = r#"

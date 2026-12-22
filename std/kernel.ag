@@ -22,7 +22,6 @@ import std.slice;
 import std.mem.alloc;
 import std.mem.memory;
 import std.mem.vec;
-import std.thread;
 
 /// Minimum element count before `Device.cpu()` (auto mode) spawns workers.
 const i64 KERNEL_CPU_MIN_PARALLEL = 256;
@@ -1190,77 +1189,84 @@ void kernel_report_failure(str name, KernelError error) {
 /// Compile-time `Copy` check emitted by `#[kernel]` lowering for uniform parameters.
 void kernel_assert_copy<T{Copy}>(&T _value) {}
 
-/// Internal worker slice descriptor passed across `launch`. Safe because
-/// `kernel_cpu_parallel` joins every started task before `ctx` expires and
-/// each chunk writes disjoint output indices.
-#[safe]
-private struct KernelCpuJob {
-    void* ctx;
-    i64 start;
-    i64 end;
-    void(void*, i64, i64) worker;
-}
-
-private void kernel_cpu_trampoline(KernelCpuJob job) {
-    void(void*, i64, i64) worker = job.worker;
-    worker(job.ctx, job.start, job.end);
-}
-
-/// Runs `worker(ctx, start, end)` across `[0, count)` using up to `threads`
-/// workers (`0` auto-detects CPU parallelism for grids >= `KERNEL_CPU_MIN_PARALLEL`).
-/// Chunk 0 runs on the calling thread while workers 1..N-1 run on launched OS
-/// threads; if the thread registry is full, spilled chunks run inline.
-void kernel_cpu_parallel(i64 count, i64 threads, void* ctx, void(void*, i64, i64) worker) {
-    if (count <= 0) {
-        return;
+if (@cfg(os.wasi)) {
+    /// Runs `worker(ctx, 0, count)` on the calling thread: WASI has no threads.
+    void kernel_cpu_parallel(i64 count, i64 _threads, void* ctx, void(void*, i64, i64) worker) {
+        if (count > 0) {
+            worker(ctx, 0, count);
+        }
     }
-    i64 workers = threads;
-    if (workers <= 0) {
-        if (count < KERNEL_CPU_MIN_PARALLEL) {
+} else {
+    import std.thread;
+
+    /// Internal worker slice descriptor passed across `launch`. Safe because
+    /// `kernel_cpu_parallel` joins every started task before `ctx` expires and
+    /// each chunk writes disjoint output indices.
+    #[safe]
+    private struct KernelCpuJob {
+        void* ctx;
+        i64 start;
+        i64 end;
+        void(void*, i64, i64) worker;
+    }
+
+    private void kernel_cpu_trampoline(KernelCpuJob job) {
+        void(void*, i64, i64) worker = job.worker;
+        worker(job.ctx, job.start, job.end);
+    }
+
+    /// Runs `worker(ctx, start, end)` across `[0, count)` using up to `threads`
+    /// workers (`0` auto-detects CPU parallelism for grids >= `KERNEL_CPU_MIN_PARALLEL`).
+    /// Chunk 0 runs on the calling thread while workers 1..N-1 run on launched OS
+    /// threads; if the thread registry is full, spilled chunks run inline.
+    void kernel_cpu_parallel(i64 count, i64 threads, void* ctx, void(void*, i64, i64) worker) {
+        if (count <= 0) {
+            return;
+        }
+        i64 workers = threads;
+        if (workers <= 0) {
+            if (count < KERNEL_CPU_MIN_PARALLEL) {
+                worker(ctx, 0, count);
+                return;
+            }
+            workers = thread_available_parallelism();
+        }
+        if (workers > KERNEL_CPU_MAX_WORKERS) {
+            workers = KERNEL_CPU_MAX_WORKERS;
+        }
+        if (workers > count) {
+            workers = count;
+        }
+        if (workers <= 1) {
             worker(ctx, 0, count);
             return;
         }
-        workers = thread_available_parallelism();
-    }
-    if (workers > KERNEL_CPU_MAX_WORKERS) {
-        workers = KERNEL_CPU_MAX_WORKERS;
-    }
-    if (workers > count) {
-        workers = count;
-    }
-    if (workers <= 1) {
-        worker(ctx, 0, count);
-        return;
-    }
-    if (@cfg(arch.wasm32)) {
-        worker(ctx, 0, count);
-        return;
-    }
-    i64 base = count / workers;
-    i64 rem = count % workers;
-    i64 first_end = base + (0 < rem ? 1 : 0);
-    i64 pos = first_end;
-    Vec<Task<void>> tasks = Vec<Task<void>>.new();
-    for (i64 w = 1; w < workers; w += 1) {
-        i64 size = base + (w < rem ? 1 : 0);
-        i64 start = pos;
-        i64 end = pos + size;
-        pos = end;
-        KernelCpuJob job;
-        job.ctx = ctx;
-        job.start = start;
-        job.end = end;
-        job.worker = worker;
-        Task<void> task = launch kernel_cpu_trampoline(job);
-        if (task.started()) {
-            tasks.push(move task);
-        } else {
-            worker(ctx, start, end);
+        i64 base = count / workers;
+        i64 rem = count % workers;
+        i64 first_end = base + (0 < rem ? 1 : 0);
+        i64 pos = first_end;
+        Vec<Task<void>> tasks = Vec<Task<void>>.new();
+        for (i64 w = 1; w < workers; w += 1) {
+            i64 size = base + (w < rem ? 1 : 0);
+            i64 start = pos;
+            i64 end = pos + size;
+            pos = end;
+            KernelCpuJob job;
+            job.ctx = ctx;
+            job.start = start;
+            job.end = end;
+            job.worker = worker;
+            Task<void> task = launch kernel_cpu_trampoline(job);
+            if (task.started()) {
+                tasks.push(move task);
+            } else {
+                worker(ctx, start, end);
+            }
         }
-    }
-    worker(ctx, 0, first_end);
-    while (tasks.len() > 0) {
-        wait tasks.pop();
+        worker(ctx, 0, first_end);
+        while (tasks.len() > 0) {
+            wait tasks.pop();
+        }
     }
 }
 
