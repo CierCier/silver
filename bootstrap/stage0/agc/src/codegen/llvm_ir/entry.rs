@@ -1168,7 +1168,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut objects = match &plan {
             Some(plan) => plan.emit(&self.module, triple, level)?,
             // `fill_bt_tables` may emit this module again.
-            None if bt_tables => vec![emit_object(machine, &self.module.clone())?],
+            None if bt_tables => vec![emit_object_from_copy(machine, &self.module)?],
             None => vec![emit_object(machine, &self.module)?],
         };
         crate::profiler::end_phase("LLVM machine emit");
@@ -1237,12 +1237,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // Not an ELF object with the reservation intact (COFF, or
             // reservation skipped): emit the tables as LLVM globals and
             // re-emit. Functions do not move, so the offsets still hold.
-            // Code generation rewrites its input (stack coloring merges
-            // allocas), so both emits run on copies of the same module.
             (None, [only]) => {
                 crate::profiler::begin_phase("LLVM machine emit (tables)");
                 self.emit_bt_debug_tables(&tables);
-                *only = emit_object(machine, &self.module.clone())?;
+                *only = emit_object_from_copy(machine, &self.module)?;
                 crate::profiler::end_phase("LLVM machine emit (tables)");
             }
             // Split objects are ELF only and the first one references every
@@ -3488,6 +3486,19 @@ fn emit_object(
         .write_to_memory_buffer(module, FileType::Object)
         .map_err(|e| CodegenError::new(format!("failed to emit object file via LLVM: {e}")))?;
     Ok(object_bytes(&buffer))
+}
+
+/// Emits `module` and leaves it as it is, so that it can be emitted again.
+/// Code generation rewrites its input: stack coloring merges allocas.
+fn emit_object_from_copy(
+    machine: &TargetMachine,
+    module: &inkwell::module::Module<'_>,
+) -> CodegenResult<Vec<u8>> {
+    // `clone` panics on an invalid module.
+    module
+        .verify()
+        .map_err(|e| CodegenError::new(format!("generated invalid LLVM IR: {e}")))?;
+    emit_object(machine, &module.clone())
 }
 
 /// An object's bytes without the NUL LLVM guarantees one past a buffer's end.
