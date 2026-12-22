@@ -1071,8 +1071,10 @@ Tensor<f32, 1> linspace_f32(f32 start, f32 stop, i64 count) {
     }
     Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
     f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    f32 half = stop * 0.5 - start * 0.5; // `stop - start` can overflow
     for (i64 i = 0; i < count - 1; i += 1) {
-        ptr[i] = start + (stop - start) * ((f32)i / (f32)(count - 1));
+        f32 part = half * ((f32)i / (f32)(count - 1));
+        ptr[i] = start + part + part;
     }
     ptr[count - 1] = stop;
     return move t;
@@ -1107,8 +1109,10 @@ Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
     }
     Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
     f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    f64 half = stop * 0.5 - start * 0.5; // `stop - start` can overflow
     for (i64 i = 0; i < count - 1; i += 1) {
-        ptr[i] = start + (stop - start) * ((f64)i / (f64)(count - 1));
+        f64 part = half * ((f64)i / (f64)(count - 1));
+        ptr[i] = start + part + part;
     }
     ptr[count - 1] = stop;
     return move t;

@@ -950,6 +950,15 @@ i32 main() {
     if (ar64.len() != 2 || ar64.flat_get(1) != 1.5) { return 55; }
     Tensor<f64, 1> ls64 = linspace_f64(2.0, 6.0, 3);
     if (ls64.len() != 3 || ls64.flat_get(1) != 4.0 || ls64.flat_get(2) != 6.0) { return 56; }
+    // The distance between the ends is past the largest finite value.
+    f64 huge64 = 1.0;
+    f32 huge32 = 1.0;
+    for (i64 i = 0; i < 1023; i += 1) { huge64 *= 2.0; }
+    for (i64 i = 0; i < 127; i += 1) { huge32 *= 2.0; }
+    Tensor<f64, 1> far64 = linspace_f64(-huge64, huge64, 3);
+    if (far64.flat_get(0) != -huge64 || far64.flat_get(1) != 0.0) { return 60; }
+    Tensor<f32, 1> far32 = linspace_f32(-huge32, huge32, 3);
+    if (far32.flat_get(0) != -huge32 || far32.flat_get(1) != 0.0) { return 61; }
     Tensor<f32, 2> cf = Tensor<f32, 2>.zeros({ 2, 4 });
     if (try_sugar_coords(&serial, &mut cf).is_err()) { return 57; }
     // At (row=1, col=2) in 2x4: 1*10 + 2 + 2/4 + 1/2 = 13.0
