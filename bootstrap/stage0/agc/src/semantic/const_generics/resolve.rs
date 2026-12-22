@@ -751,6 +751,20 @@ impl Engine {
         Ok((env, keys))
     }
 
+    /// Return type of the ordinary function `name`, spelled like the type of
+    /// any other expression: `Tensor<f32, 1>` as its specialized struct. One
+    /// that names the function's own type parameters stays as declared.
+    fn ordinary_return(&mut self, name: &str) -> Option<Type> {
+        let declared = self.returns.get(name).cloned().flatten()?;
+        let mut output = declared.clone();
+        let mark = self.mark();
+        if self.resolve(&mut output, &Env::default()).is_err() {
+            self.rollback(mark);
+            return Some(declared);
+        }
+        Some(output)
+    }
+
     /// Return type of method `name`, which has no const parameters of its own,
     /// in an impl that a const-generic `receiver` specializes.
     fn declared_return(&mut self, receiver: &Type, name: &str) -> Option<Type> {
@@ -949,7 +963,7 @@ impl Engine {
             if let E::TypeName(t) = func.kind.as_mut() {
                 self.resolve(t, env)?
             }
-            return Ok(self.returns.get(&name).cloned().flatten());
+            return Ok(self.ordinary_return(&name));
         };
         let candidates = cases
             .iter()

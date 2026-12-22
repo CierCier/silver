@@ -580,11 +580,13 @@ impl<T, const i64 D> Grid<T, D> {
     Grid<T, D> make() { Grid<T, D> g; return g; }
     Self same(&self) { return Grid<T, D>.make(); }
 }
+Grid<i64, 1> line() { return Grid<i64, 1>.make(); }
 i64 rank<T, const i64 D>(T fill, &Grid<T, D> grid) { return D; }
 i64 run() {
     let a = Grid<f32, 2>.make();
     let b = a.same();
-    return rank(0.5, &b) + rank(-1, &Grid<f64, 3>.make());
+    let c = line();
+    return rank(0.5, &b) + rank(-1, &Grid<f64, 3>.make()) + rank(4, &c);
 }
 "#,
     )
@@ -600,5 +602,5 @@ i64 run() {
         })
         .collect();
     fills.sort();
-    assert_eq!(fills, ["f32", "f64"]);
+    assert_eq!(fills, ["f32", "f64", "i64"]);
 }
