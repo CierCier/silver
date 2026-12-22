@@ -617,27 +617,33 @@ i32 main() {
         i8** argv = silver_argv();
         which = (i64)(argv[1][0] - (i8)'0');
     }
+    // Cases return 0, so only an abort makes one fail.
     if (which == 1) {
         Kernel<2> g = Kernel<2>.grid({ -1, 2 });
-        return (i32)g.count();
+        g.count();
+        return 0;
     }
     if (which == 2) {
         Kernel<2> g = Kernel<2>.grid({ 0, 2 });
         Kernel<2> k = g.at(0);
-        return (i32)k.index();
+        k.index();
+        return 0;
     }
     if (which == 3) {
         Kernel<2> g = Kernel<2>.grid({ 2, 2 });
         Kernel<2> k = g.at(4);
-        return (i32)k.index();
+        k.index();
+        return 0;
     }
     if (which == 4) {
         Tensor<f32, 1> t = Tensor<f32, 1>.new({ -1 });
-        return (i32)t.len();
+        t.len();
+        return 0;
     }
     if (which == 5) {
         Tensor<f32, 2> t = Tensor<f32, 2>.new({ 2, 2 });
-        return (i32)t.get({ 2, 0 });
+        t.get({ 2, 0 });
+        return 0;
     }
     if (which == 6) {
         // Forged Kernel from a larger grid must not write past Output's shape.
@@ -650,7 +656,8 @@ i32 main() {
     if (which == 7) {
         // Shape product overflow aborts instead of wrapping.
         Kernel<2> g = Kernel<2>.grid({ 4000000000, 4000000000 });
-        return (i32)g.count();
+        g.count();
+        return 0;
     }
     return 0;
 }
@@ -1914,7 +1921,7 @@ i32 main() {
         for (i64 c = 0; c < 64; c += 1) {
             f32 diff = dst2.get({ r, c }) - ref_d.get({ r, c });
             if (diff < 0.0) { diff = -diff; }
-            if (diff > 0.0001) { return 12; }
+            if (!(diff <= 0.0001)) { return 12; }
         }
     }
     if (dst2.downloads() != 1 || mid2.downloads() != 0) { return 13; }

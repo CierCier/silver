@@ -895,6 +895,7 @@ fn imported_const_generic_values_specialize_from_the_module_artifact() {
             .output()
             .unwrap();
         let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&run.stderr));
         assert_eq!(
             stdout.lines().collect::<Vec<_>>(),
             ["3 3 3", "2 11 9", "drop 9", "drop 10", "drop 2"],
