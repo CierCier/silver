@@ -7,9 +7,10 @@ use owo_colors::OwoColorize;
 use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::lexer::{Span, source_file};
+use crate::semantic::kernels::KERNEL_BODY_PREFIXES;
 
 /// Source spelling of each const-generic instance, so that messages name
-/// `Tensor<f32, 2>` rather than its symbol. The symbol hashes the arguments,
+/// `Tensor<f32, 2>` rather than its symbol. The symbol encodes the arguments,
 /// so entries stay valid across builds in one process.
 static INSTANCES: RwLock<FxHashMap<String, String>> =
     RwLock::new(FxHashMap::with_hasher(FxBuildHasher));
@@ -21,9 +22,10 @@ pub(crate) fn name_instance(symbol: &str, spelling: String) {
     instances.entry(symbol.to_owned()).or_insert(spelling);
 }
 
-/// `message` with const-generic instance symbols spelled as in the source.
+/// `message` with the names that lowering generated spelled as in the source:
+/// const-generic instances and the functions that hold a kernel's body.
 pub(crate) fn readable(message: &str) -> Cow<'_, str> {
-    if !message.contains(INSTANCE_MARK) {
+    if !message.contains("__") {
         return Cow::Borrowed(message);
     }
     let instances = INSTANCES.read().unwrap_or_else(|e| e.into_inner());
@@ -35,7 +37,9 @@ pub(crate) fn readable(message: &str) -> Cow<'_, str> {
         let (before, tail) = rest.split_at(start);
         let (name, after) = tail.split_at(len);
         out.push_str(before);
-        out.push_str(instances.get(name).map_or(name, String::as_str));
+        let name = instances.get(name).map_or(name, String::as_str);
+        let kernel = KERNEL_BODY_PREFIXES.iter().find_map(|p| name.strip_prefix(p));
+        out.push_str(kernel.unwrap_or(name));
         rest = after;
     }
     out.push_str(rest);

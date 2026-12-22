@@ -2,7 +2,7 @@
 //! concrete declaration goes through the same checker and ownership passes
 //! as a non-generic declaration. Type-only templates stay in monomorph.rs.
 mod eval;
-mod flow;
+pub(super) mod flow;
 mod private;
 mod resolve;
 #[cfg(test)]

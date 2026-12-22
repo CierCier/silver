@@ -1012,6 +1012,7 @@ impl Engine {
             ret.as_deref(),
             f.is_variadic,
         );
+        name_instance(&symbol, name);
         f.name.name = symbol.clone();
         self.require_bounds(&f.generics, &scope, func.span);
         f.generics = None;

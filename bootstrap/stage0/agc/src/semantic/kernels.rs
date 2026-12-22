@@ -12,12 +12,13 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::attributes;
 use crate::lexer::Span;
 use crate::parser::ast::*;
+use crate::semantic::const_generics::flow::assignment;
 use crate::semantic::typeck::TypeError;
 
 static SYNTHETIC_SPAN_SEQ: AtomicUsize = AtomicUsize::new(1);
 
 /// Lowered functions that hold a kernel's original body.
-pub(super) const KERNEL_BODY_PREFIXES: [&str; 2] = ["__kernel_body_", "__kernel_value_"];
+pub(crate) const KERNEL_BODY_PREFIXES: [&str; 2] = ["__kernel_body_", "__kernel_value_"];
 
 // Parameter names may not start with `__agk_`, so these never collide.
 const DEVICE_NAME: &str = "__agk_dev";
@@ -58,6 +59,7 @@ struct KernelSpec {
 /// `try_<name>`.
 pub fn lower(program: &mut Program) -> Result<(), TypeError> {
     let mut out = Vec::with_capacity(program.items.len());
+    let mut names = HashSet::default();
     for item in std::mem::take(&mut program.items) {
         let Some(attr) = attributes::kernel_attribute(&item.attributes).cloned() else {
             out.push(item);
@@ -72,6 +74,13 @@ pub fn lower(program: &mut Program) -> Result<(), TypeError> {
                 "#[kernel] can only be applied to top-level functions",
             ));
         };
+        let name = &func.name;
+        if !names.insert(name.name.clone()) {
+            return Err(err(
+                name.span,
+                format!("#[kernel] '{0}' is already defined; kernels cannot be overloaded", name.name),
+            ));
+        }
         let spec = validate_kernel(func, item.visibility, item.attributes, item.span)?;
         emit_kernel(spec, &mut out);
     }
@@ -530,17 +539,8 @@ impl IndexSugar<'_> {
             return Ok(());
         };
         self.reject_input_write(left)?;
-        let compound = match operator {
-            BinaryOperator::Assign => None,
-            BinaryOperator::AddAssign => Some(BinaryOperator::Add),
-            BinaryOperator::SubtractAssign => Some(BinaryOperator::Subtract),
-            BinaryOperator::MultiplyAssign => Some(BinaryOperator::Multiply),
-            BinaryOperator::DivideAssign => Some(BinaryOperator::Divide),
-            // Not part of the sugar; `BodyCheck` rejects these on a view.
-            _ => {
-                self.place(left)?;
-                return self.expr(right);
-            }
+        let Some(applied) = assignment(operator) else {
+            return Ok(());
         };
         let left_span = left.span;
         let (view, index) = match left.kind.as_mut() {
@@ -555,9 +555,9 @@ impl IndexSugar<'_> {
         self.expr(index)?;
         self.expr(right)?;
         let (view, index, right) = (take_expr(view), take_expr(index), take_expr(right));
-        let value = match compound {
-            None => right,
-            Some(operator) => {
+        let value = match applied {
+            BinaryOperator::Assign => right,
+            operator => {
                 // `BodyCheck` only accepts `k` here, so repeating the index
                 // cannot repeat a side effect.
                 let read = accessor_call(
@@ -584,7 +584,7 @@ impl IndexSugar<'_> {
     fn expr(&mut self, expr: &mut Expression) -> Result<(), TypeError> {
         let span = expr.span;
         match expr.kind.as_mut() {
-            ExpressionKind::Binary { operator, .. } if is_assignment_op(operator) => {
+            ExpressionKind::Binary { operator, .. } if assignment(operator).is_some() => {
                 self.assignment(expr)
             }
             ExpressionKind::Binary { left, right, .. } => {
@@ -1084,7 +1084,7 @@ impl<'a> BodyCheck<'a> {
                 operator,
                 right,
             } => {
-                if is_assignment_op(operator)
+                if assignment(operator).is_some()
                     && let Some(root) = root_identifier_name(left)
                     && self.is_protected_name(root)
                 {
@@ -1300,23 +1300,6 @@ impl<'a> BodyCheck<'a> {
             | ExpressionKind::TypeName(_) => Ok(()),
         }
     }
-}
-
-fn is_assignment_op(op: &BinaryOperator) -> bool {
-    matches!(
-        op,
-        BinaryOperator::Assign
-            | BinaryOperator::AddAssign
-            | BinaryOperator::SubtractAssign
-            | BinaryOperator::MultiplyAssign
-            | BinaryOperator::DivideAssign
-            | BinaryOperator::ModuloAssign
-            | BinaryOperator::BitwiseAndAssign
-            | BinaryOperator::BitwiseOrAssign
-            | BinaryOperator::BitwiseXorAssign
-            | BinaryOperator::LeftShiftAssign
-            | BinaryOperator::RightShiftAssign
-    )
 }
 
 fn root_identifier_name(mut expr: &Expression) -> Option<&str> {
@@ -1763,7 +1746,7 @@ fn emit_kernel(mut spec: KernelSpec, out: &mut Vec<Item>) {
     let try_name = ident(format!("try_{}", spec.name.name), spec.name.span);
     let Some(elem) = spec.returns.take() else {
         out.push(emit_loud_wrapper(&spec, &try_name, None));
-        let span = exported_span(spec.span);
+        let span = source_span(spec.span);
         out.extend(emit_kernel_items(spec, try_name, span));
         return;
     };
@@ -1813,7 +1796,7 @@ fn lower_returned_element(spec: &mut KernelSpec, elem: Type) -> Item {
     });
     Item {
         kind: ItemKind::Function(FunctionItem {
-            name: ident(value_name, syn_span(base)),
+            name: ident(value_name, spec.name.span),
             generics: spec.generics.clone(),
             is_variadic: false,
             parameters,
@@ -1929,15 +1912,17 @@ fn emit_value_dispatcher(
             return_type: Some(result_ty()),
             body: block(stmts, base),
         }),
-        span: exported_span(base),
+        span: source_span(base),
         visibility: spec.visibility.clone(),
         attributes: spec.attributes.clone(),
     }
 }
 
-/// Span of `try_<name>`: its file exports it from a module, and its empty range
-/// leaves `<name>` as the only item that publishes the `#[kernel]` source.
-fn exported_span(base: Span) -> Span {
+/// Span at the start of the kernel in its own file, which `syn_span` leaves
+/// out. It exports `try_<name>` from that file's module, and the empty range
+/// leaves `<name>` as the only item that publishes the `#[kernel]` source. A
+/// backtrace names the file for the CPU worker.
+fn source_span(base: Span) -> Span {
     Span {
         end: base.start,
         ..base
@@ -2053,7 +2038,7 @@ fn emit_kernel_items(
     }
     let body_item = Item {
         kind: ItemKind::Function(FunctionItem {
-            name: ident(&body_name, syn_span(base)),
+            name: ident(&body_name, spec.name.span),
             generics: spec.generics.clone(),
             is_variadic: false,
             parameters: body_params,
@@ -2545,7 +2530,7 @@ fn emit_kernel_items(
                 span: syn_span(base),
             },
         },
-        syn_span(base),
+        source_span(base),
     );
     cpu_stmts.push(Statement {
         kind: StatementKind::Expression(fn_call(

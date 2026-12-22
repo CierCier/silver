@@ -496,8 +496,12 @@ impl TypeChecker {
                 self.check_struct_attributes(&item.attributes);
             }
             if let ast::ItemKind::Function(func) = &item.kind {
-                self.errors
-                    .extend(Self::check_function_attributes(&item.attributes));
+                // The functions generated for a `#[kernel]` share its attributes.
+                for error in Self::check_function_attributes(&item.attributes) {
+                    if !self.errors.contains(&error) {
+                        self.errors.push(error);
+                    }
+                }
                 if crate::attributes::is_test_function(&item.attributes) {
                     if !func.parameters.is_empty() {
                         self.errors.push(TypeError {

@@ -9,7 +9,8 @@ fn root(e: &Expression) -> Option<&str> {
         _ => None,
     }
 }
-fn assignment(op: &B) -> Option<B> {
+/// The operator an assignment applies to its target, `Assign` for `=`.
+pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
     Some(match op {
         B::Assign => B::Assign,
         B::AddAssign => B::Add,

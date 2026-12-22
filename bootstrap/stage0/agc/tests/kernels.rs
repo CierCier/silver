@@ -696,6 +696,16 @@ void sugar_saxpy(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> y, f32 a) {
 }
 
 #[kernel]
+void sugar_bits(Kernel<1> k, Output<i64, 1> y) {
+    y[k] %= 32;
+    y[k] <<= 2;
+    y[k] ^= 5;
+    y[k] |= 2;
+    y[k] &= 51;
+    y[k] >>= 2;
+}
+
+#[kernel]
 void sugar_matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
     f32 sum = 0.0;
     for (i64 j = 0; j < a.dim(1); j += 1) {
@@ -915,6 +925,9 @@ i32 main() {
     if (sy.dim(0) != 4 || sy.ndim() != 1 || sy.get({ 2 }) != 10.0) { return 45; }
     if (try_sugar_saxpy(&serial, &x, &mut sy, 3.0).is_err()) { return 46; }
     if (sy.get({ 0 }) != 13.0 || sy.get({ 3 }) != 22.0) { return 47; }
+    Tensor<i64, 1> bits = Tensor<i64, 1>.full({ 2 }, 45);
+    sugar_bits(&serial, &mut bits);
+    if (bits[{ 0 }] != 12 || bits[{ 1 }] != 12) { return 60; }
     f32[4] raw_a = { 1.0, 2.0, 3.0, 4.0 };
     f32[4] raw_b = { 5.0, 6.0, 7.0, 8.0 };
     Tensor<f32, 2> ma = Tensor<f32, 2>.from_slice({ 2, 2 }, raw_a[:]);
@@ -1498,6 +1511,14 @@ fn kernel_attribute_rejects_invalid_definitions() {
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k]++; }",
             "cannot be modified",
+        ),
+        (
+            "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { if (x[k] > 0.0) { return 1.0; } }",
+            "function `bad` may exit without returning a value",
+        ),
+        (
+            "#[kernel]\nf32 bad(Kernel<1> k, Input<f32, 1> x) { return x[k]; }\n#[kernel]\nf32 bad(Kernel<2> k, Input<f32, 2> x) { return x[k]; }",
+            "'bad' is already defined; kernels cannot be overloaded",
         ),
     ] {
         let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
@@ -2415,6 +2436,11 @@ i32 main() {
         assert!(!bad.status.success(), "{level}: read past the end succeeded");
         assert!(
             stderr.contains("index { 8 } is out of bounds for shape { 8 }"),
+            "{level}: {stderr}"
+        );
+        let worker = stderr.lines().find(|line| line.contains("__silver_lambda_"));
+        assert!(
+            worker.is_some_and(|frame| frame.contains(" at main.ag:")),
             "{level}: {stderr}"
         );
     }
