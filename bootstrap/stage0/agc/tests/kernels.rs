@@ -2412,3 +2412,36 @@ i32 main() {
         );
     }
 }
+
+/// Backtrace tables are added after a first emit, which must not leave LLVM's
+/// rewritten IR for the second one.
+#[test]
+fn optimized_sanitized_kernels_keep_their_locals_apart() {
+    let project = KernelProject::new("sanitized");
+    let source = r#"
+import std.kernel;
+
+#[kernel]
+void row_starts(Kernel<2> k, Output<i64, 2> out) {
+    i64 here = k.index();
+    Kernel<2> start = k;
+    start.position[1] = 0;
+    out[k] = here * 100 + start.index();
+}
+
+i32 main() {
+    Tensor<i64, 2> got = Tensor<i64, 2>.zeros({ 97, 53 });
+    row_starts(Device.cpu_serial(), &mut got);
+    return got[{ 96, 52 }] == 519088 ? 0 : 1;
+}
+"#;
+    for level in ["-O0", "-O1", "-O2"] {
+        let run = project.build_and_run(source, &[level, "-fsanitize=address"], &[]);
+        assert!(
+            run.status.success(),
+            "{level}: status={:?}\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+    }
+}

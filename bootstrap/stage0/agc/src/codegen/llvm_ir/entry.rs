@@ -1169,6 +1169,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         crate::profiler::begin_phase("LLVM machine emit");
         let mut objects = match &plan {
             Some(plan) => plan.emit(&self.module, triple, level)?,
+            // `fill_bt_tables` may emit this module again.
+            None if bt_tables => vec![emit_object(machine, &self.module.clone())?],
             None => vec![emit_object(machine, &self.module)?],
         };
         crate::profiler::end_phase("LLVM machine emit");
@@ -1237,10 +1239,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // Not an ELF object with the reservation intact (COFF, or
             // reservation skipped): emit the tables as LLVM globals and
             // re-emit. Functions do not move, so the offsets still hold.
+            // Code generation rewrites its input (stack coloring merges
+            // allocas), so both emits run on copies of the same module.
             (None, [only]) => {
                 crate::profiler::begin_phase("LLVM machine emit (tables)");
                 self.emit_bt_debug_tables(&tables);
-                *only = emit_object(machine, &self.module)?;
+                *only = emit_object(machine, &self.module.clone())?;
                 crate::profiler::end_phase("LLVM machine emit (tables)");
             }
             // Split objects are ELF only and the first one references every

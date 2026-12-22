@@ -645,7 +645,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let memset_fn = self
             .module
-            .get_function("llvm.memset.p0.p0.i64")
+            .get_function("llvm.memset.p0.i64")
             .unwrap_or_else(|| {
                 let i8 = self.context.i8_type();
                 let i64 = self.context.i64_type();
@@ -656,7 +656,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .void_type()
                     .fn_type(&[ptr.into(), i8.into(), i64.into(), i1.into()], false);
                 self.module
-                    .add_function("llvm.memset.p0.p0.i64", fn_type, None)
+                    .add_function("llvm.memset.p0.i64", fn_type, None)
             });
 
         self.builder
