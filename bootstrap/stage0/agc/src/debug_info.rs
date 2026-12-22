@@ -63,9 +63,12 @@ pub struct DebugContext<'ctx> {
     pub dibuilder: DebugInfoBuilder<'ctx>,
     pub compile_unit: DICompileUnit<'ctx>,
     /// Per-source-file (DIFile, SourceMap), keyed by the lexer source
-    /// registry file id. Id 0 is the main compilation unit. Files are
-    /// registered lazily when a span from an inlined import is first seen.
+    /// registry file id. Files are registered lazily when a span from an
+    /// inlined import is first seen.
     pub files: rustc_hash::FxHashMap<u32, (DIFile<'ctx>, SourceMap)>,
+    main_file: DIFile<'ctx>,
+    /// File of the function being emitted, which synthetic spans belong to.
+    function_file: DIFile<'ctx>,
     pub di_types: rustc_hash::FxHashMap<String, DIType<'ctx>>,
     /// Type keys currently being built (guards recursive struct types).
     pub building: rustc_hash::FxHashSet<String>,
@@ -128,6 +131,8 @@ impl<'ctx> DebugContext<'ctx> {
             dibuilder,
             compile_unit,
             files,
+            main_file: di_file,
+            function_file: di_file,
             di_types: rustc_hash::FxHashMap::default(),
             building: rustc_hash::FxHashSet::default(),
             current_scope: compile_unit.as_debug_info_scope(),
@@ -154,12 +159,7 @@ impl<'ctx> DebugContext<'ctx> {
             self.files.insert(span.file, (file, source_map));
             return file;
         }
-        // Unregistered span: fall back to the main compilation unit.
-        self.files
-            .get(&0)
-            .map(|(file, _)| *file)
-            .or_else(|| self.files.values().next().map(|(file, _)| *file))
-            .expect("debug context has at least one file")
+        self.function_file
     }
 
     /// Line/column for a span in its own file (byte-exact for registered
@@ -179,11 +179,7 @@ impl<'ctx> DebugContext<'ctx> {
     /// DIFile of the main compilation unit (fallback for type metadata that
     /// has no per-span file).
     pub fn main_file(&self) -> DIFile<'ctx> {
-        self.files
-            .get(&0)
-            .map(|(file, _)| *file)
-            .or_else(|| self.files.values().next().map(|(file, _)| *file))
-            .expect("debug context has at least one file")
+        self.main_file
     }
 
     pub fn current_scope(&self) -> DIScope<'ctx> {
@@ -289,6 +285,7 @@ impl<'ctx> DebugContext<'ctx> {
         is_definition: bool,
         scope_line: u32,
     ) -> DISubprogram<'ctx> {
+        self.function_file = file;
         self.dibuilder.create_function(
             self.compile_unit.as_debug_info_scope(),
             name,
