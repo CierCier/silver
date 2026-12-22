@@ -14,6 +14,9 @@ Result<T, Error> narrow<T{TryFrom<i128>}>(i128 value) {
 }
 
 struct Converter<T> { i32 unused; }
+// Shares its name and argument count with `Picker.ldexp`.
+extern "C" f64 ldexp(f64 x, i32 exponent);
+
 // A literal argument rules out a method overload that cannot hold it (#220).
 struct Picker { i32 x; }
 impl Picker {
@@ -21,6 +24,7 @@ impl Picker {
     i64 pick(&self, u16 _value) { return 2; }
     i64 real(&self, i64 _value) { return 1; }
     i64 real(&self, f32 _value) { return 2; }
+    i64 ldexp(&self, i64 _value) { return 1; }
 }
 
 impl<T{TryFrom<i128>}> Converter<T> {
@@ -68,6 +72,8 @@ i64 worded(i64 _value) { return 2; }
 // Both take the arguments; the later one converts fewer of them.
 i64 nearest(i64 _a, f64 _b) { return 1; }
 i64 nearest(i32 _a, f64 _b) { return 2; }
+i64 wide_literal(f64 _value) { return 1; }
+i64 wide_literal(i64 _value) { return 2; }
 
 // Global initializers are constants in positional, struct-element, and
 // designated forms, each converted to the declared type.
@@ -207,6 +213,7 @@ i32 main() {
     Picker picker = { .x = 1 };
     assert_eq_i64(2, picker.pick(300), "a literal past u8 picks the u16 method");
     assert_eq_i64(2, picker.real(4.5), "a float literal skips an integer method overload");
+    assert_eq_i64(1, picker.ldexp(3), "a method wins over a C function of its name");
     assert_eq_i64(2, pick_rest(1, 300), "a variadic literal past u8 picks the u16 overload");
     bool past_i128 = high_byte > (u8)0;
     f32 half_step = 4.5;
@@ -217,6 +224,7 @@ i32 main() {
     assert_eq_i64(2, widened(half_step), "an f32 widens to f64, not to an integer");
     assert_eq_i64(2, worded(seven), "an i32 widens to i64, not to str");
     assert_eq_i64(2, nearest(seven, half_step), "the overload with fewer conversions wins");
+    assert_eq_i64(2, wide_literal(5000000000), "a literal past i32 is an i64, not an f64");
     assert_eq_i64(2, pick_wide(past_i128 ? 170141183460469231731687303715884105728 : 1),
                   "a literal past i128 picks the u128 overload");
     return done();

@@ -832,11 +832,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Argument types come from a side-effect-free resolver, so casts
-    /// (`(i64)x`) take part in overload selection as their target type.
+    /// (`(i64)x`) take part in overload selection as their target type. It
+    /// calls every integer literal an `i32`, so those are typed by value.
     fn overload_argument_types(&mut self, arguments: &[ast::Expression]) -> Vec<Option<Type>> {
+        use crate::semantic::typeck::TypeChecker;
         arguments
             .iter()
-            .map(|argument| self.resolve_argument_type(argument).as_ref().map(Type::from_ast))
+            .map(|argument| match TypeChecker::integer_literal_type(argument) {
+                Some(natural) => Some(Type::Primitive(natural)),
+                None => self.resolve_argument_type(argument).as_ref().map(Type::from_ast),
+            })
             .collect()
     }
 
@@ -978,6 +983,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let argument_types = self.overload_argument_types(arguments);
         let mut best: Option<(OverloadRank, (String, FunctionValue<'ctx>))> = None;
         for name in &candidates {
+            // The bare name can be an unrelated function, such as C `send`.
+            if best.is_some() && *name == method.name {
+                continue;
+            }
             let function = if let Some(function) = self.module.get_function(name) {
                 function
             } else if let Some(sig) = self.signature_for_name(name) {

@@ -6527,12 +6527,17 @@ impl TypeChecker {
         }
     }
 
+    /// Natural type of an integer literal, `None` for any other expression.
+    pub(crate) fn integer_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
+        Self::literal_integer_value(expr).map(Self::literal_natural_type)
+    }
+
     /// Type-check an expression, but report integer literals at their natural
     /// width (i32/i64/i128 by value) instead of the i128 default, so overload
     /// and generic-parameter resolution sees the literal's intrinsic type.
     fn check_expr_with_literal_naturals(&mut self, expr: &ast::Expression) -> Type {
-        if let Some(value) = Self::literal_integer_value(expr) {
-            let natural = Type::Primitive(Self::literal_natural_type(value));
+        if let Some(natural) = Self::integer_literal_type(expr) {
+            let natural = Type::Primitive(natural);
             // Recorded now so a literal with no parameter to type it (a C
             // variadic argument) still carries its type (#179). A fixed or
             // typed-variadic parameter overrides this after resolution.
