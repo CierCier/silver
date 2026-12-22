@@ -7,33 +7,67 @@ Silver supports rank-generic data-parallel kernels written with `#[kernel]` and 
 
 ## Writing a kernel
 
-Mark a top-level `void` function with `#[kernel]`. The first parameter must be `Kernel<D>`. The remaining parameters may appear in any order and consist of one or more `Output<T, D>` parameters (matching rank `D`), zero or more `Input<T, D>` parameters (any rank), and zero or more pointer-free `Copy` uniform parameters.
+Mark a top-level function with `#[kernel]`. It computes one element, and calling it computes them all:
 
 ```silver
 import std.kernel;
 import std.math;
 
 #[kernel]
-void scale_sqrt<const i64 D>(
-    Kernel<D> k,
-    Input<f32, D> src,
-    Output<f32, D> dst,
-    f32 gain
-) {
-    dst[k] = sqrtf(src[k] * gain);
+f32 scale_sqrt<const i64 D>(Kernel<D> k, Input<f32, D> src, f32 gain) {
+    return sqrtf(src[k] * gain);
+}
+
+i32 main() {
+    let dev = Device.cpu();
+    let src = Tensor<f32, 2>.full({ 2, 3 }, 8.0);
+    src[{ 1, 2 }] = 2.0;
+    let dst = scale_sqrt(&dev, &src, 2.0);
+    @println("{}", dst);
+    // [[4, 4, 4],
+    //  [4, 4, 2]]
+    return 0;
 }
 ```
 
-Stage0 lowers `scale_sqrt` into a host/GPU dispatcher of the same name:
+The first parameter must be `Kernel<D>`, the position of the element in a grid of rank `D`. The others may appear in any order: `Input<T, D>` views of any rank, and uniforms, which are pointer-free `Copy` values.
+
+A caller passes `&Device`, then a `&Tensor` for each `Input` and the uniforms, in declaration order. Type and rank parameters are inferred.
+
+### Returning an element or writing outputs
+
+A kernel either returns its element or writes to `Output` parameters.
+
+- **It returns an element.** The call returns a new `Tensor<T, D>`. Its shape is that of the inputs of rank `D`, which must all have the same shape. At least one is required.
+- **It is `void` and has `Output<T, D>` parameters.** The caller passes `&mut Tensor` for each, and their shape is the grid. Use this form when the result has another shape than the inputs, when there are several outputs, or to update a tensor in place.
 
 ```silver
-Result<i64, KernelError> scale_sqrt<const i64 D>(
-    &Device dev,
-    &Tensor<f32, D> src,
-    &mut Tensor<f32, D> dst,
-    f32 gain
-)
+#[kernel]
+void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
 ```
+
+### Failed launches
+
+Each kernel gets two host functions:
+
+| Call | Returns | On failure |
+| --- | --- | --- |
+| `scale_sqrt(&dev, &src, 2.0)` | `Tensor<f32, D>`, or `void` for a `void` kernel | Prints the error and every tensor's shape, then aborts. |
+| `try_scale_sqrt(&dev, &src, 2.0)` | `Result<Tensor<f32, D>, KernelError>`, or `Result<i64, KernelError>` with the number of invocations | Returns the error. |
+
+```
+kernel 'add' failed: the tensors that define the grid have different shapes
+  Input x: { 4, 4 }
+  Input y: { 4, 5 }
+```
+
+When an invocation reads outside an `Input`, a CPU device prints the index and shape. A GPU can only report that the launch failed, so run the kernel on `Device.cpu()` to find the index.
 
 ### Parallel-safety and device rules
 
@@ -56,11 +90,10 @@ The compiler enforces race-freedom and device portability statically:
 - `Device.cpu_threads(n)` runs with up to `n` workers (`n <= 0` clamps to `1`, capped at 32 workers and bounded by the runtime thread registry, with automatic inline fallback if spawning fails).
 
 ```silver
-Device dev = Device.cpu();
-Tensor<f32, 2> src = Tensor<f32, 2>.new({ 64, 64 });
-Tensor<f32, 2> dst = Tensor<f32, 2>.new({ 64, 64 });
-src.set({ 1, 2 }, 9.0);
-Result<i64, KernelError> n = scale_sqrt(&dev, &src, &mut dst, 4.0);
+let dev = Device.cpu();
+let src = Tensor<f32, 2>.zeros({ 64, 64 });
+src[{ 1, 2 }] = 9.0;
+let dst = scale_sqrt(&dev, &src, 4.0);
 ```
 
 ## Running on CUDA GPUs (`std.kernel.cuda`)
@@ -72,18 +105,16 @@ import std.kernel;
 import std.kernel.cuda;
 
 i32 main() {
-    Device dev = CudaDevice.auto();
-    Tensor<f32, 2> src = Tensor<f32, 2>.zeros({ 64, 64 });
-    Tensor<f32, 2> mid = Tensor<f32, 2>.zeros({ 64, 64 });
-    Tensor<f32, 2> dst = Tensor<f32, 2>.zeros({ 64, 64 });
-    src.set({ 0, 0 }, 4.0);
+    let dev = CudaDevice.auto();
+    let src = Tensor<f32, 2>.zeros({ 64, 64 });
+    src[{ 0, 0 }] = 4.0;
 
     // Stage 1 uploads `src`, runs on GPU, and keeps `mid` in VRAM.
-    scale_sqrt(&dev, &src, &mut mid, 2.0).unwrap();
+    let mid = scale_sqrt(&dev, &src, 2.0);
     // Stage 2 reads `mid` directly from VRAM (0 uploads, 0 downloads).
-    scale_sqrt(&dev, &mid, &mut dst, 1.0).unwrap();
+    let dst = scale_sqrt(&dev, &mid, 1.0);
     // First host read downloads `dst`; unread `mid` frees VRAM on drop without downloading.
-    f32 out = dst.get({ 0, 0 });
+    f32 out = dst[{ 0, 0 }];
     return out > 0.0 ? 0 : 1;
 }
 ```
@@ -117,19 +148,29 @@ Each `Tensor<T, D>` tracks coherence with `KernelBufState`:
 | `DeviceDirty` | Device memory is authoritative; subsequent GPU launches reuse VRAM with zero transfers. |
 | `Poisoned` | A failed launch may have partially overwritten device-only contents. Reads and partial writes return `KernelError.Poisoned` until a proven full-overwrite launch replaces every element. |
 
-When the compiler proves a kernel unconditionally executes `dst.set(k, expr);` at top level before any possible early return and never reads `dst.get(k)`, the output is marked `full_overwrite`:
+The result of a kernel that returns its element is always marked `full_overwrite`. An `Output` is marked so when the compiler proves that the kernel unconditionally executes `dst[k] = expr;` at top level before any possible early return and never reads `dst[k]`:
 
 - On GPU, `full_overwrite` outputs skip both PCIe upload and device zero-fill.
 - On CPU, `full_overwrite` outputs skip downloading stale `DeviceDirty` bytes from the GPU.
 - `Device.run` stages allocations in two passes so a failed transfer or allocation never discards an existing authoritative copy.
 
-Telemetry and construction helpers on `Tensor<T, D>` include `zeros(shape)`, `full(shape, value)`, `from_slice(shape, slice)`, `fill(value)`, `dim(axis)`, `ndim()`, `flat_get(i)`, `flat_set(i, val)`, `uploads()`, `downloads()`, `dev_zeros()`, `residency()`, and `sync()`, plus top-level `arange_f32`/`f64` and `linspace_f32`/`f64` 1D constructors and `dev.kind()` (`"CPU"` or `"GPU"`).
+## Working with tensors on the host
+
+| Task | Calls |
+| --- | --- |
+| Create | `zeros(shape)`, `full(shape, value)`, `from_slice(shape, slice)`, `t.zeros_like()`, and the 1D `arange_f32`/`f64` and `linspace_f32`/`f64` |
+| Read and write | `t[{ i, j }]`, `t[{ i, j }] = v`, `t[{ i, j }] += v`, `flat_get(i)`, `flat_set(i, v)`, `fill(v)` |
+| Inspect | `shape()`, `dim(axis)`, `ndim()`, `len()`, `contains(position)` |
+| Print | `@println("{}", t)` prints nested rows. Above 1,000 elements, it shows the first and last three of each long axis. |
+| Transfer | `sync()` downloads now and returns the error. `uploads()`, `downloads()`, `dev_zeros()` and `residency()` show what has moved. |
+
+Reading or printing a tensor that is current only on the GPU downloads it first. `dev.kind()` is `"CPU"` or `"GPU"`.
 
 ## Error handling (`KernelError`)
 
-Generated `#[kernel]` dispatchers, `Device.run`, `Tensor.sync`, and `CudaDevice.open` return `Result<_, KernelError>`. Low-level host convenience helpers (`Tensor.new`, `Tensor.get`, `Tensor.set`, `Tensor.input`, `Tensor.output`) abort on invalid shapes, out-of-bounds indices, or unrecovered device sync failures (call `Tensor.sync()` first to handle download errors without aborting).
+The `try_` form of a kernel, `Device.run`, `Tensor.sync`, and `CudaDevice.open` return `Result<_, KernelError>`. The plain form of a kernel and host accessors (`Tensor.new`, `t[...]`, `Tensor.get`, `Tensor.set`, `Tensor.input`, `Tensor.output`) abort on failure (call `Tensor.sync()` first to handle download errors without aborting).
 
-- `KernelError.ShapeMismatch`: output tensors in one launch have different shapes.
+- `KernelError.ShapeMismatch`: the outputs of one launch, or the inputs that give a kernel returning its element its grid, have different shapes.
 - `KernelError.InvalidSize(str)`: negative size, negative or out-of-`i32` device ordinal, or argument block over 4,096 bytes.
 - `KernelError.NoDeviceCode`: launch descriptor has empty PTX module (or built for a 32-bit host).
 - `KernelError.WrongThread`: GPU device used from a thread other than the one that opened it.
