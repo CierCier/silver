@@ -11,14 +11,14 @@ impl Tokenizer {
         Tokenizer tok;
         tok.id_to_byte = Vec<u8>.new();
         for (i64 b = 0; b < 256; b += 1) {
-            tok.byte_to_id[b] = 0;
+            tok.byte_to_id[b] = -1;
         }
         i64 n = strlen(text);
         for (i64 i = 0; i < n; i += 1) {
-            tok.byte_to_id[text[i]] = 1;
+            tok.byte_to_id[text[i]] = 0;
         }
         for (i64 b = 0; b < 256; b += 1) {
-            if (tok.byte_to_id[b] != 0) {
+            if (tok.byte_to_id[b] == 0) {
                 tok.byte_to_id[b] = tok.id_to_byte.len();
                 tok.id_to_byte.push((u8)b);
             }
@@ -30,11 +30,14 @@ impl Tokenizer {
         return self.id_to_byte.len();
     }
 
+    /// Aborts on a byte that the corpus does not contain.
     Vec<i64> encode(&self, str text) {
         i64 n = strlen(text);
         Vec<i64> ids = Vec<i64>.with_capacity(n);
         for (i64 i = 0; i < n; i += 1) {
-            ids.push(self.byte_to_id[text[i]]);
+            i64 id = self.byte_to_id[text[i]];
+            @assert(id >= 0, "the prompt has a character that the corpus does not");
+            ids.push(id);
         }
         return ids;
     }

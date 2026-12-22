@@ -298,10 +298,29 @@ f32 softmax_rows(Kernel<2> k, Input<f32, 2> logits) {
     return device_expf(logits[k] - peak) / total;
 }
 
+// Gradient of the mean cross-entropy over `softmax_rows`. With an exact
+// exponential it would be (probs - target) * inv_t.
 #[kernel]
-f32 ce_grad(Kernel<2> k, Input<f32, 2> probs, Input<i64, 1> targets, f32 inv_t) {
-    f32 target = k.col() == targets[{ k.row() }] ? 1.0 : 0.0;
-    return (probs[k] - target) * inv_t;
+f32 ce_grad(Kernel<2> k, Input<f32, 2> logits, Input<f32, 2> probs,
+            Input<i64, 1> targets, f32 inv_t) {
+    i64 target = targets[{ k.row() }];
+    f32 peak = logits[{ k.row(), 0 }];
+    i64 best = 0;
+    for (i64 j = 1; j < logits.dim(1); j += 1) {
+        if (logits[{ k.row(), j }] > peak) {
+            peak = logits[{ k.row(), j }];
+            best = j;
+        }
+    }
+    f32 grad = exp_slope(logits[k] - peak, probs[k] - (k.col() == target ? 1.0 : 0.0));
+    // The largest logit also moves the peak that every score subtracts.
+    if (k.col() == best) {
+        for (i64 j = 0; j < logits.dim(1); j += 1) {
+            f32 miss = probs[{ k.row(), j }] - (j == target ? 1.0 : 0.0);
+            grad -= exp_slope(logits[{ k.row(), j }] - peak, miss);
+        }
+    }
+    return grad * inv_t;
 }
 
 // bc1 and bc2 are reciprocal bias corrections, 1 / (1 - beta^step).

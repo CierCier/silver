@@ -315,7 +315,7 @@ impl Slm {
     f32 train_step(&mut self, &Device dev, &Tensor<i64, 1> tokens, &Tensor<i64, 1> targets, f32 lr) {
         SlmTape tape = self.forward(dev, tokens);
         let probs = softmax_rows(dev, &tape.logits);
-        let dlogits = ce_grad(dev, &probs, targets, 1.0 / (f32)tokens.len());
+        let dlogits = ce_grad(dev, &tape.logits, &probs, targets, 1.0 / (f32)tokens.len());
 
         AdamParams adam = self.next_adam(lr);
         let dx_norm = linear_bwd(dev, &tape.x_norm, &mut self.lm_head, &dlogits, adam);

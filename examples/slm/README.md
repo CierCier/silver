@@ -22,16 +22,17 @@ device: GPU
 model: vocab=28 seq_len=32 d_model=64 n_heads=4 d_ff=128 n_layers=2
 parameters: 71488, corpus: 1468 tokens
 step 1: loss 3.821
-step 150: mean loss 2.198
+step 150: mean loss 2.197
 ...
-step 1500: mean loss 0.351
-trained 1500 steps in 10124 ms
+step 1500: mean loss 0.356
+trained 1500 steps in 10052 ms
 lm_head weights: uploads=1 downloads=0 dev_zeros=0
 lm_head moments: uploads=0 downloads=0 dev_zeros=1
 
 --- greedy ---
-silver is the light of the stonern, line by line,
-and turns the words of silver into sparks.
+silver is the of the fire of the second star.
+the compiler reads the is star.
+the compiler reads the road, line by line,
 ```
 
 The model has seen only 1.5 KB of text, so expect remixed lines from the

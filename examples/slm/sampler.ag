@@ -25,16 +25,19 @@ i64 sample_next(&Tensor<f32, 2> probs, i64 row, f32 temp, i64 top_k, u64* rng_st
     i64 vocab = probs.dim(1);
     bool greedy = temp <= 0.0;
     i64 keep = greedy ? 1 : (top_k <= 0 ? vocab : top_k);
-    // p^(1/temp) is proportional to softmax(logits / temp).
+    i64 best = 0;
+    for (i64 id = 1; id < vocab; id += 1) {
+        if (probs[{ row, id }] > probs[{ row, best }]) { best = id; }
+    }
+    // p^(1/temp) is proportional to softmax(logits / temp). Dividing by the
+    // largest p keeps its weight at 1, where a low `temp` would underflow.
     f32 sharpen = greedy ? 1.0 : 1.0 / temp;
 
     Vec<f32> weights = Vec<f32>.with_capacity(vocab);
     f32 total = 0.0;
-    i64 best = 0;
     for (i64 id = 0; id < vocab; id += 1) {
-        i64 r = rank(probs, row, id);
-        if (r == 0) { best = id; }
-        f32 weight = r < keep ? powf(probs[{ row, id }], sharpen) : 0.0;
+        f32 share = probs[{ row, id }] / probs[{ row, best }];
+        f32 weight = rank(probs, row, id) < keep ? powf(share, sharpen) : 0.0;
         weights.push(weight);
         total += weight;
     }
