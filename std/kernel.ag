@@ -347,6 +347,9 @@ struct KernelBuffer {
 struct KernelLaunch {
     /// PTX text of every kernel entry in this program, NUL-terminated.
     str module;
+    /// Set by `Device.run` and `Device.run_static`. True when `module` never
+    /// changes or moves, so a backend may recognize it by address alone.
+    bool static_module;
     /// Symbol of the entry to run.
     str entry;
     /// Argument block, passed to the entry by value.
@@ -1295,6 +1298,23 @@ impl Device {
     /// Prepares all `KernelBuffer` residency states via MinCopy and sends
     /// `job` synchronously to the backend. Returns the number of invocations.
     Result<i64, KernelError> run(&self, KernelLaunch* job) {
+        if (job != (KernelLaunch*)0) {
+            job.static_module = false;
+        }
+        return self.dispatch(job);
+    }
+
+    /// `run` for a `job.module` that lives unchanged for the whole program,
+    /// which lets the backend skip comparing its text. `#[kernel]` functions
+    /// launch through this with `@kernel_module()`.
+    Result<i64, KernelError> run_static(&self, KernelLaunch* job) {
+        if (job != (KernelLaunch*)0) {
+            job.static_module = true;
+        }
+        return self.dispatch(job);
+    }
+
+    private Result<i64, KernelError> dispatch(&self, KernelLaunch* job) {
         if (self.is_cpu()) {
             return Result<i64, KernelError>.Err(KernelError.Device("cpu device has no backend"));
         }
@@ -1322,10 +1342,10 @@ impl Device {
         if (job.count == 0) {
             return Result<i64, KernelError>.Ok((i64)0);
         }
-        if (strlen(job.module) == 0) {
+        if (job.module[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.NoDeviceCode);
         }
-        if (strlen(job.entry) == 0) {
+        if (job.entry[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.Device("empty kernel entry name"));
         }
         // Pass 1: prepare every input and non-full-overwrite output first so

@@ -49,6 +49,8 @@ private void cuda_driver_unlock() {
 /// Cached compiled CUDA module paired with an owned copy of its PTX source so
 /// cache hits are content-verified even if a caller reuses a buffer address.
 private struct CudaCachedModule {
+    // Address of the static PTX text last matched to this entry, or null.
+    str static_ptx;
     i8* ptx_copy;
     i64 ptx_len;
     void* cu_mod;
@@ -534,11 +536,25 @@ private bool cuda_bytes_equal(const u8* a, const u8* b, i64 len) {
     return true;
 }
 
-private Result<void*, KernelError> cuda_get_or_load_module(CudaState* st, str ptx) {
+private Result<void*, KernelError> cuda_get_or_load_module(
+    CudaState* st,
+    str ptx,
+    bool static_ptx
+) {
+    if (static_ptx) {
+        for (i64 i = 0; i < st.mod_count; i += 1) {
+            if ((i64)st.mods[i].static_ptx == (i64)ptx) {
+                return Result<void*, KernelError>.Ok(st.mods[i].cu_mod);
+            }
+        }
+    }
     i64 len = strlen(ptx);
     for (i64 i = 0; i < st.mod_count; i += 1) {
         if (st.mods[i].ptx_len == len) {
             if (cuda_bytes_equal((const u8*)st.mods[i].ptx_copy, (const u8*)ptx, len)) {
+                if (static_ptx) {
+                    st.mods[i].static_ptx = ptx;
+                }
                 return Result<void*, KernelError>.Ok(st.mods[i].cu_mod);
             }
         }
@@ -578,6 +594,7 @@ private Result<void*, KernelError> cuda_get_or_load_module(CudaState* st, str pt
         st.mod_cap = new_cap;
     }
     CudaCachedModule entry;
+    entry.static_ptx = static_ptx ? ptx : (str)0;
     entry.ptx_copy = copy;
     entry.ptx_len = len;
     entry.cu_mod = cu_mod;
@@ -607,7 +624,11 @@ private Result<i64, KernelError> cuda_submit(void* raw, KernelLaunch* job) {
     }
     cuda_drain_deferred_locked_ctx(st);
 
-    Result<void*, KernelError> mod_res = cuda_get_or_load_module(st, job.module);
+    Result<void*, KernelError> mod_res = cuda_get_or_load_module(
+        st,
+        job.module,
+        job.static_module
+    );
     if (mod_res.is_err()) {
         cuda_pop_ctx(st);
         return Result<i64, KernelError>.Err(mod_res.unwrap_err());

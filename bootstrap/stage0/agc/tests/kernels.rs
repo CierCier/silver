@@ -792,6 +792,7 @@ struct AttrMockGpu {
     bool fail_download;
     bool saw_ptx;
     bool saw_entry;
+    bool saw_static;
 }
 
 Result<i64, KernelError> attr_mock_alloc(void* ctx, i64 bytes) {
@@ -850,6 +851,7 @@ void attr_mock_noop_release(void* ctx) {
 Result<i64, KernelError> attr_mock_submit(void* ctx, KernelLaunch* job) {
     AttrMockGpu* m = (AttrMockGpu*)ctx;
     m.launches = m.launches + 1;
+    m.saw_static = job.static_module;
     job.launched = true;
     if (strlen(job.module) > 16 && job.module[0] == (u8)'/' && job.module[1] == (u8)'/') {
         m.saw_ptx = true;
@@ -1013,7 +1015,7 @@ i32 main() {
     AttrMockGpu mg;
     mg.allocs = 0; mg.frees = 0; mg.uploads = 0; mg.downloads = 0;
     mg.memsets = 0; mg.launches = 0; mg.fail_download = false;
-    mg.saw_ptx = false; mg.saw_entry = false;
+    mg.saw_ptx = false; mg.saw_entry = false; mg.saw_static = false;
     KernelBackend backend;
     backend.ctx = (void*)&mg;
     backend.alloc_buf = attr_mock_alloc;
@@ -1035,7 +1037,7 @@ i32 main() {
         g_out.set({ 0 }, 999.0);
         Result<i64, KernelError> r_gpu = try_scale(&gpu, &g_in, &mut g_out, 2.0);
         if (!r_gpu.is_ok() || r_gpu.unwrap() != 4) { return 13; }
-        if (!mg.saw_ptx || !mg.saw_entry) { return 14; }
+        if (!mg.saw_ptx || !mg.saw_entry || !mg.saw_static) { return 14; }
         if (g_in.uploads() != 1 || g_out.uploads() != 0 || g_out.dev_zeros() != 0) { return 41; }
 
         // Empty module descriptor still cleanly returns KernelError.NoDeviceCode.
@@ -1069,7 +1071,10 @@ i32 main() {
         sj.count = 4;
         sj.buffers = &sb[0];
         sj.buffer_count = 1;
+        sj.static_module = true;
         if (gpu.run(&sj).is_err()) { return 15; }
+        // `run` never lets a caller-owned module pass as static text.
+        if (mg.saw_static) { return 45; }
         if (attr_state_tag(dirty_full.residency()) != 3) { return 16; }
 
         sb[0].buf = dirty_cond.kernel_buf();
@@ -1770,6 +1775,27 @@ void fill(Kernel<1> k, Output<f32, 1> dst, f32 val) {
 
 // One allocate, launch, download, verify and free cycle plus device queries.
 // `seed` differs per thread and iteration so crossed results are detected.
+// Stores the f32 with bits 0x3F800000 through the pointer in the argument block.
+const str CONST_PTX = ".version 7.0\n.target sm_50\n.address_size 64\n.visible .entry put(.param .align 8 .b8 args[8], .param .b64 count) { .reg .b64 %d; .reg .b32 %v; ld.param.b64 %d, [args]; cvta.to.global.u64 %d, %d; mov.b32 %v, 0x3F800000; st.global.b32 [%d], %v; ret; }\n";
+
+Result<i64, KernelError> run_const_ptx(&Device dev, str module, &mut Tensor<f32, 1> out) {
+    f32* slot = (f32*)0;
+    KernelBuffer[1] bufs;
+    bufs[0].buf = out.kernel_buf();
+    bufs[0].slot = (void**)&slot;
+    bufs[0].output = true;
+    bufs[0].full_overwrite = true;
+    KernelLaunch job;
+    job.module = module;
+    job.entry = "put";
+    job.args = (void*)&slot;
+    job.args_bytes = 8;
+    job.count = 1;
+    job.buffers = &bufs[0];
+    job.buffer_count = 1;
+    return dev.run(&job);
+}
+
 i64 drive_once(&CudaDevice gpu, i64 seed) {
     Tensor<f32, 1> src = Tensor<f32, 1>.new({ 1024 });
     Tensor<f32, 1> mid = Tensor<f32, 1>.new({ 1024 });
@@ -1881,6 +1907,20 @@ i32 main() {
     part.set({ 7 }, 55.0);
     if (try_cond_zero(cuda.device(), &mut part, 12.0).is_err()) { return 18; }
     if (part.uploads() != 1 || part.get({ 0 }) != 12.0 || part.get({ 7 }) != 55.0) { return 19; }
+
+    // A hand-built launch may reuse one buffer for different modules of equal
+    // length; the cache must go by content, not by address.
+    String ptx = String.from_str(CONST_PTX);
+    Tensor<f32, 1> one = Tensor<f32, 1>.new({ 1 });
+    if (run_const_ptx(cuda.device(), ptx.to_str(), &mut one).is_err()) { return 60; }
+    if (one.get({ 0 }) != 1.0) { return 61; }
+    i64 bits = 0;
+    while (ptx.data[bits] != (u8)'F') { bits += 1; }
+    ptx.data[bits - 1] = (u8)'4';
+    ptx.data[bits] = (u8)'0';
+    ptx.data[bits + 1] = (u8)'0';
+    if (run_const_ptx(cuda.device(), ptx.to_str(), &mut one).is_err()) { return 62; }
+    if (one.get({ 0 }) != 2.0) { return 63; }
 
     // 4. Owned Device via `into_device()` and tensor outliving its device.
     Tensor<f32, 1> survivor = Tensor<f32, 1>.new({ 8 });

@@ -2691,7 +2691,7 @@ fn emit_kernel_items(
     gpu_stmts.push(return_stmt(
         method_call(
             id_expr(DEVICE_NAME, base),
-            "run",
+            "run_static",
             vec![addr_of(id_expr("__agk_job", base), base)],
             base,
         ),
