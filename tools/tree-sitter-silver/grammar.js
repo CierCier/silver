@@ -290,7 +290,14 @@ module.exports = grammar({
     // `'a: 'b + 'c` in a `where` clause.
     lifetime_predicate: $ => seq($.lifetime, ':', sepBy1('+', $.lifetime)),
 
-    type_parameters: $ => seq('<', commaList($.type_parameter), '>'),
+    type_parameters: $ => seq('<', commaList(choice($.type_parameter, $.const_parameter)), '>'),
+
+    // `const i64 N`: a parameter that takes a value.
+    const_parameter: $ => seq(
+      'const',
+      field('type', $._type),
+      field('name', $.identifier),
+    ),
 
     type_parameter: $ => seq(
       field('name', choice($.identifier, $.lifetime)),
@@ -353,7 +360,17 @@ module.exports = grammar({
       field('arguments', $.type_arguments),
     ),
 
-    type_arguments: $ => seq('<', commaList(choice($._type, $.lifetime, $.number_literal, $.associated_type_binding)), '>'),
+    type_arguments: $ => seq('<', commaList(choice(
+      $._type, $.lifetime, $.associated_type_binding, $._const_argument,
+    )), '>'),
+
+    // A literal for a `const` parameter. A named value parses as a type.
+    _const_argument: $ => choice(
+      seq(optional('-'), $.number_literal),
+      $.boolean_literal,
+      $.char_literal,
+      $.string_literal,
+    ),
 
     // `Item = T` in a bound such as `Iterator<Item = T>`.
     associated_type_binding: $ => seq(field('name', $._type_identifier), '=', field('type', $._type)),
