@@ -10,6 +10,7 @@ mod tests;
 
 use super::typeck::TypeError;
 use crate::diagnostics::messages::{self, const_generics as msg};
+use crate::diagnostics::{INSTANCE_MARK, name_instance, readable};
 use crate::lexer::Span;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast::{self, *};
@@ -106,8 +107,36 @@ impl Arg {
     }
     fn display(&self) -> String {
         match self {
-            Self::Value(v) if v.as_int().is_some() => v.as_int().unwrap().to_string(),
-            _ => self.key(),
+            Self::Type(t) => readable(&Resolved::from_ast(t).to_string()).into_owned(),
+            Self::Value(v) => v.as_int().map_or_else(|| v.key(), |n| n.to_string()),
+        }
+    }
+}
+/// One argument of a call under inference.
+#[derive(Clone)]
+struct Actual {
+    ty: Option<Type>,
+    span: Span,
+    /// A numeric literal converts to the type that other arguments give a
+    /// parameter, so it is inferred last.
+    literal: bool,
+}
+impl Actual {
+    fn new(e: &Expression, ty: Option<Type>) -> Self {
+        let number = match e.kind.as_ref() {
+            E::Unary {
+                operator: UnaryOperator::Minus,
+                operand,
+            } => operand,
+            _ => e,
+        };
+        Self {
+            ty,
+            span: e.span,
+            literal: matches!(
+                *number.kind,
+                E::Literal(Literal::Integer(_) | Literal::Float(_))
+            ),
         }
     }
 }

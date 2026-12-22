@@ -570,3 +570,35 @@ void use_both(Output<i64, 2> out, Extra<3> e) { }
     )
     .unwrap();
 }
+
+#[test]
+fn a_call_infers_from_unannotated_locals_and_defers_literals() {
+    let program = lower_source(
+        r#"
+struct Grid<T, const i64 D> { T* data; }
+impl<T, const i64 D> Grid<T, D> {
+    Grid<T, D> make() { Grid<T, D> g; return g; }
+    Self same(&self) { return Grid<T, D>.make(); }
+}
+i64 rank<T, const i64 D>(T fill, &Grid<T, D> grid) { return D; }
+i64 run() {
+    let a = Grid<f32, 2>.make();
+    let b = a.same();
+    return rank(0.5, &b) + rank(-1, &Grid<f64, 3>.make());
+}
+"#,
+    )
+    .unwrap();
+    let mut fills: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Function(f) if f.name.name.starts_with("rank__") => {
+                Some(key(&f.parameters[0].param_type))
+            }
+            _ => None,
+        })
+        .collect();
+    fills.sort();
+    assert_eq!(fills, ["f32", "f64"]);
+}

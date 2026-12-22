@@ -455,7 +455,8 @@ impl Engine {
                 let mut actual = vec![];
                 let previous = env.escaped.clone();
                 for a in arguments {
-                    actual.push((self.expression(a, env)?, a.span));
+                    let t = self.expression(a, env)?;
+                    actual.push(Actual::new(a, t));
                 }
                 let ret = self.call(function, &actual, env)?;
                 env.invalidate_aliases();
@@ -475,14 +476,12 @@ impl Engine {
                 let receiver_ty = self.expression(receiver, env)?;
                 let mut actual = vec![];
                 for a in arguments {
-                    actual.push((self.expression(a, env)?, a.span));
+                    let t = self.expression(a, env)?;
+                    actual.push(Actual::new(a, t));
                 }
-                let output = if let Some(t) = receiver_ty
-                    && !self.methods.is_empty()
-                {
-                    self.method(&t, method, &actual, env)?
-                } else {
-                    None
+                let output = match receiver_ty {
+                    Some(t) => self.method(&t, method, &actual, env)?,
+                    None => None,
                 };
                 if let Some(name) = root(receiver)
                     && !env.constants.contains(name)
