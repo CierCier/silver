@@ -10,7 +10,7 @@ use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{TargetData, TargetMachine};
 use inkwell::types::{AnyType, AsTypeRef};
-use inkwell::values::{ArrayValue, AsValueRef, BasicValue, FunctionValue, InstructionValue};
+use inkwell::values::{ArrayValue, AsValueRef, BasicValue, InstructionValue};
 use llvm_sys::error::LLVMErrorRef;
 use llvm_sys::prelude::LLVMValueRef;
 use llvm_sys::transforms::pass_builder::{LLVMRunPasses, LLVMRunPassesOnFunction};
@@ -147,7 +147,10 @@ pub(crate) fn run_module_optimization_passes(
             options.as_mut_ptr(),
         )
     })?;
-    for worker in kernel_workers {
+    for worker in kernel_workers
+        .iter()
+        .filter_map(|name| module.get_function(name))
+    {
         check_passes(unsafe {
             LLVMRunPassesOnFunction(
                 worker.as_value_ref(),
@@ -165,8 +168,9 @@ pub(crate) fn run_module_optimization_passes(
 /// module skips them to keep builds fast.
 const KERNEL_WORKER_PASSES: &std::ffi::CStr = c"loop-mssa(loop-rotate,licm),loop(indvars,loop-unroll-full),sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,loop-mssa(licm),instcombine<no-verify-fixpoint>,simplifycfg";
 
-/// Functions that call a kernel body: the workers `kernel_cpu_parallel` runs.
-fn kernel_workers<'ctx>(module: &Module<'ctx>) -> Vec<FunctionValue<'ctx>> {
+/// Names of the functions that call a kernel body: the workers
+/// `kernel_cpu_parallel` runs. Names, because a pass may delete a function.
+fn kernel_workers(module: &Module<'_>) -> Vec<String> {
     let mut workers = Vec::new();
     for body in module.get_functions() {
         if !body.get_name().to_bytes().starts_with(b"__kernel_body_") {
@@ -178,10 +182,11 @@ fn kernel_workers<'ctx>(module: &Module<'ctx>) -> Vec<FunctionValue<'ctx>> {
             let caller = InstructionValue::try_from(call.get_user())
                 .ok()
                 .and_then(|call| call.get_parent()?.get_parent());
-            if let Some(caller) = caller
-                && !workers.contains(&caller)
-            {
-                workers.push(caller);
+            let Some(caller) = caller else { continue };
+            let name = caller.get_name().to_string_lossy().into_owned();
+            // The GPU entry calls the body too, but never runs on the host.
+            if !name.starts_with("__kernel_entry_") && !workers.contains(&name) {
+                workers.push(name);
             }
         }
     }
