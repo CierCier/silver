@@ -2483,6 +2483,35 @@ fn kernels_compile_for_wasi_without_threads() {
     );
 }
 
+/// Stage1 rejects arms of different types, so this is not a stdlib test.
+#[test]
+fn ternary_arms_convert_to_the_checked_type() {
+    let project = KernelProject::new("ternary-arms");
+    let source = r#"
+f64 real(bool first, f64 a, f32 b) { return first ? a : b; }
+i64 signed(bool first, i32 a, i64 b) { return first ? a : b; }
+i64 unsigned(bool first, i64 a, u32 b) { return first ? a : b; }
+
+i32 main() {
+    f32 half = 0.5;
+    if (real(true, 16777217.0, half) != 16777217.0) { return 1; }
+    if (real(false, 1.0, half) != 0.5) { return 2; }
+    if (signed(false, 1, 8589934592) != 8589934592) { return 3; }
+    if (signed(true, -1, 0) != -1) { return 4; }
+    if (unsigned(false, 1, 4294967295) != 4294967295) { return 5; }
+    f32 literal = true ? half : 0.25;
+    return literal == 0.5 ? 0 : 6;
+}
+"#;
+    let run = project.build_and_run(source, &[], &[]);
+    assert!(
+        run.status.success(),
+        "status={:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
 /// Each helper changes its caller's `k` or output shape through a borrow that
 /// the call does not show.
 #[test]
