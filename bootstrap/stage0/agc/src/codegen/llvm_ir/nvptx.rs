@@ -170,8 +170,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
 
-        // Only emit 64-bit NVPTX when the host pointer width is 64 bits so
-        // `Input`/`Output` view structs and argument packs match ABI layout.
+        // NVPTX is 64-bit, so a host of another pointer width lays out the
+        // view structs and argument packs differently and gets no device code.
+        // Its kernels still pass every device check.
         let host_td = TargetData::create(
             self.module
                 .get_data_layout()
@@ -179,13 +180,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .to_str()
                 .unwrap_or(""),
         );
-        if host_td.get_pointer_byte_size(None) != 8 {
-            self.finalize_ptx_placeholder(b"");
-            return Ok(());
-        }
-
-        let ptx_bytes = self.build_nvptx_ptx(&kernel_metas, &host_td)?;
-        self.finalize_ptx_placeholder(&ptx_bytes);
+        let shares_layout = host_td.get_pointer_byte_size(None) == 8;
+        let ptx_bytes =
+            self.build_nvptx_ptx(&kernel_metas, shares_layout.then_some(&host_td))?;
+        self.finalize_ptx_placeholder(if shares_layout { &ptx_bytes } else { b"" });
         Ok(())
     }
 
@@ -214,10 +212,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// `host_td` is the host layout that the device must match, `None` when the
+    /// PTX is built only for its checks.
     fn build_nvptx_ptx(
         &self,
         entries: &[super::KernelEntryMeta<'ctx>],
-        host_td: &TargetData,
+        host_td: Option<&TargetData>,
     ) -> CodegenResult<Vec<u8>> {
         Target::initialize_all(&InitializationConfig::default());
         let nv_triple = TargetTriple::create(NVPTX_TRIPLE);
@@ -291,24 +291,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ))
             })?;
 
-            verify_type_layout_compat(
-                host_st.as_type_ref(),
-                host_td,
-                nv_st.as_type_ref(),
-                &nv_td,
-                struct_name,
-            )?;
-
-            // Verify every tensor element type `T` separately because LLVM
-            // opaque pointers hide `T` inside `Input<T, D>` / `Output<T, D>`.
-            for (elem_label, elem_ll_ty) in &meta.elem_types {
+            if let Some(host_td) = host_td {
                 verify_type_layout_compat(
-                    elem_ll_ty.as_type_ref(),
+                    host_st.as_type_ref(),
                     host_td,
-                    elem_ll_ty.as_type_ref(),
+                    nv_st.as_type_ref(),
                     &nv_td,
-                    elem_label,
+                    struct_name,
                 )?;
+
+                // Verify every tensor element type `T` separately because LLVM
+                // opaque pointers hide `T` inside `Input<T, D>` / `Output<T, D>`.
+                for (elem_label, elem_ll_ty) in &meta.elem_types {
+                    verify_type_layout_compat(
+                        elem_ll_ty.as_type_ref(),
+                        host_td,
+                        elem_ll_ty.as_type_ref(),
+                        &nv_td,
+                        elem_label,
+                    )?;
+                }
             }
 
             let args_size = unsafe { LLVMABISizeOfType(nv_td.as_mut_ptr(), nv_st.as_type_ref()) };

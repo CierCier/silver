@@ -2467,6 +2467,81 @@ fn kernels_compile_for_wasi_without_threads() {
         "{}",
         String::from_utf8_lossy(&build.stderr)
     );
+
+    // It gets no device code, but its kernels obey the same rules.
+    project.write(
+        "main.ag",
+        "import std.kernel;\ni64 counter = 0;\n\
+         #[kernel]\nvoid count(Kernel<1> k, Output<f32, 1> o) { counter += 1; o[k] = 1.0; }\n\
+         i32 main() { return 0; }\n",
+    );
+    let (build, _) = project.build(&["--target", "wasm32-wasip1", "-c"]);
+    let stderr = String::from_utf8_lossy(&build.stderr);
+    assert!(
+        !build.status.success() && stderr.contains("cannot access mutable global 'counter'"),
+        "{stderr}"
+    );
+}
+
+/// Each helper changes its caller's `k` or output shape through a borrow that
+/// the call does not show.
+#[test]
+fn helpers_cannot_move_an_output_write() {
+    let project = KernelProject::new("owned-writes");
+    let source = r#"
+import std.kernel;
+
+impl Kernel<1> {
+    i64 index(&mut self, i64 to) { self.position[0] = to; return to; }
+}
+void reset(&mut i64 first) { *first = 0; }
+
+#[kernel]
+void by_position(Kernel<1> k, Output<i64, 1> out) {
+    i64 at = k.row();
+    reset(k.position);
+    out[k] = at;
+}
+
+#[kernel]
+void by_overload(Kernel<1> k, Output<i64, 1> out) {
+    i64 at = k.row();
+    k.index(0);
+    out[k] = 1;
+    out[k] += at;
+}
+
+#[kernel]
+void by_shape(Kernel<2> k, Output<i64, 2> out) {
+    i64 at = k.index();
+    reset(out.shape);
+    out[k] = at;
+}
+
+i32 main() {
+    Tensor<i64, 1> a = Tensor<i64, 1>.full({ 300 }, -1);
+    Tensor<i64, 1> b = Tensor<i64, 1>.full({ 300 }, -1);
+    Tensor<i64, 2> c = Tensor<i64, 2>.full({ 20, 20 }, -1);
+    by_position(&Device.cpu(), &mut a);
+    by_overload(&Device.cpu(), &mut b);
+    by_shape(&Device.cpu(), &mut c);
+    for (i64 i = 0; i < 300; i += 1) {
+        if (a[{ i }] != i) { return 1; }
+        if (b[{ i }] != i + 1) { return 2; }
+    }
+    for (i64 i = 0; i < 400; i += 1) {
+        if (c.flat_get(i) != i) { return 3; }
+    }
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &[], &[]);
+    assert!(
+        run.status.success(),
+        "status={:?}\n{}",
+        run.status,
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 #[test]

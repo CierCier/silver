@@ -157,6 +157,7 @@ fn validate_kernel(
     let rank = rank[0].clone();
     let rank_key = type_structural_key(&rank);
     let grid_param = first.name.clone();
+    let first_type = first.param_type.clone();
     if grid_param.name.starts_with("__agk_") {
         return Err(err(
             grid_param.span,
@@ -268,6 +269,7 @@ fn validate_kernel(
         inputs: &input_names,
         outputs: &output_set,
         locals: Vec::new(),
+        owned_writes: false,
     }
     .block(&mut func.body)?;
 
@@ -290,6 +292,31 @@ fn validate_kernel(
             *full_overwrite = unconditional_sets.contains(&p.name.name)
                 && !body_check.output_reads_or_escapes.contains(&p.name.name);
         }
+    }
+
+    // A helper can still change the body's `k` or a view's shape through a
+    // borrow that only type checking sees, so outputs are reached through
+    // copies that the body cannot name.
+    IndexSugar {
+        grid_param: &grid_param.name,
+        inputs: &input_names,
+        outputs: &output_set,
+        locals: Vec::new(),
+        owned_writes: true,
+    }
+    .block(&mut func.body)?;
+    let outputs = params
+        .iter()
+        .filter(|p| matches!(p.kind, KernelParamKind::Output { .. }))
+        .map(|p| (&p.name.name, &p.orig_type));
+    let copies: Vec<Statement> = std::iter::once((&grid_param.name, &first_type))
+        .chain(outputs)
+        .map(|(name, ty)| {
+            let_stmt(&owned_name(name), ty.clone(), Some(id_expr(name, span)), span)
+        })
+        .collect();
+    if copies.len() > 1 {
+        func.body.statements.splice(0..0, copies);
     }
 
     attrs.retain(|a| a.name.name != "kernel");
@@ -401,6 +428,14 @@ struct IndexSugar<'a> {
     /// Local bindings in scope, innermost last. An index on a shadowed view
     /// name stays as written.
     locals: Vec<String>,
+    /// Second pass, after `BodyCheck`: point every `out.set(k, ..)` and
+    /// `out.get(k)` at the copies made on entry to the body.
+    owned_writes: bool,
+}
+
+/// The copy of `Kernel` or `Output` parameter `name` that writes go through.
+fn owned_name(name: &str) -> String {
+    format!("__agk_own_{name}")
 }
 
 impl IndexSugar<'_> {
@@ -642,11 +677,22 @@ impl IndexSugar<'_> {
             }
             ExpressionKind::MethodCall {
                 receiver,
+                method,
                 arguments,
-                ..
             } => {
                 self.place(receiver)?;
-                self.exprs(arguments)
+                self.exprs(arguments.iter_mut())?;
+                if self.owned_writes
+                    && matches!(method.name.as_str(), "set" | "get")
+                    && let ExpressionKind::Identifier(view) = receiver.kind.as_mut()
+                    && self.outputs.contains(&view.name)
+                    && let Some(ExpressionKind::Identifier(k)) =
+                        arguments.first_mut().map(|a| a.kind.as_mut())
+                {
+                    view.name = owned_name(&view.name);
+                    k.name = owned_name(&k.name);
+                }
+                Ok(())
             }
             ExpressionKind::If {
                 condition,
