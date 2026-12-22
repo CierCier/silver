@@ -602,3 +602,21 @@ i64 run() {
     fills.sort();
     assert_eq!(fills, ["f32", "f64", "i64"]);
 }
+
+/// The type of `f.pass(2)` depends on the call, so it must not bind `T`.
+#[test]
+fn a_call_ignores_an_argument_typed_by_its_callee() {
+    lower_source(
+        r#"
+struct Grid<T, const i64 D> { T* data; }
+struct Relay { i64 v; }
+impl Relay { T pass<T>(&self, T value) { return value; } }
+T echo<T>(T value) { return value; }
+i64 rank<T, const i64 D>(T _a, T _b, &Grid<T, D> _grid) { return D; }
+i64 run(&Relay f, &Grid<i64, 2> grid) {
+    return rank((i64)1, f.pass((i64)2), grid) + rank((i64)1, echo((i64)2), grid);
+}
+"#,
+    )
+    .unwrap();
+}

@@ -482,7 +482,7 @@ impl Engine {
                                 ))
                             });
                     }
-                    self.declare_return(f.name.name.clone(), f.return_type.clone());
+                    self.declare_return(f.name.name.clone(), &f.generics, &f.return_type);
                     self.pure
                         .entry(f.name.name.clone())
                         .and_modify(|v| *v = None)
@@ -501,7 +501,7 @@ impl Engine {
                     for member in &d.items {
                         if let ImplItemKind::Function(f) = member {
                             let name = format!("{}::{}", resolve::owner(&d.self_type), f.name.name);
-                            self.declare_return(name, f.return_type.clone());
+                            self.declare_return(name, &f.generics, &f.return_type);
                         }
                     }
                 }
@@ -510,7 +510,14 @@ impl Engine {
         }
     }
 
-    fn declare_return(&mut self, name: String, declared: Option<Type>) {
+    /// Records what ordinary function `name` returns, or `None` when that
+    /// depends on its own type parameters, which only a call binds.
+    fn declare_return(&mut self, name: String, generics: &Option<Generics>, declared: &Option<Type>) {
+        let own = Env {
+            open: params(generics).iter().map(|p| resolve::parameter(p).to_string()).collect(),
+            ..Env::default()
+        };
+        let declared = declared.clone().filter(|t| !resolve::names_open(t, &own));
         self.returns.entry(name).or_default().push(declared);
     }
 
@@ -526,7 +533,7 @@ impl Engine {
                     K::Function(f) => Some(*f.return_type),
                     _ => None,
                 });
-                self.declare_return(export.name.clone(), declared);
+                self.declare_return(export.name.clone(), &None, &declared);
             }
             ExportKind::Struct => {
                 let span = Span::default();

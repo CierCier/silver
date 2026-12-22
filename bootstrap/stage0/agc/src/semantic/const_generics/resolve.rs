@@ -11,7 +11,7 @@ pub(super) fn owner(t: &Type) -> String {
 }
 
 /// Whether `t` names a type parameter that stage0 has not bound yet.
-fn names_open(t: &Type, env: &Env) -> bool {
+pub(super) fn names_open(t: &Type, env: &Env) -> bool {
     match t.kind.as_ref() {
         // A local of the same name shadows the outer parameter, as in `T[N]`.
         K::Named(n) if n.path.len() == 1 && n.generics.is_none() => {
@@ -35,7 +35,7 @@ fn names_open(t: &Type, env: &Env) -> bool {
     }
 }
 
-fn parameter(p: &G) -> &str {
+pub(super) fn parameter(p: &G) -> &str {
     match p {
         G::Type(t) => &t.name.name,
         G::Const { name, .. } => &name.name,
