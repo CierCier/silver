@@ -1051,6 +1051,13 @@ i32 main() {
         empty_mod.buffer_count = 0;
         Result<i64, KernelError> r_nod = gpu.run(&empty_mod);
         if (!r_nod.is_err() || attr_err_tag(r_nod.unwrap_err()) != 3) { return 42; }
+        empty_mod.module = (str)0;
+        Result<i64, KernelError> r_null = gpu.run(&empty_mod);
+        if (!r_null.is_err() || attr_err_tag(r_null.unwrap_err()) != 3) { return 96; }
+        empty_mod.module = "ptx";
+        empty_mod.entry = (str)0;
+        Result<i64, KernelError> r_entry = gpu.run(&empty_mod);
+        if (!r_entry.is_err() || attr_err_tag(r_entry.unwrap_err()) != 7) { return 97; }
 
         // Seed two tensors directly on the mock GPU so both are DeviceDirty.
         Tensor<f32, 1> dirty_full = Tensor<f32, 1>.new({ 4 });

@@ -1390,10 +1390,10 @@ impl Device {
         if (job.count == 0) {
             return Result<i64, KernelError>.Ok((i64)0);
         }
-        if (job.module[0] == (u8)0) {
+        if (job.module == (str)0 || job.module[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.NoDeviceCode);
         }
-        if (job.entry[0] == (u8)0) {
+        if (job.entry == (str)0 || job.entry[0] == (u8)0) {
             return Result<i64, KernelError>.Err(KernelError.Device("empty kernel entry name"));
         }
         // Pass 1: prepare every input and non-full-overwrite output first so
