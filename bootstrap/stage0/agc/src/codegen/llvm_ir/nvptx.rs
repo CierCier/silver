@@ -260,6 +260,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Clear module-level host inline assembly and host root metadata globals.
         nv_mod.set_inline_assembly("");
         delete_host_root_globals(&nv_mod);
+        // `#[inline(always)]` serves the host pipeline. Here it would inline
+        // the view accessors before they are simplified, which leaves their
+        // bounds checks inside the kernel's loops; `default<O2>` does better.
+        let always_inline = Attribute::get_named_enum_kind_id("alwaysinline");
+        for function in nv_mod.get_functions() {
+            function.remove_enum_attribute(AttributeLoc::Function, always_inline);
+        }
 
         // 1. Validate ABI layout compatibility (host vs NVPTX) and wrap each
         //    kernel entry as a `ptx_kernel` (CC 71) with a `byval` parameter

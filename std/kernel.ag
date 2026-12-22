@@ -113,12 +113,14 @@ impl<const i64 D> Kernel<D> {
     }
 
     /// Number of elements in the grid.
+    #[inline(always)]
     i64 count(&self) {
         return kernel_shape_count(self.shape);
     }
 
     /// The invocation at row-major `index` of the same grid. Aborts when
     /// `index` is outside `[0, count)`.
+    #[inline(always)]
     Kernel<D> at(&self, i64 index) {
         if (index < 0 || index >= self.count()) {
             abort();
@@ -133,7 +135,21 @@ impl<const i64 D> Kernel<D> {
         return k;
     }
 
+    /// Steps to the next element in row-major order. Stepping past the last
+    /// element leaves the grid.
+    #[inline(always)]
+    void advance(&mut self) {
+        i64 d = D - 1;
+        self.position[d] += 1;
+        while (d > 0 && self.position[d] == self.shape[d]) {
+            self.position[d] = 0;
+            d -= 1;
+            self.position[d] += 1;
+        }
+    }
+
     /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
     i64 axis(&self, i64 d) {
         if (d < 0 || d >= D) {
             abort();
@@ -142,38 +158,46 @@ impl<const i64 D> Kernel<D> {
     }
 
     /// Coordinate along axis 0.
+    #[inline(always)]
     i64 row(&self) {
         return self.axis(0);
     }
 
     /// Coordinate along axis 1. Requires at least two axes.
+    #[inline(always)]
     i64 col(&self) {
         return self.axis(1);
     }
 
     /// Coordinate along axis 2. Requires at least three axes.
+    #[inline(always)]
     i64 depth(&self) {
         return self.axis(2);
     }
 
     /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
     f32 axis_f32(&self, i64 d) {
         return (f32)self.axis(d);
     }
 
+    #[inline(always)]
     f32 row_f32(&self) {
         return self.axis_f32(0);
     }
 
+    #[inline(always)]
     f32 col_f32(&self) {
         return self.axis_f32(1);
     }
 
+    #[inline(always)]
     f32 depth_f32(&self) {
         return self.axis_f32(2);
     }
 
     /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    #[inline(always)]
     f32 norm_f32(&self, i64 d) {
         if (d < 0 || d >= D || self.shape[d] <= 0) {
             abort();
@@ -182,33 +206,40 @@ impl<const i64 D> Kernel<D> {
     }
 
     /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    #[inline(always)]
     f32 u(&self) {
         return self.norm_f32(D > 1 ? 1 : 0);
     }
 
     /// Normalized vertical coordinate.
+    #[inline(always)]
     f32 v(&self) {
         return self.norm_f32(0);
     }
 
     /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
     f64 axis_f64(&self, i64 d) {
         return (f64)self.axis(d);
     }
 
+    #[inline(always)]
     f64 row_f64(&self) {
         return self.axis_f64(0);
     }
 
+    #[inline(always)]
     f64 col_f64(&self) {
         return self.axis_f64(1);
     }
 
+    #[inline(always)]
     f64 depth_f64(&self) {
         return self.axis_f64(2);
     }
 
     /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    #[inline(always)]
     f64 norm_f64(&self, i64 d) {
         if (d < 0 || d >= D || self.shape[d] <= 0) {
             abort();
@@ -217,16 +248,19 @@ impl<const i64 D> Kernel<D> {
     }
 
     /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    #[inline(always)]
     f64 u_f64(&self) {
         return self.norm_f64(D > 1 ? 1 : 0);
     }
 
     /// Normalized vertical coordinate.
+    #[inline(always)]
     f64 v_f64(&self) {
         return self.norm_f64(0);
     }
 
     /// Row-major index of `position` in the grid. Aborts outside the grid.
+    #[inline(always)]
     i64 index(&self) {
         return kernel_offset(self.shape, self.position);
     }
@@ -241,6 +275,7 @@ struct Input<T{Copy}, const i64 D> {
 
 impl<T{Copy}, const i64 D> Input<T, D> {
     /// Size of an axis. Aborts outside `[0, D)`.
+    #[inline(always)]
     i64 dim(&self, i64 axis) {
         if (axis < 0 || axis >= D) {
             abort();
@@ -249,27 +284,32 @@ impl<T{Copy}, const i64 D> Input<T, D> {
     }
 
     /// Number of axes.
+    #[inline(always)]
     i64 ndim(&self) {
         return D;
     }
 
     /// Number of elements.
+    #[inline(always)]
     i64 len(&self) {
         return kernel_shape_count(self.shape);
     }
 
     /// Whether `position` lies inside the shape.
+    #[inline(always)]
     bool contains(&self, i64[D] position) {
         return kernel_in_bounds(self.shape, position);
     }
 
     /// The element at `position`. Outside the shape it aborts on the CPU and
     /// fails the launch on a GPU.
+    #[inline(always)]
     T get(&self, i64[D] position) {
         return self.data[kernel_offset(self.shape, position)];
     }
 
     /// The element at the invocation's position in this input.
+    #[inline(always)]
     T at(&self, Kernel<D> k) {
         return self.data[kernel_offset(self.shape, k.position)];
     }
@@ -285,6 +325,7 @@ struct Output<T{Copy}, const i64 D> {
 
 impl<T{Copy}, const i64 D> Output<T, D> {
     /// Size of an axis. Aborts outside `[0, D)`.
+    #[inline(always)]
     i64 dim(&self, i64 axis) {
         if (axis < 0 || axis >= D) {
             abort();
@@ -293,23 +334,27 @@ impl<T{Copy}, const i64 D> Output<T, D> {
     }
 
     /// Number of axes.
+    #[inline(always)]
     i64 ndim(&self) {
         return D;
     }
 
     /// Number of elements.
+    #[inline(always)]
     i64 len(&self) {
         return kernel_shape_count(self.shape);
     }
 
     /// Stores the element that `k` owns. Aborts if `k.position` lies outside
     /// this view's shape.
+    #[inline(always)]
     void set(&mut self, Kernel<D> k, T value) {
         self.data[kernel_offset(self.shape, k.position)] = value;
     }
 
     /// The current value of the element that `k` owns. Aborts if `k.position`
     /// lies outside this view's shape.
+    #[inline(always)]
     T get(&self, Kernel<D> k) {
         return self.data[kernel_offset(self.shape, k.position)];
     }
@@ -1071,6 +1116,7 @@ Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
 }
 
 /// Whether `position` lies inside `shape` on every axis.
+#[inline(always)]
 bool kernel_in_bounds<const i64 D>(i64[D] shape, i64[D] position) {
     for (i64 d = 0; d < D; d += 1) {
         if (position[d] < 0 || position[d] >= shape[d]) {
@@ -1082,6 +1128,7 @@ bool kernel_in_bounds<const i64 D>(i64[D] shape, i64[D] position) {
 
 /// Number of elements in `shape`. Aborts when an axis is negative or the
 /// product overflows `i64`.
+#[inline(always)]
 i64 kernel_shape_count<const i64 D>(i64[D] shape) {
     i64 n = 1;
     for (i64 d = 0; d < D; d += 1) {
@@ -1113,6 +1160,7 @@ void kernel_out_of_bounds(i64* position, i64* shape, i64 rank) {
 }
 
 /// Row-major offset of `position` in `shape`. Aborts outside the shape.
+#[inline(always)]
 i64 kernel_offset<const i64 D>(i64[D] shape, i64[D] position) {
     i64 offset = 0;
     for (i64 d = 0; d < D; d += 1) {

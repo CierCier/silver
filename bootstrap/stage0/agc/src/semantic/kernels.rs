@@ -1822,8 +1822,21 @@ fn lower_returned_element(spec: &mut KernelSpec, elem: Type) -> Item {
         }),
         span: syn_span(base),
         visibility: spec.visibility.clone(),
-        attributes: spec.attributes.clone(),
+        attributes: inlined(&spec.attributes),
     }
+}
+
+/// `attributes` plus `#[inline(always)]`: a kernel body runs once per element,
+/// so a call there would dominate small kernels.
+fn inlined(attributes: &[Attribute]) -> Vec<Attribute> {
+    let span = Span::default();
+    let mut all = attributes.to_vec();
+    all.push(Attribute {
+        name: ident("inline", span),
+        args: vec![AttributeArg::Identifier(ident("always", span))],
+        span,
+    });
+    all
 }
 
 /// Host parameters of a dispatcher and the arguments that forward them.
@@ -2049,7 +2062,7 @@ fn emit_kernel_items(
         }),
         span: syn_span(base),
         visibility: spec.visibility.clone(),
-        attributes: spec.attributes.clone(),
+        attributes: inlined(&spec.attributes),
     };
 
     let param_field_name = |idx: usize, kind: &KernelParamKind| -> String {
@@ -2428,14 +2441,11 @@ fn emit_kernel_items(
         }
     }
 
-    // Non-capturing worker lambda for `kernel_cpu_parallel`.
+    // Non-capturing worker lambda for `kernel_cpu_parallel`. It locates its
+    // first element once and steps from there, which avoids a division per axis
+    // for every element.
     let mut loop_body_args = Vec::with_capacity(spec.params.len() + 1);
-    loop_body_args.push(method_call(
-        field_access(id_expr("__agk_a", base), "__agk_grid", base),
-        "at",
-        vec![id_expr("__agk_i", base)],
-        base,
-    ));
+    loop_body_args.push(id_expr("__agk_k", base));
     for (idx, p) in spec.params.iter().enumerate() {
         let fname = param_field_name(idx, &p.kind);
         loop_body_args.push(field_access(id_expr("__agk_a", base), &fname, base));
@@ -2470,18 +2480,16 @@ fn emit_kernel_items(
                     },
                     syn_span(base),
                 )),
-                body: Block {
-                    statements: vec![Statement {
-                        kind: StatementKind::Expression(fn_call(
-                            &body_name,
-                            g_args.clone(),
-                            loop_body_args,
+                body: block(
+                    vec![
+                        expr_stmt(fn_call(&body_name, g_args.clone(), loop_body_args, base), base),
+                        expr_stmt(
+                            method_call(id_expr("__agk_k", base), "advance", vec![], base),
                             base,
-                        )),
-                        span: syn_span(base),
-                    }],
-                    span: syn_span(base),
-                },
+                        ),
+                    ],
+                    base,
+                ),
             },
             syn_span(base),
         )),
@@ -2517,6 +2525,17 @@ fn emit_kernel_items(
                         Some(cast_expr(
                             id_expr("__agk_raw", base),
                             ptr_type(args_ty(), syn_span(base)),
+                            base,
+                        )),
+                        base,
+                    ),
+                    let_stmt(
+                        "__agk_k",
+                        kernel_ty(),
+                        Some(method_call(
+                            field_access(id_expr("__agk_a", base), "__agk_grid", base),
+                            "at",
+                            vec![id_expr("__agk_start", base)],
                             base,
                         )),
                         base,

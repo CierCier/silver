@@ -10,9 +10,10 @@ use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{TargetData, TargetMachine};
 use inkwell::types::{AnyType, AsTypeRef};
-use inkwell::values::{ArrayValue, AsValueRef, BasicValue};
+use inkwell::values::{ArrayValue, AsValueRef, BasicValue, FunctionValue, InstructionValue};
+use llvm_sys::error::LLVMErrorRef;
 use llvm_sys::prelude::LLVMValueRef;
-use llvm_sys::transforms::pass_builder::LLVMRunPasses;
+use llvm_sys::transforms::pass_builder::{LLVMRunPasses, LLVMRunPassesOnFunction};
 
 use crate::attributes::{function_has_no_sanitize, function_link_module, function_link_name};
 use crate::codegen::bt_tables::{
@@ -130,31 +131,76 @@ pub(crate) fn run_module_optimization_passes(
     let pipeline = CString::new(pipeline_str)
         .expect("pipeline CString should not contain null bytes");
 
+    // Found before the passes run, because inlining removes the calls.
+    let kernel_workers = if sanitize_address {
+        Vec::new()
+    } else {
+        kernel_workers(module)
+    };
+
     let options = PassBuilderOptions::create();
-    unsafe {
-        let err = LLVMRunPasses(
+    check_passes(unsafe {
+        LLVMRunPasses(
             module.as_mut_ptr(),
             pipeline.as_ptr(),
             machine.as_mut_ptr(),
             options.as_mut_ptr(),
-        );
-        if !err.is_null() {
-            let detail = {
-                let msg = llvm_sys::error::LLVMGetErrorMessage(err);
-                let text = if msg.is_null() {
-                    "<no detail>".to_string()
-                } else {
-                    std::ffi::CStr::from_ptr(msg).to_string_lossy().into_owned()
-                };
-                llvm_sys::error::LLVMDisposeErrorMessage(msg);
-                text
-            };
-            return Err(CodegenError::new(format!(
-                "LLVM optimization pipeline returned an error: {detail}"
-            )));
-        }
+        )
+    })?;
+    for worker in kernel_workers {
+        check_passes(unsafe {
+            LLVMRunPassesOnFunction(
+                worker.as_value_ref(),
+                KERNEL_WORKER_PASSES.as_ptr(),
+                machine.as_mut_ptr(),
+                options.as_mut_ptr(),
+            )
+        })?;
     }
     Ok(())
+}
+
+/// Loop passes for the CPU loop around an inlined kernel body. They unroll the
+/// per-axis loops and keep the grid position in registers. The rest of the
+/// module skips them to keep builds fast.
+const KERNEL_WORKER_PASSES: &std::ffi::CStr = c"loop-mssa(loop-rotate,licm),loop(indvars,loop-unroll-full),sroa,instcombine<no-verify-fixpoint>,gvn,simplifycfg,loop-mssa(licm),instcombine<no-verify-fixpoint>,simplifycfg";
+
+/// Functions that call a kernel body: the workers `kernel_cpu_parallel` runs.
+fn kernel_workers<'ctx>(module: &Module<'ctx>) -> Vec<FunctionValue<'ctx>> {
+    let mut workers = Vec::new();
+    for body in module.get_functions() {
+        if !body.get_name().to_bytes().starts_with(b"__kernel_body_") {
+            continue;
+        }
+        let mut next = body.as_global_value().get_first_use();
+        while let Some(call) = next {
+            next = call.get_next_use();
+            let caller = InstructionValue::try_from(call.get_user())
+                .ok()
+                .and_then(|call| call.get_parent()?.get_parent());
+            if let Some(caller) = caller
+                && !workers.contains(&caller)
+            {
+                workers.push(caller);
+            }
+        }
+    }
+    workers
+}
+
+fn check_passes(err: LLVMErrorRef) -> CodegenResult<()> {
+    if err.is_null() {
+        return Ok(());
+    }
+    let detail = unsafe {
+        let msg = llvm_sys::error::LLVMGetErrorMessage(err);
+        let text = std::ffi::CStr::from_ptr(msg).to_string_lossy().into_owned();
+        llvm_sys::error::LLVMDisposeErrorMessage(msg);
+        text
+    };
+    Err(CodegenError::new(format!(
+        "LLVM optimization pipeline returned an error: {detail}"
+    )))
 }
 
 impl<'ctx> LlvmIrGenerator<'ctx> {

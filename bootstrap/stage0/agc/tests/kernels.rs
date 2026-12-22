@@ -2344,3 +2344,71 @@ i32 main() {
     );
     assert!(!stderr.contains("__const_"), "{stderr}");
 }
+
+#[test]
+fn cpu_workers_step_through_the_whole_grid() {
+    let project = KernelProject::new("grid-walk");
+    let source = r#"
+import std.args;
+import std.kernel;
+
+#[kernel]
+void place<const i64 D>(Kernel<D> k, Output<i64, D> out) {
+    i64 code = 0;
+    for (i64 d = 0; d < D; d += 1) { code = code * 1000 + k.axis(d); }
+    out[k] = code * 1000 + k.index();
+}
+
+#[kernel]
+f32 shifted(Kernel<1> k, Input<f32, 1> x) { return x[{ k.row() + 1 }]; }
+
+bool walks<const i64 D>(&Device dev, i64[D] shape) {
+    Kernel<D> grid = Kernel<D>.grid(shape);
+    Tensor<i64, D> got = Tensor<i64, D>.zeros(shape);
+    place(dev, &mut got);
+    for (i64 i = 0; i < grid.count(); i += 1) {
+        Kernel<D> k = grid.at(i);
+        i64 code = 0;
+        for (i64 d = 0; d < D; d += 1) { code = code * 1000 + k.position[d]; }
+        if (k.index() != i || got[k.position] != code * 1000 + i) { return false; }
+    }
+    return true;
+}
+
+i32 main() {
+    if (args().len() > 1) {
+        Tensor<f32, 1> x = Tensor<f32, 1>.zeros({ 8 });
+        Tensor<f32, 1> _y = shifted(Device.cpu_serial(), &x);
+        return 0;
+    }
+    // With 5 workers some chunks start in the middle of a row.
+    i64[3] threads = { 1, 5, 64 };
+    for (i64 t = 0; t < 3; t += 1) {
+        Device dev = Device.cpu_threads(threads[t]);
+        if (!walks<1>(&dev, { 13 })) { return 1; }
+        if (!walks<2>(&dev, { 7, 3 })) { return 2; }
+        if (!walks<2>(&dev, { 6, 1 })) { return 3; }
+        if (!walks<3>(&dev, { 3, 5, 7 })) { return 4; }
+        if (!walks<4>(&dev, { 1, 9, 1, 2 })) { return 5; }
+        if (!walks<3>(&dev, { 4, 0, 2 })) { return 6; }
+    }
+    return 0;
+}
+"#;
+    for level in ["-O0", "-O1", "-O2", "-O3"] {
+        let run = project.build_and_run(source, &[level], &[]);
+        assert!(
+            run.status.success(),
+            "{level}: status={:?}\n{}",
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        );
+        let bad = Command::new(project.root.join("app")).arg("bad").output().unwrap();
+        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert!(!bad.status.success(), "{level}: read past the end succeeded");
+        assert!(
+            stderr.contains("index { 8 } is out of bounds for shape { 8 }"),
+            "{level}: {stderr}"
+        );
+    }
+}
