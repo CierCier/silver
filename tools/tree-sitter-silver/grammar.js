@@ -364,8 +364,10 @@ module.exports = grammar({
       $._type, $.lifetime, $.associated_type_binding, $._const_argument,
     )), '>'),
 
-    // A literal for a `const` parameter. A named value parses as a type.
+    // Parentheses keep comparisons inside a const expression separate
+    // from the closing generic delimiter. A named value parses as a type.
     _const_argument: $ => choice(
+      $.parenthesized,
       seq(optional('-'), $.number_literal),
       $.boolean_literal,
       $.char_literal,
