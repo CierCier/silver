@@ -2,6 +2,8 @@
 """Exercise the native Silver LSP through its framed stdio protocol."""
 
 import argparse
+import concurrent.futures
+import io
 import json
 import os
 from pathlib import Path
@@ -6075,11 +6077,61 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(response.get("error", {}).get("code"), -32603, f"expected launch error, got: {response}")
 
 
+def scenarios(suite):
+    for test in suite:
+        yield from scenarios(test) if isinstance(test, unittest.TestSuite) else [test]
+
+
+def configure(server, stdlib_root):
+    NativeLsp.binary = server
+    NativeLsp.stdlib_root = stdlib_root
+
+
+def run_scenario(test):
+    stream = io.StringIO()
+    result = unittest.TextTestRunner(stream=stream, verbosity=0).run(test)
+    return test.id().rsplit(".", 1)[-1], result.wasSuccessful(), bool(result.skipped), stream.getvalue()
+
+
+class ParallelRunner:
+    """A unittest runner that gives each selected scenario to a worker process."""
+    jobs = 1
+
+    def __init__(self, verbosity=1, **_):
+        self.verbosity = verbosity
+        self.failures = self.testsRun = 0
+        self.skipped = []
+
+    def wasSuccessful(self):
+        return not self.failures
+
+    def run(self, suite):
+        tests = list(scenarios(suite))
+        self.testsRun = len(tests)
+        started = time.monotonic()
+        with concurrent.futures.ProcessPoolExecutor(
+                self.jobs, initializer=configure, initargs=(NativeLsp.binary, NativeLsp.stdlib_root)) as pool:
+            for future in concurrent.futures.as_completed([pool.submit(run_scenario, test) for test in tests]):
+                name, ok, skip, output = future.result()
+                self.failures += not ok
+                if skip:
+                    self.skipped.append(name)
+                if not ok:
+                    print(output, end="", flush=True)
+                if self.verbosity > 1:
+                    print(f"{name} ... {'skipped' if skip else 'ok' if ok else 'FAIL'}", flush=True)
+        print(f"Ran {len(tests)} scenarios in {time.monotonic() - started:.1f}s: "
+              f"{self.failures} failed, {len(self.skipped)} skipped")
+        return self
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, epilog=(
         "Extra arguments are forwarded to unittest: `-k <substring>` runs only matching "
         "scenarios, `-v` prints each scenario as it runs. `--list` prints every scenario "
         "name and exits without starting a server."))
+    parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count(),
+                        help="Scenarios to run at the same time (default: CPU count)")
     parser.add_argument("--server", type=Path, help="Path to the aglsp binary under test")
     parser.add_argument("--stdlib-root", type=Path, help="Also check discovery of an installed stdlib without SILVER_SYSROOT")
     parser.add_argument("--list", action="store_true", help="List protocol scenarios and exit")
@@ -6092,10 +6144,12 @@ if __name__ == "__main__":
         raise SystemExit(0)
     if args.server is None:
         parser.error("--server is required unless --list is given")
-    NativeLsp.binary = args.server.resolve(strict=True)
-    if args.stdlib_root is not None:
-        NativeLsp.stdlib_root = args.stdlib_root.resolve(strict=True)
+    if args.jobs < 1:
+        parser.error("--jobs must be at least 1")
+    configure(args.server.resolve(strict=True),
+              None if args.stdlib_root is None else args.stdlib_root.resolve(strict=True))
     # Servers persist diagnostics; keep this run's entries out of the user's cache.
     cache = tempfile.TemporaryDirectory(prefix="silver-lsp-cache-")
     os.environ["SILVER_CACHE_DIR"] = cache.name
-    unittest.main(argv=[__file__, *rest])
+    ParallelRunner.jobs = args.jobs
+    unittest.main(argv=[__file__, *rest], testRunner=ParallelRunner)
