@@ -5,7 +5,7 @@
 //! validates host-vs-NVPTX ABI layout compatibility, wraps every lowered
 //! `__kernel_entry_*` function as a `ptx_kernel` (CC 71) with a `byval`
 //! argument pack and overflow-safe unsigned `i64` grid-stride loop, lowers
-//! std abort paths to `llvm.trap`, maps supported pure `libm` calls to LLVM intrinsics,
+//! std abort paths to `llvm.trap`, maps pure `libm` calls to intrinsics or device functions,
 //! rejects host-only operations/globals, runs LLVM `globaldce` + `default<O2>`,
 //! and patches `@kernel_module()`'s placeholder global with the emitted PTX.
 
@@ -40,6 +40,9 @@ use rustc_hash::FxHashSet as HashSet;
 
 use super::LlvmIrGenerator;
 use crate::codegen::{CodegenError, CodegenResult};
+
+#[path = "nvptx_math.rs"]
+mod math;
 
 /// LLVM calling convention ID for `ptx_kernel` (`.visible .entry`).
 const PTX_KERNEL_CC: u32 = 71;
@@ -81,6 +84,8 @@ const LIBM_TO_INTRINSIC: &[(&str, &str, LibmKind)] = &[
     ("truncf", "llvm.trunc.f32", LibmKind::F32Unary),
     ("round", "llvm.round.f64", LibmKind::F64Unary),
     ("roundf", "llvm.round.f32", LibmKind::F32Unary),
+    ("rint", "llvm.rint.f64", LibmKind::F64Unary),
+    ("rintf", "llvm.rint.f32", LibmKind::F32Unary),
     ("fma", "llvm.fma.f64", LibmKind::F64Ternary),
     ("fmaf", "llvm.fma.f32", LibmKind::F32Ternary),
     ("fmin", "llvm.minnum.f64", LibmKind::F64Binary),
@@ -330,7 +335,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         // 2. Replace std functions that never return with `@llvm.trap()` +
-        //    `unreachable`, and map supported pure `libm` calls to intrinsics.
+        //    `unreachable` so `globaldce` drops host abort/logging paths.
         for trap in DEVICE_TRAPS {
             let is_std_def = self
                 .fn_source_info
@@ -338,7 +343,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .is_some_and(|info| info.trap_source == Some(trap.source));
             rewrite_to_trap(&nv_ctx, &nv_mod, trap, is_std_def)?;
         }
-        rewrite_libm_calls(&nv_ctx, &nv_mod);
 
         // 3. Internalize every non-wrapper function and every global so LLVM's
         //    `globaldce` cleanly strips all host-only code, globals, and cycles.
@@ -346,8 +350,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         nv_mod.set_triple(&nv_triple);
         nv_mod.set_data_layout(&nv_td.get_data_layout());
 
-        // Run `globaldce` first to discard all unreachable host code/globals.
+        // Run `globaldce` first to discard all unreachable host code/globals
+        // before emitting device math bodies for the surviving `libm` calls.
         run_nvptx_passes(nv_mod_ref, &nv_machine, "globaldce")?;
+
+        rewrite_libm_calls(&nv_ctx, &nv_mod)?;
 
         // 4. Validate the surviving reachable device graph strictly before
         //    running optimization passes.
@@ -762,8 +769,8 @@ fn expected_libm_fn_type<'nv>(
 }
 
 /// Maps supported pure `libm` external declarations (exact non-variadic
-/// signatures only) to their canonical LLVM intrinsic declarations.
-fn rewrite_libm_calls<'nv>(ctx: &'nv Context, nv_mod: &Module<'nv>) {
+/// signatures only) to native LLVM intrinsics or self-contained device math.
+fn rewrite_libm_calls<'nv>(ctx: &'nv Context, nv_mod: &Module<'nv>) -> CodegenResult<()> {
     for &(libm_name, intr_name, kind) in LIBM_TO_INTRINSIC {
         let Some(old_fn) = nv_mod.get_function(libm_name) else {
             continue;
@@ -784,8 +791,10 @@ fn rewrite_libm_calls<'nv>(ctx: &'nv Context, nv_mod: &Module<'nv>) {
         }
         unsafe {
             LLVMReplaceAllUsesWith(old_fn.as_value_ref(), intr_fn.as_value_ref());
+            old_fn.delete();
         }
     }
+    math::rewrite_device_math_calls(ctx, nv_mod)
 }
 
 /// Internalizes every non-wrapper function and global, clears COMDATs,
@@ -1068,6 +1077,7 @@ fn is_allowed_nvptx_intrinsic(name: &str) -> bool {
         "llvm.rint.",
         "llvm.nearbyint.",
         "llvm.copysign.",
+        "llvm.ldexp.",
         "llvm.abs.",
         "llvm.smax.",
         "llvm.smin.",

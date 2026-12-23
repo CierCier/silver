@@ -616,17 +616,119 @@ fn std_kernel_rejects_non_copy_and_shared_output_writes() {
 }
 
 #[test]
+fn tensor_transforms_and_reductions_keep_intermediates_resident() {
+    let project = KernelProject::new("numerics");
+    let source = r#"
+import std.kernel;
+import std.kernel.reduce;
+import std.kernel.cuda;
+import std.kernel.transform;
+import std.args;
+import std.math;
+
+struct Pick {}
+struct Selected { i64 value; }
+i32 pick_free(i64 _i, i32 _x, i32 _y) { return 1; }
+Selected pick_free(i64[1] i, i64 x, i64 y) {
+    Selected result = { .value = i[0] + x + y };
+    return result;
+}
+impl Pick {
+    i32 pick(i64 _i, i32 _x, i32 _y) { return 1; }
+    Selected pick(i64[1] i, i64 x, i64 y) {
+        Selected result = { .value = i[0] + x + y };
+        return result;
+    }
+}
+
+i32 verify(&Device dev, bool gpu) {
+    // The brace match takes precedence over two scalar conversions.
+    i32 p = 2;
+    i32 q = 3;
+    Selected selected = Pick.pick({0}, p, q);
+    if (selected.value != 5) { return 14; }
+    Selected other = pick_free({1}, p, q);
+    if (other.value != 6) { return 16; }
+    let a = arange_f32(0.0, 390.0, 1.0);
+    a[3] += 2.0;
+    if (!(a[3] == 5.0 && a[{2}] == 2.0)) { return 1; }
+    a[{3}] -= 2.0;
+    let x = reshape(move a, { 3, 130 });
+    let y = sum_axis(dev, &x, 1);
+    if (gpu && (y.uploads() != 0 || y.downloads() != 0)) { return 2; }
+    let v = flatten(move y);
+    let z = sum(dev, &v);
+    if (gpu && (v.uploads() != 0 || v.downloads() != 0)) { return 3; }
+    if (!(z.len() == 1 && z[0] == 75855.0 && v[1] == 25285.0)) { return 4; }
+    let rows = mean_axis(dev, &x, 1);
+    let cols = max_axis(dev, &x, 0);
+    let low = min_axis(dev, &x, 1);
+    if (!(rows.dim(1) == 1 && rows[{2,0}] == 324.5
+        && cols[{0,1}] == 261.0 && low[{1,0}] == 130.0)) { return 5; }
+    let avg = mean(dev, &x);
+    let peak = max(dev, &x);
+    let base = min(dev, &x);
+    if (!(avg[0] == 194.5 && peak[0] == 389.0 && base[0] == 0.0)) { return 6; }
+    let ints = Tensor<i64, 1>.full({ 8193 }, (i64)-3);
+    let total = sum(dev, &ints);
+    if (total[0] != -24579) { return 7; }
+    let empty = Tensor<f64, 2>.zeros({ 2, 0 });
+    let zeros = sum_axis(dev, &empty, 1);
+    if (!(zeros.len() == 2 && zeros[{1,0}] == 0.0)) { return 8; }
+    let expanded = broadcast_to(dev, &rows, { 3, 4 });
+    let swapped = transpose(dev, &expanded);
+    let tail = slice_axis(dev, &swapped, 1, 1, 3);
+    let copy = tensor_copy(dev, &tail);
+    if (gpu && (expanded.downloads() != 0 || swapped.downloads() != 0 || tail.downloads() != 0)) { return 9; }
+    copy[{0, 0}] = -1.0;
+    if (!(tail[{0, 0}] == 194.5 && copy[{3, 1}] == 324.5)) { return 10; }
+    let repeated = broadcast_to(dev, &v, { 2, 3 });
+    if (!(repeated[{1, 2}] == v[2])) { return 11; }
+    let values = Tensor<f64, 2>.full({ 2, 65 }, -3.5);
+    values[{1, 64}] = sqrt(-1.0);
+    let lowest = min(dev, &values);
+    let highest = max_axis(dev, &values, 1);
+    if (lowest[0] == lowest[0] || highest[{1,0}] == highest[{1,0}]) { return 12; }
+    if (!(highest[{0,0}] == -3.5)) { return 13; }
+    let signed = Tensor<i128, 1>.full({ 2 }, (i128)-3);
+    let unsigned = Tensor<u128, 1>.full({ 2 }, (u128)4);
+    let sx = sum(dev, &signed);
+    let ux = sum(dev, &unsigned);
+    if (sx[0] != (i128)-6 || ux[0] != (u128)8) { return 15; }
+    return 0;
+}
+i32 main() {
+    i32 cpu = verify(&Device.cpu(), false);
+    if (cpu != 0) { return cpu; }
+    if (silver_argc() > 1 && CudaDevice.count() > 0) {
+        let cuda = CudaDevice.open(0).unwrap();
+        return verify(cuda.device(), true);
+    }
+    return 0;
+}
+"#;
+    for (flags, args) in [(&["--leak-check"][..], &[][..]), (&["-O2", "--leak-check"], &["cuda"])] {
+        let run = project.build_and_run(source, flags, args);
+        assert!(run.status.success(), "{flags:?}: {run:?}");
+    }
+}
+
+#[test]
 fn std_kernel_aborts_on_invalid_shapes_and_out_of_bounds() {
     let project = KernelProject::new("aborts");
     let source = r#"
 import std.kernel;
 import std.args;
+import std.kernel.reduce;
+import std.kernel.transform;
 
 i32 main() {
     i64 which = 0;
     if (silver_argc() > 1) {
         i8** argv = silver_argv();
-        which = (i64)(argv[1][0] - (i8)'0');
+        for (i64 i = 0; argv[1][i] != 0; i += 1) {
+            which = which * 10 + (i64)(argv[1][i] - (i8)'0');
+        }
     }
     // Cases return 0, so only an abort makes one fail.
     if (which == 1) {
@@ -670,6 +772,13 @@ i32 main() {
         g.count();
         return 0;
     }
+    let v = Tensor<f32, 1>.zeros({ 0 });
+    if (which == 8) { let bad = reshape(move v, { 1, 2 }); return 0; }
+    if (which == 9) { let bad = mean(&Device.cpu(), &v); }
+    if (which == 10) { let bad = min_axis(&Device.cpu(), &v, 0); }
+    if (which == 11) { let bad = broadcast_to(&Device.cpu(), &v, { 3 }); }
+    if (which == 12) { let bad = slice_axis(&Device.cpu(), &v, 0, 0, 1); }
+    if (which == 13) { let bad = sum_axis(&Device.cpu(), &v, 1); }
     return 0;
 }
 "#;
@@ -680,8 +789,8 @@ i32 main() {
         "build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    for case in ["1", "2", "3", "4", "5", "6", "7"] {
-        let run = Command::new(&bin).arg(case).output().unwrap();
+    for case in 1..=13 {
+        let run = Command::new(&bin).arg(case.to_string()).output().unwrap();
         assert!(
             !run.status.success(),
             "case {case} unexpectedly succeeded (status={:?})",
@@ -1741,6 +1850,31 @@ i32 main() {
     );
 }
 
+// CUDA isolation must preserve libc ownership even on hosts without a GPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn cuda_loading_preserves_libc_allocation_ownership() {
+    let project = KernelProject::new("libc-allocator");
+    let source = r#"
+import std.kernel.cuda;
+import std.mem.alloc;
+#[link("c")]
+extern "C" { i8* strdup(str s); }
+i32 main() {
+    i8* first = strdup("before");
+    i64 count = CudaDevice.count();
+    for (i64 i = 0; i < 20; i += 1) {
+        if (CudaDevice.count() != count) { return 1; }
+    }
+    free(first);
+    free(strdup("after"));
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &["--leak-check"], &[]);
+    assert!(run.status.success(), "{run:?}");
+}
+
 #[test]
 fn std_kernel_cuda_end_to_end_on_gpu() {
     // 1. Main GPU suite: links cleanly on CPU-only hosts too; when a CUDA GPU
@@ -2024,7 +2158,7 @@ i32 main() {
     // 6. Foreign-thread FINAL teardown: open a separate CudaDevice, produce one
     //    surviving tensor (caching PTX in that CudaState), drop the CudaDevice
     //    and input on the main thread, then move the sole surviving tensor to a
-    //    worker thread so the worker runs final module/context/dlclose teardown.
+    //    worker thread so the worker runs final module/context teardown.
     Tensor<f32, 1> final_surv = Tensor<f32, 1>.new({ 8 });
     {
         CudaDevice isolated = CudaDevice.open(0).unwrap();
@@ -2083,7 +2217,9 @@ i32 main() {
     return 0;
 }
 "#;
-    let run = project.build_and_run(source, &[], &[]);
+    // Exercise driver initialization and teardown with Silver's allocator
+    // guards active. libcuda must resolve its own libc allocation functions.
+    let run = project.build_and_run(source, &["--leak-check"], &[]);
     assert!(
         run.status.success(),
         "cuda e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
@@ -2139,7 +2275,7 @@ i32 main() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mod_build = Command::new(&mod_proj.compiler)
         .current_dir(&mod_proj.root)
-        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o"])
+        .args(["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o"])
         .arg(&mod_bin)
         .arg("-I")
         .arg(&checkout)
@@ -2645,4 +2781,615 @@ i32 main() {
             String::from_utf8_lossy(&run.stderr)
         );
     }
+}
+
+#[test]
+fn nvptx_device_math_ptx_boundaries_and_user_symbols() {
+    // 1. Core f32 device math lowers to pure FP32 IEEE-754 PTX (no `.f64`, no
+    //    `.extern .func`, no low-precision `.approx.`).
+    let project = KernelProject::new("nvptx-math-ptx");
+    let source = r#"
+import std.kernel;
+import std.math;
+import std.io;
+
+#[kernel]
+f32 core_f32(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) {
+    return expf(x[k]) + logf(y[k]) + exp2f(x[k]) + log2f(y[k]) + powf(y[k], x[k]);
+}
+
+i32 main() {
+    let dev = Device.cpu_serial();
+    let x = Tensor<f32, 1>.full({ 4 }, 1.5);
+    let y = Tensor<f32, 1>.full({ 4 }, 2.0);
+    let out = core_f32(&dev, &x, &y);
+    f32 expected = expf(1.5) + logf(2.0) + exp2f(1.5) + log2f(2.0) + powf(2.0, 1.5);
+    if (out[{ 0 }] != expected) { return 1; }
+    println(@kernel_module());
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &[], &[]);
+    assert!(
+        run.status.success(),
+        "nvptx math ptx build/run failed:\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let ptx = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        !ptx.contains(".extern .func"),
+        "unexpected .extern .func in device math PTX:\n{ptx}"
+    );
+    assert!(
+        !ptx.contains(".approx."),
+        "unexpected low-precision .approx. instruction in device math PTX:\n{ptx}"
+    );
+    assert!(
+        !ptx.contains(".f64"),
+        "core f32 device math unexpectedly emitted FP64 instructions:\n{ptx}"
+    );
+    assert!(
+        ptx.contains("fma.rn.f32"),
+        "expected hardware fma.rn.f32 in core f32 device math PTX:\n{ptx}"
+    );
+
+    // 2. User-defined `expf` must NOT be hijacked into device math.
+    let user_proj = KernelProject::new("nvptx-math-user-expf");
+    let user_src = r#"
+import std.kernel;
+import std.io;
+
+f32 expf(f32 x) {
+    return x + 42.0;
+}
+
+#[kernel]
+f32 custom_exp(Kernel<1> k, Input<f32, 1> src) {
+    return expf(src[k]);
+}
+
+i32 main() {
+    let s = Tensor<f32, 1>.full({ 2 }, 3.0);
+    let d = custom_exp(Device.cpu_serial(), &s);
+    if (d[{ 0 }] != 45.0) { return 1; }
+    println(@kernel_module());
+    return 0;
+}
+"#;
+    let user_run = user_proj.build_and_run(user_src, &[], &[]);
+    assert!(
+        user_run.status.success(),
+        "user-defined expf failed:\n{}",
+        String::from_utf8_lossy(&user_run.stderr)
+    );
+    let user_ptx = String::from_utf8_lossy(&user_run.stdout);
+    assert!(
+        !user_ptx.contains("__agk_math_expf"),
+        "user-defined expf was unexpectedly replaced by device math:\n{user_ptx}"
+    );
+
+    // 3. Double-precision trig (`sin`, `cos`, `tan`) lowers to self-contained
+    //    IEEE-754 FP64 PTX (no `.extern .func`, no `.approx.`, uses `fma.rn.f64`).
+    let trig64_proj = KernelProject::new("nvptx-math-trig64-ptx");
+    let trig64_src = r#"
+import std.kernel;
+import std.math;
+import std.io;
+
+#[kernel]
+f64 trig_f64(Kernel<1> k, Input<f64, 1> x) {
+    return sin(x[k]) + cos(x[k]) + tan(x[k]);
+}
+
+i32 main() {
+    let dev = Device.cpu_serial();
+    let x = Tensor<f64, 1>.full({ 4 }, 0.75);
+    let out = trig_f64(&dev, &x);
+    f64 expected = sin(0.75) + cos(0.75) + tan(0.75);
+    if (out[{ 0 }] != expected) { return 1; }
+    println(@kernel_module());
+    return 0;
+}
+"#;
+    let trig64_run = trig64_proj.build_and_run(trig64_src, &[], &[]);
+    assert!(
+        trig64_run.status.success(),
+        "nvptx f64 trig ptx build/run failed:\n{}",
+        String::from_utf8_lossy(&trig64_run.stderr)
+    );
+    let trig64_ptx = String::from_utf8_lossy(&trig64_run.stdout);
+    assert!(
+        !trig64_ptx.contains(".extern .func"),
+        "unexpected .extern .func in f64 trig PTX:\n{trig64_ptx}"
+    );
+    assert!(
+        !trig64_ptx.contains(".approx."),
+        "unexpected low-precision .approx. instruction in f64 trig PTX:\n{trig64_ptx}"
+    );
+    assert!(
+        trig64_ptx.contains("fma.rn.f64"),
+        "expected hardware fma.rn.f64 in f64 trig PTX:\n{trig64_ptx}"
+    );
+
+    // 4. Wrong signatures and unsupported libm functions stay rejected at
+    //    compile time (never silently approximated).
+    let fail_proj = KernelProject::new("nvptx-math-reject");
+    for (decl, expected) in [
+        (
+            "extern \"C\" { i32 expf(i32 x); }\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o[k] = (f32)expf(2); }",
+            "unsupported host or external function 'expf' on GPU",
+        ),
+        (
+            "extern \"C\" { f64 erf(f64 x); }\n#[kernel]\nf64 bad(Kernel<1> k, Input<f64, 1> x) { return erf(x[k]); }",
+            "unsupported host or external function 'erf' on GPU",
+        ),
+    ] {
+        let src = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
+        fail_proj.write("main.ag", &src);
+        let (out, _) = fail_proj.build(&[]);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !out.status.success() && stderr.contains(expected),
+            "case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
+            out.status
+        );
+    }
+}
+
+#[test]
+fn nvptx_device_math_gpu_accuracy_and_special_values() {
+    let project = KernelProject::new("nvptx-math-gpu");
+    let source = r#"
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+import std.io;
+
+u32 f32_bits(f32 x) { f32 v = x; return *(u32*)&v; }
+f32 f32_from_bits(u32 b) { u32 v = b; return *(f32*)&v; }
+u64 f64_bits(f64 x) { f64 v = x; return *(u64*)&v; }
+f64 f64_from_bits(u64 b) { u64 v = b; return *(f64*)&v; }
+bool f32_is_nan(f32 x) { return (f32_bits(x) & (u32)0x7fffffff) > (u32)0x7f800000; }
+bool f64_is_nan(f64 x) { return (f64_bits(x) & (u64)0x7fffffffffffffff) > (u64)0x7ff0000000000000; }
+
+i64 f32_ulp_diff(f32 a, f32 b) {
+    u32 ba = f32_bits(a);
+    u32 bb = f32_bits(b);
+    i64 ia = (ba & (u32)0x80000000) != (u32)0 ? -(i64)(ba & (u32)0x7fffffff) : (i64)ba;
+    i64 ib = (bb & (u32)0x80000000) != (u32)0 ? -(i64)(bb & (u32)0x7fffffff) : (i64)bb;
+    i64 d = ia - ib;
+    return d < 0 ? -d : d;
+}
+
+i64 f64_ulp_diff(f64 a, f64 b) {
+    u64 ba = f64_bits(a);
+    u64 bb = f64_bits(b);
+    u64 mask = (u64)0x7fffffffffffffff;
+    bool sa = (ba >> 63) != (u64)0;
+    bool sb = (bb >> 63) != (u64)0;
+    u64 ma = ba & mask;
+    u64 mb = bb & mask;
+    if (sa == sb) {
+        u64 d = ma >= mb ? ma - mb : mb - ma;
+        return d > (u64)9000000000000000000 ? 9000000000000000000 : (i64)d;
+    }
+    u64 d = ma + mb;
+    return d > (u64)9000000000000000000 ? 9000000000000000000 : (i64)d;
+}
+
+#[kernel] f32 k_fmaf(Kernel<1> k, Input<f32, 1> x) { return fmaf(x[k], x[k], -1.0); }
+#[kernel] f64 k_fma(Kernel<1> k, Input<f64, 1> x) { return fma(x[k], x[k], -1.0); }
+#[kernel] f32 k_expf(Kernel<1> k, Input<f32, 1> x) { return expf(x[k]); }
+#[kernel] f32 k_exp2f(Kernel<1> k, Input<f32, 1> x) { return exp2f(x[k]); }
+#[kernel] f32 k_expm1f(Kernel<1> k, Input<f32, 1> x) { return expm1f(x[k]); }
+#[kernel] f32 k_logf(Kernel<1> k, Input<f32, 1> x) { return logf(x[k]); }
+#[kernel] f32 k_log2f(Kernel<1> k, Input<f32, 1> x) { return log2f(x[k]); }
+#[kernel] f32 k_log10f(Kernel<1> k, Input<f32, 1> x) { return log10f(x[k]); }
+#[kernel] f32 k_log1pf(Kernel<1> k, Input<f32, 1> x) { return log1pf(x[k]); }
+#[kernel] f32 k_powf(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) { return powf(x[k], y[k]); }
+#[kernel] f32 k_tanhf(Kernel<1> k, Input<f32, 1> x) { return tanhf(x[k]); }
+#[kernel] f32 k_sinhf(Kernel<1> k, Input<f32, 1> x) { return sinhf(x[k]); }
+#[kernel] f32 k_coshf(Kernel<1> k, Input<f32, 1> x) { return coshf(x[k]); }
+#[kernel] f32 k_asinhf(Kernel<1> k, Input<f32, 1> x) { return asinhf(x[k]); }
+#[kernel] f32 k_acoshf(Kernel<1> k, Input<f32, 1> x) { return acoshf(x[k]); }
+#[kernel] f32 k_atanhf(Kernel<1> k, Input<f32, 1> x) { return atanhf(x[k]); }
+#[kernel] f32 k_cbrtf(Kernel<1> k, Input<f32, 1> x) { return cbrtf(x[k]); }
+#[kernel] f32 k_hypotf(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) { return hypotf(x[k], y[k]); }
+#[kernel] f32 k_fmodf(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) { return fmodf(x[k], y[k]); }
+#[kernel] f32 k_remainderf(Kernel<1> k, Input<f32, 1> x, Input<f32, 1> y) { return remainderf(x[k], y[k]); }
+#[kernel] f32 k_atanf(Kernel<1> k, Input<f32, 1> x) { return atanf(x[k]); }
+#[kernel] f32 k_atan2f(Kernel<1> k, Input<f32, 1> y, Input<f32, 1> x) { return atan2f(y[k], x[k]); }
+#[kernel] f32 k_asinf(Kernel<1> k, Input<f32, 1> x) { return asinf(x[k]); }
+#[kernel] f32 k_acosf(Kernel<1> k, Input<f32, 1> x) { return acosf(x[k]); }
+#[kernel] f32 k_sinf(Kernel<1> k, Input<f32, 1> x) { return sinf(x[k]); }
+#[kernel] f32 k_cosf(Kernel<1> k, Input<f32, 1> x) { return cosf(x[k]); }
+#[kernel] f32 k_tanf(Kernel<1> k, Input<f32, 1> x) { return tanf(x[k]); }
+#[kernel] f32 k_rintf(Kernel<1> k, Input<f32, 1> x) { return rintf(x[k]); }
+#[kernel] i64 k_lrintf(Kernel<1> k, Input<f32, 1> x) { return lrintf(x[k]); }
+#[kernel] i64 k_lroundf(Kernel<1> k, Input<f32, 1> x) { return lroundf(x[k]); }
+
+#[kernel] f64 k_exp(Kernel<1> k, Input<f64, 1> x) { return exp(x[k]); }
+#[kernel] f64 k_exp2(Kernel<1> k, Input<f64, 1> x) { return exp2(x[k]); }
+#[kernel] f64 k_expm1(Kernel<1> k, Input<f64, 1> x) { return expm1(x[k]); }
+#[kernel] f64 k_log(Kernel<1> k, Input<f64, 1> x) { return log(x[k]); }
+#[kernel] f64 k_log2(Kernel<1> k, Input<f64, 1> x) { return log2(x[k]); }
+#[kernel] f64 k_log10(Kernel<1> k, Input<f64, 1> x) { return log10(x[k]); }
+#[kernel] f64 k_log1p(Kernel<1> k, Input<f64, 1> x) { return log1p(x[k]); }
+#[kernel] f64 k_pow(Kernel<1> k, Input<f64, 1> x, Input<f64, 1> y) { return pow(x[k], y[k]); }
+#[kernel] f64 k_tanh(Kernel<1> k, Input<f64, 1> x) { return tanh(x[k]); }
+#[kernel] f64 k_sinh(Kernel<1> k, Input<f64, 1> x) { return sinh(x[k]); }
+#[kernel] f64 k_cosh(Kernel<1> k, Input<f64, 1> x) { return cosh(x[k]); }
+#[kernel] f64 k_asinh(Kernel<1> k, Input<f64, 1> x) { return asinh(x[k]); }
+#[kernel] f64 k_acosh(Kernel<1> k, Input<f64, 1> x) { return acosh(x[k]); }
+#[kernel] f64 k_atanh(Kernel<1> k, Input<f64, 1> x) { return atanh(x[k]); }
+#[kernel] f64 k_cbrt(Kernel<1> k, Input<f64, 1> x) { return cbrt(x[k]); }
+#[kernel] f64 k_hypot(Kernel<1> k, Input<f64, 1> x, Input<f64, 1> y) { return hypot(x[k], y[k]); }
+#[kernel] f64 k_fmod(Kernel<1> k, Input<f64, 1> x, Input<f64, 1> y) { return fmod(x[k], y[k]); }
+#[kernel] f64 k_remainder(Kernel<1> k, Input<f64, 1> x, Input<f64, 1> y) { return remainder(x[k], y[k]); }
+#[kernel] f64 k_atan(Kernel<1> k, Input<f64, 1> x) { return atan(x[k]); }
+#[kernel] f64 k_atan2(Kernel<1> k, Input<f64, 1> y, Input<f64, 1> x) { return atan2(y[k], x[k]); }
+#[kernel] f64 k_asin(Kernel<1> k, Input<f64, 1> x) { return asin(x[k]); }
+#[kernel] f64 k_acos(Kernel<1> k, Input<f64, 1> x) { return acos(x[k]); }
+#[kernel] f64 k_sin(Kernel<1> k, Input<f64, 1> x) { return sin(x[k]); }
+#[kernel] f64 k_cos(Kernel<1> k, Input<f64, 1> x) { return cos(x[k]); }
+#[kernel] f64 k_tan(Kernel<1> k, Input<f64, 1> x) { return tan(x[k]); }
+#[kernel] f64 k_rint(Kernel<1> k, Input<f64, 1> x) { return rint(x[k]); }
+#[kernel] i64 k_lrint(Kernel<1> k, Input<f64, 1> x) { return lrint(x[k]); }
+#[kernel] i64 k_lround(Kernel<1> k, Input<f64, 1> x) { return lround(x[k]); }
+
+bool verify_f32(str name, &Tensor<f32, 1> cpu, &Tensor<f32, 1> gpu, i64 tol) {
+    i64 n = cpu.len();
+    for (i64 i = 0; i < n; i += 1) {
+        f32 c = cpu[{ i }];
+        f32 g = gpu[{ i }];
+        bool cn = f32_is_nan(c);
+        bool gn = f32_is_nan(g);
+        if (cn != gn) {
+            @println("[{}] NaN mismatch at {}", name, i);
+            return false;
+        }
+        if (cn) { continue; }
+        u32 bc = f32_bits(c);
+        u32 bg = f32_bits(g);
+        if (c == 0.0 && g == 0.0) {
+            if (bc != bg) {
+                @println("[{}] signed-zero mismatch at {}", name, i);
+                return false;
+            }
+            continue;
+        }
+        bool ci = (bc & (u32)0x7fffffff) == (u32)0x7f800000;
+        bool gi = (bg & (u32)0x7fffffff) == (u32)0x7f800000;
+        if (ci || gi) {
+            if (bc != bg) {
+                @println("[{}] Inf mismatch at {}", name, i);
+                return false;
+            }
+            continue;
+        }
+        i64 u = f32_ulp_diff(c, g);
+        if (u > tol) {
+            @println("[{}] ULP {} > {} at {} (cpu={} gpu={})", name, u, tol, i, c, g);
+            return false;
+        }
+    }
+    return true;
+}
+
+bool verify_f64(str name, &Tensor<f64, 1> cpu, &Tensor<f64, 1> gpu, i64 tol) {
+    i64 n = cpu.len();
+    for (i64 i = 0; i < n; i += 1) {
+        f64 c = cpu[{ i }];
+        f64 g = gpu[{ i }];
+        bool cn = f64_is_nan(c);
+        bool gn = f64_is_nan(g);
+        if (cn != gn) {
+            @println("[{}] NaN mismatch at {}", name, i);
+            return false;
+        }
+        if (cn) { continue; }
+        u64 bc = f64_bits(c);
+        u64 bg = f64_bits(g);
+        if (c == 0.0 && g == 0.0) {
+            if (bc != bg) {
+                @println("[{}] signed-zero mismatch at {}", name, i);
+                return false;
+            }
+            continue;
+        }
+        bool ci = (bc & (u64)0x7fffffffffffffff) == (u64)0x7ff0000000000000;
+        bool gi = (bg & (u64)0x7fffffffffffffff) == (u64)0x7ff0000000000000;
+        if (ci || gi) {
+            if (bc != bg) {
+                @println("[{}] Inf mismatch at {}", name, i);
+                return false;
+            }
+            continue;
+        }
+        i64 u = f64_ulp_diff(c, g);
+        if (u > tol) {
+            @println("[{}] ULP {} > {} at {} (cpu={} gpu={})", name, u, tol, i, c, g);
+            return false;
+        }
+    }
+    return true;
+}
+
+i32 main() {
+    let cpu = Device.cpu();
+
+    // f32 vector: IEEE-754 specials, subnormals, overflow/underflow boundaries,
+    // Kahan worst-case trig, Cody-Waite/Payne-Hanek crossover, and dense sweeps.
+    i64 N32 = 1024;
+    Tensor<f32, 1> x32 = Tensor<f32, 1>.zeros({ N32 });
+    u32[38] sp32 = {
+        (u32)0x00000000, (u32)0x80000000, (u32)0x7f800000, (u32)0xff800000,
+        (u32)0x7fc00000, (u32)0x00000001, (u32)0x80000001, (u32)0x007fffff,
+        (u32)0x00800000, (u32)0x7f7fffff, (u32)0xff7fffff, (u32)0x3f800000,
+        (u32)0xbf800000, (u32)0x3f7fffff, (u32)0x3f800001, (u32)0x3f3504f3,
+        (u32)0x3fb504f3, (u32)0x42b17217, (u32)0x42b17218, (u32)0xc2ce8ed0,
+        (u32)0xc2cff1b5, (u32)0x42ffffff, (u32)0x43000000, (u32)0xc3150000,
+        (u32)0xc3160000, (u32)0x42b2d4fc, (u32)0x42b2d4fd, (u32)0x34000000,
+        (u32)0xb4000000, (u32)0x4b490fdb, (u32)0x56393033, (u32)0x79849b40,
+        (u32)0x46000000, (u32)0x46000001, (u32)0x3ed413cd, (u32)0x401a827a,
+        (u32)0x3f000000, (u32)0xbf000000
+    };
+    i64 idx = 0;
+    for (i64 i = 0; i < 38; i += 1) { x32[{ idx }] = f32_from_bits(sp32[i]); idx += 1; }
+    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -105.0 + (f32)i * (210.0 / 399.0); idx += 1; }
+    for (i64 i = 0; i < 400; i += 1) { x32[{ idx }] = -2.0 + (f32)i * (4.0 / 399.0); idx += 1; }
+    u32 rng = (u32)0x2468ace1;
+    while (idx < N32) {
+        rng = rng * (u32)1664525 + (u32)1013904223;
+        x32[{ idx }] = f32_from_bits(rng);
+        idx += 1;
+    }
+
+    // CPU smoke check even on hosts without a CUDA GPU.
+    let cpu_expf = k_expf(&cpu, &x32);
+    if (f32_ulp_diff(cpu_expf[{ 11 }], expf(1.0)) != 0) { return 1; }
+
+    if (CudaDevice.count() < 1) { return 99; }
+    CudaDevice cuda = CudaDevice.open(0).unwrap();
+    let gpu = cuda.device();
+
+    if (!verify_f32("fmaf", &k_fmaf(&cpu, &x32), &k_fmaf(gpu, &x32), 0)) { return 86; }
+    if (!verify_f32("expf", &cpu_expf, &k_expf(gpu, &x32), 1)) { return 2; }
+    if (!verify_f32("exp2f", &k_exp2f(&cpu, &x32), &k_exp2f(gpu, &x32), 1)) { return 3; }
+    if (!verify_f32("expm1f", &k_expm1f(&cpu, &x32), &k_expm1f(gpu, &x32), 1)) { return 4; }
+    if (!verify_f32("logf", &k_logf(&cpu, &x32), &k_logf(gpu, &x32), 1)) { return 5; }
+    if (!verify_f32("log2f", &k_log2f(&cpu, &x32), &k_log2f(gpu, &x32), 1)) { return 6; }
+    if (!verify_f32("log10f", &k_log10f(&cpu, &x32), &k_log10f(gpu, &x32), 1)) { return 7; }
+    if (!verify_f32("log1pf", &k_log1pf(&cpu, &x32), &k_log1pf(gpu, &x32), 1)) { return 8; }
+    if (!verify_f32("tanhf", &k_tanhf(&cpu, &x32), &k_tanhf(gpu, &x32), 2)) { return 9; }
+    if (!verify_f32("sinhf", &k_sinhf(&cpu, &x32), &k_sinhf(gpu, &x32), 2)) { return 10; }
+    if (!verify_f32("coshf", &k_coshf(&cpu, &x32), &k_coshf(gpu, &x32), 2)) { return 11; }
+    if (!verify_f32("asinhf", &k_asinhf(&cpu, &x32), &k_asinhf(gpu, &x32), 2)) { return 12; }
+    if (!verify_f32("acoshf", &k_acoshf(&cpu, &x32), &k_acoshf(gpu, &x32), 2)) { return 13; }
+    if (!verify_f32("atanhf", &k_atanhf(&cpu, &x32), &k_atanhf(gpu, &x32), 2)) { return 14; }
+    if (!verify_f32("cbrtf", &k_cbrtf(&cpu, &x32), &k_cbrtf(gpu, &x32), 1)) { return 15; }
+    if (!verify_f32("atanf", &k_atanf(&cpu, &x32), &k_atanf(gpu, &x32), 2)) { return 16; }
+    if (!verify_f32("asinf", &k_asinf(&cpu, &x32), &k_asinf(gpu, &x32), 2)) { return 17; }
+    if (!verify_f32("acosf", &k_acosf(&cpu, &x32), &k_acosf(gpu, &x32), 2)) { return 18; }
+    if (!verify_f32("sinf", &k_sinf(&cpu, &x32), &k_sinf(gpu, &x32), 2)) { return 19; }
+    if (!verify_f32("cosf", &k_cosf(&cpu, &x32), &k_cosf(gpu, &x32), 2)) { return 20; }
+    if (!verify_f32("tanf", &k_tanf(&cpu, &x32), &k_tanf(gpu, &x32), 2)) { return 21; }
+    if (!verify_f32("rintf", &k_rintf(&cpu, &x32), &k_rintf(gpu, &x32), 0)) { return 22; }
+
+    // Binary f32: full IEEE-754 special matrix + adversarial powf cases.
+    f32[16] b32 = {
+        0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5, 3.0, -3.0,
+        f32_from_bits((u32)0x3f800001), f32_from_bits((u32)0x00000001),
+        f32_from_bits((u32)0x7f7fffff), f32_from_bits((u32)0x7f800000),
+        f32_from_bits((u32)0xff800000), f32_from_bits((u32)0x7fc00000)
+    };
+    Tensor<f32, 1> bx32 = Tensor<f32, 1>.zeros({ 270 });
+    Tensor<f32, 1> by32 = Tensor<f32, 1>.zeros({ 270 });
+    i64 bi = 0;
+    for (i64 i = 0; i < 16; i += 1) {
+        for (i64 j = 0; j < 16; j += 1) {
+            bx32[{ bi }] = b32[i];
+            by32[{ bi }] = b32[j];
+            bi += 1;
+        }
+    }
+    // Adversarial double-float cancellation & odd/even large-exponent powf cases.
+    bx32[{ 256 }] = f32_from_bits((u32)0x3f800001); by32[{ 256 }] = 10000000.0;
+    bx32[{ 257 }] = f32_from_bits((u32)0x3f7fffff); by32[{ 257 }] = 100000000.0;
+    bx32[{ 258 }] = 2.0;  by32[{ 258 }] = -149.0;
+    bx32[{ 259 }] = 2.0;  by32[{ 259 }] = -150.0;
+    bx32[{ 260 }] = -2.0; by32[{ 260 }] = 16777215.0;
+    bx32[{ 261 }] = -2.0; by32[{ 261 }] = 16777216.0;
+    bx32[{ 262 }] = -0.5; by32[{ 262 }] = 16777215.0;
+    bx32[{ 263 }] = -0.5; by32[{ 263 }] = 16777216.0;
+    bx32[{ 264 }] = -1.0; by32[{ 264 }] = 16777215.0;
+    bx32[{ 265 }] = -1.0; by32[{ 265 }] = 16777216.0;
+    bx32[{ 266 }] = 3.25; by32[{ 266 }] = -2.75;
+    bx32[{ 267 }] = 0.37; by32[{ 267 }] = 11.4;
+    bx32[{ 268 }] = f32_from_bits((u32)0x00000001); by32[{ 268 }] = 0.5;
+    bx32[{ 269 }] = f32_from_bits((u32)0x7f7fffff); by32[{ 269 }] = -0.5;
+    if (!verify_f32("powf", &k_powf(&cpu, &bx32, &by32), &k_powf(gpu, &bx32, &by32), 1)) { return 23; }
+    if (!verify_f32("hypotf", &k_hypotf(&cpu, &bx32, &by32), &k_hypotf(gpu, &bx32, &by32), 1)) { return 24; }
+    if (!verify_f32("atan2f", &k_atan2f(&cpu, &bx32, &by32), &k_atan2f(gpu, &bx32, &by32), 2)) { return 25; }
+    bx32[0] = 7.0; by32[0] = 2.0;
+    bx32[1] = 5.0; by32[1] = 2.0;
+    by32[269] = f32_from_bits((u32)3);
+    if (!verify_f32("fmodf", &k_fmodf(&cpu, &bx32, &by32), &k_fmodf(gpu, &bx32, &by32), 0)) { return 61; }
+    if (!verify_f32("remainderf", &k_remainderf(&cpu, &bx32, &by32), &k_remainderf(gpu, &bx32, &by32), 0)) { return 62; }
+
+    // f64 vector & checks
+    i64 N64 = 512;
+    Tensor<f64, 1> x64 = Tensor<f64, 1>.zeros({ N64 });
+    u64[22] sp64 = {
+        (u64)0x0000000000000000, (u64)0x8000000000000000, (u64)0x7ff0000000000000,
+        (u64)0xfff0000000000000, (u64)0x7ff8000000000000, (u64)0x0000000000000001,
+        (u64)0x8000000000000001, (u64)0x000fffffffffffff, (u64)0x0010000000000000,
+        (u64)0x7fefffffffffffff, (u64)0xffefffffffffffff, (u64)0x3ff0000000000000,
+        (u64)0xbff0000000000000, (u64)0x3fefffffffffffff, (u64)0x3ff0000000000001,
+        (u64)0x40862e42fefa39ef, (u64)0x40862e42fefa39f0, (u64)0x408fffffffffffff,
+        (u64)0x4090000000000000, (u64)0xc090c80000000000, (u64)0x3fe0000000000000,
+        (u64)0xbfe0000000000000
+    };
+    i64 i6 = 0;
+    for (i64 i = 0; i < 22; i += 1) { x64[{ i6 }] = f64_from_bits(sp64[i]); i6 += 1; }
+    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -750.0 + (f64)i * (1500.0 / 244.0); i6 += 1; }
+    for (i64 i = 0; i < 245; i += 1) { x64[{ i6 }] = -2.0 + (f64)i * (4.0 / 244.0); i6 += 1; }
+
+    if (!verify_f64("fma", &k_fma(&cpu, &x64), &k_fma(gpu, &x64), 0)) { return 87; }
+    if (!verify_f64("exp", &k_exp(&cpu, &x64), &k_exp(gpu, &x64), 1)) { return 26; }
+    if (!verify_f64("exp2", &k_exp2(&cpu, &x64), &k_exp2(gpu, &x64), 1)) { return 27; }
+    if (!verify_f64("expm1", &k_expm1(&cpu, &x64), &k_expm1(gpu, &x64), 1)) { return 28; }
+    if (!verify_f64("log", &k_log(&cpu, &x64), &k_log(gpu, &x64), 1)) { return 29; }
+    if (!verify_f64("log2", &k_log2(&cpu, &x64), &k_log2(gpu, &x64), 1)) { return 30; }
+    if (!verify_f64("log10", &k_log10(&cpu, &x64), &k_log10(gpu, &x64), 1)) { return 31; }
+    if (!verify_f64("log1p", &k_log1p(&cpu, &x64), &k_log1p(gpu, &x64), 1)) { return 32; }
+    if (!verify_f64("tanh", &k_tanh(&cpu, &x64), &k_tanh(gpu, &x64), 2)) { return 33; }
+    if (!verify_f64("sinh", &k_sinh(&cpu, &x64), &k_sinh(gpu, &x64), 2)) { return 34; }
+    if (!verify_f64("cosh", &k_cosh(&cpu, &x64), &k_cosh(gpu, &x64), 2)) { return 35; }
+    if (!verify_f64("asinh", &k_asinh(&cpu, &x64), &k_asinh(gpu, &x64), 2)) { return 36; }
+    if (!verify_f64("acosh", &k_acosh(&cpu, &x64), &k_acosh(gpu, &x64), 2)) { return 37; }
+    if (!verify_f64("atanh", &k_atanh(&cpu, &x64), &k_atanh(gpu, &x64), 2)) { return 38; }
+    if (!verify_f64("cbrt", &k_cbrt(&cpu, &x64), &k_cbrt(gpu, &x64), 2)) { return 39; }
+    if (!verify_f64("atan", &k_atan(&cpu, &x64), &k_atan(gpu, &x64), 2)) { return 40; }
+    if (!verify_f64("asin", &k_asin(&cpu, &x64), &k_asin(gpu, &x64), 2)) { return 41; }
+    if (!verify_f64("acos", &k_acos(&cpu, &x64), &k_acos(gpu, &x64), 2)) { return 42; }
+    if (!verify_f64("sin", &k_sin(&cpu, &x64), &k_sin(gpu, &x64), 1)) { return 65; }
+    if (!verify_f64("cos", &k_cos(&cpu, &x64), &k_cos(gpu, &x64), 1)) { return 66; }
+    if (!verify_f64("tan", &k_tan(&cpu, &x64), &k_tan(gpu, &x64), 1)) { return 67; }
+    if (!verify_f64("rint", &k_rint(&cpu, &x64), &k_rint(gpu, &x64), 0)) { return 43; }
+
+    // Dedicated f64 trig vector: IEEE-754 specials, subnormals, quadrant edges,
+    // Cody-Waite/Payne-Hanek crossover at 2^20, huge powers up to 2^1023/DBL_MAX,
+    // dense sweeps, and full-exponent pseudo-random sweep checked at <= 1 ULP vs CPU libm.
+    i64 NT64 = 1024;
+    Tensor<f64, 1> t64 = Tensor<f64, 1>.zeros({ NT64 });
+    u64[41] trig_sp64 = {
+        (u64)0x0000000000000000, (u64)0x8000000000000000,
+        (u64)0x7ff0000000000000, (u64)0xfff0000000000000, (u64)0x7ff8000000000000,
+        (u64)0x0000000000000001, (u64)0x8000000000000001,
+        (u64)0x000fffffffffffff, (u64)0x0010000000000000,
+        (u64)0x3e40000000000000, (u64)0xbe40000000000000,
+        (u64)0x3fe921fb54442d17, (u64)0x3fe921fb54442d18, (u64)0x3fe921fb54442d19,
+        (u64)0x3ff921fb54442d17, (u64)0x3ff921fb54442d18, (u64)0x3ff921fb54442d19,
+        (u64)0x400921fb54442d18, (u64)0xc00921fb54442d18,
+        (u64)0x40816d0fc2ed4544, (u64)0x4103f0be944cf159, (u64)0x412fffff538b89f6,
+        (u64)0x412fffffffffffff, (u64)0x4130000000000000, (u64)0x4130000000000001,
+        (u64)0xc12fffffffffffff, (u64)0xc130000000000000, (u64)0xc130000000000001,
+        (u64)0x4330000000000000, (u64)0x43d921fb54442d18, (u64)0x4630000000000000,
+        (u64)0x52c6293d08564883, (u64)0x5f30000000000000,
+        (u64)0x7506ac5b262ca1fe, (u64)0x7506ac5b262ca200,
+        (u64)0x7e70000000000000, (u64)0x7fe0000000000000,
+        (u64)0x7feffffffffffffe, (u64)0x7fefffffffffffff,
+        (u64)0xffeffffffffffffe, (u64)0xffefffffffffffff
+    };
+    i64 ti = 0;
+    for (i64 i = 0; i < 41; i += 1) { t64[{ ti }] = f64_from_bits(trig_sp64[i]); ti += 1; }
+    for (i64 i = 0; i < 300; i += 1) { t64[{ ti }] = -10.0 + (f64)i * (20.0 / 299.0); ti += 1; }
+    for (i64 i = 0; i < 80; i += 1) { t64[{ ti }] = 1048570.0 + (f64)i * (12.0 / 79.0); ti += 1; }
+    u64 rng64 = (u64)0x9e3779b97f4a7c15;
+    while (ti < NT64) {
+        rng64 = rng64 * (u64)6364136223846793005 + (u64)1442695040888963407;
+        t64[{ ti }] = f64_from_bits(rng64);
+        ti += 1;
+    }
+    if (!verify_f64("sin_full", &k_sin(&cpu, &t64), &k_sin(gpu, &t64), 1)) { return 68; }
+    if (!verify_f64("cos_full", &k_cos(&cpu, &t64), &k_cos(gpu, &t64), 1)) { return 69; }
+    if (!verify_f64("tan_full", &k_tan(&cpu, &t64), &k_tan(gpu, &t64), 1)) { return 70; }
+
+    // Extreme huge-argument cancellation (Kahan/Ng 61-bit & 58-bit worst cases,
+    // 2^1023, and DBL_MAX): checked at 0 ULP directly against 500-digit exact
+    // references (host glibc 2.42 libm is 2-14 ULP off on the 58-61 bit cases).
+    Tensor<f64, 1> kh = Tensor<f64, 1>.zeros({ 5 });
+    kh[{ 0 }] = f64_from_bits((u64)0x7506ac5b262ca1ff); // +6381956970095103 * 2^797
+    kh[{ 1 }] = f64_from_bits((u64)0xf506ac5b262ca1ff); // -6381956970095103 * 2^797
+    kh[{ 2 }] = f64_from_bits((u64)0x7536ac5b262ca1ff); // +6381956970095103 * 2^800
+    kh[{ 3 }] = f64_from_bits((u64)0x7fe0000000000000); // 2^1023
+    kh[{ 4 }] = f64_from_bits((u64)0x7fefffffffffffff); // DBL_MAX
+    let gs_kh = k_sin(gpu, &kh);
+    let gc_kh = k_cos(gpu, &kh);
+    let gt_kh = k_tan(gpu, &kh);
+    if (f64_bits(gs_kh[{ 0 }]) != (u64)0x3ff0000000000000) { return 71; }
+    if (f64_bits(gc_kh[{ 0 }]) != (u64)0xbc214ae72e6ba22f) { return 72; }
+    if (f64_bits(gt_kh[{ 0 }]) != (u64)0xc3bd9ba9a7975636) { return 73; }
+    if (f64_bits(gs_kh[{ 1 }]) != (u64)0xbff0000000000000) { return 74; }
+    if (f64_bits(gc_kh[{ 1 }]) != (u64)0xbc214ae72e6ba22f) { return 75; }
+    if (f64_bits(gt_kh[{ 1 }]) != (u64)0x43bd9ba9a7975636) { return 76; }
+    if (f64_bits(gs_kh[{ 2 }]) != (u64)0x3c514ae72e6ba22f) { return 77; }
+    if (f64_bits(gc_kh[{ 2 }]) != (u64)0x3ff0000000000000) { return 78; }
+    if (f64_bits(gt_kh[{ 2 }]) != (u64)0x3c514ae72e6ba22f) { return 79; }
+    if (f64_bits(gs_kh[{ 3 }]) != (u64)0x3fe205248cbdb760) { return 80; }
+    if (f64_bits(gc_kh[{ 3 }]) != (u64)0xbfea719f26c232bf) { return 81; }
+    if (f64_bits(gt_kh[{ 3 }]) != (u64)0xbfe5ce6b4c0d02a3) { return 82; }
+    if (f64_bits(gs_kh[{ 4 }]) != (u64)0x3f7452fc98b34e97) { return 83; }
+    if (f64_bits(gc_kh[{ 4 }]) != (u64)0xbfefffe62ecfab75) { return 84; }
+    if (f64_bits(gt_kh[{ 4 }]) != (u64)0xbf74530cfe729484) { return 85; }
+
+    f64[12] b64 = {
+        0.0, -0.0, 1.0, -1.0, 2.0, -2.0, 0.5, -0.5,
+        f64_from_bits((u64)0x3ff0000000000001), f64_from_bits((u64)0x7ff0000000000000),
+        f64_from_bits((u64)0xfff0000000000000), f64_from_bits((u64)0x7ff8000000000000)
+    };
+    Tensor<f64, 1> bx64 = Tensor<f64, 1>.zeros({ 151 });
+    Tensor<f64, 1> by64 = Tensor<f64, 1>.zeros({ 151 });
+    i64 b6 = 0;
+    for (i64 i = 0; i < 12; i += 1) {
+        for (i64 j = 0; j < 12; j += 1) {
+            bx64[{ b6 }] = b64[i];
+            by64[{ b6 }] = b64[j];
+            b6 += 1;
+        }
+    }
+    bx64[{ 144 }] = f64_from_bits((u64)0x3ff0000000000001); by64[{ 144 }] = 1000000000000000.0;
+    bx64[{ 145 }] = 2.0; by64[{ 145 }] = -1074.0;
+    bx64[{ 146 }] = -1.0; by64[{ 146 }] = 9007199254740991.0;
+    bx64[{ 147 }] = -1.0; by64[{ 147 }] = 9007199254740992.0;
+    bx64[{ 148 }] = f64_from_bits((u64)0x7fefffffffffffff); by64[{ 148 }] = 1.0;
+    bx64[{ 149 }] = 3.25; by64[{ 149 }] = -7.5;
+    bx64[150] = 1.4084196810577205; by64[150] = 976.9039573680225;
+    let powers = k_pow(gpu, &bx64, &by64);
+    if (!verify_f64("pow", &k_pow(&cpu, &bx64, &by64), &powers, 2)) { return 44; }
+    // High-precision reference evaluated at the exact binary64 inputs.
+    if (f64_ulp_diff(powers[150], f64_from_bits((u64)0x5e19634575348b94)) > 2) { return 86; }
+    if (!verify_f64("hypot", &k_hypot(&cpu, &bx64, &by64), &k_hypot(gpu, &bx64, &by64), 1)) { return 45; }
+    if (!verify_f64("atan2", &k_atan2(&cpu, &bx64, &by64), &k_atan2(gpu, &bx64, &by64), 1)) { return 46; }
+    bx64[144] = -7.0; by64[144] = 2.0;
+    bx64[145] = 5.0; by64[145] = -2.0;
+    by64[148] = f64_from_bits((u64)3);
+    if (!verify_f64("fmod", &k_fmod(&cpu, &bx64, &by64), &k_fmod(gpu, &bx64, &by64), 0)) { return 63; }
+    if (!verify_f64("remainder", &k_remainder(&cpu, &bx64, &by64), &k_remainder(gpu, &bx64, &by64), 0)) { return 64; }
+
+    // lrint/lround f32 + f64 exact match
+    Tensor<f32, 1> r32 = Tensor<f32, 1>.zeros({ 6 });
+    r32[{ 0 }] = -2.5; r32[{ 1 }] = -1.5; r32[{ 2 }] = -0.5;
+    r32[{ 3 }] = 0.5;  r32[{ 4 }] = 1.5;  r32[{ 5 }] = 2.5;
+    let clr32 = k_lrintf(&cpu, &r32); let glr32 = k_lrintf(gpu, &r32);
+    let clo32 = k_lroundf(&cpu, &r32); let glo32 = k_lroundf(gpu, &r32);
+    Tensor<f64, 1> r64 = Tensor<f64, 1>.zeros({ 6 });
+    r64[{ 0 }] = -2.5; r64[{ 1 }] = -1.5; r64[{ 2 }] = -0.5;
+    r64[{ 3 }] = 0.5;  r64[{ 4 }] = 1.5;  r64[{ 5 }] = 2.5;
+    let clr64 = k_lrint(&cpu, &r64); let glr64 = k_lrint(gpu, &r64);
+    let clo64 = k_lround(&cpu, &r64); let glo64 = k_lround(gpu, &r64);
+    for (i64 i = 0; i < 6; i += 1) {
+        if (clr32[{ i }] != glr32[{ i }] || clo32[{ i }] != glo32[{ i }]) { return 47; }
+        if (clr64[{ i }] != glr64[{ i }] || clo64[{ i }] != glo64[{ i }]) { return 48; }
+    }
+    return 0;
+}
+"#;
+    project.write("main.ag", source);
+    let (build, bin) = project.build(&["--leak-check"]);
+    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    // Exercise lazy loading of the JIT compiler even on a warm driver cache.
+    let run = Command::new(bin).env("CUDA_CACHE_DISABLE", "1").output().unwrap();
+    if run.status.code() == Some(99) {
+        eprintln!("SKIP: CUDA device unavailable, GPU math accuracy was not checked");
+        return;
+    }
+    assert!(
+        run.status.success(),
+        "nvptx device math GPU accuracy test failed (status={:?}):\nstdout: {}\nstderr: {}",
+        run.status,
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
 }

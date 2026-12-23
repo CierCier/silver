@@ -91,10 +91,38 @@ The compiler enforces race-freedom and device portability statically:
 - **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), every compound assignment such as `dst[k] += value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods.
 - **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
-- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure `std.math` helpers (`sqrt`, `sqrtf`, `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `truncf`, `round`, `roundf`, `fmin`, `fminf`, `fmax`, `fmaxf`, `copysign`, `copysignf`) lower to native LLVM/NVPTX intrinsics. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
+- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
 - **GPU target.** Emitted PTX targets `sm_75` (PTX 6.3, Turing and newer GPUs via `libcuda` JIT).
 - **Parameter budget.** The combined kernel argument block (`__kernel_args_*` plus the 8-byte invocation count) must fit within 4,096 bytes.
 - **Generics.** Rank-generic kernels (`<const i64 D>`) and type+rank generic kernels (`<T{Copy}, const i64 D>`) specialize across single-file and cached `.agm` builds.
+
+### Device math
+
+Import `std.math` and use the same functions as on the host. Stage0 emits
+intrinsics and self-contained device functions into PTX. Compiling them
+requires neither the CUDA toolkit nor a separate libdevice installation.
+CPU execution uses the host math library. Transcendental results can differ
+in the last few bits between devices.
+
+The following functions take `f64`. Append `f` for the `f32` version, as in
+`expf` or `atan2f`.
+
+| Group | Functions |
+| --- | --- |
+| Arithmetic | `sqrt`, `cbrt`, `hypot`, `fabs`, `copysign`, `fma`, `fmin`, `fmax` |
+| Remainders | `fmod`, `remainder` |
+| Rounding | `floor`, `ceil`, `trunc`, `round`, `rint`, `lrint`, `lround` |
+| Powers and logarithms | `exp`, `exp2`, `expm1`, `pow`, `log`, `log2`, `log10`, `log1p` |
+| Trigonometry | `sin`, `cos`, `tan` |
+| Inverse trigonometry | `asin`, `acos`, `atan`, `atan2` |
+| Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
+
+`fmod` truncates the quotient toward zero. `remainder` rounds it to the
+nearest integer, breaking ties toward even. For example, `fmod(7.0, 2.0)`
+returns `1.0` and `remainder(7.0, 2.0)` returns `-1.0`.
+
+`sin`, `cos` and `tan` take angles in radians. Both precisions support the
+full range of finite inputs. Infinite inputs return NaN.
 
 ## Running on CPU
 
@@ -115,7 +143,12 @@ let dst = scale_sqrt(&dev, &src, 4.0);
 
 ## Running on CUDA GPUs (`std.kernel.cuda`)
 
-`std.kernel.cuda` loads `libcuda.so.1` dynamically at runtime via `dlopen` (with a `/run/opengl-driver/lib/libcuda.so.1` fallback on NixOS). Programs importing `std.kernel.cuda` link and run without a CUDA toolkit or driver installed; `CudaDevice.count()` returns `0` and `CudaDevice.open(0)` returns `KernelError.Device` when no driver is present.
+On Linux with glibc, `std.kernel.cuda` loads `libcuda.so.1` with `dlmopen`
+and tries `/run/opengl-driver/lib/libcuda.so.1` as a fallback on NixOS.
+One isolated driver namespace stays loaded for the process lifetime. Devices
+still release their contexts, modules and buffers on teardown. Programs run
+without a CUDA toolkit or driver installed. If the driver is missing,
+`CudaDevice.count()` returns `0` and `CudaDevice.open(0)` returns `KernelError.Device`.
 
 ```silver
 import std.kernel;
@@ -137,6 +170,11 @@ i32 main() {
 ```
 
 ### `CudaDevice` API
+
+On Linux, `--leak-check` checks Silver allocations during CUDA execution.
+The checker excludes allocations on the calling thread during driver loading,
+initialization and PTX module loading, when glibc retains loader metadata.
+It does not track driver-internal allocations or VRAM.
 
 | Method | Description |
 | --- | --- |
@@ -177,12 +215,55 @@ The result of a kernel that returns its element is always marked `full_overwrite
 | --- | --- |
 | Create | `Tensor<T, D>.zeros(shape)`, `.full(shape, value)`, `.from_slice(shape, slice)`, `t.zeros_like()` |
 | Create a 1D range | The functions `arange_f32(start, stop, step)`, without `stop`, and `linspace_f32(start, stop, count)`, with both ends. Both have `_f64` variants. |
-| Read and write | `t[{ i, j }]`, `t[{ i, j }] = v`, `t[{ i, j }] += v`, `flat_get(i)`, `flat_set(i, v)`, `fill(v)` |
+| Read and write | `t[i]` for vectors, `t[{ i, j }]`, `t[{ i, j }] = v`, `t[{ i, j }] += v`, `flat_get(i)`, `flat_set(i, v)`, `fill(v)` |
 | Inspect | `shape()`, `dim(axis)`, `ndim()`, `len()`, `contains(position)` |
 | Print | `@println("{}", t)` prints nested rows. Above 1,000 elements, it shows the first and last three of each long axis. |
 | Transfer | `sync()` downloads now and returns the error. `uploads()`, `downloads()`, `dev_zeros()` and `residency()` show what has moved. |
 
 Reading or printing a tensor that is current only on the GPU downloads it first. `dev.kind()` is `"CPU"` or `"GPU"`.
+
+## Tensor transforms and reductions
+
+`reshape(move x, { 2, 3 })` consumes a tensor and reuses its row-major storage,
+including its device allocation. The new shape must have the same element count.
+`flatten(move x)` does the same for a one-dimensional result.
+
+```silver
+import std.kernel;
+import std.kernel.cuda;
+import std.kernel.reduce;
+import std.kernel.transform;
+
+i32 main() {
+    let dev = CudaDevice.auto();
+    let x = reshape(arange_f32(1.0, 7.0, 1.0), { 2, 3 });
+    let rows = sum_axis(&dev, &x, 1);       // [[6], [15]]
+    let repeated = broadcast_to(&dev, &rows, { 2, 3 });
+    let total = sum(&dev, &repeated);
+    return total[0] == 63.0 ? 0 : 1;
+}
+```
+
+The functions in `std.kernel.transform` return independent, contiguous tensors.
+They run on the selected device. Invalid shapes, axes and ranges abort.
+
+| Call | Result |
+| --- | --- |
+| `tensor_copy(&dev, &x)` | A copy with the same shape and values |
+| `transpose(&dev, &x)` | The last two axes swapped, preserving any leading batch axes |
+| `slice_axis(&dev, &x, axis, start, stop)` | Elements from `start` inclusive to `stop` exclusive |
+| `broadcast_to(&dev, &x, shape)` | Trailing axes match or expand from length one. New leading axes repeat the input. |
+
+`std.kernel.reduce` provides `sum`, `min`, `max` and `mean` for tensors of rank
+one or higher. Each returns a one-element vector. Their `_axis` forms take a
+zero-based axis and keep that dimension at length one. Results stay on the
+selected device until host access. An empty sum is zero. Other reductions
+abort when the reduced dimension is empty.
+
+Mean accepts `f32` and `f64`. All operations retain the input element type,
+including the accumulator. Min and max propagate NaNs. Parallel passes group
+terms differently from a sequential loop, so floating-point sums can round
+differently.
 
 ## Error handling (`KernelError`)
 

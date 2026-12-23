@@ -176,6 +176,11 @@ extern "C" i64 lrintf(f32 x);
 /// libm `lroundf`: `roundf` converted to i64.
 extern "C" i64 lroundf(f32 x);
 
+/// Multiply x by y and add z with one rounding.
+extern "C" f64 fma(f64 x, f64 y, f64 z);
+/// Single-precision multiply-add with one rounding.
+extern "C" f32 fmaf(f32 x, f32 y, f32 z);
+
 // Absolute value, min, max (f64)
 /// libm `fabs`: absolute value.
 extern "C" f64 fabs(f64 x);

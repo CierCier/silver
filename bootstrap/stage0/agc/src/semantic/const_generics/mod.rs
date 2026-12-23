@@ -119,6 +119,7 @@ impl Arg {
 #[derive(Clone)]
 struct Actual {
     ty: Option<Type>,
+    positional_len: Option<usize>,
     span: Span,
     /// A numeric literal converts to the type that other arguments give a
     /// parameter, so it is inferred last.
@@ -135,6 +136,14 @@ impl Actual {
         };
         Self {
             ty,
+            positional_len: match e.kind.as_ref() {
+                E::Initializer { items }
+                    if items.iter().all(|i| matches!(i, InitializerItem::Positional(_))) =>
+                {
+                    Some(items.len())
+                }
+                _ => None,
+            },
             span: e.span,
             literal: matches!(
                 *number.kind,

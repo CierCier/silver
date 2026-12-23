@@ -727,6 +727,20 @@ impl Engine {
                 }
             }
         }
+        // A positional initializer has a length even before its elements
+        // receive their contextual type. Respect an already bound size.
+        for (a, x) in f.parameters.iter().zip(actual) {
+            if let Some(len) = x.positional_len
+                && let K::Named(n) = a.param_type.kind.as_ref()
+                && n.path.len() == 1 && n.path[0].name == "Array"
+                && let Some(size) = n.generics.as_ref().and_then(|args| args.get(1))
+                && let E::Identifier(id) = value_expr(size)?.kind.as_ref()
+                && let Some(p) = ps.iter().find(|p| parameter(p) == id.name)
+                && binding(&env, p).is_none()
+            {
+                self.bind(&mut env, p, Arg::Value(Value::integer(len as i128, x.span)), x.span)?;
+            }
+        }
         let mut keys = vec![];
         for p in &ps {
             let arg = binding(&env, p).ok_or_else(|| error(s, msg::unknown(&f.name.name)))?;
@@ -884,6 +898,7 @@ impl Engine {
                 }
                 args.push(Actual {
                     ty: Some(ty),
+                    positional_len: None,
                     span: t.span,
                     literal: false,
                 });

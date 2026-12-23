@@ -268,6 +268,11 @@ For a parameter that appears only as `N * 2`, require an explicit argument
 instead of solving an equation. A runtime slice length cannot supply `N`.
 Report conflicting inferences at the call and point to both arguments.
 
+For a by-value array parameter such as `i64[N] shape`, a positional
+initializer such as `{ 2, 3 }` supplies length two when `N` is still
+unbound. The parameter supplies the element type. Designated initializers
+do not participate in length inference.
+
 For example, this function infers a floating-point gain from the input
 type and leaves the name anonymous.
 

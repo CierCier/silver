@@ -1,0 +1,73 @@
+import std.kernel;
+
+/// Copies the elements into independent storage on the selected device.
+#[kernel]
+T tensor_copy<T{Copy}, const i64 D>(Kernel<D> k, Input<T, D> src) {
+    return src[k];
+}
+
+#[kernel]
+void transpose_into<T{Copy}, const i64 D>(Kernel<D> k, Input<T, D> src, Output<T, D> dst) {
+    i64 pos[D] = k.position;
+    pos[D - 2] = k.axis(D - 1);
+    pos[D - 1] = k.axis(D - 2);
+    dst[k] = src[pos];
+}
+
+/// Swaps the last two axes of each matrix. Aborts below rank two.
+Tensor<T, D> transpose<T{Copy}, const i64 D>(&Device dev, &Tensor<T, D> src) {
+    if (D < 2) { abort(); }
+    i64 shape[D] = src.shape();
+    shape[D - 2] = src.dim(D - 1);
+    shape[D - 1] = src.dim(D - 2);
+    Tensor<T, D> result = Tensor<T, D>.new(shape);
+    transpose_into(dev, src, &mut result);
+    return move result;
+}
+
+#[kernel]
+void broadcast_into<T{Copy}, const i64 D, const i64 R>(
+    Kernel<R> k, Input<T, D> src, Output<T, R> dst
+) {
+    i64 pos[D];
+    for (i64 i = 0; i < D; i += 1) {
+        pos[i] = src.dim(i) == 1 ? 0 : k.axis(R - D + i);
+    }
+    dst[k] = src[pos];
+}
+
+/// Copies to a larger rank or expands singleton axes. Trailing dimensions
+/// must agree unless the source dimension is one. Aborts on a mismatch.
+Tensor<T, R> broadcast_to<T{Copy}, const i64 D, const i64 R>(
+    &Device dev, &Tensor<T, D> src, i64[R] shape
+) {
+    if (R < D) { abort(); }
+    for (i64 i = 0; i < D; i += 1) {
+        if (src.dim(i) != 1 && src.dim(i) != shape[R - D + i]) { abort(); }
+    }
+    Tensor<T, R> result = Tensor<T, R>.new(shape);
+    broadcast_into(dev, src, &mut result);
+    return move result;
+}
+
+#[kernel]
+void slice_into<T{Copy}, const i64 D>(
+    Kernel<D> k, Input<T, D> src, Output<T, D> dst, i64 axis, i64 start
+) {
+    i64 pos[D] = k.position;
+    pos[axis] += start;
+    dst[k] = src[pos];
+}
+
+/// Copies the half-open range [start, stop) along one axis into contiguous
+/// storage. Aborts on an invalid axis or range.
+Tensor<T, D> slice_axis<T{Copy}, const i64 D>(
+    &Device dev, &Tensor<T, D> src, i64 axis, i64 start, i64 stop
+) {
+    if (start < 0 || stop < start || stop > src.dim(axis)) { abort(); }
+    i64 shape[D] = src.shape();
+    shape[axis] = stop - start;
+    Tensor<T, D> result = Tensor<T, D>.new(shape);
+    slice_into(dev, src, &mut result, axis, start);
+    return move result;
+}

@@ -46,7 +46,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Self::owner_name_candidates_from_type(object_ty)
             .iter()
             .flat_map(|owner| self.overloaded_method_candidates(owner, "__index_set"))
-            .find_map(|symbol| self.signature_for_name(&symbol)?.params.get(1).cloned())
+            .filter_map(|symbol| self.signature_for_name(&symbol)?.params.get(1).cloned())
+            .min_by_key(|ty| matches!(*ty.kind, ast::TypeKind::Primitive(_)))
     }
 
     fn emit_index_compound_assignment(
