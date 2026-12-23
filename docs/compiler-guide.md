@@ -113,10 +113,11 @@ accepted for text emissions and streams them to stdout.
 ---
 
 Imports resolve through a sysroot cascade: `--sysroot DIR`, then
-`SILVER_SYSROOT`, then the executable-relative prefix (`<prefix>/bin/agc` →
-`<prefix>`), then `$XDG_DATA_HOME/silver` or `~/.local/share/silver`, then
-`/usr/local/share/silver` and `/usr/share/silver`. Each root contributes itself,
-`include/silver`, `include`, and `lib/silver`/`lib` when present.
+`SILVER_SYSROOT`, then the sysroot set when the compiler was built
+(`SILVER_BUILD_SYSROOT`), then the executable-relative prefix (`<prefix>/bin/agc`
+→ `<prefix>`), then `$XDG_DATA_HOME/silver` or `~/.local/share/silver`, then
+`/usr/local/share/silver` and `/usr/share/silver`. Each root contributes its
+`include/silver`, `include`, `lib/silver` and `lib` directories when present.
 
 ## 4. Compiler Pipeline
 
