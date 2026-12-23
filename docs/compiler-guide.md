@@ -41,7 +41,7 @@ silver/
 ├── bootstrap/                   # Cargo workspace members
 │   ├── aglsp/                   # Language server, built on the compiler crate
 │   ├── stage0/
-│   │   ├── agc/                 # The Silver compiler source code (Rust crate, uses Elise)
+│   │   ├── agc/                 # The Silver compiler source code (Rust crate)
 │   │   │   ├── src/
 │   │   │   │   ├── main.rs          # Compiler driver, CLI options parsing, and build orchestrator
 │   │   │   │   ├── lib.rs           # Exported compiler modules
@@ -69,8 +69,6 @@ silver/
 ├── tests/                       # Standard-library behavior suite
 └── scripts/                     # Packaging and release scripts
 ```
-> **External Dependency**: Parsing engine libraries (`elise-core`, `elise-lex`, `elise-parse`, `elise-grammar`) are maintained in the standalone repository [**CierCier/elise**](https://github.com/CierCier/elise).
-
 ---
 
 ## 3. Build & Test
@@ -124,7 +122,7 @@ Imports resolve through a sysroot cascade: `--sysroot DIR`, then
 ```mermaid
 flowchart TD
     Source[Source File .ag] --> Lex[Lexer: Tokenization & Spans]
-    Lex --> Parse[PRT Parser: Top-level Item Prediction & Reduction]
+    Lex --> Parse[Parser: Tokens to AST]
     Parse --> Import[Import Lowering: Inlines Files / Ingests .agm Metadata]
     Import --> SymInit[Symbol Table: Global Registration]
     SymInit --> Semantic[Semantic Analyzer: Symbol Validation & Comptime Hooks]
@@ -138,14 +136,12 @@ flowchart TD
 ### Detailed Compiler Stages
 
 #### 1. Lexer (`lexer.rs`)
-- Depends on the [**Elise**](https://github.com/CierCier/elise) parsing engine (`elise-core`, `elise-lex`) for token extraction, span tracking, and lexical streaming.
 - Scans raw text into a flat vector of `LexToken` containing the enum token type, exact character spans, and lexed text.
 - Supports multi-character tokens, complex numbers (e.g. `3.5i`), escape sequences, and keyword mapping.
 
-#### 2. Parser (`parser/prt_parser.rs`)
-- Built on the [**Elise**](https://github.com/CierCier/elise) grammar/reduction framework (`elise-parse`, `elise-grammar`) as a **Predictive Reduction Table (PRT) Parser**.
-- Looks ahead at the start of top-level blocks to map tokens to `TokenClass` (e.g., `Struct`, `Enum`, `Impl`, `TypeStart`) and predicts which `ItemProduction` to instantiate.
-- Finds item boundary segments (`find_item_end`) and executes a specialized reduction parser block on that slice of tokens.
+#### 2. Parser (`parser/`)
+- Recursive descent over the token stream; `parse_source` returns the program or its syntax errors.
+- `parse_recovering` keeps every item and statement that parses, for the language server.
 
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
