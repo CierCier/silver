@@ -966,6 +966,14 @@ i32 main() {
     if (far64.flat_get(0) != -huge64 || far64.flat_get(1) != 0.0) { return 60; }
     Tensor<f32, 1> far32 = linspace_f32(-huge32, huge32, 3);
     if (far32.flat_get(0) != -huge32 || far32.flat_get(1) != 0.0) { return 61; }
+    f64 tiny64 = 1.0;
+    f32 tiny32 = 1.0;
+    for (i64 i = 0; i < 1074; i += 1) { tiny64 *= 0.5; }
+    for (i64 i = 0; i < 149; i += 1) { tiny32 *= 0.5; }
+    Tensor<f64, 1> near64 = linspace_f64(tiny64, 3.0 * tiny64, 3);
+    Tensor<f32, 1> near32 = linspace_f32(tiny32, 3.0 * tiny32, 3);
+    if (tiny64 == 0.0 || near64.flat_get(1) != 2.0 * tiny64) { return 62; }
+    if (tiny32 == 0.0 || near32.flat_get(1) != 2.0 * tiny32) { return 63; }
     Tensor<f32, 2> cf = Tensor<f32, 2>.zeros({ 2, 4 });
     if (try_sugar_coords(&serial, &mut cf).is_err()) { return 57; }
     // At (row=1, col=2) in 2x4: 1*10 + 2 + 2/4 + 1/2 = 13.0
