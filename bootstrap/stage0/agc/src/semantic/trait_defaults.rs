@@ -7,8 +7,7 @@
 //! on a default that bounds an associated type or trait parameter decides
 //! which impls get it: `Item sum(self) where Item: Numeric` goes only to
 //! impls whose `Item` has an `impl Numeric`, or is one of the impl's own
-//! type parameters (checked when instantiated). Stage1 does the same in
-//! `libs/agc/src/frontend/trait_defaults.ag`.
+//! type parameters (checked when instantiated).
 
 use rustc_hash::FxHashMap as HashMap;
 

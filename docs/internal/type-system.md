@@ -13,21 +13,17 @@ the expected type (when the expression is checked against one):
 
 τ is stored on the expression before codegen runs.
 
-- Stage0 stores it in the expression's type slot (`Expression.ty`). The slot
-  travels with the node, including clones, so a monomorphized copy starts
-  from the generic body's type. Substitution then replaces type parameters
-  in that slot. A byte span is not a key: the same span occurs in imports,
-  macros and lowered sugar.
-- Stage1 stores it in `inferred_type` on the lowered expression. `0` and
-  `TYPE_UNKNOWN` both mean "not resolved".
+It lives in the expression's type slot (`Expression.ty`). The slot travels with
+the node, including clones, so a monomorphized copy starts from the generic
+body's type. Substitution then replaces type parameters in that slot. A byte
+span is not a key: the same span occurs in imports, macros and lowered sugar.
 
 A program that has no τ for an expression is ill-typed, and the checker
 reports why. A resolved program that still has an expression with no τ at
-codegen is a compiler bug. Stage0 reports it as
+codegen is a compiler bug. It is reported as
 `internal compiler error: no resolved type for this expression` at the sites
-that used to guess from an LLVM value. Stage1 reports
-`native backend cannot resolve expression-type`. `SILVER_TYPE_AUDIT=error`
-makes stage0 refuse to codegen any non-generic function that still contains
+that used to guess from an LLVM value. `SILVER_TYPE_AUDIT=error`
+makes the compiler refuse to codegen any non-generic function that still contains
 an untyped expression.
 
 ## Checking and synthesis
@@ -39,12 +35,9 @@ Checking is bidirectional.
 - Checking (`Γ ⊢ e ⇐ τ`) runs when the context already has a type: the
   left-hand side of a declaration, a `return`, a call parameter, a match
   arm beside a typed arm. A literal adopts τ when every value it can take
-  fits τ. The range check is `typecheck_literal_fits` in stage1 and
-  `integer_value_fits` in stage0.
+  fits τ. The range check is `integer_value_fits`.
 
-An integer literal with no expected type has a default: the narrowest of
-`i32`, `i64` and `i128` that holds it (else `u128`) in stage1, and `i128` in
-stage0, except where overload resolution looks at the natural width
+An integer literal with no expected type has a default: `i128`, except where overload resolution looks at the natural width
 (`i32` / `i64` / `i128`). A literal is a constrained type, not a commitment
 to that default. The default is only what remains when nothing else fixes it.
 
@@ -68,7 +61,7 @@ argument such as `Vec<U>` all bind `U` from the corresponding part of the
 argument. `v.echo(&n)` on `U echo<U>(&self, &U value)` therefore has type
 `i64` when `n` is `i64`.
 
-When a call instantiates the body (`go<S>` for `go<T{Echo}>`), stage0
+When a call instantiates the body (`go<S>` for `go<T{Echo}>`), the compiler
 resolves the bound call against `S` and records a monomorphization request
 for that call site, including the method's own type arguments. A request's
 identity is the template, the substitution, and the call site's file, byte
@@ -133,7 +126,7 @@ the expression is a use of that local. It may not:
 - turn a missing τ into `i64`
 - pick a method overload by taking the first one that has the right name
 
-Stage0 still has a structural walk for the shapes its lowering was written
+The compiler still has a structural walk for the shapes its lowering was written
 against (a literal's width, a reference versus a pointer). When that walk
 has no type, it reads the checker's slot. It does not invent a type from an
 LLVM value. A `for` range is the exception that must not use the walk: the
@@ -147,5 +140,4 @@ checker-only contract does not allow; it remains until every range bound is
 typed. A C-style `for (let n = …)` counter is annotated from the checker's
 type like any other inferred `let`. The comparison uses that type's signedness too:
 `200u8..100u8` is empty, because an unsigned compare does not read `200` as
-a negative `i8`. Stage1's `llvm_expr_type` returns `inferred_type`
-as soon as substitution has made it concrete.
+a negative `i8`.

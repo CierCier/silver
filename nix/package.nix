@@ -46,9 +46,6 @@ rustPlatform.buildRustPackage {
         ../Cargo.lock
         ../clippy.toml
         ../bootstrap
-        ../bin
-        ../libs
-        ../silver.toml
         ../std
         ../vendor
         ../examples
@@ -114,8 +111,6 @@ rustPlatform.buildRustPackage {
     # store path that built the binary.
     patchelf --remove-rpath $out/bin/agc $out/bin/agsm
 
-    $out/bin/agc build silver.toml --bin aglsp --no-cache -O2 -o $out/bin/aglsp
-
     # Install standard library and vendor headers
     mkdir -p $out/include/silver
     cp -r std $out/include/silver/std
@@ -129,10 +124,6 @@ rustPlatform.buildRustPackage {
     # Wrap agc so it finds ld.lld and cc for linking, and defaults to the installed sysroot
     wrapProgram $out/bin/agc \
       --prefix PATH : ${lib.makeBinPath [ llvmPackages_22.lld stdenv.cc ]} \
-      --set-default SILVER_SYSROOT "$out"
-
-    # Wrap aglsp with sysroot
-    wrapProgram $out/bin/aglsp \
       --set-default SILVER_SYSROOT "$out"
 
     # Wrap agsm with LIBCLANG_PATH so clang runtime is found

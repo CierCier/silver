@@ -4,16 +4,11 @@
 # toolchain.
 #
 # Steps, in order:
-#   1. build the bootstrap workspace (stage0 agc, agsm, Rust FFI)
+#   1. build the workspace (agc, agsm, Rust FFI)
 #   2. Rust tests for the workspace
-#   3. stdlib suite with stage0, natively and for the other Linux
-#      architecture under qemu user mode
-#   4. build stage1 with stage0, then the stdlib and safety suites with
-#      stage1, stage1's checker over the wasm32 suite, the stdlib suite for
-#      the other Linux architecture under qemu user mode, the language server
-#      with stage1, and stage2 (stage1 building itself). The safety suite runs
-#      on stage1 only, the strict checker (#112).
-#   5. build the native language server, then the LSP protocol suite
+#   3. stdlib suite, natively and for the other Linux architecture under qemu
+#      user mode
+#   4. safety suite
 #
 # Every step runs even after a failure, except those that need a failed build.
 # The exit status is non-zero when any step failed.
@@ -23,8 +18,6 @@ root_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root_dir"
 
 jobs="${CHECK_JOBS:-4}"
-work_dir="$(mktemp -d)"
-trap 'rm -rf "$work_dir"' EXIT
 
 # The tests import std from the checkout, not from a store copy.
 export SILVER_SYSROOT="$root_dir"
@@ -63,10 +56,6 @@ summary() {
   fi
 }
 
-stage0="$root_dir/target/debug/agc"
-stage1="$work_dir/agc-stage1"
-aglsp="$work_dir/aglsp-native"
-
 if ! step "build workspace" cargo build --locked --workspace; then
   summary
   exit 1
@@ -74,7 +63,7 @@ fi
 
 step "rust tests" cargo test --locked --workspace --no-fail-fast
 
-step "stdlib suite (stage0)" \
+step "stdlib suite" \
   python3 tests/run_tests.py --no-tui --jobs "$jobs"
 
 case "$(uname -m)" in
@@ -92,36 +81,7 @@ else
     python3 tests/run_tests.py --no-tui --jobs "$jobs" --target "$cross_target"
 fi
 
-if step "build stage1" "$stage0" build silver.toml --bin agc --no-cache -o "$stage1"; then
-  step "stdlib suite (stage1)" \
-    python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1"
-  step "safety suite (stage1)" \
-    python3 tests/run_safety_tests.py --jobs "$jobs" --compiler "$stage1"
-  step "wasm32 check (stage1)" \
-    python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target wasm32-wasip1 --check-only
-  if [[ -n "$cross_target" ]] && command -v "$cross_qemu" > /dev/null; then
-    step "stdlib suite (stage1, $cross_target)" \
-      python3 tests/run_tests.py --no-tui --jobs "$jobs" --compiler "$stage1" --target "$cross_target"
-  else
-    skip "stdlib suite (stage1, cross)" "no cross target or qemu"
-  fi
-  step "build language server (stage1)" \
-    "$stage1" build silver.toml --bin aglsp --no-cache -o "$work_dir/aglsp-stage1"
-  step "build stage2 (stage1 builds itself)" \
-    "$stage1" build silver.toml --bin agc --no-cache -o "$work_dir/agc-stage2"
-else
-  skip "stdlib suite (stage1)" "stage1 did not build"
-  skip "safety suite (stage1)" "stage1 did not build"
-  skip "wasm32 check (stage1)" "stage1 did not build"
-  skip "build language server (stage1)" "stage1 did not build"
-  skip "build stage2" "stage1 did not build"
-fi
-
-if step "build language server" "$stage0" build silver.toml --bin aglsp --no-cache -o "$aglsp"; then
-  step "language server suite" python3 scripts/check_lsp.py --server "$aglsp"
-else
-  skip "language server suite" "language server did not build"
-fi
+step "safety suite" python3 tests/run_safety_tests.py --jobs "$jobs"
 
 summary
 exit "$failed"

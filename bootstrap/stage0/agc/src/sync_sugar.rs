@@ -33,8 +33,7 @@ pub fn desugar(tokens: Vec<LexToken>) -> Result<Vec<LexToken>, SugarError> {
     desugar_locks(&shared, &mut counter, 0)
 }
 
-/// The deepest lock block nesting rewritten, as stage1's syntax depth
-/// budget: each level copies its body and recurses once.
+/// The deepest lock block nesting rewritten: each level copies its body and recurses once.
 const MAX_LOCK_NESTING: usize = 256;
 
 fn token(kind: Token, text: &str, span: Span) -> LexToken {

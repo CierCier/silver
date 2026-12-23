@@ -40,7 +40,7 @@ Compare different container types through their slice views.
 Equality compares lengths and then elements with `==`. It works with builtin
 element equality and custom `Eq` implementations, including owned String
 elements. Comparisons borrow both operands and preserve their elements.
-String equality includes bytes after embedded NULs in both compiler stages.
+String equality includes bytes after embedded NULs.
 
 Ordering requires `T{Compare}` and is lexicographic. The first nonzero element
 comparison determines the result. When common elements compare equal, the
@@ -61,7 +61,7 @@ which hashes String and `str` content but hashes other types by representation.
 Content equality alone does not make Vec, Bytes, Slice, or a custom type with
 content equality a valid hash key. Equal keys must produce equal hashes.
 
-Stage0 matches owner types, trait arguments, and implementation bounds for
+The compiler matches owner types, trait arguments, and implementation bounds for
 source and imported AGM modules. AGM templates retain complete trait
 implementation declarations, including concrete owners and empty implementations.
 The checker uses these declarations even when the module's source is absent.

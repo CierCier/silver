@@ -2662,7 +2662,6 @@ fn kernels_compile_for_wasi_without_threads() {
     );
 }
 
-/// Stage1 rejects arms of different types, so this is not a stdlib test.
 #[test]
 fn ternary_arms_convert_to_the_checked_type() {
     let project = KernelProject::new("ternary-arms");

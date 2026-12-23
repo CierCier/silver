@@ -5,7 +5,6 @@
 // `&Tensor` for each `Input` parameter and a `&mut Tensor` for each `Output`.
 // A kernel that returns its element gives the caller a new `Tensor`. A failed
 // launch aborts with a report; `try_<name>` returns the `KernelError` instead.
-// Stage1 does not support kernels yet.
 //
 // Residency follows a MinCopy coherence state machine (`KernelBufState`):
 // tensors allocate host and device memory lazily, stay resident on the GPU

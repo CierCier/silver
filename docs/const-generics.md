@@ -1,8 +1,8 @@
-# Const generics for stage0
+# Const generics
 
-**Stage0 feature. Stage1 deferred.** The [support table](#compiler-support)
+The [support table](#compiler-support)
 tracks implementation coverage and [current limits](#current-limits).
-The [syntax reference](../SYNTAX.md#const-generics-stage0) shows a small
+The [syntax reference](../SYNTAX.md#const-generics) shows a small
 working example.
 
 A generic parameter determines whether its argument is a
@@ -85,7 +85,7 @@ Value expressions need no enclosing parentheses or `comptime` marker.
 | `Block<f64, tile_width()>` | Accept the call only if Silver can evaluate it at compile time. |
 | `Block<f64, i32>` | Reject a type in a value position. |
 | `Block<1024, f64>` | Reject a value in a type position. |
-| `Block<f64, n>` | Use the value stage0 proves for `n` here. Reject the use if the value is unknown. |
+| `Block<f64, n>` | Use the value the compiler proves for `n` here. Reject the use if the value is unknown. |
 | `Block<f64, true>` | Reject a boolean where an integer is required. |
 
 #### Parsing and resolution
@@ -475,7 +475,7 @@ indexing a zero-length array. A negative signed const stays valid in
 contexts that permit negative values.
 
 Normalize the spellings before comparing signatures, matching traits,
-or selecting specializations. Stage0 already represents fixed arrays as
+or selecting specializations. The compiler already represents fixed arrays as
 [`Type::Array`](../bootstrap/stage0/agc/src/types/mod.rs). Use that same
 representation for both spellings, with the same layout, bounds checks,
 move and drop behavior, and module identity. Keep the source spelling
@@ -550,7 +550,7 @@ bind `N` to different lengths.
 
 ### Array traits and slice methods
 
-[Stage0 method lookup](../bootstrap/stage0/agc/src/semantic/typeck.rs)
+[Method lookup](../bootstrap/stage0/agc/src/semantic/typeck.rs)
 checks for a direct array method before borrowing a slice. An array method
 hides the slice method of the same name, as an inherent method does, so
 `a.iter()` reaches `Slice.iter()` only when no array impl defines `iter`.
@@ -558,7 +558,7 @@ Homogeneous tuples still borrow a slice. Calling `a.as_slice()` through that fal
 is distinct from satisfying an `AsSlice<T>` trait bound on the array itself.
 
 The following stage0 impl provides that bound. Shared std modules still
-use syntax both compilers accept.
+use syntax that does not need const generics.
 
 ```silver
 import std.slice;
@@ -577,7 +577,7 @@ Algorithms that work at any length can still share one
 [slice implementation](stdlib-sequences.md) across lengths.
 
 An array cannot implement `Drop`: destructors belong to structs and
-enums, and an array drops its elements. Stage0 rejects `impl Drop for
+enums, and an array drops its elements. The compiler rejects `impl Drop for
 P[2]` and `impl<T, const i64 N> Drop for Array<T, N>`, as it rejects
 `Drop` on a primitive, a trait or a bare type parameter.
 
@@ -618,7 +618,7 @@ void scale<const i64 D>(
 }
 ```
 
-The host calls `scale(&image, &mut result, gain)`. Stage0 infers the common
+The host calls `scale(&image, &mut result, gain)`. The compiler infers the common
 rank from the resources and supplies the invocation context. Each invocation
 reads one source element and owns one destination position. For this
 operation the runtime must also check that the shapes agree before dispatch.
@@ -636,8 +636,7 @@ access through helpers and callbacks.
 
 ## Implementation plan
 
-Each step has an observable completion check. Keep shared bootstrap sources
-within the syntax both compilers accept while stage1 support is pending.
+Each step has an observable completion check.
 
 Start with `i64 extent<const i64 N>() { return N; }` and the call
 `extent<1024>()`. Follow this example from parsing through code generation.
@@ -656,7 +655,7 @@ therefore tests whether specialization accounts for `N` in the body.
    Check nested generic closers, tuple commas, comparisons, shifts, and
    existing pointer qualifiers. Inspect the parsed forms of `extent<1024>()`,
    `Block<f64, N * 2>`, `Matrix<f64, _, 1024>`, and `Vec<T*>`.
-   Test `&i32[3] a` and `&i32[N] a` in function signatures. Stage0 currently
+   Test `&i32[3] a` and `&i32[N] a` in function signatures. The compiler currently
    expects the parameter name before the opening bracket in the first case.
    Keep ambiguous names unresolved. Reject `Matrix<f64, , 1024>` at the
    empty slot.
@@ -698,7 +697,7 @@ therefore tests whether specialization accounts for `N` in the body.
    aggregates constructed by different expressions.
 5. **Preserve module boundaries.** Carry parameter kinds, types, values, and
    dependent expressions through [module exports](../bootstrap/stage0/agc/src/module_artifact.rs)
-   and templates. The [v17 template section](agm-format.md#stage0-v16-and-v17)
+   and templates. The [v17 template section](agm-format.md#extended-records)
    retains the source declarations. Verify that a consumer can instantiate an
    imported generic with the source removed.
    Repeat with a warm cache and a changed const argument. Round-trip a
@@ -710,35 +709,32 @@ therefore tests whether specialization accounts for `N` in the body.
    share one instance. Reject conflicting lengths and duplicate overloads.
    Exercise zero lengths, nested arrays, borrowed iteration, and cleanup
    of owned elements. Check that an array satisfies a generic `AsSlice<T>` bound
-   directly in a stage0 fixture.
+   directly in a fixture.
 
-Extend the existing collection fixtures where both compilers can run them.
-Use stage0 compiler tests for stage0-only cases. Before merging compiler
-changes, follow the [build and verification instructions](../AGENTS.md#builds-and-verification),
-including the workspace build and both stdlib runs. Record which compiler
-ran each check. Update the syntax reference only when the feature ships.
+Extend the existing collection fixtures and the compiler's Rust tests. Before
+merging compiler changes, follow the [build and verification instructions](../AGENTS.md#builds-and-verification),
+including the workspace build and the stdlib run. Update the syntax reference only when the feature ships.
 
 ## Compiler support
 
-Track each feature independently. Mark a stage as implemented when it
-passes the behavior checks and link the evidence here. Keep stage1 marked
-deferred until its own implementation passes those checks.
+Track each feature independently. Mark it implemented when it passes the
+behavior checks and link the evidence here.
 
-| Feature | Stage0 | Stage1 | Evidence to check |
-| --- | --- | --- | --- |
-| Fixed arrays and borrowed slice methods | Existing | Existing | [Array iteration](../tests/iterator_ergonomics_test.ag) |
-| Type and value expressions in generic lists | Implemented with parsing limits | Deferred | [Parser cases](../bootstrap/stage0/agc/src/parser/const_generics_tests.rs) |
-| Any compile-time value as a const argument | Partial | Deferred | [Typed scalar, string and tuple cases](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
-| Constant propagation at each use | Partial | Deferred | [Assignments, joins, loops and invalidation](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
-| Direct inference from argument types | Implemented for direct matches | Deferred | [Imported block and array calls](../bootstrap/stage0/agc/tests/build_cache.rs) |
-| Compile-time arithmetic and specialization | Implemented for built-in operations | Deferred | [Identity, signed zero and overflow](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
-| Const parameters across AGM imports | Implemented for public templates | Deferred | [Source-free consumer and cache checks](../bootstrap/stage0/agc/tests/build_cache.rs) |
-| Built-in `Array<T, N>` and equivalent `T[N]` syntax | Implemented | Deferred | [Mixed-spelling dot product](../bootstrap/stage0/agc/tests/build_cache.rs) |
-| Generic array impls | Implemented | Deferred | [Direct AsSlice bound and iteration](../bootstrap/stage0/agc/tests/build_cache.rs) |
-| Omitted trailing const arguments in parameters | Implemented | Deferred | [Independent heights and a shared width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
-| `_` in generic arguments of parameter types | Implemented | Deferred | [Inferred matrix element and width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
-| Inline vector storage | Separate design | Deferred | [Ownership tests](../tests/collection_drop_glue_test.ag) extended for partial initialization |
-| Transparent multidimensional kernels | Separate design | Deferred | Shape checks and execution confined to allowed backends |
+| Feature | Status | Evidence to check |
+| --- | --- | --- |
+| Fixed arrays and borrowed slice methods | Existing | [Array iteration](../tests/iterator_ergonomics_test.ag) |
+| Type and value expressions in generic lists | Implemented with parsing limits | [Parser cases](../bootstrap/stage0/agc/src/parser/const_generics_tests.rs) |
+| Any compile-time value as a const argument | Partial | [Typed scalar, string and tuple cases](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
+| Constant propagation at each use | Partial | [Assignments, joins, loops and invalidation](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
+| Direct inference from argument types | Implemented for direct matches | [Imported block and array calls](../bootstrap/stage0/agc/tests/build_cache.rs) |
+| Compile-time arithmetic and specialization | Implemented for built-in operations | [Identity, signed zero and overflow](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
+| Const parameters across AGM imports | Implemented for public templates | [Source-free consumer and cache checks](../bootstrap/stage0/agc/tests/build_cache.rs) |
+| Built-in `Array<T, N>` and equivalent `T[N]` syntax | Implemented | [Mixed-spelling dot product](../bootstrap/stage0/agc/tests/build_cache.rs) |
+| Generic array impls | Implemented | [Direct AsSlice bound and iteration](../bootstrap/stage0/agc/tests/build_cache.rs) |
+| Omitted trailing const arguments in parameters | Implemented | [Independent heights and a shared width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
+| `_` in generic arguments of parameter types | Implemented | [Inferred matrix element and width](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
+| Inline vector storage | Separate design | [Ownership tests](../tests/collection_drop_glue_test.ag) extended for partial initialization |
+| Transparent multidimensional kernels | Separate design | Shape checks and execution confined to allowed backends |
 
 ### Current limits
 

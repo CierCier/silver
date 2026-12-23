@@ -13,11 +13,10 @@ job on (pushes to main, manual runs).
 """
 import sys
 
-# The stage0 platform jobs and the stage1 job all build stage0 and run the
-# stdlib suite, so these inputs feed every compiler job.
+# Every platform job builds the compiler and runs the stdlib suite, so these
+# inputs feed all of them.
 COMPILER_JOBS = [
     "linux-x86_64",
-    "linux-x86_64-stage1",
     "linux-aarch64",
     "windows-x86_64",
     "wasi-wasm32",
@@ -29,7 +28,7 @@ RULES = [
     # The workflow and this script decide what runs: check everything.
     (".github/workflows/", JOBS),
     ("scripts/ci_changes.py", JOBS),
-    # Stage0 (Rust), its FFI and vendored bindings, the stdlib, and the suites.
+    # The compiler, its FFI and vendored bindings, the stdlib, and the suites.
     ("bootstrap/", COMPILER_JOBS),
     ("Cargo.toml", COMPILER_JOBS),
     ("Cargo.lock", COMPILER_JOBS),
@@ -37,14 +36,7 @@ RULES = [
     ("std/", COMPILER_JOBS),
     ("tests/", COMPILER_JOBS),
     ("vendor/", COMPILER_JOBS),
-    # Stage1 compiler, its frontend library, and the language server. The
-    # language server suite also reads examples/.
-    ("bin/", ["linux-x86_64-stage1"]),
-    ("libs/", ["linux-x86_64-stage1"]),
-    ("silver.toml", ["linux-x86_64-stage1"]),
-    ("scripts/check_lsp.py", ["linux-x86_64-stage1"]),
-    ("examples/", ["linux-x86_64-stage1"]),
-    # The Windows job builds stage0 against LLVM-C.dll through this shim.
+    # The Windows job builds agc against LLVM-C.dll through this shim.
     ("scripts/llvm-config-shim/", ["windows-x86_64"]),
     # Grammar, Zed and VS Code extensions.
     ("tools/", ["editor-tools"]),
@@ -67,12 +59,13 @@ NO_CI = [
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "LICENSE",
+    "examples/",
     "scripts/bench_compile.py",
     "scripts/benchmark_lsp.py",
     "scripts/benchmark_lsp_edits.py",
     "scripts/check.sh",
+    "scripts/check_lsp.py",
     "scripts/create-linux-bundle.sh",
-    "scripts/dev-lsp.sh",
     "scripts/gen-syscall-wrappers.py",
     "scripts/gen-win-importlibs.sh",
     "scripts/http_perf_rig.py",

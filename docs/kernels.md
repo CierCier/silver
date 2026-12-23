@@ -3,7 +3,7 @@
 Silver supports rank-generic data-parallel kernels written with `#[kernel]` and executed on either multi-threaded CPU (`std.kernel`) or NVIDIA CUDA GPUs (`std.kernel.cuda`).
 
 > [!NOTE]
-> `#[kernel]` lowering and NVPTX PTX code generation currently run in stage0 (`bootstrap/stage0/agc`). Stage1 support is not implemented yet.
+> `#[kernel]` lowering and NVPTX PTX code generation run in the compiler's LLVM backend (`bootstrap/stage0/agc/src/codegen`).
 
 ## Writing a kernel
 
@@ -98,7 +98,7 @@ The compiler enforces race-freedom and device portability statically:
 
 ### Device math
 
-Import `std.math` and use the same functions as on the host. Stage0 emits
+Import `std.math` and use the same functions as on the host. The compiler emits
 intrinsics and self-contained device functions into PTX. Compiling them
 requires neither the CUDA toolkit nor a separate libdevice installation.
 CPU execution uses the host math library. Transcendental results can differ

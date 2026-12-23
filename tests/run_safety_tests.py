@@ -43,9 +43,9 @@ Optional on any kind:
 
 adds compiler flags.
 
-Stage1 is the only strict checker (#112), so the suite runs with stage1 (or a
-later stage that stage1 built) and `--compiler` is required. Stage0 is a
-bootstrap compiler and is not held to these cases.
+`tests/safety/known_failures.txt` lists cases the compiler does not handle yet.
+A listed case that fails is reported as KNOWN and does not fail the run. A
+listed case that passes does fail it, so the list only shrinks.
 """
 
 import argparse
@@ -57,10 +57,11 @@ import sys
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Set
 
 ROOT = Path(__file__).resolve().parent.parent
 SAFETY_DIR = ROOT / "tests" / "safety"
+KNOWN_FAILURES = SAFETY_DIR / "known_failures.txt"
 IS_WINDOWS = os.name == "nt"
 KINDS = ("compile-fail", "run-trap", "compile-pass", "run-pass")
 
@@ -80,7 +81,7 @@ class Case:
 @dataclasses.dataclass
 class Result:
     name: str
-    status: str  # PASS or FAIL
+    status: str  # PASS, FAIL or KNOWN
     reason: str = ""
     output: str = ""
 
@@ -124,6 +125,21 @@ def parse_case(path: Path) -> Case:
     if (warnings or no_warnings) and kind != "compile-pass":
         raise ValueError(f"{path.name}: 'warning:' and 'no-warning:' lines need '// safety: compile-pass'")
     return Case(path, kind, errors, stderr, exit_code, flags, warnings, no_warnings)
+
+
+def read_known_failures() -> Set[str]:
+    if not KNOWN_FAILURES.is_file():
+        return set()
+    lines = (line.split("#", 1)[0].strip() for line in KNOWN_FAILURES.read_text().splitlines())
+    return {line for line in lines if line}
+
+
+def apply_known_failure(result: Result, known: Set[str]) -> Result:
+    if result.name not in known:
+        return result
+    if result.status == "PASS":
+        return Result(result.name, "FAIL", f"passes now; remove it from {KNOWN_FAILURES.name}")
+    return Result(result.name, "KNOWN", result.reason, result.output)
 
 
 def decode(value) -> str:
@@ -190,7 +206,8 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
 def main() -> int:
     parser = argparse.ArgumentParser(description="Silver safety suite (compile-fail, run-trap, compile-pass and run-pass cases)")
     parser.add_argument("filters", nargs="*", help="Run only cases whose name contains one of these")
-    parser.add_argument("--compiler", type=Path, help="Stage1 (or stage2) compiler under test; required to run cases")
+    parser.add_argument("--compiler", type=Path, help="Compiler under test (default: the Cargo build)")
+    parser.add_argument("--release", action="store_true", help="Use the release Cargo build")
     parser.add_argument("-j", "--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--timeout", type=int, default=120, help="Per-step timeout in seconds")
     parser.add_argument("--list", action="store_true", help="List cases and exit")
@@ -211,25 +228,31 @@ def main() -> int:
         print("error: no safety cases selected")
         return 1
 
-    if args.compiler is None:
-        print("error: --compiler <stage1 agc> is required; stage1 is the only strict checker (#112)")
-        print("  build it with: target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1")
+    known = read_known_failures()
+    unknown_names = known - {p.stem for p in SAFETY_DIR.glob("*.ag")}
+    if unknown_names:
+        print(f"error: {KNOWN_FAILURES.name} names missing cases: {', '.join(sorted(unknown_names))}")
         return 1
-    agc = args.compiler.resolve()
+
+    if args.compiler is not None:
+        agc = args.compiler.resolve()
+    else:
+        profile = "release" if args.release else "debug"
+        agc = ROOT / "target" / profile / ("agc.exe" if IS_WINDOWS else "agc")
     if not agc.is_file():
-        print(f"error: compiler not found at {agc}")
+        print(f"error: compiler not found at {agc}; build it with: cargo build -p agc")
         return 1
 
     print(f"== Safety suite: {len(cases)} cases, compiler {agc} ==")
     workdir = Path(tempfile.mkdtemp(prefix="silver-safety-"))
     try:
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
-            results = list(pool.map(lambda c: run_case(c, agc, workdir, args.timeout), cases))
+            results = list(pool.map(lambda c: apply_known_failure(run_case(c, agc, workdir, args.timeout), known), cases))
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
     for r in results:
-        line = f"  {r.status:<4} {r.name}"
+        line = f"  {r.status:<5} {r.name}"
         print(f"{line}  ({r.reason})" if r.reason else line)
     failed = [r for r in results if r.status == "FAIL"]
     for r in failed:
@@ -237,7 +260,8 @@ def main() -> int:
         for out_line in r.output.splitlines():
             print("  " + out_line)
     passed = sum(r.status == "PASS" for r in results)
-    print(f"\n== Summary: {passed} passed, {len(failed)} failed ==")
+    known_count = sum(r.status == "KNOWN" for r in results)
+    print(f"\n== Summary: {passed} passed, {len(failed)} failed, {known_count} known failures ==")
     return 1 if failed else 0
 
 

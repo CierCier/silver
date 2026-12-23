@@ -395,9 +395,7 @@ def check_single_test(
 ) -> TestResult:
     """Runs only the compiler's checker (`agc check`) on one test.
 
-    Stage1 is the strict checker (#112) but has no wasm32 or Windows backend,
-    so `--check-only --target <triple>` checks code for those targets with
-    stage1's frontend while stage0 still builds and runs it.
+    Link and run steps are skipped, so any `--target` works on any host.
     """
     name = test_path.stem
     content = test_path.read_text(errors="replace")

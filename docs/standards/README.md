@@ -24,4 +24,4 @@ This directory contains dedicated compliance tables for every networking standar
 
 | Protocol | Implementation | Support reference |
 | --- | --- | --- |
-| Language Server Protocol 3.18 | Native Silver `aglsp` | [Method-by-method support ledger](../lsp-protocol.md), including supported, conditional, partial and open methods, limits and verification. See [setup](../language-server.md) for installation. |
+| Language Server Protocol 3.18 | None in this repository yet | See the [language server](../language-server.md). |

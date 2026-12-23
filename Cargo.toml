@@ -1,7 +1,5 @@
 [workspace]
 resolver = "2"
-# The Rust bootstrap lives entirely under bootstrap/; the repository root is
-# the Silver self-host workspace (silver.toml packages: std, bin/agc, bin/aglsp, libs/agc).
 members = [
     "bootstrap/stage0/agc",
     "bootstrap/stage0/agsm",

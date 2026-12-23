@@ -6,12 +6,9 @@ starts rejecting sound code fails CI too. They pin the guarantees the safety roa
 silently stops firing fails CI. They are not part of the stdlib suite and do
 not count toward its program cap.
 
-The suite runs on stage1 only. Stage1 is the strict checker and stage0 is a
-bootstrap compiler that is not held to these cases (#112, see `AGENTS.md`).
-
 ```sh
-target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1
-python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1
+cargo build -p agc
+python3 tests/run_safety_tests.py
 python3 tests/run_safety_tests.py --list
 ```
 
@@ -34,6 +31,9 @@ Inferred unsafety (#117) is reported as a warning, not an error, so the
 `unsafe_*` cases are compile-pass cases with `warning:` lines, and their near
 misses use `no-warning: unsafe operation`.
 
-A new rule goes into stage1 only; do not add it to stage0 as well.
+`known_failures.txt` lists cases the compiler does not handle yet, most of them
+rules that the archived stage1 compiler enforced. A listed case is reported as
+`KNOWN` when it fails, and fails the run when it passes, so the list only
+shrinks. Do not add a case to it to get a change through.
 
 Keep one guarantee per file and say in a comment why the program must fail.

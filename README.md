@@ -177,39 +177,33 @@ What this means in practice:
 ### Cons
 
 - **Pre-1.0.** Expect breaking changes to syntax and standard library APIs.
-- **Two compilers that do not match.** A Rust bootstrap compiler (stage0) builds
-  the Silver compiler (stage1). They cover different features, and stage1 cannot
-  rebuild itself yet: its borrow checker rejects part of its own source. See the
-  [compiler guide](docs/compiler-guide.md).
+- **Safety checks still being ported.** Some checks that the archived Silver
+  compiler made are not in the definitive compiler yet. They are listed in
+  [`tests/safety/known_failures.txt`](tests/safety/known_failures.txt).
 - **Weaker guarantees than Rust.** Borrow checking is limited to the borrow-origin
   rules. Raw pointers are unchecked and not marked `unsafe`. Taking two locks in
   different orders can deadlock, and the compiler does not check it.
-- **Narrow platform support.** Stage1 builds native programs for x86_64 and
-  aarch64 Linux only. WebAssembly (`wasm32-wasip1`) is stage0-only, and
-  WebAssembly has no threads. On Windows, stage0 builds and runs most of the
-  stdlib suite in CI; some std features and the stage1 backend remain
-  Linux-only, and Windows is not a supported release target.
-- **Small ecosystem.** The package manifest takes local-path dependencies.
-  Git dependencies are part of the package specification and handled by
-  stage0, but stage1 rejects them for now (#37). The repository documents
-  no package registry.
+- **Narrow platform support.** Native programs build for x86_64 and aarch64
+  Linux. WebAssembly (`wasm32-wasip1`) has no threads. Most of the stdlib suite
+  runs on Windows in CI, but some std features remain Linux-only, and Windows is
+  not a supported release target.
+- **Small ecosystem.** The package manifest takes local-path and Git
+  dependencies. The repository documents no package registry.
 - **Known gaps.** A process can have at most 64 live tasks, lambdas are not
-  allowed inside generic functions, user macros are not hygienic in stage1, and
-  the complex number types are incomplete.
+  allowed inside generic functions, and the complex number types are incomplete.
 - **Heavy to build from source.** It needs LLVM 22 and a Rust toolchain that
   supports edition 2024.
 
 ## Compiler status
 
-| | Stage0 (Rust) | Stage1 (Silver) |
-|---|---|---|
-| Role | Bootstraps stage1; full command set | Self-hosting compiler, language server |
-| Native targets | x86_64 and aarch64 Linux | x86_64 and aarch64 Linux |
-| WebAssembly | `wasm32-wasip1` | No |
-| Debugging aids | DWARF, allocation leak tracking | Line-table DWARF; `-fsanitize` uses LLVM full emission without types or locals. `-g`/`-g0` do not change it |
+The definitive compiler is written in Rust, in `bootstrap/stage0/agc`. Two
+earlier Silver programs are archived and no longer developed:
+[silver-stage1](https://github.com/CierCier/silver-stage1), a self-hosted
+compiler, and [silver-aglsp](https://github.com/CierCier/silver-aglsp), a language
+server. A Rust language server built on the definitive compiler replaces the
+latter; until it lands, releases up to v0.3.0 include the Silver server.
 
-The [compiler guide](docs/compiler-guide.md) lists what each stage supports and
-the [syntax reference](SYNTAX.md) marks where they differ.
+The [compiler guide](docs/compiler-guide.md) describes the pipeline.
 
 ## Installation
 
@@ -256,7 +250,7 @@ cd silver
 # Build the compiler in release mode
 cargo build --release -p agc
 
-# Install the compiler, the language server, and the standard library
+# Install the compiler and the standard library
 ./scripts/install.sh
 ```
 
@@ -284,12 +278,12 @@ agc run -fsanitize=address path/to/file.ag
 # Static memory-safety checks only
 agc check -fsanitize=address path/to/file.ag
 
-# Stage0: run with allocation leak tracking
+# Run with allocation leak tracking
 agc run path/to/file.ag --leak-check
 ```
 
 See [docs/sanitizers.md](docs/sanitizers.md) for `-fsanitize`, `silver.toml`
-configuration, `#[no_sanitize("address")]`, and `aglsp` sanitizer quick fixes.
+configuration, and `#[no_sanitize("address")]`.
 
 Executables default to `./a.out` (package builds to `./<target name>`), and
 `--emit-llvm -o -` streams LLVM IR to stdout.
@@ -300,72 +294,60 @@ Executables default to `./a.out` (package builds to `./<target name>`), and
 # Emit a precompiled module (.agm)
 agc path/to/file.ag --emit=module -o path/to/file.agm
 
-# Stage0: emit a shared packaged module
+# Emit a shared packaged module
 agc path/to/file.ag --emit=module --shared -o path/to/file.agm
 ```
 
 ### Native targets
 
-Stage1 builds native programs for x86_64 and aarch64 Linux, from either host.
-Omitting `--target` builds for the host; `--target aarch64-unknown-linux-gnu`
-or `--target x86_64-unknown-linux-gnu` cross-compiles, and other targets fail
-before any output is created. `check` accepts another target's `cfg` values,
-which does not make that target supported. Stage0 also targets WebAssembly.
-`agc run` and the test runner execute a binary for the other architecture under
-`qemu-aarch64` or `qemu-x86_64`. See the
-[compiler target contract](docs/compiler-guide.md#native-target-contract).
+Native programs build for x86_64 and aarch64 Linux, from either host. Omitting
+`--target` builds for the host; `--target aarch64-unknown-linux-gnu` or
+`--target x86_64-unknown-linux-gnu` cross-compiles, and `--target wasm32-wasip1`
+builds [WebAssembly](docs/wasm-target.md). `check` accepts another target's `cfg`
+values, which does not make that target supported. `agc run` and the test runner
+execute a binary for the other architecture under `qemu-aarch64` or `qemu-x86_64`.
 
 ## Testing
 
 ```bash
-# Run every suite: Rust tests, the stdlib suite with stage0 (native and, under
-# qemu, the other Linux architecture) and stage1, and the language-server suite.
-# Keeps going after a failure and exits non-zero if any step failed.
+# Run every suite: Rust tests, the stdlib suite (native and, under qemu, the
+# other Linux architecture) and the safety suite. Keeps going after a failure
+# and exits non-zero if any step failed.
 nix run .#check
 ```
 
 To run suites one at a time:
 
 ```bash
-# Build the bootstrap tools and the optional Rust FFI bridge
+# Build the compiler, tools and the optional Rust FFI bridge
 cargo build --workspace
 
-# Standard-library behavior tests with stage0
+# Standard-library behavior tests
 python3 tests/run_tests.py --no-tui --jobs 4
 
-# Build the Silver compiler and language server, then test them
-target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1
-target/debug/agc build silver.toml --bin aglsp --no-cache -o /tmp/aglsp-stage1
-python3 scripts/check_lsp.py --server /tmp/aglsp-stage1
-
-# The same stdlib suite with the native Silver compiler
-python3 tests/run_tests.py --compiler /tmp/agc-stage1 --no-tui --jobs 4
+# Programs the compiler must reject, must trap, or must still accept
+python3 tests/run_safety_tests.py
 ```
 
 The stdlib suite is capped at 124 programs. Extend an existing module
-test for new behavior. Compiler builds and standard library use exercise language
-features; separate compiler unit, parity, and self-host test suites are retired.
+test for new behavior.
 
 ## Repository layout
 
-- `bootstrap/stage0/agc/`: Rust bootstrap compiler (stage0): driver, frontend, and LLVM backend, using [Elise](https://github.com/CierCier/elise) for parsing
+- `bootstrap/stage0/agc/`: The Silver compiler, in Rust: driver, frontend, and LLVM backend, using [Elise](https://github.com/CierCier/elise) for parsing
 - `bootstrap/stage0/agsm/`: Source maps and module artifact generator
 - `bootstrap/stage0/ffi-rust/`: Optional Rust implementation behind Silver's versioned C ABI
-- `bin/agc/`: Stage1 self-hosting compiler driver in Silver
-- `bin/aglsp/`: Language-server binary; see [native LSP setup](docs/language-server.md) and the [protocol support ledger](docs/lsp-protocol.md)
-- `libs/agc/`: Reusable stage1 compiler frontend library (Silver)
 - `std/`: Standard library (allocators, collections, I/O, networking, runtime)
 - `tools/`: Editor support: a [Zed extension](tools/zed), a [VS Code extension](tools/vscode), and the [tree-sitter grammar](tools/tree-sitter-silver) they share; see the [tools guide](tools/README.md)
 - `examples/`: Sample programs
-- `tests/`: Stdlib behavior tests and their runner
+- `tests/`: Stdlib and safety suites and their runners
 - `docs/`: Language specifications and standard protocol designs
 - `assets/`: The logo, wordmark, and icons as SVG and PNG; see the [logo guide](assets/README.md)
-- `silver.toml`: Silver workspace manifest for the self-host root
 
 ## Documentation
 
 - [Syntax specification](SYNTAX.md)
-- [Const generics for stage0 (specification and implementation plan)](docs/const-generics.md)
+- [Const generics (specification and implementation plan)](docs/const-generics.md)
 - [Compiler architecture reference](docs/compiler-guide.md)
 - [C ABI and FFI](docs/rust-ffi.md)
 - [WebAssembly target](docs/wasm-target.md)
@@ -377,7 +359,7 @@ features; separate compiler unit, parity, and self-host test suites are retired.
 
 Silver builds on other people's work. Thank you to:
 
-- [LLVM](https://llvm.org), the backend for both compilers
+- [LLVM](https://llvm.org), the backend
 - [Rust](https://www.rust-lang.org) and [Zig](https://ziglang.org), whose
   ownership, `Send`/`Sync`, `defer`, and allocator designs shaped Silver
 - [Go](https://go.dev), whose `net/http` cookie model `std.net.cookie` follows
