@@ -812,8 +812,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             // A widened scalar and an incompatible array otherwise tie at one conversion.
             rank.misfit |= matches!((&param, found), (Type::Array { .. }, Some(Type::Primitive(_))))
-                || matches!(param, Type::Primitive(_))
-                    && matches!(*argument.kind, ast::ExpressionKind::Initializer { .. });
+                || TypeChecker::initializer_misfit(&param, argument);
             if let Type::Primitive(to) = &param {
                 rank.misfit |= match found {
                     Some(Type::Primitive(from)) => {

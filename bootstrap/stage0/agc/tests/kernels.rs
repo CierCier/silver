@@ -626,7 +626,29 @@ import std.kernel.transform;
 import std.args;
 import std.math;
 
+struct Pick {}
+struct Selected { i64 value; }
+i32 pick_free(i64 _i, i32 _x, i32 _y) { return 1; }
+Selected pick_free(i64[1] i, i64 x, i64 y) {
+    Selected result = { .value = i[0] + x + y };
+    return result;
+}
+impl Pick {
+    i32 pick(i64 _i, i32 _x, i32 _y) { return 1; }
+    Selected pick(i64[1] i, i64 x, i64 y) {
+        Selected result = { .value = i[0] + x + y };
+        return result;
+    }
+}
+
 i32 verify(&Device dev, bool gpu) {
+    // The brace match takes precedence over two scalar conversions.
+    i32 p = 2;
+    i32 q = 3;
+    Selected selected = Pick.pick({0}, p, q);
+    if (selected.value != 5) { return 14; }
+    Selected other = pick_free({1}, p, q);
+    if (other.value != 6) { return 16; }
     let a = arange_f32(0.0, 390.0, 1.0);
     a[3] += 2.0;
     if (!(a[3] == 5.0 && a[{2}] == 2.0)) { return 1; }

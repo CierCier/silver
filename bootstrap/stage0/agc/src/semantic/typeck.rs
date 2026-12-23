@@ -4667,7 +4667,7 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
 
-        let mut matches: Vec<(usize, Type, HashMap<String, Type>, FunctionSig)> = Vec::new();
+        let mut matches = Vec::new();
         let mut unmet_bounds = None;
 
         for candidate_id in &candidate_ids {
@@ -4877,7 +4877,8 @@ impl TypeChecker {
                     continue;
                 }
                 let return_type = self.substitute_type(&candidate.return_type, &mapping);
-                matches.push((score, return_type, mapping, candidate));
+                let rank = Self::initializer_rank(&candidate.params, arguments, has_var_param, score);
+                matches.push((rank, return_type, mapping, candidate));
             }
         }
 
@@ -5403,7 +5404,7 @@ impl TypeChecker {
         let key = (self.method_key(receiver_ty), name.to_string());
         let candidate_ids = self.methods.get(&key).cloned()?;
 
-        let mut matches: Vec<(usize, Type, HashMap<String, Type>, MethodSig)> = Vec::new();
+        let mut matches = Vec::new();
         let mut unmet_bounds = None;
         let owner_ty = Self::method_owner_type(receiver_ty);
 
@@ -5668,15 +5669,6 @@ impl TypeChecker {
                 for (param_offset, (param_ty, arg_ty)) in iter.zip(arg_types.iter()).enumerate() {
                     let param_ty = self.substitute_self_type(param_ty, receiver_ty);
                     let mut matched = false;
-                    // Brace initializers have no type yet. Prefer an aggregate
-                    // overload when both scalar and array indices exist.
-                    if matches!(param_ty, Type::Primitive(_))
-                        && arg_exprs.and_then(|args| args.get(param_offset)).is_some_and(|arg| {
-                            matches!(*arg.kind, ast::ExpressionKind::Initializer { .. })
-                        })
-                    {
-                        score += 1;
-                    }
 
                     // Phase 0: integer literals cannot narrow into a parameter
                     // type they overflow; otherwise the natural-typed arg flows
@@ -5773,7 +5765,16 @@ impl TypeChecker {
                     continue;
                 }
                 let return_type = self.substitute_type(&candidate.return_type, &mapping);
-                matches.push((score, return_type, mapping, candidate));
+                let skip = usize::from(
+                    is_instance && (has_var_param || candidate.params.len() == arg_types.len() + 1),
+                );
+                let rank = Self::initializer_rank(
+                    &candidate.params[skip..],
+                    arg_exprs.unwrap_or_default(),
+                    has_var_param,
+                    score,
+                );
+                matches.push((rank, return_type, mapping, candidate));
             }
         }
 
@@ -8487,6 +8488,26 @@ impl TypeChecker {
             return fits;
         }
         self.is_implicitly_castable(from, to)
+    }
+
+    fn initializer_rank(
+        params: &[Type],
+        args: &[ast::Expression],
+        variadic: bool,
+        conversions: usize,
+    ) -> (bool, usize) {
+        let misfit = args.iter().enumerate().any(|(i, arg)| {
+            let param = params.get(i).or_else(|| params.last().filter(|_| variadic));
+            param.is_some_and(|ty| Self::initializer_misfit(ty, arg))
+        });
+        (misfit, conversions)
+    }
+
+    /// Prefer an aggregate for a brace initializer before counting conversions
+    /// of the other arguments. Codegen uses the same ordering.
+    pub(crate) fn initializer_misfit(param: &Type, arg: &ast::Expression) -> bool {
+        matches!(param, Type::Primitive(_))
+            && matches!(*arg.kind, ast::ExpressionKind::Initializer { .. })
     }
 
     /// Whether an argument of primitive type `from` converts to a `to`
