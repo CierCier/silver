@@ -690,6 +690,11 @@ i32 verify(&Device dev, bool gpu) {
     let highest = max_axis(dev, &values, 1);
     if (lowest[0] == lowest[0] || highest[{1,0}] == highest[{1,0}]) { return 12; }
     if (!(highest[{0,0}] == -3.5)) { return 13; }
+    let signed = Tensor<i128, 1>.full({ 2 }, (i128)-3);
+    let unsigned = Tensor<u128, 1>.full({ 2 }, (u128)4);
+    let sx = sum(dev, &signed);
+    let ux = sum(dev, &unsigned);
+    if (sx[0] != (i128)-6 || ux[0] != (u128)8) { return 15; }
     return 0;
 }
 i32 main() {
