@@ -2427,6 +2427,12 @@ impl PRT_Parser {
                 break;
             }
 
+            // A stray `;`, such as after an `if` block, is an empty statement.
+            if matches!(tokens[cursor].kind, Token::Semicolon) {
+                cursor += 1;
+                continue;
+            }
+
             if matches!(tokens[cursor].kind, Token::If) {
                 let stmt_end = self.if_chain_end(tokens, cursor, end)?;
                 statements.push(self.parse_if_statement_reduction(tokens, cursor, stmt_end)?);
