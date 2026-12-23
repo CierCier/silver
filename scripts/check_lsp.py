@@ -1277,8 +1277,8 @@ class NativeLsp(unittest.TestCase):
                               "value; return a reference to a global or a reference parameter instead)"),
                           (18, "returned reference does not outlive the function (it borrows a local "
                                "value; return a reference to a global or a reference parameter instead)"),
-                          (24, "reference to a block-local value escapes its scope"),
-                          (33, "reference to a block-local value escapes its scope")])
+                          (26, "reference to a block-local value escapes its scope"),
+                          (35, "reference to a block-local value escapes its scope")])
 
     def test_a_slice_keeps_its_vec_borrowed_while_it_is_used(self):
         # `[T] s = v[a:b]` views the container's buffer, which a push may move.
@@ -1336,7 +1336,7 @@ class NativeLsp(unittest.TestCase):
                 " Owner* raw = &global_owner;\n"
                 " bag.put(&raw);\n"
                 " }\n"
-                " return 0;\n"
+                " return (*bag.item).field.id;\n"
                 "}\n"
                 "i64 overwritten() {\n"
                 " Tok outer;\n"
@@ -1355,7 +1355,7 @@ class NativeLsp(unittest.TestCase):
                          [(8, "returned reference does not outlive the function (it borrows a local "
                               "value; return a reference to a global or a reference parameter instead)"),
                           (13, "cannot assign to 'n' because it is borrowed"),
-                          (33, "reference to a block-local value escapes its scope")])
+                          (35, "reference to a block-local value escapes its scope")])
 
     def test_shared_values_and_lock_blocks_resolve_to_user_declarations(self):
         repo = Path(__file__).resolve().parent.parent

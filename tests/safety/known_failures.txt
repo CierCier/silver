@@ -7,15 +7,8 @@ unsafe_werror
 # Valid programs that crash when run.
 
 # Valid programs the compiler rejects.
-borrow_field_name_local_ok
-borrow_loop_for_init_ok
-borrow_loop_range_bound_ok
-borrow_method_ok
-borrow_reassigned_ref_ok
-borrow_static_return_ok
 bound_index_generic_method
 iterate_packed_pointer_ok
-sanitize_static_clean
 sanitize_static_findings
 unsafe_call_pointer_param
 unsafe_memory_builtins

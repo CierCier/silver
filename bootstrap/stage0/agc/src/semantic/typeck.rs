@@ -12196,6 +12196,38 @@ mod tests {
     /// `?:` selection that has a value, `~v` folds in the parameter type,
     /// and a literal picks the overload that holds it (#214).
     #[test]
+    fn resolved_call_sites_include_source_file_identity() {
+        let source_a = "struct A { i32 value; }\n\
+                        impl A { &i32 get(&self) { return &self.value; } }\n\
+                        &i32 pass_a(&A owner) { return owner.get(); }";
+        let source_b = "struct B { i32 value; }\n\
+                        impl B { &i32 get(&self) { return &self.value; } }\n\
+                        &i32 pass_b(&B owner) { return owner.get(); }";
+        let tokens = lexer::lex_with_source(source_a, 21).expect("probe should lex");
+        let (mut program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let tokens = lexer::lex_with_source(source_b, 22).expect("probe should lex");
+        let (second_program, errors) = Parser::new(tokens).parse_program();
+        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        program.items.extend(second_program.items);
+        let mut checker = TypeChecker::new();
+        let (type_errors, _) = checker
+            .check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(type_errors.is_empty(), "probe should type check: {type_errors:?}");
+        let sites = checker.resolved_callables().keys().copied().collect::<Vec<_>>();
+        assert_eq!(sites.len(), 2, "both files' call sites should resolve: {sites:?}");
+        assert!(sites.iter().any(|site| site.0 == 21));
+        assert!(sites.iter().any(|site| site.0 == 22));
+        assert_ne!(sites[0], sites[1]);
+        let identities = checker
+            .resolved_callables()
+            .values()
+            .map(|resolved| resolved.identity)
+            .collect::<Vec<_>>();
+        assert_ne!(identities[0], identities[1]);
+    }
+
+    #[test]
     fn literal_ranges_cover_ternaries_bitwise_not_and_overloads() {
         let prelude = "bool flag() { return true; }\n\
              i32 take(u8 v) { return (i32)v; }\n\

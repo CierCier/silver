@@ -60,6 +60,9 @@ pub(super) struct Index<'a> {
     callables: FxHashMap<CallableIdentity, Callable<'a>>,
     methods: FxHashMap<String, FxHashMap<&'a str, Vec<Callable<'a>>>>,
     trait_methods: FxHashMap<&'a str, Vec<Callable<'a>>>,
+    /// The types with a destructor, and whether a bound on one of its type
+    /// parameters lets it use values of that type.
+    destructors: FxHashMap<String, bool>,
     /// `const` globals in program order.
     pub(super) const_globals: Vec<&'a str>,
     resolved: &'a FxHashMap<CallSiteKey, ResolvedCallable>,
@@ -104,6 +107,7 @@ impl<'a> Index<'a> {
             callables: FxHashMap::default(),
             methods: FxHashMap::default(),
             trait_methods: FxHashMap::default(),
+            destructors: FxHashMap::default(),
             const_globals: Vec::new(),
             resolved,
             consuming,
@@ -132,8 +136,23 @@ impl<'a> Index<'a> {
                         takes_receiver: false,
                     });
             }
+            ast::ItemKind::ExternFunction(function) => self.add_extern(function),
+            ast::ItemKind::ExternBlock(block) => block.functions.iter().for_each(|function| self.add_extern(function)),
             ast::ItemKind::Impl(implementation) => {
                 let owner = Type::from_ast(&implementation.self_type);
+                let is_drop = implementation
+                    .trait_ref
+                    .as_ref()
+                    .is_some_and(|implemented| implemented.path.last().is_some_and(|name| name.name == "Drop"));
+                if let Some(owner) = owner_name(&owner).filter(|_| is_drop) {
+                    let is_bounded = implementation.generics.as_ref().is_some_and(|generics| {
+                        generics.where_clause.is_some()
+                            || generics.params.iter().any(|param| {
+                                matches!(param, ast::GenericParam::Type(param) if !param.bounds.is_empty())
+                            })
+                    });
+                    *self.destructors.entry(owner.to_string()).or_default() |= is_bounded;
+                }
                 for member in &implementation.items {
                     let ast::ImplItemKind::Function(method) = member else { continue };
                     let callable = Callable {
@@ -170,6 +189,16 @@ impl<'a> Index<'a> {
             }
             _ => {}
         }
+    }
+
+    fn add_extern(&mut self, function: &'a ast::ExternFunctionItem) {
+        self.callables.entry(CallableIdentity::from_decl_span(function.name.span, false)).or_insert(Callable {
+            name: &function.name.name,
+            parameters: &function.signature.parameters,
+            return_type: function.signature.return_type.as_ref(),
+            body: None,
+            takes_receiver: false,
+        });
     }
 
     /// The function a plain call at `span` runs, when it is declared here.
@@ -226,10 +255,8 @@ impl<'a> Index<'a> {
         self.holds(ty, Holds::View, &mut FxHashSet::default())
     }
 
-    /// Whether a value of `ty` can hold a `Slice`, not only references. The
-    /// borrow checker reports a reference that outlives its referent, so
-    /// lifetimes are reported only for these. It does not follow a closure's
-    /// captures, so a closure counts whenever it holds either.
+    /// Whether a value of `ty` can hold a `Slice` or is a closure that holds a
+    /// view: an expired one is reported by its owner's name.
     pub(super) fn holds_slice(&self, ty: &Type) -> bool {
         self.holds(ty, Holds::Slice, &mut FxHashSet::default())
             || (is_closure(ty) && self.carries(ty))
@@ -246,6 +273,39 @@ impl<'a> Index<'a> {
     pub(super) fn returns_view(&self, callable: Callable) -> bool {
         callable.return_type.is_some_and(|ty| {
             self.holds(&Type::from_ast(ty), Holds::Declared, &mut FxHashSet::default())
+        })
+    }
+
+    /// Whether destroying a value of `ty` may read a view it holds. An
+    /// unbounded type parameter is opaque to a destructor, so `Vec<&T>` may
+    /// outlive what its elements point at.
+    pub(super) fn destructor_reads_views(&self, ty: &Type) -> bool {
+        self.destructor_reads(ty, &mut FxHashSet::default())
+    }
+
+    fn destructor_reads(&self, ty: &Type, seen: &mut FxHashSet<String>) -> bool {
+        if !self.carries(ty) || !seen.insert(ty.canonical_key()) {
+            return false;
+        }
+        match ty {
+            Type::Array { element: inner, .. } | Type::Optional { inner } => self.destructor_reads(inner, seen),
+            Type::Tuple(items) => items.iter().any(|item| self.destructor_reads(item, seen)),
+            Type::Named { path, generics } => {
+                let name = path.last().map(String::as_str).unwrap_or_default();
+                self.destructors.get(name).is_some_and(|is_bounded| {
+                    *is_bounded || self.holds(ty, Holds::Declared, &mut FxHashSet::default())
+                }) || generics.iter().any(|ty| self.destructor_reads(ty, seen))
+                    || self.member_types(name, generics).iter().any(|ty| self.destructor_reads(ty, seen))
+            }
+            _ => false,
+        }
+    }
+
+    /// The types of the members of `name<generics>`.
+    fn member_types(&self, name: &str, generics: &[Type]) -> Vec<Type> {
+        self.members.get(name).map_or_else(Vec::new, |members| {
+            let arguments = members.parameters.iter().cloned().zip(generics.iter().cloned()).collect();
+            members.types.iter().map(|member| member.substitute(&arguments)).collect()
         })
     }
 
@@ -276,21 +336,12 @@ impl<'a> Index<'a> {
                 }
                 let declared = what == Holds::Declared;
                 let held = (!declared && generics.iter().any(|ty| self.holds(ty, what, seen)))
-                    || self.members.get(name).is_some_and(|members| {
-                        let arguments = members
-                            .parameters
-                            .iter()
-                            .cloned()
-                            .zip(generics.iter().cloned())
-                            .collect();
-                        members.types.iter().any(|member| {
-                            if declared {
-                                self.holds(member, what, seen)
-                            } else {
-                                self.holds(&member.substitute(&arguments), what, seen)
-                            }
-                        })
-                    });
+                    || if declared {
+                        let members = self.members.get(name).map_or(&[][..], |members| &members.types);
+                        members.iter().any(|member| self.holds(member, what, seen))
+                    } else {
+                        self.member_types(name, generics).iter().any(|member| self.holds(member, what, seen))
+                    };
                 // So a "no" is only sure for the type first asked about.
                 if held || outermost {
                     self.holds.borrow_mut().insert(key, held);

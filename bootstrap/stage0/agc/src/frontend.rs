@@ -512,7 +512,7 @@ impl Frontend {
         let program = &self.program;
         let resolved_callables = checker.resolved_callables();
         ensure_none(
-            semantic::view_flow::check_program(
+            semantic::borrow_check::check_program(
                 program,
                 self.source_items,
                 &self.imported_modules,
@@ -526,19 +526,6 @@ impl Frontend {
             })
             .collect(),
         )?;
-        let escape = semantic::escape_check::analyze_program_with_callables(
-            program,
-            resolved_callables,
-        );
-if std::env::var_os("NOBC").is_none() {
-        ensure_none(
-            escape
-                .errors
-                .into_iter()
-                .map(|error| Diagnostic::error(error.span, error.message))
-                .collect(),
-        )?;
-}
         ensure_none(
             semantic::scoped_launch::check_program(program, resolved_callables)
                 .into_iter()
@@ -570,20 +557,7 @@ if std::env::var_os("NOBC").is_none() {
                 .collect(),
         )?;
         self.init_plan = moves.init_plan;
-        if std::env::var_os("NOBC").is_some() { return Ok(()); }
-        ensure_none(
-            semantic::borrow_check::check_program_with_resolved_calls(
-                program,
-                &escape.return_origins,
-                resolved_callables,
-            )
-            .into_iter()
-            .map(|error| {
-                Diagnostic::error(error.span, error.message)
-                    .with_note(error.note_span, error.note_message)
-            })
-            .collect(),
-        )
+        Ok(())
     }
 }
 

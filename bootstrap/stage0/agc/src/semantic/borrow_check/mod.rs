@@ -1,4 +1,4 @@
-//! Flow-sensitive view checking.
+//! The borrow checker: follows what each value refers to along every path.
 //!
 //! A view is a value that points into storage it does not own: a `Slice`, a
 //! reference, or any value holding one (a `SliceIter`, a struct field, an
@@ -19,14 +19,17 @@
 //! - writing through a shared reference, or through a view of one or of a
 //!   `const`;
 //! - using a view after its owner was borrowed mutably, assigned to or
-//!   changed by a `&mut self` method, which may have moved what it points at.
+//!   changed by a `&mut self` method, which may have moved what it points at;
+//! - destroying a value whose destructor may read a view after its owner is
+//!   gone.
 //!
-//! The first four are reported only for values that hold a `Slice`: the
-//! borrow checker reports a plain reference that outlives its referent. A
-//! raw pointer is the unchecked escape hatch, not a view.
+//! A conflict is reported once the older view is used again, not where it is
+//! made. A raw pointer is the unchecked escape hatch, not a view.
 
 mod index;
 mod state;
+#[cfg(test)]
+mod tests;
 
 use std::rc::Rc;
 
@@ -36,7 +39,6 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
-use crate::semantic::borrow_check::BorrowError;
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use crate::types::Type;
 
@@ -45,6 +47,15 @@ use state::{
     CALLER, CONST_GLOBAL, FIRST, GLOBAL, LAST, LoanId, READONLY, Root, Roots, SlotId, State, add_root, add_roots,
     is_marker,
 };
+
+/// A use of a borrow, or of what it borrows, that the borrow rules forbid.
+#[derive(Debug, Clone)]
+pub struct BorrowError {
+    pub message: String,
+    pub span: Span,
+    pub note_span: Option<Span>,
+    pub note_message: Option<String>,
+}
 
 /// Checks the bodies of `items`. A generic body is checked once, as it is
 /// written, so the monomorphs appended after it are not among them.
@@ -338,7 +349,8 @@ impl<'a> Walker<'a> {
     // ---- Types ------------------------------------------------------------
 
     fn ty(&mut self, expr: &ast::Expression) -> Rc<Type> {
-        // `let r = &x;` types `r` as a pointer; its slot says otherwise.
+        // The type checker calls `r` of `let r = &x;` a pointer; its slot
+        // says otherwise.
         if let ast::ExpressionKind::Identifier(name) = expr.kind.as_ref()
             && let Some(slot) = self.lookup(&name.name)
             && matches!(*self.slot(slot).ty, Type::Reference { .. })
@@ -349,9 +361,43 @@ impl<'a> Walker<'a> {
         if let Some(known) = self.types.get(&id) {
             return known.clone();
         }
-        let ty = Rc::new(expr.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty)));
+        let mut ty = expr.ty.get().map_or(Type::Unknown, |ty| Type::from_ast(&ty));
+        if !matches!(expr.kind.as_ref(), ast::ExpressionKind::Reference { .. }) {
+            ty = self.as_borrow(ty, expr);
+        }
+        let ty = Rc::new(ty);
         self.types.insert(id, ty.clone());
         ty
+    }
+
+    /// `ty`, or the reference `value` is when the type checker inferred the
+    /// raw pointer `ty` for it.
+    fn as_borrow(&mut self, ty: Type, value: &ast::Expression) -> Type {
+        match ty {
+            Type::Pointer { inner, .. } if let Some(is_mutable) = self.borrows(value) => {
+                Type::Reference { is_mutable, inner }
+            }
+            ty => ty,
+        }
+    }
+
+    /// Whether pointer `value` is a borrow, and if so a mutable one: `&x`, or
+    /// a call that takes one as its type parameter and returns that type.
+    fn borrows(&mut self, value: &ast::Expression) -> Option<bool> {
+        match value.kind.as_ref() {
+            ast::ExpressionKind::Reference { is_mutable, .. } => Some(*is_mutable),
+            ast::ExpressionKind::Identifier(name) => {
+                let slot = self.lookup(&name.name)?;
+                let Type::Reference { is_mutable, .. } = *self.slot(slot).ty else { return None };
+                Some(is_mutable)
+            }
+            ast::ExpressionKind::Call { arguments, .. } => {
+                let returns = self.index.function(value.span)?.return_type?;
+                let is_raw = matches!(returns.kind.as_ref(), ast::TypeKind::Pointer(_));
+                arguments.iter().filter(|_| !is_raw).find_map(|argument| self.borrows(argument))
+            }
+            _ => None,
+        }
     }
 
     fn carries(&mut self, expr: &ast::Expression) -> bool {
@@ -546,6 +592,9 @@ impl<'a> Walker<'a> {
             && self.index.is_owned(&self.slot(slot).ty)
         {
             self.access(state, expr, expr.span, how);
+            if how == Access::Drop {
+                self.check_destructor(state, slot);
+            }
             state.dead.insert(slot);
         }
     }
@@ -582,8 +631,8 @@ impl<'a> Walker<'a> {
             self.errors.push(BorrowError {
                 message,
                 span,
-                note_span: Some(loan.span),
-                note_message: Some(note),
+                note_span: (loan.span != Span::default()).then_some(loan.span),
+                note_message: (loan.span != Span::default()).then_some(note),
             });
         }
     }
@@ -685,12 +734,13 @@ impl<'a> Walker<'a> {
         self.report(span, message);
     }
 
-    /// The first root that dies with the body: a local or a temporary.
+    /// Whether `slot` dies with the body: a local or a temporary.
+    fn is_local(&self, slot: SlotId) -> bool {
+        !is_marker(slot) && !self.slot(slot).is_static && !self.slot(slot).lent
+    }
+
     fn first_local(&self, roots: &[Root]) -> Option<SlotId> {
-        roots.iter().filter(|root| !root.is_marker()).map(|root| root.slot).find(|slot| {
-            let slot = self.slot(*slot);
-            !slot.is_static && !slot.lent
-        })
+        roots.iter().map(|root| root.slot).find(|slot| self.is_local(*slot))
     }
 
     /// The first of `roots` that is dead on this path. A field dies with the
@@ -717,7 +767,9 @@ impl<'a> Walker<'a> {
         if roots.is_empty() || !self.index.carries(ty) {
             return;
         }
-        let Some(dead) = self.first_dead(state, roots) else {
+        let expired =
+            roots.iter().find_map(|root| self.first_dead(state, &[*root]).map(|dead| (dead, root.loan)));
+        let Some((dead, loan)) = expired else {
             return;
         };
         let in_scope = self.locals.iter().any(|(_, slot)| *slot == dead);
@@ -728,7 +780,25 @@ impl<'a> Walker<'a> {
         } else {
             msg::view_outlives_owner(&self.slot(dead).name)
         };
-        self.report(span, message);
+        let loan = self.loans[loan as usize];
+        self.report_loan(span, message, loan, msg::note_borrowed_here().to_string());
+    }
+
+    /// Reports destroying `slot` when its destructor may read a view whose
+    /// owner is gone, at the borrow that gave the view.
+    fn check_destructor(&mut self, state: &State, slot: SlotId) {
+        let ty = self.slot(slot).ty.clone();
+        if state.dead.contains(&slot) || !self.index.destructor_reads_views(&ty) {
+            return;
+        }
+        let mut roots = Roots::new();
+        self.holder_roots(state, slot, &mut roots);
+        for root in roots {
+            if self.first_dead(state, &[root]).is_some() {
+                let span = self.loans[root.loan as usize].span;
+                self.report(span, msg::destructor_reads_expired_view(&self.path(slot)));
+            }
+        }
     }
 
     /// Reports writing to `expr`, or borrowing it mutably, through a shared
@@ -739,6 +809,37 @@ impl<'a> Walker<'a> {
             self.report(span, msg::cannot_write_through_shared().to_string());
         } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
             self.report(span, msg::cannot_write_const_through_view(&name));
+        }
+    }
+
+    /// Whether raw pointer `value` is `&local`, as written or through a call
+    /// that may return it. A pointer kept in a variable is unchecked.
+    fn is_local_address(&mut self, state: &mut State, value: &'a ast::Expression) -> bool {
+        match value.kind.as_ref() {
+            ast::ExpressionKind::Reference { expression, .. } => {
+                let place = self.place(state, expression);
+                !place.indirect && place.roots.iter().any(|slot| self.is_local(*slot))
+            }
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                self.is_local_address(state, then_expr) || self.is_local_address(state, else_expr)
+            }
+            ast::ExpressionKind::Call { arguments, .. } => {
+                let Some(callable) = self.index.function(value.span) else { return false };
+                let returned = callable.return_type.map(Type::from_ast);
+                let is_untyped = matches!(&returned, Some(Type::Pointer { inner, .. }) if crate::types::is_void(inner));
+                let sources = self.returned_parameters(callable, 0);
+                arguments.iter().zip(callable.parameters).enumerate().any(|(position, (argument, parameter))| {
+                    // `i64*` from an `i64**` parameter is what it points at;
+                    // a `void*` can be any address.
+                    let is_loaded = !is_untyped
+                        && matches!(Type::from_ast(&parameter.param_type),
+                            Type::Pointer { inner, .. } if returned.as_ref() == Some(&*inner));
+                    !is_loaded
+                        && sources.as_ref().is_none_or(|sources| sources.contains(&position))
+                        && self.is_local_address(state, argument)
+                })
+            }
+            _ => false,
         }
     }
 
@@ -1377,10 +1478,7 @@ impl<'a> Walker<'a> {
             self.view_of_place(state, receiver, true, false, &mut lent);
             self.hold(state, receiver, &lent)
         });
-        let mut argument_roots = Roots::new();
-        for roots in self.arguments(state, arguments, parameters) {
-            add_roots(&mut argument_roots, &roots);
-        }
+        let roots = self.arguments(state, arguments, parameters);
         if let Some(held) = held {
             self.release(state, held);
         }
@@ -1389,11 +1487,14 @@ impl<'a> Walker<'a> {
         }
         // A mutable receiver that can hold a view may keep an argument's, as
         // `Vec<Slice<i64>>.push` does.
-        if mutates && !argument_roots.is_empty() {
-            self.store_into_pointee(state, receiver, &argument_roots, expr.span, true);
+        if mutates && roots.iter().any(|roots| !roots.is_empty()) {
+            self.store_into_pointee(state, receiver, &roots.concat(), expr.span, true);
         }
         if carries {
-            let views_receiver = callable.is_some_and(|callable| self.index.returns_view(callable));
+            let sources = callable.and_then(|callable| self.returned_parameters(callable, 0));
+            let returns = |position: usize| sources.as_ref().is_none_or(|sources| sources.contains(&position));
+            let views_receiver =
+                returns(0) && callable.is_some_and(|callable| self.index.returns_view(callable));
             if views_receiver && !consumed {
                 match receiver_ty.as_ref() {
                     Type::Reference { is_mutable: false, inner } if owns_storage(inner) => {
@@ -1405,8 +1506,12 @@ impl<'a> Walker<'a> {
                     _ => {}
                 }
             }
-            add_roots(out, &receiver_roots);
-            add_roots(out, &argument_roots);
+            if returns(0) {
+                add_roots(out, &receiver_roots);
+            }
+            for (_, roots) in roots.iter().enumerate().filter(|(position, _)| returns(position + 1)) {
+                add_roots(out, roots);
+            }
         }
         if consumed {
             self.end_storage(state, receiver, Access::Move);
@@ -1519,8 +1624,7 @@ impl<'a> Walker<'a> {
     }
 
     /// Stores `roots` into `place`, and, when `external`, into storage the
-    /// body does not own as well. Only storage that holds a `Slice` is
-    /// reported; see `Index::holds_slice`.
+    /// body does not own as well.
     fn store(
         &mut self,
         state: &mut State,
@@ -1575,16 +1679,26 @@ impl<'a> Walker<'a> {
             {
                 value = inner;
             }
-            if let ast::ExpressionKind::Call { function, arguments } = value.kind.as_ref() {
-                let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else { return None };
-                let hidden =
-                    callable.parameters.iter().any(|parameter| parameter.name.name == name.name);
-                let callee = self.index.function(value.span).filter(|_| !hidden)?;
-                for source in self.returned_parameters(callee, depth + 1)? {
-                    sources.push(parameter(arguments.get(source)?)?);
+            let (callee, operands): (_, Vec<&ast::Expression>) = match value.kind.as_ref() {
+                ast::ExpressionKind::Call { function, arguments } => {
+                    let ast::ExpressionKind::Identifier(name) = function.kind.as_ref() else { return None };
+                    let hidden =
+                        callable.parameters.iter().any(|parameter| parameter.name.name == name.name);
+                    (self.index.function(value.span).filter(|_| !hidden)?, arguments.iter().collect())
                 }
-            } else {
-                sources.push(parameter(value)?);
+                ast::ExpressionKind::MethodCall { receiver, method, arguments, .. } => {
+                    let callee = self.index.function(value.span).filter(|callee| {
+                        callee.takes_receiver && callee.name == method.name
+                    })?;
+                    (callee, std::iter::once(receiver.as_ref()).chain(arguments).collect())
+                }
+                _ => {
+                    sources.push(parameter(value)?);
+                    continue;
+                }
+            };
+            for source in self.returned_parameters(callee, depth + 1)? {
+                sources.push(parameter(operands.get(source)?)?);
             }
         }
         Some(sources)
@@ -1837,9 +1951,11 @@ impl<'a> Walker<'a> {
                 self.locals.extend(hidden);
             }
             let end = self.scopes.get(level).copied().unwrap_or(self.locals.len());
-            for (_, slot) in &self.locals[self.scopes[level - 1]..end] {
-                if !self.slot(*slot).is_static {
-                    state.dead.insert(*slot);
+            for position in (self.scopes[level - 1]..end).rev() {
+                let slot = self.locals[position].1;
+                if !self.slot(slot).is_static {
+                    self.check_destructor(state, slot);
+                    state.dead.insert(slot);
                 }
             }
             let ended = self.scope_temporaries.iter().filter(|(at, _)| *at == level);
@@ -1875,7 +1991,11 @@ impl<'a> Walker<'a> {
                     let mut roots = Roots::new();
                     let returns = self.returns.clone();
                     self.eval_into(state, value, Some(&returns), &mut roots);
-                    if self.first_local(&roots).is_some() && self.index.carries(&returns) {
+                    let escapes = match returns {
+                        Type::Pointer { .. } => self.is_local_address(state, value),
+                        _ => self.index.carries(&returns) && self.first_local(&roots).is_some(),
+                    };
+                    if escapes {
                         self.report(value.span, msg::returned_reference_escapes().to_string());
                     }
                 }
@@ -1909,14 +2029,12 @@ impl<'a> Walker<'a> {
 
     fn let_statement(&mut self, state: &mut State, binding: &'a ast::LetStatement, span: Span) {
         let mut declared = binding.type_annotation.as_ref().map(Type::from_ast);
-        // The type checker writes the type of an inferred `let r = &x;` out
-        // as a pointer, without a span. It borrows all the same.
-        if let Some(Type::Pointer { inner, .. }) = &declared
-            && binding.type_annotation.as_ref().is_some_and(|ty| ty.span == Span::default())
-            && let Some(ast::ExpressionKind::Reference { is_mutable, .. }) =
-                binding.initializer.as_ref().map(|value| value.kind.as_ref())
+        // The type checker writes the type of an inferred `let r = &x;` out,
+        // without a span.
+        if binding.type_annotation.as_ref().is_some_and(|ty| ty.span == Span::default())
+            && let Some(value) = &binding.initializer
         {
-            declared = Some(Type::Reference { is_mutable: *is_mutable, inner: inner.clone() });
+            declared = declared.map(|ty| self.as_borrow(ty, value));
         }
         let mut fields = Vec::new();
         let mut roots = Roots::new();

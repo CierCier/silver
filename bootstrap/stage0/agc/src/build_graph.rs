@@ -1520,6 +1520,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             crate::semantic::typeck::populate_inferred_let_types(&mut ast, &inferred_lets);
         }
 
+        let source_items = ast.items.len();
         let mut monomorphs = monomorphs;
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &ast);
         crate::semantic::monomorph::append_monomorphs(
@@ -1533,16 +1534,22 @@ impl<'a> ParallelGraphExecutor<'a> {
             crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &post_bare);
         }
 
-        let escape_errors = crate::semantic::escape_check::check_program(&ast);
-        if !escape_errors.is_empty() {
-            for error in &escape_errors {
+        let borrow_errors = crate::semantic::borrow_check::check_program(
+            &ast,
+            source_items,
+            &import_lowering.module_artifacts,
+            checker.resolved_callables(),
+            checker.consuming_method_calls(),
+        );
+        if !borrow_errors.is_empty() {
+            for error in &borrow_errors {
                 self.report(&crate::diagnostics::render(
                     error.span,
                     &error.message,
                     crate::diagnostics::Severity::Error,
                 ));
             }
-            return Err(format!("escape errors in {}", node.source_path.display()));
+            return Err(format!("borrow errors in {}", node.source_path.display()));
         }
 
         // Mark library items public and inlined non-library items private

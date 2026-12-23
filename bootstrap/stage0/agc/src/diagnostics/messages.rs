@@ -291,14 +291,6 @@ pub fn expr_not_callable(ty: &impl Display) -> String {
     format!("expression is not callable (type {ty})")
 }
 
-pub fn function_arg_count_mismatch(name: &str, expected: usize, got: usize) -> String {
-    format!("function '{name}' expected {expected} arguments, got {got}")
-}
-
-pub fn expected_args_got(expected: usize, got: usize) -> String {
-    format!("expected {expected} arguments, got {got}")
-}
-
 pub fn variant_arg_count_mismatch(variant: &str, expected: usize, got: usize) -> String {
     format!("variant '{variant}' expects {expected} arguments, got {got}")
 }
@@ -320,10 +312,6 @@ pub fn enum_members_type_scoped() -> &'static str {
     "enum members must be accessed through the enum type name"
 }
 
-pub fn local_bindings_need_type_annotation() -> &'static str {
-    "local bindings must include a type annotation"
-}
-
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
     format!(
         "generic instantiation did not converge after {generations} rounds; \
@@ -333,14 +321,6 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
 
 pub fn inferred_let_needs_initializer() -> &'static str {
     "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'"
-}
-
-pub fn struct_literals_not_supported() -> &'static str {
-    "struct literal expressions are not supported here; use a variable initializer ('Type id = { .field = value }') instead"
-}
-
-pub fn single_binding_let_only() -> &'static str {
-    "let declarations must bind a single identifier; destructuring patterns are not supported"
 }
 
 // =========================================================================
@@ -373,10 +353,6 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
 
 pub fn note_declared_without_value() -> &'static str {
     "declared here without a value"
-}
-
-pub fn cannot_assign_to_moved_value(name: &str) -> String {
-    format!("cannot assign to moved value '{name}'")
 }
 
 pub fn note_value_explicitly_moved() -> &'static str {
@@ -558,13 +534,6 @@ pub fn cannot_move_field_out_of_drop_type(place: &str, owner: &str) -> String {
     format!("cannot move '{place}' out of '{owner}' because it implements Drop")
 }
 
-/// Overlapping-borrow note that shows the previous loan's `Place` path.
-/// Additive refinement of `note_previous_borrow_here` — shows
-/// `previous shared borrow of 'x.a' occurs here` via `Place::overlaps`.
-pub fn note_previous_borrow_of(place: &str, kind: &str) -> String {
-    format!("previous {kind} borrow of '{place}' occurs here")
-}
-
 pub fn cannot_borrow_as_mutable_while_shared(name: &str) -> String {
     format!("cannot borrow '{name}' as mutable because it is already borrowed as shared")
 }
@@ -593,22 +562,6 @@ pub fn cannot_use_mutably_borrowed(name: &str) -> String {
     format!("cannot use '{name}' because it was mutably borrowed")
 }
 
-pub fn cannot_borrow_as_mutable_and_shared_in_same_call(name: &str) -> String {
-    format!("cannot borrow '{name}' as mutable and shared in the same call")
-}
-
-pub fn cannot_borrow_as_mutable_more_than_once_in_same_call(name: &str) -> String {
-    format!("cannot borrow '{name}' as mutable more than once in the same call")
-}
-
-pub fn cannot_access_while_mutably_borrowed_in_same_call(name: &str) -> String {
-    format!("cannot access '{name}' while mutably borrowed in the same call")
-}
-
-pub fn note_argument_borrow_here(kind: &str) -> String {
-    format!("argument {kind} borrow occurs here")
-}
-
 pub fn note_previous_borrow_here(kind: &str) -> String {
     format!("previous {kind} borrow occurs here")
 }
@@ -619,16 +572,6 @@ pub fn returned_reference_escapes() -> &'static str {
 
 pub fn reference_escapes_scope() -> &'static str {
     "reference to a block-local value escapes its scope"
-}
-
-pub fn reference_stored_into_global(name: &str) -> String {
-    format!(
-        "reference to a local value stored into global '{name}' — it would dangle after the function returns"
-    )
-}
-
-pub fn cannot_send_type(ty: &impl Display, reason: &str) -> String {
-    format!("cannot send type '{ty}' across thread boundary: {reason}")
 }
 
 // =========================================================================
@@ -1114,6 +1057,14 @@ pub fn view_of_parameter_kept() -> &'static str {
 
 pub fn view_outlives_owner(name: &str) -> String {
     format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
+}
+
+pub fn note_borrowed_here() -> &'static str {
+    "the view was taken here"
+}
+
+pub fn destructor_reads_expired_view(name: &str) -> String {
+    format!("this borrow ends before the destructor of '{name}', which may read it, runs")
 }
 
 pub fn view_outlives_temporary() -> &'static str {

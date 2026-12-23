@@ -934,12 +934,6 @@ impl TypeChecker {
         }
     }
 
-    /// Whether `ty` is a lambda's generated type.
-    pub(super) fn is_lambda_type(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Named { path, generics }
-            if generics.is_empty() && path.len() == 1 && self.lambdas.callable_types.contains(&path[0]))
-    }
-
     pub(super) fn check_lambda_call(
         &mut self,
         function: &ast::Expression,
