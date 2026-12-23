@@ -6531,12 +6531,17 @@ impl TypeChecker {
         }
     }
 
+    /// Natural type of an integer literal, `None` for any other expression.
+    pub(crate) fn integer_literal_type(expr: &ast::Expression) -> Option<ast::PrimitiveType> {
+        Self::literal_integer_value(expr).map(Self::literal_natural_type)
+    }
+
     /// Type-check an expression, but report integer literals at their natural
     /// width (i32/i64/i128 by value) instead of the i128 default, so overload
     /// and generic-parameter resolution sees the literal's intrinsic type.
     fn check_expr_with_literal_naturals(&mut self, expr: &ast::Expression) -> Type {
-        if let Some(value) = Self::literal_integer_value(expr) {
-            let natural = Type::Primitive(Self::literal_natural_type(value));
+        if let Some(natural) = Self::integer_literal_type(expr) {
+            let natural = Type::Primitive(natural);
             // Recorded now so a literal with no parameter to type it (a C
             // variadic argument) still carries its type (#179). A fixed or
             // typed-variadic parameter overrides this after resolution.
@@ -8467,27 +8472,37 @@ impl TypeChecker {
     /// literal (`f(1)`, `f('a')`) fills any numeric parameter it fits, as in
     /// a `let`. Integer range checks happen before this (#214).
     fn is_argument_castable(&self, arg: Option<&ast::Expression>, from: &Type, to: &Type) -> bool {
-        if let Some(arg) = arg
-            && Self::is_context_typed_literal(arg)
-            && let (Type::Primitive(from_p), Type::Primitive(to_p)) = (from, to)
+        if let (Type::Primitive(from), Type::Primitive(to)) = (from, to)
+            && let Some(fits) = Self::scalar_argument_fits(arg, from, to)
         {
+            return fits;
+        }
+        self.is_implicitly_castable(from, to)
+    }
+
+    /// Whether an argument of primitive type `from` converts to a `to`
+    /// parameter, `None` when they are not both scalars. Codegen selects
+    /// overloads by the same rule.
+    pub(crate) fn scalar_argument_fits(
+        arg: Option<&ast::Expression>,
+        from: &ast::PrimitiveType,
+        to: &ast::PrimitiveType,
+    ) -> Option<bool> {
+        if let Some(arg) = arg.filter(|arg| Self::is_context_typed_literal(arg)) {
             let is_int = |p: &ast::PrimitiveType| Self::integer_layout(p).is_some();
             let is_float = |p: &ast::PrimitiveType| Self::float_layout(p).is_some();
             // The value must fit the parameter: `f(200 + 100)` does not
             // fill a u8, nor does `f(16777217)` an f32.
-            if Self::const_literal_misfit(arg, to_p).is_some() {
-                return false;
+            if Self::const_literal_misfit(arg, to).is_some() {
+                return Some(false);
             }
-            if Self::is_layout_macro(arg) && !Self::layout_macro_adopts(to_p) {
-                return self.is_implicitly_castable(from, to);
-            }
-            if (is_int(from_p) && (is_int(to_p) || is_float(to_p)))
-                || (is_float(from_p) && is_float(to_p))
+            if (!Self::is_layout_macro(arg) || Self::layout_macro_adopts(to))
+                && ((is_int(from) && (is_int(to) || is_float(to))) || (is_float(from) && is_float(to)))
             {
-                return true;
+                return Some(true);
             }
         }
-        self.is_implicitly_castable(from, to)
+        Self::scalar_conversion_loss(from, to).map(|loss| loss.is_none())
     }
 
     /// Names the first argument that does not convert to its parameter, with
