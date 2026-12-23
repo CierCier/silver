@@ -10499,10 +10499,6 @@ impl TypeChecker {
         program: &mut ast::Program,
         aliases: &HashMap<String, ast::Type>,
     ) {
-        if aliases.is_empty() {
-            return;
-        }
-
         for item in &mut program.items {
             match Self::aliases_visible_in(item, aliases) {
                 Some(visible) => Self::resolve_type_aliases_in_item(item, &visible),
@@ -10653,6 +10649,17 @@ impl TypeChecker {
             }
             ast::ItemKind::Impl(impl_item) => {
                 Self::resolve_type_aliases_in_type(&mut impl_item.self_type, aliases);
+                // Later passes look `Self` up by a struct name, which a
+                // pointer impl does not have, so its signatures spell it out.
+                let with_self;
+                let aliases = if matches!(*impl_item.self_type.kind, ast::TypeKind::Pointer(_)) {
+                    let mut names = aliases.clone();
+                    names.insert("Self".to_string(), impl_item.self_type.clone());
+                    with_self = names;
+                    &with_self
+                } else {
+                    aliases
+                };
                 Self::resolve_type_aliases_in_generics(impl_item.generics.as_mut(), aliases);
                 if let Some(trait_ref) = &mut impl_item.trait_ref {
                     Self::resolve_type_aliases_in_trait_ref(trait_ref, aliases);
