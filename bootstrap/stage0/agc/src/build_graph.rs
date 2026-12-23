@@ -1392,7 +1392,14 @@ impl<'a> ParallelGraphExecutor<'a> {
             &mut ast,
             node.source_path.parent(),
             Some(&node.source_path),
-        )?;
+        )
+        .map_err(|errors| {
+            errors
+                .iter()
+                .map(crate::diagnostics::Diagnostic::render)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
 
         let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
         crate::cfg::add_derived_cfgs(

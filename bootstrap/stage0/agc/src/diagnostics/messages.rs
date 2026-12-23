@@ -1005,3 +1005,11 @@ pub fn callable_bound_mismatch(bound: &impl std::fmt::Display, found: &impl std:
 pub fn callable_bound_not_callable(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
     format!("`{found}` is not callable; the callable bound `{bound}` takes a function or a lambda")
 }
+
+pub fn unresolved_import(module: &str) -> String {
+    format!("import `{module}` could not be resolved")
+}
+
+pub fn untyped_expression(kind: &str) -> String {
+    format!("internal compiler error: no resolved type for this {kind}")
+}

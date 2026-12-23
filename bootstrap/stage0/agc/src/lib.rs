@@ -12,6 +12,7 @@ pub(crate) mod const_fold;
 pub mod debug_info;
 pub mod diagnostics;
 pub mod driver;
+pub mod frontend;
 pub mod intrinsics;
 pub mod grammar;
 pub mod lexer;

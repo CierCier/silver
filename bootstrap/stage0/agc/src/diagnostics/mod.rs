@@ -53,6 +53,56 @@ pub enum Severity {
     Note,
 }
 
+/// One problem found in a program. `span` is `None` for a problem with no
+/// source location, such as an incompatible precompiled module.
+#[derive(Debug, Clone)]
+pub struct Diagnostic {
+    pub severity: Severity,
+    pub span: Option<Span>,
+    pub message: String,
+    /// A second location that explains the first.
+    pub note: Option<(Span, String)>,
+}
+
+impl Diagnostic {
+    pub fn error(span: Span, message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, Some(span), message.into())
+    }
+
+    pub fn warning(span: Span, message: impl Into<String>) -> Self {
+        Self::new(Severity::Warning, Some(span), message.into())
+    }
+
+    pub fn unlocated(message: impl Into<String>) -> Self {
+        Self::new(Severity::Error, None, message.into())
+    }
+
+    fn new(severity: Severity, span: Option<Span>, message: String) -> Self {
+        Self { severity, span, message, note: None }
+    }
+
+    /// Adds the note when both parts are present.
+    pub fn with_note(mut self, span: Option<Span>, message: Option<String>) -> Self {
+        self.note = span.zip(message);
+        self
+    }
+
+    pub fn is_error(&self) -> bool {
+        self.severity == Severity::Error
+    }
+
+    pub fn render(&self) -> String {
+        let Some(span) = self.span else {
+            return format!("agc: {}: {}", "error".red().bold(), self.message);
+        };
+        let (note_span, note) = match &self.note {
+            Some((span, note)) => (Some(*span), Some(note.as_str())),
+            None => (None, None),
+        };
+        render_with_note(span, &self.message, self.severity, note_span, note)
+    }
+}
+
 /// Render a diagnostic for `span`. The span carries its own file id and
 /// 1-based line/column, so the correct source file is looked up through the
 /// source registry — errors in imported modules render against their own

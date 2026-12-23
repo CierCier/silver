@@ -12,7 +12,7 @@ use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_manifest::BuildManifest;
 use crate::cache_store::{CacheKey, CacheKeyBuilder};
 use crate::module_artifact::{
-    ModuleArtifact, ModuleCodeArtifacts, hash_source_text, module_name_from_path,
+    ModuleArtifact, ModuleCodeArtifacts, module_name_from_path,
 };
 use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
 use crate::package;
@@ -21,10 +21,9 @@ use crate::semantic::{
     self,
     analyzer::{Analyzer, SemanticAnalyzerHook},
     comptime_cast_hook::ComptimeCastHook,
-    typeck::TypeChecker,
 };
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
-use crate::{ast_tree, cfg, codegen, diagnostics, lexer, parser, profiler};
+use crate::{ast_tree, codegen, diagnostics, frontend, lexer, parser, profiler};
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
@@ -1212,63 +1211,6 @@ fn module_binary_output_path(manifest_path: &Path, shared: bool, target: Option<
     manifest_path.with_extension(ext)
 }
 
-fn artifact_compatibility_error(module: &ModuleArtifact, plan: &CompilePlan) -> Option<String> {
-    let expected_target = plan.target.clone().unwrap_or_else(|| {
-        TargetMachine::get_default_triple()
-            .as_str()
-            .to_str()
-            .unwrap_or("<unknown>")
-            .to_string()
-    });
-
-    if module.target_triple != "unknown" && module.target_triple != expected_target {
-        return Some(format!(
-            "module `{}` target `{}` is incompatible with current build `{expected_target}`",
-            module.module_path, module.target_triple
-        ));
-    }
-
-    let expected_version = crate::cache_store::compiler_cache_version();
-    if module.compiler_version != "foreign" && module.compiler_version != expected_version {
-        return Some(format!(
-            "module `{}` was built by compiler version `{}` but current compiler is `{expected_version}`",
-            module.module_path, module.compiler_version
-        ));
-    }
-
-    // Foreign (agsm-built) artifacts hash their C-header inputs, not any
-    // sibling .ag file. A handwritten Silver bindings file next to the .agm
-    // is NOT the module's source, so the sibling staleness check must not
-    // apply; rebuild detection for submodules is governed by agsm's own
-    // config-timestamp check in ensure_submodule_built.
-    if module.compiler_version != "foreign" {
-        for candidate in module.source_candidate_paths() {
-            if !crate::build_record::is_file(&candidate) {
-                continue;
-            }
-            let Ok(source_text) = crate::build_record::read_to_string(&candidate) else {
-                continue;
-            };
-            let current_hash = hash_source_text(&source_text);
-            if current_hash != module.source_hash_fnv1a64 {
-                return Some(format!(
-                    "module `{}` is stale: source at `{}` has changed since `{}` was built",
-                    module.module_path,
-                    candidate.display(),
-                    module
-                        .artifact_path
-                        .as_ref()
-                        .map(|path| path.display().to_string())
-                        .unwrap_or_else(|| "its manifest".to_string())
-                ));
-            }
-            break;
-        }
-    }
-
-    None
-}
-
 /// Extension of an executable's object files in the temp dir. The LLVM wasm
 /// backend emits wasm object files; the .wasm extension lets wasm-ld classify
 /// them (it also accepts ELF objects, but the extension keeps the temp dir
@@ -1515,7 +1457,7 @@ fn collect_dependency_link_artifacts(
     let closure = loader.resolve_module_closure(roots)?;
     let mut paths = Vec::new();
     for module in closure {
-        if let Some(error) = artifact_compatibility_error(&module, plan) {
+        if let Some(error) = frontend::artifact_compatibility_error(&module, plan.target.as_deref()) {
             return Err(error);
         }
         let path = if shared {
@@ -1972,446 +1914,44 @@ pub fn run(cli: Cli) {
                 let src = read_input_source(input);
                 profiler::end_phase("read source");
 
-                // Register the input source so diagnostic spans resolve to this
-                // file (imported modules register their own files).
-                let input_path = input.display().to_string();
-                let input_file = lexer::register_source(&input_path, &src);
-
-                profiler::begin_phase("parse");
-                let graph = crate::grammar::parse_ag(&src);
-                let mut ast = crate::grammar::lower_source_graph(&graph, input_file as usize);
-                profiler::end_phase("parse");
-
-                if graph.has_errors() {
-                    for error in graph.errors() {
-                        let span = lexer::Span {
-                            start: error.start as usize,
-                            end: error.end as usize,
-                            file: input_file,
-                            ..Default::default()
-                        };
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(span, &error.message, diagnostics::Severity::Error,)
-                        );
-                    }
-                    // A truncated AST must never reach codegen: the missing
-                    // functions surface later as baffling link errors (e.g.
-                    // `undefined symbol: main`) far from the real cause.
-                    std::process::exit(2);
-                }
-
-                let pre_lowering_link_libs = match collect_program_link_libraries(&ast) {
-                    Ok(libs) => libs,
-                    Err(error) => {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                            )
-                        );
-                        std::process::exit(2);
-                    }
-                };
-
-                if plan.test_harness {
-                    ast.items.insert(
-                        0,
-                        ast::Item {
-                            kind: ast::ItemKind::Import(ast::ImportItem {
-                                path: vec![
-                                    ast::Identifier {
-                                        name: "std".to_string(),
-                                        span: lexer::Span::default(),
-                                    },
-                                    ast::Identifier {
-                                        name: "test".to_string(),
-                                        span: lexer::Span::default(),
-                                    },
-                                ],
-                                selection: None,
-                            }),
-                            span: lexer::Span::default(),
-                            visibility: ast::Visibility::Private,
-                            attributes: Vec::new(),
-                        },
-                    );
-                }
-
-                let base_dir = input.parent();
-                profiler::begin_phase("import lowering");
-                let import_lowering = match parser::FileImportResolverHook::new(&loader)
-                    .with_entry_import(
-                        plan.package_target_kind != Some(package::TargetKind::Lib)
+                let unit = frontend::analyze(
+                    input,
+                    &src,
+                    &loader,
+                    &frontend::FrontendOptions {
+                        entry_import: plan.package_target_kind != Some(package::TargetKind::Lib)
                             && !matches!(plan.emit, EmitKind::Module),
-                    )
-                    .lower_program_imports(&mut ast, base_dir, Some(input))
-                {
-                    Ok(result) => result,
-                    Err(error) => {
-                        eprintln!("agc: {}: {error}", "error".red().bold());
-                        std::process::exit(2);
-                    }
-                };
-                profiler::end_phase("import lowering");
-                let module_dependencies = import_lowering.module_dependencies;
-                let transitive_module_deps = import_lowering.transitive_module_deps;
-                let source_import_files = import_lowering.source_files;
-                let imported_modules = import_lowering.module_artifacts;
-                for module in &imported_modules {
-                    if let Some(error) = artifact_compatibility_error(module, &plan) {
-                        eprintln!("agc: {}: {error}", "error".red().bold());
-                        std::process::exit(2);
-                    }
-                }
-
-                // Compile-time cfg gate: expand top-level `if (@cfg(...))`
-                // blocks (defensive: import lowering already expanded them so
-                // dead imports never resolved), drop #[cfg(...)]-rejected
-                // items, then fold @cfg(...) and prune dead branches, before
-                // any symbol registration, semantic analysis, or type checking
-                // sees them.
-                profiler::begin_phase("cfg");
-                let mut cfg_set = cfg::CfgSet::parse(&plan.cfg_flags);
-                cfg::add_derived_cfgs(
-                    &mut cfg_set,
-                    plan.opt_level.as_deref(),
-                    plan.target.as_deref(),
+                        module: matches!(plan.emit, EmitKind::Module),
+                        test_harness: plan.test_harness,
+                        warnings: plan.warning_config,
+                    },
                 );
-                let mut cfg_errors = cfg::expand_cfg_blocks(&mut ast, &cfg_set);
-                cfg_errors.extend(cfg::gate_items(&mut ast, &cfg_set));
-                if !cfg_errors.is_empty() {
-                    for error in &cfg_errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                semantic::cfg_hook::fold_and_prune(&mut ast, &cfg_set);
-                semantic::trait_defaults::materialize_trait_defaults(&mut ast);
-                profiler::end_phase("cfg");
-
-                profiler::begin_phase("serialize");
-                crate::semantic::serialize::synthesize_serialization_for_program(&mut ast);
-                profiler::end_phase("serialize");
-
-                profiler::begin_phase("macro expansion");
-                let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut ast);
-                profiler::end_phase("macro expansion");
-                if !macro_errors.is_empty() {
-                    for error in &macro_errors {
-                        eprintln!("{}", diagnostics::render(
-                            error.span, &error.message, diagnostics::Severity::Error,
-                        ));
-                    }
-                    std::process::exit(2);
-                }
-
-                if plan.test_harness {
-                    let test_fns: Vec<String> = ast
-                        .items
-                        .iter()
-                        .filter_map(|item| {
-                            if let ast::ItemKind::Function(func) = &item.kind {
-                                if item.span.file == input_file
-                                    && crate::attributes::is_test_function(&item.attributes)
-                                {
-                                    return Some(func.name.name.clone());
-                                }
-                            }
-                            None
-                        })
-                        .collect();
-
-                    // Strip any existing `main` function.
-                    ast.items.retain(|item| {
-                        if let ast::ItemKind::Function(func) = &item.kind {
-                            func.name.name != "main"
-                        } else {
-                            true
-                        }
-                    });
-
-                    let mut harness_code = String::from("i32 main() {\n");
-                    for name in &test_fns {
-                        harness_code
-                            .push_str(&format!("    test_start(\"{name}\");\n    {name}();\n"));
-                    }
-                    harness_code.push_str("    return done();\n}\n");
-
-                    let harness_file = lexer::register_source("<test_harness>", &harness_code);
-                    let harness_graph = crate::grammar::parse_ag(&harness_code);
-                    let harness_ast =
-                        crate::grammar::lower_source_graph(&harness_graph, harness_file as usize);
-                    ast.items.extend(harness_ast.items);
-                } else {
-                    ast.items
-                        .retain(|item| !crate::attributes::is_test_function(&item.attributes));
-                }
-
-                if let Err(error) = semantic::kernels::lower(&mut ast) {
-                    eprintln!(
-                        "{}",
-                        diagnostics::render(error.span, &error.message, diagnostics::Severity::Error)
-                    );
-                    std::process::exit(2);
-                }
-
-                let pointer_size = if crate::codegen::abi::target_is_wasm(plan.target.as_deref()) { 4 } else { 8 };
-                let const_generics = semantic::const_generics::lower(
-                    &mut ast, &imported_modules, pointer_size, input_file, &cfg_set,
-                ).unwrap_or_else(|error| {
-                    eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
-                    std::process::exit(2);
-                });
-                // A module carries its public templates; one that needs a
-                // private template would fail in every importer.
-                if matches!(plan.emit, EmitKind::Module) && !const_generics.private_uses.is_empty() {
-                    for error in &const_generics.private_uses {
-                        eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
-                    }
-                    std::process::exit(2);
-                }
-
-                profiler::begin_phase("symbol_table");
-                let mut symbol_table = CompilerSymbolTable::new();
-                symbol_table.touch_phase(CompilerPhase::Parse, "parse complete");
-                symbol_table.record_program_symbols(&ast, CompilerPhase::Parse);
-                profiler::end_phase("symbol_table");
-
-                profiler::begin_phase("semantic");
-                let semantic_errors =
-                    run_semantic_hooks(&mut ast, &mut symbol_table, &imported_modules);
-                profiler::end_phase("semantic");
-                if !semantic_errors.is_empty() {
-                    for error in &semantic_errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                profiler::begin_phase("type check");
-                TypeChecker::resolve_type_aliases_in_program_with_imports(
-                    &mut ast,
-                    &imported_modules,
-                );
-                let mut checker = TypeChecker::new().with_imported_modules(&imported_modules);
-                checker.const_obligations = const_generics.obligations;
-                checker.const_conditions = const_generics.conditions;
-                checker.target_triple = plan.target.clone().unwrap_or_default();
-                let (type_errors, mut monomorphs) =
-                    checker.check_program_with_table(&ast, &mut symbol_table);
-                checker.drop_inapplicable_impls(&mut ast);
-                checker.lower_lambdas(&mut ast);
-                // Populate ForIn iterator_type from typeck-resolved types
-                let resolved_iter_types = checker.take_resolved_iter_types();
-                if !resolved_iter_types.is_empty() {
-                    crate::semantic::typeck::populate_for_in_iterator_types(
-                        &mut ast,
-                        &resolved_iter_types,
-                    );
-                }
-                // Rewrite bare enum constructors (Some(x)/None/Ok(x)/Err(x))
-                // into typed Enum.Variant(...) constructions using the
-                // expected-type inference recorded during typeck.
-                let bare_constructors = checker.take_bare_constructors();
-                if !bare_constructors.is_empty() {
-                    crate::semantic::typeck::rewrite_bare_constructors(
-                        &mut ast,
-                        &bare_constructors,
-                    );
-                }
-                // Materialize inferred `let x = expr;` bindings as annotated
-                // lets so downstream passes see plain declarations.
-                let inferred_lets = checker.take_inferred_lets();
-                if !inferred_lets.is_empty() {
-                    crate::semantic::typeck::populate_inferred_let_types(&mut ast, &inferred_lets);
-                }
-                // Monomorph request bodies were cloned before these rewrites;
-                // refresh them from the populated AST so generic instances
-                // carry iterator types and materialized let annotations.
-                crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &ast);
-                if !type_errors.is_empty() {
-                    for error in &type_errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-                profiler::end_phase("type check");
-
-                profiler::begin_phase("monomorph");
-                profiler::begin_phase("append_monomorphs fixpoint");
-                semantic::monomorph::append_monomorphs(
-                    &mut ast,
-                    &monomorphs,
-                    &imported_modules,
-                );
-                profiler::end_phase("append_monomorphs fixpoint");
-                profiler::end_phase("monomorph");
-
-                if std::env::var_os("SILVER_TYPE_AUDIT").is_some() {
-                    let untyped = semantic::type_audit::untyped_expressions(&ast);
-                    eprintln!("type audit: {} untyped expressions", untyped.len());
-                    for (kind, count) in semantic::type_audit::summary(&untyped) {
-                        eprintln!("  {kind}: {count}");
-                    }
-                    let mode = std::env::var("SILVER_TYPE_AUDIT").unwrap_or_default();
-                    if mode == "spans" || mode == "error" {
-                        for entry in &untyped {
-                            eprintln!(
-                                "{}",
-                                diagnostics::render(
-                                    entry.span,
-                                    &format!(
-                                        "internal compiler error: no resolved type for this {}",
-                                        entry.kind
-                                    ),
-                                    diagnostics::Severity::Error,
-                                )
-                            );
-                        }
-                    }
-                    // `SILVER_TYPE_AUDIT=error` is the checker/codegen invariant
-                    // (#179): a concrete function body must not reach codegen
-                    // with an expression the checker left untyped.
-                    if mode == "error" && !untyped.is_empty() {
-                        std::process::exit(2);
-                    }
-                }
-
-                profiler::begin_phase("safety");
-                // Move-out checker: use-after-move of non-copyable values is
-                // a use-after-free, reported alongside type errors.
-                // Typeck's lambda, inferred-let, constructor, and monomorph
-                // passes preserve source call spans; generated bodies are
-                // checked before this point. A rewrite that changes call
-                // dispatch must refresh the typecheck-owned resolution map.
-                let resolved_callables = checker.resolved_callables();
-                let escape_report = crate::semantic::escape_check::analyze_program_with_callables(
-                    &ast,
-                    resolved_callables,
-                );
-                if !escape_report.errors.is_empty() {
-                    for error in &escape_report.errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                let scoped_launch_errors =
-                    crate::semantic::scoped_launch::check_program(&ast, resolved_callables);
-                if !scoped_launch_errors.is_empty() {
-                    for error in &scoped_launch_errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render_with_note(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                                error.launched_at,
-                                error
-                                    .launched_at
-                                    .map(|_| crate::diagnostics::messages::note_task_launched_here()),
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                let move_report = crate::semantic::move_check::analyze_program_with_imports(
-                    &ast,
-                    &imported_modules,
-                    checker.consuming_method_calls(),
-                    checker.indexed_elements(),
-                    checker.field_rvalue_types(),
-                    checker.scrutinee_types(),
-                    resolved_callables,
-                );
-                if !move_report.errors.is_empty() {
-                    for error in &move_report.errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render_with_note(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                                error.note_span,
-                                error.note_message.as_deref(),
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                let borrow_errors = crate::semantic::borrow_check::check_program_with_resolved_calls(
-                    &ast,
-                    &escape_report.return_origins,
-                    resolved_callables,
-                );
-                if !borrow_errors.is_empty() {
-                    for error in &borrow_errors {
-                        eprintln!(
-                            "{}",
-                            diagnostics::render_with_note(
-                                error.span,
-                                &error.message,
-                                diagnostics::Severity::Error,
-                                error.note_span,
-                                error.note_message.as_deref(),
-                            )
-                        );
-                    }
-                    std::process::exit(2);
-                }
-
-                let warnings = crate::semantic::linter::lint_with_const_reads(
-                    &ast, &plan.warning_config, &const_generics.reads,
-                );
-                let mut had_warning_error = false;
-                for w in &warnings {
-                    let severity = if plan.warning_config.warnings_as_errors {
-                        had_warning_error = true;
-                        diagnostics::Severity::Error
+                let failed = unit.has_errors();
+                for diagnostic in &unit.diagnostics {
+                    let rendered = diagnostic.render();
+                    if diagnostic.is_error() {
+                        eprintln!("{rendered}");
                     } else {
-                        diagnostics::Severity::Warning
-                    };
-                    let rendered = diagnostics::render(w.span, &w.message, severity);
-                    crate::build_record::emit_diagnostic(rendered);
+                        crate::build_record::emit_diagnostic(rendered);
+                    }
                 }
-                if had_warning_error {
+                if failed {
                     std::process::exit(2);
                 }
-                profiler::end_phase("safety");
+                let frontend::Frontend {
+                    program: mut ast,
+                    file: input_file,
+                    mut symbol_table,
+                    imported_modules,
+                    module_dependencies,
+                    transitive_module_deps,
+                    source_files: source_import_files,
+                    link_libs: pre_lowering_link_libs,
+                    monomorphs,
+                    published,
+                    init_plan,
+                    diagnostics: _,
+                } = unit;
 
                 if plan.emit == EmitKind::Check {
                     if plan.verbose {
@@ -2549,7 +2089,7 @@ pub fn run(cli: Cli) {
                         transitive_module_deps,
                         native_libs.clone(),
                     );
-                    artifact.const_templates = const_generics.published.sources(&artifact.exports);
+                    artifact.const_templates = published.sources(&artifact.exports);
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {
@@ -2589,7 +2129,7 @@ pub fn run(cli: Cli) {
                                 },
                                 true,
                                 None,
-                                Some(&move_report.init_plan),
+                                Some(&init_plan),
                             );
                         if let Err(error) = result {
                             if let Some(span) = error.span {
@@ -2635,7 +2175,7 @@ pub fn run(cli: Cli) {
                                 },
                                 false,
                                 None,
-                                Some(&move_report.init_plan),
+                                Some(&init_plan),
                             );
                         if let Err(error) = result {
                             if let Some(span) = error.span {
@@ -2751,7 +2291,7 @@ pub fn run(cli: Cli) {
                                     },
                                     true,
                                     None,
-                                    Some(&move_report.init_plan),
+                                    Some(&init_plan),
                                 );
                             if let Some(p) = &active_progress {
                                 if result.is_ok() {
@@ -2806,7 +2346,7 @@ pub fn run(cli: Cli) {
                                         address: plan.sanitize_address,
                                         leak: plan.sanitize_leak,
                                     },
-                                    Some(&move_report.init_plan),
+                                    Some(&init_plan),
                                 );
                         profiler::end_phase("codegen");
                         if let Err(error) = result {
@@ -2839,7 +2379,7 @@ pub fn run(cli: Cli) {
                                     leak: plan.sanitize_leak,
                                 },
                                 plan.target.as_deref(),
-                                Some(&move_report.init_plan),
+                                Some(&init_plan),
                             );
                         profiler::end_phase("codegen");
                         match output {
@@ -2970,7 +2510,7 @@ pub fn run(cli: Cli) {
                                         address: plan.sanitize_address,
                                         leak: plan.sanitize_leak,
                                     },
-                                    Some(&move_report.init_plan),
+                                    Some(&init_plan),
                                 );
                             if let Some(p) = &active_progress {
                                 if result.is_ok() {

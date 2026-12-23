@@ -3,6 +3,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
 use crate::module_artifact::ModuleArtifact;
 use crate::module_loader::{
@@ -108,7 +109,7 @@ impl<'a> FileImportResolverHook<'a> {
         program: &mut ast::Program,
         base_dir: Option<&Path>,
         root_source: Option<&Path>,
-    ) -> Result<ImportLoweringResult, String> {
+    ) -> Result<ImportLoweringResult, Vec<Diagnostic>> {
         if let Some(root) = root_source {
             let _ = self.mark_file_seen(root);
         }
@@ -292,7 +293,11 @@ impl<'a> FileImportResolverHook<'a> {
         let mut imported_macros = Vec::new();
         for (_, artifact) in &mut self.module_imports {
             artifact.active_cfg = cfg_set.clone();
-            imported_macros.extend(artifact.macro_items()?);
+            imported_macros.extend(
+                artifact
+                    .macro_items()
+                    .map_err(|error| vec![Diagnostic::unlocated(error)])?,
+            );
         }
         program.items.splice(0..0, imported_macros);
         apply_all_pending_selections(
@@ -304,7 +309,8 @@ impl<'a> FileImportResolverHook<'a> {
             self.module_imports
                 .iter()
                 .map(|(module_path, module)| (module_path.as_str(), module)),
-        )?;
+        )
+        .map_err(|error| vec![Diagnostic::unlocated(error)])?;
         let direct_deps: HashSet<String> = self
             .module_imports
             .iter()
@@ -338,7 +344,7 @@ impl<'a> FileImportResolverHook<'a> {
         &mut self,
         program: &mut ast::Program,
         base_dir: Option<&Path>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Vec<Diagnostic>> {
         let mut attempted: HashSet<String> = HashSet::default();
         loop {
             let mut missing: Vec<(Option<PathBuf>, String)> = Vec::new();
@@ -400,7 +406,7 @@ impl<'a> FileImportResolverHook<'a> {
         &mut self,
         program: &mut ast::Program,
         base_dir: Option<&Path>,
-    ) -> Result<(), String> {
+    ) -> Result<(), Vec<Diagnostic>> {
         // Conditional compilation at global scope runs BEFORE imports resolve:
         // `if (@cfg(os.windows)) { import ... }` dead branches (and their
         // imports) never reach the resolver, enabling per-platform files.
@@ -412,13 +418,7 @@ impl<'a> FileImportResolverHook<'a> {
         );
         let cfg_block_errors = crate::cfg::expand_cfg_blocks(program, &cfg_set);
         if !cfg_block_errors.is_empty() {
-            let first = &cfg_block_errors[0];
-            let rendered = crate::diagnostics::render(
-                first.span,
-                &first.message,
-                crate::diagnostics::Severity::Error,
-            );
-            return Err(rendered);
+            return Err(cfg_diagnostics(cfg_block_errors));
         }
         let mut original_items = Vec::new();
         let mut lowered_program_attributes = std::mem::take(&mut program.attributes);
@@ -486,7 +486,7 @@ impl<'a> FileImportResolverHook<'a> {
             let resolved = self
                 .loader
                 .find_source_import(&effective_import_path, base_dir)
-                .ok_or_else(|| format!("import `{module_path}` could not be resolved"))?;
+                .ok_or_else(|| vec![unresolved_import(&import_item.path, &module_path)])?;
             match resolved.kind {
                 ResolvedSourceImportKind::File => {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
@@ -570,20 +570,15 @@ impl<'a> FileImportResolverHook<'a> {
                     }
                 }
                 ResolvedSourceImportKind::Module => {
-                    let artifact = ModuleArtifact::from_path(&resolved.source_path)?;
+                    let artifact = ModuleArtifact::from_path(&resolved.source_path)
+                        .map_err(|error| vec![Diagnostic::unlocated(error)])?;
                     self.module_imports
                         .push((resolved.module_path.clone(), artifact));
                 }
             }
         }
         if !cfg_attr_errors.is_empty() {
-            let first = &cfg_attr_errors[0];
-            let rendered = crate::diagnostics::render(
-                first.span,
-                &first.message,
-                crate::diagnostics::Severity::Error,
-            );
-            return Err(rendered);
+            return Err(cfg_diagnostics(cfg_attr_errors));
         }
         program.items = original_items;
         program.attributes = lowered_program_attributes;
@@ -596,14 +591,34 @@ impl<'a> FileImportResolverHook<'a> {
     }
 }
 
-fn parse_program_from_file(path: &Path) -> Result<ast::Program, String> {
+fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
+    errors
+        .into_iter()
+        .map(|error| Diagnostic::error(error.span, error.message))
+        .collect()
+}
+
+/// An implicit import has no source location.
+fn unresolved_import(path: &[ast::Identifier], module_path: &str) -> Diagnostic {
+    let message = msg::unresolved_import(module_path);
+    match (path.first(), path.last()) {
+        (Some(first), Some(last)) if !first.span.is_synthetic() => {
+            Diagnostic::error(first.span.extend_to(&last.span), message)
+        }
+        _ => Diagnostic::unlocated(message),
+    }
+}
+
+fn parse_program_from_file(path: &Path) -> Result<ast::Program, Vec<Diagnostic>> {
     let label = import_label(path);
     let verbose = crate::profiler::verbose();
     if verbose {
         crate::profiler::begin_phase(&format!("read {label}"));
     }
     let src = crate::build_record::read_to_string(path)
-        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        .map_err(|e| {
+            vec![Diagnostic::unlocated(format!("failed to read {}: {e}", path.display()))]
+        })?;
     if verbose {
         crate::profiler::end_phase(&format!("read {label}"));
     }
@@ -621,20 +636,19 @@ fn parse_program_from_file(path: &Path) -> Result<ast::Program, String> {
     if !graph.has_errors() {
         return Ok(program);
     }
-    let rendered_errors: Vec<String> = graph
+    Err(graph
         .errors()
         .iter()
-        .map(|e| {
-            let span = crate::lexer::Span {
-                start: e.start as usize,
-                end: e.end as usize,
+        .map(|error| {
+            let span = lexer::Span {
+                start: error.start as usize,
+                end: error.end as usize,
                 file: file_id,
                 ..Default::default()
             };
-            crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error)
+            Diagnostic::error(span, error.message.clone())
         })
-        .collect();
-    Err(rendered_errors.join("\n"))
+        .collect())
 }
 
 /// Convert an imported file path to its Silver module form, e.g.
