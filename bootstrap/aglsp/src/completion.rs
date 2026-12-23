@@ -778,7 +778,7 @@ fn complete_call(file: &SourceFile, offset: usize) -> Option<(Bytes, u32)> {
 }
 
 /// The end of the last token before `end` that is not a comment.
-fn code_end(text: &str, end: usize) -> usize {
+pub fn code_end(text: &str, end: usize) -> usize {
     let tokens = agc::grammar::source_tokens(&text[..end]);
     let last = tokens.iter().rfind(|token| !matches!(token.kind, Token::Comment { .. }));
     last.map_or(0, |token| token.span.end)

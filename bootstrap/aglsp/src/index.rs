@@ -122,6 +122,8 @@ pub struct Implementation {
     pub trait_name: Option<String>,
     pub type_name: String,
     pub type_span: Bytes,
+    /// The type arguments written after the trait.
+    pub trait_arguments: Vec<Bytes>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -538,6 +540,12 @@ impl Walker<'_> {
             trait_name: trait_name.clone(),
             type_name: container.clone(),
             type_span: bytes(implementation.self_type.span),
+            trait_arguments: implementation
+                .trait_ref
+                .iter()
+                .flat_map(|trait_ref| trait_ref.generics.iter().flatten())
+                .map(|argument| bytes(argument.span))
+                .collect(),
         });
         self.enter(end);
         self.generics(implementation.generics.as_ref());

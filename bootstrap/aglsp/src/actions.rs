@@ -3,15 +3,17 @@
 use lsp_types::{Range, TextEdit};
 use serde_json::{Value, json};
 
+use crate::analysis::Problem;
 use crate::client::Client;
+use crate::completion::code_end;
 use crate::edits::workspace_edit;
 use crate::imports::candidates;
-use crate::index::{DeclKind, NodeKind, Role};
+use crate::index::{DeclKind, Name, NodeKind, Role};
 use crate::resolve::Resolver;
 use crate::text::Bytes;
 use crate::workspace::SourceFile;
 
-pub const KINDS: [&str; 2] = ["quickfix", "refactor.extract"];
+pub const KINDS: [&str; 3] = ["quickfix", "refactor.extract", "refactor.rewrite"];
 pub const EXTRACT_TITLE: &str = "Extract to variable";
 const EXTRACTED_NAME: &str = "extracted";
 
@@ -34,17 +36,23 @@ pub fn code_actions(
 ) -> Vec<Value> {
     let mut actions = Vec::new();
     let file = &resolver.file;
+    let mut offer = |title: String, kind: &str, edits: Vec<TextEdit>| {
+        let edit = workspace_edit(resolver.snapshot, client, vec![(file.path.clone(), edits)]);
+        actions.push(json!({ "title": title, "kind": kind, "edit": edit }));
+    };
     if wants(only, "quickfix") {
         for (name, module, edit) in missing_imports(resolver, range) {
-            actions.push(json!({
-                "title": format!("Import {name} from {module}"),
-                "kind": "quickfix",
-                "edit": workspace_edit(
-                    resolver.snapshot,
-                    client,
-                    vec![(file.path.clone(), vec![edit])],
-                ),
-            }));
+            offer(format!("Import {name} from {module}"), "quickfix", vec![edit]);
+        }
+        let here = resolver.analysis().problems.iter().filter(|problem| {
+            let span = problem.location.span;
+            problem.location.path == file.path && span.0 <= range.1 && range.0 <= span.1
+        });
+        for problem in here {
+            let fix = did_you_mean(file, problem).or_else(|| missing_arms(resolver, problem));
+            if let Some((title, edits)) = fix {
+                offer(title, "quickfix", edits);
+            }
         }
     }
     // Extraction is offered for a selection, not for every cursor move.
@@ -52,13 +60,131 @@ pub fn code_actions(
         && wants(only, "refactor.extract")
         && let Some(edits) = extract_variable(file, range, None)
     {
-        actions.push(json!({
-            "title": EXTRACT_TITLE,
-            "kind": "refactor.extract",
-            "edit": workspace_edit(resolver.snapshot, client, vec![(file.path.clone(), edits)]),
-        }));
+        offer(EXTRACT_TITLE.to_string(), "refactor.extract", edits);
+    }
+    if wants(only, "refactor.rewrite")
+        && let Some((title, edits)) = missing_methods(resolver, range.0)
+    {
+        offer(title, "refactor.rewrite", edits);
     }
     actions
+}
+
+type Fix = Option<(String, Vec<TextEdit>)>;
+
+fn replace(file: &SourceFile, span: Bytes, text: impl Into<String>) -> TextEdit {
+    TextEdit::new(file.text.range(span), text.into())
+}
+
+/// The spaces that start the line of `offset`.
+fn indentation(text: &str, offset: usize) -> &str {
+    let line = &text[text[..offset].rfind('\n').map_or(0, |newline| newline + 1)..];
+    &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
+}
+
+fn newline(text: &str) -> &'static str {
+    if text.contains("\r\n") { "\r\n" } else { "\n" }
+}
+
+/// Replaces the misspelled name by the one the checker suggests.
+fn did_you_mean(file: &SourceFile, problem: &Problem) -> Fix {
+    let (message, suggestion) = problem.message.split_once(", did you mean '")?;
+    let suggestion = suggestion.split('\'').next()?;
+    let misspelled = message.split('\'').nth(1)?;
+    let span = problem.location.span;
+    let name = file.index.names.iter().rfind(|name| {
+        span.0 <= name.span.0 && name.span.1 <= span.1 && file.text.slice(name.span) == misspelled
+    })?;
+    Some((format!("Change to '{suggestion}'"), vec![replace(file, name.span, suggestion)]))
+}
+
+/// An empty arm for each variant a `match` leaves out.
+fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
+    let rest = problem.message.strip_prefix("non-exhaustive match on '")?;
+    let (owner, rest) = rest.split_once("': no arm covers ")?;
+    let (missing, _) = rest.split_once(';')?;
+    let file = &resolver.file;
+    let content = &file.text.content;
+    let span = problem.location.span;
+    let close = span.1.checked_sub(1).filter(|_| file.text.slice(span).ends_with('}'))?;
+    let (newline, outer) = (newline(content), indentation(content, close));
+    let mut arms = String::new();
+    for variant in missing.split(", ").map(|name| name.trim_matches('\'')) {
+        let members = resolver.members(owner, variant);
+        let payload = members.first()?.decl().parameters.len();
+        let bindings =
+            if payload == 0 { String::new() } else { format!("({})", vec!["_"; payload].join(", ")) };
+        arms.push_str(&format!("{newline}{outer}    {variant}{bindings} : {{}},"));
+    }
+    arms.push_str(&format!("{newline}{outer}"));
+    let at = content[..close].trim_end().len();
+    let code = code_end(content, close);
+    let comma = if content[..code].ends_with([',', '{']) { "" } else { "," };
+    let edits = if code == at {
+        vec![replace(file, (at, close), format!("{comma}{arms}"))]
+    } else {
+        // A comment stays between the last arm and the new ones.
+        vec![replace(file, (code, code), comma), replace(file, (at, close), arms)]
+    };
+    Some(("Add missing match arms".to_string(), edits))
+}
+
+/// Stubs for the trait methods the impl block around `offset` lacks.
+fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
+    let file = &resolver.file;
+    let (block, implementation) = file.index.implementations.iter().find_map(|implementation| {
+        let block = file
+            .index
+            .nodes
+            .iter()
+            .filter(|(span, kind)| {
+                *kind == NodeKind::Item
+                    && span.0 <= implementation.type_span.0
+                    && implementation.type_span.1 <= span.1
+            })
+            .map(|(span, _)| *span)
+            .min_by_key(|span| span.1 - span.0)?;
+        (block.0 <= offset && offset <= block.1).then_some((block, implementation))
+    })?;
+    let owner = implementation.trait_name.as_ref()?;
+    let written = Name {
+        span: implementation.type_span,
+        role: Role::StaticMember {
+            owner: owner.clone(),
+            arguments: implementation.trait_arguments.clone(),
+            call: None,
+        },
+    };
+    let implemented = |method: &str| {
+        file.index.decls.iter().any(|decl| {
+            decl.kind == DeclKind::Method
+                && decl.name == method
+                && block.0 <= decl.name_span.0
+                && decl.name_span.1 <= block.1
+        })
+    };
+    let content = &file.text.content;
+    let close = block.1.checked_sub(1).filter(|_| file.text.slice(block).ends_with('}'))?;
+    let (newline, outer) = (newline(content), indentation(content, close));
+    let stubs: String = resolver
+        .all_members(owner)
+        .filter(|target| {
+            let decl = target.decl();
+            let is_required = target.file.text.slice(decl.span).trim_end().ends_with(';');
+            decl.kind == DeclKind::Method && is_required && !implemented(&decl.name)
+        })
+        .map(|target| {
+            let signature = target.decl().signature.clone();
+            let signature = resolver.instantiated(&written, &target, signature);
+            format!("{newline}{outer}    {signature} {{{newline}{outer}    }}")
+        })
+        .collect();
+    if stubs.is_empty() {
+        return None;
+    }
+    let at = content[..close].trim_end().len();
+    let edit = replace(file, (at, close), format!("{stubs}{newline}{outer}"));
+    Some((format!("Add the missing methods of {owner}"), vec![edit]))
 }
 
 /// Imports that would declare an unresolved name in `range`.

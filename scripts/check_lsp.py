@@ -3160,7 +3160,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_import_quickfix_applies_to_current_source_and_resolves_diagnostics(self):
         self.assertEqual(self.capabilities["codeActionProvider"]["codeActionKinds"],
-                         ["quickfix", "refactor.extract"])
+                         ["quickfix", "refactor.extract", "refactor.rewrite"])
         text = '// keep header\r\ni32 main() { return answer(7); }\r\n'
         uri = self.open(text)
         params = {"textDocument": {"uri": uri}, "range": location(text, "answer"), "context": {"diagnostics": []}}
@@ -3462,7 +3462,7 @@ class NativeLsp(unittest.TestCase):
                 "i32 main() {\n    i32 total = add(1, 2) + add(3, 4);\n    return total;\n}\n")
         uri = self.open(text)
         self.assertEqual(self.capabilities["codeActionProvider"]["codeActionKinds"],
-                         ["quickfix", "refactor.extract"])
+                         ["quickfix", "refactor.extract", "refactor.rewrite"])
         start = text.index("add(1, 2)")
         selection = {"start": position(text, start), "end": position(text, start + len("add(1, 2)"))}
         actions = self.session.result("textDocument/codeAction", {
@@ -6075,6 +6075,49 @@ class NativeLsp(unittest.TestCase):
             "arguments": [source.as_uri()],
         })
         self.assertEqual(response.get("error", {}).get("code"), -32603, f"expected launch error, got: {response}")
+
+    def offered(self, uri, text, word, kind):
+        """The actions of `kind` at `word`, by title, as the text each leaves."""
+        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
+            "range": {"start": location(text, word)["start"], "end": location(text, word)["start"]},
+            "context": {"diagnostics": [], "only": [kind]}})
+        return {action["title"]: apply_edits(text, action["edit"]["changes"][uri]) for action in actions}
+
+    def assert_checks_clean(self, uri, text, version):
+        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                                                     "contentChanges": [{"text": text}]})
+        self.assertEqual(self.session.published(uri, version)["diagnostics"], [], text)
+
+    def test_quickfix_takes_the_suggested_name(self):
+        text = "i32 helper() { return 1; }\ni32 main() {\n    return helpr();\n}\n"
+        uri = self.open(text)
+        self.session.published(uri, 1)
+        fixed = self.offered(uri, text, "helpr", "quickfix")["Change to 'helper'"]
+        self.assertEqual(fixed, text.replace("helpr()", "helper()"))
+        self.assert_checks_clean(uri, fixed, 2)
+
+    def test_quickfix_adds_the_missing_match_arms(self):
+        text = ("enum E { A; B(i32, bool); C { i32 n; }; }\n"
+                "void f(E e) {\n    match e {\n        A : {} // first\n    }\n}\n"
+                "i32 main() { return 0; }\n")
+        uri = self.open(text)
+        self.session.published(uri, 1)
+        fixed = self.offered(uri, text, "match", "quickfix")["Add missing match arms"]
+        self.assertIn("        A : {}, // first\n        B(_, _) : {},\n        C : {},\n    }\n", fixed)
+        self.assert_checks_clean(uri, fixed, 2)
+
+    def test_rewrite_adds_the_trait_methods_an_impl_lacks(self):
+        text = ("trait Shape<T> {\n    void grow(&mut self, T by);\n    void reset(&mut self);\n"
+                "    i32 sides(&self) { return 4; }\n}\n"
+                "struct Square { i32 side; }\n"
+                "impl Shape<i64> for Square {\n    void reset(&mut self) { self.side = 0; }\n}\n"
+                "i32 main() { return 0; }\n")
+        uri = self.open(text)
+        self.session.published(uri, 1)
+        fixed = self.offered(uri, text, "Square {\n", "refactor.rewrite")["Add the missing methods of Shape"]
+        self.assertIn("{ self.side = 0; }\n    void grow(&mut self, i64 by) {\n    }\n}\n", fixed)
+        self.assertNotIn("sides", fixed.split("impl")[1])
+        self.assertEqual(self.offered(uri, text, "side;", "refactor.rewrite"), {})
 
     def test_hover_shows_struct_layout_and_field_offsets(self):
         text = ("struct Header { u8 tag; i64 length; u16 flags; }\n"
