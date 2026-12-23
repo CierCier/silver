@@ -1,0 +1,112 @@
+import std.kernel;
+import std.ops;
+
+/// Combines matching or singleton dimensions, including empty axes.
+i64 broadcast_extent(i64 a, i64 b) {
+    if (a == 1) { return b; }
+    if (b == 1 || a == b) { return a; }
+    abort();
+}
+
+enum ArithmeticOp {
+    Add = 0;
+    Sub = 1;
+    Mul = 2;
+    Div = 3;
+}
+
+#[inline(always)]
+T arithmetic_value<T{Copy, Numeric}>(T a, T b, ArithmeticOp op) {
+    if ((i32)op == (i32)ArithmeticOp.Add) { return a + b; }
+    if ((i32)op == (i32)ArithmeticOp.Sub) { return a - b; }
+    if ((i32)op == (i32)ArithmeticOp.Mul) { return a * b; }
+    // Integer division traps on zero. Avoid signed MIN / -1 overflow.
+    if ((T)1 / (T)2 == (T)0) {
+        if (b == (T)0) { abort(); }
+        if (b < (T)0 && b == (T)0 - (T)1) { return (T)0 - a; }
+    }
+    return a / b;
+}
+
+#[kernel]
+void binary_into<T{Copy, Numeric}, const i64 A, const i64 B, const i64 R>(
+    Kernel<R> k, Input<T, A> a, Input<T, B> b, Output<T, R> dst, ArithmeticOp op
+) {
+    i64 left[A];
+    i64 right[B];
+    for (i64 i = 0; i < A; i += 1) {
+        left[i] = a.dim(i) == 1 ? 0 : k.axis(R - A + i);
+    }
+    for (i64 i = 0; i < B; i += 1) {
+        right[i] = b.dim(i) == 1 ? 0 : k.axis(R - B + i);
+    }
+    dst[k] = arithmetic_value(a[left], b[right], op);
+}
+
+Tensor<T, (A > B ? A : B)> binary_tensor<T{Copy, Numeric}, const i64 A, const i64 B>(
+    &Device dev, &Tensor<T, A> a, &Tensor<T, B> b, ArithmeticOp op
+) {
+    i64 rank = A > B ? A : B;
+    i64 shape[rank];
+    for (i64 i = 0; i < rank; i += 1) {
+        i64 x = i < rank - A ? 1 : a.dim(i - (rank - A));
+        i64 y = i < rank - B ? 1 : b.dim(i - (rank - B));
+        shape[i] = broadcast_extent(x, y);
+    }
+    Tensor<T, rank> result = Tensor<T, rank>.new(shape);
+    binary_into(dev, a, b, &mut result, op);
+    return move result;
+}
+
+#[kernel]
+T scalar_op<T{Copy, Numeric}, const i64 D>(Kernel<D> k, Input<T, D> a, T b, ArithmeticOp op) {
+    return arithmetic_value(a[k], b, op);
+}
+
+/// Adds element-wise. Incompatible trailing dimensions abort.
+Tensor<T, (A > B ? A : B)> add<T{Copy, Numeric}, const i64 A, const i64 B>(
+    &Device dev, &Tensor<T, A> a, &Tensor<T, B> b
+) {
+    return binary_tensor(dev, a, b, ArithmeticOp.Add);
+}
+
+/// Adds using the same right operand for every element.
+Tensor<T, D> add_scalar<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> a, T b) {
+    return scalar_op(dev, a, b, ArithmeticOp.Add);
+}
+
+/// Subtracts element-wise. Incompatible trailing dimensions abort.
+Tensor<T, (A > B ? A : B)> sub<T{Copy, Numeric}, const i64 A, const i64 B>(
+    &Device dev, &Tensor<T, A> a, &Tensor<T, B> b
+) {
+    return binary_tensor(dev, a, b, ArithmeticOp.Sub);
+}
+
+/// Subtracts using the same right operand for every element.
+Tensor<T, D> sub_scalar<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> a, T b) {
+    return scalar_op(dev, a, b, ArithmeticOp.Sub);
+}
+
+/// Multiplies element-wise. Incompatible trailing dimensions abort.
+Tensor<T, (A > B ? A : B)> mul<T{Copy, Numeric}, const i64 A, const i64 B>(
+    &Device dev, &Tensor<T, A> a, &Tensor<T, B> b
+) {
+    return binary_tensor(dev, a, b, ArithmeticOp.Mul);
+}
+
+/// Multiplies using the same right operand for every element.
+Tensor<T, D> scale<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> a, T b) {
+    return scalar_op(dev, a, b, ArithmeticOp.Mul);
+}
+
+/// Divides element-wise. Incompatible trailing dimensions abort.
+Tensor<T, (A > B ? A : B)> div<T{Copy, Numeric}, const i64 A, const i64 B>(
+    &Device dev, &Tensor<T, A> a, &Tensor<T, B> b
+) {
+    return binary_tensor(dev, a, b, ArithmeticOp.Div);
+}
+
+/// Divides using the same right operand for every element.
+Tensor<T, D> div_scalar<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> a, T b) {
+    return scalar_op(dev, a, b, ArithmeticOp.Div);
+}

@@ -1911,10 +1911,6 @@ struct Inbox {
 }
 ```
 
-The compiler judges a by-value argument by the declared type of the variable it
-starts with, so bind a computed value such as `state.clone()` to a local
-before launching it.
-
 ### Synchronization primitives
 
 Every operation that may run on several threads at once takes `&self`, so
