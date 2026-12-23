@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use agc::diagnostics::Severity;
-use agc::frontend::{self, FrontendOptions, Tooling};
+use agc::frontend::{self, FrontendOptions, Tooling, UnsafeScope};
 use agc::module_loader::ModuleLoader;
 use agc::semantic::linter::WarningConfig;
 use agc::types::Type;
@@ -39,6 +39,8 @@ pub struct Analysis {
     pub types: FxHashMap<Bytes, Type>,
     /// The declaration name each call selects.
     pub callees: FxHashMap<Bytes, Location>,
+    /// The analyzed file's blocks with inferred unsafe operations.
+    pub unsafe_scopes: Vec<UnsafeScope>,
 }
 
 /// Analyzes `path` with `overlay` in place of the files on disk. A compiler
@@ -123,7 +125,13 @@ fn analyze(
     if !files.contains(&own) {
         files.push(own);
     }
-    Analysis { files, problems, types: unit.facts.expression_types, callees }
+    Analysis {
+        files,
+        problems,
+        types: unit.facts.expression_types,
+        callees,
+        unsafe_scopes: unit.facts.unsafe_scopes,
+    }
 }
 
 /// The path with its directory resolved. The file itself may not exist yet,

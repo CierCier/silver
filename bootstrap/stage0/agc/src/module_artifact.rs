@@ -6,14 +6,15 @@ use crate::attributes::function_link_name;
 use crate::lexer::{self, Span};
 use crate::parser;
 use crate::parser::ast;
+use crate::semantic::unsafety::UnsafeReason;
 use crate::types::{Type, TypeContext, TypeLayout, parse_struct_attributes, struct_layout};
 // v12 preserves the v11 metadata layout but requires borrow-state reference ABI.
 // v14 adds trait supertraits and trait type parameters, and writes trait
 // methods as `fn(params) -> ret`. v15 marks trait aliases. v16 records a
-// trait method's own type parameters.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x10";
+// trait method's own type parameters. v18 adds the unsafe-to-call functions.
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x12";
 // v17 appends dependent declarations. Ordinary stage0 modules retain v16.
-const CONST_MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x11";
+const CONST_MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x13";
 
 #[derive(Debug, Clone)]
 pub struct ModuleArtifact {
@@ -31,6 +32,9 @@ pub struct ModuleArtifact {
     pub native_lib_paths: Vec<String>,
     pub generic_templates: Vec<String>,
     pub const_templates: Vec<String>,
+    /// Link names of the functions that are unsafe to call: that depends on
+    /// their bodies, which importers do not see.
+    pub unsafe_to_call: Vec<(String, UnsafeReason)>,
     pub artifact_path: Option<PathBuf>,
     /// Active cfg flags of the current build when this artifact was imported.
     pub active_cfg: crate::cfg::CfgSet,
@@ -270,8 +274,21 @@ impl ModuleArtifact {
             native_lib_paths: Vec::new(),
             generic_templates,
             const_templates: Vec::new(),
+            unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
+        }
+    }
+
+    /// Records unsafe-to-call functions, each given by name and signature.
+    pub fn record_unsafe_to_call(&mut self, functions: &[(String, String, UnsafeReason)]) {
+        for (name, signature, reason) in functions {
+            let export = self.exports.iter().find(|export| {
+                export.is_function() && export.name == *name && export.signature == *signature
+            });
+            if let Some(link_name) = export.and_then(|export| export.link_name.clone()) {
+                self.unsafe_to_call.push((link_name, *reason));
+            }
         }
     }
 
@@ -369,6 +386,11 @@ impl ModuleArtifact {
         write_len(&mut out, self.generic_templates.len())?;
         for template in &self.generic_templates {
             write_string(&mut out, template)?;
+        }
+        write_len(&mut out, self.unsafe_to_call.len())?;
+        for (link_name, reason) in &self.unsafe_to_call {
+            write_string(&mut out, link_name)?;
+            out.push((*reason == UnsafeReason::ForgedReturn) as u8);
         }
         if !self.const_templates.is_empty() {
             write_len(&mut out, self.const_templates.len())?;
@@ -568,6 +590,16 @@ impl ModuleArtifact {
             }
             templates
         };
+        let mut unsafe_to_call = Vec::new();
+        for _ in 0..read_len(bytes, &mut cursor)? {
+            let link_name = read_string(bytes, &mut cursor)?;
+            let reason = match read_u8(bytes, &mut cursor)? {
+                0 => UnsafeReason::PointerArgument,
+                1 => UnsafeReason::ForgedReturn,
+                other => return Err(format!("unknown unsafe reason {other}")),
+            };
+            unsafe_to_call.push((link_name, reason));
+        }
         let mut const_templates = Vec::new();
         if magic == CONST_MODULE_MAGIC {
             for _ in 0..read_len(bytes, &mut cursor)? {
@@ -593,6 +625,7 @@ impl ModuleArtifact {
             native_lib_paths,
             generic_templates,
             const_templates,
+            unsafe_to_call,
             artifact_path: None,
             active_cfg,
         })
@@ -820,6 +853,17 @@ fn collect_module_dependencies(program: &ast::Program) -> Vec<String> {
     deps
 }
 
+/// The canonical signature of a function export.
+pub(crate) fn function_signature(
+    parameters: &[ast::Parameter],
+    return_type: Option<&ast::Type>,
+) -> String {
+    let key = |ty: &ast::Type| Type::from_ast(ty).canonical_key();
+    let params: Vec<String> = parameters.iter().map(|p| key(&p.param_type)).collect();
+    let ret = return_type.map_or_else(|| Type::Unit.canonical_key(), key);
+    format!("fn({}) -> {ret}", params.join(","))
+}
+
 fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
     let mut exports = Vec::new();
     let type_ctx = TypeContext::default();
@@ -917,7 +961,7 @@ fn collect_exports(program: &ast::Program, lib_file: u32) -> Vec<ModuleExport> {
                 exports.push(ModuleExport {
                     kind: ExportKind::Function,
                     name: func.name.name.clone(),
-                    signature: format!("fn({}) -> {ret}", params.join(",")),
+                    signature: function_signature(&func.parameters, func.return_type.as_ref()),
                     type_params,
                     link_name,
                     abi: Some(ModuleAbi::Silver),
@@ -1806,7 +1850,7 @@ mod reference_abi_tests {
 
     #[test]
     fn current_artifacts_roundtrip_and_old_abi_headers_are_rejected() {
-        let artifact = ModuleArtifact::from_program(
+        let mut artifact = ModuleArtifact::from_program(
             "transport".into(), "transport".into(), "transport.ag".into(), "",
             &ast::Program {
                 attributes: Vec::new(), items: Vec::new(), comments: Vec::new(),
@@ -1815,12 +1859,14 @@ mod reference_abi_tests {
             "unknown".into(), ModuleCodeArtifacts::default(),
             vec!["dependency".into()], Vec::new(), vec!["native".into()],
         );
+        artifact.unsafe_to_call = vec![("peek".into(), UnsafeReason::ForgedReturn)];
         let bytes = artifact.to_bytes().expect("encode current artifact");
         let decoded = ModuleArtifact::from_bytes(&bytes).expect("decode current artifact");
         assert_eq!(decoded.module_name, artifact.module_name);
         assert_eq!(decoded.module_deps, artifact.module_deps);
         assert_eq!(decoded.native_libs, artifact.native_libs);
-        for version in [2, 6, 7, 8, 9, 10, 11, 12] {
+        assert_eq!(decoded.unsafe_to_call, artifact.unsafe_to_call);
+        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17] {
             let mut old = bytes.clone();
             old[5] = version;
             assert!(ModuleArtifact::from_bytes(&old).is_err(), "accepted ABI v{version}");

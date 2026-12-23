@@ -1941,6 +1941,7 @@ pub fn run(cli: Cli) {
                     monomorphs,
                     published,
                     init_plan,
+                    unsafety,
                     diagnostics: _,
                     facts: _,
                     ..
@@ -2083,6 +2084,7 @@ pub fn run(cli: Cli) {
                         native_libs.clone(),
                     );
                     artifact.const_templates = published.sources(&artifact.exports);
+                    artifact.record_unsafe_to_call(&unsafety.unsafe_to_call);
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {

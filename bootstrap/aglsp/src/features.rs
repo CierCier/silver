@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use lsp_types::{
     CodeLens, DocumentHighlight, DocumentHighlightKind, DocumentLink, DocumentSymbol,
     FoldingRange, FoldingRangeKind, Hover, HoverContents, InlayHint, InlayHintKind,
-    InlayHintLabel, Location, MarkupContent, MarkupKind, SymbolInformation, SymbolKind, TextEdit,
+    InlayHintLabel, InlayHintTooltip, Location, MarkupContent, MarkupKind, SymbolInformation, SymbolKind, TextEdit,
 };
 use serde_json::{Value, json};
 
@@ -684,7 +684,8 @@ pub fn document_links(snapshot: &Snapshot, client: &Client, file: &SourceFile) -
         .collect()
 }
 
-/// Inferred types of `let` and loop bindings, and names of literal arguments.
+/// Inferred types of `let` and loop bindings, names of literal arguments, and
+/// `unsafe` before each inferred unsafe block, where a keyword would sit.
 pub fn inlay_hints(resolver: &Resolver, range: Bytes) -> Vec<InlayHint> {
     let file = &resolver.file;
     let hint = |at: usize, label: String, kind: InlayHintKind| InlayHint {
@@ -722,6 +723,23 @@ pub fn inlay_hints(resolver: &Resolver, range: Bytes) -> Vec<InlayHint> {
             if is_shown && bare_name(text) != parameter && !parameter.starts_with('_') {
                 hints.push(hint(argument.0, format!("{parameter}:"), InlayHintKind::PARAMETER));
             }
+        }
+    }
+    for scope in &resolver.analysis().unsafe_scopes {
+        if inside((scope.offset, scope.offset + 1)) {
+            let count = scope.operations;
+            let plural = if count == 1 { "" } else { "s" };
+            hints.push(InlayHint {
+                tooltip: Some(InlayHintTooltip::String(format!(
+                    "Inferred unsafe scope in `{}`: this block has {count} unsafe \
+                     operation{plural} (see its warnings). Silver infers unsafety; there is \
+                     no unsafe keyword.",
+                    scope.function
+                ))),
+                padding_right: Some(true),
+                kind: None,
+                ..hint(scope.offset, "unsafe".to_string(), InlayHintKind::TYPE)
+            });
         }
     }
     hints.sort_by_key(|hint| (hint.position.line, hint.position.character));

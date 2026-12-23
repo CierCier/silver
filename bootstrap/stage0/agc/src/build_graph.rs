@@ -1521,6 +1521,14 @@ impl<'a> ParallelGraphExecutor<'a> {
         }
 
         let source_items = ast.items.len();
+        let unsafe_to_call = crate::semantic::unsafety::analyze(
+            &ast.items,
+            &import_lowering.module_artifacts,
+            checker.resolved_callables(),
+            file_id,
+        )
+        .unsafe_to_call;
+
         let mut monomorphs = monomorphs;
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &ast);
         crate::semantic::monomorph::append_monomorphs(
@@ -1611,6 +1619,7 @@ impl<'a> ParallelGraphExecutor<'a> {
         );
 
         artifact.const_templates = const_generics.published.sources(&artifact.exports);
+        artifact.record_unsafe_to_call(&unsafe_to_call);
         let agm_bytes = artifact
             .to_bytes()
             .map_err(|e| format!("failed to encode .agm: {e}"))?;

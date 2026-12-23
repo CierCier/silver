@@ -274,13 +274,14 @@ unsafe:
 | Casting to or from a function type | `(i64(i64))p` |
 | Raw memory builtins | `@memcpy`, `@memmove`, `@memset`, `@drop_in_place` |
 | Inline assembly | `@asm(...)` |
-| Calling an `extern "C"` function | `abs(-3)` |
+| Calling a foreign function (`extern "C"` and other non-Silver ABIs) | `abs(-3)` |
 
 Making, passing, returning, storing and comparing pointers is safe, and so
 are `&x`, null checks, the null pointer `(T*)0`, casts to `void*`, adding or
 dropping `const`, reinterpreting between the one-byte types `u8*` and `i8*`,
 and casts from a pointer to an integer. Fields reached through the
 method receiver `self` are safe: method syntax always hands it a live place.
+So are the pointers a `lock` block makes.
 
 ```silver
 i64 first(i64* items) {
@@ -335,7 +336,7 @@ Like the other lints, the warnings cover the file being built or checked
 (and the file open in the editor), not its imports. For `agc build` and
 `agc check`, `-Wno-unsafe` turns them off, `-Wunsafe` or `-Wall` turns them
 back on, and `-Werror` makes them errors. The language server always shows
-them. The compiler does not emit these warnings yet.
+them.
 
 ### Arrays, tuples, and slices
 

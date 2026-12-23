@@ -3,6 +3,7 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
 pub mod const_generics {
@@ -1077,4 +1078,64 @@ pub fn cannot_write_const_through_view(name: &str) -> String {
 
 pub fn cannot_mutate_const_receiver(method: &str, name: &str) -> String {
     format!("cannot call '{method}' on const variable '{name}': it takes `&mut self`")
+}
+
+pub fn unsafe_deref(ty: &impl Display) -> String {
+    format!("unsafe operation: dereferences raw pointer `{ty}`")
+}
+
+pub fn unsafe_field(field: &str, ty: &impl Display) -> String {
+    format!("unsafe operation: accesses field `{field}` through raw pointer `{ty}`")
+}
+
+pub fn unsafe_index(ty: &impl Display) -> String {
+    format!("unsafe operation: indexes raw pointer `{ty}` without a bounds check")
+}
+
+pub fn unsafe_slice(ty: &impl Display) -> String {
+    format!("unsafe operation: slices raw pointer `{ty}` without a bounds check")
+}
+
+pub fn unsafe_pointer_arithmetic(ty: &impl Display) -> String {
+    format!("unsafe operation: pointer arithmetic on `{ty}`")
+}
+
+pub fn unsafe_int_to_pointer(ty: &impl Display) -> String {
+    format!("unsafe operation: casts an integer to pointer `{ty}`")
+}
+
+pub fn unsafe_pointer_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unsafe operation: reinterprets `{from}` as `{to}`")
+}
+
+pub fn unsafe_function_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unsafe operation: casts `{from}` to `{to}` through a function type")
+}
+
+pub fn unsafe_memory_builtin(name: &str) -> String {
+    format!("unsafe operation: `@{name}` writes raw memory")
+}
+
+pub fn unsafe_drop_in_place() -> &'static str {
+    "unsafe operation: `@drop_in_place` drops values through a raw pointer"
+}
+
+pub fn unsafe_asm() -> &'static str {
+    "unsafe operation: inline `@asm`"
+}
+
+pub fn unsafe_extern_call(name: &str) -> String {
+    format!("unsafe operation: calls C function `{name}`")
+}
+
+pub fn unsafe_call(name: &str, reason: UnsafeReason) -> String {
+    let why = match reason {
+        UnsafeReason::PointerArgument => "whose unsafe operations use its raw pointer arguments",
+        UnsafeReason::ForgedReturn => "which returns a raw pointer it forged",
+    };
+    format!("unsafe operation: calls `{name}`, {why}")
+}
+
+pub fn note_unsafe_scope(function: &str) -> String {
+    format!("inferred unsafe scope: this block in `{function}`")
 }

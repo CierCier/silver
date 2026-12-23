@@ -18,6 +18,7 @@ use crate::semantic::{
     linter::WarningConfig,
     monomorph::MonomorphRequest,
     typeck::{self, TypeChecker},
+    unsafety::{self, Unsafety},
 };
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{cfg, lexer, parser, profiler};
@@ -59,6 +60,16 @@ pub struct Facts {
     /// The name span `(file, start, end)` of the declaration each call selects,
     /// by the byte range of the call.
     pub callees: FxHashMap<(usize, usize), (u32, usize, usize)>,
+    /// The blocks holding inferred unsafe operations.
+    pub unsafe_scopes: Vec<UnsafeScope>,
+}
+
+/// One block with inferred unsafe operations; `offset` is its `{`.
+#[derive(Debug)]
+pub struct UnsafeScope {
+    pub offset: usize,
+    pub function: String,
+    pub operations: usize,
 }
 
 /// One analyzed unit. After an error, the fields hold what the phases before
@@ -80,6 +91,7 @@ pub struct Frontend {
     source_items: usize,
     pub published: Published,
     pub init_plan: ProgramInitPlan,
+    pub unsafety: Unsafety,
     pub diagnostics: Vec<Diagnostic>,
     pub facts: Facts,
 }
@@ -127,6 +139,7 @@ pub fn analyze(
         source_items: 0,
         published: Published::default(),
         init_plan: ProgramInitPlan::default(),
+        unsafety: Unsafety::default(),
         diagnostics: Vec::new(),
         facts: Facts::default(),
     };
@@ -202,7 +215,7 @@ impl Facts {
                 ((*start, *end), (declaration.file, declaration.start, declaration.end))
             })
             .collect();
-        Self { expression_types, callees }
+        Self { expression_types, callees, unsafe_scopes: Vec::new() }
     }
 }
 
@@ -249,7 +262,7 @@ impl Frontend {
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
         checker.target_triple = loader.target.clone().unwrap_or_default();
-        let checked = self.check_types(&mut checker, options.tooling.is_some());
+        let checked = self.check_types(&mut checker, options);
         if !name_errors.is_empty() {
             let overlaps = |error: &Diagnostic| {
                 name_errors.iter().any(|name| match (error.span, name.span) {
@@ -283,8 +296,34 @@ impl Frontend {
                 Diagnostic::warning(warning.span, warning.message)
             }
         }));
+        if options.warnings.unsafe_operations {
+            self.report_unsafety(&options.warnings);
+        }
         profiler::end_phase("safety");
         Ok(())
+    }
+
+    /// Turns the inferred unsafe operations into warnings. Only for a program
+    /// with no errors.
+    fn report_unsafety(&mut self, config: &WarningConfig) {
+        for warning in std::mem::take(&mut self.unsafety.warnings) {
+            let scopes = &mut self.facts.unsafe_scopes;
+            match scopes.iter_mut().find(|scope| scope.offset == warning.scope.start) {
+                Some(scope) => scope.operations += 1,
+                None => scopes.push(UnsafeScope {
+                    offset: warning.scope.start,
+                    function: warning.function.clone(),
+                    operations: 1,
+                }),
+            }
+            let diagnostic = if config.warnings_as_errors {
+                Diagnostic::error(warning.span, warning.message)
+            } else {
+                Diagnostic::warning(warning.span, warning.message)
+            };
+            let note = msg::note_unsafe_scope(&warning.function);
+            self.diagnostics.push(diagnostic.with_note(Some(warning.scope), Some(note)));
+        }
     }
 
     fn lower_imports(
@@ -430,13 +469,13 @@ impl Frontend {
 
     /// Type-checks the program, applies the rewrites the checker decided on,
     /// and appends the generic instances.
-    fn check_types(&mut self, checker: &mut TypeChecker, collect_facts: bool) -> Phase {
+    fn check_types(&mut self, checker: &mut TypeChecker, options: &FrontendOptions) -> Phase {
         let program = &mut self.program;
         profiler::begin_phase("type check");
         TypeChecker::resolve_type_aliases_in_program_with_imports(program, &self.imported_modules);
         let (errors, mut monomorphs) =
             checker.check_program_with_table(program, &mut self.symbol_table);
-        if collect_facts {
+        if options.tooling.is_some() {
             self.facts = Facts::collect(program, checker, self.file);
         }
         checker.drop_inapplicable_impls(program);
@@ -468,6 +507,17 @@ impl Frontend {
         profiler::end_phase("type check");
 
         self.source_items = program.items.len();
+        // Before monomorphization renames generic calls.
+        if options.tooling != Some(Tooling::Facts)
+            && (options.warnings.unsafe_operations || options.module)
+        {
+            self.unsafety = unsafety::analyze(
+                &program.items,
+                &self.imported_modules,
+                checker.resolved_callables(),
+                self.file,
+            );
+        }
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
         semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules);

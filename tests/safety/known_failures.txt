@@ -2,7 +2,6 @@
 # Remove a name when its case passes: the runner fails on a listed case that passes.
 
 # Unsafe or invalid programs the compiler accepts.
-unsafe_werror
 
 # Valid programs that crash when run.
 
@@ -10,20 +9,6 @@ unsafe_werror
 bound_index_generic_method
 iterate_packed_pointer_ok
 sanitize_static_findings
-unsafe_call_pointer_param
-unsafe_memory_builtins
-unsafe_pointer_arithmetic
-unsafe_raw_index
-
-# Missing inferred-unsafe warnings.
-unsafe_call_cross_module
-unsafe_call_forged_return
-unsafe_call_propagates
-unsafe_extern_call
-unsafe_int_to_pointer
-unsafe_pointer_cast
-unsafe_raw_deref
-unsafe_raw_field
 
 # Rejected, with a different diagnostic from the one the case pins.
 borrow_method_escape_self

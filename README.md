@@ -130,7 +130,7 @@ the borrow ends. See [concurrency](SYNTAX.md#9-concurrency--threading).
 |---|---|---|---|---|---|
 | **Memory** | Scope-based `Drop`, tracked moves, no GC | Manual `malloc`/`free` | Ownership and lifetimes, no GC | Manual, explicit allocators, `defer` | Garbage collected |
 | **Borrow checking** | `&T`/`&mut T` are borrow origins; returned references are checked against them. No lifetime annotations | None | Full, with lifetimes | None | Not needed (GC) |
-| **Unchecked code** | Raw pointers (`T*`) anywhere. There is no `unsafe` marker | Everything | `unsafe` blocks | Everything | `unsafe` package |
+| **Unchecked code** | Raw pointers (`T*`) anywhere. No `unsafe` marker; unsafe operations are inferred and warned about | Everything | `unsafe` blocks | Everything | `unsafe` package |
 | **Threads** | `launch`/`wait` on 1:1 OS threads, a `Send` check, `shared T` with `lock` | `pthread`, no checks | `Send`/`Sync` traits | `std.Thread`, no checks | Goroutines and channels |
 | **Errors** | `Result<T, E>` and `Optional<T>`; no exceptions | Return codes, `errno` | `Result` and `Option` | Error unions | Multiple returns |
 | **Generics** | Monomorphized, trait bound sets `T{A, B}` and `where` | None (macros, `void*`) | Monomorphized traits | `comptime` | Type parameters |
@@ -181,7 +181,8 @@ What this means in practice:
   compiler made are not in the definitive compiler yet. They are listed in
   [`tests/safety/known_failures.txt`](tests/safety/known_failures.txt).
 - **Weaker guarantees than Rust.** Borrow checking is limited to the borrow-origin
-  rules. Raw pointers are unchecked and not marked `unsafe`. Taking two locks in
+  rules. Raw pointers are unchecked; their use only draws an inferred-unsafe
+  warning. Taking two locks in
   different orders can deadlock, and the compiler does not check it.
 - **Narrow platform support.** Native programs build for x86_64 and aarch64
   Linux. WebAssembly (`wasm32-wasip1`) has no threads. Most of the stdlib suite
