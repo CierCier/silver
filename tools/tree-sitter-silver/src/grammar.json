@@ -2496,6 +2496,10 @@
       "type": "CHOICE",
       "members": [
         {
+          "type": "SYMBOL",
+          "name": "parenthesized"
+        },
+        {
           "type": "SEQ",
           "members": [
             {

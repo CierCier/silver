@@ -2272,6 +2272,10 @@
           "named": true
         },
         {
+          "type": "parenthesized",
+          "named": true
+        },
+        {
           "type": "pointer_type",
           "named": true
         },

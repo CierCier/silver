@@ -714,6 +714,79 @@ i32 main() {
 }
 
 #[test]
+fn tensor_arithmetic_and_matmul_broadcast_on_device() {
+    let project = KernelProject::new("arithmetic");
+    let source = r#"
+import std.kernel;
+import std.kernel.arithmetic;
+import std.kernel.linalg;
+import std.kernel.cuda;
+import std.kernel.transform;
+
+i32 verify(&Device dev, bool gpu) {
+    let a = reshape(arange_f32(1.0, 7.0, 1.0), { 2, 3 });
+    let b = arange_f32(1.0, 4.0, 1.0);
+    let col = reshape(arange_f32(2.0, 4.0, 1.0), { 2, 1 });
+    let outer = mul(dev, &col, &b);
+    let diff = sub(dev, &b, &outer);
+    let shifted = add(dev, &diff, &a);
+    let ratios = div(dev, &outer, &col);
+    let twice = scale(dev, &ratios, 2.0);
+    let plus = add_scalar(dev, &twice, 3.0);
+    let minus = sub_scalar(dev, &plus, 1.0);
+    let half = div_scalar(dev, &minus, 2.0);
+    if (gpu && (outer.downloads() != 0 || diff.downloads() != 0 || ratios.downloads() != 0
+        || plus.downloads() != 0 || minus.downloads() != 0 || half.uploads() != 0)) { return 1; }
+    if (shifted[{1,0}] != 2.0 || shifted[{1,2}] != 0.0 || half[{1,2}] != 4.0) { return 2; }
+    let at = transpose(dev, &a);
+    let gram = matmul(dev, &a, &at);
+    let mv = matmul(dev, &a, &b);
+    let vm = matmul(dev, &b, &at);
+    let vv = matmul(dev, &b, &b);
+    let inner = dot(dev, &mv, &vm);
+    if (gpu && (at.downloads() != 0 || mv.downloads() != 0 || vm.downloads() != 0
+        || inner.uploads() != 0 || inner.downloads() != 0)) { return 3; }
+    if (gram[{0,1}] != 32.0 || gram[{1,1}] != 77.0 || mv[0] != 14.0 || vm[1] != 32.0
+        || vv.len() != 1 || vv[0] != 14.0 || inner[0] != 1220.0) { return 4; }
+    let lhs = reshape(arange_f64(1.0, 9.0, 1.0), { 2, 1, 2, 2 });
+    let rhs = reshape(arange_f64(1.0, 7.0, 1.0), { 3, 2, 1 });
+    let batch = matmul(dev, &lhs, &rhs);
+    if (batch.dim(0) != 2 || batch.dim(1) != 3 || batch.dim(2) != 2 || batch.dim(3) != 1
+        || batch[{0,0,0,0}] != 5.0 || batch[{1,2,1,0}] != 83.0) { return 5; }
+    let v = arange_f64(1.0, 3.0, 1.0);
+    let rows = matmul(dev, &lhs, &v);
+    let cols = matmul(dev, &v, &rhs);
+    if (rows[{1,0,1}] != 23.0 || cols[{2,0}] != 17.0) { return 6; }
+    let x = Tensor<i32, 2>.zeros({ 2, 0 });
+    let y = Tensor<i32, 2>.zeros({ 0, 3 });
+    let z = matmul(dev, &x, &y);
+    let one = Tensor<i32, 1>.full({ 1 }, 1);
+    let empty = add(dev, &x, &one);
+    if (z.len() != 6 || z[{1,2}] != 0 || empty.len() != 0) { return 7; }
+    let ints = Tensor<i32, 1>.full({ 3 }, -7);
+    let quotient = div_scalar(dev, &ints, 2);
+    if (quotient[0] != -3) { return 8; }
+    let inf = div_scalar(dev, &b, 0.0);
+    if (!(inf[0] > 0.0 && inf[0] + inf[0] == inf[0])) { return 9; }
+    return 0;
+}
+i32 main() {
+    i32 status = verify(&Device.cpu(), false);
+    if (status != 0) { return status; }
+    if (CudaDevice.count() == 0) { return 99; }
+    let cuda = CudaDevice.open(0).unwrap();
+    return verify(cuda.device(), true);
+}
+"#;
+    let run = project.build_and_run(source, &["-O2", "--leak-check"], &[]);
+    if run.status.code() == Some(99) {
+        eprintln!("SKIP: CUDA unavailable, verified tensor arithmetic on CPU only");
+        return;
+    }
+    assert!(run.status.success(), "{run:?}");
+}
+
+#[test]
 fn std_kernel_aborts_on_invalid_shapes_and_out_of_bounds() {
     let project = KernelProject::new("aborts");
     let source = r#"
@@ -721,6 +794,8 @@ import std.kernel;
 import std.args;
 import std.kernel.reduce;
 import std.kernel.transform;
+import std.kernel.arithmetic;
+import std.kernel.linalg;
 
 i32 main() {
     i64 which = 0;
@@ -779,6 +854,20 @@ i32 main() {
     if (which == 11) { let bad = broadcast_to(&Device.cpu(), &v, { 3 }); }
     if (which == 12) { let bad = slice_axis(&Device.cpu(), &v, 0, 0, 1); }
     if (which == 13) { let bad = sum_axis(&Device.cpu(), &v, 1); }
+    let a = Tensor<f32, 2>.zeros({ 2, 3 });
+    let b = Tensor<f32, 1>.zeros({ 2 });
+    if (which == 14) { let bad = add(&Device.cpu(), &a, &b); }
+    if (which == 15) { let bad = matmul(&Device.cpu(), &a, &b); }
+    if (which == 16) { let bad = dot(&Device.cpu(), &b, &v); }
+    if (which == 17) {
+        let x = Tensor<i32, 1>.full({ 1 }, 7);
+        let bad = div_scalar(&Device.cpu_serial(), &x, 0);
+    }
+    if (which == 18) {
+        let x = Tensor<f32, 3>.zeros({ 2, 1, 2 });
+        let y = Tensor<f32, 3>.zeros({ 3, 2, 1 });
+        let bad = matmul(&Device.cpu(), &x, &y);
+    }
     return 0;
 }
 "#;
@@ -789,7 +878,7 @@ i32 main() {
         "build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    for case in 1..=13 {
+    for case in 1..=18 {
         let run = Command::new(&bin).arg(case.to_string()).output().unwrap();
         assert!(
             !run.status.success(),

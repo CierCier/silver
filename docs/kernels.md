@@ -265,6 +265,59 @@ including the accumulator. Min and max propagate NaNs. Parallel passes group
 terms differently from a sequential loop, so floating-point sums can round
 differently.
 
+## Element-wise arithmetic and linear algebra
+
+Use `std.kernel.arithmetic` for element-wise operations and `std.kernel.linalg`
+for products. Both inputs have the same numeric element type. Operations
+borrow their inputs and return a new tensor on the selected device.
+
+```silver
+import std.kernel;
+import std.kernel.arithmetic;
+import std.kernel.linalg;
+
+i32 main() {
+    let dev = Device.cpu();
+    let x = reshape(arange_f32(1.0, 7.0, 1.0), { 2, 3 });
+    let w = arange_f32(1.0, 4.0, 1.0);
+    let scores = matmul(&dev, &x, &w);       // [14, 32]
+    let half = scale(&dev, &scores, 0.5);
+    let shifted = add_scalar(&dev, &half, 1.0);
+    return shifted[0] == 8.0 && shifted[1] == 17.0 ? 0 : 1;
+}
+```
+
+| Tensor operands | Scalar right operand | Calculation |
+| --- | --- | --- |
+| `add` | `add_scalar` | a + b |
+| `sub` | `sub_scalar` | a − b |
+| `mul` | `scale` | a × b |
+| `div` | `div_scalar` | a / b |
+
+Tensor operands broadcast directly in the kernel. Align axes from the right.
+Missing axes and axes of length one expand to the other length, including
+zero. For example, multiplying shapes `{2, 1}` and `{3}` produces `{2, 3}`.
+Incompatible dimensions abort. Integer division truncates toward zero.
+A zero integer divisor aborts on CPU or fails the GPU launch. Floating-point
+division follows IEEE 754.
+
+`dot(&dev, &x, &y)` takes equal-length vectors and returns a one-element
+tensor. `matmul(&dev, &a, &b)` contracts the last axis of the left operand
+with the second-to-last axis of the right operand, or its only axis for a
+vector. These lengths must match exactly. Leading batch axes broadcast.
+
+| Left | Right | Result |
+| --- | --- | --- |
+| `{K}` | `{K}` | `{1}` |
+| `{M, K}` | `{K}` | `{M}` |
+| `{K}` | `{K, N}` | `{N}` |
+| `{M, K}` | `{K, N}` | `{M, N}` |
+| `{2, 1, M, K}` | `{3, K, N}` | `{2, 3, M, N}` |
+
+Products accumulate in the input type. A contracted length of zero gives
+zeros. `dot` uses parallel reduction passes, while `matmul` computes one
+output per invocation. Floating-point results can differ in the last bits.
+
 ## Error handling (`KernelError`)
 
 The `try_` form of a kernel, `Device.run`, `Tensor.sync`, and `CudaDevice.open` return `Result<_, KernelError>`. The plain form of a kernel and host accessors (`Tensor.new`, `t[...]`, `Tensor.get`, `Tensor.set`, `Tensor.input`, `Tensor.output`) abort on failure (call `Tensor.sync()` first to handle download errors without aborting).
