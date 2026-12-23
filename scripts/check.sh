@@ -4,11 +4,12 @@
 # toolchain.
 #
 # Steps, in order:
-#   1. build the workspace (agc, agsm, Rust FFI)
+#   1. build the workspace (agc, aglsp, agsm, Rust FFI)
 #   2. Rust tests for the workspace
 #   3. stdlib suite, natively and for the other Linux architecture under qemu
 #      user mode
 #   4. safety suite
+#   5. language server protocol suite
 #
 # Every step runs even after a failure, except those that need a failed build.
 # The exit status is non-zero when any step failed.
@@ -82,6 +83,9 @@ else
 fi
 
 step "safety suite" python3 tests/run_safety_tests.py --jobs "$jobs"
+
+step "language server suite" \
+  python3 scripts/check_lsp.py --server target/debug/aglsp --jobs "$jobs"
 
 summary
 exit "$failed"

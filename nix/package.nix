@@ -109,7 +109,7 @@ rustPlatform.buildRustPackage {
   postInstall = ''
     # Drop the build-time RUNPATH so the loader uses the runtime glibc, not the
     # store path that built the binary.
-    patchelf --remove-rpath $out/bin/agc $out/bin/agsm
+    patchelf --remove-rpath $out/bin/agc $out/bin/aglsp $out/bin/agsm
 
     # Install standard library and vendor headers
     mkdir -p $out/include/silver
@@ -124,6 +124,10 @@ rustPlatform.buildRustPackage {
     # Wrap agc so it finds ld.lld and cc for linking, and defaults to the installed sysroot
     wrapProgram $out/bin/agc \
       --prefix PATH : ${lib.makeBinPath [ llvmPackages_22.lld stdenv.cc ]} \
+      --set-default SILVER_SYSROOT "$out"
+
+    # aglsp runs the `agc` next to it for `silver.runSanitizer`.
+    wrapProgram $out/bin/aglsp \
       --set-default SILVER_SYSROOT "$out"
 
     # Wrap agsm with LIBCLANG_PATH so clang runtime is found

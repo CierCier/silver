@@ -36,6 +36,9 @@ RULES = [
     ("std/", COMPILER_JOBS),
     ("tests/", COMPILER_JOBS),
     ("vendor/", COMPILER_JOBS),
+    # The language server suite runs on x86_64 Linux and reads examples/.
+    ("scripts/check_lsp.py", ["linux-x86_64"]),
+    ("examples/", ["linux-x86_64"]),
     # The Windows job builds agc against LLVM-C.dll through this shim.
     ("scripts/llvm-config-shim/", ["windows-x86_64"]),
     # Grammar, Zed and VS Code extensions.
@@ -59,12 +62,10 @@ NO_CI = [
     "CONTRIBUTING.md",
     "CODE_OF_CONDUCT.md",
     "LICENSE",
-    "examples/",
     "scripts/bench_compile.py",
     "scripts/benchmark_lsp.py",
     "scripts/benchmark_lsp_edits.py",
     "scripts/check.sh",
-    "scripts/check_lsp.py",
     "scripts/create-linux-bundle.sh",
     "scripts/gen-syscall-wrappers.py",
     "scripts/gen-win-importlibs.sh",
