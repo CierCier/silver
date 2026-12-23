@@ -3329,8 +3329,8 @@ i32 main() {
         f64_from_bits((u64)0x3ff0000000000001), f64_from_bits((u64)0x7ff0000000000000),
         f64_from_bits((u64)0xfff0000000000000), f64_from_bits((u64)0x7ff8000000000000)
     };
-    Tensor<f64, 1> bx64 = Tensor<f64, 1>.zeros({ 150 });
-    Tensor<f64, 1> by64 = Tensor<f64, 1>.zeros({ 150 });
+    Tensor<f64, 1> bx64 = Tensor<f64, 1>.zeros({ 151 });
+    Tensor<f64, 1> by64 = Tensor<f64, 1>.zeros({ 151 });
     i64 b6 = 0;
     for (i64 i = 0; i < 12; i += 1) {
         for (i64 j = 0; j < 12; j += 1) {
@@ -3345,7 +3345,11 @@ i32 main() {
     bx64[{ 147 }] = -1.0; by64[{ 147 }] = 9007199254740992.0;
     bx64[{ 148 }] = f64_from_bits((u64)0x7fefffffffffffff); by64[{ 148 }] = 1.0;
     bx64[{ 149 }] = 3.25; by64[{ 149 }] = -7.5;
-    if (!verify_f64("pow", &k_pow(&cpu, &bx64, &by64), &k_pow(gpu, &bx64, &by64), 2)) { return 44; }
+    bx64[150] = 1.4084196810577205; by64[150] = 976.9039573680225;
+    let powers = k_pow(gpu, &bx64, &by64);
+    if (!verify_f64("pow", &k_pow(&cpu, &bx64, &by64), &powers, 2)) { return 44; }
+    // High-precision reference evaluated at the exact binary64 inputs.
+    if (f64_ulp_diff(powers[150], f64_from_bits((u64)0x5e19634575348b94)) > 2) { return 86; }
     if (!verify_f64("hypot", &k_hypot(&cpu, &bx64, &by64), &k_hypot(gpu, &bx64, &by64), 1)) { return 45; }
     if (!verify_f64("atan2", &k_atan2(&cpu, &bx64, &by64), &k_atan2(gpu, &bx64, &by64), 1)) { return 46; }
     bx64[144] = -7.0; by64[144] = 2.0;

@@ -671,7 +671,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.pos(bb_small);
         // Preserves -0.0 when x == -0.0.
         let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f32(0.0))?;
-        let (mh, ml) = emit_ln1p_poly_hilo_f32(&ir, x)?;
+        let (mh, ml) = emit_ln1p_hilo(&ir, x)?;
         let sum = ir.fadd(mh, ml)?;
         ir.ret(ir.sel_f(is_zero, x, sum)?)?;
 
@@ -1038,7 +1038,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         ir.pos(bb_small);
         let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f64(0.0))?;
-        let (mh, ml) = emit_ln1p_poly_hilo_f64(&ir, x)?;
+        let (mh, ml) = emit_ln1p_hilo(&ir, x)?;
         ir.ret(ir.sel_f(is_zero, x, ir.fadd(mh, ml)?)?)?;
 
         ir.pos(bb_gen);
@@ -2893,27 +2893,54 @@ fn emit_expm1_poly_f64<'nv>(ir: &Ir<'nv, '_>, r: FloatValue<'nv>) -> CodegenResu
     ir.fma_f64(ir.fmul(r, r)?, p, r)
 }
 
-/// Computes `ln(1 + f)` as a double-float `(mh, ml)` for `f in [-0.293, 0.415]`
-/// via FDLIBM's exact identity `ln(1 + f) = f - hfsq + s * (hfsq + R(s^2))`.
-fn emit_ln1p_poly_hilo_f32<'nv>(
+/// ln(1+f) = 2 atanh(f/(2+f)). Keep the division residual and the low
+/// terms of the series: pow multiplies their error by the exponent.
+fn emit_ln1p_hilo<'nv>(
     ir: &Ir<'nv, '_>,
     f: FloatValue<'nv>,
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let half_f = ir.fmul(ir.f32(0.5), f)?;
-    let hfsq = ir.fmul(half_f, f)?;
-    let hfsq_lo = ir.fma_f32(half_f, f, ir.fneg(hfsq)?)?;
-    let s = ir.fdiv(f, ir.fadd(ir.f32(2.0), f)?)?;
+    let ty = f.get_type();
+    let single = ty == ir.f32(0.0).get_type();
+    let fma = |a, b, c| {
+        if single { ir.fma_f32(a, b, c) } else { ir.fma_f64(a, b, c) }
+    };
+    let sum = |a, b| {
+        if single { fast_two_sum_f32(ir, a, b) } else { fast_two_sum_f64(ir, a, b) }
+    };
+    let (den, den_lo) = sum(ty.const_float(2.0), f)?;
+    // Double the numerator first so tiny log1p inputs don't round to zero.
+    let num = ir.fadd(f, f)?;
+    let q = ir.fdiv(num, den)?;
+    let residual = fma(ir.fneg(q)?, den, num)?;
+    let q_lo = ir.fdiv(fma(ir.fneg(q)?, den_lo, residual)?, den)?;
+    let s = ir.fmul(q, ty.const_float(0.5))?;
     let z = ir.fmul(s, s)?;
-    let r = ir.fmul(
-        z,
-        ir.horner_f32(z, &[0x3e638e39, 0x3e924925, 0x3ecccccd, 0x3f2aaaab])?,
-    )?;
-    let tail = ir.fma_f32(s, ir.fadd(hfsq, r)?, ir.fneg(hfsq_lo)?)?;
-    // |f| >= |hfsq| always holds on [-0.293, 0.415], so FastTwoSum is exact.
-    let u = ir.fsub(f, hfsq)?;
-    let u_err = ir.fsub(ir.fsub(f, u)?, hfsq)?;
-    let ml0 = ir.fadd(u_err, tail)?;
-    fast_two_sum_f32(ir, u, ml0)
+    let z_lo = fma(s, q_lo, fma(s, s, ir.fneg(z)?)?)?;
+
+    // z < 0.03. Each additional term gains about five bits. Compensate
+    // the final Horner steps where rounding can still affect pow.
+    let mut p = ty.const_zero();
+    let mut low = ty.const_zero();
+    let degree = if single { 7 } else { 14 };
+    for i in (0..=degree).rev() {
+        let d = (2 * i + 1) as f64;
+        let c = if single { (1.0 / d) as f32 as f64 } else { 1.0 / d };
+        let hi = ty.const_float(c);
+        if i > 2 {
+            p = fma(z, p, hi)?;
+            continue;
+        }
+        let prod = ir.fmul(z, p)?;
+        let prod_err = fma(z, p, ir.fneg(prod)?)?;
+        let (next, err) = sum(hi, prod)?;
+        let c_lo = ty.const_float((-c).mul_add(d, 1.0) / d);
+        let correction = fma(z_lo, p, ir.fadd(c_lo, prod_err)?)?;
+        low = fma(z, low, ir.fadd(correction, err)?)?;
+        p = next;
+    }
+    let hi = ir.fmul(q, p)?;
+    let err = fma(q, p, ir.fneg(hi)?)?;
+    sum(hi, fma(q_lo, p, fma(q, low, err)?)?)
 }
 
 /// Decomposes finite `x > 0` into `(e_f, mh, ml)` where `x = 2^e * m`,
@@ -2931,7 +2958,7 @@ fn emit_log_decomp_f32<'nv>(
     let m_bits = ir.add(ir.and(adj, ir.i32(0x007fffff))?, ir.i32(0x3f3504f3))?;
     let m = ir.i32_to_f32(m_bits)?;
     let f = ir.fsub(m, ir.f32(1.0))?;
-    let (mh, ml) = emit_ln1p_poly_hilo_f32(ir, f)?;
+    let (mh, ml) = emit_ln1p_hilo(ir, f)?;
     Ok((ir.sitofp_f32(e)?, mh, ml))
 }
 
@@ -2950,39 +2977,6 @@ fn emit_log2_combine_f32<'nv>(
     Ok((shi, ir.fadd(slo, qlo)?))
 }
 
-fn emit_ln1p_poly_hilo_f64<'nv>(
-    ir: &Ir<'nv, '_>,
-    f: FloatValue<'nv>,
-) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let half_f = ir.fmul(ir.f64(0.5), f)?;
-    let hfsq = ir.fmul(half_f, f)?;
-    let hfsq_lo = ir.fma_f64(half_f, f, ir.fneg(hfsq)?)?;
-    let s = ir.fdiv(f, ir.fadd(ir.f64(2.0), f)?)?;
-    let z = ir.fmul(s, s)?;
-    let r = ir.fmul(
-        z,
-        ir.horner_f64(
-            z,
-            &[
-                0x3fbaf286bca1af28,
-                0x3fbe1e1e1e1e1e1e,
-                0x3fc1111111111111,
-                0x3fc3b13b13b13b14,
-                0x3fc745d1745d1746,
-                0x3fcc71c71c71c71c,
-                0x3fd2492492492492,
-                0x3fd999999999999a,
-                0x3fe5555555555555,
-            ],
-        )?,
-    )?;
-    let tail = ir.fma_f64(s, ir.fadd(hfsq, r)?, ir.fneg(hfsq_lo)?)?;
-    let u = ir.fsub(f, hfsq)?;
-    let u_err = ir.fsub(ir.fsub(f, u)?, hfsq)?;
-    let ml0 = ir.fadd(u_err, tail)?;
-    fast_two_sum_f64(ir, u, ml0)
-}
-
 fn emit_log_decomp_f64<'nv>(
     ir: &Ir<'nv, '_>,
     x: FloatValue<'nv>,
@@ -2996,7 +2990,7 @@ fn emit_log_decomp_f64<'nv>(
     let m_bits = ir.add(ir.and(adj, ir.i64(0x000fffffffffffff))?, ir.i64(0x3fe6a09e667f3bcd))?;
     let m = ir.i64_to_f64(m_bits)?;
     let f = ir.fsub(m, ir.f64(1.0))?;
-    let (mh, ml) = emit_ln1p_poly_hilo_f64(ir, f)?;
+    let (mh, ml) = emit_ln1p_hilo(ir, f)?;
     Ok((ir.sitofp_f64(e)?, mh, ml))
 }
 
