@@ -6,9 +6,10 @@ This reference describes the Silver compiler, the Rust crate in
 current syntax. Verify implementation details against source and tests when
 changing a pass.
 
-"Stage0" in paths, issues and older notes is this compiler. A second compiler
-written in Silver (stage1) and a language server written in Silver are archived
-in [silver-stage1](https://github.com/CierCier/silver-stage1) and
+"Stage0" in paths, issues and older notes is this compiler. The
+[language server](language-server.md) is built on it. A second compiler written
+in Silver (stage1) and a language server written in Silver are archived in
+[silver-stage1](https://github.com/CierCier/silver-stage1) and
 [silver-aglsp](https://github.com/CierCier/silver-aglsp).
 
 ---
@@ -40,6 +41,7 @@ lists each case the compiler does not handle yet.
 ```
 silver/
 ├── bootstrap/                   # Cargo workspace members
+│   ├── aglsp/                   # Language server, built on the compiler crate
 │   ├── stage0/
 │   │   ├── agc/                 # The Silver compiler source code (Rust crate, uses Elise)
 │   │   │   ├── src/

@@ -18,7 +18,8 @@ cargo run -p agc -- check examples/control_flow.ag
 cargo run -p agc -- run examples/control_flow.ag
 ```
 
-Cargo builds the compiler from `bootstrap/stage0/agc`, normally into `target/`.
+Cargo builds the compiler from `bootstrap/stage0/agc` and the language server
+from `bootstrap/aglsp`, normally into `target/`.
 
 ## Make one coherent change
 
@@ -81,11 +82,15 @@ python3 tests/run_tests.py --no-tui --jobs 4
 
 # Programs the compiler must reject, must trap, or must still accept
 python3 tests/run_safety_tests.py
+
+# Language server protocol scenarios, after changing the server or the frontend
+python3 scripts/check_lsp.py --server target/debug/aglsp
 ```
 
-To run all of the above in one step, including the Rust tests, use `nix run .#check`. It builds in the working tree, runs every
-suite even after a failure, and exits non-zero if any step failed. Set
-`CHECK_JOBS` to change the stdlib suite's parallelism (default 4).
+To run all of the above in one step, including the Rust tests, use
+`nix run .#check`. It builds in the working tree, runs every suite even after a
+failure, and exits non-zero if any step failed. Set `CHECK_JOBS` to change the
+suites' parallelism (default 4).
 
 Keep the stdlib suite focused on stdlib APIs and capped at 124 runnable programs;
 extend the relevant module test. A rule that rejects a program or traps gets a

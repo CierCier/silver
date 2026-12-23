@@ -197,12 +197,12 @@ What this means in practice:
 
 ## Compiler status
 
-The definitive compiler is written in Rust, in `bootstrap/stage0/agc`. Two
-earlier Silver programs are archived and no longer developed:
-[silver-stage1](https://github.com/CierCier/silver-stage1), a self-hosted
-compiler, and [silver-aglsp](https://github.com/CierCier/silver-aglsp), a language
-server. A Rust language server built on the definitive compiler replaces the
-latter; until it lands, releases up to v0.3.0 include the Silver server.
+The definitive compiler is written in Rust, in `bootstrap/stage0/agc`. The
+[language server](docs/language-server.md), `aglsp`, is built on it and checks
+code with the compiler's own frontend. Two earlier Silver programs are archived
+and no longer developed: [silver-stage1](https://github.com/CierCier/silver-stage1),
+a self-hosted compiler, and [silver-aglsp](https://github.com/CierCier/silver-aglsp),
+the language server of the releases up to v0.3.0.
 
 The [compiler guide](docs/compiler-guide.md) describes the pipeline.
 
@@ -210,8 +210,8 @@ The [compiler guide](docs/compiler-guide.md) describes the pipeline.
 
 ### Nix
 
-Nix provides reproducible builds with LLVM 22, the compiler, and standard library
-sysroots:
+Nix provides reproducible builds with LLVM 22, the compiler, the language server,
+and standard library sysroots:
 
 ```bash
 # Install to profile
@@ -248,10 +248,7 @@ and libraries, and a C toolchain with a linker (`cc`, `clang`, or `ld.lld`).
 git clone https://github.com/CierCier/silver.git
 cd silver
 
-# Build the compiler in release mode
-cargo build --release -p agc
-
-# Install the compiler and the standard library
+# Build and install the compiler, the language server and the standard library
 ./scripts/install.sh
 ```
 
@@ -312,8 +309,8 @@ execute a binary for the other architecture under `qemu-aarch64` or `qemu-x86_64
 
 ```bash
 # Run every suite: Rust tests, the stdlib suite (native and, under qemu, the
-# other Linux architecture) and the safety suite. Keeps going after a failure
-# and exits non-zero if any step failed.
+# other Linux architecture), the safety suite and the language server suite.
+# Keeps going after a failure and exits non-zero if any step failed.
 nix run .#check
 ```
 
@@ -328,6 +325,9 @@ python3 tests/run_tests.py --no-tui --jobs 4
 
 # Programs the compiler must reject, must trap, or must still accept
 python3 tests/run_safety_tests.py
+
+# Language server protocol scenarios
+python3 scripts/check_lsp.py --server target/debug/aglsp
 ```
 
 The stdlib suite is capped at 124 programs. Extend an existing module
@@ -336,6 +336,7 @@ test for new behavior.
 ## Repository layout
 
 - `bootstrap/stage0/agc/`: The Silver compiler, in Rust: driver, frontend, and LLVM backend, using [Elise](https://github.com/CierCier/elise) for parsing
+- `bootstrap/aglsp/`: The language server, `aglsp`
 - `bootstrap/stage0/agsm/`: Source maps and module artifact generator
 - `bootstrap/stage0/ffi-rust/`: Optional Rust implementation behind Silver's versioned C ABI
 - `std/`: Standard library (allocators, collections, I/O, networking, runtime)

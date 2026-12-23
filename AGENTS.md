@@ -85,11 +85,14 @@ over the historical preferences summarized here.
 - If a compiler limitation forces awkward stdlib code, identify the missing
   capability and propose the proper fix. Implement it when within the task's scope.
 
-## One compiler
+## One compiler and its language server
 
 The Rust crate in `bootstrap/stage0/agc` is the definitive compiler. "Stage0" in
-paths and older notes means this compiler. Stage1, the compiler written in
-Silver, and the language server written in Silver are archived in
+paths and older notes means this compiler. The language server, `aglsp` in
+`bootstrap/aglsp`, is a Rust crate that uses the compiler as a library: fix a
+wrong diagnostic or type in the compiler, not in the server. See
+[docs/language-server.md](docs/language-server.md). Stage1, the compiler written
+in Silver, and the language server written in Silver are archived in
 `CierCier/silver-stage1` and `CierCier/silver-aglsp`; do not add to them.
 
 - A new safety or soundness rule (unsafe boundaries, casts, exhaustiveness,
@@ -115,7 +118,9 @@ tools belong in the dev shell, not runtime package dependencies.
 | Stdlib suite | `python3 tests/run_tests.py --no-tui --jobs 4` |
 | Focused stdlib tests | `python3 tests/run_tests.py --no-tui string vec collection_drop_glue` |
 | Safety suite (compile-fail, run-trap, compile-pass, run-pass) | `python3 tests/run_safety_tests.py` |
-| Every suite (Rust tests, stdlib, safety) | `nix run .#check` |
+| Build the language server | `cargo build -p aglsp` |
+| Language server protocol suite | `python3 scripts/check_lsp.py --server target/debug/aglsp` (`-k <name>` for matching scenarios, `--list` to enumerate) |
+| Every suite (Rust tests, stdlib, safety, language server) | `nix run .#check` |
 
 - Test observable behavior, failure paths, output, and resource cleanup.
   Source-presence checks and a successful compile alone do not prove behavior.
@@ -124,7 +129,8 @@ tools belong in the dev shell, not runtime package dependencies.
   reject a program or trap belong in the safety suite.
 - Run focused checks while developing. Before committing compiler or stdlib
   behavior changes, build the Cargo workspace, then run the complete
-  stdlib and safety suites.
+  stdlib and safety suites. Run the language server suite after changing the
+  server or the compiler's frontend.
 - Rebuild the compiler after Rust edits. Identify the actual compiler used in
   results.
 - Exercise package/workspace commands through `agc build`, not only isolated files.
