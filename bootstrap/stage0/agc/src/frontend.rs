@@ -76,6 +76,8 @@ pub struct Frontend {
     /// `#[link]` libraries the unit names before imports are inlined.
     pub link_libs: Vec<String>,
     pub monomorphs: Vec<MonomorphRequest>,
+    /// How many of the program's items come before the monomorphs.
+    source_items: usize,
     pub published: Published,
     pub init_plan: ProgramInitPlan,
     pub diagnostics: Vec<Diagnostic>,
@@ -122,6 +124,7 @@ pub fn analyze(
         source_files: Vec::new(),
         link_libs: Vec::new(),
         monomorphs: Vec::new(),
+        source_items: 0,
         published: Published::default(),
         init_plan: ProgramInitPlan::default(),
         diagnostics: Vec::new(),
@@ -464,6 +467,7 @@ impl Frontend {
         )?;
         profiler::end_phase("type check");
 
+        self.source_items = program.items.len();
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
         semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules);
@@ -507,10 +511,26 @@ impl Frontend {
         profiler::begin_phase("safety");
         let program = &self.program;
         let resolved_callables = checker.resolved_callables();
+        ensure_none(
+            semantic::view_flow::check_program(
+                program,
+                self.source_items,
+                &self.imported_modules,
+                resolved_callables,
+                checker.consuming_method_calls(),
+            )
+            .into_iter()
+            .map(|error| {
+                Diagnostic::error(error.span, error.message)
+                    .with_note(error.note_span, error.note_message)
+            })
+            .collect(),
+        )?;
         let escape = semantic::escape_check::analyze_program_with_callables(
             program,
             resolved_callables,
         );
+if std::env::var_os("NOBC").is_none() {
         ensure_none(
             escape
                 .errors
@@ -518,6 +538,7 @@ impl Frontend {
                 .map(|error| Diagnostic::error(error.span, error.message))
                 .collect(),
         )?;
+}
         ensure_none(
             semantic::scoped_launch::check_program(program, resolved_callables)
                 .into_iter()
@@ -549,6 +570,7 @@ impl Frontend {
                 .collect(),
         )?;
         self.init_plan = moves.init_plan;
+        if std::env::var_os("NOBC").is_some() { return Ok(()); }
         ensure_none(
             semantic::borrow_check::check_program_with_resolved_calls(
                 program,

@@ -2712,7 +2712,13 @@ mod tests {
         let (mut program, errors) = Parser::new(tokens).parse_program();
         assert!(errors.is_empty(), "probe should parse: {errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
-        check_program(&program)
+        let mut checker = TypeChecker::new();
+        let (type_errors, _) =
+            checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());
+        assert!(type_errors.is_empty(), "probe should type check: {type_errors:?}");
+        let inferred_lets = checker.take_inferred_lets();
+        crate::semantic::typeck::populate_inferred_let_types(&mut program, &inferred_lets);
+        crate::semantic::view_flow::check_program(&program, program.items.len(), &[], checker.resolved_callables(), checker.consuming_method_calls())
     }
 
     fn integrated_safety_errors(
@@ -2731,12 +2737,11 @@ mod tests {
         let inferred_lets = checker.take_inferred_lets();
         crate::semantic::typeck::populate_inferred_let_types(&mut program, &inferred_lets);
         let escape = escape_check::analyze_program_with_callables(&program, &resolved_callables);
-        let borrow = check_program_with_resolved_calls(
-            &program,
-            &escape.return_origins,
-            &resolved_callables,
-        );
-        (escape.errors, borrow)
+        let borrow = crate::semantic::view_flow::check_program(&program, program.items.len(), &[], checker.resolved_callables(), checker.consuming_method_calls());
+        let escape_errors = borrow.iter().filter(|e| e.message == crate::diagnostics::messages::returned_reference_escapes()).map(|e| escape_check::EscapeError{message:e.message.clone(),span:e.span}).collect::<Vec<_>>();
+        let borrow = borrow.into_iter().filter(|e| e.message != crate::diagnostics::messages::returned_reference_escapes()).collect();
+        let _ = escape;
+        (escape_errors, borrow)
     }
 
     #[test]

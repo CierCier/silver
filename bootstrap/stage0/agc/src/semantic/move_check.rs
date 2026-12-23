@@ -537,7 +537,7 @@ type ScopeEntry = (
 );
 /// Facts for move classification. TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
 #[derive(Clone, Debug, Default)]
-struct Facts {
+pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
     /// Base type names that implement `Drop`.
     drop_owners: FxHashSet<String>,
@@ -566,21 +566,21 @@ struct Facts {
     /// (owner, method, explicit argument index) pairs with value parameters.
     value_method_args: FxHashSet<(String, String, usize)>,
     /// Struct field names and types for known struct types.
-    struct_fields: FxHashMap<String, StructInfo>,
+    pub(super) struct_fields: FxHashMap<String, StructInfo>,
     /// Payload types of each tuple variant, by (enum, variant).
-    variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
+    pub(super) variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
     /// Variant names of each enum, for match exhaustiveness.
     enum_variants: FxHashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
-struct StructInfo {
-    generic_params: Vec<String>,
-    fields: Vec<(String, ast::Type)>,
+pub(super) struct StructInfo {
+    pub(super) generic_params: Vec<String>,
+    pub(super) fields: Vec<(String, ast::Type)>,
 }
 
 impl Facts {
-    fn build(program: &ast::Program, imported_modules: &[ModuleArtifact]) -> Facts {
+    pub(super) fn build(program: &ast::Program, imported_modules: &[ModuleArtifact]) -> Facts {
         let mut facts = Facts::default();
         for module in imported_modules {
             facts.add_module(module);
@@ -888,7 +888,7 @@ impl Facts {
     }
 
     /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
-    fn is_tracked(&self, ty: &ast::Type) -> bool {
+    pub(super) fn is_tracked(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Array(arr) => self.is_tracked(&arr.element_type),
             ast::TypeKind::Tuple(types) => types.iter().any(|t| self.is_tracked(t)),
@@ -908,7 +908,7 @@ impl Facts {
     }
 }
 
-fn is_noreturn_call(expr: &ast::Expression) -> bool {
+pub(super) fn is_noreturn_call(expr: &ast::Expression) -> bool {
     if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref() {
         if let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() {
             return matches!(

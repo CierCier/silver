@@ -1097,3 +1097,37 @@ pub fn unresolved_import(module: &str) -> String {
 pub fn untyped_expression(kind: &str) -> String {
     format!("internal compiler error: no resolved type for this {kind}")
 }
+
+/// A view stored in a global, a static or a caller's storage outlives the
+/// local it points into.
+pub fn view_escapes_local(name: &str) -> String {
+    format!("a view of '{name}' is stored where it outlives it")
+}
+
+pub fn view_of_temporary_escapes() -> &'static str {
+    "a view of a temporary is stored where it outlives it"
+}
+
+pub fn view_of_parameter_kept() -> &'static str {
+    "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call"
+}
+
+pub fn view_outlives_owner(name: &str) -> String {
+    format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
+}
+
+pub fn view_outlives_temporary() -> &'static str {
+    "this view of a temporary is used after the block holding the temporary ended"
+}
+
+pub fn cannot_write_through_shared() -> &'static str {
+    "cannot write through a shared reference or a view of one; borrow it with `&mut` instead"
+}
+
+pub fn cannot_write_const_through_view(name: &str) -> String {
+    format!("cannot mutate const variable '{name}' through a mutable borrow or a view")
+}
+
+pub fn cannot_mutate_const_receiver(method: &str, name: &str) -> String {
+    format!("cannot call '{method}' on const variable '{name}': it takes `&mut self`")
+}

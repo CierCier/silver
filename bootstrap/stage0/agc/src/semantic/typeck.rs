@@ -4011,7 +4011,7 @@ impl TypeChecker {
                             self.error(msg::non_exhaustive_match(&enum_name, &missing), expr.span);
                         }
                         let mut arm_types: Vec<Type> = Vec::new();
-                        for (arm_index, arm) in arms.iter().enumerate() {
+                        for arm in arms {
                             self.push_scope();
                             let mut owned_bindings: Vec<&str> = Vec::new();
                             match &arm.pattern.kind {
@@ -4184,7 +4184,7 @@ impl TypeChecker {
                     // Value dispatch: literal patterns compared against a
                     // primitive int / float / bool / char / str scrutinee.
                     let mut arm_types: Vec<Type> = Vec::new();
-                    for (arm_index, arm) in arms.iter().enumerate() {
+                    for arm in arms {
                         self.push_scope();
                         match &arm.pattern.kind {
                             ast::PatternKind::Wildcard => {}
@@ -4298,7 +4298,7 @@ impl TypeChecker {
                         );
                     }
                     let mut arm_types: Vec<Type> = Vec::new();
-                    for (arm_index, arm) in arms.iter().enumerate() {
+                    for arm in arms {
                         self.push_scope();
                         match &arm.pattern.kind {
                             ast::PatternKind::Wildcard => {}

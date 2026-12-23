@@ -1943,6 +1943,7 @@ pub fn run(cli: Cli) {
                     init_plan,
                     diagnostics: _,
                     facts: _,
+                    ..
                 } = unit;
 
                 if plan.emit == EmitKind::Check {

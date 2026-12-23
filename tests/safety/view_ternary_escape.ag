@@ -6,12 +6,12 @@
 import std.slice;
 
 Slice<i64> pick(bool local, Slice<i64> fallback) {
-    i64[2] a = [1, 2];
+    i64[2] a = { 1, 2 };
     return local ? a[:] : fallback;
 }
 
 i32 main() {
-    i64[1] b = [0];
+    i64[1] b = { 0 };
     Slice<i64> s = pick(false, b[:]);
     return (i32)s[0];
 }

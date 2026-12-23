@@ -25,3 +25,4 @@ pub mod type_audit;
 pub mod type_properties;
 pub mod trait_defaults;
 pub mod tree_shake;
+pub mod view_flow;

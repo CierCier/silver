@@ -6,7 +6,7 @@
 import std.slice;
 
 SliceIter<i64> numbers() {
-    i64[3] a = [1, 2, 3];
+    i64[3] a = { 1, 2, 3 };
     return a.iter();
 }
 
