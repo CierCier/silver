@@ -20,6 +20,8 @@ pub struct ImportLoweringResult {
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
     pub source_files: Vec<PathBuf>,
+    /// Problems a recovering hook skipped over.
+    pub diagnostics: Vec<Diagnostic>,
 }
 
 pub const RUNTIME_ENTRY_MODULE: &str = "std.sys.entry";
@@ -69,6 +71,9 @@ pub struct FileImportResolverHook<'a> {
     /// dedup: a module already inlined transitively still needs its selected
     /// aliases bound for this import statement.
     pending_selections: Vec<(String, Vec<ast::ImportedName>)>,
+    /// Skip an import that cannot be resolved or parsed instead of failing.
+    recover: bool,
+    diagnostics: Vec<Diagnostic>,
 }
 
 // (ImportAliasPlan removed — import guards and aliases not supported)
@@ -82,6 +87,8 @@ impl<'a> FileImportResolverHook<'a> {
             file_cache: None,
             include_entry_import: true,
             pending_selections: Vec::new(),
+            recover: false,
+            diagnostics: Vec::new(),
         }
     }
 
@@ -94,7 +101,16 @@ impl<'a> FileImportResolverHook<'a> {
             file_cache: Some(file_cache),
             include_entry_import: true,
             pending_selections: Vec::new(),
+            recover: false,
+            diagnostics: Vec::new(),
         }
+    }
+
+    /// For tools: an import that cannot be resolved is skipped, one with syntax
+    /// errors keeps what parses, and the result lists both problems.
+    pub fn with_recovery(mut self, recover: bool) -> Self {
+        self.recover = recover;
+        self
     }
 
     /// Disable the automatic `std.sys.entry` import (used when emitting a
@@ -330,6 +346,7 @@ impl<'a> FileImportResolverHook<'a> {
             transitive_module_deps: transitive,
             module_artifacts: self.module_imports.into_iter().map(|(_, m)| m).collect(),
             source_files,
+            diagnostics: self.diagnostics,
         })
     }
     /// Close the dependency cone: every transitive dependency named by a
@@ -483,10 +500,13 @@ impl<'a> FileImportResolverHook<'a> {
                 continue;
             }
 
-            let resolved = self
+            let Some(resolved) = self
                 .loader
                 .find_source_import(&effective_import_path, base_dir)
-                .ok_or_else(|| vec![unresolved_import(&import_item.path, &module_path)])?;
+            else {
+                self.skip_or_fail(vec![unresolved_import(&import_item.path, &module_path)])?;
+                continue;
+            };
             match resolved.kind {
                 ResolvedSourceImportKind::File => {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
@@ -542,7 +562,8 @@ impl<'a> FileImportResolverHook<'a> {
                     let mut imported_program = match cache_hit {
                         Some(prog) => prog,
                         None => {
-                            let prog = parse_program_from_file(&resolved.source_path)?;
+                            let (prog, errors) = parse_program_from_file(&resolved.source_path)?;
+                            self.skip_or_fail(errors)?;
                             // Populate cache.
                             if let Some(cache) = &self.file_cache {
                                 let mtime = std::fs::metadata(&resolved.source_path)
@@ -585,6 +606,16 @@ impl<'a> FileImportResolverHook<'a> {
         Ok(())
     }
 
+    fn skip_or_fail(&mut self, errors: Vec<Diagnostic>) -> Result<(), Vec<Diagnostic>> {
+        if self.recover || errors.is_empty() {
+            // An editor can work without a standard library, so an implicit
+            // import that is missing is not the file's mistake.
+            self.diagnostics.extend(errors.into_iter().filter(|error| error.span.is_some()));
+            return Ok(());
+        }
+        Err(errors)
+    }
+
     fn mark_file_seen(&mut self, path: &Path) -> bool {
         let stable = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
         self.seen_files.insert(stable)
@@ -609,7 +640,11 @@ fn unresolved_import(path: &[ast::Identifier], module_path: &str) -> Diagnostic 
     }
 }
 
-fn parse_program_from_file(path: &Path) -> Result<ast::Program, Vec<Diagnostic>> {
+/// The program of `path` and its syntax errors. With errors, the program holds
+/// what a recovering parse could read.
+fn parse_program_from_file(
+    path: &Path,
+) -> Result<(ast::Program, Vec<Diagnostic>), Vec<Diagnostic>> {
     let label = import_label(path);
     let verbose = crate::profiler::verbose();
     if verbose {
@@ -627,28 +662,15 @@ fn parse_program_from_file(path: &Path) -> Result<ast::Program, Vec<Diagnostic>>
     if verbose {
         crate::profiler::begin_phase(&format!("parse {label}"));
     }
-    let graph = crate::grammar::parse_ag(&src);
-    let mut program = crate::grammar::lower_source_graph(&graph, file_id as usize);
+    let (mut program, errors) = match crate::grammar::parse_source(&src, file_id) {
+        Ok(program) => (program, Vec::new()),
+        Err(errors) => (crate::grammar::parse_recovering(&src, file_id), errors),
+    };
     program.items.retain(|item| !crate::attributes::is_test_function(&item.attributes));
     if verbose {
         crate::profiler::end_phase(&format!("parse {label}"));
     }
-    if !graph.has_errors() {
-        return Ok(program);
-    }
-    Err(graph
-        .errors()
-        .iter()
-        .map(|error| {
-            let span = lexer::Span {
-                start: error.start as usize,
-                end: error.end as usize,
-                file: file_id,
-                ..Default::default()
-            };
-            Diagnostic::error(span, error.message.clone())
-        })
-        .collect())
+    Ok((program, errors))
 }
 
 /// Convert an imported file path to its Silver module form, e.g.

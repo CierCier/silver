@@ -21,7 +21,9 @@ use crate::semantic::{
 };
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{cfg, lexer, parser, profiler};
+use crate::types::Type;
 use inkwell::targets::TargetMachine;
+use rustc_hash::FxHashMap;
 
 /// What the caller decides about one compilation unit. The loader carries the
 /// target, optimization level and cfg flags.
@@ -34,6 +36,29 @@ pub struct FrontendOptions {
     /// Replace `main` with one that runs the `#[test]` functions.
     pub test_harness: bool,
     pub warnings: WarningConfig,
+    /// Analyze for an editor: get past syntax, import and name errors with
+    /// whatever can still be read, keep `#[test]` functions, and collect
+    /// [`Facts`].
+    pub tooling: Option<Tooling>,
+}
+
+/// How much of the analysis an editor needs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tooling {
+    /// Types only.
+    Facts,
+    /// Everything `agc check` reports.
+    Diagnostics,
+}
+
+/// What the type checker learned about the unit's own file, for tools.
+#[derive(Default)]
+pub struct Facts {
+    /// The type of each expression, by byte range.
+    pub expression_types: FxHashMap<(usize, usize), Type>,
+    /// The name span `(file, start, end)` of the declaration each call selects,
+    /// by the byte range of the call.
+    pub callees: FxHashMap<(usize, usize), (u32, usize, usize)>,
 }
 
 /// One analyzed unit. After an error, the fields hold what the phases before
@@ -54,6 +79,7 @@ pub struct Frontend {
     pub published: Published,
     pub init_plan: ProgramInitPlan,
     pub diagnostics: Vec<Diagnostic>,
+    pub facts: Facts,
 }
 
 impl Frontend {
@@ -80,8 +106,10 @@ pub fn analyze(
     // Imported modules register their own files.
     let file = lexer::register_source(&input.display().to_string(), source);
     profiler::begin_phase("parse");
-    let graph = crate::grammar::parse_ag(source);
-    let program = crate::grammar::lower_source_graph(&graph, file as usize);
+    let (program, syntax_errors) = match crate::grammar::parse_source(source, file) {
+        Ok(program) => (program, Vec::new()),
+        Err(errors) => (crate::grammar::parse_recovering(source, file), errors),
+    };
     profiler::end_phase("parse");
 
     let mut unit = Frontend {
@@ -97,27 +125,82 @@ pub fn analyze(
         published: Published::default(),
         init_plan: ProgramInitPlan::default(),
         diagnostics: Vec::new(),
+        facts: Facts::default(),
     };
-    // A truncated AST must never reach codegen: the missing functions surface
-    // later as link errors far from the real cause.
-    let syntax_errors = graph
-        .errors()
-        .iter()
-        .map(|error| {
-            let span = lexer::Span {
-                start: error.start as usize,
-                end: error.end as usize,
-                file,
-                ..Default::default()
-            };
-            Diagnostic::error(span, error.message.clone())
-        })
-        .collect();
-    let result = ensure_none(syntax_errors).and_then(|()| unit.run(input, loader, options));
-    if let Err(errors) = result {
+    if options.tooling.is_none() {
+        let result = ensure_none(syntax_errors).and_then(|()| unit.run(input, loader, options));
+        if let Err(errors) = result {
+            unit.diagnostics.extend(errors);
+        }
+        return unit;
+    }
+    unit.diagnostics = syntax_errors;
+    let recovered = unit.has_errors();
+    let errors = unit.run(input, loader, options).err().unwrap_or_default();
+    // Import lowering also records the problems it skipped. Errors found after
+    // that in a program with missing parts are mostly about the missing parts.
+    if !recovered && !unit.has_errors() {
         unit.diagnostics.extend(errors);
     }
     unit
+}
+
+impl Facts {
+    fn collect(program: &ast::Program, checker: &TypeChecker, file: u32) -> Self {
+        fn visit(expression: &ast::Expression, file: u32, types: &mut FxHashMap<(usize, usize), Type>) {
+            if expression.span.file == file
+                && let Some(ty) = expression.ty.get()
+            {
+                let key = (expression.span.start, expression.span.end);
+                let ty = Type::from_ast(&ty);
+                // A macro expansion checks a copy; the source node comes first.
+                if expression.span.expansion == 0 {
+                    types.insert(key, ty);
+                } else {
+                    types.entry(key).or_insert(ty);
+                }
+            }
+            expression.for_each_child(&mut |child| visit(child, file, types));
+        }
+        let mut expression_types = FxHashMap::default();
+        let mut visit_root = |expression: &ast::Expression| {
+            visit(expression, file, &mut expression_types);
+        };
+        for item in program.items.iter().filter(|item| item.span.file == file) {
+            match &item.kind {
+                ast::ItemKind::Function(function) => {
+                    function.body.for_each_expression(&mut visit_root);
+                }
+                ast::ItemKind::GlobalVariable(variable) => {
+                    variable.initializer.iter().for_each(&mut visit_root);
+                }
+                ast::ItemKind::Impl(implementation) => {
+                    for member in &implementation.items {
+                        match member {
+                            ast::ImplItemKind::Function(function) => {
+                                function.body.for_each_expression(&mut visit_root);
+                            }
+                            ast::ImplItemKind::Cast(cast) => {
+                                cast.body.for_each_expression(&mut visit_root);
+                            }
+                            ast::ImplItemKind::AssociatedType(_) => {}
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let callees = checker
+            .resolved_callables()
+            .iter()
+            .filter(|((call_file, ..), _)| *call_file == file)
+            .map(|((_, start, end, _), callee)| {
+                let declaration = &callee.identity;
+                ((*start, *end), (declaration.file, declaration.start, declaration.end))
+            })
+            .collect();
+        Self { expression_types, callees }
+    }
 }
 
 impl Frontend {
@@ -154,12 +237,34 @@ impl Frontend {
         }
         self.published = const_generics.published;
 
-        self.resolve_names()?;
+        let name_errors = match self.resolve_names() {
+            Err(errors) if options.tooling.is_none() => return Err(errors),
+            // An editor still wants the types of everything else.
+            result => result.err().unwrap_or_default(),
+        };
         let mut checker = TypeChecker::new().with_imported_modules(&self.imported_modules);
         checker.const_obligations = const_generics.obligations;
         checker.const_conditions = const_generics.conditions;
         checker.target_triple = loader.target.clone().unwrap_or_default();
-        self.check_types(&mut checker)?;
+        let checked = self.check_types(&mut checker, options.tooling.is_some());
+        if !name_errors.is_empty() {
+            let overlaps = |error: &Diagnostic| {
+                name_errors.iter().any(|name| match (error.span, name.span) {
+                    (Some(error), Some(name)) => {
+                        error.file == name.file && error.start < name.end && name.start < error.end
+                    }
+                    _ => true,
+                })
+            };
+            let mut type_errors = checked.err().unwrap_or_default();
+            // These repeat that the name is unknown.
+            type_errors.retain(|error| !overlaps(error));
+            return Err(name_errors.into_iter().chain(type_errors).collect());
+        }
+        checked?;
+        if options.tooling == Some(Tooling::Facts) {
+            return Ok(());
+        }
         self.audit_types()?;
         self.check_safety(&checker)?;
 
@@ -185,7 +290,13 @@ impl Frontend {
         loader: &ModuleLoader,
         options: &FrontendOptions,
     ) -> Phase {
-        if options.test_harness {
+        let has_tests = options.tooling.is_some()
+            && self
+                .program
+                .items
+                .iter()
+                .any(|item| crate::attributes::is_test_function(&item.attributes));
+        if options.test_harness || has_tests {
             let segment = |name: &str| ast::Identifier {
                 name: name.to_string(),
                 span: lexer::Span::default(),
@@ -206,11 +317,13 @@ impl Frontend {
         profiler::begin_phase("import lowering");
         let lowering = parser::FileImportResolverHook::new(loader)
             .with_entry_import(options.entry_import)
+            .with_recovery(options.tooling.is_some())
             .lower_program_imports(&mut self.program, input.parent(), Some(input))?;
         profiler::end_phase("import lowering");
         self.module_dependencies = lowering.module_dependencies;
         self.transitive_module_deps = lowering.transitive_module_deps;
         self.source_files = lowering.source_files;
+        self.diagnostics.extend(lowering.diagnostics);
         self.imported_modules = lowering.module_artifacts;
         match self
             .imported_modules
@@ -260,6 +373,9 @@ impl Frontend {
 
     /// Drops `#[test]` functions, or builds the `main` that runs them.
     fn select_tests(&mut self, options: &FrontendOptions) {
+        if options.tooling.is_some() {
+            return;
+        }
         if !options.test_harness {
             self.program
                 .items
@@ -281,9 +397,10 @@ impl Frontend {
             !matches!(&item.kind, ast::ItemKind::Function(function) if function.name.name == "main")
         });
         let file = lexer::register_source("<test_harness>", &harness);
-        let graph = crate::grammar::parse_ag(&harness);
-        let program = crate::grammar::lower_source_graph(&graph, file as usize);
-        self.program.items.extend(program.items);
+        // The harness is written above, so it parses.
+        if let Ok(program) = crate::grammar::parse_source(&harness, file) {
+            self.program.items.extend(program.items);
+        }
     }
 
     fn resolve_names(&mut self) -> Phase {
@@ -310,12 +427,15 @@ impl Frontend {
 
     /// Type-checks the program, applies the rewrites the checker decided on,
     /// and appends the generic instances.
-    fn check_types(&mut self, checker: &mut TypeChecker) -> Phase {
+    fn check_types(&mut self, checker: &mut TypeChecker, collect_facts: bool) -> Phase {
         let program = &mut self.program;
         profiler::begin_phase("type check");
         TypeChecker::resolve_type_aliases_in_program_with_imports(program, &self.imported_modules);
         let (errors, mut monomorphs) =
             checker.check_program_with_table(program, &mut self.symbol_table);
+        if collect_facts {
+            self.facts = Facts::collect(program, checker, self.file);
+        }
         checker.drop_inapplicable_impls(program);
         checker.lower_lambdas(program);
         let iterator_types = checker.take_resolved_iter_types();

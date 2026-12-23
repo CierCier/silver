@@ -1705,30 +1705,20 @@ pub fn run(cli: Cli) {
                 for input in &plan.inputs {
                     let src = read_input_source(input);
 
-                    let graph = crate::grammar::parse_ag(&src);
-                    let ast = crate::grammar::lower_source_graph(&graph, 0);
-
-                    if graph.has_errors() {
-                        for error in graph.errors() {
-                            let span = lexer::Span {
-                                start: error.start as usize,
-                                end: error.end as usize,
-                                ..Default::default()
-                            };
-                            eprintln!(
-                                "{}",
-                                diagnostics::render(
-                                    span,
-                                    &error.message,
-                                    diagnostics::Severity::Error,
-                                )
-                            );
+                    let ast = match crate::grammar::parse_source(&src, 0) {
+                        Ok(ast) => ast,
+                        Err(errors) => {
+                            for error in &errors {
+                                eprintln!("{}", error.render());
+                            }
+                            let ast = crate::grammar::parse_recovering(&src, 0);
+                            if ast.items.is_empty() {
+                                std::process::exit(2);
+                            }
+                            eprintln!("agc: continuing with partial parse...");
+                            ast
                         }
-                        if ast.items.is_empty() {
-                            std::process::exit(2);
-                        }
-                        eprintln!("agc: continuing with partial parse...");
-                    }
+                    };
 
                     let mut symbol_table = CompilerSymbolTable::new();
                     symbol_table.touch_phase(CompilerPhase::Parse, "parse complete");
@@ -1924,6 +1914,7 @@ pub fn run(cli: Cli) {
                         module: matches!(plan.emit, EmitKind::Module),
                         test_harness: plan.test_harness,
                         warnings: plan.warning_config,
+                        tooling: None,
                     },
                 );
                 let failed = unit.has_errors();
@@ -1951,6 +1942,7 @@ pub fn run(cli: Cli) {
                     published,
                     init_plan,
                     diagnostics: _,
+                    facts: _,
                 } = unit;
 
                 if plan.emit == EmitKind::Check {

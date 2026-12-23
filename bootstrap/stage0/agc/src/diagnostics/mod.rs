@@ -24,7 +24,7 @@ pub(crate) fn name_instance(symbol: &str, spelling: String) {
 
 /// `message` with the names that lowering generated spelled as in the source:
 /// const-generic instances and the functions that hold a kernel's body.
-pub(crate) fn readable(message: &str) -> Cow<'_, str> {
+pub fn readable(message: &str) -> Cow<'_, str> {
     if !message.contains("__") {
         return Cow::Borrowed(message);
     }

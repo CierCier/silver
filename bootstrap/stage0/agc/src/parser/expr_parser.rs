@@ -514,6 +514,31 @@ fn parse_simple_type(
         }
     };
 
+    // `void(i32, T)`. After a named type, parentheses read as a call instead.
+    if cursor < end
+        && matches!(tokens[cursor].kind, Token::LeftParen)
+        && matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(_))
+    {
+        let close = find_matching_paren(tokens, cursor, end)?;
+        let mut parameters = Vec::new();
+        cursor += 1;
+        while cursor < close {
+            let (parameter, next) = parse_simple_type_prefix(tokens, cursor, close)?;
+            parameters.push(parameter);
+            cursor = next;
+            if cursor < close {
+                if !matches!(tokens[cursor].kind, Token::Comma) {
+                    return None;
+                }
+                cursor += 1;
+            }
+        }
+        cursor = close + 1;
+        let span = tokens[start].span.extend_to(&tokens[close].span);
+        let function = ast::FunctionType { parameters, return_type: Box::new(ty) };
+        ty = ast::Type { kind: Box::new(ast::TypeKind::Function(function)), span };
+    }
+
     // `*` and `[N]` suffixes apply in source order: `T[3]*` points to an
     // array, `T*[3]` is an array of pointers.
     while cursor < end {
