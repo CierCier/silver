@@ -91,10 +91,38 @@ The compiler enforces race-freedom and device portability statically:
 - **Invocation-owned writes.** `dst[k] = value` (desugared to `dst.set(k, value)`), every compound assignment such as `dst[k] += value`, and `dst[k]` / `dst.get(k)` must pass the original invocation parameter `k`. `k` cannot be mutated, shadowed, borrowed, sliced, or called with user-defined methods.
 - **No raw view escape.** `Input` supports `src[k]` (current position), `src[pos]` / `src.get(pos)`, `src.at(k)`, `src.contains(pos)`, `src.len()`, `src.dim(axis)`, and `src.ndim()`. `Input` and `Output` cannot access `.data`, be passed to helper functions, be copied into locals, have their elements addressed (`&src[k]`, `&dst[k]`), or have their `.shape` mutated or sliced.
 - **Pointer-free data.** Tensor element types `T` and uniform parameters must be recursively pointer-free, non-`Drop` `Copy` types (no raw pointers, references, slices, `str`, function pointers, or owning containers).
-- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Pure `std.math` helpers (`sqrt`, `sqrtf`, `fabs`, `fabsf`, `floor`, `floorf`, `ceil`, `ceilf`, `trunc`, `truncf`, `round`, `roundf`, `fmin`, `fminf`, `fmax`, `fmaxf`, `copysign`, `copysignf`) lower to native LLVM/NVPTX intrinsics. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
+- **Pure device code.** Device validation runs at compile time for every `#[kernel]` function (including CPU-only programs). Kernels cannot reference mutable globals, thread-local globals, host inline assembly, indirect function calls, or host-only external functions. Calls to `abort()` lower to PTX `trap;`. Non-kernel helper functions called by a kernel must live in the same module (or build with `--no-cache`).
 - **GPU target.** Emitted PTX targets `sm_75` (PTX 6.3, Turing and newer GPUs via `libcuda` JIT).
 - **Parameter budget.** The combined kernel argument block (`__kernel_args_*` plus the 8-byte invocation count) must fit within 4,096 bytes.
 - **Generics.** Rank-generic kernels (`<const i64 D>`) and type+rank generic kernels (`<T{Copy}, const i64 D>`) specialize across single-file and cached `.agm` builds.
+
+### Device math
+
+Import `std.math` and use the same functions as on the host. Stage0 emits
+intrinsics and self-contained device functions into PTX. Compiling them
+requires neither the CUDA toolkit nor a separate libdevice installation.
+CPU execution uses the host math library. Transcendental results can differ
+in the last few bits between devices.
+
+The following functions take `f64`. Append `f` for the `f32` version, as in
+`expf` or `atan2f`.
+
+| Group | Functions |
+| --- | --- |
+| Arithmetic | `sqrt`, `cbrt`, `hypot`, `fabs`, `copysign`, `fma`, `fmin`, `fmax` |
+| Remainders | `fmod`, `remainder` |
+| Rounding | `floor`, `ceil`, `trunc`, `round`, `rint`, `lrint`, `lround` |
+| Powers and logarithms | `exp`, `exp2`, `expm1`, `pow`, `log`, `log2`, `log10`, `log1p` |
+| Trigonometry | `sin`, `cos`, `tan` |
+| Inverse trigonometry | `asin`, `acos`, `atan`, `atan2` |
+| Hyperbolic | `sinh`, `cosh`, `tanh`, `asinh`, `acosh`, `atanh` |
+
+`fmod` truncates the quotient toward zero. `remainder` rounds it to the
+nearest integer, breaking ties toward even. For example, `fmod(7.0, 2.0)`
+returns `1.0` and `remainder(7.0, 2.0)` returns `-1.0`.
+
+`sin`, `cos` and `tan` take angles in radians. Both precisions support the
+full range of finite inputs. Infinite inputs return NaN.
 
 ## Running on CPU
 
