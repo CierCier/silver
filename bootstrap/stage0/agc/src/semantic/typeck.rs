@@ -2963,7 +2963,19 @@ impl TypeChecker {
                     );
                     return Type::Unknown;
                 };
-                let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
+                let named = match function.kind.as_ref() {
+                    ast::ExpressionKind::Identifier(ident) => Some((ident, Vec::new())),
+                    // `launch worker<i64>(...)`
+                    ast::ExpressionKind::TypeName(ty) => match ty.kind.as_ref() {
+                        ast::TypeKind::Named(named) if named.path.len() == 1 => Some((
+                            &named.path[0],
+                            named.generics.iter().flatten().map(Type::from_ast).collect(),
+                        )),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                let Some((ident, explicit_types)) = named else {
                     self.error(
                         "launch operand must be a call to a named function ".to_string()
                             + "(function pointers are not supported in v1)",
@@ -2971,8 +2983,13 @@ impl TypeChecker {
                     );
                     return Type::Unknown;
                 };
-                let (call_ty, arg_types) =
-                    self.resolve_overload_with_explicit(function, ident, &[], arguments, inner.span);
+                let (call_ty, arg_types) = self.resolve_overload_with_explicit(
+                    function,
+                    ident,
+                    &explicit_types,
+                    arguments,
+                    inner.span,
+                );
                 let borrowed_parameters = self
                     .resolved_callables
                     .get(&(
@@ -3008,8 +3025,13 @@ impl TypeChecker {
                         other => other,
                     };
                     if let Err(reason) = self.check_send(crossing_ty) {
+                        let passed = if borrows {
+                            format!("&{crossing_ty}")
+                        } else {
+                            arg_ty.to_string()
+                        };
                         self.error(
-                            format!("launch argument of type {arg_ty} is not Send: {reason}"),
+                            format!("launch argument of type {passed} is not Send: {reason}"),
                             arg.span,
                         );
                     }
@@ -3017,6 +3039,9 @@ impl TypeChecker {
                 // The launched call is checked by overload resolution, not
                 // check_expr, so record its type here.
                 set_expression_type(inner, call_ty.clone());
+                if call_ty == Type::Unknown {
+                    return Type::Unknown;
+                }
                 Type::Task(Box::new(call_ty))
             }
             ast::ExpressionKind::Wait(inner) => {
@@ -3361,7 +3386,22 @@ impl TypeChecker {
                                     && !matches!(arg.kind.as_ref(), ast::ExpressionKind::Move(_))
                                     && self.type_has_drop_impl(&arg_types[i].to_ast())
                                 {
-                                    self.error(msg::payload_must_be_moved(&arg_types[i]), arg.span);
+                                    let locked = match arg.kind.as_ref() {
+                                        ast::ExpressionKind::Unary { operand, .. } => {
+                                            match operand.kind.as_ref() {
+                                                ast::ExpressionKind::Identifier(pointer) => {
+                                                    crate::sync_sugar::locked_name(&pointer.name)
+                                                }
+                                                _ => None,
+                                            }
+                                        }
+                                        _ => None,
+                                    };
+                                    let message = match locked {
+                                        Some(name) => msg::move_out_of_lock(name),
+                                        None => msg::payload_must_be_moved(&arg_types[i]),
+                                    };
+                                    self.error(message, arg.span);
                                 }
                             }
                             if !receiver_mapping.is_empty() {
@@ -5000,6 +5040,12 @@ impl TypeChecker {
                     if !matched {
                         ok = false;
                         break;
+                    }
+                    // Borrowing a literal's temporary ranks behind taking it.
+                    if matches!(param_ty, Type::Reference { .. })
+                        && Self::literal_integer_value(&arguments[i]).is_some()
+                    {
+                        score += 1;
                     }
                 }
             }

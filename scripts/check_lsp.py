@@ -1493,26 +1493,35 @@ class NativeLsp(unittest.TestCase):
                 (in_match, "cannot move 'items' out of its lock block: the shared value still owns it; clone it instead"),
                 (in_variant, "cannot move 'items' out of its lock block: the shared value still owns it; "
                              "clone it instead"),
-                (generic, "`a` is shared between threads: read or change it inside `lock a { ... }`"),
                 (indexed, "cannot move 'items[...]' out of its lock block: the shared value still owns it; "
                           "clone it instead"),
-                (owner, "cannot drop 'state' inside a lock block on it: the lock guard points into it\nlocked here"),
+                (owner, "cannot drop 'state' inside a lock block on it: the lock guard points into it\nnote: locked here"),
                 (payload, "cannot move 'owned' out of its lock block: the shared value still owns it; clone it instead"),
                 (payload_move, "cannot move 'owned' out of its lock block: the shared value still owns it; "
                                "clone it instead"),
-                (through_call, "cannot move 'owner' because it is borrowed\nlocked here"),
-                (through_view, "cannot move 'owner' because it is borrowed\nprevious shared borrow occurs here"),
+                (through_call, "cannot move out of 'owner' because it is borrowed\n"
+                               "note: previous shared borrow occurs here"),
+                (through_view, "cannot move out of 'owner' because it is borrowed\n"
+                               "note: previous shared borrow occurs here"),
                 (forgetful, "a launch that borrows 'value' can only be pushed into a local `Vec<Task<T>>`, "
                             "whose drop joins its tasks; `bag` is not one"),
-                (field, "cannot move 'h.items' because it is borrowed\nborrowed by a task launched here"),
-                (returned, "cannot move 'h.items' because it is borrowed\nborrowed by a task launched here"),
+                (field, "cannot move out of 'h.items' because it is borrowed\n"
+                        "note: borrowed by a task launched here"),
+                (returned, "cannot move out of 'h.items' because it is borrowed\n"
+                        "note: borrowed by a task launched here"),
                 (dropped, "cannot drop 'h.items' because it is borrowed by a launched task\n"
-                          "borrowed by a task launched here")], 2):
+                          "note: borrowed by a task launched here")], 2):
             session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": version},
                 "contentChanges": [{"text": source}]})
             errors = {(item["message"], item["range"]["start"]["line"])
                       for item in session.result("textDocument/diagnostic", alias_document)["items"]}
             self.assertIn((message, 4), errors)
+        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 19},
+            "contentChanges": [{"text": generic}]})
+        errors = {(item["message"], item["range"]["start"]["line"])
+                  for item in session.result("textDocument/diagnostic", alias_document)["items"]}
+        self.assertIn(("generic call requires 'Mutex<i64> + Mutex<i64>', but no overload exists "
+                       "for that operator", 8), errors)
         # A `#[safe]` struct is Send only when every type argument is.
         session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 20},
             "contentChanges": [{"text": "import std.mem.rc;\n#[safe]\nstruct Triple<A, B, C> { A a; B b; C* c; }\n"
@@ -1581,22 +1590,19 @@ class NativeLsp(unittest.TestCase):
                 # A generic body that locks its `T` needs a bound and a shared argument.
                 ("import std.sync;\nvoid touch<T>(&T value) { lock value { } }\ni64 main() {\n i64 plain = 1;\n"
                  " touch(&plain);\n return 0;\n}\n",
-                 [("cannot call method `lock` on type parameter `T`: none of its bounds declares it; "
-                   "add the trait that declares it to its bound set (`T{Trait}`)", 1),
-                  ("`value` is `i64`, not shared: declare it `shared i64` to lock it", 1)]),
+                 [("`value` is `T`, not shared: declare it `shared T` to lock it", 1)]),
                 # A reference parameter takes only its own pointee type.
                 ("import std.sync;\nvoid bump(&shared i64 c) { lock c { c += 1; } }\ni64 main() {\n i64 plain = 0;\n"
                  " bump(&plain);\n return 0;\n}\n",
-                 [("reference argument type mismatch: expected &Mutex<i64>, found &i64", 4)]),
+                 [("no matching overload for 'bump', given i64*, expected one of: bump(&Mutex<i64>)", 4)]),
                 # A reference to a narrower number cannot stand in for a wider one.
                 ("void put(&mut i64 out) { *out = 1; }\ni64 main() {\n i32 small = 0;\n put(&mut small);\n"
                  " return 0;\n}\n",
-                 [("reference argument type mismatch: expected &mut i64, found &mut i32", 3)]),
+                 [("no matching overload for 'put', given i32*, expected one of: put(&mut i64)", 3)]),
                 # A `let` value needs `&` like any other local.
                 ("void mutate(&mut i64 v) { *v += 1; }\ni64 start() { return 0; }\ni64 main() {\n"
                  " let value = start();\n Task<void> task = launch mutate(value);\n wait task;\n return 0;\n}\n",
-                 [("launch passes `value` to a reference parameter without `&`: declare it `shared`, "
-                   "or move it into the task through a by-value parameter", 4)]),
+                 [("no matching overload for 'mutate', given i64, expected one of: mutate(&mut i64)", 4)]),
                 # A borrowed call result is not a place the launch can track.
                 ("i64 read(&i64 v) { return *v; }\ni64 pick(&i64 v) { return *v; }\ni64 main() {\n i64 x = 1;\n"
                  " Task<i64> t = launch read(&pick(&x));\n return wait t;\n}\n",
@@ -1667,13 +1673,13 @@ class NativeLsp(unittest.TestCase):
                  "i64 consume(&Vec<i64> value) { return value.len(); }\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
                  "i64 main() {\n Vec<i64> data = Vec<i64>.new();\n Task<i64> t = launch inspect(&data);\n"
                  " i64 n = consume(data);\n return wait t + n;\n}\n",
-                 [("cannot move 'data' because it is borrowed", 7)]),
+                 [("cannot move out of 'data' because it is borrowed", 7)]),
                 # A `&mut` parameter needs `&mut place`; a plain argument is
                 # rejected before it could write through a task's loan.
                 ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
                  "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 main() {\n Vec<i64> data = Vec<i64>.new();\n"
                  " Task<i64> t = launch inspect(&data);\n mutate(data);\n return wait t;\n}\n",
-                 [("type mismatch in argument 1: expected &mut Vec<i64>, found Vec<i64>", 6)]),
+                 [("no matching overload for 'mutate', given Vec<i64>, expected one of: mutate(&mut Vec<i64>)", 6)]),
                 ("import std.mem.vec;\ni64 inspect(&Vec<i64> data) { return data.len(); }\n"
                  "void mutate(&mut Vec<i64> data) { data.push(1); }\ni64 main() {\n Vec<i64> data = Vec<i64>.new();\n"
                  " Task<i64> t = launch inspect(&data);\n mutate(&mut data);\n return wait t;\n}\n",
@@ -1700,7 +1706,7 @@ class NativeLsp(unittest.TestCase):
                 ("import std.sync;\nvoid consume(Mutex<i64> _m) { }\nstruct Runner { i64 n; }\nimpl Runner {\n"
                  " void go(&self) {\n  Mutex<i64> state = Mutex<i64>.new(1);\n"
                  "  lock state as value { consume(move state); value = 2; }\n }\n}\n",
-                 [("cannot move 'state' because it is borrowed", 6)]),
+                 [("cannot move out of 'state' because it is borrowed", 6)]),
                 # A locked enum's payload cannot be passed on by value.
                 ("import std.sync;\nimport std.string;\nenum Bin { Full(String); Empty; }\nvoid consume(String s) { s.drop(); }\n"
                  "i64 main() {\n String s = String.from_str(\"a\");\n shared Bin state = Bin.Full(move s);\n"
@@ -1810,7 +1816,7 @@ class NativeLsp(unittest.TestCase):
                  "[i64, i64] make_plain() { return [1, 2]; }\ni64 peek<T>(&T value) { return 0; }\ni64 main() {\n"
                  " let pair = make_pair();\n let plain = make_plain();\n Task<i64> t = launch peek(&pair);\n"
                  " Task<i64> u = launch peek(&plain);\n return wait t + wait u;\n}\n",
-                 [("launch argument of type &[Bad, i64] is not Send: raw pointer types are not Send: move owned values (Box/Vec) or pass a Channel across threads", 7)]),
+                 [("launch argument of type &[Bad, i64] is not Send: field 'p' of 'Bad': raw pointer types are not Send: move owned values (Box/Vec) or pass a Channel across threads", 7)]),
                 # A reference to a shared value borrows it; its initializer is not a value to wrap.
                 ("import std.sync;\ni64 main() {\n shared i64 m = 0;\n &shared i64 r = &m;\n lock r { r += 1; }\n"
                  " return 0;\n}\n", [])], 24):

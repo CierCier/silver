@@ -3450,7 +3450,9 @@ impl MoveChecker {
             self.error(msg::cannot_move_out_of_borrowed_payload(&root.name), expression.span);
             return;
         }
+        // A locked payload is reported as a move out of its lock.
         if let Some((root, path)) = expr_root_and_path(expression)
+            && !self.locked_bindings.contains_key(&root)
             && self.borrowed_payloads.contains(&root)
             && var_types.get(&root).is_some_and(|ty| self.facts.is_tracked(ty))
             && self.is_path_tracked(&root, &path, var_types)
