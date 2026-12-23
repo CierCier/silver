@@ -1,8 +1,50 @@
 pub mod messages;
 
+use std::borrow::Cow;
+use std::sync::RwLock;
+
 use owo_colors::OwoColorize;
+use rustc_hash::{FxBuildHasher, FxHashMap};
 
 use crate::lexer::{Span, source_file};
+use crate::semantic::kernels::KERNEL_BODY_PREFIXES;
+
+/// Source spelling of each const-generic instance, so that messages name
+/// `Tensor<f32, 2>` rather than its symbol. The symbol encodes the arguments,
+/// so entries stay valid across builds in one process.
+static INSTANCES: RwLock<FxHashMap<String, String>> =
+    RwLock::new(FxHashMap::with_hasher(FxBuildHasher));
+
+pub(crate) const INSTANCE_MARK: &str = "__const_";
+
+pub(crate) fn name_instance(symbol: &str, spelling: String) {
+    let mut instances = INSTANCES.write().unwrap_or_else(|e| e.into_inner());
+    instances.entry(symbol.to_owned()).or_insert(spelling);
+}
+
+/// `message` with the names that lowering generated spelled as in the source:
+/// const-generic instances and the functions that hold a kernel's body.
+pub(crate) fn readable(message: &str) -> Cow<'_, str> {
+    if !message.contains("__") {
+        return Cow::Borrowed(message);
+    }
+    let instances = INSTANCES.read().unwrap_or_else(|e| e.into_inner());
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::with_capacity(message.len());
+    let mut rest = message;
+    while let Some(start) = rest.find(word) {
+        let len = rest[start..].find(|c| !word(c)).unwrap_or(rest.len() - start);
+        let (before, tail) = rest.split_at(start);
+        let (name, after) = tail.split_at(len);
+        out.push_str(before);
+        let name = instances.get(name).map_or(name, String::as_str);
+        let kernel = KERNEL_BODY_PREFIXES.iter().find_map(|p| name.strip_prefix(p));
+        out.push_str(kernel.unwrap_or(name));
+        rest = after;
+    }
+    out.push_str(rest);
+    Cow::Owned(out)
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Severity {
@@ -16,6 +58,7 @@ pub enum Severity {
 /// source registry — errors in imported modules render against their own
 /// file rather than the top-level input.
 pub fn render(span: Span, message: &str, severity: Severity) -> String {
+    let message = readable(message);
     let (path, line_text, line, col) = match source_file(span.file) {
         Some(file) if span.start_line > 0 => {
             let line_text = file

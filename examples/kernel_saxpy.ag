@@ -1,0 +1,47 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+
+#[kernel]
+f32 scale_add(Kernel<1> k, f32 a, Input<f32, 1> x, Input<f32, 1> y) {
+    return a * x[k] + y[k];
+}
+
+#[kernel]
+f32 relu_sqrt(Kernel<1> k, Input<f32, 1> x) {
+    return sqrtf(fmaxf(0.0, x[k]));
+}
+
+private void transfers(str name, &Tensor<f32, 1> t) {
+    @println("{}: uploads={} downloads={} dev_zeros={}", name, t.uploads(), t.downloads(), t.dev_zeros());
+}
+
+i32 main() {
+    let dev = CudaDevice.auto();
+    @println("Device: {}", dev.kind());
+
+    let src = arange_f32(0.0, 1024.0, 1.0);
+    let y = arange_f32(-512.0, 512.0, 1.0);
+
+    let mid = scale_add(&dev, 2.0, &src, &y);
+    // On CUDA, the second launch reads mid directly from VRAM.
+    let dst = relu_sqrt(&dev, &mid);
+
+    transfers("src", &src);
+    transfers("y", &y);
+    transfers("mid", &mid);
+    transfers("dst before read", &dst);
+
+    for (i64 i = 0; i < src.len(); i += 1) {
+        f32 expected = sqrtf(fmaxf(0.0, 2.0 * src[{ i }] + y[{ i }]));
+        f32 actual = dst[{ i }];
+        if (!(fabsf(actual - expected) < 0.00001)) {
+            @println("dst[{}]: expected {}, got {}", i, expected, actual);
+            return 1;
+        }
+    }
+    transfers("dst after reads", &dst);
+    @println("Verified {} values", src.len());
+    return 0;
+}

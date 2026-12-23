@@ -1,0 +1,55 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+
+#[kernel]
+void init_a(Kernel<2> k, Output<f32, 2> a) {
+    a[k] = (k.row_f32() + k.col_f32()) / 32.0;
+}
+
+#[kernel]
+void init_b(Kernel<2> k, Output<f32, 2> b) {
+    b[k] = (k.row_f32() - k.col_f32()) / 16.0;
+}
+
+#[kernel]
+void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
+
+i32 main() {
+    let dev = CudaDevice.auto();
+    let cpu = Device.cpu();
+    @println("Device: {}", dev.kind());
+
+    i64 rows = 32;
+    i64 inner = 16;
+    i64 cols = 24;
+    @println("Matrix product: {}x{} * {}x{}", rows, inner, inner, cols);
+
+    let a = Tensor<f32, 2>.zeros({ rows, inner });
+    let b = Tensor<f32, 2>.zeros({ inner, cols });
+    let c = Tensor<f32, 2>.zeros({ rows, cols });
+    let reference = c.zeros_like();
+
+    // Generate inputs directly on the device (0 uploads), then multiply.
+    init_a(&dev, &mut a);
+    init_b(&dev, &mut b);
+    matmul(&dev, &a, &b, &mut c);
+    matmul(&cpu, &a, &b, &mut reference);
+
+    f32 max_err = 0.0;
+    for (i64 i = 0; i < c.len(); i += 1) {
+        f32 err = fabsf(c.flat_get(i) - reference.flat_get(i));
+        if (err != err) { return 1; }
+        max_err = fmaxf(max_err, err);
+    }
+    @println("C[0,0]={}, C[{},{}]={}", c[{ 0, 0 }], rows - 1, cols - 1, c[{ rows - 1, cols - 1 }]);
+    @println("Max error: {}", max_err);
+    return max_err < 0.0001 ? 0 : 1;
+}

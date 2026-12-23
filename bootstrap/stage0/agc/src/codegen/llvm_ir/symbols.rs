@@ -2073,7 +2073,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// `&place` is emitted as a reference struct. The checker spells that
     /// type as a pointer; codegen's existing paths unwrap a reference. Report
     /// it as a reference so those paths see the value they actually built.
-    fn recorded_expr_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
+    pub(crate) fn recorded_expr_type(&mut self, expr: &ast::Expression) -> Option<ast::Type> {
         let ty = expr.ty.get()?;
         if self.has_generic_placeholder_type(&ty) {
             return None;

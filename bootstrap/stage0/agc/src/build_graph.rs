@@ -1421,6 +1421,15 @@ impl<'a> ParallelGraphExecutor<'a> {
             ));
         }
 
+        crate::semantic::kernels::lower(&mut ast).map_err(|error| {
+            self.report(&crate::diagnostics::render(
+                error.span,
+                &error.message,
+                crate::diagnostics::Severity::Error,
+            ));
+            format!("kernel lowering failed in {}", node.source_path.display())
+        })?;
+
         // The same frontend step as a root build, so a source dependency
         // publishes the same const templates as an explicitly emitted module.
         let pointer_size = if crate::codegen::abi::target_is_wasm(self.loader.target.as_deref()) {
@@ -1587,7 +1596,7 @@ impl<'a> ParallelGraphExecutor<'a> {
             module_native_libs,
         );
 
-        artifact.const_templates = const_generics.templates;
+        artifact.const_templates = const_generics.published.sources(&artifact.exports);
         let agm_bytes = artifact
             .to_bytes()
             .map_err(|e| format!("failed to encode .agm: {e}"))?;

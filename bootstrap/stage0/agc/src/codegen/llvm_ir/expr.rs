@@ -1393,7 +1393,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         expr.span,
                     ));
                 };
-                self.emit_if_expression_value(condition, then_branch, else_branch, &expr.span)
+                let result = self.recorded_expr_type(expr);
+                self.emit_if_expression_value(
+                    condition, then_branch, else_branch, result.as_ref(), &expr.span,
+                )
             }
             ast::ExpressionKind::Ternary {
                 condition,
@@ -1416,9 +1419,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }],
                     span: else_expr.span,
                 };
-                self.emit_if_expression_value(condition, &then_block, &else_block, &expr.span)
+                let result = self.recorded_expr_type(expr);
+                self.emit_if_expression_value(
+                    condition, &then_block, &else_block, result.as_ref(), &expr.span,
+                )
             }
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
+                let result = self.recorded_expr_type(expr);
                 let val_ty = self.resolve_receiver_type(value);
                 let is_pointer = val_ty
                     .as_ref()
@@ -1463,7 +1470,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }],
                         span: fallback.span,
                     };
-                    self.emit_if_expression_value(&cond, &then_block, &else_block, &expr.span)
+                    self.emit_if_expression_value(&cond, &then_block, &else_block, None, &expr.span)
                 } else {
                     let is_result = if let Some(ty) = &val_ty {
                         if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
@@ -1533,7 +1540,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 span: fallback.span,
                             },
                         ];
-                        self.emit_match_expression_value(value, &arms, &expr.span)
+                        self.emit_match_expression_value(value, &arms, result.as_ref(), &expr.span)
                     } else {
                         let arms = vec![
                             ast::MatchArm {
@@ -1588,12 +1595,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 span: fallback.span,
                             },
                         ];
-                        self.emit_match_expression_value(value, &arms, &expr.span)
+                        self.emit_match_expression_value(value, &arms, result.as_ref(), &expr.span)
                     }
                 }
             }
             ast::ExpressionKind::Match { expression, arms } => {
-                self.emit_match_expression_value(expression, arms, &expr.span)
+                let result = self.recorded_expr_type(expr);
+                self.emit_match_expression_value(expression, arms, result.as_ref(), &expr.span)
             }
             ast::ExpressionKind::StructLiteral { path, fields } => {
                 self.emit_struct_literal_value(path, fields, &expr.span)
@@ -3224,7 +3232,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             Ok(aggregate.as_basic_value_enum())
         } else {
-            let val = self.emit_expression_value(expr)?;
+            let val = self.emit_value_with_target(expr, Some(expected_type))?;
             self.cast_expr_to_ast_type(val, Some(expr), expected_type, &expr.span)
         }
     }
@@ -3381,6 +3389,68 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
+    /// Converts the number that `arm` yields to `result`, the checker's type for
+    /// the whole expression, as an assignment would. Other values, and arms that
+    /// already left the expression, stay as they are.
+    fn convert_arm(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        arm: Option<&ast::Expression>,
+        result: Option<&ast::Type>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let (Some(arm), Some(result)) = (arm, result) else {
+            return Ok(value);
+        };
+        let left = self.builder.get_insert_block().is_some_and(|bb| bb.get_terminator().is_some());
+        let is_number = |ty: BasicTypeEnum| ty.is_int_type() || ty.is_float_type();
+        if left
+            || !matches!(result.kind.as_ref(), ast::TypeKind::Primitive(p) if *p != ast::PrimitiveType::Void)
+            || !is_number(value.get_type())
+            || !is_number(self.lower_basic_type(result)?)
+        {
+            return Ok(value);
+        }
+        self.cast_expr_to_ast_type(value, Some(arm), result, &arm.span)
+    }
+
+    /// Gives every arm one LLVM type, where the checker recorded none to convert to.
+    fn coerce_phi_incoming(
+        &self,
+        incoming: &mut [(BasicValueEnum<'ctx>, inkwell::basic_block::BasicBlock<'ctx>)],
+        span: &Span,
+        err_msg: &str,
+    ) -> CodegenResult<inkwell::types::BasicTypeEnum<'ctx>> {
+        let phi_ty = incoming[0].0.get_type();
+
+        for (value, bb) in incoming.iter_mut() {
+            if value.get_type() == phi_ty {
+                continue;
+            }
+            if phi_ty.is_int_type() && value.get_type().is_int_type() {
+                let target_ty = phi_ty.into_int_type();
+                let int_val = value.into_int_value();
+                // The arm already branched to the join; cast before it.
+                let branch = bb
+                    .get_terminator()
+                    .ok_or_else(|| CodegenError::new("expression arm has no branch"))?;
+                self.builder.position_before(&branch);
+                let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
+                    self.builder
+                        .build_int_truncate(int_val, target_ty, "phi.trunc")
+                        .map_err(|e| CodegenError::new(format!("{e}")))?
+                } else {
+                    self.builder
+                        .build_int_s_extend(int_val, target_ty, "phi.sext")
+                        .map_err(|e| CodegenError::new(format!("{e}")))?
+                };
+                *value = casted.as_basic_value_enum();
+            } else {
+                return Err(CodegenError::with_span(err_msg, *span));
+            }
+        }
+        Ok(phi_ty)
+    }
+
     /// Lowers `if` as an expression using a PHI merge.
     ///
     /// CFG shape:
@@ -3392,6 +3462,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         condition: &ast::Expression,
         then_branch: &ast::Block,
         else_branch: &ast::Block,
+        result: Option<&ast::Type>,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let function = self
@@ -3413,6 +3484,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(then_bb);
         let then_value = self.emit_block_value(then_branch)?;
+        let then_value = self.convert_arm(then_value, block_tail(then_branch), result)?;
         let then_end = self
             .builder
             .get_insert_block()
@@ -3427,6 +3499,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(else_bb);
         let else_value = self.emit_block_value(else_branch)?;
+        let else_value = self.convert_arm(else_value, block_tail(else_branch), result)?;
         let else_end = self
             .builder
             .get_insert_block()
@@ -3450,35 +3523,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(self.context.i8_type().get_undef().as_basic_value_enum());
         }
 
-        let phi_ty = incoming[0].0.get_type();
-        for (value, bb) in incoming.iter_mut().skip(1) {
-            if value.get_type() != phi_ty {
-                if phi_ty.is_int_type() && value.get_type().is_int_type() {
-                    let target_ty = phi_ty.into_int_type();
-                    let int_val = value.into_int_value();
-                    // The arm already branched to the join; cast before it.
-                    let branch = bb.get_terminator().ok_or_else(|| {
-                        CodegenError::new("if expression arm has no branch")
-                    })?;
-                    self.builder.position_before(&branch);
-                    let casted = if int_val.get_type().get_bit_width() > target_ty.get_bit_width() {
-                        self.builder
-                            .build_int_truncate(int_val, target_ty, "if.trunc")
-                            .map_err(|e| CodegenError::new(format!("{e}")))?
-                    } else {
-                        self.builder
-                            .build_int_s_extend(int_val, target_ty, "if.sext")
-                            .map_err(|e| CodegenError::new(format!("{e}")))?
-                    };
-                    *value = casted.as_basic_value_enum();
-                } else {
-                    return Err(CodegenError::with_span(
-                        "if expression branches produce different types",
-                        *span,
-                    ));
-                }
-            }
-        }
+        let phi_ty = self.coerce_phi_incoming(
+            &mut incoming,
+            span,
+            "if expression branches produce different types",
+        )?;
 
         self.builder.position_at_end(cont_bb);
         let phi = self
@@ -3504,6 +3553,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expression: &ast::Expression,
         arms: &[ast::MatchArm],
+        result: Option<&ast::Type>,
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let function = self
@@ -4037,6 +4087,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .is_some();
             if !arm_terminated {
                 self.clear_yielded_value_flags(&arm.body)?;
+                arm_value = self.convert_arm(arm_value, Some(&arm.body), result)?;
                 // Cast to first arm's type if needed (handles i32 vs i64 mismatch)
                 if let Some((first_value, _)) = incoming.first() {
                     let target_ty = first_value.get_type();
@@ -4098,15 +4149,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         }
 
-        let phi_ty = incoming[0].0.get_type();
-        for (value, _) in incoming.iter().skip(1) {
-            if value.get_type() != phi_ty {
-                return Err(CodegenError::with_span(
-                    "match expression arms produce different types",
-                    *span,
-                ));
-            }
-        }
+        let phi_ty = self.coerce_phi_incoming(
+            &mut incoming,
+            span,
+            "match expression arms produce different types",
+        )?;
 
         self.builder.position_at_end(end_bb);
         let phi = self
@@ -4641,5 +4688,13 @@ impl ConstEnv for LlvmIrGenerator<'_> {
         let value = value?;
         self.const_int_cache.insert(name.to_string(), value);
         Some(ConstOperand::typed(value, shape))
+    }
+}
+
+/// The expression whose value `block` yields.
+fn block_tail(block: &ast::Block) -> Option<&ast::Expression> {
+    match &block.statements.last()?.kind {
+        ast::StatementKind::Expression(expression) => Some(expression),
+        _ => None,
     }
 }

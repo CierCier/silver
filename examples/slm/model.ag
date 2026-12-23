@@ -1,0 +1,348 @@
+// model.ag: a pre-norm causal Transformer with hand-derived gradients.
+//
+// Tensors never leave the device during a step except for `probs`, which the
+// host reads to report the loss.
+
+import std.kernel;
+import std.math;
+import std.mem.vec;
+import ops;
+
+const f32 BETA1 = 0.9;
+const f32 BETA2 = 0.99;
+
+struct SlmConfig {
+    i64 vocab;
+    i64 seq_len;
+    i64 d_model;
+    i64 n_heads;
+    i64 d_ff;
+    i64 n_layers;
+}
+
+/// Next xorshift64 draw, uniform in [0, 1). `state` must be nonzero.
+f32 random_unit(u64* state) {
+    u64 x = *state;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *state = x;
+    // The top 24 bits fit an f32 mantissa exactly.
+    return (f32)(x >> 40) / 16777216.0;
+}
+
+// ---- Trainable parameters ----
+
+/// A weight matrix with its AdamW first and second moments.
+struct Param2D {
+    Tensor<f32, 2> w;
+    Tensor<f32, 2> m;
+    Tensor<f32, 2> v;
+}
+
+impl Param2D {
+    /// Weights drawn uniformly from [-scale, scale).
+    Param2D uniform(i64 rows, i64 cols, f32 scale, u64* rng) {
+        let w = Tensor<f32, 2>.zeros({ rows, cols });
+        for (i64 i = 0; i < w.len(); i += 1) {
+            w.flat_set(i, scale * (2.0 * random_unit(rng) - 1.0));
+        }
+        Param2D p = {
+            .w = move w,
+            .m = Tensor<f32, 2>.zeros({ rows, cols }),
+            .v = Tensor<f32, 2>.zeros({ rows, cols })
+        };
+        return move p;
+    }
+
+    void step(&mut self, &Device dev, &Tensor<f32, 2> grad, AdamParams adam) {
+        adamw_step_2d(dev, &mut self.w, &mut self.m, &mut self.v, grad, adam);
+    }
+}
+
+/// A gain vector with its AdamW first and second moments.
+struct Param1D {
+    Tensor<f32, 1> w;
+    Tensor<f32, 1> m;
+    Tensor<f32, 1> v;
+}
+
+impl Param1D {
+    Param1D ones(i64 n) {
+        Param1D p = {
+            .w = Tensor<f32, 1>.full({ n }, 1.0),
+            .m = Tensor<f32, 1>.zeros({ n }),
+            .v = Tensor<f32, 1>.zeros({ n })
+        };
+        return move p;
+    }
+
+    void step(&mut self, &Device dev, &Tensor<f32, 1> grad, AdamParams adam) {
+        adamw_step_1d(dev, &mut self.w, &mut self.m, &mut self.v, grad, adam);
+    }
+}
+
+// ---- Layers ----
+
+/// `a @ b`
+private Tensor<f32, 2> mul(&Device dev, &Tensor<f32, 2> a, &Tensor<f32, 2> b) {
+    let c = Tensor<f32, 2>.zeros({ a.dim(0), b.dim(1) });
+    matmul(dev, a, b, &mut c);
+    return move c;
+}
+
+/// `a @ b^T`
+private Tensor<f32, 2> mul_bt(&Device dev, &Tensor<f32, 2> a, &Tensor<f32, 2> b) {
+    let c = Tensor<f32, 2>.zeros({ a.dim(0), b.dim(0) });
+    matmul_bt(dev, a, b, &mut c);
+    return move c;
+}
+
+/// `a^T @ b`
+private Tensor<f32, 2> mul_at(&Device dev, &Tensor<f32, 2> a, &Tensor<f32, 2> b) {
+    let c = Tensor<f32, 2>.zeros({ a.dim(1), b.dim(1) });
+    matmul_at(dev, a, b, &mut c);
+    return move c;
+}
+
+/// Backward pass of `y = x @ p`: updates `p` and returns the gradient of `x`.
+private Tensor<f32, 2> linear_bwd(&Device dev, &Tensor<f32, 2> x, &mut Param2D p, &Tensor<f32, 2> dy, AdamParams adam) {
+    let dx = mul_bt(dev, dy, &p.w);
+    let dw = mul_at(dev, x, dy);
+    p.step(dev, &dw, adam);
+    return move dx;
+}
+
+/// Backward pass of `y = norm(x, p)`: updates `p` and returns the gradient of `x`.
+private Tensor<f32, 2> norm_bwd(&Device dev, &Tensor<f32, 2> x, &mut Param1D p, &Tensor<f32, 2> dy, AdamParams adam) {
+    let dx = rmsnorm_bwd_x(dev, x, &p.w, dy);
+    let dg = p.w.zeros_like();
+    rmsnorm_bwd_g(dev, x, dy, &mut dg);
+    p.step(dev, &dg, adam);
+    return move dx;
+}
+
+// ---- Transformer block ----
+
+/// Activations of one block that its backward pass reads.
+struct BlockTape {
+    Tensor<f32, 2> x;
+    Tensor<f32, 2> x_norm;
+    Tensor<f32, 2> q;
+    Tensor<f32, 2> k;
+    Tensor<f32, 2> v;
+    Tensor<f32, 2> attn;
+    Tensor<f32, 2> h;
+    Tensor<f32, 2> h_norm;
+    Tensor<f32, 2> up;
+    Tensor<f32, 2> act;
+}
+
+/// `h = x + attention(norm(x))`, then `y = h + mlp(norm(h))`.
+struct Block {
+    Param1D ln1;
+    Param2D wq;
+    Param2D wk;
+    Param2D wv;
+    Param2D wo;
+    Param1D ln2;
+    Param2D w1;
+    Param2D w2;
+}
+
+impl Block {
+    Block new(&SlmConfig cfg, f32 scale, u64* rng) {
+        i64 d = cfg.d_model;
+        // Residual outputs start smaller so depth does not inflate the stream.
+        f32 out_scale = scale / sqrtf((f32)(2 * cfg.n_layers));
+        Block b = {
+            .ln1 = Param1D.ones(d),
+            .wq = Param2D.uniform(d, d, scale, rng),
+            .wk = Param2D.uniform(d, d, scale, rng),
+            .wv = Param2D.uniform(d, d, scale, rng),
+            .wo = Param2D.uniform(d, d, out_scale, rng),
+            .ln2 = Param1D.ones(d),
+            .w1 = Param2D.uniform(d, cfg.d_ff, scale, rng),
+            .w2 = Param2D.uniform(cfg.d_ff, d, out_scale, rng)
+        };
+        return move b;
+    }
+
+    /// Returns the block output and pushes the activations onto `tape`.
+    Tensor<f32, 2> forward(&self, &Device dev, Tensor<f32, 2> x, i64 n_heads, &mut Vec<BlockTape> tape) {
+        let x_norm = rmsnorm_fwd(dev, &x, &self.ln1.w);
+        let q = mul(dev, &x_norm, &self.wq.w);
+        let k = mul(dev, &x_norm, &self.wk.w);
+        let v = mul(dev, &x_norm, &self.wv.w);
+        let attn = causal_attn_fwd(dev, &q, &k, &v, n_heads);
+        let attn_out = mul(dev, &attn, &self.wo.w);
+        let h = add(dev, &x, &attn_out);
+
+        let h_norm = rmsnorm_fwd(dev, &h, &self.ln2.w);
+        let up = mul(dev, &h_norm, &self.w1.w);
+        let act = relu_sq_fwd(dev, &up);
+        let mlp_out = mul(dev, &act, &self.w2.w);
+        let y = add(dev, &h, &mlp_out);
+
+        BlockTape t = {
+            .x = move x, .x_norm = move x_norm,
+            .q = move q, .k = move k, .v = move v, .attn = move attn,
+            .h = move h, .h_norm = move h_norm, .up = move up, .act = move act
+        };
+        tape.push(move t);
+        return move y;
+    }
+
+    /// Updates every parameter from `dy` and returns the gradient of the input.
+    Tensor<f32, 2> backward(&mut self, &Device dev, &BlockTape t, &Tensor<f32, 2> dy, i64 n_heads, AdamParams adam) {
+        let dact = linear_bwd(dev, &t.act, &mut self.w2, dy, adam);
+        let dup = relu_sq_bwd(dev, &t.up, &dact);
+        let dh_norm = linear_bwd(dev, &t.h_norm, &mut self.w1, &dup, adam);
+        let dh_mlp = norm_bwd(dev, &t.h, &mut self.ln2, &dh_norm, adam);
+        let dh = add(dev, dy, &dh_mlp);
+
+        let dattn = linear_bwd(dev, &t.attn, &mut self.wo, &dh, adam);
+        let dq = causal_attn_bwd_q(dev, &t.q, &t.k, &t.v, &dattn, n_heads);
+        let dk = t.k.zeros_like();
+        let dv = t.v.zeros_like();
+        causal_attn_bwd_kv(dev, &t.q, &t.k, &t.v, &dattn, &mut dk, &mut dv, n_heads);
+
+        // x_norm feeds q, k and v, so its gradient is the sum of all three.
+        let from_q = linear_bwd(dev, &t.x_norm, &mut self.wq, &dq, adam);
+        let from_k = linear_bwd(dev, &t.x_norm, &mut self.wk, &dk, adam);
+        let from_v = linear_bwd(dev, &t.x_norm, &mut self.wv, &dv, adam);
+        let from_qk = add(dev, &from_q, &from_k);
+        let dx_norm = add(dev, &from_qk, &from_v);
+        let dx_attn = norm_bwd(dev, &t.x, &mut self.ln1, &dx_norm, adam);
+        return add(dev, &dh, &dx_attn);
+    }
+
+    i64 param_count(&self) {
+        return self.ln1.w.len() + self.ln2.w.len()
+            + self.wq.w.len() + self.wk.w.len() + self.wv.w.len() + self.wo.w.len()
+            + self.w1.w.len() + self.w2.w.len();
+    }
+}
+
+// ---- Language model ----
+
+/// Everything a full forward pass produces.
+struct SlmTape {
+    Vec<BlockTape> blocks;
+    Tensor<f32, 2> x;
+    Tensor<f32, 2> x_norm;
+    Tensor<f32, 2> logits;
+}
+
+struct Slm {
+    SlmConfig cfg;
+    Param2D wte;
+    Param2D wpe;
+    Vec<Block> blocks;
+    Param1D ln_f;
+    Param2D lm_head;
+    i64 step;
+    f32 beta1_pow;
+    f32 beta2_pow;
+}
+
+impl Slm {
+    /// The same nonzero `seed` always builds the same weights.
+    Slm new(SlmConfig cfg, u64 seed) {
+        u64 rng = seed;
+        f32 scale = 1.5 / sqrtf((f32)cfg.d_model);
+        Vec<Block> blocks = Vec<Block>.with_capacity(cfg.n_layers);
+        for (i64 i = 0; i < cfg.n_layers; i += 1) {
+            blocks.push(Block.new(&cfg, scale, &rng));
+        }
+        Slm model = {
+            .cfg = cfg,
+            .wte = Param2D.uniform(cfg.vocab, cfg.d_model, scale, &rng),
+            .wpe = Param2D.uniform(cfg.seq_len, cfg.d_model, scale, &rng),
+            .blocks = move blocks,
+            .ln_f = Param1D.ones(cfg.d_model),
+            .lm_head = Param2D.uniform(cfg.d_model, cfg.vocab, scale, &rng),
+            .step = 0,
+            .beta1_pow = 1.0,
+            .beta2_pow = 1.0
+        };
+        return move model;
+    }
+
+    i64 param_count(&self) {
+        i64 n = self.wte.w.len() + self.wpe.w.len() + self.ln_f.w.len() + self.lm_head.w.len();
+        for (i64 i = 0; i < self.blocks.len(); i += 1) {
+            n += self.blocks.get_ref(i).param_count();
+        }
+        return n;
+    }
+
+    private SlmTape forward(&self, &Device dev, &Tensor<i64, 1> tokens) {
+        let x = Tensor<f32, 2>.zeros({ tokens.len(), self.cfg.d_model });
+        embed_fwd(dev, tokens, &self.wte.w, &self.wpe.w, &mut x);
+        Vec<BlockTape> tape = Vec<BlockTape>.with_capacity(self.blocks.len());
+        for (i64 i = 0; i < self.blocks.len(); i += 1) {
+            x = self.blocks.get_ref(i).forward(dev, move x, self.cfg.n_heads, &mut tape);
+        }
+        let x_norm = rmsnorm_fwd(dev, &x, &self.ln_f.w);
+        let logits = mul(dev, &x_norm, &self.lm_head.w);
+        SlmTape out = {
+            .blocks = move tape, .x = move x, .x_norm = move x_norm, .logits = move logits
+        };
+        return move out;
+    }
+
+    /// Next-token logits `[tokens, vocab]`, for at most `seq_len` tokens.
+    Tensor<f32, 2> forward_logits(&self, &Device dev, &Tensor<i64, 1> tokens) {
+        SlmTape tape = self.forward(dev, tokens);
+        return move tape.logits;
+    }
+
+    /// Bias-corrected AdamW settings for the next update.
+    private AdamParams next_adam(&mut self, f32 lr) {
+        self.step += 1;
+        self.beta1_pow *= BETA1;
+        self.beta2_pow *= BETA2;
+        AdamParams adam = {
+            .lr = lr, .beta1 = BETA1, .beta2 = BETA2, .eps = 0.00000001, .weight_decay = 0.01,
+            .bc1 = 1.0 / (1.0 - self.beta1_pow), .bc2 = 1.0 / (1.0 - self.beta2_pow)
+        };
+        return adam;
+    }
+
+    /// One AdamW update on a window of exactly `seq_len` tokens. Returns the
+    /// mean cross-entropy measured before the update.
+    f32 train_step(&mut self, &Device dev, &Tensor<i64, 1> tokens, &Tensor<i64, 1> targets, f32 lr) {
+        SlmTape tape = self.forward(dev, tokens);
+        let probs = softmax_rows(dev, &tape.logits);
+        let dlogits = ce_grad(dev, &tape.logits, &probs, targets, 1.0 / (f32)tokens.len());
+
+        AdamParams adam = self.next_adam(lr);
+        let dx_norm = linear_bwd(dev, &tape.x_norm, &mut self.lm_head, &dlogits, adam);
+        let dx = norm_bwd(dev, &tape.x, &mut self.ln_f, &dx_norm, adam);
+        for (i64 i = self.blocks.len() - 1; i >= 0; i -= 1) {
+            dx = self.blocks.get_mut(i).backward(dev, tape.blocks.get_ref(i), &dx, self.cfg.n_heads, adam);
+        }
+
+        // Row t of dx is the gradient of both wpe[t] and wte[tokens[t]]. As the
+        // token lookup is `one_hot @ wte`, its gradient is `one_hot^T @ dx`.
+        let one_hot = Tensor<f32, 2>.zeros({ tokens.len(), self.cfg.vocab });
+        for (i64 t = 0; t < tokens.len(); t += 1) {
+            one_hot[{ t, tokens[{ t }] }] = 1.0;
+        }
+        let dwte = mul_at(dev, &one_hot, &dx);
+        self.wte.step(dev, &dwte, adam);
+        self.wpe.step(dev, &dx, adam);
+
+        return cross_entropy(&probs, targets);
+    }
+}
+
+/// Mean negative log-likelihood of `targets` under each row of `probs`.
+private f32 cross_entropy(&Tensor<f32, 2> probs, &Tensor<i64, 1> targets) {
+    f32 total = 0.0;
+    for (i64 t = 0; t < targets.len(); t += 1) {
+        total -= logf(fmaxf(probs[{ t, targets[{ t }] }], 0.0000001));
+    }
+    return total / (f32)targets.len();
+}

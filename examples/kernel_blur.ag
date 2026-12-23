@@ -1,0 +1,39 @@
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+
+#[kernel]
+f32 box_blur(Kernel<2> k, Input<f32, 2> src) {
+    f32 sum = 0.0;
+    f32 count = 0.0;
+    for (i64 dr = -1; dr <= 1; dr += 1) {
+        for (i64 dc = -1; dc <= 1; dc += 1) {
+            i64[2] pos = { k.row() + dr, k.col() + dc };
+            if (src.contains(pos)) {
+                sum += src[pos];
+                count += 1.0;
+            }
+        }
+    }
+    return sum / count;
+}
+
+i32 main() {
+    let dev = CudaDevice.auto();
+    @println("Device: {}", dev.kind());
+
+    let image = Tensor<f32, 2>.full({ 16, 16 }, 1.0);
+    image[{ 8, 8 }] = 10.0;
+
+    let blurred = box_blur(&dev, &image);
+
+    // Center 3x3 average: (8 * 1.0 + 10.0) / 9.0 = 2.0; corner stays 1.0.
+    f32 center = blurred[{ 8, 8 }];
+    f32 corner = blurred[{ 0, 0 }];
+    @println("center={} corner={} (uploads={} downloads={})", center, corner, blurred.uploads(), blurred.downloads());
+    if (!(fabsf(center - 2.0) < 0.0001) || !(fabsf(corner - 1.0) < 0.0001)) {
+        return 1;
+    }
+    return 0;
+}

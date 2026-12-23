@@ -11,7 +11,7 @@ pub(super) fn owner(t: &Type) -> String {
 }
 
 /// Whether `t` names a type parameter that stage0 has not bound yet.
-fn names_open(t: &Type, env: &Env) -> bool {
+pub(super) fn names_open(t: &Type, env: &Env) -> bool {
     match t.kind.as_ref() {
         // A local of the same name shadows the outer parameter, as in `T[N]`.
         K::Named(n) if n.path.len() == 1 && n.generics.is_none() => {
@@ -35,7 +35,7 @@ fn names_open(t: &Type, env: &Env) -> bool {
     }
 }
 
-fn parameter(p: &G) -> &str {
+pub(super) fn parameter(p: &G) -> &str {
     match p {
         G::Type(t) => &t.name.name,
         G::Const { name, .. } => &name.name,
@@ -334,9 +334,19 @@ impl Engine {
                 t.span = s;
                 return Ok(());
             }
+            if env.open.contains(name) {
+                return Ok(());
+            }
             if env.constants.contains(name) {
                 return fail(s, msg::TYPE);
             }
+        }
+        // An import names an instance by its symbol alone.
+        if let Some(instance) = bare(t).and_then(|name| self.instances.get(name))
+            && self.application_pattern(instance)
+        {
+            *t = instance.clone();
+            t.span = s;
         }
         let dependent = self.application_pattern(t);
         match t.kind.as_mut() {
@@ -373,7 +383,7 @@ impl Engine {
                 } else {
                     let args = actual.iter().map(Arg::key).collect::<Vec<_>>();
                     let instance = format!(
-                        "{name}__const_{}",
+                        "{name}{INSTANCE_MARK}{}",
                         crate::mangling::signature_hash(&format!("{args:?}"))
                     );
                     *t = named(&instance, s);
@@ -391,13 +401,12 @@ impl Engine {
                         }
                     } else {
                         self.added.push(Added::Application(instance.clone()));
-                        self.applications.insert(
-                            instance.clone(),
-                            Application {
-                                name: name.clone(),
-                                args: actual,
-                            },
-                        );
+                        let application = Application {
+                            name: name.clone(),
+                            args: actual,
+                        };
+                        name_instance(&instance, application.spelling());
+                        self.applications.insert(instance.clone(), application);
                         let mut item = self.data[&name].clone();
                         let generics = match &mut item.kind {
                             ItemKind::Struct(d) => {
@@ -685,7 +694,7 @@ impl Engine {
         f: &mut FunctionItem,
         count: usize,
         explicit: &[Type],
-        actual: &[(Option<Type>, Span)],
+        actual: &[Actual],
         caller: &Env,
         mut env: Env,
         s: Span,
@@ -701,17 +710,21 @@ impl Engine {
             let v = self.argument(x, p, caller, &env)?;
             self.bind(&mut env, p, v, x.span)?;
         }
-        for (a, (value, span)) in f.parameters.iter().zip(actual) {
-            if let Some(t) = value {
-                if let Some(name) = bare(&a.param_type)
-                    && !explicit.is_empty()
-                    && env.types.contains_key(name)
-                    && matches!(*t.kind, K::Primitive(_))
+        for literals in [false, true] {
+            for (a, x) in f.parameters.iter().zip(actual) {
+                if let Some(t) = &x.ty
+                    && x.literal == literals
                 {
-                    // The ordinary checker applies contextual literal conversion.
-                    continue;
+                    if let Some(name) = bare(&a.param_type)
+                        && (literals || !explicit.is_empty())
+                        && env.types.contains_key(name)
+                        && matches!(*t.kind, K::Primitive(_))
+                    {
+                        // The ordinary checker applies contextual literal conversion.
+                        continue;
+                    }
+                    self.infer(&a.param_type, t, &ps, &mut env, x.span)?
                 }
-                self.infer(&a.param_type, t, &ps, &mut env, *span)?
             }
         }
         let mut keys = vec![];
@@ -719,9 +732,9 @@ impl Engine {
             let arg = binding(&env, p).ok_or_else(|| error(s, msg::unknown(&f.name.name)))?;
             keys.push(arg.key());
         }
-        for (a, (value, span)) in f.parameters.iter_mut().zip(actual) {
+        for (a, x) in f.parameters.iter_mut().zip(actual) {
             self.resolve(&mut a.param_type, &env)?;
-            if let Some(t) = value {
+            if let Some(t) = &x.ty {
                 let want = key(&a.param_type);
                 let got = key(t);
                 if want != got
@@ -730,7 +743,7 @@ impl Engine {
                         (K::Primitive(_), K::Primitive(_))
                     )
                 {
-                    return fail(*span, msg::mismatch(&f.name.name, &want, &got));
+                    return fail(x.span, msg::mismatch(&f.name.name, &want, &got));
                 }
             }
         }
@@ -740,11 +753,86 @@ impl Engine {
         Ok((env, keys))
     }
 
+    /// `declared`, the type of an ordinary function or field, spelled like the
+    /// type of any other expression: `Tensor<f32, 1>` as its specialized
+    /// struct. One that names a type parameter stays as declared.
+    pub(super) fn settled(&mut self, declared: Type, env: &Env) -> Type {
+        let mut output = self.unalias(&declared);
+        let mark = self.mark();
+        if self.resolve(&mut output, env).is_err() {
+            self.rollback(mark);
+            return declared;
+        }
+        output
+    }
+
+    /// The type that every overload of ordinary function `name` returns.
+    fn ordinary_return(&mut self, name: &str, env: &Env) -> Option<Type> {
+        let mut common: Option<Type> = None;
+        for declared in self.returns.get(name)?.clone() {
+            let settled = self.settled(declared?, env);
+            if common.as_ref().is_some_and(|t| key(t) != key(&settled)) {
+                return None;
+            }
+            common = Some(settled);
+        }
+        common
+    }
+
+    /// Return type of method `name`, which has no const parameters of its own.
+    fn declared_return(&mut self, receiver: &Type, name: &str) -> Option<Type> {
+        let owner_name = owner(receiver);
+        let Some(application) = self.applications.get(&owner_name) else {
+            let mut env = Env::default();
+            env.types.insert("Self".into(), receiver.clone());
+            return self.ordinary_return(&format!("{owner_name}::{name}"), &env);
+        };
+        let base = application.name.clone();
+        let mut found = None;
+        for item in &self.implementations {
+            let ItemKind::Impl(d) = &item.kind else {
+                continue;
+            };
+            if d.trait_ref.is_some() || owner(&d.self_type) != base {
+                continue;
+            }
+            for member in &d.items {
+                let ImplItemKind::Function(f) = member else {
+                    continue;
+                };
+                if f.name.name != name {
+                    continue;
+                }
+                let mut scope = Env::default();
+                let ps = params(&d.generics);
+                if self
+                    .infer(&d.self_type, receiver, &ps, &mut scope, receiver.span)
+                    .is_err()
+                {
+                    continue;
+                }
+                // Overloads may return different types, so leave them open.
+                if found.is_some() || f.generics.is_some() {
+                    return None;
+                }
+                found = Some((f.return_type.clone()?, scope));
+            }
+        }
+        let (mut output, mut scope) = found?;
+        scope.types.insert("Self".into(), receiver.clone());
+        let mark = self.mark();
+        if self.resolve(&mut output, &scope).is_err() {
+            self.rollback(mark);
+            return None;
+        }
+        Some(output)
+    }
+
     pub(super) fn method(
         &mut self,
         t: &Type,
         name: &mut Identifier,
-        actual: &[(Option<Type>, Span)],
+        actual: &[Actual],
         env: &Env,
     ) -> Result<Option<Type>> {
         let receiver = if let K::Reference(r) = t.kind.as_ref() {
@@ -758,7 +846,7 @@ impl Engine {
             .map(|app| app.name.clone())
             .unwrap_or_else(|| owner(receiver));
         let Some(cases) = self.methods.get(&(base, name.name.clone())).cloned() else {
-            return Ok(None);
+            return Ok(self.declared_return(receiver, &name.name));
         };
         let mut selected = None;
         let mut last = None;
@@ -794,7 +882,11 @@ impl Engine {
                         t.span,
                     );
                 }
-                args.push((Some(ty), t.span));
+                args.push(Actual {
+                    ty: Some(ty),
+                    span: t.span,
+                    literal: false,
+                });
             }
             args.extend_from_slice(actual);
             // The receiver binds the impl's parameters, also for a static call.
@@ -828,7 +920,7 @@ impl Engine {
                         .map(|a| key(&a.param_type))
                         .collect::<Vec<_>>();
                     let symbol = format!(
-                        "{}__const_{}",
+                        "{}{INSTANCE_MARK}{}",
                         name.name,
                         crate::mangling::signature_hash(&format!(
                             "{}:{keys:?}:{signature:?}",
@@ -857,6 +949,7 @@ impl Engine {
             // No impl of this receiver declares the method.
             return last.map_or(Ok(None), Err);
         };
+        name_instance(&symbol, name.name.clone());
         name.name = symbol.clone();
         if self.emit(symbol) {
             self.generation += 1;
@@ -869,7 +962,7 @@ impl Engine {
     pub(super) fn call(
         &mut self,
         func: &mut Expression,
-        actual: &[(Option<Type>, Span)],
+        actual: &[Actual],
         env: &Env,
     ) -> Result<Option<Type>> {
         let (name, explicit) = match func.kind.as_ref() {
@@ -889,7 +982,7 @@ impl Engine {
             if let E::TypeName(t) = func.kind.as_mut() {
                 self.resolve(t, env)?
             }
-            return Ok(self.returns.get(&name).cloned().flatten());
+            return Ok(self.ordinary_return(&name, &Env::default()));
         };
         let candidates = cases
             .iter()
@@ -938,6 +1031,7 @@ impl Engine {
             ret.as_deref(),
             f.is_variadic,
         );
+        name_instance(&symbol, name);
         f.name.name = symbol.clone();
         self.require_bounds(&f.generics, &scope, func.span);
         f.generics = None;

@@ -2159,6 +2159,14 @@ pub fn run(cli: Cli) {
                         .retain(|item| !crate::attributes::is_test_function(&item.attributes));
                 }
 
+                if let Err(error) = semantic::kernels::lower(&mut ast) {
+                    eprintln!(
+                        "{}",
+                        diagnostics::render(error.span, &error.message, diagnostics::Severity::Error)
+                    );
+                    std::process::exit(2);
+                }
+
                 let pointer_size = if crate::codegen::abi::target_is_wasm(plan.target.as_deref()) { 4 } else { 8 };
                 let const_generics = semantic::const_generics::lower(
                     &mut ast, &imported_modules, pointer_size, input_file, &cfg_set,
@@ -2542,7 +2550,7 @@ pub fn run(cli: Cli) {
                         transitive_module_deps,
                         native_libs.clone(),
                     );
-                    artifact.const_templates = const_generics.templates;
+                    artifact.const_templates = const_generics.published.sources(&artifact.exports);
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {

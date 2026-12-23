@@ -41,6 +41,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The declared index type of `object_ty`'s `__index_set`.
+    fn index_set_parameter(&self, object_ty: &ast::Type) -> Option<ast::Type> {
+        Self::owner_name_candidates_from_type(object_ty)
+            .iter()
+            .flat_map(|owner| self.overloaded_method_candidates(owner, "__index_set"))
+            .find_map(|symbol| self.signature_for_name(&symbol)?.params.get(1).cloned())
+    }
+
     fn emit_index_compound_assignment(
         &mut self,
         object: &ast::Expression,
@@ -80,10 +88,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 self.set_all_field_flags(&object_alias)?;
             }
-            let index_ty = self
-                .resolve_argument_type(index)
-                .ok_or_else(|| CodegenError::with_span("unknown index type", index.span))?;
-            let index_value = self.emit_expression_value(index)?;
+            // `t[{ i, j }] += v`: a brace index takes its type from `__index_set`.
+            let index_ty = match index.kind.as_ref() {
+                ast::ExpressionKind::Initializer { .. } => self.index_set_parameter(object_ty),
+                _ => self.resolve_argument_type(index),
+            }
+            .ok_or_else(|| CodegenError::with_span("unknown index type", index.span))?;
+            let index_value = self.emit_value_with_target(index, Some(&index_ty))?;
             let index_ptr =
                 self.create_entry_alloca(function, "compound.index", index_value.get_type())?;
             self.builder
@@ -102,7 +113,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let value_ty = self.resolve_argument_type(&target).ok_or_else(|| {
                 CodegenError::with_span("unknown indexed value type", target.span)
             })?;
-            let value = self.emit_binary_expression(&target, operator, right, whole_expr)?;
+            let mut value = self.emit_binary_expression(&target, operator, right, whole_expr)?;
+            // `f32_element += 0.5` computes an f64, which the element narrows.
+            let element_ty = self.lower_basic_type(&value_ty)?;
+            if element_ty.is_float_type() || element_ty.is_int_type() {
+                value = self.cast_value_to_basic_type(value, element_ty, &whole_expr.span)?;
+            }
             let value_ptr =
                 self.create_entry_alloca(function, "compound.value", value.get_type())?;
             self.store_value(value_ptr, value)
@@ -474,7 +490,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 {
                     self.emit_typed_initializer_value(items, &target_ty, &right.span)?
                 } else {
-                    let rhs = self.emit_expression_value(right)?;
+                    let rhs = self.emit_value_with_target(right, Some(&target_ty))?;
                     self.cast_expr_to_ast_type(rhs, Some(right), &target_ty, &right.span)?
                 };
                 self.transfer_owner_value(right)?;

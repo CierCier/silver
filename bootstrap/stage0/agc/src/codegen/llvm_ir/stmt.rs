@@ -81,15 +81,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Record source info for the runtime backtrace table. The lexer's
         // source registry holds every file's path; spans carry the line.
         let src_line = fn_span.start_line.max(1);
-        let src_file = crate::lexer::source_file(fn_span.file)
+        let (src_file, trap_source) = crate::lexer::source_file(fn_span.file)
             .map(|sf| {
-                std::path::Path::new(&sf.path)
+                let path = std::path::Path::new(&sf.path);
+                let basename = path
                     .file_name()
                     .and_then(|n| n.to_str())
                     .unwrap_or("unknown.ag")
-                    .to_string()
+                    .to_string();
+                let trap_source = super::nvptx::DEVICE_TRAPS
+                    .iter()
+                    .map(|trap| trap.source)
+                    .find(|source| path.ends_with(source));
+                (basename, trap_source)
             })
-            .unwrap_or_else(|| "unknown.ag".to_string());
+            .unwrap_or_else(|| ("unknown.ag".to_string(), None));
 
         let nested_emission = self.debug_nested;
         let ret_di = if nested_emission {
@@ -156,7 +162,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let param_sizes = param_types.iter().map(|ty| target_data.get_abi_size(ty)).collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
-            FnSourceInfo { file: src_file, line: src_line, param_sizes },
+            FnSourceInfo {
+                file: src_file,
+                trap_source,
+                line: src_line,
+                param_sizes,
+            },
         );
         let returns_in_memory = self
             .lower_result_type(return_type)?
@@ -1001,7 +1012,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         };
                         self.emit_typed_initializer_value(items, annotation, &init_expr.span)?
                     } else {
-                        self.emit_expression_value(init_expr)?
+                        self.emit_value_with_target(init_expr, let_stmt.type_annotation.as_ref())?
                     };
 
                     let storage_ty = if let Some(annotation) = &let_stmt.type_annotation {

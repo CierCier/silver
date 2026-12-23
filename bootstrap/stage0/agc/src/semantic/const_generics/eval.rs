@@ -58,6 +58,16 @@ impl Value {
         };
         format!("{}={payload}", key(&self.ty))
     }
+    /// The value as a source program writes it, where it has a literal.
+    pub fn spelling(&self) -> String {
+        match &self.data {
+            Data::Scalar(L::Integer(n)) => n.to_string(),
+            Data::Scalar(L::Bool(v)) => v.to_string(),
+            Data::Scalar(L::Char(c)) => format!("{c:?}"),
+            Data::Scalar(L::Float(n)) => format!("{n:?}"),
+            _ => self.key(),
+        }
+    }
     pub fn expr(&self, span: Span) -> Expression {
         let kind = match &self.data {
             Data::Symbol(name) => {
@@ -355,7 +365,7 @@ impl Engine {
 
     /// `t` with type aliases expanded, so `Num` and its target `i64` compare
     /// equal.
-    fn unalias(&self, t: &Type) -> Type {
+    pub(super) fn unalias(&self, t: &Type) -> Type {
         let mut t = t.clone();
         TypeChecker::resolve_type_aliases_in_type(&mut t, &self.aliases);
         t
@@ -401,7 +411,10 @@ impl Engine {
                             K::Function(f) => Some(*f.return_type.clone()),
                             _ => None,
                         },
-                        None => self.returns.get(&id.name).cloned().flatten(),
+                        None => match self.returns.get(&id.name)?.as_slice() {
+                            [only] => only.clone(),
+                            _ => None,
+                        },
                     }
                 }
                 _ => None,

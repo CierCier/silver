@@ -407,6 +407,24 @@ i32 main() {
 }
 
 #[test]
+fn generic_pointer_return_keeps_the_pointee_escaped() {
+    let project = Project::new("generic-pointer-escape");
+    project.write("main.ag", r#"
+T* relay<T>(T* p) { return p; }
+i64 extent<const i64 N>() { return N; }
+i32 main() {
+    i64 n = 0;
+    i64* p = relay<i64>(&mut n);
+    n = 3;
+    *p = 4;
+    return (i32)extent<n>();
+}
+"#);
+    let build = project.cached(&[]);
+    assert!(!build.success && build.stderr.contains("value is unknown at this use"), "{}", build.stderr);
+}
+
+#[test]
 fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let project = Project::new("const-impl-bounds");
     let program = |main: &str| {
@@ -841,6 +859,80 @@ fn imported_trait_bounds_resolve_from_the_module_artifact() {
         "{}",
         build.stderr
     );
+}
+
+#[test]
+fn imported_const_generic_values_specialize_from_the_module_artifact() {
+    // `left` and `right` each compile their own copy of `Buf<i64, 3>`, and
+    // `main` never spells the type: it only has their signatures and fields.
+    let project = Project::new("const-values");
+    project.write(
+        "base.ag",
+        "import std.mem.alloc;\n\
+         struct Buf<T, const i64 N> { T* data; }\n\
+         impl<T{Copy}, const i64 N> Buf<T, N> {\n    \
+         Buf<T, N> filled(T v) {\n        \
+         Buf<T, N> b;\n        b.data = alloc_n<T>(N);\n        \
+         for (i64 i = 0; i < N; i += 1) { b.data[i] = v; }\n        return b;\n    }\n    \
+         T last(&self) { return self.data[N - 1]; }\n    \
+         T last(&self, T extra) { return self.data[N - 1] + extra; }\n}\n\
+         impl<T{Copy}, const i64 N> Drop for Buf<T, N> {\n    \
+         void drop(*self) { @println(\"drop {}\", self.data[0]); free((void*)self.data); }\n}\n",
+    );
+    project.write(
+        "left.ag",
+        "import base;\n\
+         struct Net { Buf<i64, 3> weights; }\n\
+         impl Net { Buf<i64, 3> forward(&self, i64 x) {\n    \
+         return Buf<i64, 3>.filled(self.weights.last() * x);\n} }\n\
+         Net net() { Net n; n.weights = Buf<i64, 3>.filled(2); return n; }\n",
+    );
+    project.write(
+        "right.ag",
+        "import base;\n\
+         Buf<i64, 3> nines() { return Buf<i64, 3>.filled(9); }\n\
+         i64 last_of(&Buf<i64, 3> b) { return b.last(); }\n",
+    );
+    let library = "import base;\nimport left;\nimport right;\n\
+                   i64 size<T, const i64 N>(&Buf<T, N> _b) { return N; }\n";
+    let program = format!(
+        "{library}i32 main() {{\n    \
+         let n = net();\n    let out = n.forward(5);\n    let r = nines();\n    \
+         @println(\"{{}} {{}} {{}}\", size(&n.weights), size(&out), size(&r));\n    \
+         @println(\"{{}} {{}} {{}}\", n.weights.last(), out.last(1), last_of(&r));\n    \
+         return 0;\n}}\n"
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        project.write("main.ag", &program);
+        let run = Command::new(&project.compiler)
+            .current_dir(&project.root)
+            .args(["run", "main.ag", "--no-progress"])
+            .args(cache)
+            .arg("-I")
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&run.stderr));
+        assert_eq!(
+            stdout.lines().collect::<Vec<_>>(),
+            ["3 3 3", "2 11 9", "drop 9", "drop 10", "drop 2"],
+            "{cache:?}: {}",
+            String::from_utf8_lossy(&run.stderr)
+        );
+
+        project.write(
+            "main.ag",
+            &format!("{library}i32 main() {{ i32 n = nines(); return n; }}\n"),
+        );
+        let rejected = project.compile(&project.compiler, cache, &[]);
+        assert!(!rejected.success);
+        assert!(
+            rejected.stderr.contains("found Buf<i64, 3>"),
+            "{cache:?}: {}",
+            rejected.stderr
+        );
+    }
 }
 
 #[test]

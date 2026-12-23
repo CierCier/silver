@@ -1,0 +1,348 @@
+import std.kernel;
+import std.math;
+
+struct AdamParams {
+    f32 lr;
+    f32 beta1;
+    f32 beta2;
+    f32 eps;
+    f32 weight_decay;
+    f32 bc1;
+    f32 bc2;
+}
+
+// Max subtraction keeps x nonpositive. Eight squarings give (1 + x/256)^256.
+private f32 device_expf(f32 x) {
+    f32 clamped = fmaxf(x, -20.0);
+    f32 y = 1.0 + clamped * 0.00390625;
+    y = y * y; y = y * y; y = y * y; y = y * y;
+    y = y * y; y = y * y; y = y * y; y = y * y;
+    return y;
+}
+
+private f32 exp_slope(f32 x, f32 weight) {
+    return x <= -20.0 ? 0.0 : weight / (1.0 + x * 0.00390625);
+}
+
+#[kernel]
+void matmul(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
+
+#[kernel]
+void matmul_bt(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(1); j += 1) {
+        sum += a[{ k.row(), j }] * b[{ k.col(), j }];
+    }
+    c[k] = sum;
+}
+
+#[kernel]
+void matmul_at(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b, Output<f32, 2> c) {
+    f32 sum = 0.0;
+    for (i64 j = 0; j < a.dim(0); j += 1) {
+        sum += a[{ j, k.row() }] * b[{ j, k.col() }];
+    }
+    c[k] = sum;
+}
+
+#[kernel]
+f32 add(Kernel<2> k, Input<f32, 2> a, Input<f32, 2> b) {
+    return a[k] + b[k];
+}
+
+private f32 inv_rms(f32 squares, i64 width) {
+    return 1.0 / sqrtf(squares / (f32)width + 0.00001);
+}
+
+#[kernel]
+f32 rmsnorm_fwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g) {
+    f32 squares = 0.0;
+    for (i64 j = 0; j < x.dim(1); j += 1) {
+        f32 z = x[{ k.row(), j }];
+        squares += z * z;
+    }
+    return x[k] * inv_rms(squares, x.dim(1)) * g[{ k.col() }];
+}
+
+#[kernel]
+f32 rmsnorm_bwd_x(Kernel<2> k, Input<f32, 2> x, Input<f32, 1> g, Input<f32, 2> dy) {
+    f32 squares = 0.0;
+    f32 dot = 0.0;
+    for (i64 j = 0; j < x.dim(1); j += 1) {
+        f32 z = x[{ k.row(), j }];
+        squares += z * z;
+        dot += z * dy[{ k.row(), j }] * g[{ j }];
+    }
+    f32 inv = inv_rms(squares, x.dim(1));
+    return inv * (dy[k] * g[{ k.col() }] - x[k] * inv * inv * dot / (f32)x.dim(1));
+}
+
+#[kernel]
+void rmsnorm_bwd_g(Kernel<1> k, Input<f32, 2> x, Input<f32, 2> dy, Output<f32, 1> dg) {
+    f32 sum = 0.0;
+    for (i64 r = 0; r < x.dim(0); r += 1) {
+        f32 squares = 0.0;
+        for (i64 j = 0; j < x.dim(1); j += 1) {
+            f32 z = x[{ r, j }];
+            squares += z * z;
+        }
+        sum += dy[{ r, k.index() }] * x[{ r, k.index() }] * inv_rms(squares, x.dim(1));
+    }
+    dg[k] = sum;
+}
+
+#[kernel]
+f32 causal_attn_fwd(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
+                    Input<f32, 2> v, i64 n_heads) {
+    i64 width = q.dim(1) / n_heads;
+    i64 start = k.col() / width * width;
+    f32 scale = 1.0 / sqrtf((f32)width);
+    i64 t = k.row();
+    f32 peak = 0.0;
+    for (i64 j = 0; j <= t; j += 1) {
+        f32 score = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            score += q[{ t, d }] * kk[{ j, d }];
+        }
+        score *= scale;
+        if (j == 0 || score > peak) {
+            peak = score;
+        }
+    }
+
+    f32 total = 0.0;
+    f32 weighted = 0.0;
+    for (i64 j = 0; j <= t; j += 1) {
+        f32 score = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            score += q[{ t, d }] * kk[{ j, d }];
+        }
+        score *= scale;
+        f32 weight = device_expf(score - peak);
+        total += weight;
+        weighted += weight * v[{ j, k.col() }];
+    }
+    return weighted / total;
+}
+
+#[kernel]
+f32 causal_attn_bwd_q(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
+                      Input<f32, 2> v, Input<f32, 2> dout, i64 n_heads) {
+    i64 width = q.dim(1) / n_heads;
+    i64 start = k.col() / width * width;
+    f32 scale = 1.0 / sqrtf((f32)width);
+    i64 t = k.row();
+    f32 grad = 0.0;
+    f32 peak = 0.0;
+    i64 best = 0;
+    for (i64 j = 0; j <= t; j += 1) {
+        f32 score = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            score += q[{ t, d }] * kk[{ j, d }];
+        }
+        score *= scale;
+        if (j == 0 || score > peak) {
+            peak = score;
+            best = j;
+        }
+    }
+
+    f32 total = 0.0;
+    f32 weighted = 0.0;
+    for (i64 j = 0; j <= t; j += 1) {
+        f32 score = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            score += q[{ t, d }] * kk[{ j, d }];
+        }
+        score *= scale;
+        f32 weight = device_expf(score - peak);
+        total += weight;
+        f32 dp = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            dp += dout[{ t, d }] * v[{ j, d }];
+        }
+        weighted += weight * dp;
+    }
+    f32 mean = weighted / total;
+
+    // Differentiate score[j] - peak. The approximate exponential's
+    // derivatives need not sum to zero after normalization.
+    f32 dpeak = 0.0;
+    for (i64 j = 0; j <= t; j += 1) {
+        f32 score = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            score += q[{ t, d }] * kk[{ j, d }];
+        }
+        score *= scale;
+        f32 dp = 0.0;
+        for (i64 d = start; d < start + width; d += 1) {
+            dp += dout[{ t, d }] * v[{ j, d }];
+        }
+        f32 delta = score - peak;
+        f32 weight = device_expf(delta);
+        f32 ds = exp_slope(delta, weight) * (dp - mean) / total;
+        dpeak -= ds;
+        grad += ds * kk[{ j, k.col() }];
+    }
+    grad += dpeak * kk[{ best, k.col() }];
+    return grad * scale;
+}
+
+#[kernel]
+void causal_attn_bwd_kv(Kernel<2> k, Input<f32, 2> q, Input<f32, 2> kk,
+                       Input<f32, 2> v, Input<f32, 2> dout,
+                       Output<f32, 2> dk, Output<f32, 2> dv, i64 n_heads) {
+    i64 width = q.dim(1) / n_heads;
+    i64 start = k.col() / width * width;
+    f32 scale = 1.0 / sqrtf((f32)width);
+    f32 key_grad = 0.0;
+    f32 value_grad = 0.0;
+    // Gather from every query that can see this key.
+    for (i64 t = k.row(); t < q.dim(0); t += 1) {
+        f32 peak = 0.0;
+        i64 best = 0;
+        for (i64 j = 0; j <= t; j += 1) {
+            f32 score = 0.0;
+            for (i64 d = start; d < start + width; d += 1) {
+                score += q[{ t, d }] * kk[{ j, d }];
+            }
+            score *= scale;
+            if (j == 0 || score > peak) {
+                peak = score;
+                best = j;
+            }
+        }
+
+        f32 total = 0.0;
+        f32 weighted = 0.0;
+        for (i64 j = 0; j <= t; j += 1) {
+            f32 score = 0.0;
+            for (i64 d = start; d < start + width; d += 1) {
+                score += q[{ t, d }] * kk[{ j, d }];
+            }
+            score *= scale;
+            f32 weight = device_expf(score - peak);
+            total += weight;
+            f32 dp = 0.0;
+            for (i64 d = start; d < start + width; d += 1) {
+                dp += dout[{ t, d }] * v[{ j, d }];
+            }
+            weighted += weight * dp;
+        }
+        f32 mean = weighted / total;
+
+        // Differentiate score[j] - peak. The approximate exponential's
+        // derivatives need not sum to zero after normalization.
+        f32 dpeak = 0.0;
+        for (i64 j = 0; j <= t; j += 1) {
+            f32 score = 0.0;
+            for (i64 d = start; d < start + width; d += 1) {
+                score += q[{ t, d }] * kk[{ j, d }];
+            }
+            score *= scale;
+            f32 dp = 0.0;
+            for (i64 d = start; d < start + width; d += 1) {
+                dp += dout[{ t, d }] * v[{ j, d }];
+            }
+            f32 delta = score - peak;
+            f32 weight = device_expf(delta);
+            f32 ds = exp_slope(delta, weight) * (dp - mean) / total;
+            dpeak -= ds;
+            if (j == k.row()) {
+                key_grad += ds * q[{ t, k.col() }];
+                value_grad += weight / total * dout[{ t, k.col() }];
+            }
+        }
+        if (best == k.row()) {
+            key_grad += dpeak * q[{ t, k.col() }];
+        }
+    }
+    dk[k] = key_grad * scale;
+    dv[k] = value_grad;
+}
+
+#[kernel]
+f32 relu_sq_fwd(Kernel<2> k, Input<f32, 2> x) {
+    f32 r = fmaxf(0.0, x[k]);
+    return r * r;
+}
+
+#[kernel]
+f32 relu_sq_bwd(Kernel<2> k, Input<f32, 2> x, Input<f32, 2> dy) {
+    f32 r = fmaxf(0.0, x[k]);
+    return 2.0 * r * dy[k];
+}
+
+#[kernel]
+void embed_fwd(Kernel<2> k, Input<i64, 1> tokens, Input<f32, 2> wte,
+               Input<f32, 2> wpe, Output<f32, 2> out) {
+    out[k] = wte[{ tokens[{ k.row() }], k.col() }] + wpe[k];
+}
+
+#[kernel]
+f32 softmax_rows(Kernel<2> k, Input<f32, 2> logits) {
+    f32 peak = logits[{ k.row(), 0 }];
+    for (i64 j = 1; j < logits.dim(1); j += 1) {
+        peak = fmaxf(peak, logits[{ k.row(), j }]);
+    }
+    f32 total = 0.0;
+    for (i64 j = 0; j < logits.dim(1); j += 1) {
+        total += device_expf(logits[{ k.row(), j }] - peak);
+    }
+    return device_expf(logits[k] - peak) / total;
+}
+
+// Gradient of the mean cross-entropy over `softmax_rows`. With an exact
+// exponential it would be (probs - target) * inv_t.
+#[kernel]
+f32 ce_grad(Kernel<2> k, Input<f32, 2> logits, Input<f32, 2> probs,
+            Input<i64, 1> targets, f32 inv_t) {
+    i64 target = targets[{ k.row() }];
+    f32 peak = logits[{ k.row(), 0 }];
+    i64 best = 0;
+    for (i64 j = 1; j < logits.dim(1); j += 1) {
+        if (logits[{ k.row(), j }] > peak) {
+            peak = logits[{ k.row(), j }];
+            best = j;
+        }
+    }
+    f32 grad = exp_slope(logits[k] - peak, probs[k] - (k.col() == target ? 1.0 : 0.0));
+    // The largest logit also moves the peak that every score subtracts.
+    if (k.col() == best) {
+        for (i64 j = 0; j < logits.dim(1); j += 1) {
+            f32 miss = probs[{ k.row(), j }] - (j == target ? 1.0 : 0.0);
+            grad -= exp_slope(logits[{ k.row(), j }] - peak, miss);
+        }
+    }
+    return grad * inv_t;
+}
+
+// bc1 and bc2 are reciprocal bias corrections, 1 / (1 - beta^step).
+private f32 adam_weight(f32 w, f32 m, f32 v, AdamParams p) {
+    f32 update = (m * p.bc1) / (sqrtf(v * p.bc2) + p.eps);
+    return w - p.lr * (update + p.weight_decay * w);
+}
+
+#[kernel]
+void adamw_step_2d(Kernel<2> k, Output<f32, 2> w, Output<f32, 2> m,
+                   Output<f32, 2> v, Input<f32, 2> g, AdamParams p) {
+    f32 grad = g[k];
+    m[k] = p.beta1 * m[k] + (1.0 - p.beta1) * grad;
+    v[k] = p.beta2 * v[k] + (1.0 - p.beta2) * grad * grad;
+    w[k] = adam_weight(w[k], m[k], v[k], p);
+}
+
+#[kernel]
+void adamw_step_1d(Kernel<1> k, Output<f32, 1> w, Output<f32, 1> m,
+                   Output<f32, 1> v, Input<f32, 1> g, AdamParams p) {
+    f32 grad = g[k];
+    m[k] = p.beta1 * m[k] + (1.0 - p.beta1) * grad;
+    v[k] = p.beta2 * v[k] + (1.0 - p.beta2) * grad * grad;
+    w[k] = adam_weight(w[k], m[k], v[k], p);
+}

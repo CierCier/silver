@@ -438,12 +438,9 @@ fn specialized_impls_inherit_lowered_instance_defaults() {
         }
     }
     assert_eq!(tags.len(), 1, "{tags:?}");
-    assert!(
-        tags[0]
-            .attributes
-            .iter()
-            .any(|a| { a.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR })
-    );
+    assert!(crate::semantic::monomorph::is_monomorph_instance(
+        &tags[0].attributes
+    ));
     assert_eq!(function_names(&p, "extent__").len(), 1);
 }
 
@@ -546,4 +543,80 @@ void run(){ Block<i32, 3> b; count(&b.data); extent<@size(Array<i32, 4>)>(); }
     seen.sort();
     assert_eq!(seen, ["&Array<i32, 4>", "&Array<i32, 4>", "Array<i32, 3>"]);
     assert_eq!(function_names(&p, "extent__").len(), 1);
+}
+
+#[test]
+fn trait_associated_types_and_method_params_shadow_const_templates() {
+    lower_source(
+        r#"
+struct Output<T, const i64 D> { T* data; i64 shape[D]; }
+struct Extra<const i64 N> { i64 v[N]; }
+trait SliceLike {
+    type Output;
+    Output slice(&self);
+    Extra map<Extra>(&self, Extra x);
+}
+struct Boxed { i64 v; }
+impl SliceLike for Boxed {
+    type Output = i64;
+    Output slice(&self) { return self.v; }
+    Extra map<Extra>(&self, Extra x) { return x; }
+}
+void use_both(Output<i64, 2> out, Extra<3> e) { }
+"#,
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_call_infers_from_unannotated_locals_and_defers_literals() {
+    let program = lower_source(
+        r#"
+struct Grid<T, const i64 D> { T* data; }
+impl<T, const i64 D> Grid<T, D> {
+    Grid<T, D> make() { Grid<T, D> g; return g; }
+    Self same(&self) { return Grid<T, D>.make(); }
+}
+Grid<i64, 1> line() { return Grid<i64, 1>.make(); }
+Grid<i64, 1> line(i64 _step) { return line(); }
+i64 rank<T, const i64 D>(T fill, &Grid<T, D> grid) { return D; }
+i64 run() {
+    let a = Grid<f32, 2>.make();
+    let b = a.same();
+    let c = line();
+    return rank(0.5, &b) + rank(-1, &Grid<f64, 3>.make()) + rank(4, &c);
+}
+"#,
+    )
+    .unwrap();
+    let mut fills: Vec<_> = program
+        .items
+        .iter()
+        .filter_map(|i| match &i.kind {
+            ItemKind::Function(f) if f.name.name.starts_with("rank__") => {
+                Some(key(&f.parameters[0].param_type))
+            }
+            _ => None,
+        })
+        .collect();
+    fills.sort();
+    assert_eq!(fills, ["f32", "f64", "i64"]);
+}
+
+/// The type of `f.pass(2)` depends on the call, so it must not bind `T`.
+#[test]
+fn a_call_ignores_an_argument_typed_by_its_callee() {
+    lower_source(
+        r#"
+struct Grid<T, const i64 D> { T* data; }
+struct Relay { i64 v; }
+impl Relay { T pass<T>(&self, T value) { return value; } }
+T echo<T>(T value) { return value; }
+i64 rank<T, const i64 D>(T _a, T _b, &Grid<T, D> _grid) { return D; }
+i64 run(&Relay f, &Grid<i64, 2> grid) {
+    return rank((i64)1, f.pass((i64)2), grid) + rank((i64)1, echo((i64)2), grid);
+}
+"#,
+    )
+    .unwrap();
 }

@@ -663,3 +663,47 @@ T f<'a, T>(&'a T v) where 'a: 'a, T{Show} { return v; }
         (type_identifier)))
     (block
       (identifier))))
+
+================================================================================
+Const parameters and arguments
+================================================================================
+
+struct Grid<T{Copy}, const i64 D> { T* data; }
+
+Grid<f32, 2> f(Unit<true, 'x', -1> u) { }
+
+--------------------------------------------------------------------------------
+
+(source_file
+  (struct_definition
+    (identifier)
+    (type_parameters
+      (type_parameter
+        (identifier)
+        (type_bounds
+          (type_identifier)))
+      (const_parameter
+        (primitive_type)
+        (identifier)))
+    (field_list
+      (field_declaration
+        (pointer_type
+          (type_identifier))
+        (identifier))))
+  (function_definition
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (primitive_type)
+        (number_literal)))
+    (identifier)
+    (parameters
+      (parameter
+        (generic_type
+          (type_identifier)
+          (type_arguments
+            (boolean_literal)
+            (char_literal)
+            (number_literal)))
+        (identifier)))
+    (block)))

@@ -1,0 +1,131 @@
+// main.ag: trains a small character-level Transformer, then lets it write.
+//
+//     agc run examples/slm/main.ag -I .
+
+import std.io;
+import std.kernel;
+import std.kernel.cuda;
+import std.math;
+import std.mem.vec;
+import std.string;
+import std.time;
+import model;
+import sampler;
+import tokenizer;
+
+const i64 STEPS = 1500;
+const i64 LOG_EVERY = 150;
+const f32 PEAK_LR = 0.003;
+const f32 WARMUP_STEPS = 10.0;
+
+const str CORPUS = "silver is the light of the first star.
+the star is old, and the night is long.
+the compiler reads the night, line by line,
+and turns the words of silver into light.
+
+silver is the song of the small machine.
+the machine is still, and the code is clear.
+the compiler reads the code, line by line,
+and turns the words of silver into song.
+
+silver is the river of the second star.
+the river is cold, and the stone is bright.
+the compiler reads the stone, line by line,
+and turns the words of silver into water.
+
+ask the star, and the star will say:
+every type is a promise, and every promise is kept.
+ask the river, and the river will say:
+every value has one owner, and every owner lets go.
+ask the compiler, and the compiler will say:
+every error is a lantern, and every lantern is lit.
+
+silver is the road of the quiet moon.
+the moon is pale, and the road is white.
+the compiler reads the road, line by line,
+and turns the words of silver into miles.
+
+silver is the fire of the northern sky.
+the sky is wide, and the fire is young.
+the compiler reads the sky, line by line,
+and turns the words of silver into sparks.
+
+ask the moon, and the moon will say:
+every loop is a circle, and every circle is closed.
+ask the machine, and the machine will say:
+every kernel is a choir, and every choir is one.
+
+silver is the light of the last star.
+the star is young, and the night is short.
+the compiler reads the night, line by line,
+and turns the words of silver into morning.
+";
+
+/// Linear warmup to `PEAK_LR`, then a cosine decay to a tenth of it.
+private f32 learning_rate(i64 step) {
+    f32 warmup = fminf(1.0, (f32)(step + 1) / WARMUP_STEPS);
+    f32 progress = (f32)step / (f32)STEPS;
+    return PEAK_LR * warmup * (0.55 + 0.45 * cosf(3.1415927 * progress));
+}
+
+/// Three decimals, as f64 so the printed value stays short.
+private f64 round3(f32 x) {
+    return round((f64)x * 1000.0) / 1000.0;
+}
+
+private void transfers(str name, &Tensor<f32, 2> t) {
+    @println("{}: uploads={} downloads={} dev_zeros={}", name, t.uploads(), t.downloads(), t.dev_zeros());
+}
+
+private void train(&mut Slm model, &Device dev, &Vec<i64> corpus, u64* rng) {
+    i64 seq_len = model.cfg.seq_len;
+    Instant start = now();
+    f32 window_loss = 0.0;
+    for (i64 step = 0; step < STEPS; step += 1) {
+        // Targets are the same window shifted by one token.
+        i64 at = (i64)(random_unit(rng) * (f32)(corpus.len() - seq_len));
+        let tokens = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at:at + seq_len]);
+        let targets = Tensor<i64, 1>.from_slice({ seq_len }, corpus[at + 1:at + 1 + seq_len]);
+
+        f32 loss = model.train_step(dev, &tokens, &targets, learning_rate(step));
+        window_loss += loss;
+        if (step == 0) {
+            @println("step 1: loss {}", round3(loss));
+        } else if ((step + 1) % LOG_EVERY == 0) {
+            @println("step {}: mean loss {}", step + 1, round3(window_loss / (f32)LOG_EVERY));
+            window_loss = 0.0;
+        }
+    }
+    @println("trained {} steps in {} ms", STEPS, start.elapsed().as_millis());
+}
+
+i32 main() {
+    let dev = CudaDevice.auto();
+    Tokenizer tok = Tokenizer.from_corpus(CORPUS);
+    Vec<i64> corpus = tok.encode(CORPUS);
+
+    SlmConfig cfg = {
+        .vocab = tok.vocab_size(), .seq_len = 32,
+        .d_model = 64, .n_heads = 4, .d_ff = 128, .n_layers = 2
+    };
+    Slm model = Slm.new(cfg, 42);
+    @println("device: {}", dev.kind());
+    @println(
+        "model: vocab={} seq_len={} d_model={} n_heads={} d_ff={} n_layers={}",
+        cfg.vocab, cfg.seq_len, cfg.d_model, cfg.n_heads, cfg.d_ff, cfg.n_layers
+    );
+    @println("parameters: {}, corpus: {} tokens", model.param_count(), corpus.len());
+
+    u64 rng = 1337;
+    train(&mut model, &dev, &corpus, &rng);
+
+    // On a GPU the weights go up once and never come back;
+    // the moments start as a device-side zero fill and never cross at all.
+    transfers("lm_head weights", &model.lm_head.w);
+    transfers("lm_head moments", &model.lm_head.m);
+
+    @println("\n--- greedy ---\n{}", generate(&model, &dev, &tok, "silver is", 120, 0.0, 0, &rng));
+    @println("\n--- temp 0.5, top-k 5 ---\n{}", generate(&model, &dev, &tok, "the compiler", 120, 0.5, 5, &rng));
+    @println("\n--- temp 0.8, top-k 8 ---\n{}", generate(&model, &dev, &tok, "ask the", 120, 0.8, 8, &rng));
+    return 0;
+}

@@ -9,7 +9,8 @@ fn root(e: &Expression) -> Option<&str> {
         _ => None,
     }
 }
-fn assignment(op: &B) -> Option<B> {
+/// The operator an assignment applies to its target, `Assign` for `=`.
+pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
     Some(match op {
         B::Assign => B::Assign,
         B::AddAssign => B::Add,
@@ -394,6 +395,14 @@ impl Engine {
                     }
                     return Ok(Some(v.ty.clone()));
                 }
+                if !env.locals.contains_key(&id.name)
+                    && let Some(bound) = env.types.get(&id.name)
+                {
+                    let mut concrete = bound.clone();
+                    concrete.span = s;
+                    *x.kind = E::TypeName(concrete.clone());
+                    return Ok(Some(concrete));
+                }
                 return Ok(env
                     .locals
                     .get(&id.name)
@@ -447,13 +456,15 @@ impl Engine {
                 let mut actual = vec![];
                 let previous = env.escaped.clone();
                 for a in arguments {
-                    actual.push((self.expression(a, env)?, a.span));
+                    let t = self.expression(a, env)?;
+                    actual.push(Actual::new(a, t));
                 }
                 let ret = self.call(function, &actual, env)?;
                 env.invalidate_aliases();
+                // An unresolved generic return can carry a pointer to an argument.
                 if ret
                     .as_ref()
-                    .is_none_or(|t| matches!(*t.kind, K::Primitive(_)))
+                    .is_some_and(|t| matches!(*t.kind, K::Primitive(_)))
                 {
                     env.escaped = previous;
                 }
@@ -467,14 +478,12 @@ impl Engine {
                 let receiver_ty = self.expression(receiver, env)?;
                 let mut actual = vec![];
                 for a in arguments {
-                    actual.push((self.expression(a, env)?, a.span));
+                    let t = self.expression(a, env)?;
+                    actual.push(Actual::new(a, t));
                 }
-                let output = if let Some(t) = receiver_ty
-                    && !self.methods.is_empty()
-                {
-                    self.method(&t, method, &actual, env)?
-                } else {
-                    None
+                let output = match receiver_ty {
+                    Some(t) => self.method(&t, method, &actual, env)?,
+                    None => None,
                 };
                 if let Some(name) = root(receiver)
                     && !env.constants.contains(name)
@@ -518,11 +527,12 @@ impl Engine {
             E::FieldAccess { object, field } => {
                 if let Some(t) = self.expression(object, env)? {
                     let k = Resolved::from_ast(&t).strip_refs().canonical_key();
-                    return Ok(self
+                    let declared = self
                         .fields
                         .get(&k)
                         .and_then(|fs| fs.iter().find(|f| f.name.name == field.name))
-                        .map(|f| f.field_type.clone()));
+                        .map(|f| f.field_type.clone());
+                    return Ok(declared.map(|t| self.settled(t, &Env::default())));
                 }
             }
             E::Index { object, index } => {

@@ -55,9 +55,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // methods, so monomorph tags those with the synthetic
         // `silver_monomorph_instance` attribute instead.
         let is_monomorph = (0..=9).any(|d| fn_name.contains(&format!("__{d}_")))
-            || attributes
-                .iter()
-                .any(|attr| attr.name.name == crate::semantic::monomorph::MONOMORPH_INSTANCE_ATTR);
+            || crate::semantic::monomorph::is_monomorph_instance(attributes);
         if is_monomorph {
             function.set_linkage(Linkage::LinkOnceODR);
             // COFF has no dedup for bare weak symbols: without an explicit COMDAT,
@@ -198,6 +196,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             display_trait_impl_owners: HashSet::default(),
             generic_impl_templates: Vec::new(),
             generic_function_templates: HashMap::default(),
+            kernel_entries: Vec::new(),
+            kernel_ptx_placeholder: None,
             loop_stack: Vec::new(),
             doc_comments: Vec::new(),
             loop_defers_base: Vec::new(),
@@ -401,6 +401,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_function_symbols: HashMap::default(),
             generic_impl_templates: Vec::new(),
             generic_function_templates: HashMap::default(),
+            kernel_entries: Vec::new(),
+            kernel_ptx_placeholder: None,
             drop_trait_impl_owners: HashSet::default(),
             display_trait_impl_owners: HashSet::default(),
             loop_stack: Vec::new(),
@@ -992,6 +994,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             source_function_symbols: HashMap::default(),
             generic_impl_templates: Vec::new(),
             generic_function_templates: HashMap::default(),
+            kernel_entries: Vec::new(),
+            kernel_ptx_placeholder: None,
             drop_trait_impl_owners: HashSet::default(),
             display_trait_impl_owners: HashSet::default(),
             loop_stack: Vec::new(),
@@ -1163,6 +1167,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         crate::profiler::begin_phase("LLVM machine emit");
         let mut objects = match &plan {
             Some(plan) => plan.emit(&self.module, triple, level)?,
+            // `fill_bt_tables` may emit this module again.
+            None if bt_tables => vec![emit_object_from_copy(machine, &self.module)?],
             None => vec![emit_object(machine, &self.module)?],
         };
         crate::profiler::end_phase("LLVM machine emit");
@@ -1234,7 +1240,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             (None, [only]) => {
                 crate::profiler::begin_phase("LLVM machine emit (tables)");
                 self.emit_bt_debug_tables(&tables);
-                *only = emit_object(machine, &self.module)?;
+                *only = emit_object_from_copy(machine, &self.module)?;
                 crate::profiler::end_phase("LLVM machine emit (tables)");
             }
             // Split objects are ELF only and the first one references every
@@ -3480,6 +3486,19 @@ fn emit_object(
         .write_to_memory_buffer(module, FileType::Object)
         .map_err(|e| CodegenError::new(format!("failed to emit object file via LLVM: {e}")))?;
     Ok(object_bytes(&buffer))
+}
+
+/// Emits `module` and leaves it as it is, so that it can be emitted again.
+/// Code generation rewrites its input: stack coloring merges allocas.
+fn emit_object_from_copy(
+    machine: &TargetMachine,
+    module: &inkwell::module::Module<'_>,
+) -> CodegenResult<Vec<u8>> {
+    // `clone` panics on an invalid module.
+    module
+        .verify()
+        .map_err(|e| CodegenError::new(format!("generated invalid LLVM IR: {e}")))?;
+    emit_object(machine, &module.clone())
 }
 
 /// An object's bytes without the NUL LLVM guarantees one past a buffer's end.

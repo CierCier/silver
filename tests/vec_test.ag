@@ -90,6 +90,13 @@ bool test_compound_access() {
     assert_eq_i64(compound_trace, 23, "array index precedes RHS once");
     correct = correct && values[0] == 13 && values[1] == 20 && compound_trace == 23;
 
+    // The f64 result of `f32 + 0.5` narrows back to the element type.
+    Vec<f32> halves = Vec<f32>.new();
+    halves.push(1.0);
+    halves[0] += 0.5;
+    halves[0] *= 2.0;
+    correct = correct && halves[0] == 3.0;
+
     compound_trace = 0;
     *compound_cell(cell_ptr) += compound_cell_rhs();
     assert_eq_i64(cell.value, 16, "overloaded compound result");

@@ -65,6 +65,9 @@
 (type_parameter
   name: (identifier) @type)
 
+(const_parameter
+  name: (identifier) @constant)
+
 (enum_variant
   name: (identifier) @variant)
 

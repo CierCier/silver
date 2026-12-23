@@ -1,0 +1,1537 @@
+// std/kernel.ag: data-parallel kernels over tensors of a fixed rank.
+//
+// A `#[kernel]` function runs once per element of its output grid. Stage0
+// turns it into a function of the same name that takes a `&Device`, a
+// `&Tensor` for each `Input` parameter and a `&mut Tensor` for each `Output`.
+// A kernel that returns its element gives the caller a new `Tensor`. A failed
+// launch aborts with a report; `try_<name>` returns the `KernelError` instead.
+// Stage1 does not support kernels yet.
+//
+// Residency follows a MinCopy coherence state machine (`KernelBufState`):
+// tensors allocate host and device memory lazily, stay resident on the GPU
+// across consecutive launches without copying back to system RAM, elide
+// transfers on proven full-overwrite outputs, and release GPU memory on drop
+// without downloading.
+//
+// This module never links libc. A GPU backend such as std.kernel.cuda fills
+// in a `KernelBackend` callback table and passes a `Device` pointing at it.
+
+import std.display;
+import std.result;
+import std.slice;
+import std.mem.alloc;
+import std.mem.memory;
+import std.mem.vec;
+
+/// Minimum element count before `Device.cpu()` (auto mode) spawns workers.
+const i64 KERNEL_CPU_MIN_PARALLEL = 256;
+/// Upper bound on CPU kernel workers so launches stay within the thread registry.
+const i64 KERNEL_CPU_MAX_WORKERS = 32;
+
+/// Largest tensor that prints in full.
+const i64 KERNEL_PRINT_MAX = 1000;
+/// Elements kept at each end of an axis when a larger tensor prints.
+const i64 KERNEL_PRINT_EDGE = 3;
+
+/// Why a kernel launch or backend operation failed.
+enum KernelError {
+    /// The outputs of one launch, or the inputs that give a kernel returning
+    /// its element its grid, have different shapes.
+    ShapeMismatch;
+    /// The grid or launch descriptor has a negative or unsupported size.
+    InvalidSize(str);
+    /// The program has no device code, or it was built for a 32-bit host.
+    NoDeviceCode;
+    /// A GPU device was used from a thread other than the one that opened it.
+    WrongThread;
+    /// One tensor buffer was bound as an output more than once, or as both an
+    /// input and an output in the same launch.
+    AliasedBuffer;
+    /// A failed launch may have partially overwritten device-only contents;
+    /// the tensor cannot be read until a proven full overwrite replaces it.
+    Poisoned;
+    /// The device or backend rejected or failed the launch.
+    Device(str);
+}
+
+impl Display for KernelError {
+    void fmt(*self, BufWriter* out) {
+        match *self {
+            ShapeMismatch : out.write_str("the tensors that define the grid have different shapes"),
+            InvalidSize(msg) : {
+                out.write_str("invalid kernel size: ");
+                out.write_str(msg);
+            },
+            NoDeviceCode : out.write_str("program has no kernel device code"),
+            WrongThread : out.write_str("kernel device used from another thread"),
+            AliasedBuffer : out.write_str("kernel launch aliases an output buffer"),
+            Poisoned : out.write_str("tensor contents invalidated by a failed kernel launch"),
+            Device(msg) : {
+                out.write_str("kernel device error: ");
+                out.write_str(msg);
+            },
+        }
+    }
+}
+
+/// Where the authoritative bytes of a tensor buffer currently live.
+enum KernelBufState {
+    /// Logically all zero. Host memory may be null or zero-filled; GPU reads
+    /// zero-fill on device without a PCIe upload.
+    Zero;
+    /// Host memory is authoritative; any device mirror is stale or absent.
+    HostDirty;
+    /// Host and device agree. A null host represents implicit zeros.
+    Synced;
+    /// Device memory on `backend` is authoritative; host memory is stale or null.
+    DeviceDirty;
+    /// Device memory was partially written by a failed launch and no clean
+    /// copy exists. Reads and partial writes fail with `KernelError.Poisoned`
+    /// until a proven full overwrite replaces every element.
+    Poisoned;
+}
+
+/// One invocation's place in a grid of rank `D`. `position` is the element
+/// this invocation owns and `shape` is the whole grid, in row-major order.
+struct Kernel<const i64 D> {
+    i64[D] position;
+    i64[D] shape;
+}
+
+impl<const i64 D> Kernel<D> {
+    /// The grid that covers `shape`, positioned at its first element. Aborts
+    /// when an axis is negative or the element count overflows `i64`.
+    Kernel<D> grid(i64[D] shape) {
+        kernel_shape_count(shape);
+        Kernel<D> k;
+        for (i64 d = 0; d < D; d += 1) {
+            k.position[d] = 0;
+        }
+        k.shape = shape;
+        return k;
+    }
+
+    /// Number of elements in the grid.
+    #[inline(always)]
+    i64 count(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// The invocation at row-major `index` of the same grid. Aborts when
+    /// `index` is outside `[0, count)`.
+    #[inline(always)]
+    Kernel<D> at(&self, i64 index) {
+        if (index < 0 || index >= self.count()) {
+            abort();
+        }
+        Kernel<D> k;
+        k.shape = self.shape;
+        i64 rest = index;
+        for (i64 d = D - 1; d >= 0; d -= 1) {
+            k.position[d] = rest % self.shape[d];
+            rest = rest / self.shape[d];
+        }
+        return k;
+    }
+
+    /// Steps to the next element in row-major order. Stepping past the last
+    /// element leaves the grid.
+    #[inline(always)]
+    void advance(&mut self) {
+        i64 d = D - 1;
+        self.position[d] += 1;
+        while (d > 0 && self.position[d] == self.shape[d]) {
+            self.position[d] = 0;
+            d -= 1;
+            self.position[d] += 1;
+        }
+    }
+
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
+    i64 axis(&self, i64 d) {
+        if (d < 0 || d >= D) {
+            abort();
+        }
+        return self.position[d];
+    }
+
+    /// Coordinate along axis 0.
+    #[inline(always)]
+    i64 row(&self) {
+        return self.axis(0);
+    }
+
+    /// Coordinate along axis 1. Requires at least two axes.
+    #[inline(always)]
+    i64 col(&self) {
+        return self.axis(1);
+    }
+
+    /// Coordinate along axis 2. Requires at least three axes.
+    #[inline(always)]
+    i64 depth(&self) {
+        return self.axis(2);
+    }
+
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
+    f32 axis_f32(&self, i64 d) {
+        return (f32)self.axis(d);
+    }
+
+    #[inline(always)]
+    f32 row_f32(&self) {
+        return self.axis_f32(0);
+    }
+
+    #[inline(always)]
+    f32 col_f32(&self) {
+        return self.axis_f32(1);
+    }
+
+    #[inline(always)]
+    f32 depth_f32(&self) {
+        return self.axis_f32(2);
+    }
+
+    /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    #[inline(always)]
+    f32 norm_f32(&self, i64 d) {
+        if (d < 0 || d >= D || self.shape[d] <= 0) {
+            abort();
+        }
+        return (f32)self.position[d] / (f32)self.shape[d];
+    }
+
+    /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    #[inline(always)]
+    f32 u(&self) {
+        return self.norm_f32(D > 1 ? 1 : 0);
+    }
+
+    /// Normalized vertical coordinate.
+    #[inline(always)]
+    f32 v(&self) {
+        return self.norm_f32(0);
+    }
+
+    /// Coordinate along axis `d`. Aborts outside `[0, D)`.
+    #[inline(always)]
+    f64 axis_f64(&self, i64 d) {
+        return (f64)self.axis(d);
+    }
+
+    #[inline(always)]
+    f64 row_f64(&self) {
+        return self.axis_f64(0);
+    }
+
+    #[inline(always)]
+    f64 col_f64(&self) {
+        return self.axis_f64(1);
+    }
+
+    #[inline(always)]
+    f64 depth_f64(&self) {
+        return self.axis_f64(2);
+    }
+
+    /// Coordinate divided by the axis length. Aborts on an invalid or empty axis.
+    #[inline(always)]
+    f64 norm_f64(&self, i64 d) {
+        if (d < 0 || d >= D || self.shape[d] <= 0) {
+            abort();
+        }
+        return (f64)self.position[d] / (f64)self.shape[d];
+    }
+
+    /// Normalized horizontal coordinate (axis 0 for a one-dimensional grid).
+    #[inline(always)]
+    f64 u_f64(&self) {
+        return self.norm_f64(D > 1 ? 1 : 0);
+    }
+
+    /// Normalized vertical coordinate.
+    #[inline(always)]
+    f64 v_f64(&self) {
+        return self.norm_f64(0);
+    }
+
+    /// Row-major index of `position` in the grid. Aborts outside the grid.
+    #[inline(always)]
+    i64 index(&self) {
+        return kernel_offset(self.shape, self.position);
+    }
+}
+
+/// Read-only view of a tensor inside a kernel. Any invocation may read any
+/// element.
+struct Input<T{Copy}, const i64 D> {
+    T* data;
+    i64[D] shape;
+}
+
+impl<T{Copy}, const i64 D> Input<T, D> {
+    /// Size of an axis. Aborts outside `[0, D)`.
+    #[inline(always)]
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.shape[axis];
+    }
+
+    /// Number of axes.
+    #[inline(always)]
+    i64 ndim(&self) {
+        return D;
+    }
+
+    /// Number of elements.
+    #[inline(always)]
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Whether `position` lies inside the shape.
+    #[inline(always)]
+    bool contains(&self, i64[D] position) {
+        return kernel_in_bounds(self.shape, position);
+    }
+
+    /// The element at `position`. Outside the shape it aborts on the CPU and
+    /// fails the launch on a GPU.
+    #[inline(always)]
+    T get(&self, i64[D] position) {
+        return self.data[kernel_offset(self.shape, position)];
+    }
+
+    /// The element at the invocation's position in this input.
+    #[inline(always)]
+    T at(&self, Kernel<D> k) {
+        return self.data[kernel_offset(self.shape, k.position)];
+    }
+}
+
+/// Writable view of a tensor inside a kernel. Its shape is the grid, and an
+/// invocation reaches only the element at its own position, so no two
+/// invocations write the same element.
+struct Output<T{Copy}, const i64 D> {
+    T* data;
+    i64[D] shape;
+}
+
+impl<T{Copy}, const i64 D> Output<T, D> {
+    /// Size of an axis. Aborts outside `[0, D)`.
+    #[inline(always)]
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.shape[axis];
+    }
+
+    /// Number of axes.
+    #[inline(always)]
+    i64 ndim(&self) {
+        return D;
+    }
+
+    /// Number of elements.
+    #[inline(always)]
+    i64 len(&self) {
+        return kernel_shape_count(self.shape);
+    }
+
+    /// Stores the element that `k` owns. Aborts if `k.position` lies outside
+    /// this view's shape.
+    #[inline(always)]
+    void set(&mut self, Kernel<D> k, T value) {
+        self.data[kernel_offset(self.shape, k.position)] = value;
+    }
+
+    /// The current value of the element that `k` owns. Aborts if `k.position`
+    /// lies outside this view's shape.
+    #[inline(always)]
+    T get(&self, Kernel<D> k) {
+        return self.data[kernel_offset(self.shape, k.position)];
+    }
+}
+
+/// Persistent host/device coherence block owned by a `Tensor`.
+/// Kept behind a pointer so `&Tensor` reads and GPU input uploads can update
+/// residency state cleanly without exposing raw mutable pointers to callers.
+struct KernelBuf {
+    void* host;
+    i64 dev_ptr;
+    private KernelBackend* backend;
+    KernelBufState state;
+    i64 bytes;
+    i64 align;
+    i64 uploads;
+    i64 downloads;
+    i64 dev_zeros;
+}
+
+/// One tensor buffer participating in a GPU launch. `slot` points to the
+/// view's `data` field inside the kernel argument block; `Device.run` patches
+/// it to the resident device pointer after preparing the buffer.
+struct KernelBuffer {
+    KernelBuf* buf;
+    void** slot;
+    bool output;
+    /// True only when the compiler proved every invocation unconditionally
+    /// overwrites its own output element without reading prior contents.
+    bool full_overwrite;
+}
+
+/// Everything a GPU backend needs for one launch. The dispatcher owns every
+/// pointer for the duration of the synchronous `submit` call.
+struct KernelLaunch {
+    /// PTX text of every kernel entry in this program, NUL-terminated.
+    str module;
+    /// Set by `Device.run` and `Device.run_static`. True when `module` never
+    /// changes or moves, so a backend may recognize it by address alone.
+    bool static_module;
+    /// Symbol of the entry to run.
+    str entry;
+    /// Argument block, passed to the entry by value.
+    void* args;
+    /// Bytes in the argument block.
+    i64 args_bytes;
+    /// Number of invocations.
+    i64 count;
+    KernelBuffer* buffers;
+    i64 buffer_count;
+    /// Reset to `false` by `Device.run` before `submit`; backends set this to
+    /// `true` once device execution is actually attempted so pre-launch
+    /// rejections (e.g. `WrongThread`, module load failure) do not poison
+    /// untouched `DeviceDirty` outputs.
+    bool launched;
+}
+
+/// A GPU backend's persistent memory and synchronous launch callbacks. The
+/// backend owns `ctx` and must outlive any `Device` or resident `Tensor` that
+/// references it.
+struct KernelBackend {
+    void* ctx;
+    /// Allocates `bytes` of device memory and returns its non-zero device address.
+    Result<i64, KernelError>(void*, i64) alloc_buf;
+    /// Frees a device address previously returned by `alloc_buf`.
+    void(void*, i64) free_buf;
+    /// Zero-fills `bytes` at `dev_ptr` on the device without PCIe upload.
+    Result<i64, KernelError>(void*, i64, i64) memset_zero;
+    /// Copies `bytes` from host `src` to device `dev_ptr`.
+    Result<i64, KernelError>(void*, i64, const void*, i64) upload;
+    /// Copies `bytes` from device `dev_ptr` to host `dst`.
+    Result<i64, KernelError>(void*, void*, i64, i64) download;
+    /// Runs `job` synchronously through completion after buffer preparation.
+    Result<i64, KernelError>(void*, KernelLaunch*) submit;
+    /// Retains one handle reference when an owning `Device` adopts this backend.
+    void(void*) retain;
+    /// Releases one handle reference when an owning `Device` drops.
+    void(void*) release;
+}
+
+/// Allocates and explicitly initializes a `KernelBuf` in the `Zero` state.
+KernelBuf* kernel_buf_new(i64 bytes, i64 align) {
+    KernelBuf* buf = alloc_n<KernelBuf>(1);
+    buf.host = (void*)0;
+    buf.dev_ptr = 0;
+    buf.backend = (KernelBackend*)0;
+    buf.state = KernelBufState.Zero;
+    buf.bytes = bytes;
+    buf.align = align;
+    buf.uploads = 0;
+    buf.downloads = 0;
+    buf.dev_zeros = 0;
+    return buf;
+}
+
+/// Ensures `buf.host` is allocated (zeroed) when `buf.bytes > 0`.
+void* kernel_buf_ensure_host(KernelBuf* buf) {
+    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
+        return (void*)0;
+    }
+    if (buf.host == (void*)0) {
+        void* ptr = (void*)silver_rt_alloc_zeroed(buf.bytes, buf.align);
+        if (ptr == (void*)0) {
+            abort();
+        }
+        buf.host = ptr;
+    }
+    return buf.host;
+}
+
+/// Ensures host memory holds up-to-date bytes for reading. Keeps `Zero`
+/// tensors in the `Zero` state so later GPU reads still zero-fill on device.
+Result<i64, KernelError> kernel_buf_sync_host(KernelBuf* buf) {
+    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
+        return Result<i64, KernelError>.Ok((i64)0);
+    }
+    i64 mode = match buf.state {
+        Zero : 0,
+        HostDirty : 0,
+        Synced : 0,
+        DeviceDirty : 1,
+        Poisoned : 2,
+    };
+    if (mode == 2) {
+        return Result<i64, KernelError>.Err(KernelError.Poisoned);
+    }
+    if (mode == 0) {
+        kernel_buf_ensure_host(buf);
+        return Result<i64, KernelError>.Ok((i64)0);
+    }
+    if (buf.backend == (KernelBackend*)0 || buf.dev_ptr == 0) {
+        return Result<i64, KernelError>.Err(KernelError.Device("missing device allocation for dirty buffer"));
+    }
+    void* host = kernel_buf_ensure_host(buf);
+    Result<i64, KernelError>(void*, void*, i64, i64) download = buf.backend.download;
+    Result<i64, KernelError> r = download(buf.backend.ctx, host, buf.dev_ptr, buf.bytes);
+    if (r.is_err()) {
+        return r;
+    }
+    buf.downloads += 1;
+    buf.state = KernelBufState.Synced;
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+/// Prepares host memory for writing. When `full_overwrite` is true, skips
+/// downloading stale `DeviceDirty` bytes (and recovers `Poisoned` buffers).
+Result<i64, KernelError> kernel_buf_host_write_prep(KernelBuf* buf, bool full_overwrite) {
+    if (buf == (KernelBuf*)0 || buf.bytes <= 0) {
+        return Result<i64, KernelError>.Ok((i64)0);
+    }
+    if (full_overwrite) {
+        kernel_buf_ensure_host(buf);
+        buf.state = KernelBufState.HostDirty;
+        return Result<i64, KernelError>.Ok((i64)0);
+    }
+    Result<i64, KernelError> r = kernel_buf_sync_host(buf);
+    if (r.is_err()) {
+        return r;
+    }
+    buf.state = KernelBufState.HostDirty;
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+/// Prepares a non-full-overwrite `buf` (input or partial output) on `target`
+/// without discarding any authoritative copy on failure.
+Result<i64, KernelError> kernel_buf_prepare_device_preserving(
+    KernelBuf* buf,
+    KernelBackend* target
+) {
+    if (buf == (KernelBuf*)0) {
+        return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
+    }
+    if (buf.bytes <= 0) {
+        return Result<i64, KernelError>.Ok((i64)0);
+    }
+    bool is_poisoned = match buf.state {
+        Zero : false,
+        HostDirty : false,
+        Synced : false,
+        DeviceDirty : false,
+        Poisoned : true,
+    };
+    if (is_poisoned) {
+        return Result<i64, KernelError>.Err(KernelError.Poisoned);
+    }
+
+    // Cross-device migration: sync authoritative bytes to host, allocate and
+    // populate the replacement on `target`, and only free the old allocation
+    // after the replacement succeeds.
+    if (buf.dev_ptr != 0 && buf.backend != target) {
+        bool was_device_dirty = match buf.state {
+            Zero : false,
+            HostDirty : false,
+            Synced : false,
+            DeviceDirty : true,
+            Poisoned : false,
+        };
+        if (was_device_dirty) {
+            Result<i64, KernelError> dl = kernel_buf_sync_host(buf);
+            if (dl.is_err()) {
+                return dl;
+            }
+        }
+        Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
+        Result<i64, KernelError> ar = alloc_buf(target.ctx, buf.bytes);
+        if (ar.is_err()) {
+            return ar;
+        }
+        i64 new_ptr = ar.unwrap();
+        if (new_ptr == 0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("backend returned null device pointer"));
+        }
+        bool is_zero = match buf.state {
+            Zero : true,
+            HostDirty : false,
+            Synced : buf.host == (void*)0,
+            DeviceDirty : false,
+            Poisoned : false,
+        };
+        if (is_zero) {
+            Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
+            Result<i64, KernelError> zr = memset_zero(target.ctx, new_ptr, buf.bytes);
+            if (zr.is_err()) {
+                void(void*, i64) free_new = target.free_buf;
+                free_new(target.ctx, new_ptr);
+                return zr;
+            }
+            buf.dev_zeros += 1;
+            buf.state = KernelBufState.Synced;
+        } else {
+            void* host = kernel_buf_ensure_host(buf);
+            Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
+            Result<i64, KernelError> ur = upload(target.ctx, new_ptr, host, buf.bytes);
+            if (ur.is_err()) {
+                void(void*, i64) free_new = target.free_buf;
+                free_new(target.ctx, new_ptr);
+                return ur;
+            }
+            buf.uploads += 1;
+            buf.state = KernelBufState.Synced;
+        }
+        KernelBackend* old_backend = buf.backend;
+        i64 old_ptr = buf.dev_ptr;
+        buf.dev_ptr = new_ptr;
+        buf.backend = target;
+        void(void*, i64) free_old = old_backend.free_buf;
+        free_old(old_backend.ctx, old_ptr);
+        return Result<i64, KernelError>.Ok(buf.dev_ptr);
+    }
+
+    if (buf.dev_ptr == 0) {
+        Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
+        Result<i64, KernelError> ar = alloc_buf(target.ctx, buf.bytes);
+        if (ar.is_err()) {
+            return ar;
+        }
+        i64 addr = ar.unwrap();
+        if (addr == 0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("backend returned null device pointer"));
+        }
+        buf.dev_ptr = addr;
+        buf.backend = target;
+    }
+    i64 action = match buf.state {
+        Zero : 1,
+        HostDirty : 2,
+        Synced : 0,
+        DeviceDirty : 0,
+        Poisoned : 0,
+    };
+    if (action == 1) {
+        Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
+        Result<i64, KernelError> zr = memset_zero(target.ctx, buf.dev_ptr, buf.bytes);
+        if (zr.is_err()) {
+            return zr;
+        }
+        buf.dev_zeros += 1;
+        buf.state = KernelBufState.Synced;
+    } else if (action == 2) {
+        void* host = kernel_buf_ensure_host(buf);
+        Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
+        Result<i64, KernelError> ur = upload(target.ctx, buf.dev_ptr, host, buf.bytes);
+        if (ur.is_err()) {
+            return ur;
+        }
+        buf.uploads += 1;
+        buf.state = KernelBufState.Synced;
+    }
+    return Result<i64, KernelError>.Ok(buf.dev_ptr);
+}
+
+/// Releases device memory (without downloading), host memory, and the control block.
+void kernel_buf_drop(KernelBuf* buf) {
+    if (buf == (KernelBuf*)0) {
+        return;
+    }
+    if (buf.dev_ptr != 0 && buf.backend != (KernelBackend*)0) {
+        void(void*, i64) free_buf = buf.backend.free_buf;
+        free_buf(buf.backend.ctx, buf.dev_ptr);
+    }
+    if (buf.host != (void*)0) {
+        free(buf.host);
+    }
+    free((void*)buf);
+}
+
+/// Rejects any launch where two entries share a `KernelBuf*` and at least one
+/// is an output. Duplicate read-only inputs are permitted.
+Result<i64, KernelError> kernel_check_aliasing(KernelBuffer* bufs, i64 n) {
+    for (i64 i = 0; i < n; i += 1) {
+        if (bufs[i].buf == (KernelBuf*)0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("null tensor buffer"));
+        }
+        for (i64 j = i + 1; j < n; j += 1) {
+            if (bufs[i].buf == bufs[j].buf && (bufs[i].output || bufs[j].output)) {
+                return Result<i64, KernelError>.Err(KernelError.AliasedBuffer);
+            }
+        }
+    }
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
+/// Contiguous row-major storage of `T` with rank `D`. `T` must be `Copy`:
+/// the tensor frees its host and device buffers on drop and runs no element
+/// destructors.
+struct Tensor<T{Copy}, const i64 D> {
+    private KernelBuf* buf;
+    private i64[D] dims;
+}
+
+impl<T{Copy}, const i64 D> Tensor<T, D> {
+    /// A logically zero-filled tensor. Allocates neither host nor device bulk
+    /// memory until first read or written. Aborts when an axis is negative or
+    /// the byte size overflows `i64`.
+    Tensor<T, D> new(i64[D] shape) {
+        i64 count = kernel_shape_count(shape);
+        if (count > 0 && @size(T) > 9223372036854775807 / count) {
+            abort();
+        }
+        Tensor<T, D> t;
+        t.dims = shape;
+        t.buf = kernel_buf_new(count * @size(T), @align(T));
+        return move t;
+    }
+
+    /// A logically zero-filled tensor with lazy storage.
+    Tensor<T, D> zeros(i64[D] shape) {
+        return Tensor<T, D>.new(shape);
+    }
+
+    /// A tensor with every element set to `value`.
+    Tensor<T, D> full(i64[D] shape, T value) {
+        Tensor<T, D> t = Tensor<T, D>.new(shape);
+        t.fill(value);
+        return move t;
+    }
+
+    /// Copies row-major values. Aborts if the length differs from the element count.
+    Tensor<T, D> from_slice(i64[D] shape, Slice<T> values) {
+        i64 count = kernel_shape_count(shape);
+        if (values.len != count) {
+            abort();
+        }
+        Tensor<T, D> t = Tensor<T, D>.new(shape);
+        if (count > 0) {
+            Result<i64, KernelError> r = kernel_buf_host_write_prep(t.buf, true);
+            if (r.is_err()) {
+                abort();
+            }
+            T* ptr = (T*)t.buf.host;
+            for (i64 i = 0; i < count; i += 1) {
+                ptr[i] = values.data[i];
+            }
+        }
+        return move t;
+    }
+
+    /// A zero-filled tensor of the same shape.
+    Tensor<T, D> zeros_like(&self) {
+        return Tensor<T, D>.new(self.dims);
+    }
+
+    /// Copy of the tensor's shape.
+    i64[D] shape(&self) {
+        return self.dims;
+    }
+
+    /// Size of an axis. Aborts outside `[0, D)`.
+    i64 dim(&self, i64 axis) {
+        if (axis < 0 || axis >= D) {
+            abort();
+        }
+        return self.dims[axis];
+    }
+
+    /// Number of axes.
+    i64 ndim(&self) {
+        return D;
+    }
+
+    /// Number of elements.
+    i64 len(&self) {
+        return kernel_shape_count(self.dims);
+    }
+
+    /// Size of the buffer in bytes.
+    i64 bytes(&self) {
+        return self.len() * @size(T);
+    }
+
+    /// Whether `position` lies inside the shape.
+    bool contains(&self, i64[D] position) {
+        return kernel_in_bounds(self.dims, position);
+    }
+
+    /// Synchronizes a `DeviceDirty` tensor back to host memory, returning any
+    /// backend download error. Subsequent host reads perform 0 copies.
+    Result<i64, KernelError> sync(&self) {
+        return kernel_buf_sync_host(self.buf);
+    }
+
+    /// The element at `position`. Aborts outside the shape or if syncing a
+    /// dirty device buffer fails (call `sync()` first to handle errors).
+    T get(&self, i64[D] position) {
+        i64 off = kernel_offset(self.dims, position);
+        Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        return ptr[off];
+    }
+
+    /// Stores `value` at `position`. Aborts outside the shape or if syncing a
+    /// dirty device buffer fails.
+    void set(&mut self, i64[D] position, T value) {
+        i64 off = kernel_offset(self.dims, position);
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        ptr[off] = value;
+    }
+
+    /// `t[{ i, j }]` reads the element at a position, like `get`.
+    T __index_get(&self, i64[D] position) {
+        return self.get(position);
+    }
+
+    /// `t[{ i, j }] = value` stores the element at a position, like `set`.
+    void __index_set(&mut self, i64[D] position, T value) {
+        self.set(position, value);
+    }
+
+    /// Reads a row-major element. Aborts on an invalid index or sync failure.
+    T flat_get(&self, i64 index) {
+        if (index < 0 || index >= self.len()) {
+            abort();
+        }
+        Result<i64, KernelError> r = self.sync();
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        return ptr[index];
+    }
+
+    /// Writes a row-major element. Aborts on an invalid index or sync failure.
+    void flat_set(&mut self, i64 index, T value) {
+        if (index < 0 || index >= self.len()) {
+            abort();
+        }
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        ptr[index] = value;
+    }
+
+    /// Overwrites every element without downloading device data.
+    void fill(&mut self, T value) {
+        i64 count = self.len();
+        if (count == 0) {
+            return;
+        }
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, true);
+        if (r.is_err()) {
+            abort();
+        }
+        T* ptr = (T*)self.buf.host;
+        for (i64 i = 0; i < count; i += 1) {
+            ptr[i] = value;
+        }
+    }
+
+    /// Number of host-to-device uploads performed for this tensor.
+    i64 uploads(&self) {
+        if (self.buf == (KernelBuf*)0) { return 0; }
+        return self.buf.uploads;
+    }
+
+    /// Number of device-to-host downloads performed for this tensor.
+    i64 downloads(&self) {
+        if (self.buf == (KernelBuf*)0) { return 0; }
+        return self.buf.downloads;
+    }
+
+    /// Number of zero-PCIe device memsets performed for this tensor.
+    i64 dev_zeros(&self) {
+        if (self.buf == (KernelBuf*)0) { return 0; }
+        return self.buf.dev_zeros;
+    }
+
+    /// Current coherence residency state.
+    KernelBufState residency(&self) {
+        if (self.buf == (KernelBuf*)0) { return KernelBufState.Zero; }
+        return self.buf.state;
+    }
+
+    /// Underlying coherence buffer handle for kernel dispatchers.
+    KernelBuf* kernel_buf(&self) {
+        return self.buf;
+    }
+
+    /// Prints one tensor argument of a failed launch as `Input x: { 4, 4 }`.
+    void kernel_report_shape(&self, str role, str name) {
+        @eprint("  {} {}: ", role, name);
+        kernel_print_dims(&self.dims[0], D);
+        @eprintln("");
+    }
+
+    /// A read-only host kernel view. Syncs dirty device bytes to host.
+    Input<T, D> input(&self) {
+        Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
+        if (r.is_err()) {
+            abort();
+        }
+        Input<T, D> view;
+        view.data = (T*)self.buf.host;
+        view.shape = self.dims;
+        return view;
+    }
+
+    /// A writable host kernel view. Syncs dirty device bytes and marks host dirty.
+    Output<T, D> output(&mut self) {
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
+        if (r.is_err()) {
+            abort();
+        }
+        Output<T, D> view;
+        view.data = (T*)self.buf.host;
+        view.shape = self.dims;
+        return view;
+    }
+
+    /// Fallible CPU input view for generated `#[kernel]` dispatchers.
+    Result<Input<T, D>, KernelError> cpu_input(&self) {
+        Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
+        if (r.is_err()) {
+            return Result<Input<T, D>, KernelError>.Err(r.unwrap_err());
+        }
+        Input<T, D> view;
+        view.data = (T*)self.buf.host;
+        view.shape = self.dims;
+        return Result<Input<T, D>, KernelError>.Ok(view);
+    }
+
+    /// Fallible CPU output view for generated `#[kernel]` dispatchers.
+    /// Elides GPU-to-host download when `full_overwrite` is true.
+    Result<Output<T, D>, KernelError> cpu_output(&mut self, bool full_overwrite) {
+        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, full_overwrite);
+        if (r.is_err()) {
+            return Result<Output<T, D>, KernelError>.Err(r.unwrap_err());
+        }
+        Output<T, D> view;
+        view.data = (T*)self.buf.host;
+        view.shape = self.dims;
+        return Result<Output<T, D>, KernelError>.Ok(view);
+    }
+
+    /// Device-side input placeholder for GPU launches (0 host allocation/sync).
+    Input<T, D> device_input(&self) {
+        Input<T, D> view;
+        view.data = (T*)0;
+        view.shape = self.dims;
+        return view;
+    }
+
+    /// Device-side output placeholder for GPU launches (0 host allocation/sync).
+    Output<T, D> device_output(&mut self) {
+        Output<T, D> view;
+        view.data = (T*)0;
+        view.shape = self.dims;
+        return view;
+    }
+}
+
+impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
+    void drop(*self) {
+        kernel_buf_drop(self.buf);
+    }
+}
+
+/// Nested rows such as `[[1, 2], [3, 4]]`, one row per line. A tensor with more
+/// than `KERNEL_PRINT_MAX` elements shows only the ends of each long axis.
+/// Aborts if the tensor cannot be synchronized from the device.
+impl<T{Copy}, const i64 D> Display for Tensor<T, D> {
+    void fmt(*self, BufWriter* out) {
+        i64 count = self.len();
+        T* data = (T*)0;
+        if (count > 0) {
+            data = self.input().data;
+        }
+        tensor_print_axis<T, D>(out, data, self.dims, 0, 0, count > KERNEL_PRINT_MAX);
+    }
+}
+
+private void tensor_print_axis<T{Copy}, const i64 D>(
+    BufWriter* out,
+    T* data,
+    i64[D] shape,
+    i64 axis,
+    i64 offset,
+    bool shorten
+) {
+    out.write_str("[");
+    i64 size = shape[axis];
+    i64 i = 0;
+    while (i < size) {
+        if (i > 0) {
+            out.write_str(axis + 1 < D ? ",\n" : ", ");
+            for (i64 pad = 0; axis + 1 < D && pad <= axis; pad += 1) {
+                out.write_str(" ");
+            }
+        }
+        if (shorten && i == KERNEL_PRINT_EDGE && size > 2 * KERNEL_PRINT_EDGE) {
+            out.write_str("...");
+            i = size - KERNEL_PRINT_EDGE;
+            continue;
+        }
+        i64 at = offset * size + i;
+        if (axis + 1 < D) {
+            tensor_print_axis<T, D>(out, data, shape, axis + 1, at, shorten);
+        } else {
+            @fprint(out, "{}", data[at]);
+        }
+        i += 1;
+    }
+    out.write_str("]");
+}
+
+private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
+    if (!(step > 0.0 || step < 0.0)) {
+        abort();
+    }
+    if ((step > 0.0 && start >= stop) || (step < 0.0 && start <= stop)) {
+        return 0;
+    }
+    f64 span = (stop - start) / step;
+    // Check before converting, since the largest i64 rounds up to 2^63.
+    if (!(span >= 0.0 && span < (f64)9223372036854775807)) {
+        abort();
+    }
+    i64 count = (i64)span;
+    if ((f64)count < span) {
+        count += 1;
+    }
+    return count;
+}
+
+private void* kernel_overwrite_host(KernelBuf* buf) {
+    Result<i64, KernelError> r = kernel_buf_host_write_prep(buf, true);
+    if (r.is_err()) {
+        abort();
+    }
+    return buf.host;
+}
+
+/// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
+/// or NaN step or an unrepresentable length.
+Tensor<f32, 1> arange_f32(f32 start, f32 stop, f32 step) {
+    i64 count = kernel_range_count((f64)start, (f64)stop, (f64)step);
+    if (count == 0) {
+        return Tensor<f32, 1>.zeros({ 0 });
+    }
+    Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
+    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count; i += 1) {
+        ptr[i] = start + (f32)i * step;
+    }
+    return move t;
+}
+
+/// Evenly spaced values including both endpoints. A single value is `start`.
+/// Aborts on a negative count.
+Tensor<f32, 1> linspace_f32(f32 start, f32 stop, i64 count) {
+    if (count < 0) {
+        abort();
+    }
+    if (count == 0) {
+        return Tensor<f32, 1>.zeros({ 0 });
+    }
+    if (count == 1) {
+        return Tensor<f32, 1>.full({ 1 }, start);
+    }
+    Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
+    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    f32 delta = stop - start;
+    // Only infinity is nonzero and unchanged by halving.
+    bool overflow = delta != 0.0 && delta * 0.5 == delta;
+    for (i64 i = 0; i < count - 1; i += 1) {
+        f32 fraction = (f32)i / (f32)(count - 1);
+        ptr[i] = overflow ? start * (1.0 - fraction) + stop * fraction : start + delta * fraction;
+    }
+    ptr[count - 1] = stop;
+    return move t;
+}
+
+/// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
+/// or NaN step or an unrepresentable length.
+Tensor<f64, 1> arange_f64(f64 start, f64 stop, f64 step) {
+    i64 count = kernel_range_count(start, stop, step);
+    if (count == 0) {
+        return Tensor<f64, 1>.zeros({ 0 });
+    }
+    Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
+    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    for (i64 i = 0; i < count; i += 1) {
+        ptr[i] = start + (f64)i * step;
+    }
+    return move t;
+}
+
+/// Evenly spaced values including both endpoints. A single value is `start`.
+/// Aborts on a negative count.
+Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
+    if (count < 0) {
+        abort();
+    }
+    if (count == 0) {
+        return Tensor<f64, 1>.zeros({ 0 });
+    }
+    if (count == 1) {
+        return Tensor<f64, 1>.full({ 1 }, start);
+    }
+    Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
+    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    f64 delta = stop - start;
+    // Only infinity is nonzero and unchanged by halving.
+    bool overflow = delta != 0.0 && delta * 0.5 == delta;
+    for (i64 i = 0; i < count - 1; i += 1) {
+        f64 fraction = (f64)i / (f64)(count - 1);
+        ptr[i] = overflow ? start * (1.0 - fraction) + stop * fraction : start + delta * fraction;
+    }
+    ptr[count - 1] = stop;
+    return move t;
+}
+
+/// Whether `position` lies inside `shape` on every axis.
+#[inline(always)]
+bool kernel_in_bounds<const i64 D>(i64[D] shape, i64[D] position) {
+    for (i64 d = 0; d < D; d += 1) {
+        if (position[d] < 0 || position[d] >= shape[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Number of elements in `shape`. Aborts when an axis is negative or the
+/// product overflows `i64`.
+#[inline(always)]
+i64 kernel_shape_count<const i64 D>(i64[D] shape) {
+    i64 n = 1;
+    for (i64 d = 0; d < D; d += 1) {
+        i64 axis = shape[d];
+        if (axis < 0 || (axis > 0 && n > 9223372036854775807 / axis)) {
+            abort();
+        }
+        n *= axis;
+    }
+    return n;
+}
+
+private void kernel_print_dims(i64* dims, i64 rank) {
+    for (i64 d = 0; d < rank; d += 1) {
+        @eprint("{}{}", d == 0 ? "{ " : ", ", dims[d]);
+    }
+    @eprint(" }");
+}
+
+/// Reports a position outside a tensor and aborts. Device code traps instead.
+#[noreturn]
+void kernel_out_of_bounds(i64* position, i64* shape, i64 rank) {
+    @eprint("index ");
+    kernel_print_dims(position, rank);
+    @eprint(" is out of bounds for shape ");
+    kernel_print_dims(shape, rank);
+    @eprintln("");
+    abort();
+}
+
+/// Row-major offset of `position` in `shape`. Aborts outside the shape.
+#[inline(always)]
+i64 kernel_offset<const i64 D>(i64[D] shape, i64[D] position) {
+    i64 offset = 0;
+    for (i64 d = 0; d < D; d += 1) {
+        if (position[d] < 0 || position[d] >= shape[d]) {
+            kernel_out_of_bounds(&position[0], &shape[0], D);
+        }
+        offset = offset * shape[d] + position[d];
+    }
+    return offset;
+}
+
+/// Whether two shapes are equal axis by axis.
+bool kernel_shapes_equal<const i64 D>(i64[D] a, i64[D] b) {
+    for (i64 d = 0; d < D; d += 1) {
+        if (a[d] != b[d]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/// Prints why kernel `name` failed to launch. Emitted by `#[kernel]` lowering.
+void kernel_report_failure(str name, KernelError error) {
+    @eprintln("kernel '{}' failed: {}", name, error);
+}
+
+/// Compile-time `Copy` check emitted by `#[kernel]` lowering for uniform parameters.
+void kernel_assert_copy<T{Copy}>(&T _value) {}
+
+if (@cfg(os.wasi)) {
+    /// Runs `worker(ctx, 0, count)` on the calling thread: WASI has no threads.
+    void kernel_cpu_parallel(i64 count, i64 _threads, void* ctx, void(void*, i64, i64) worker) {
+        if (count > 0) {
+            worker(ctx, 0, count);
+        }
+    }
+} else {
+    import std.thread;
+
+    /// Internal worker slice descriptor passed across `launch`. Safe because
+    /// `kernel_cpu_parallel` joins every started task before `ctx` expires and
+    /// each chunk writes disjoint output indices.
+    #[safe]
+    private struct KernelCpuJob {
+        void* ctx;
+        i64 start;
+        i64 end;
+        void(void*, i64, i64) worker;
+    }
+
+    private void kernel_cpu_trampoline(KernelCpuJob job) {
+        void(void*, i64, i64) worker = job.worker;
+        worker(job.ctx, job.start, job.end);
+    }
+
+    /// Runs `worker(ctx, start, end)` across `[0, count)` using up to `threads`
+    /// workers (`0` auto-detects CPU parallelism for grids >= `KERNEL_CPU_MIN_PARALLEL`).
+    /// Chunk 0 runs on the calling thread while workers 1..N-1 run on launched OS
+    /// threads; if the thread registry is full, spilled chunks run inline.
+    void kernel_cpu_parallel(i64 count, i64 threads, void* ctx, void(void*, i64, i64) worker) {
+        if (count <= 0) {
+            return;
+        }
+        i64 workers = threads;
+        if (workers <= 0) {
+            if (count < KERNEL_CPU_MIN_PARALLEL) {
+                worker(ctx, 0, count);
+                return;
+            }
+            workers = thread_available_parallelism();
+        }
+        if (workers > KERNEL_CPU_MAX_WORKERS) {
+            workers = KERNEL_CPU_MAX_WORKERS;
+        }
+        if (workers > count) {
+            workers = count;
+        }
+        if (workers <= 1) {
+            worker(ctx, 0, count);
+            return;
+        }
+        i64 base = count / workers;
+        i64 rem = count % workers;
+        i64 first_end = base + (0 < rem ? 1 : 0);
+        i64 pos = first_end;
+        Vec<Task<void>> tasks = Vec<Task<void>>.new();
+        for (i64 w = 1; w < workers; w += 1) {
+            i64 size = base + (w < rem ? 1 : 0);
+            i64 start = pos;
+            i64 end = pos + size;
+            pos = end;
+            KernelCpuJob job;
+            job.ctx = ctx;
+            job.start = start;
+            job.end = end;
+            job.worker = worker;
+            Task<void> task = launch kernel_cpu_trampoline(job);
+            if (task.started()) {
+                tasks.push(move task);
+            } else {
+                worker(ctx, start, end);
+            }
+        }
+        worker(ctx, 0, first_end);
+        while (tasks.len() > 0) {
+            wait tasks.pop();
+        }
+    }
+}
+
+/// Where kernels run. `Device.cpu()` runs across available CPU cores (or
+/// inline for small grids); `Device.cpu_serial()` runs on the calling thread;
+/// any device with a `KernelBackend` sends launches through MinCopy residency.
+/// `Device` is move-only (implements `Drop`) so owning GPU backends cannot
+/// dangle after their handle is released.
+struct Device {
+    private KernelBackend* backend;
+    private i64 cpu_threads;
+    private bool owns_backend;
+}
+
+impl Device {
+    /// Parallel CPU execution using available logical cores for large grids.
+    Device cpu() {
+        Device device;
+        device.backend = (KernelBackend*)0;
+        device.cpu_threads = 0;
+        device.owns_backend = false;
+        return device;
+    }
+
+    /// Single-threaded CPU execution on the calling thread.
+    Device cpu_serial() {
+        Device device;
+        device.backend = (KernelBackend*)0;
+        device.cpu_threads = 1;
+        device.owns_backend = false;
+        return device;
+    }
+
+    /// Parallel CPU execution with an explicit worker count (clamped to >= 1).
+    Device cpu_threads(i64 threads) {
+        Device device;
+        device.backend = (KernelBackend*)0;
+        device.cpu_threads = threads > 0 ? threads : 1;
+        device.owns_backend = false;
+        return device;
+    }
+
+    /// Wraps a caller-managed backend without transferring ownership.
+    Device borrowed_backend(KernelBackend* backend) {
+        Device device;
+        device.backend = backend;
+        device.cpu_threads = 0;
+        device.owns_backend = false;
+        return device;
+    }
+
+    /// Wraps a backend whose lifecycle is managed by its `retain`/`release`
+    /// callbacks. Acquires one reference via `backend.retain`.
+    Device owned_backend(KernelBackend* backend) {
+        Device device;
+        device.backend = backend;
+        device.cpu_threads = 0;
+        if (backend != (KernelBackend*)0) {
+            void(void*) ret = backend.retain;
+            ret(backend.ctx);
+            device.owns_backend = true;
+        } else {
+            device.owns_backend = false;
+        }
+        return device;
+    }
+
+    /// Configured CPU worker thread count (0 = automatic).
+    i64 cpu_thread_count(&self) {
+        return self.cpu_threads;
+    }
+
+    /// Whether invocations run on the CPU rather than a GPU backend.
+    bool is_cpu(&self) {
+        return self.backend == (KernelBackend*)0;
+    }
+
+    /// Execution device category.
+    str kind(&self) {
+        return self.is_cpu() ? "CPU" : "GPU";
+    }
+
+    /// Prepares all `KernelBuffer` residency states via MinCopy and sends
+    /// `job` synchronously to the backend. Returns the number of invocations.
+    Result<i64, KernelError> run(&self, KernelLaunch* job) {
+        if (job != (KernelLaunch*)0) {
+            job.static_module = false;
+        }
+        return self.dispatch(job);
+    }
+
+    /// `run` for a `job.module` that lives unchanged for the whole program,
+    /// which lets the backend skip comparing its text. `#[kernel]` functions
+    /// launch through this with `@kernel_module()`.
+    Result<i64, KernelError> run_static(&self, KernelLaunch* job) {
+        if (job != (KernelLaunch*)0) {
+            job.static_module = true;
+        }
+        return self.dispatch(job);
+    }
+
+    private Result<i64, KernelError> dispatch(&self, KernelLaunch* job) {
+        if (self.is_cpu()) {
+            return Result<i64, KernelError>.Err(KernelError.Device("cpu device has no backend"));
+        }
+        if (job == (KernelLaunch*)0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("null kernel launch"));
+        }
+        if (job.count < 0 || job.args_bytes < 0 || job.buffer_count < 0) {
+            return Result<i64, KernelError>.Err(KernelError.InvalidSize("negative kernel launch size"));
+        }
+        if (job.buffer_count > 0 && job.buffers == (KernelBuffer*)0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("null kernel buffer table"));
+        }
+        if (job.args_bytes > 0 && job.args == (void*)0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("null kernel argument block"));
+        }
+        for (i64 i = 0; i < job.buffer_count; i += 1) {
+            if (job.buffers[i].slot == (void**)0) {
+                return Result<i64, KernelError>.Err(KernelError.Device("null kernel buffer slot"));
+            }
+        }
+        Result<i64, KernelError> alias_ok = kernel_check_aliasing(job.buffers, job.buffer_count);
+        if (alias_ok.is_err()) {
+            return alias_ok;
+        }
+        if (job.count == 0) {
+            return Result<i64, KernelError>.Ok((i64)0);
+        }
+        if (job.module == (str)0 || job.module[0] == (u8)0) {
+            return Result<i64, KernelError>.Err(KernelError.NoDeviceCode);
+        }
+        if (job.entry == (str)0 || job.entry[0] == (u8)0) {
+            return Result<i64, KernelError>.Err(KernelError.Device("empty kernel entry name"));
+        }
+        // Pass 1: prepare every input and non-full-overwrite output first so
+        // any download/upload/allocation failure leaves full-overwrite outputs
+        // completely untouched.
+        for (i64 i = 0; i < job.buffer_count; i += 1) {
+            KernelBuffer* b = &job.buffers[i];
+            if (!(b.output && b.full_overwrite)) {
+                Result<i64, KernelError> prep = kernel_buf_prepare_device_preserving(
+                    b.buf,
+                    self.backend
+                );
+                if (prep.is_err()) {
+                    return prep;
+                }
+            }
+        }
+        // Pass 2: stage replacement/new allocations for full-overwrite outputs
+        // without evicting any old device copy until every allocation succeeds.
+        Vec<i64> staged = Vec<i64>.with_capacity(job.buffer_count);
+        for (i64 i = 0; i < job.buffer_count; i += 1) {
+            staged.push((i64)0);
+        }
+        for (i64 i = 0; i < job.buffer_count; i += 1) {
+            KernelBuffer* b = &job.buffers[i];
+            if (b.output && b.full_overwrite && b.buf.bytes > 0) {
+                if (b.buf.dev_ptr == 0 || b.buf.backend != self.backend) {
+                    Result<i64, KernelError>(void*, i64) alloc_buf = self.backend.alloc_buf;
+                    Result<i64, KernelError> ar = alloc_buf(self.backend.ctx, b.buf.bytes);
+                    i64 new_ptr = 0;
+                    if (ar.is_ok()) {
+                        new_ptr = ar.unwrap();
+                    }
+                    if (ar.is_err() || new_ptr == 0) {
+                        void(void*, i64) free_staged = self.backend.free_buf;
+                        for (i64 j = 0; j < i; j += 1) {
+                            i64 p = staged.get(j);
+                            if (p != 0) {
+                                free_staged(self.backend.ctx, p);
+                            }
+                        }
+                        if (ar.is_err()) {
+                            return ar;
+                        }
+                        return Result<i64, KernelError>.Err(
+                            KernelError.Device("backend returned null device pointer")
+                        );
+                    }
+                    staged.set(i, new_ptr);
+                }
+            }
+        }
+        // Patch every argument slot using staged pointers where present, while
+        // keeping each buffer's previous allocation and residency untouched
+        // until `submit` succeeds.
+        for (i64 i = 0; i < job.buffer_count; i += 1) {
+            KernelBuffer* b = &job.buffers[i];
+            i64 new_ptr = staged.get(i);
+            if (new_ptr != 0) {
+                *b.slot = (void*)new_ptr;
+            } else if (b.buf.bytes > 0) {
+                *b.slot = (void*)b.buf.dev_ptr;
+            } else {
+                *b.slot = (void*)0;
+            }
+        }
+        job.launched = false;
+        Result<i64, KernelError>(void*, KernelLaunch*) submit = self.backend.submit;
+        Result<i64, KernelError> res = submit(self.backend.ctx, job);
+        if (res.is_ok()) {
+            for (i64 i = 0; i < job.buffer_count; i += 1) {
+                KernelBuffer* b = &job.buffers[i];
+                i64 new_ptr = staged.get(i);
+                if (new_ptr != 0) {
+                    if (b.buf.dev_ptr != 0 && b.buf.backend != (KernelBackend*)0) {
+                        KernelBackend* old_backend = b.buf.backend;
+                        i64 old_ptr = b.buf.dev_ptr;
+                        void(void*, i64) free_old = old_backend.free_buf;
+                        free_old(old_backend.ctx, old_ptr);
+                    }
+                    b.buf.dev_ptr = new_ptr;
+                    b.buf.backend = self.backend;
+                }
+                if (b.output && b.buf.bytes > 0) {
+                    b.buf.state = KernelBufState.DeviceDirty;
+                }
+            }
+        } else {
+            // Release any staged full-overwrite buffers so every previous
+            // allocation and residency state survives a rejected or failed
+            // migration untouched.
+            void(void*, i64) free_staged = self.backend.free_buf;
+            for (i64 i = 0; i < job.buffer_count; i += 1) {
+                KernelBuffer* b = &job.buffers[i];
+                i64 new_ptr = staged.get(i);
+                if (new_ptr != 0) {
+                    free_staged(self.backend.ctx, new_ptr);
+                    *b.slot = (void*)0;
+                } else if (job.launched) {
+                    // Execution was attempted in-place on `b.buf.dev_ptr` and
+                    // failed, so device outputs may hold partial writes:
+                    // `Synced` keeps the clean host copy or implicit zeros,
+                    // while `DeviceDirty` becomes `Poisoned` until a proven full
+                    // overwrite replaces every element. Pre-launch rejections
+                    // (`job.launched == false`, e.g. `WrongThread` or module
+                    // load error) leave outputs intact.
+                    if (b.output && b.buf.bytes > 0) {
+                        i64 prev = match b.buf.state {
+                            Zero : 0,
+                            HostDirty : 1,
+                            Synced : 2,
+                            DeviceDirty : 3,
+                            Poisoned : 4,
+                        };
+                        if (prev == 2) {
+                            b.buf.state = b.buf.host == (void*)0 ? KernelBufState.Zero : KernelBufState.HostDirty;
+                        } else if (prev == 3) {
+                            b.buf.state = KernelBufState.Poisoned;
+                        }
+                    }
+                }
+            }
+        }
+        return res;
+    }
+}
+
+impl Drop for Device {
+    void drop(*self) {
+        if (self.owns_backend && self.backend != (KernelBackend*)0) {
+            void(void*) rel = self.backend.release;
+            rel(self.backend.ctx);
+        }
+    }
+}
