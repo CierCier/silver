@@ -191,6 +191,30 @@ pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
+pub fn mixed_struct_initializer() -> &'static str {
+    "cannot mix positional/indexed items with named struct initializer"
+}
+
+pub fn too_many_initializer_entries(ty: &impl Display) -> String {
+    format!("too many initializer entries for {ty}")
+}
+
+pub fn array_designator_not_constant() -> &'static str {
+    "array initializer index must be a constant integer"
+}
+
+pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
+    format!("array initializer index {index} is out of bounds for {count} elements")
+}
+
+pub fn global_initializer_not_constant() -> &'static str {
+    "global initializer must be a compile-time constant expression"
+}
+
+pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
+    format!("unknown method '{method}' on type {ty}{suggestion}")
+}
+
 pub fn unknown_enum(name: &str, suggestion: &str) -> String {
     format!("unknown enum '{name}'{suggestion}")
 }
@@ -212,7 +236,7 @@ pub fn return_type_mismatch(expected: &impl Display, found: &impl Display) -> St
 }
 
 pub fn return_type_mismatch_unit(expected: &impl Display) -> String {
-    format!("return type mismatch: expected {expected}, found unit")
+    format!("return type mismatch: expected {expected}, found void")
 }
 
 pub fn void_func_cannot_return_value() -> &'static str {

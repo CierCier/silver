@@ -382,6 +382,8 @@ struct TraitImpl {
 struct StructDef {
     type_params: Vec<String>,
     fields: HashMap<String, Type>,
+    /// Field names as declared, for positional initializers.
+    field_order: Vec<String>,
     /// Marked `#[safe]`: trusted to cross a thread boundary.
     thread_safe: bool,
     /// Marked `#[packed]`: its fields may be unaligned.
@@ -541,7 +543,7 @@ impl TypeChecker {
                     .extend(Self::check_function_attributes(&item.attributes));
             }
             if let ast::ItemKind::GlobalVariable(var) = &item.kind {
-                self.check_global_variable(var);
+                self.check_global_variable(program, var);
             }
             if let ast::ItemKind::Impl(impl_item) = &item.kind {
                 let self_ty = Type::from_ast(&impl_item.self_type);
@@ -839,6 +841,7 @@ impl TypeChecker {
                             export.name.clone(),
                             StructDef {
                                 type_params: export.type_params.clone(),
+                                field_order: export.fields.iter().map(|f| f.name.clone()).collect(),
                                 fields,
                                 thread_safe: export.thread_safe,
                                 packed: export.layout.is_some_and(|layout| layout.packed),
@@ -1034,6 +1037,11 @@ impl TypeChecker {
                         struct_item.name.name.clone(),
                         StructDef {
                             type_params,
+                            field_order: struct_item
+                                .fields
+                                .iter()
+                                .map(|field| field.name.name.clone())
+                                .collect(),
                             fields,
                             thread_safe: has(|attributes| attributes.safe),
                             packed: has(|attributes| attributes.packed),
@@ -2244,6 +2252,10 @@ impl TypeChecker {
                         self.check_binary_operands(left, right, numeric_expected.as_ref());
                     let left_ty = self.deref_primitive_operand(left_ty);
                     let right_ty = self.deref_primitive_operand(right_ty);
+                    // An operand that already failed has its own error.
+                    if left_ty == Type::Unknown || right_ty == Type::Unknown {
+                        return Type::Unknown;
+                    }
                     // Pointer arithmetic: p + i, i + p, p - i (str is a byte
                     // pointer, so s + n / s - n work too).
                     if let Some(ptr_ty) = self.pointer_arith_result(&left_ty, &right_ty, operator) {
@@ -2286,6 +2298,9 @@ impl TypeChecker {
                 | ast::BinaryOperator::LessEqual
                 | ast::BinaryOperator::GreaterEqual => {
                     let (left_ty, right_ty) = self.check_binary_operands(left, right, None);
+                    if left_ty == Type::Unknown || right_ty == Type::Unknown {
+                        return Type::Primitive(ast::PrimitiveType::Bool);
+                    }
                     // `==` and `!=` on two references compare addresses.
                     let identity = matches!(
                         operator,
@@ -2398,6 +2413,9 @@ impl TypeChecker {
                         self.check_binary_operands(left, right, numeric_expected.as_ref());
                     let left_ty = self.deref_primitive_operand(left_ty);
                     let right_ty = self.deref_primitive_operand(right_ty);
+                    if left_ty == Type::Unknown || right_ty == Type::Unknown {
+                        return Type::Unknown;
+                    }
                     if self.is_integer_type(&left_ty) && self.is_integer_type(&right_ty) {
                         if matches!(
                             operator,
@@ -2799,36 +2817,7 @@ impl TypeChecker {
                 }
             }
             ast::ExpressionKind::Initializer { items } => {
-                for (position, item) in items.iter().enumerate() {
-                    let (value, target) = match item {
-                        ast::InitializerItem::Field { name, value } => (
-                            value,
-                            expected.and_then(|ty| self.resolve_field_access_type(ty, &name.name)),
-                        ),
-                        ast::InitializerItem::Positional(value)
-                        | ast::InitializerItem::Index { value, .. } => {
-                            if let ast::InitializerItem::Index { index, .. } = item {
-                                self.check_expr(index, None);
-                            }
-                            let target = match expected {
-                                Some(Type::Tuple(types)) => types.get(position).cloned(),
-                                Some(Type::Array { element, .. } | Type::Slice { element }) => {
-                                    Some((**element).clone())
-                                }
-                                _ => None,
-                            };
-                            (value, target)
-                        }
-                    };
-                    let found = self.check_expr(value, target.as_ref());
-                    if let Some(target) = target.as_ref()
-                        && !self.is_assignable(target, &found)
-                        && !self.is_implicitly_castable(&found, target)
-                    {
-                        self.error(msg::type_mismatch(target, &found), value.span);
-                    }
-                }
-                expected.cloned().unwrap_or(Type::Unknown)
+                self.check_initializer(items, expected, expr.span)
             }
             ast::ExpressionKind::Tuple(items) => {
                 let elem_expected = match expected {
@@ -5261,6 +5250,32 @@ impl TypeChecker {
                     self.error(problem, span);
                     return Type::Unknown;
                 }
+                // Only a `&mut self` method fits: the receiver is what's wrong.
+                if let Type::Reference {
+                    is_mutable: false,
+                    inner,
+                } = receiver_ty
+                {
+                    let mutable = Type::Reference {
+                        is_mutable: true,
+                        inner: inner.clone(),
+                    };
+                    if self
+                        .resolve_method_overload_types(
+                            &mutable,
+                            &method.name,
+                            &arg_types,
+                            Some(arguments),
+                            style,
+                            expected,
+                            span,
+                        )
+                        .is_some()
+                    {
+                        self.error(msg::cannot_write_through_shared(), span);
+                        return Type::Unknown;
+                    }
+                }
                 let arg_desc: String = if arg_types.len() == 1 {
                     format!("{}", arg_types[0])
                 } else {
@@ -5294,8 +5309,13 @@ impl TypeChecker {
                             .collect()
                     })
                     .unwrap_or_default();
+                if candidates.is_empty() {
+                    let ty = receiver_ty.strip_refs();
+                    self.error(msg::unknown_method(&method.name, ty, &suggestion), span);
+                    return Type::Unknown;
+                }
                 self.error(
-                    msg::no_matching_overload(&method.name, &arg_desc, &candidates, &suggestion),
+                    msg::no_matching_overload(&method.name, &arg_desc, &candidates, ""),
                     span,
                 );
                 Type::Unknown
@@ -6186,11 +6206,17 @@ impl TypeChecker {
         }
     }
 
-    fn check_global_variable(&mut self, var: &ast::GlobalVariableItem) {
+    fn check_global_variable(&mut self, program: &ast::Program, var: &ast::GlobalVariableItem) {
         let declared = Type::from_ast(&var.var_type);
         self.reject_plain_void_value_type(&declared, var.var_type.span);
         self.reject_wasm_extended_float(&declared, var.var_type.span);
         if let Some(init) = &var.initializer {
+            let integral = matches!(&declared, Type::Primitive(primitive)
+                if Self::integer_layout(primitive).is_some()
+                    || matches!(primitive, ast::PrimitiveType::Bool));
+            if let Some(part) = Self::non_constant_part(program, init, integral) {
+                self.error(msg::global_initializer_not_constant(), part.span);
+            }
             let init_type = self.check_expr(init, Some(&declared));
             if !self.is_assignable(&declared, &init_type)
                 && !self.is_implicitly_castable(&init_type, &declared)
@@ -6382,6 +6408,8 @@ impl TypeChecker {
                 }
                 return expected_ty.clone();
             }
+            // A mismatch such as `str s = 2` names the literal's own type.
+            return Type::Primitive(Self::literal_natural_type(magnitude as i128));
         }
         Type::Primitive(ast::PrimitiveType::I128)
     }
@@ -8923,7 +8951,7 @@ impl TypeChecker {
     ) -> (&'t Type, &'t Type) {
         match receiver_param {
             // By-value `self`, which is a pointer for a pointer owner (`impl S*`).
-            _ if receiver_param == owner => (receiver_param, receiver),
+            _ if receiver_param == owner => (receiver_param, target_owner),
             // `&self` and `*self` name the owner.
             Type::Reference { inner, .. } | Type::Pointer { inner, .. } => (inner, target_owner),
             _ => (receiver_param, receiver),
@@ -8957,6 +8985,16 @@ impl TypeChecker {
                 }
             }
             _ => {
+                // A by-value `self` copies out of a pointer or reference.
+                let receiver = match receiver {
+                    Type::Pointer { inner, .. } | Type::Reference { inner, .. }
+                        if self.type_is_copy(inner) =>
+                    {
+                        *score += 1;
+                        inner
+                    }
+                    _ => receiver,
+                };
                 if self.is_assignable(param, receiver) {
                     true
                 } else if self.is_implicitly_castable(receiver, param) {
@@ -10221,6 +10259,135 @@ impl TypeChecker {
         }
     }
 
+    fn check_initializer(
+        &mut self,
+        items: &[ast::InitializerItem],
+        expected: Option<&Type>,
+        span: Span,
+    ) -> Type {
+        let struct_fields = match expected {
+            Some(Type::Named { path, .. }) => path
+                .last()
+                .and_then(|name| self.struct_defs.get(name))
+                .map(|def| def.field_order.clone()),
+            _ => None,
+        };
+        let named = |item: &ast::InitializerItem| matches!(item, ast::InitializerItem::Field { .. });
+        if struct_fields.is_some() && items.iter().any(named) && !items.iter().all(named) {
+            self.error(msg::mixed_struct_initializer(), span);
+        }
+        let elements = match expected {
+            Some(Type::Array { size, .. }) => Some(*size as i128),
+            _ => None,
+        };
+        let designated = items
+            .iter()
+            .any(|item| matches!(item, ast::InitializerItem::Index { .. }));
+        // The element a positional item fills: the one after the last filled.
+        let mut next = 0i128;
+        for (position, item) in items.iter().enumerate() {
+            let (value, field) = match item {
+                ast::InitializerItem::Field { name, value } => (value, Some(&name.name)),
+                ast::InitializerItem::Positional(value) => (
+                    value,
+                    struct_fields.as_ref().and_then(|fields| fields.get(position)),
+                ),
+                ast::InitializerItem::Index { index, value } => {
+                    self.check_expr(index, None);
+                    match Self::literal_integer_value(index) {
+                        Some(at) => next = at,
+                        None => self.error(msg::array_designator_not_constant(), index.span),
+                    }
+                    (value, None)
+                }
+            };
+            if designated
+                && let Some(count) = elements
+                && !(0..count).contains(&next)
+            {
+                let span = match item {
+                    ast::InitializerItem::Index { index, .. } => index.span,
+                    _ => value.span,
+                };
+                self.error(msg::array_designator_out_of_bounds(next, count), span);
+            }
+            next = next.saturating_add(1);
+            let target = match (expected, field) {
+                (Some(ty), Some(name)) => self.resolve_field_access_type(ty, name),
+                (Some(Type::Tuple(types)), None) => types.get(position).cloned(),
+                (Some(Type::Array { element, .. } | Type::Slice { element }), None) => {
+                    Some((**element).clone())
+                }
+                _ => None,
+            };
+            if target.is_none()
+                && let (Some(_), Some(ty)) = (&struct_fields, expected)
+            {
+                match item {
+                    ast::InitializerItem::Field { name, .. } => {
+                        let suggestion = self.field_suggestion(ty, &name.name);
+                        self.error(msg::unknown_field(&name.name, ty, &suggestion), name.span);
+                    }
+                    ast::InitializerItem::Positional(value) => {
+                        self.error(msg::too_many_initializer_entries(ty), value.span);
+                    }
+                    ast::InitializerItem::Index { .. } => {}
+                }
+            }
+            let found = self.check_expr(value, target.as_ref());
+            if let Some(target) = target.as_ref()
+                && !self.is_assignable(target, &found)
+                && !self.is_implicitly_castable(&found, target)
+            {
+                self.error(msg::type_mismatch(target, &found), value.span);
+            }
+        }
+        expected.cloned().unwrap_or(Type::Unknown)
+    }
+
+    /// The first part of a global's initializer that code generation cannot
+    /// fold: a call, a mutable global, or an operation outside integers.
+    fn non_constant_part<'a>(
+        program: &ast::Program,
+        expr: &'a ast::Expression,
+        integral: bool,
+    ) -> Option<&'a ast::Expression> {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { .. } | ast::ExpressionKind::MethodCall { .. } => Some(expr),
+            ast::ExpressionKind::Binary { .. } | ast::ExpressionKind::Identifier(_)
+                if !integral =>
+            {
+                Some(expr)
+            }
+            ast::ExpressionKind::Identifier(name) => program
+                .items
+                .iter()
+                .any(|item| {
+                    matches!(&item.kind, ast::ItemKind::GlobalVariable(global)
+                        if global.name.name == name.name && (global.is_mutable || global.is_volatile))
+                })
+                .then_some(expr),
+            ast::ExpressionKind::Binary { left, right, .. } => {
+                Self::non_constant_part(program, left, true)
+                    .or_else(|| Self::non_constant_part(program, right, true))
+            }
+            ast::ExpressionKind::Unary { operand, .. } => {
+                Self::non_constant_part(program, operand, integral)
+            }
+            ast::ExpressionKind::Cast { expression, .. } => {
+                Self::non_constant_part(program, expression, true)
+            }
+            ast::ExpressionKind::Initializer { items } => items.iter().find_map(|item| match item {
+                ast::InitializerItem::Positional(value)
+                | ast::InitializerItem::Field { value, .. }
+                | ast::InitializerItem::Index { value, .. } => {
+                    Self::non_constant_part(program, value, true)
+                }
+            }),
+            _ => None,
+        }
+    }
+
     fn resolve_field_access_type(&self, object_ty: &Type, field_name: &str) -> Option<Type> {
         let mut current = object_ty;
         while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = current {
@@ -10504,10 +10671,14 @@ impl TypeChecker {
         aliases: &HashMap<String, ast::Type>,
     ) {
         for item in &mut program.items {
-            match Self::aliases_visible_in(item, aliases) {
-                Some(visible) => Self::resolve_type_aliases_in_item(item, &visible),
-                None => Self::resolve_type_aliases_in_item(item, aliases),
+            let mut visible = Self::aliases_visible_in(item, aliases);
+            // Within an impl, `Self` is one more name for its type.
+            if let ast::ItemKind::Impl(impl_item) = &item.kind {
+                visible
+                    .get_or_insert_with(|| aliases.clone())
+                    .insert("Self".to_string(), impl_item.self_type.clone());
             }
+            Self::resolve_type_aliases_in_item(item, visible.as_ref().unwrap_or(aliases));
         }
     }
 
@@ -10681,6 +10852,7 @@ impl TypeChecker {
                             if let Some(return_type) = &mut func.return_type {
                                 Self::resolve_type_aliases_in_type(return_type, aliases);
                             }
+                            Self::resolve_type_aliases_in_block(&mut func.body, aliases);
                         }
                         ast::ImplItemKind::AssociatedType(assoc) => {
                             Self::resolve_type_aliases_in_type(&mut assoc.type_def, aliases);
@@ -10690,6 +10862,7 @@ impl TypeChecker {
                             for param in &mut cast.parameters {
                                 Self::resolve_type_aliases_in_type(&mut param.param_type, aliases);
                             }
+                            Self::resolve_type_aliases_in_block(&mut cast.body, aliases);
                         }
                     }
                 }

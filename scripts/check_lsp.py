@@ -866,7 +866,7 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(3, "type mismatch: expected f64, found str")])
+                         [(3, "return type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
         # Methods on a type parameter come from its bounds (#179): `unused`
@@ -885,9 +885,7 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(10, "cannot call method `missing` on type parameter `T`: none of its "
-                               "bounds declares it; add the trait that declares it to its bound "
-                               "set (`T{Trait}`)"),
+                         [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
                           (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
                           (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
 
@@ -900,7 +898,7 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(7, "no overload of method 'put' on type Box matches these arguments")])
+                         [(7, "no matching overload for 'put', given i32, expected one of: put(&Box, U, i64)")])
 
     def test_global_and_designated_initializers_match_build(self):
         # Each initializer that `build` cannot emit fails `check` too. A
@@ -1171,8 +1169,8 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         diagnostics = self.session.published(uri, 1)["diagnostics"]
         self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(3, "argument count mismatch: expected 1, found 0"),
-                          (4, "type mismatch in argument 1: expected str, found bool")])
+                         [(3, "function 'f' expected 1 arguments, got 0"),
+                          (4, "mismatched argument type for parameter 1: expected str, got bool")])
 
     def test_an_unassigned_field_of_a_value_built_field_by_field_reads_as_zero(self):
         # Array elements are not zero-filled: a whole-array read needs each one,
@@ -1870,7 +1868,7 @@ class NativeLsp(unittest.TestCase):
         uri = (self.root / "push-core-types.ag").as_uri()
         cases = [(valid, []),
                  (valid.replace("c.bump(1)", 'c.bump("one")'),
-                  ["no overload of method 'bump' on type Counter matches these arguments"]),
+                  ["no matching overload for 'bump', given str, expected one of: bump(Counter*, i32)"]),
                  (valid.replace("c.bump(1)", "c.reset()"), ["unknown method 'reset' on type Counter"]),
                  # A trait Counter does not implement cannot supply `reset`.
                  ('trait Reset { void reset(*self) { } }\nstruct Other { i32 n; }\n'
@@ -1888,7 +1886,7 @@ class NativeLsp(unittest.TestCase):
                   + valid.replace("c.bump(1)", "i32 e = c.echo(c.n)"), []),
                  ('trait Echo<T> { T echo(&self, T x) { return x; } }\nimpl Echo<i32> for Counter { }\n'
                   + valid.replace("c.bump(1)", 'c.echo("one")'),
-                  ["no overload of method 'echo' on type Counter matches these arguments"]),
+                  ["no matching overload for 'echo', given str, expected one of: echo(&Counter, i32)"]),
                  # A local named like the type parameter stays a value.
                  ('trait Marker<T> { i64 number(&self) { i64 T = 7; return T; } }\n'
                   'impl Marker<i32> for Counter { }\n'

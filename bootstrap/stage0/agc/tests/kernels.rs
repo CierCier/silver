@@ -596,7 +596,7 @@ fn std_kernel_rejects_non_copy_and_shared_output_writes() {
              Tensor<f32, 1> t = Tensor<f32, 1>.new({ 2 });\n\
              Output<f32, 1> o = t.output();\n\
              bad(&o, Kernel<1>.grid({ 2 })); return 0;",
-            "expected one of: set(&mut",
+            "cannot write through a shared reference",
         ),
     ] {
         let source = if body.starts_with("void bad") {

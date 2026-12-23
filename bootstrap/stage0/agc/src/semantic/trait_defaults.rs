@@ -144,8 +144,28 @@ fn copy_defaults(
         let Some(body) = &function.default_body else {
             continue;
         };
+        // An impl method replaces the default of its name; among overloads,
+        // the one with its parameter types after the receiver.
+        let overloaded = trait_item
+            .items
+            .iter()
+            .filter(|other| {
+                matches!(other, ast::TraitItemKind::Function(f) if f.name.name == function.name.name)
+            })
+            .count()
+            > 1;
+        let arguments = |parameters: &[ast::Parameter]| -> Vec<Type> {
+            parameters
+                .iter()
+                .filter(|parameter| parameter.name.name != "self")
+                .map(|parameter| {
+                    Type::from_ast(&substitute_ast_type(&parameter.param_type, &mapping))
+                })
+                .collect()
+        };
         let declared = impl_item.items.iter().any(|existing| {
-            matches!(existing, ast::ImplItemKind::Function(f) if f.name.name == function.name.name)
+            matches!(existing, ast::ImplItemKind::Function(f) if f.name.name == function.name.name
+                && (!overloaded || arguments(&f.parameters) == arguments(&function.parameters)))
         });
         if declared || !bounds_hold(function, &mapping, &impl_params, implemented) {
             continue;

@@ -10,7 +10,3 @@ bound_index_generic_method
 iterate_packed_pointer_ok
 sanitize_static_findings
 
-# Rejected, with a different diagnostic from the one the case pins.
-borrow_method_escape_self
-borrow_method_self_field
-shared_ref_mut_method

@@ -787,6 +787,7 @@ impl TypeChecker {
             name.clone(),
             StructDef {
                 type_params: Vec::new(),
+                field_order: definition.fields.iter().map(|f| f.name.name.clone()).collect(),
                 fields: definition
                     .fields
                     .iter()

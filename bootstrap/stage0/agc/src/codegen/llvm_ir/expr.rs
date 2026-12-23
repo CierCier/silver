@@ -463,6 +463,50 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The element each item of a designated array initializer fills: its
+    /// index, or for a positional item the one after the last filled.
+    fn designated_elements(
+        items: &[ast::InitializerItem],
+        size: i64,
+    ) -> CodegenResult<Vec<(usize, &ast::Expression)>> {
+        let mut next = 0;
+        items
+            .iter()
+            .map(|item| {
+                let (value, span) = match item {
+                    ast::InitializerItem::Positional(value) => (value, value.span),
+                    ast::InitializerItem::Index { index, value } => {
+                        let ast::ExpressionKind::Literal(ast::Literal::Integer(at)) =
+                            index.kind.as_ref()
+                        else {
+                            return Err(CodegenError::with_span(
+                                msg::array_designator_not_constant(),
+                                index.span,
+                            ));
+                        };
+                        next = *at;
+                        (value, index.span)
+                    }
+                    ast::InitializerItem::Field { value, .. } => {
+                        return Err(CodegenError::with_span(
+                            "field designator in an array initializer",
+                            value.span,
+                        ));
+                    }
+                };
+                if !(0..i128::from(size)).contains(&next) {
+                    return Err(CodegenError::with_span(
+                        msg::array_designator_out_of_bounds(next, i128::from(size)),
+                        span,
+                    ));
+                }
+                let index = next as usize;
+                next += 1;
+                Ok((index, value))
+            })
+            .collect()
+    }
+
     pub(crate) fn emit_const_initializer_value(
         &mut self,
         items: &[ast::InitializerItem],
@@ -602,35 +646,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .as_basic_value_enum()
                     })
                 } else {
-                    // Sparse indexed initializer: zero-fill, then overwrite
-                    // literal-indexed positions (indices must be constants).
+                    // Designated initializer: zero-fill, then overwrite.
                     let mut values = vec![element_llvm_ty.const_zero(); n];
-                    for item in items {
-                        let ast::InitializerItem::Index { index, value } = item else {
-                            return Err(CodegenError::with_span(
-                                "cannot mix positional items with indexed array initializer",
-                                *span,
-                            ));
-                        };
-                        let ast::ExpressionKind::Literal(ast::Literal::Integer(idx)) =
-                            index.kind.as_ref()
-                        else {
-                            return Err(CodegenError::with_span(
-                                "array initializer index must be a constant integer",
-                                index.span,
-                            ));
-                        };
-                        let idx = *idx;
-                        if idx < 0 || idx as usize >= n {
-                            return Err(CodegenError::with_span(
-                                format!(
-                                    "array initializer index {idx} out of bounds for size {}",
-                                    array.size
-                                ),
-                                index.span,
-                            ));
-                        }
-                        values[idx as usize] =
+                    for (index, value) in Self::designated_elements(items, array.size)? {
+                        values[index] =
                             self.emit_const_value_for_type(value, &array.element_type)?;
                     }
                     // `const_array` requires ArrayValue elements; emit_const_value_for_type
@@ -3096,67 +3115,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                     }
                 } else {
-                    for item in items {
-                        match item {
-                            ast::InitializerItem::Index { index, value } => {
-                                let idx_val = self.emit_expression_value(index)?;
-                                let BasicValueEnum::IntValue(idx_int) = idx_val else {
-                                    return Err(CodegenError::with_span(
-                                        "array index must be an integer",
-                                        index.span,
-                                    ));
-                                };
-                                let elem_val = self.emit_initializer_element(
-                                    value,
-                                    &array.element_type,
-                                )?;
-                                let elem_val = self.cast_value_to_basic_type(
-                                    elem_val,
-                                    element_llvm_ty,
-                                    &value.span,
-                                )?;
-
-                                let i64_ty = self.context.i64_type();
-                                let idx_i64 = if idx_int.get_type().get_bit_width() == 64 {
-                                    idx_int
-                                } else {
-                                    self.builder
-                                        .build_int_cast(idx_int, i64_ty, "idx.cast")
-                                        .map_err(|e| {
-                                            CodegenError::with_span(
-                                                format!("failed to cast array index: {e}"),
-                                                index.span,
-                                            )
-                                        })?
-                                };
-                                let ptr = unsafe {
-                                    self.builder.build_in_bounds_gep(
-                                        array_llvm_ty,
-                                        temp,
-                                        &[i64_ty.const_zero(), idx_i64],
-                                        "arr.init.ptr",
-                                    )
-                                }
-                                .map_err(|e| {
-                                    CodegenError::with_span(
-                                        format!("GEP array initializer: {e}"),
-                                        value.span,
-                                    )
-                                })?;
-                                self.store_value(ptr, elem_val).map_err(|e| {
-                                    CodegenError::with_span(
-                                        format!("store array initializer: {e}"),
-                                        value.span,
-                                    )
-                                })?;
-                            }
-                            _ => {
-                                return Err(CodegenError::with_span(
-                                    "array initializer only supports positional and indexed items",
-                                    *span,
-                                ));
-                            }
+                    for (index, value) in Self::designated_elements(items, array.size)? {
+                        let element = self.emit_initializer_element(value, &array.element_type)?;
+                        let element = self.cast_value_to_basic_type(
+                            element,
+                            element_llvm_ty,
+                            &value.span,
+                        )?;
+                        let i64_ty = self.context.i64_type();
+                        let ptr = unsafe {
+                            self.builder.build_in_bounds_gep(
+                                array_llvm_ty,
+                                temp,
+                                &[i64_ty.const_zero(), i64_ty.const_int(index as u64, false)],
+                                "arr.init.ptr",
+                            )
                         }
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("GEP array initializer: {e}"),
+                                value.span,
+                            )
+                        })?;
+                        self.store_value(ptr, element).map_err(|e| {
+                            CodegenError::with_span(
+                                format!("store array initializer: {e}"),
+                                value.span,
+                            )
+                        })?;
                     }
                 }
 
