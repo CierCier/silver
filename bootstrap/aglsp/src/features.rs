@@ -158,6 +158,17 @@ pub fn description(resolver: &Resolver, target: &Target) -> String {
     }
 }
 
+/// `size 8, align 4` of a struct, or a field with its offset.
+fn placement(resolver: &Resolver, target: &Target) -> Option<String> {
+    let location = crate::analysis::Location {
+        path: target.file.path.clone(),
+        span: target.decl().name_span,
+    };
+    let placement = resolver.analysis().placements.get(&location)?;
+    let offset = placement.offset.map_or_else(String::new, |offset| format!("offset {offset}, "));
+    Some(format!("{offset}size {}, align {}", placement.size, placement.align))
+}
+
 pub fn hover(resolver: &Resolver, client: &Client, offset: usize) -> Option<Hover> {
     let file = &resolver.file;
     let name = file.index.name_at(offset)?;
@@ -169,6 +180,7 @@ pub fn hover(resolver: &Resolver, client: &Client, offset: usize) -> Option<Hove
     for target in &resolver.resolve(name) {
         let shown = resolver.instantiated(name, target, description(resolver, target));
         parts.push(code(&shown));
+        parts.extend(placement(resolver, target));
         let doc = documented(target.decl(), markdown);
         if !doc.is_empty() {
             parts.push(doc);

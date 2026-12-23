@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use agc::diagnostics::Severity;
-use agc::frontend::{self, FrontendOptions, Tooling, UnsafeScope};
+use agc::frontend::{self, FrontendOptions, Placement, Tooling, UnsafeScope};
 use agc::module_loader::ModuleLoader;
 use agc::semantic::linter::WarningConfig;
 use agc::types::Type;
@@ -41,6 +41,8 @@ pub struct Analysis {
     pub callees: FxHashMap<Bytes, Location>,
     /// The analyzed file's blocks with inferred unsafe operations.
     pub unsafe_scopes: Vec<UnsafeScope>,
+    /// Memory layout by the name of the struct or field.
+    pub placements: FxHashMap<Location, Placement>,
 }
 
 /// Analyzes `path` with `overlay` in place of the files on disk. A compiler
@@ -121,6 +123,14 @@ fn analyze(
         .iter()
         .filter_map(|(call, (file, start, end))| Some((*call, location(*file, (*start, *end))?)))
         .collect();
+    let placements = unit
+        .facts
+        .placements
+        .iter()
+        .filter_map(|((file, start, end), placement)| {
+            Some((location(*file, (*start, *end))?, *placement))
+        })
+        .collect();
     let mut files: Vec<PathBuf> = unit.source_files.iter().map(|file| known(file)).collect();
     if !files.contains(&own) {
         files.push(own);
@@ -131,6 +141,7 @@ fn analyze(
         types: unit.facts.expression_types,
         callees,
         unsafe_scopes: unit.facts.unsafe_scopes,
+        placements,
     }
 }
 

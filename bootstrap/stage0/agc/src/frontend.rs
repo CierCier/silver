@@ -22,7 +22,7 @@ use crate::semantic::{
 };
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{cfg, lexer, parser, profiler};
-use crate::types::Type;
+use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
 use inkwell::targets::TargetMachine;
 use rustc_hash::FxHashMap;
 
@@ -62,6 +62,9 @@ pub struct Facts {
     pub callees: FxHashMap<(usize, usize), (u32, usize, usize)>,
     /// The blocks holding inferred unsafe operations.
     pub unsafe_scopes: Vec<UnsafeScope>,
+    /// Where each struct and field of the program sits in memory, by the name
+    /// span `(file, start, end)` of its declaration.
+    pub placements: Vec<((u32, usize, usize), Placement)>,
 }
 
 /// One block with inferred unsafe operations; `offset` is its `{`.
@@ -70,6 +73,40 @@ pub struct UnsafeScope {
     pub offset: usize,
     pub function: String,
     pub operations: usize,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Placement {
+    /// A field's offset in its struct.
+    pub offset: Option<usize>,
+    pub size: usize,
+    pub align: usize,
+}
+
+/// The layouts `@size` sees. A generic struct has none of its own.
+fn placements(program: &ast::Program, context: &TypeContext) -> Vec<((u32, usize, usize), Placement)> {
+    let mut found = Vec::new();
+    let key = |name: &ast::Identifier| (name.span.file, name.span.start, name.span.end);
+    for item in &program.items {
+        let ast::ItemKind::Struct(definition) = &item.kind else { continue };
+        let Ok(attributes) = parse_struct_attributes(&item.attributes) else { continue };
+        let fields: Vec<Type> =
+            definition.fields.iter().map(|field| Type::from_ast(&field.field_type)).collect();
+        let layout = struct_layout(context, &fields, &attributes);
+        let (Some(size), Some(align)) = (layout.size, layout.align) else { continue };
+        if definition.generics.is_some() {
+            continue;
+        }
+        found.push((key(&definition.name), Placement { offset: None, size, align }));
+        let offsets = field_offsets(context, &fields, &attributes);
+        for ((field, ty), offset) in definition.fields.iter().zip(&fields).zip(offsets.into_iter().flatten()) {
+            let layout = context.layout_of(ty);
+            if let (Some(size), Some(align)) = (layout.size, layout.align) {
+                found.push((key(&field.name), Placement { offset: Some(offset), size, align }));
+            }
+        }
+    }
+    found
 }
 
 /// One analyzed unit. After an error, the fields hold what the phases before
@@ -215,7 +252,8 @@ impl Facts {
                 ((*start, *end), (declaration.file, declaration.start, declaration.end))
             })
             .collect();
-        Self { expression_types, callees, unsafe_scopes: Vec::new() }
+        let placements = placements(program, checker.type_context());
+        Self { expression_types, callees, unsafe_scopes: Vec::new(), placements }
     }
 }
 

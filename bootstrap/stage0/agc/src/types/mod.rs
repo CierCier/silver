@@ -340,6 +340,20 @@ pub fn parse_struct_attributes(
     Ok(out)
 }
 
+/// The byte offset of each field, when every size before it is known.
+pub fn field_offsets(ctx: &TypeContext, fields: &[Type], attrs: &StructAttributes) -> Option<Vec<usize>> {
+    let mut end = 0;
+    fields
+        .iter()
+        .map(|field| {
+            let layout = ctx.layout_of(field);
+            let offset = if attrs.packed { end } else { align_to(end, layout.align?) };
+            end = offset + layout.size?;
+            Some(offset)
+        })
+        .collect()
+}
+
 pub fn struct_layout(ctx: &TypeContext, fields: &[Type], attrs: &StructAttributes) -> TypeLayout {
     if attrs.packed {
         let mut total = 0usize;

@@ -644,6 +644,10 @@ impl TypeChecker {
         std::mem::take(&mut self.inferred_lets)
     }
 
+    pub fn type_context(&self) -> &TypeContext {
+        &self.type_ctx
+    }
+
     pub fn resolved_callables(&self) -> &HashMap<CallSiteKey, ResolvedCallable> {
         &self.resolved_callables
     }

@@ -57,13 +57,15 @@ installation that holds the `aglsp` binary, `$XDG_DATA_HOME/silver` (or
 | --- | --- |
 | Diagnostics | Compiler errors and warnings. Pulled when the client supports it (document and workspace), pushed otherwise |
 | Completion | Names, members, keywords, `@` macros, import paths and selections, auto-import, lazy detail and documentation, inline completion |
-| Hover and signature help | Declarations, inferred types, doc comments and `$N :` parameter notes |
+| Hover and signature help | Declarations, inferred types, doc comments, `$N :` parameter notes, size and alignment of structs and fields, field offsets |
 | Navigation | Definition, declaration, type definition, implementation, references, document highlight, document links, monikers |
 | Symbols and hierarchies | Document and workspace symbols, call hierarchy, type hierarchy |
 | Editing | Rename, linked editing, import updates when files are renamed or moved |
 | Code actions | Import an unresolved name; extract the selected expression to a variable |
 | Presentation | Semantic tokens (full, delta, range), inlay hints for unannotated types and parameter names, reference-count code lenses, folding, selection ranges |
 | Formatting | Document, ranges and on type. Only whitespace changes; a file that does not parse is left alone |
+
+Generic structs have no layout of their own, so hover shows none.
 
 A rename is refused when the new name would capture or hide another, when a use
 is ambiguous, or when the declaration is outside the workspace.

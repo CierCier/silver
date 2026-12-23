@@ -6076,6 +6076,14 @@ class NativeLsp(unittest.TestCase):
         })
         self.assertEqual(response.get("error", {}).get("code"), -32603, f"expected launch error, got: {response}")
 
+    def test_hover_shows_struct_layout_and_field_offsets(self):
+        text = ("struct Header { u8 tag; i64 length; u16 flags; }\n"
+                "i32 main() { Header h = { .tag = 1 }; return (i32)h.length; }\n")
+        uri = self.open(text)
+        shown = lambda word: self.session.result("textDocument/hover", self.at(uri, text, word))["contents"]["value"]
+        self.assertIn("size 24, align 8", shown("Header h"))
+        self.assertIn("offset 8, size 8, align 8", shown("length;"))
+
 
 def scenarios(suite):
     for test in suite:
