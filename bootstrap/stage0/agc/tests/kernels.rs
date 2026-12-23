@@ -1741,6 +1741,31 @@ i32 main() {
     );
 }
 
+// CUDA isolation must preserve libc ownership even on hosts without a GPU.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn cuda_loading_preserves_libc_allocation_ownership() {
+    let project = KernelProject::new("libc-allocator");
+    let source = r#"
+import std.kernel.cuda;
+import std.mem.alloc;
+#[link("c")]
+extern "C" { i8* strdup(str s); }
+i32 main() {
+    i8* first = strdup("before");
+    i64 count = CudaDevice.count();
+    for (i64 i = 0; i < 20; i += 1) {
+        if (CudaDevice.count() != count) { return 1; }
+    }
+    free(first);
+    free(strdup("after"));
+    return 0;
+}
+"#;
+    let run = project.build_and_run(source, &["--leak-check"], &[]);
+    assert!(run.status.success(), "{run:?}");
+}
+
 #[test]
 fn std_kernel_cuda_end_to_end_on_gpu() {
     // 1. Main GPU suite: links cleanly on CPU-only hosts too; when a CUDA GPU
@@ -2024,7 +2049,7 @@ i32 main() {
     // 6. Foreign-thread FINAL teardown: open a separate CudaDevice, produce one
     //    surviving tensor (caching PTX in that CudaState), drop the CudaDevice
     //    and input on the main thread, then move the sole surviving tensor to a
-    //    worker thread so the worker runs final module/context/dlclose teardown.
+    //    worker thread so the worker runs final module/context teardown.
     Tensor<f32, 1> final_surv = Tensor<f32, 1>.new({ 8 });
     {
         CudaDevice isolated = CudaDevice.open(0).unwrap();
@@ -2083,7 +2108,9 @@ i32 main() {
     return 0;
 }
 "#;
-    let run = project.build_and_run(source, &[], &[]);
+    // Exercise driver initialization and teardown with Silver's allocator
+    // guards active. libcuda must resolve its own libc allocation functions.
+    let run = project.build_and_run(source, &["--leak-check"], &[]);
     assert!(
         run.status.success(),
         "cuda e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
@@ -2139,7 +2166,7 @@ i32 main() {
     let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mod_build = Command::new(&mod_proj.compiler)
         .current_dir(&mod_proj.root)
-        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o"])
+        .args(["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o"])
         .arg(&mod_bin)
         .arg("-I")
         .arg(&checkout)

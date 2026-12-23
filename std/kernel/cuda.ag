@@ -1,6 +1,6 @@
 // std/kernel/cuda.ag: CUDA Driver API backend for `std.kernel`.
 //
-// Dynamically loads `libcuda.so.1` via `dlopen` so binaries importing this
+// Dynamically loads `libcuda.so.1` via `dlmopen` so binaries importing this
 // module link and run cleanly even on CPU-only machines without a CUDA driver.
 // Uses atomic reference counting and balanced `cuCtxPushCurrent_v2` /
 // `cuCtxPopCurrent_v2` calls so resident tensors safely release VRAM even if
@@ -17,12 +17,14 @@ import std.sys.raw.process;
 #[link("c")]
 #[link("dl")]
 extern "C" {
-    void* dlopen(str path, i32 flags);
+    void* dlmopen(i64 ns, str path, i32 flags);
+    i32 dlinfo(void* handle, i32 request, i64* ns);
     void* dlsym(void* handle, str symbol);
-    i32 dlclose(void* handle);
 }
 
 private const i32 RTLD_LAZY = 1;
+private const i64 LM_ID_NEWLM = -1;
+private const i32 RTLD_DI_LMID = 1;
 private const i64 CUDA_BLOCK_SIZE = 256;
 private const i64 CUDA_MAX_GRID_X = 65535;
 private const i64 CUDA_MAX_ARGS_BYTES = 4096;
@@ -59,7 +61,6 @@ private struct CudaCachedModule {
 /// Shared refcounted CUDA driver state. Freed only by the single thread that
 /// decrements `live_refs` from 1 to 0.
 private struct CudaState {
-    void* lib;
     i32 cu_dev;
     void* cu_ctx;
     i64 owner_tid;
@@ -103,12 +104,29 @@ private struct CudaState {
     i64 deferred_cap;
 }
 
+// A separate link namespace keeps both the driver and its dependencies on
+// libc's heap. Share one namespace under cuda_driver_lock for process lifetime.
+private void* cuda_driver_handle = (void*)0;
+private i64 cuda_namespace = LM_ID_NEWLM;
+
 private void* cuda_dlopen_driver() {
-    void* lib = dlopen("libcuda.so.1", RTLD_LAZY);
+    if (cuda_driver_handle != (void*)0) { return cuda_driver_handle; }
+    __silver_leak_loader_scope(true);
+    defer __silver_leak_loader_scope(false);
+    // Load the program's matching glibc before a driver RUNPATH can select
+    // a different version incompatible with the running dynamic linker.
+    if (cuda_namespace == LM_ID_NEWLM) {
+        void* libc = dlmopen(LM_ID_NEWLM, "libc.so.6", RTLD_LAZY);
+        if (libc == (void*)0 || dlinfo(libc, RTLD_DI_LMID, &cuda_namespace) != 0) {
+            return (void*)0;
+        }
+    }
+    void* lib = dlmopen(cuda_namespace, "libcuda.so.1", RTLD_LAZY);
     if (lib == (void*)0) {
         // NixOS exposes driver libraries outside default rpath.
-        lib = dlopen("/run/opengl-driver/lib/libcuda.so.1", RTLD_LAZY);
+        lib = dlmopen(cuda_namespace, "/run/opengl-driver/lib/libcuda.so.1", RTLD_LAZY);
     }
+    cuda_driver_handle = lib;
     return lib;
 }
 
@@ -129,8 +147,14 @@ private bool cuda_is_fatal_error(i32 code) {
         || code == 719;
 }
 
-/// Static Silver-owned CUDA error names so returned `KernelError.Device(str)`
-/// values never point into `libcuda.so.1` storage after `dlclose`.
+// cuInit also loads libraries and retains their loader metadata.
+private i32 cuda_init_driver(i32(u32) init) {
+    __silver_leak_loader_scope(true);
+    defer __silver_leak_loader_scope(false);
+    return init((u32)0);
+}
+
+/// Static Silver-owned CUDA error names.
 private str cuda_err_name(i32 code) {
     return match code {
         1 : "CUDA_ERROR_INVALID_VALUE",
@@ -174,8 +198,9 @@ private Result<i64, KernelError> cuda_pop_ctx(CudaState* st) {
     return Result<i64, KernelError>.Ok((i64)0);
 }
 
-private bool cuda_resolve_symbols(CudaState* st) {
-    void* lib = st.lib;
+private bool cuda_resolve_symbols(CudaState* st, void* lib) {
+    __silver_leak_loader_scope(true);
+    defer __silver_leak_loader_scope(false);
     void* p0 = dlsym(lib, "cuInit");
     void* p1 = dlsym(lib, "cuDeviceGetCount");
     void* p2 = dlsym(lib, "cuDeviceGet");
@@ -294,8 +319,7 @@ private void cuda_state_release(void* raw) {
         return;
     }
     // Sole finalizer: drain deferred VRAM frees, unload cached PTX modules
-    // under context, restore caller context, release primary context, close
-    // libcuda, and free heap blocks.
+    // under context, restore caller context, release primary context and free heap blocks.
     cuda_driver_lock();
     defer cuda_driver_unlock();
     if (st.cu_ctx != (void*)0) {
@@ -332,9 +356,6 @@ private void cuda_state_release(void* raw) {
     }
     if (st.mods != (CudaCachedModule*)0) {
         free((void*)st.mods);
-    }
-    if (st.lib != (void*)0) {
-        dlclose(st.lib);
     }
     free((void*)st);
 }
@@ -563,7 +584,10 @@ private Result<void*, KernelError> cuda_get_or_load_module(
     // Load PTX via CUDA JIT under the already-pushed context.
     void* cu_mod = (void*)0;
     i32(void**, const void*) load_data = st.cu_module_load_data;
+    // A cache miss loads the PTX compiler into the driver's namespace.
+    __silver_leak_loader_scope(true);
     i32 lr = load_data(&cu_mod, (const void*)ptx);
+    __silver_leak_loader_scope(false);
     if (lr != 0 || cu_mod == (void*)0) {
         if (cuda_is_fatal_error(lr)) {
             st.fatal_fault.set((i64)1);
@@ -710,21 +734,20 @@ impl CudaDevice {
         if (lib == (void*)0) {
             return 0;
         }
+        __silver_leak_loader_scope(true);
         void* p_init = dlsym(lib, "cuInit");
         void* p_cnt = dlsym(lib, "cuDeviceGetCount");
+        __silver_leak_loader_scope(false);
         if (p_init == (void*)0 || p_cnt == (void*)0) {
-            dlclose(lib);
             return 0;
         }
         i32(u32) cu_init = (i32(u32))p_init;
         i32(i32*) cu_cnt = (i32(i32*))p_cnt;
-        if (cu_init((u32)0) != 0) {
-            dlclose(lib);
+        if (cuda_init_driver(cu_init) != 0) {
             return 0;
         }
         i32 n = 0;
         i32 r = cu_cnt(&n);
-        dlclose(lib);
         if (r != 0 || n < 0) {
             return 0;
         }
@@ -760,7 +783,6 @@ impl CudaDevice {
             );
         }
         CudaState* st = alloc_n<CudaState>(1);
-        st.lib = lib;
         st.cu_dev = 0;
         st.cu_ctx = (void*)0;
         st.owner_tid = sys_gettid();
@@ -774,8 +796,7 @@ impl CudaDevice {
         st.deferred_count = 0;
         st.deferred_cap = 0;
 
-        if (!cuda_resolve_symbols(st)) {
-            dlclose(lib);
+        if (!cuda_resolve_symbols(st, lib)) {
             cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(
@@ -784,10 +805,9 @@ impl CudaDevice {
         }
 
         i32(u32) cu_init = st.cu_init;
-        i32 ir = cu_init((u32)0);
+        i32 ir = cuda_init_driver(cu_init);
         if (ir != 0) {
             str msg = cuda_err_name(ir);
-            dlclose(lib);
             cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
@@ -798,7 +818,6 @@ impl CudaDevice {
         i32 cr = get_count(&count);
         if (cr != 0 || count <= (i32)ordinal) {
             str msg = cr != 0 ? cuda_err_name(cr) : "CUDA device ordinal out of range";
-            dlclose(lib);
             cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
@@ -808,7 +827,6 @@ impl CudaDevice {
         i32 dr = get_dev(&st.cu_dev, (i32)ordinal);
         if (dr != 0) {
             str msg = cuda_err_name(dr);
-            dlclose(lib);
             cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));
@@ -818,7 +836,6 @@ impl CudaDevice {
         i32 rr = retain(&st.cu_ctx, st.cu_dev);
         if (rr != 0 || st.cu_ctx == (void*)0) {
             str msg = cuda_err_name(rr);
-            dlclose(lib);
             cuda_driver_unlock();
             free((void*)st);
             return Result<CudaDevice, KernelError>.Err(KernelError.Device(msg));

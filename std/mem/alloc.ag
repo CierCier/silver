@@ -515,6 +515,16 @@ i64 __leak_callers[65536];
 /// Internal: leak-check record states: 0 empty, 1 live, 2 freed, 3 ignored.
 u8 __leak_states[65536]; // 0 empty, 1 live, 2 freed, 3 ignored (global cache)
 
+// An isolated driver namespace retains loader metadata for process lifetime.
+// Only the thread inside the serialized loader call owns these allocations.
+i64 __leak_loader_tid;
+
+void __silver_leak_loader_scope(bool active) {
+    if (__silver_leak_check_enabled) {
+        __atomic_store_i64(&__leak_loader_tid, active ? mem_get_tid() : (i64)0, ATOMIC_SEQ_CST);
+    }
+}
+
 // -- Raw stderr helpers (no allocation, no BufWriter) ------------------------
 
 /// Internal: writes `msg` to stderr without allocating.
@@ -694,6 +704,10 @@ u8* __silver_leak_alloc(i64 size, i64 align) {
     __leak_raw_ptrs[slot] = (i64)raw;
     __leak_sizes[slot] = size;
     __leak_states[slot] = (u8)1;
+    i64 loader_tid = __atomic_load_i64(&__leak_loader_tid, ATOMIC_SEQ_CST);
+    if (loader_tid != 0 && loader_tid == mem_get_tid()) {
+        __leak_states[slot] = (u8)3;
+    }
 
     i64 alloc_caller = 0;
     // Win64 frame pointers are REBASED (push rbp; push <callee-saves>;

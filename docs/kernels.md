@@ -115,7 +115,12 @@ let dst = scale_sqrt(&dev, &src, 4.0);
 
 ## Running on CUDA GPUs (`std.kernel.cuda`)
 
-`std.kernel.cuda` loads `libcuda.so.1` dynamically at runtime via `dlopen` (with a `/run/opengl-driver/lib/libcuda.so.1` fallback on NixOS). Programs importing `std.kernel.cuda` link and run without a CUDA toolkit or driver installed; `CudaDevice.count()` returns `0` and `CudaDevice.open(0)` returns `KernelError.Device` when no driver is present.
+On Linux with glibc, `std.kernel.cuda` loads `libcuda.so.1` with `dlmopen`
+and tries `/run/opengl-driver/lib/libcuda.so.1` as a fallback on NixOS.
+One isolated driver namespace stays loaded for the process lifetime. Devices
+still release their contexts, modules and buffers on teardown. Programs run
+without a CUDA toolkit or driver installed. If the driver is missing,
+`CudaDevice.count()` returns `0` and `CudaDevice.open(0)` returns `KernelError.Device`.
 
 ```silver
 import std.kernel;
@@ -137,6 +142,11 @@ i32 main() {
 ```
 
 ### `CudaDevice` API
+
+On Linux, `--leak-check` checks Silver allocations during CUDA execution.
+The checker excludes allocations on the calling thread during driver loading,
+initialization and PTX module loading, when glibc retains loader metadata.
+It does not track driver-internal allocations or VRAM.
 
 | Method | Description |
 | --- | --- |
