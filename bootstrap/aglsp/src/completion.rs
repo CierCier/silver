@@ -98,7 +98,7 @@ fn context(text: &str, word: usize) -> Context {
 
 /// The text after `import` when `before` ends inside an import.
 fn unfinished_import(before: &str) -> Option<&str> {
-    let tokens = agc::grammar::source_tokens(before);
+    let tokens = agc::parser::source_tokens(before);
     let start = tokens
         .iter()
         .rposition(|token| matches!(token.kind, Token::Semicolon | Token::RightBrace))
@@ -760,7 +760,7 @@ fn complete_call(file: &SourceFile, offset: usize) -> Option<(Bytes, u32)> {
     let calls = file.index.calls.iter().filter_map(|call| {
         // The arguments start at the parenthesis after the name and `<..>`.
         let from = call.arguments.first().map_or(call.span.1, |first| first.0);
-        let tokens = agc::grammar::source_tokens(&text[call.callee.1..from]);
+        let tokens = agc::parser::source_tokens(&text[call.callee.1..from]);
         let open = tokens.iter().rfind(|token| token.kind == Token::LeftParen)?;
         let open = call.callee.1 + open.span.end;
         (open <= offset && offset < call.span.1).then_some(call)
@@ -769,7 +769,7 @@ fn complete_call(file: &SourceFile, offset: usize) -> Option<(Bytes, u32)> {
     let ends = call.arguments.iter().zip(call.arguments.iter().skip(1));
     let argument = ends
         .filter(|(end, next)| {
-            let gap = agc::grammar::source_tokens(&text[end.1..next.0]);
+            let gap = agc::parser::source_tokens(&text[end.1..next.0]);
             let comma = gap.iter().find(|token| token.kind == Token::Comma);
             comma.is_some_and(|comma| end.1 + comma.span.end <= offset)
         })
@@ -779,7 +779,7 @@ fn complete_call(file: &SourceFile, offset: usize) -> Option<(Bytes, u32)> {
 
 /// The end of the last token before `end` that is not a comment.
 pub fn code_end(text: &str, end: usize) -> usize {
-    let tokens = agc::grammar::source_tokens(&text[..end]);
+    let tokens = agc::parser::source_tokens(&text[..end]);
     let last = tokens.iter().rfind(|token| !matches!(token.kind, Token::Comment { .. }));
     last.map_or(0, |token| token.span.end)
 }

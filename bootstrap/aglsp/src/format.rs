@@ -1,6 +1,6 @@
 //! Whitespace layout. Tokens and comments are never changed.
 
-use agc::grammar::source_tokens;
+use agc::parser::source_tokens;
 use agc::lexer::{CommentKind, LexToken, Token};
 use lsp_types::TextEdit;
 use serde::Deserialize;
@@ -228,7 +228,7 @@ pub fn format(text: &str, options: &Options) -> Option<String> {
 
 /// The tokens of `text` when it is a complete program.
 fn checked_tokens(text: &str) -> Option<Vec<LexToken>> {
-    agc::grammar::parse_source(text, 0).ok()?;
+    agc::parser::parse_source(text, 0).ok()?;
     Some(source_tokens(text))
 }
 

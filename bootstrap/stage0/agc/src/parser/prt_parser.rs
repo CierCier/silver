@@ -5,7 +5,6 @@ use crate::lexer::{LexToken, Span, Token};
 use super::ast;
 use super::expr_parser;
 use super::error::ParseError;
-use super::prt_table::*;
 use crate::attributes;
 use crate::diagnostics::messages as msg;
 
@@ -29,9 +28,6 @@ struct IfLink {
 }
 
 pub struct PRT_Parser {
-    source_name: Option<String>,
-    grammar: GrammarSpec,
-    transition_table: TransitionTable,
     known_type_names: HashSet<String>,
     /// Type names DECLARED in this file (structs/enums/traits, imported
     /// aliases) — deliberately excludes generic parameters. Used to decide
@@ -44,6 +40,21 @@ pub struct PRT_Parser {
     /// parse, such as an empty generic argument slot. A failed parse reports
     /// it instead of the caller's generic "expected type" error.
     type_error: std::cell::RefCell<Option<ParseError>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ItemProduction {
+    Import,
+    ExternDeclaration,
+    ExternBlock,
+    Struct,
+    Enum,
+    Trait,
+    Impl,
+    Function,
+    GlobalVariable,
+    Macro,
+    TypeAlias,
 }
 
 enum ParsedExternDeclaration {
@@ -60,292 +71,12 @@ struct ParsedDeclarator {
 }
 
 impl PRT_Parser {
-    const DEFAULT_LOOKAHEAD: usize = 3;
-
-    pub fn new(source_name: Option<String>) -> Self {
-        let mut parser = Self {
-            source_name,
-            grammar: GrammarSpec::new(),
-            transition_table: TransitionTable::for_bootstrap(Self::DEFAULT_LOOKAHEAD),
+    pub fn new() -> Self {
+        Self {
             known_type_names: HashSet::default(),
             declared_type_names: HashSet::default(),
             known_ident_names: HashSet::default(),
             type_error: std::cell::RefCell::new(None),
-        };
-        parser.install_bootstrap_grammar();
-        parser
-    }
-
-    pub fn grammar_mut(&mut self) -> &mut GrammarSpec {
-        &mut self.grammar
-    }
-
-    pub fn render_grammar_pretty(&self) -> String {
-        let mut lines = vec!["Grammar".to_string()];
-        let mut rule_names = self.grammar.rules.keys().cloned().collect::<Vec<_>>();
-        rule_names.sort();
-
-        for rule_name in rule_names {
-            let Some(rule) = self.grammar.rules.get(&rule_name) else {
-                continue;
-            };
-            let alternatives = Self::rule_alternatives(&rule.expr);
-            if alternatives.is_empty() {
-                lines.push(format!("{rule_name} -> <empty> = {rule_name}"));
-                continue;
-            }
-
-            let head = format!("{rule_name} -> ");
-            let indent = " ".repeat(head.len());
-
-            for (index, alt) in alternatives.iter().enumerate() {
-                let rendered = Self::format_expr(alt);
-                if index == 0 {
-                    lines.push(format!("{head}{rendered} = {rule_name}"));
-                } else {
-                    lines.push(format!("{indent}| - {rendered} = {rule_name}"));
-                }
-            }
-        }
-
-        lines.join("\n")
-    }
-
-    fn install_bootstrap_grammar(&mut self) {
-        // Program := Item*
-        self.grammar.add_rule("Program", repeat(rule("Item")));
-
-        // Item := Import | Function | GlobalVariable
-        self.grammar.add_rule(
-            "Item",
-            choice(vec![
-                rule("Import"),
-                rule("Function"),
-                rule("GlobalVariable"),
-            ]),
-        );
-
-        // Import := import Identifier ('.' Identifier)* ';'
-        self.grammar.add_rule(
-            "Import",
-            seq(vec![
-                tok(Token::Import),
-                tok(Token::Identifier(String::new())),
-                repeat(seq(vec![
-                    tok(Token::Dot),
-                    tok(Token::Identifier(String::new())),
-                ])),
-                tok(Token::Semicolon),
-            ]),
-        );
-
-        // Function := Type Identifier '(' ParamList? ')' Block
-        self.grammar.add_rule(
-            "Function",
-            seq(vec![
-                rule("Type"),
-                tok(Token::Identifier(String::new())),
-                tok(Token::LeftParen),
-                opt(rule("ParamList")),
-                tok(Token::RightParen),
-                rule("Block"),
-            ]),
-        );
-
-        // GlobalVariable := Type Identifier ('=' Expression)? ';'
-        self.grammar.add_rule(
-            "GlobalVariable",
-            seq(vec![
-                rule("Type"),
-                tok(Token::Identifier(String::new())),
-                opt(seq(vec![tok(Token::Assign), rule("Expression")])),
-                tok(Token::Semicolon),
-            ]),
-        );
-
-        // ParamList := Param (',' Param)*
-        self.grammar
-            .add_rule("ParamList", sep1(rule("Param"), tok(Token::Comma)));
-
-        // Param := Type Identifier
-        self.grammar.add_rule(
-            "Param",
-            seq(vec![rule("Type"), tok(Token::Identifier(String::new()))]),
-        );
-
-        // Type := primitive | identifier
-        self.grammar.add_rule(
-            "Type",
-            seq(vec![
-                opt(tok(Token::Const)),
-                choice(vec![
-                    tok(Token::I8),
-                    tok(Token::I16),
-                    tok(Token::I32),
-                    tok(Token::I64),
-                    tok(Token::I128),
-                    tok(Token::U8),
-                    tok(Token::U16),
-                    tok(Token::U32),
-                    tok(Token::U64),
-                    tok(Token::U128),
-                    tok(Token::F32),
-                    tok(Token::F64),
-                    tok(Token::F80),
-                    tok(Token::C32),
-                    tok(Token::C64),
-                    tok(Token::C80),
-                    tok(Token::Bool),
-                    tok(Token::Str),
-                    tok(Token::Char),
-                    tok(Token::Void),
-                    tok(Token::Identifier(String::new())),
-                ]),
-                repeat(tok(Token::Star)),
-            ]),
-        );
-
-        // Block := '{' Statement* '}'
-        self.grammar.add_rule(
-            "Block",
-            seq(vec![
-                tok(Token::LeftBrace),
-                repeat(rule("Statement")),
-                tok(Token::RightBrace),
-            ]),
-        );
-
-        // Statement := ReturnStmt | ExprStmt
-        self.grammar.add_rule(
-            "Statement",
-            choice(vec![rule("ReturnStmt"), rule("ExprStmt")]),
-        );
-
-        // ReturnStmt := return Expression? ';'
-        self.grammar.add_rule(
-            "ReturnStmt",
-            seq(vec![
-                tok(Token::Return),
-                opt(rule("Expression")),
-                tok(Token::Semicolon),
-            ]),
-        );
-
-        // ExprStmt := Expression ';'
-        self.grammar.add_rule(
-            "ExprStmt",
-            seq(vec![rule("Expression"), tok(Token::Semicolon)]),
-        );
-
-        // Expression := Primary ('(' ArgList? ')')*
-        self.grammar.add_rule(
-            "Expression",
-            seq(vec![
-                rule("Primary"),
-                repeat(seq(vec![
-                    tok(Token::LeftParen),
-                    opt(rule("ArgList")),
-                    tok(Token::RightParen),
-                ])),
-            ]),
-        );
-
-        // ArgList := Expression (',' Expression)*
-        self.grammar
-            .add_rule("ArgList", sep1(rule("Expression"), tok(Token::Comma)));
-
-        // Primary := identifier | literal | '(' Expression ')'
-        self.grammar.add_rule(
-            "Primary",
-            choice(vec![
-                tok(Token::Identifier(String::new())),
-                tok(Token::IntLiteral(0)),
-                tok(Token::FloatLiteral(0.0)),
-                tok(Token::StringLiteral(String::new())),
-                tok(Token::CharLiteral('\0')),
-                tok(Token::True),
-                tok(Token::False),
-                seq(vec![
-                    tok(Token::LeftParen),
-                    rule("Expression"),
-                    tok(Token::RightParen),
-                ]),
-            ]),
-        );
-    }
-
-    fn token_label(token: &Token) -> String {
-        match token {
-            Token::Identifier(_) => "ID".to_string(),
-            Token::IntLiteral(_) => "IntLiteral".to_string(),
-            Token::FloatLiteral(_) => "FloatLiteral".to_string(),
-            Token::ComplexLiteral(_, _) => "ComplexLiteral".to_string(),
-            Token::StringLiteral(_) => "StringLiteral".to_string(),
-            Token::CharLiteral(_) => "CharLiteral".to_string(),
-            Token::Lifetime(_) => "Lifetime".to_string(),
-            Token::BoolLiteral(_) => "BoolLiteral".to_string(),
-            Token::LeftParen => "LParen".to_string(),
-            Token::RightParen => "RParen".to_string(),
-            Token::LeftBrace => "LBrace".to_string(),
-            Token::RightBrace => "RBrace".to_string(),
-            Token::Semicolon => "Semicolon".to_string(),
-            Token::Comma => "Comma".to_string(),
-            Token::Dot => "Dot".to_string(),
-            Token::Star => "Star".to_string(),
-            _ => format!("{token:?}"),
-        }
-    }
-
-    fn rule_alternatives(expr: &GrammarExpr) -> Vec<&GrammarExpr> {
-        match expr {
-            GrammarExpr::Choice(parts) => parts.iter().collect(),
-            _ => vec![expr],
-        }
-    }
-
-    fn format_expr(expr: &GrammarExpr) -> String {
-        match expr {
-            GrammarExpr::Seq(parts) => {
-                if parts.is_empty() {
-                    return "<empty>".to_string();
-                }
-                parts
-                    .iter()
-                    .map(Self::format_expr_atom)
-                    .collect::<Vec<_>>()
-                    .join(" -> ")
-            }
-            _ => Self::format_expr_atom(expr),
-        }
-    }
-
-    fn format_expr_atom(expr: &GrammarExpr) -> String {
-        match expr {
-            GrammarExpr::Atom(GrammarAtom::Token(token)) => Self::token_label(token),
-            GrammarExpr::Atom(GrammarAtom::Rule(name)) => name.clone(),
-            GrammarExpr::Seq(parts) => {
-                if parts.is_empty() {
-                    "<empty>".to_string()
-                } else {
-                    let inner = parts
-                        .iter()
-                        .map(Self::format_expr_atom)
-                        .collect::<Vec<_>>()
-                        .join(" -> ");
-                    format!("({inner})")
-                }
-            }
-            GrammarExpr::Choice(parts) => {
-                let inner = parts
-                    .iter()
-                    .map(Self::format_expr_atom)
-                    .collect::<Vec<_>>()
-                    .join(" | ");
-                format!("({inner})")
-            }
-            GrammarExpr::Optional(inner) => format!("{}?", Self::format_expr_atom(inner)),
-            GrammarExpr::Repeat(inner) => format!("{}*", Self::format_expr_atom(inner)),
-            GrammarExpr::Repeat1(inner) => format!("{}+", Self::format_expr_atom(inner)),
         }
     }
 
@@ -421,32 +152,6 @@ impl PRT_Parser {
         }
 
         None
-    }
-
-    fn token_class_with_context(&self, tokens: &[LexToken], index: usize) -> Option<TokenClass> {
-        let token = tokens.get(index)?;
-        match &token.kind {
-            Token::Import => Some(TokenClass::Import),
-            Token::Extern => Some(TokenClass::Extern),
-            Token::Struct => Some(TokenClass::Struct),
-            Token::Enum => Some(TokenClass::Enum),
-            Token::Trait => Some(TokenClass::Trait),
-            Token::Impl => Some(TokenClass::Impl),
-            Token::Macro => Some(TokenClass::Macro),
-            Token::Type => Some(TokenClass::TypeKeyword),
-            Token::Identifier(_)
-                if self.classify_identifier_as_type_start(tokens, index)
-                    || self.looks_like_function_item_start(tokens, index) =>
-            {
-                Some(TokenClass::TypeStart)
-            }
-            _ if Self::is_type_start_token(&token.kind)
-                && !matches!(token.kind, Token::Identifier(_)) =>
-            {
-                Some(TokenClass::TypeStart)
-            }
-            _ => None,
-        }
     }
 
     fn classify_identifier_as_type_start(&self, tokens: &[LexToken], index: usize) -> bool {
@@ -713,41 +418,30 @@ impl PRT_Parser {
         }
     }
 
-    fn lookahead_classes(&self, tokens: &[LexToken], start: usize) -> Vec<TokenClass> {
-        let mut classes = Vec::new();
-        for (offset, token) in tokens.iter().enumerate().skip(start) {
-            if matches!(token.kind, Token::Eof) {
-                break;
-            }
-            if let Some(class) = self.token_class_with_context(tokens, offset) {
-                classes.push(class);
-                if classes.len() >= self.transition_table.max_lookahead {
-                    break;
+    fn item_kind_at(&self, tokens: &[LexToken], start: usize) -> Option<ItemProduction> {
+        let token = tokens.get(start)?;
+        Some(match &token.kind {
+            Token::Import => ItemProduction::Import,
+            Token::Extern if self.extern_header_starts_block(tokens, start) => ItemProduction::ExternBlock,
+            Token::Extern => ItemProduction::ExternDeclaration,
+            Token::Struct => ItemProduction::Struct,
+            Token::Enum => ItemProduction::Enum,
+            Token::Trait => ItemProduction::Trait,
+            Token::Impl => ItemProduction::Impl,
+            Token::Macro => ItemProduction::Macro,
+            Token::Type => ItemProduction::TypeAlias,
+            kind => {
+                let is_function = self.looks_like_function_item_start(tokens, start);
+                let declares = match kind {
+                    Token::Identifier(_) => self.classify_identifier_as_type_start(tokens, start) || is_function,
+                    kind => Self::is_type_start_token(kind),
+                };
+                if !declares {
+                    return None;
                 }
-            } else {
-                break;
+                if is_function { ItemProduction::Function } else { ItemProduction::GlobalVariable }
             }
-        }
-        classes
-    }
-
-    fn predict_item_production(&self, tokens: &[LexToken], start: usize) -> Option<ItemProduction> {
-        if matches!(tokens.get(start).map(|t| &t.kind), Some(Token::Extern)) {
-            return Some(if self.extern_header_starts_block(tokens, start) {
-                ItemProduction::ExternBlock
-            } else {
-                ItemProduction::ExternDeclaration
-            });
-        }
-        let predicted = self
-            .transition_table
-            .predict_item(&self.lookahead_classes(tokens, start))?;
-        if predicted == ItemProduction::Function
-            && !self.looks_like_function_item_start(tokens, start)
-        {
-            return Some(ItemProduction::GlobalVariable);
-        }
-        Some(predicted)
+        })
     }
 
     /// Finds the `{` that opens a declaration's body, skipping the trait
@@ -837,7 +531,6 @@ impl PRT_Parser {
         production: ItemProduction,
         tokens: &[LexToken],
         item_start: usize,
-        source: &str,
         fallback_span: &Span,
     ) -> Result<Option<usize>, ParseError> {
         let item_end = match production {
@@ -901,7 +594,7 @@ impl PRT_Parser {
                     self.parse_type_prefix(tokens, type_start, tokens.len()).ok_or_else(|| {
                         ParseError::InvalidSyntax {
                             message: format!(
-                                "PRT_Parser could not parse item return type at token index {item_start} in source `{source}`"
+                                "PRT_Parser could not parse item return type at token index {item_start}"
                             ),
                             span: tokens
                                 .get(item_start)
@@ -6095,10 +5788,6 @@ impl PRT_Parser {
     fn parse_program_items(&mut self, tokens: &[LexToken]) -> Result<ast::Program, ParseError> {
         self.seed_known_types_from_tokens(tokens);
         let span = tokens.last().map(|token| token.span).unwrap_or_default();
-        let source = self
-            .source_name
-            .clone()
-            .unwrap_or_else(|| "<unknown>".to_string());
 
         let mut position = 0usize;
         let mut program_attributes = Vec::new();
@@ -6145,20 +5834,20 @@ impl PRT_Parser {
                 continue;
             }
 
-            let Some(production) = self.predict_item_production(tokens, item_start) else {
+            let Some(production) = self.item_kind_at(tokens, item_start) else {
                 return Err(ParseError::InvalidSyntax {
                     message: format!(
-                        "no LL transition for item at token index {item_start} in source `{source}`"
+                        "no LL transition for item at token index {item_start}"
                     ),
                     span: tokens.get(item_start).map(|t| t.span).unwrap_or(span),
                 });
             };
-            let item_end = self.find_item_end(production, tokens, item_start, &source, &span)?;
+            let item_end = self.find_item_end(production, tokens, item_start, &span)?;
 
             let Some(item_end) = item_end else {
                 return Err(ParseError::InvalidSyntax {
                     message: format!(
-                        "PRT_Parser could not find item terminator at token index {position} in source `{source}`"
+                        "PRT_Parser could not find item terminator at token index {position}"
                     ),
                     span: tokens.get(position).map(|t| t.span).unwrap_or(span),
                 });
@@ -6462,7 +6151,7 @@ impl PRT_Parser {
                 pos = next;
                 continue;
             }
-            let Some(production) = self.predict_item_production(tokens, item_start) else {
+            let Some(production) = self.item_kind_at(tokens, item_start) else {
                 return Err(ParseError::InvalidSyntax {
                     message: "no LL transition for item inside top-level if block".to_string(),
                     span: tokens.get(item_start).map(|t| t.span).unwrap_or_default(),
@@ -6470,7 +6159,7 @@ impl PRT_Parser {
             };
             // Bound the item end to the enclosing brace range.
             let raw_end =
-                self.find_item_end(production, tokens, item_start, "<cfg-block>", &tokens[pos].span)?;
+                self.find_item_end(production, tokens, item_start, &tokens[pos].span)?;
             let Some(item_end) = raw_end else {
                 return Err(ParseError::InvalidSyntax {
                     message: "could not find item terminator inside top-level if block".to_string(),
@@ -6578,7 +6267,7 @@ impl PRT_Parser {
             return Ok(item);
         }
 
-        let Some(production) = self.predict_item_production(tokens, item_start) else {
+        let Some(production) = self.item_kind_at(tokens, item_start) else {
             return Err(ParseError::InvalidSyntax {
                 message: "could not recognize item".to_string(),
                 span: tokens.get(item_start).map(|t| t.span).unwrap_or_default(),
@@ -6823,7 +6512,7 @@ impl PRT_Parser {
 
 #[cfg(test)]
 mod tests {
-    use crate::{lexer, parser::{Parser, ast}};
+    use crate::{lexer, parser::{ast, parse_tokens}};
 
     /// An item named `where` is not a where clause: the item after it
     /// must still parse (#179).
@@ -6838,8 +6527,7 @@ mod tests {
             ("macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n", 2),
         ] {
             let tokens = lexer::lex(source).expect("probe should lex");
-            let (program, errors) = Parser::new(tokens).parse_program();
-            assert!(errors.is_empty(), "{source}: {errors:?}");
+            let program = parse_tokens(tokens).expect("probe should parse");
             assert_eq!(program.items.len(), items, "{source}");
         }
     }
@@ -6848,14 +6536,10 @@ mod tests {
     #[test]
     fn supertraits_use_equals() {
         let tokens = lexer::lex("trait A { i64 a(&self); }\ntrait B: A { }\n").expect("lex");
-        let (_, errors) = Parser::new(tokens).parse_program();
-        assert!(
-            errors.iter().any(|e| format!("{e:?}").contains("supertraits are written `trait X = A + B`")),
-            "{errors:?}"
-        );
+        let error = parse_tokens(tokens).expect_err("the old spelling should be rejected");
+        assert!(format!("{error:?}").contains("supertraits are written `trait X = A + B`"), "{error:?}");
         let tokens = lexer::lex("trait where { }\ntrait Alias = where;\n").expect("lex");
-        let (program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "{errors:?}");
+        let program = parse_tokens(tokens).expect("probe should parse");
         let alias = program.items.iter().find_map(|item| match &item.kind {
             ast::ItemKind::Trait(t) if t.name.name == "Alias" => Some(t),
             _ => None,

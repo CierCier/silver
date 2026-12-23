@@ -16,6 +16,10 @@ const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x12";
 // v17 appends dependent declarations. Ordinary stage0 modules retain v16.
 const CONST_MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x13";
 
+fn render_first(errors: Vec<diagnostics::Diagnostic>) -> String {
+    errors.first().map(diagnostics::Diagnostic::render).unwrap_or_default()
+}
+
 #[derive(Debug, Clone)]
 pub struct ModuleArtifact {
     pub module_name: String,
@@ -648,17 +652,7 @@ impl ModuleArtifact {
         let mut items = Vec::new();
         for template in self.generic_templates.iter().filter(|t| t.contains("macro")) {
             let file_id = lexer::register_source_fragment(&self.source_path, template);
-            let tokens = lexer::lex_with_source(template, file_id)
-                .map_err(|e| format!("lexer errors in a template of {}: {e:?}", self.module_path))?;
-            let mut parser = parser::Parser::new_with_source(tokens, self.source_path.clone());
-            let (program, errors) = parser.parse_program();
-            if let Some(error) = errors.first() {
-                return Err(diagnostics::render(
-                    *error.span(),
-                    &error.format_with_help(),
-                    diagnostics::Severity::Error,
-                ));
-            }
+            let program = parser::parse_source(template, file_id).map_err(render_first)?;
             items.extend(
                 program
                     .items
@@ -667,6 +661,21 @@ impl ModuleArtifact {
             );
         }
         Ok(items)
+    }
+
+    /// The declarations the module publishes as source, its macros expanded.
+    /// One that does not parse is skipped.
+    pub fn template_items(&self) -> Vec<ast::Item> {
+        let macros = self.macro_items().unwrap_or_default();
+        let mut items = Vec::new();
+        for template in &self.generic_templates {
+            let file_id = lexer::register_source_fragment(&self.source_path, template);
+            if let Ok(mut program) = parser::parse_source(template, file_id) {
+                crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &self.active_cfg);
+                items.extend(program.items);
+            }
+        }
+        items
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
@@ -682,20 +691,7 @@ impl ModuleArtifact {
             .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
 
         let file_id = lexer::register_source(&path.display().to_string(), &src);
-        let tokens = lexer::lex_with_source(&src, file_id)
-            .map_err(|e| format!("lexer errors in {path:?}: {e:?}"))?;
-
-        let mut parser = parser::Parser::new_with_source(tokens, path.display().to_string());
-        let (ast, errors) = parser.parse_program();
-
-        if !errors.is_empty() {
-            return Err(diagnostics::render(
-                *errors[0].span(),
-                &errors[0].format_with_help(),
-                diagnostics::Severity::Error,
-            )
-            .to_string());
-        }
+        let ast = parser::parse_source(&src, file_id).map_err(render_first)?;
 
         let module_path = module_path_from_path(path);
         Ok(Self::from_program(

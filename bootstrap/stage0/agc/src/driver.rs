@@ -23,7 +23,7 @@ use crate::semantic::{
     comptime_cast_hook::ComptimeCastHook,
 };
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
-use crate::{ast_tree, codegen, diagnostics, frontend, lexer, parser, profiler};
+use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
 use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
@@ -76,7 +76,7 @@ Examples:
 See 'https://github.com/CierCier/silver' for documentation.",
 )]
 pub struct Cli {
-    /// Input source files (.ag). Optional for --emit=grammar or --clean.
+    /// Input source files (.ag). Optional for --clean.
     #[arg(value_name = "FILE", help_heading = "Arguments")]
     inputs: Vec<PathBuf>,
 
@@ -355,8 +355,6 @@ pub(crate) enum EmitKind {
     Tokens,
     /// Dump parsed AST.
     Ast,
-    /// Dump parser grammar.
-    Grammar,
     /// Emit module interface artifact (.agm).
     Module,
 }
@@ -528,7 +526,6 @@ fn default_output_for(emit: EmitKind, inputs: &[PathBuf], target: Option<&str>) 
         EmitKind::LlvmIr => with_ext_or_default(inputs, "ll"),
         EmitKind::Tokens => with_ext_or_default(inputs, "tokens"),
         EmitKind::Ast => with_ext_or_default(inputs, "ast"),
-        EmitKind::Grammar => with_ext_or_default(inputs, "grammar"),
         EmitKind::Module => with_ext_or_default(inputs, "agm"),
     }
 }
@@ -715,9 +712,9 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
         inputs = vec![target.entry];
     }
 
-    if inputs.is_empty() && emit != EmitKind::Grammar && !cli.clean && !cli.cache_info && cli.cache_prune.is_none() {
+    if inputs.is_empty() && !cli.clean && !cli.cache_info && cli.cache_prune.is_none() {
         return Err(
-            "at least one input file is required (except for --emit=grammar, --clean, or cache commands)"
+            "at least one input file is required (except for --clean or cache commands)"
                 .to_string(),
         );
     }
@@ -725,7 +722,7 @@ fn derive_plan(cli: Cli) -> Result<CompilePlan, String> {
     // For now keep multi-input support limited to link stage, like most compilers.
     if inputs.len() > 1 {
         match emit {
-            EmitKind::Exe | EmitKind::Tokens | EmitKind::Ast | EmitKind::Grammar => {}
+            EmitKind::Exe | EmitKind::Tokens | EmitKind::Ast => {}
             _ => {
                 if cli.output.is_some() {
                     return Err("multiple input files with a single -o is not supported yet; omit -o or compile inputs individually".to_string());
@@ -1686,32 +1683,17 @@ pub fn run(cli: Cli) {
                 return;
             }
 
-            if plan.emit == EmitKind::Grammar {
-                let prt_parser = parser::prt_parser::PRT_Parser::new(None);
-                let grammar = prt_parser.render_grammar_pretty();
-
-                if plan.inputs.len() > 1 {
-                    for input in &plan.inputs {
-                        println!("== {} ==", input.display());
-                        println!("{grammar}");
-                    }
-                } else {
-                    println!("{grammar}");
-                }
-                return;
-            }
-
             if plan.emit == EmitKind::Ast {
                 for input in &plan.inputs {
                     let src = read_input_source(input);
 
-                    let ast = match crate::grammar::parse_source(&src, 0) {
+                    let ast = match crate::parser::parse_source(&src, 0) {
                         Ok(ast) => ast,
                         Err(errors) => {
                             for error in &errors {
                                 eprintln!("{}", error.render());
                             }
-                            let ast = crate::grammar::parse_recovering(&src, 0);
+                            let ast = crate::parser::parse_recovering(&src, 0);
                             if ast.items.is_empty() {
                                 std::process::exit(2);
                             }
@@ -1734,7 +1716,7 @@ pub fn run(cli: Cli) {
                             symbol_table.summary_line()
                         );
                     }
-                    println!("{}", ast_tree::render_program(&ast));
+                    println!("{ast:#?}");
                 }
                 return;
             }

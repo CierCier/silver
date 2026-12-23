@@ -1450,7 +1450,7 @@ fn parse_lambda(cursor: &mut ExprCursor<'_>, close: usize) -> Result<ast::Expres
     let opening = &cursor.tokens[cursor.pos];
     cursor.bump();
     let mut parameters = Vec::new();
-    let type_parser = super::prt_parser::PRT_Parser::new(None);
+    let type_parser = super::prt_parser::PRT_Parser::new();
     while cursor.pos < close {
         let start = cursor.pos;
         let mode = match cursor.current().map(|t| &t.kind) {

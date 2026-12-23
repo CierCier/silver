@@ -209,10 +209,7 @@ impl Published {
 
 /// Whether `source` is complete Silver syntax. Not every type prints as such.
 fn parses(source: &str) -> bool {
-    crate::lexer::lex(source).is_ok_and(|tokens| {
-        let (_, errors) = crate::parser::Parser::new(tokens).parse_program();
-        errors.is_empty()
-    })
+    crate::parser::parse_source(source, 0).is_ok()
 }
 
 #[derive(Clone)]
@@ -909,13 +906,7 @@ pub fn lower(
         for (i, src) in module.const_templates.iter().enumerate() {
             let path = format!("{}#const{i}", module.source_path);
             let file = crate::lexer::register_source(&path, src);
-            let tokens = crate::lexer::lex_with_source(src, file)
-                .map_err(|_| error(program.span, msg::IMPORT))?;
-            let (mut p, errors) =
-                crate::parser::Parser::new_with_source(tokens, path).parse_program();
-            if !errors.is_empty() {
-                return fail(program.span, msg::IMPORT);
-            }
+            let mut p = crate::parser::parse_source(src, file).map_err(|_| error(program.span, msg::IMPORT))?;
             // A template travels as source text, so it takes this build's
             // cfg folding and kernel lowering, which the rest of the program already had.
             crate::semantic::cfg_hook::fold_and_prune(&mut p, cfg);

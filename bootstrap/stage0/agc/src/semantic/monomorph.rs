@@ -186,31 +186,21 @@ pub fn append_monomorphs(
 
     let mut imported_generic_items = Vec::new();
     for module in imported_modules {
-        let macros = module.macro_items().unwrap_or_default();
-        for template_src in &module.generic_templates {
-            let file_id = crate::lexer::register_source_fragment(&module.source_path, template_src);
-            if let Ok(tokens) = crate::lexer::lex_with_source(template_src, file_id) {
-                let mut parser =
-                    crate::parser::Parser::new_with_source(tokens, module.source_path.clone());
-                let (mut prog, _) = parser.parse_program();
-                crate::semantic::macro_expand::expand_imported_macros(&macros, &mut prog, &module.active_cfg);
-                for item in prog.items {
-                    match &item.kind {
-                        ast::ItemKind::Struct(s) if s.generics.is_some() => {
-                            generic_types
-                                .entry(s.name.name.clone())
-                                .or_insert(GenericTypeItem::Struct(s.clone()));
-                        }
-                        ast::ItemKind::Enum(e) if e.generics.is_some() => {
-                            generic_types
-                                .entry(e.name.name.clone())
-                                .or_insert(GenericTypeItem::Enum(e.clone()));
-                        }
-                        _ => {}
-                    }
-                    imported_generic_items.push(item);
+        for item in module.template_items() {
+            match &item.kind {
+                ast::ItemKind::Struct(s) if s.generics.is_some() => {
+                    generic_types
+                        .entry(s.name.name.clone())
+                        .or_insert(GenericTypeItem::Struct(s.clone()));
                 }
+                ast::ItemKind::Enum(e) if e.generics.is_some() => {
+                    generic_types
+                        .entry(e.name.name.clone())
+                        .or_insert(GenericTypeItem::Enum(e.clone()));
+                }
+                _ => {}
             }
+            imported_generic_items.push(item);
         }
     }
 

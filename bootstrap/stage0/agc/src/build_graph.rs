@@ -258,39 +258,13 @@ impl DependencyGraph {
         };
 
         let file_id = crate::lexer::register_source(&source_path.display().to_string(), &src);
-        let tokens = match crate::lexer::lex_with_source(&src, file_id) {
-            Ok(t) => t,
+        let ast = match crate::parser::parse_source(&src, file_id) {
+            Ok(ast) => ast,
             Err(errors) => {
-                for error in &errors {
-                    eprintln!(
-                        "{}",
-                        crate::diagnostics::render(
-                            error.span,
-                            &error.kind.to_string(),
-                            crate::diagnostics::Severity::Error,
-                        )
-                    );
-                }
-                return Err(format!("lexer error in {}", source_path.display()));
+                errors.iter().for_each(|error| eprintln!("{}", error.render()));
+                return Err(format!("syntax error in {}", source_path.display()));
             }
         };
-
-        let mut parser =
-            crate::parser::Parser::new_with_source(tokens, source_path.display().to_string());
-        let (ast, errors) = parser.parse_program();
-        if !errors.is_empty() {
-            for error in &errors {
-                eprintln!(
-                    "{}",
-                    crate::diagnostics::render(
-                        *error.span(),
-                        &error.to_string(),
-                        crate::diagnostics::Severity::Error,
-                    )
-                );
-            }
-            return Err(format!("syntax error in {}", source_path.display()));
-        }
         let codegen_elements = CodegenElements::from_program(&ast);
 
         let current_module_path = module_path.unwrap_or_else(|| {
@@ -1369,22 +1343,13 @@ impl<'a> ParallelGraphExecutor<'a> {
             .map_err(|e| format!("failed to read {}: {e}", node.source_path.display()))?;
 
         let file_id = crate::lexer::register_source(&node.source_path.display().to_string(), &src);
-        let tokens = crate::lexer::lex_with_source(&src, file_id)
-            .map_err(|e| format!("lexer error in {}: {e:?}", node.source_path.display()))?;
-
-        let mut parser =
-            crate::parser::Parser::new_with_source(tokens, node.source_path.display().to_string());
-        let (mut ast, errors) = parser.parse_program();
-        if !errors.is_empty() {
-            for error in &errors {
-                self.report(&crate::diagnostics::render(
-                    *error.span(),
-                    &error.to_string(),
-                    crate::diagnostics::Severity::Error,
-                ));
+        let mut ast = match crate::parser::parse_source(&src, file_id) {
+            Ok(ast) => ast,
+            Err(errors) => {
+                errors.iter().for_each(|error| self.report(&error.render()));
+                return Err(format!("syntax error in {}", node.source_path.display()));
             }
-            return Err(format!("syntax error in {}", node.source_path.display()));
-        }
+        };
 
         let import_resolver =
             crate::parser::FileImportResolverHook::new(self.loader).with_entry_import(false);

@@ -5,79 +5,43 @@ pub mod error;
 pub mod expr_parser;
 pub mod import_hook;
 pub mod prt_parser;
-pub mod prt_table;
+mod recover;
 pub mod visit;
 
 pub use ast::*;
 pub use error::ParseError;
 pub use import_hook::FileImportResolverHook;
+pub use recover::{parse_recovering, source_tokens};
 
-use crate::lexer::LexToken;
+use crate::diagnostics::Diagnostic;
+use crate::lexer::{LexToken, Token, lex_with_source};
 
-pub struct Parser {
-    tokens: Vec<LexToken>,
-    source_name: Option<String>,
+/// Parses the text of `file`. A program with a syntax error is never returned:
+/// codegen would report its missing parts far from the real cause.
+pub fn parse_source(source: &str, file: u32) -> Result<Program, Vec<Diagnostic>> {
+    let tokens = lex_with_source(source, file).map_err(|errors| {
+        errors.into_iter().map(|error| Diagnostic::error(error.span, error.kind.to_string())).collect::<Vec<_>>()
+    })?;
+    parse_tokens(tokens).map_err(|error| vec![Diagnostic::error(*error.span(), error.to_string())])
 }
 
-impl Parser {
-    pub fn new(tokens: Vec<LexToken>) -> Self {
-        Self {
-            tokens,
-            source_name: None,
+pub fn parse_tokens(tokens: Vec<LexToken>) -> Result<Program, ParseError> {
+    let (tokens, comments) = split_comments(tokens);
+    let mut program = prt_parser::PRT_Parser::new().parse_program(&tokens)?;
+    program.comments = comments;
+    Ok(program)
+}
+
+/// The parser never sees comments; the program keeps them in source order.
+fn split_comments(tokens: Vec<LexToken>) -> (Vec<LexToken>, Vec<CommentItem>) {
+    let mut comments = Vec::new();
+    let mut code = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        match token.kind {
+            Token::Comment { kind, text } => comments.push(CommentItem { kind, text, span: token.span }),
+            Token::Eof => {}
+            _ => code.push(token),
         }
     }
-
-    pub fn new_with_source(tokens: Vec<LexToken>, source_name: impl Into<String>) -> Self {
-        Self {
-            tokens,
-            source_name: Some(source_name.into()),
-        }
-    }
-
-    pub fn parse_program(&mut self) -> (Program, Vec<ParseError>) {
-        // Comments are captured by the lexer as tokens; pull them out of the
-        // stream (the PRT and statement parsers never see them) and attach
-        // them to the program as CommentItem nodes, in source order.
-        let mut comments: Vec<ast::CommentItem> = Vec::new();
-        let code_tokens: Vec<LexToken> = self
-            .tokens
-            .iter()
-            .filter(|token| match &token.kind {
-                crate::lexer::Token::Comment { kind, text } => {
-                    comments.push(ast::CommentItem {
-                        kind: *kind,
-                        text: text.clone(),
-                        span: token.span,
-                    });
-                    false
-                }
-                _ => true,
-            })
-            .cloned()
-            .collect();
-
-        let mut parser = prt_parser::PRT_Parser::new(self.source_name.clone());
-        match parser.parse_program(&code_tokens) {
-            Ok(mut program) => {
-                program.comments = comments;
-                (program, Vec::new())
-            }
-            Err(error) => {
-                let fallback_span = self
-                    .tokens
-                    .last()
-                    .map(|token| token.span)
-                    .unwrap_or_default();
-                (
-                    Program {
-                        attributes: Vec::new(),
-                        items: Vec::new(),
-                        comments,
-                        span: fallback_span,
-                    },
-                    vec![error],
-                )
-            }
-        }
-    }
+    (code, comments)
 }

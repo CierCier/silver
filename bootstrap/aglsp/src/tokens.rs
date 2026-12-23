@@ -183,7 +183,7 @@ pub fn encode(resolver: &Resolver, legend: &Legend, range: Bytes) -> Vec<u32> {
     if range.0 == range.1 {
         return data;
     }
-    for token in agc::grammar::source_tokens(&file.text.content) {
+    for token in agc::parser::source_tokens(&file.text.content) {
         let span = (token.span.start, token.span.end);
         if span.1 <= range.0 || range.1 <= span.0 {
             continue;

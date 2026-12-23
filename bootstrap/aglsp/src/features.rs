@@ -852,7 +852,7 @@ pub fn folding_ranges(client: &Client, file: &SourceFile) -> Vec<FoldingRange> {
     };
     let mut open = Vec::new();
     let mut comments: Option<Bytes> = None;
-    for token in agc::grammar::source_tokens(&text.content) {
+    for token in agc::parser::source_tokens(&text.content) {
         let span = (token.span.start, token.span.end);
         let is_line_comment =
             matches!(token.kind, Token::Comment { kind: CommentKind::Line | CommentKind::DocLine, .. });

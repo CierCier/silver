@@ -933,7 +933,7 @@ pub fn parse_impl_snippet(source: &str) -> Option<ast::Item> {
         .into_iter()
         .filter(|t| !matches!(t.kind, lexer::Token::Comment { .. } | lexer::Token::Eof))
         .collect();
-    let mut parser = PRT_Parser::new(None);
+    let mut parser = PRT_Parser::new();
     let program = parser.parse_program(&code_tokens).ok()?;
     program.items.into_iter().next()
 }

@@ -157,9 +157,9 @@ pub fn analyze(
     // Imported modules register their own files.
     let file = lexer::register_source(&input.display().to_string(), source);
     profiler::begin_phase("parse");
-    let (program, syntax_errors) = match crate::grammar::parse_source(source, file) {
+    let (program, syntax_errors) = match crate::parser::parse_source(source, file) {
         Ok(program) => (program, Vec::new()),
-        Err(errors) => (crate::grammar::parse_recovering(source, file), errors),
+        Err(errors) => (crate::parser::parse_recovering(source, file), errors),
     };
     profiler::end_phase("parse");
 
@@ -479,7 +479,7 @@ impl Frontend {
         });
         let file = lexer::register_source("<test_harness>", &harness);
         // The harness is written above, so it parses.
-        if let Ok(program) = crate::grammar::parse_source(&harness, file) {
+        if let Ok(program) = crate::parser::parse_source(&harness, file) {
             self.program.items.extend(program.items);
         }
     }

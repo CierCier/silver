@@ -2,7 +2,7 @@
 //! type and value arguments, symbolic array bounds, and explicit calls.
 
 use super::prt_parser::PRT_Parser;
-use super::{ParseError, Parser, ast};
+use super::{ParseError, ast, parse_tokens};
 use crate::lexer::{self, LexToken, Token};
 
 fn tokens(source: &str) -> Vec<LexToken> {
@@ -14,14 +14,11 @@ fn tokens(source: &str) -> Vec<LexToken> {
 }
 
 fn program(source: &str) -> ast::Program {
-    let (program, errors) = Parser::new(tokens(source)).parse_program();
-    assert!(errors.is_empty(), "{source}: {errors:?}");
-    program
+    parse_tokens(tokens(source)).expect("probe should parse")
 }
 
 fn parse_error(source: &str) -> (String, String) {
-    let (_, errors) = Parser::new(tokens(source)).parse_program();
-    let Some(ParseError::InvalidSyntax { message, span }) = errors.into_iter().next() else {
+    let Err(ParseError::InvalidSyntax { message, span }) = parse_tokens(tokens(source)) else {
         panic!("{source}: expected a syntax error");
     };
     (message, source[span.start..span.end].to_string())
@@ -30,7 +27,7 @@ fn parse_error(source: &str) -> (String, String) {
 /// Parse a whole type with the item parser's type grammar.
 fn item_type(source: &str) -> String {
     let tokens = tokens(source);
-    let (ty, next) = PRT_Parser::new(None)
+    let (ty, next) = PRT_Parser::new()
         .parse_type_prefix(&tokens, 0, tokens.len())
         .unwrap_or_else(|| panic!("{source}: no type"));
     assert_eq!(next, tokens.len(), "{source}: type stopped early");
