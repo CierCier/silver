@@ -750,15 +750,11 @@ pub fn where_clause_requires_predicate() -> &'static str {
 }
 
 pub fn inline_only_always() -> &'static str {
-    "#[inline] only supports #[inline(always)]"
+    "#[inline] takes no argument or `always`"
 }
 
 pub fn link_name_expects_one() -> &'static str {
     "#[link_name] expects exactly one argument"
-}
-
-pub fn inline_expects_one() -> &'static str {
-    "#[inline] expects exactly one argument (always)"
 }
 
 pub fn assignment_type_mismatch(expected: &impl Display, found: &impl Display) -> String {

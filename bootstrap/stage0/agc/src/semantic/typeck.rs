@@ -1329,15 +1329,12 @@ impl TypeChecker {
                     }
                 }
             } else if attr.name.name == "inline" {
-                if attr.args.len() != 1 {
-                    errors.push(TypeError {
-                        message: msg::inline_expects_one().to_string(),
-                        span: attr.span,
-                    });
-                } else if !matches!(
-                    &attr.args[0],
-                    ast::AttributeArg::Identifier(id) if id.name == "always"
-                ) {
+                let supported = match attr.args.as_slice() {
+                    [] => true,
+                    [ast::AttributeArg::Identifier(id)] => id.name == "always",
+                    _ => false,
+                };
+                if !supported {
                     errors.push(TypeError {
                         message: msg::inline_only_always().to_string(),
                         span: attr.span,
