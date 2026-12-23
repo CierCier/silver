@@ -435,7 +435,8 @@ struct IndexSugar<'a> {
 
 /// The copy of `Kernel` or `Output` parameter `name` that writes go through.
 fn owned_name(name: &str) -> String {
-    format!("__agk_own_{name}")
+    // A dot cannot occur in a source identifier, even in a shadowing local.
+    format!("__agk_own.{name}")
 }
 
 impl IndexSugar<'_> {

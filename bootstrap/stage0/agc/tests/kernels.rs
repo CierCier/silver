@@ -1400,6 +1400,14 @@ fn kernel_attribute_rejects_invalid_definitions() {
             "cannot be modified",
         ),
         (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { __agk_own_k.position[0] = 0; o[k] = 1.0; }",
+            "__agk_own_k",
+        ),
+        (
+            "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { __agk_own_o.shape[0] = 0; o[k] = 1.0; }",
+            "__agk_own_o",
+        ),
+        (
             "#[kernel]\nvoid bad(Kernel<1> k, Input<f32, 1> x, Output<f32, 1> o) { f32* p = x.data; o.set(k, p[0]); }",
             "cannot access raw '.data'",
         ),
