@@ -1,20 +1,39 @@
 pub mod ast;
-#[cfg(test)]
-mod const_generics_tests;
-pub mod error;
-pub mod expr_parser;
+mod cursor;
+mod expressions;
 pub mod import_hook;
-pub mod prt_parser;
+mod items;
+mod patterns;
 mod recover;
+mod statements;
+mod types;
+#[cfg(test)]
+mod tests;
 pub mod visit;
 
 pub use ast::*;
-pub use error::ParseError;
 pub use import_hook::FileImportResolverHook;
+pub(crate) use items::classify_impl_method;
 pub use recover::{parse_recovering, source_tokens};
 
 use crate::diagnostics::Diagnostic;
-use crate::lexer::{LexToken, Token, lex_with_source};
+use crate::lexer::{LexToken, Span, Token, lex_with_source};
+use cursor::{Names, Parser};
+
+/// Why a file did not parse, and where.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParseError {
+    pub message: String,
+    pub span: Span,
+}
+
+impl std::fmt::Display for ParseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ParseError {}
 
 /// Parses the text of `file`. A program with a syntax error is never returned:
 /// codegen would report its missing parts far from the real cause.
@@ -22,12 +41,12 @@ pub fn parse_source(source: &str, file: u32) -> Result<Program, Vec<Diagnostic>>
     let tokens = lex_with_source(source, file).map_err(|errors| {
         errors.into_iter().map(|error| Diagnostic::error(error.span, error.kind.to_string())).collect::<Vec<_>>()
     })?;
-    parse_tokens(tokens).map_err(|error| vec![Diagnostic::error(*error.span(), error.to_string())])
+    parse_tokens(tokens).map_err(|error| vec![Diagnostic::error(error.span, error.message)])
 }
 
 pub fn parse_tokens(tokens: Vec<LexToken>) -> Result<Program, ParseError> {
     let (tokens, comments) = split_comments(tokens);
-    let mut program = prt_parser::PRT_Parser::new().parse_program(&tokens)?;
+    let mut program = Parser::new(&tokens, Names::default()).program()?;
     program.comments = comments;
     Ok(program)
 }

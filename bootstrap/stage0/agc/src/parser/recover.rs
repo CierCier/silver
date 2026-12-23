@@ -8,7 +8,7 @@
 
 use crate::lexer::{self, LexError, LexErrorCompat, LexToken, Token, lex_as_written, lex_with_source};
 use crate::parser::ast::Program;
-use crate::parser::prt_parser::PRT_Parser;
+use crate::parser::{Names, Parser};
 
 /// Statements dropped from one item before the whole item is.
 const MAX_DROPPED_STATEMENTS: usize = 16;
@@ -17,13 +17,14 @@ const MAX_DROPPED_STATEMENTS: usize = 16;
 /// match `source`. Reports no errors; `parse_source` does.
 pub fn parse_recovering(source: &str, file: u32) -> Program {
     let (tokens, comments) = super::split_comments(lex_recovering(source, file, lex_with_source));
-    let mut parser = PRT_Parser::new();
-    if let Ok(mut program) = parser.parse_program(&tokens) {
+    let mut parser = Parser::new(&tokens, Names::default());
+    if let Ok(mut program) = parser.program() {
         program.comments = comments;
         return program;
     }
     // Items name types declared later in the file.
-    parser.seed_known_types_from_tokens(&tokens);
+    let mut names = parser.names;
+    names.seed(&tokens);
     let mut program = Program {
         attributes: Vec::new(),
         items: Vec::new(),
@@ -39,14 +40,17 @@ pub fn parse_recovering(source: &str, file: u32) -> Program {
         }
         let mut item = close(&item);
         for _ in 0..MAX_DROPPED_STATEMENTS {
-            match parser.parse_program(&item) {
+            let mut parser = Parser::new(&item, std::mem::take(&mut names));
+            let parsed = parser.program();
+            names = parser.names;
+            match parsed {
                 Ok(parsed) => {
                     program.attributes.extend(parsed.attributes);
                     program.items.extend(parsed.items);
                     break;
                 }
                 Err(error) => {
-                    let at = error.span().start;
+                    let at = error.span.start;
                     let Some((start, end)) = statement_around(&item, at) else {
                         break;
                     };

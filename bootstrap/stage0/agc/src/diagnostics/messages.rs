@@ -106,10 +106,6 @@ pub fn lambda_body_unterminated() -> &'static str {
     "unterminated lambda body"
 }
 
-pub fn lambda_block_requires_parser() -> &'static str {
-    "lambda block requires a statement parser"
-}
-
 pub fn lambda_in_generic_scope() -> &'static str {
     "lambdas in generic functions or impls are not supported yet"
 }

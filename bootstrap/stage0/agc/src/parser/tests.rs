@@ -1,37 +1,23 @@
-//! Parser cases for const generics (docs/const-generics.md): declarations,
-//! type and value arguments, symbolic array bounds, and explicit calls.
+//! Parser cases: const generics (docs/const-generics.md) and header keywords.
 
-use super::prt_parser::PRT_Parser;
 use super::{ParseError, ast, parse_tokens};
-use crate::lexer::{self, LexToken, Token};
+use crate::lexer;
 
-fn tokens(source: &str) -> Vec<LexToken> {
-    lexer::lex(source)
-        .expect("source should lex")
-        .into_iter()
-        .filter(|token| !matches!(token.kind, Token::Eof))
-        .collect()
+fn parse(source: &str) -> Result<ast::Program, ParseError> {
+    parse_tokens(lexer::lex(source).expect("source should lex"))
 }
 
 fn program(source: &str) -> ast::Program {
-    parse_tokens(tokens(source)).expect("probe should parse")
+    parse(source).expect("probe should parse")
 }
 
-fn parse_error(source: &str) -> (String, String) {
-    let Err(ParseError::InvalidSyntax { message, span }) = parse_tokens(tokens(source)) else {
-        panic!("{source}: expected a syntax error");
-    };
-    (message, source[span.start..span.end].to_string())
-}
-
-/// Parse a whole type with the item parser's type grammar.
+/// The type of a field spelled `source`.
 fn item_type(source: &str) -> String {
-    let tokens = tokens(source);
-    let (ty, next) = PRT_Parser::new()
-        .parse_type_prefix(&tokens, 0, tokens.len())
-        .unwrap_or_else(|| panic!("{source}: no type"));
-    assert_eq!(next, tokens.len(), "{source}: type stopped early");
-    render_type(&ty)
+    let program = program(&format!("struct Probe {{ {source} field; }}"));
+    match &program.items[0].kind {
+        ast::ItemKind::Struct(item) => render_type(&item.fields[0].field_type),
+        other => panic!("{source}: {other:?}"),
+    }
 }
 
 fn render_types(types: &[ast::Type]) -> String {
@@ -60,11 +46,7 @@ fn render_type(ty: &ast::Type) -> String {
         }
         ast::TypeKind::Value(value) => format!("{{{}}}", render_expr(value)),
         ast::TypeKind::Array(array) => {
-            format!(
-                "array({}, {})",
-                render_type(&array.element_type),
-                array.size
-            )
+            format!("array({}, {})", render_type(&array.element_type), array.size)
         }
         ast::TypeKind::Reference(reference) => format!(
             "&{}{}",
@@ -90,11 +72,7 @@ fn render_expr(expr: &ast::Expression) -> String {
         E::Literal(ast::Literal::Bool(value)) => value.to_string(),
         E::Identifier(identifier) => identifier.name.clone(),
         E::TypeName(ty) => render_type(ty),
-        E::Binary {
-            left,
-            operator,
-            right,
-        } => {
+        E::Binary { left, operator, right } => {
             let operator = match operator {
                 ast::BinaryOperator::Add => "+",
                 ast::BinaryOperator::Subtract => "-",
@@ -111,20 +89,12 @@ fn render_expr(expr: &ast::Expression) -> String {
             format!("({} {operator} {})", render_expr(left), render_expr(right))
         }
         E::Unary { operator, operand } => format!("({operator:?} {})", render_expr(operand)),
-        E::Call {
-            function,
-            arguments,
-        } => format!("{}({})", render_expr(function), render_exprs(arguments)),
+        E::Call { function, arguments } => format!("{}({})", render_expr(function), render_exprs(arguments)),
         E::MethodCall {
             receiver,
             method,
             arguments,
-        } => format!(
-            "{}.{}({})",
-            render_expr(receiver),
-            method.name,
-            render_exprs(arguments)
-        ),
+        } => format!("{}.{}({})", render_expr(receiver), method.name, render_exprs(arguments)),
         E::FieldAccess { object, field } => format!("{}.{}", render_expr(object), field.name),
         E::Index { object, index } => format!("{}[{}]", render_expr(object), render_expr(index)),
         E::Ternary {
@@ -154,15 +124,16 @@ fn render_expr(expr: &ast::Expression) -> String {
     }
 }
 
+/// The first item `pick` accepts.
+fn find<'p, T>(program: &'p ast::Program, pick: impl Fn(&'p ast::ItemKind) -> Option<T>) -> T {
+    program.items.iter().find_map(|item| pick(&item.kind)).expect("item")
+}
+
 fn function<'p>(program: &'p ast::Program, name: &str) -> &'p ast::FunctionItem {
-    program
-        .items
-        .iter()
-        .find_map(|item| match &item.kind {
-            ast::ItemKind::Function(function) if function.name.name == name => Some(function),
-            _ => None,
-        })
-        .unwrap_or_else(|| panic!("function {name} not parsed"))
+    find(program, |kind| match kind {
+        ast::ItemKind::Function(function) if function.name.name == name => Some(function),
+        _ => None,
+    })
 }
 
 /// The local types and expression values of a function body, in order.
@@ -208,14 +179,8 @@ fn generic_slots_hold_types_and_values() {
         ("Block<f64, n>", "Block<f64, n>"),
         ("Matrix<f64, _, 1024>", "Matrix<f64, _, {1024}>"),
         ("Block<[A, B], 3>", "Block<[A, B], {3}>"),
-        (
-            "Block<[i32, i32], shape.width>",
-            "Block<[i32, i32], {shape.width}>",
-        ),
-        (
-            "Block<f64, wide ? 1024 : 512>",
-            "Block<f64, {(wide ? 1024 : 512)}>",
-        ),
+        ("Block<[i32, i32], shape.width>", "Block<[i32, i32], {shape.width}>"),
+        ("Block<f64, wide ? 1024 : 512>", "Block<f64, {(wide ? 1024 : 512)}>"),
         ("Block<u8, @size(f64)>", "Block<u8, {@size(f64)}>"),
         ("Block<f64, tile_width()>", "Block<f64, tile_width()>"),
         ("Holder<Out(i32)>", "Holder<Out(i32)>"),
@@ -278,60 +243,34 @@ fn declarations_take_const_parameters() {
          Array<f64, N> reverse<const i64 N>(&Array<f64, N> values) { return *values; }\n\
          i64 extent<const i64 N>() { return N; }\n",
     );
-    let block = program
-        .items
-        .iter()
-        .find_map(|item| match &item.kind {
-            ast::ItemKind::Struct(item) => Some(item),
-            _ => None,
-        })
-        .expect("struct");
-    assert_eq!(generic_params(&block.generics), ["T", "const i64 N"]);
-    let fields: Vec<_> = block
-        .fields
-        .iter()
-        .map(|f| render_type(&f.field_type))
-        .collect();
-    assert_eq!(
-        fields,
-        ["Array<T, {N}>", "Array<array(T, 2), {N}>", "array(i32, 3)"]
+    use ast::ItemKind as K;
+    let block = find(
+        &program,
+        |kind| if let K::Struct(item) = kind { Some(item) } else { None },
     );
+    assert_eq!(generic_params(&block.generics), ["T", "const i64 N"]);
+    let fields: Vec<_> = block.fields.iter().map(|f| render_type(&f.field_type)).collect();
+    assert_eq!(fields, ["Array<T, {N}>", "Array<array(T, 2), {N}>", "array(i32, 3)"]);
 
-    let tag = program
-        .items
-        .iter()
-        .find_map(|item| match &item.kind {
-            ast::ItemKind::Enum(item) => Some(item),
-            _ => None,
-        })
-        .expect("enum");
+    let tag = find(
+        &program,
+        |kind| if let K::Enum(item) = kind { Some(item) } else { None },
+    );
     assert_eq!(generic_params(&tag.generics), ["const u8 K"]);
 
-    let imp = program
-        .items
-        .iter()
-        .find_map(|item| match &item.kind {
-            ast::ItemKind::Impl(item) => Some(item),
-            _ => None,
-        })
-        .expect("impl");
+    let imp = find(
+        &program,
+        |kind| if let K::Impl(item) = kind { Some(item) } else { None },
+    );
     assert_eq!(generic_params(&imp.generics), ["T", "const i64 N"]);
     assert_eq!(render_type(&imp.self_type), "Array<T, N>");
-    assert!(
-        imp.implicit_type_params.is_empty(),
-        "{:?}",
-        imp.implicit_type_params
-    );
+    assert!(imp.implicit_type_params.is_empty(), "{:?}", imp.implicit_type_params);
 
     let length = function(&program, "length");
     assert_eq!(generic_params(&length.generics), ["'a", "T", "const i64 N"]);
 
     let dot = function(&program, "dot");
-    let params: Vec<_> = dot
-        .parameters
-        .iter()
-        .map(|p| render_type(&p.param_type))
-        .collect();
+    let params: Vec<_> = dot.parameters.iter().map(|p| render_type(&p.param_type)).collect();
     assert_eq!(
         params,
         [
@@ -346,10 +285,7 @@ fn declarations_take_const_parameters() {
         reverse.return_type.as_ref().map(render_type).as_deref(),
         Some("Array<f64, N>")
     );
-    assert_eq!(
-        generic_params(&function(&program, "extent").generics),
-        ["const i64 N"]
-    );
+    assert_eq!(generic_params(&function(&program, "extent").generics), ["const i64 N"]);
 }
 
 #[test]
@@ -367,14 +303,10 @@ fn locals_and_globals_keep_symbolic_bounds() {
              return 0;\n\
          }\n",
     );
-    let table = program
-        .items
-        .iter()
-        .find_map(|item| match &item.kind {
-            ast::ItemKind::GlobalVariable(global) if global.name.name == "table" => Some(global),
-            _ => None,
-        })
-        .expect("global");
+    let table = find(&program, |kind| match kind {
+        ast::ItemKind::GlobalVariable(global) if global.name.name == "table" => Some(global),
+        _ => None,
+    });
     assert_eq!(render_type(&table.var_type), "Array<i32, {(SIZE * 2)}>");
     assert_eq!(
         body(&program, "main"),
@@ -521,19 +453,53 @@ fn bad_generic_syntax_is_reported() {
             "expected ',' or '>' after const generic parameter",
             "M",
         ),
+        ("struct S { i32 data[]; }", "expected array size expression", "]"),
+        ("struct S { i32 data[N =]; }", "expected array size expression", "N"),
+    ] {
+        let error = parse(source).expect_err(source);
+        assert_eq!(error.message, message, "{source}");
+        assert_eq!(&source[error.span.start..error.span.end], at, "{source}");
+    }
+}
+
+/// An item named `where` is not a where clause: the item after it must still
+/// parse (#179).
+#[test]
+fn an_item_named_where_keeps_the_next_item() {
+    for (source, items) in [
+        ("struct where { i64 n; }\nstruct Next { i64 m; }\n", 2),
         (
-            "struct S { i32 data[]; }",
-            "expected array size expression",
-            "]",
+            "struct Box<T> { T v; }\nBox<i64> where(Box<i64> b) { return b; }\nstruct Next { i64 m; }\n",
+            3,
         ),
+        ("struct S<'a, 'b> where 'a: 'b { i64 n; }\nstruct Next { i64 m; }\n", 2),
         (
-            "struct S { i32 data[N =]; }",
-            "expected array size expression",
-            "N",
+            "trait A { i64 id(&self); }\ni64 f<'a, T>(&'a T t) where &'a T{A} { return 0; }\nstruct Next { i64 m; }\n",
+            3,
+        ),
+        ("trait A { i64 a(&self); }\ntrait B = A;\nstruct Next { i64 m; }\n", 3),
+        (
+            "macro [T] T where(T value) { return value; }\nstruct Next { i64 m; }\n",
+            2,
         ),
     ] {
-        let (found, span) = parse_error(source);
-        assert_eq!(found, message, "{source}");
-        assert_eq!(span, at, "{source}");
+        assert_eq!(program(source).items.len(), items, "{source}");
     }
+}
+
+/// Supertraits follow `=`; the old `:` spelling names the new one (#179).
+#[test]
+fn supertraits_use_equals() {
+    let error = parse("trait A { i64 a(&self); }\ntrait B: A { }\n").expect_err("the old spelling");
+    assert!(
+        error.message.contains("supertraits are written `trait X = A + B`"),
+        "{error}"
+    );
+    let program = program("trait where { }\ntrait Alias = where;\n");
+    let alias = find(&program, |kind| match kind {
+        ast::ItemKind::Trait(item) if item.name.name == "Alias" => Some(item),
+        _ => None,
+    });
+    assert!(alias.is_alias);
+    assert_eq!(alias.super_traits.len(), 1);
 }
