@@ -1055,7 +1055,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// An array value such as `(flag ? a : b)` lowers to the address of the
     /// moved array. Loads the array itself, so the receiver that takes it
     /// owns its elements.
-    fn load_moved_array(
+    pub(crate) fn load_moved_array(
         &mut self,
         value: &mut BasicValueEnum<'ctx>,
         ty: Option<&ast::Type>,
@@ -1069,9 +1069,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let array_ty = self.lower_basic_type(ty)?;
         *value = self
-            .load_value(array_ty, value.into_pointer_value(), "method.recv.array")
+            .load_value(array_ty, value.into_pointer_value(), "array.value")
             .map_err(|e| {
-                CodegenError::with_span(format!("failed to load array receiver: {e}"), span)
+                CodegenError::with_span(format!("failed to load array: {e}"), span)
             })?;
         Ok(())
     }

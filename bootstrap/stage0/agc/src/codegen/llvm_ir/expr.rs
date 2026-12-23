@@ -1815,7 +1815,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: expr.span,
                     };
                     if let Some((element_type, len)) = Type::sequence_view(&sequence_ty) {
-                        let place = self.resolve_lvalue_place(object)?;
+                        // A user `__index_get` returns its element by value,
+                        // so the view needs a temporary to point into.
+                        let place = match self.resolve_lvalue_place(object) {
+                            Ok(place) => place,
+                            Err(_) => self.spill_owned_temporary(object, ty.clone())?,
+                        };
                         let place = self.dereference_reference_place(place, object.span)?;
                         let base_ptr = place.ptr;
                         let elem_ty = self.lower_basic_type(&element_type)?;
@@ -2322,7 +2327,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             }
                             .map_err(|e| CodegenError::new(format!("GEP enum field: {e}")))?
                         };
-                        let mut val = self.emit_expression_value(arg)?;
+                        let mut val = self.emit_value_with_target(arg, Some(payload_type))?;
                         if self.type_needs_drop_glue(payload_type, &mut Vec::new())? {
                             self.clear_drop_flag_of(arg)?;
                         }
@@ -2739,7 +2744,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut values = Vec::with_capacity(items.len());
         let mut field_types = Vec::with_capacity(items.len());
         for item in items {
-            let value = self.emit_expression_value(item)?;
+            let mut value = self.emit_expression_value(item)?;
+            // A named array decays to a pointer; the tuple holds the array.
+            let item_ty = self.resolve_argument_type(item);
+            self.load_moved_array(&mut value, item_ty.as_ref(), item.span)?;
+            // Literals are emitted wide; the tuple has their checked types.
+            if let Some(ty) = item.ty.get().filter(|_| value.is_int_value() || value.is_float_value()) {
+                value = self.convert_arm(value, Some(item), Some(&ty))?;
+            }
             self.transfer_owner_value(item)?;
             field_types.push(value.get_type());
             values.push(value);
@@ -3394,7 +3406,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// already left the expression, stay as they are.
     fn convert_arm(
         &mut self,
-        value: BasicValueEnum<'ctx>,
+        mut value: BasicValueEnum<'ctx>,
         arm: Option<&ast::Expression>,
         result: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
@@ -3402,6 +3414,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(value);
         };
         let left = self.builder.get_insert_block().is_some_and(|bb| bb.get_terminator().is_some());
+        if !left {
+            // A named array decays to a pointer, but the join holds the array itself.
+            self.load_moved_array(&mut value, Some(result), arm.span)?;
+        }
         let is_number = |ty: BasicTypeEnum| ty.is_int_type() || ty.is_float_type();
         if left
             || !matches!(result.kind.as_ref(), ast::TypeKind::Primitive(p) if *p != ast::PrimitiveType::Void)

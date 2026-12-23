@@ -2058,9 +2058,10 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
             },
             ast::StatementKind::Let(let_stmt) => self.emit_let_statement(let_stmt, &statement.span),
             ast::StatementKind::Defer(inner) => {
+                let visible = self.variables.last().cloned().unwrap_or_default();
                 if let Some(scope) = self.defers.last_mut() {
                     scope.push(DeferredEntry {
-                        action: DeferAction::Statement(*inner.clone()),
+                        action: DeferAction::Statement(*inner.clone(), visible),
                         flag: None,
                     });
                 }

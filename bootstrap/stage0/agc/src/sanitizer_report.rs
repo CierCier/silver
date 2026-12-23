@@ -114,7 +114,12 @@ pub fn findings(report: &str) -> Vec<Finding> {
             .unwrap_or_default();
         let variable = match fault.split_once("' <== Memory access") {
             Some((before, _)) => before.rsplit_once('\'').map(|(_, name)| name),
-            None => after(fault, "global variable '").map(|rest| until(rest, &["'", "\n"])),
+            // Neighbors come first; the compiler's own have a dot in front.
+            None => fault
+                .split("global variable '")
+                .skip(1)
+                .map(|rest| until(rest, &["'", "\n"]))
+                .find(|name| !name.starts_with('.')),
         };
         let stack = |marker: &str, ends: &[&str]| {
             after(fault, marker).and_then(|rest| site(until(rest, ends)))

@@ -388,7 +388,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let scopes: Vec<Vec<DeferredEntry<'ctx>>> = self.defers[start..].to_vec();
         for (offset, mut scope) in scopes.into_iter().enumerate().rev() {
             // A deferred statement names the variables visible where it was
-            // written, not those of scopes opened after it.
+            // written: not those of scopes opened after it, nor a later one
+            // of its own scope that reuses a name.
             let later_scopes = (start + offset + 1, self.variables.len());
             for entry in scope.iter_mut().rev() {
                 let function = self.current_fn.ok_or_else(|| {
@@ -422,9 +423,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     DeferAction::OwnerCleanup(owner) => {
                         self.emit_owner_cleanup(owner, 0)?;
                     }
-                    DeferAction::Statement(stmt) => {
+                    DeferAction::Statement(stmt, visible) => {
                         self.hidden_scopes.push(later_scopes);
+                        let own_scope = start + offset;
+                        let now = std::mem::replace(&mut self.variables[own_scope], visible.clone());
                         let emitted = self.generate_statement(stmt);
+                        self.variables[own_scope] = now;
                         self.hidden_scopes.pop();
                         emitted?;
                     }
