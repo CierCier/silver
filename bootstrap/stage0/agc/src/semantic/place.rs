@@ -48,6 +48,29 @@ impl Place {
         }
     }
 }
+impl Projection {
+    /// Whether it selects an array element.
+    pub fn is_element(&self) -> bool {
+        matches!(self, Projection::Index | Projection::ArrayElement(_))
+    }
+}
+
+/// The source spelling, such as `pair.left` or `items[2]`.
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.local)?;
+        for projection in &self.projections {
+            match projection {
+                Projection::Field(field) => write!(f, ".{field}")?,
+                Projection::TupleField(i) | Projection::ArrayElement(i) => write!(f, "[{i}]")?,
+                Projection::Index => f.write_str("[...]")?,
+                Projection::Deref => {}
+            }
+        }
+        Ok(())
+    }
+}
+
 impl Place {
     /// Root local.
     pub fn root(&self) -> &LocalId {
@@ -100,15 +123,28 @@ impl Place {
 }
 
 impl Place {
-    /// Shared prefix check; Index remains conservative.
+    /// Shared prefix check; a computed `Index` may be any element.
     pub fn is_prefix_of(&self, other: &Place) -> bool {
-        if self.local != other.local {
-            return false;
+        self.local == other.local
+            && self.projections.len() <= other.projections.len()
+            && self.projections.iter().zip(&other.projections).all(|(a, b)| {
+                a == b || (*a == Projection::Index && b.is_element())
+                    || (*b == Projection::Index && a.is_element())
+            })
+    }
+
+    /// The place up to its first computed index, naming what a diagnostic
+    /// can point at.
+    pub fn before_computed_index(&self) -> Place {
+        Place {
+            local: self.local.clone(),
+            projections: self
+                .projections
+                .iter()
+                .take_while(|p| **p != Projection::Index)
+                .cloned()
+                .collect(),
         }
-        if self.projections.len() > other.projections.len() {
-            return false;
-        }
-        self.projections[..] == other.projections[..self.projections.len()]
     }
 
     /// Symmetric overlap used by ownership checks.

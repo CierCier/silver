@@ -974,6 +974,25 @@ pub enum BinaryOperator {
     RightShiftAssign,
 }
 
+impl BinaryOperator {
+    /// `+=` and the other operators that read the target and store into it.
+    pub fn is_compound_assignment(&self) -> bool {
+        matches!(
+            self,
+            Self::AddAssign
+                | Self::SubtractAssign
+                | Self::MultiplyAssign
+                | Self::DivideAssign
+                | Self::ModuloAssign
+                | Self::BitwiseAndAssign
+                | Self::BitwiseOrAssign
+                | Self::BitwiseXorAssign
+                | Self::LeftShiftAssign
+                | Self::RightShiftAssign
+        )
+    }
+}
+
 /// Unary operators
 #[derive(Debug, Clone, PartialEq)]
 pub enum UnaryOperator {

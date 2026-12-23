@@ -958,7 +958,7 @@ class NativeLsp(unittest.TestCase):
                 "struct Tok { i64 id; }\n"
                 "impl Drop for Tok { void drop(*self) { } }\n"
                 "struct Pair { Tok left; Tok right; }\n"
-                "enum Slot { Full(Tok), Empty }\n"
+                "enum Slot { Full(Tok); Empty; }\n"
                 "void take(Tok t) { }\n"
                 "i64 peek(&Tok t) { return t.id; }\n"
                 "Tok mk(i64 id) { Tok t; t.id = id; return move t; }\n"
@@ -1064,10 +1064,10 @@ class NativeLsp(unittest.TestCase):
                           (7, "use of moved value 'a'"),
                           (8, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
                               "use take, pop, swap_remove, or a reference"),
-                          (12, "use of moved value 'a'"),
                           (14, "use of moved value 'a'"),
                           (15, "use of moved value 'a'"),
-                          (15, "use of moved value 'a'")])
+                          (15, "use of moved value 'a'"),
+                          (12, "use of moved value 'a'")])
 
     def test_an_assignment_in_a_generic_instance_is_move_checked(self):
         # `b = a` compares `T` with the bound `Tok`, so the instance's

@@ -10,7 +10,6 @@ pub mod const_generics;
 pub mod linter;
 pub mod macro_expand;
 pub mod monomorph;
-pub mod init;
 pub mod init_plan;
 pub mod kernels;
 pub mod move_check;

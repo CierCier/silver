@@ -344,6 +344,23 @@ pub fn use_of_moved_value(name: &str) -> String {
     format!("use of moved value '{name}'")
 }
 
+pub fn use_of_possibly_moved_value(name: &str) -> String {
+    format!("use of possibly moved value '{name}'")
+}
+
+pub fn use_of_partially_moved_value(name: &str, part: &str, maybe: bool) -> String {
+    let moved = if maybe { "may have been moved" } else { "was moved" };
+    format!("use of partially moved value '{name}': '{part}' {moved}")
+}
+
+pub fn cannot_move_partially_moved_value(name: &str) -> String {
+    format!("cannot move already partially moved value '{name}'")
+}
+
+pub fn use_before_initialized(name: &str, part: &str) -> String {
+    format!("use of '{name}' before '{part}' is initialized")
+}
+
 pub fn use_of_uninitialized_value(name: &str) -> String {
     format!("use of uninitialized value '{name}'")
 }
@@ -512,13 +529,6 @@ pub fn note_task_handle_consumed() -> &'static str {
 /// `Place::is_prefix_of` / `Place::overlaps`.
 pub fn note_value_moved_here() -> &'static str {
     "value moved here"
-}
-
-/// Polished field/index-aware use-after-move message that shows the full
-/// `Place` path (e.g. `x.a`, `x.a.b`, `v[index]`, `*p`) instead of just the
-/// root variable. Keeps the same error kind as `use_of_moved_value` — additive.
-pub fn use_of_moved_field(place: &str) -> String {
-    format!("use of moved value '{place}'")
 }
 
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
