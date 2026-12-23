@@ -29,6 +29,10 @@ mod workspace;
 
 use std::process::ExitCode;
 
+// A check allocates a whole program; the system allocator costs a third more.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 const HELP: &str = "\
 Usage: aglsp [--stdio]
 

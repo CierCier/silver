@@ -30,6 +30,7 @@ dependencies = [
  "crossbeam-channel",
  "libc",
  "lsp-types",
+ "mimalloc",
  "parking_lot",
  "rustc-hash",
  "serde",
