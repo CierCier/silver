@@ -672,6 +672,8 @@ struct Grid<T{Copy}, const i64 D> { T* data; }
 
 Grid<f32, 2> f(Unit<true, 'x', -1> u) { }
 
+Grid<f32, (A > B ? A : (B - 1))> broadcast() { }
+
 --------------------------------------------------------------------------------
 
 (source_file
@@ -706,4 +708,19 @@ Grid<f32, 2> f(Unit<true, 'x', -1> u) { }
             (char_literal)
             (number_literal)))
         (identifier)))
+    (block))
+  (function_definition
+    (generic_type
+      (type_identifier)
+      (type_arguments
+        (primitive_type)
+        (parenthesized
+          (identifier)
+          (identifier)
+          (identifier)
+          (parenthesized
+            (identifier)
+            (number_literal)))))
+    (identifier)
+    (parameters)
     (block)))
