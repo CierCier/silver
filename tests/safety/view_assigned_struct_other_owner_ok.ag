@@ -13,7 +13,7 @@ i32 main() {
     Bag b;
     b.items = Vec<i64>.new();
     b.items.push(1);
-    b = Bag { .items = Vec<i64>.new(), .view = other.as_slice() };
+    b = { .items = Vec<i64>.new(), .view = other.as_slice() };
     i64 x = b.view[0];
     b.items.drop();
     other.drop();

@@ -1,7 +1,7 @@
 // safety: compile-fail
 // error: this view of 'va' is used after 'va' was moved, dropped or went out of scope
 //
-// A view stored through a nested named literal (`.inner = In { .a = ... }`)
+// A view stored through a nested named literal (`.inner = { .a = ... }`)
 // still dies with its owner.
 import std.slice;
 import std.mem.vec;
@@ -13,7 +13,7 @@ i32 main() {
     Vec<i64> va = Vec<i64>.new();
     va.push(1);
     i64 w[1] = { 4 };
-    Out h = Out { .inner = In { .a = va.as_slice(), .b = w[:] } };
+    Out h = { .inner = { .a = va.as_slice(), .b = w[:] } };
     va.drop();
     return (i32)h.inner.a[0];
 }

@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: generic method arguments cannot be inferred from the call
+// error: no matching overload for 'total', given SliceIter<i64>
 //
 // `total` only takes iterators whose items are `i32`. A `SliceIter<i64>`
 // yields `i64`, so the call must not type check even though `O` itself can

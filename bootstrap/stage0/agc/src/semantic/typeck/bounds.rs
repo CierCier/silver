@@ -9,7 +9,7 @@ use crate::lexer::Span;
 use crate::parser::ast;
 use crate::semantic::monomorph::type_mentions_vars;
 use crate::types::Type;
-use rustc_hash::FxHashMap as HashMap;
+use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 /// One trait method as a bound sees it: `Self` and the trait's own type
 /// parameters are still unsubstituted.
@@ -208,8 +208,18 @@ impl TypeChecker {
 
     /// Sets the bounds in scope for one body: `T{A, B}` parameters and
     /// `where X{A}` predicates of the impl and the function.
-    pub(super) fn set_current_bounds(&mut self, generics: &[Option<&ast::Generics>]) {
-        self.current_bounds.clear();
+    /// The other names in `type_params` have no bounds, unless one is a type
+    /// from another file that the impl names (`impl Reader<File>`).
+    pub(super) fn set_current_bounds(
+        &mut self,
+        type_params: &HashSet<String>,
+        generics: &[Option<&ast::Generics>],
+    ) {
+        self.current_bounds = type_params
+            .iter()
+            .filter(|name| !self.known_types.contains_key(*name))
+            .map(|name| (name.clone(), Vec::new()))
+            .collect();
         for generics in generics.iter().flatten() {
             for param in &generics.params {
                 if let ast::GenericParam::Type(param) = param {
@@ -284,8 +294,6 @@ impl TypeChecker {
         match ty {
             Type::Named { path, generics } if path.len() == 1 && generics.is_empty() => {
                 let name = &path[0];
-                // Only declared parameters: an impl's implicit parameters
-                // (names the parser could not resolve) have no bound syntax.
                 self.current_bounds.contains_key(name).then(|| name.clone())
             }
             Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
@@ -375,6 +383,100 @@ impl TypeChecker {
                     .collect(),
             })
             .collect()
+    }
+
+    /// Whether `ty` is a type parameter in scope whose bounds include
+    /// `trait_name<args>`, directly or through a supertrait.
+    pub(super) fn is_declared_bound(&self, ty: &Type, trait_name: &str, args: &[Type]) -> bool {
+        let Type::Named { path, generics } = ty else {
+            return false;
+        };
+        let [param] = path.as_slice() else {
+            return false;
+        };
+        // An argument that is not inferred yet matches any.
+        let matches = |declared: &[Type]| {
+            declared.is_empty()
+                || declared.iter().zip(args).all(|(declared, wanted)| {
+                    declared == wanted || matches!(wanted, Type::Unknown)
+                })
+        };
+        generics.is_empty()
+            && self.current_bounds.contains_key(param)
+            && self
+                .expanded_bounds(param)
+                .iter()
+                .any(|bound| bound.trait_name == trait_name && matches(&bound.generics))
+    }
+
+    /// Reports each supertrait of the implemented trait that `self_ty` does
+    /// not implement under the impl's own bounds.
+    pub(super) fn check_super_traits(
+        &mut self,
+        implementation: &ast::ImplItem,
+        self_ty: &Type,
+        type_params: &HashSet<String>,
+    ) {
+        let Some(trait_ref) = &implementation.trait_ref else {
+            return;
+        };
+        let Some(sig) =
+            trait_ref.path.last().and_then(|name| self.bound_trait_sigs.get(&name.name)).cloned()
+        else {
+            return;
+        };
+        self.set_current_bounds(type_params, &[implementation.generics.as_ref()]);
+        let mut mapping: HashMap<String, Type> = HashMap::default();
+        mapping.insert("Self".to_string(), self_ty.clone());
+        let written = trait_ref.generics.as_deref().unwrap_or_default();
+        mapping.extend(sig.type_params.iter().cloned().zip(written.iter().map(Type::from_ast)));
+        for item in &implementation.items {
+            if let ast::ImplItemKind::AssociatedType(assoc) = item {
+                mapping.insert(assoc.name.name.clone(), Type::from_ast(&assoc.type_def));
+            }
+        }
+        for edge in &sig.super_traits {
+            let args: Vec<Type> = edge.generics.iter().map(|ty| ty.substitute(&mapping)).collect();
+            if self.has_trait_impl(&edge.trait_name, self_ty, &args, 0) {
+                continue;
+            }
+            let missing = self
+                .alias_missing_trait(&edge.trait_name, self_ty, &args)
+                .unwrap_or_else(|| msg::bound_text(&edge.trait_name, &args));
+            let name = trait_ref.path.last().map(|name| name.name.as_str()).unwrap_or_default();
+            self.error(msg::missing_super_trait(&missing, name), trait_ref.span);
+        }
+        self.current_bounds.clear();
+    }
+
+    /// Types `value[index]` for a type parameter with a bound that declares
+    /// `__index_get`.
+    pub(super) fn index_through_bound(
+        &mut self,
+        object_ty: &Type,
+        index: &ast::Expression,
+        span: Span,
+    ) -> Option<Type> {
+        let method = ast::Identifier { name: "__index_get".to_string(), span };
+        let param = self.bounded_receiver_name(object_ty)?;
+        let declares = |bound: &DeclaredBound| {
+            self.bound_trait_sigs
+                .get(&bound.trait_name)
+                .is_some_and(|sig| sig.methods.contains_key(&method.name))
+        };
+        if !self.expanded_bounds(&param).iter().any(declares) {
+            return None;
+        }
+        let index_ty = self.check_expr_with_literal_naturals(index);
+        Some(self.resolve_bound_method(
+            object_ty,
+            &param,
+            &method,
+            std::slice::from_ref(index),
+            &[index_ty],
+            MethodCallStyle::Instance,
+            span,
+        ))
     }
 
     /// Types a method call on a bounded type parameter from the one bound

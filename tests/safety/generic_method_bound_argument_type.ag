@@ -1,8 +1,10 @@
 // safety: compile-fail
-// error: type mismatch in argument 1: expected i64, found String
+// error: argument to `Source.put` expects i64, found String
 //
 // An argument to a bound method is checked against the trait parameter's
 // type after substituting the bound's generic argument (#190).
+import std.string;
+
 trait Source<X> { void put(&mut self, X value); X get(&self); }
 struct S { i64 n; }
 impl Source<i64> for S {

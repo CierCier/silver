@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot call method `id` on type parameter `U`: none of its bounds declares it
+// error: cannot call method `id` on type parameter `U`: `U` has no bounds; add a bound such as `U{Named}`
 //
 // A trait default copied into an impl still holds its own type parameters
 // to their bounds: `U` declares none, so `u.id()` is rejected (#180 review).

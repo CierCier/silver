@@ -13,7 +13,7 @@ i32 main() {
     Vec<i64> v = Vec<i64>.new();
     v.push(1);
     i64 arr[1] = { 7 };
-    Holder h = Holder { .a = v.as_slice(), .b = arr[:] };
+    Holder h = { .a = v.as_slice(), .b = arr[:] };
     v.drop();
     return (i32)h.a[0];
 }

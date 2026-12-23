@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: no overload of method 'pick'
+// error: no matching overload for 'pick'
 //
 // With only `pick(u8)`, a literal 300 fits no overload (#220).
 struct S { i32 x; }

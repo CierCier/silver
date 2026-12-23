@@ -222,8 +222,36 @@ pub fn return_not_allowed_in_defer() -> &'static str {
     "return statement is not allowed inside a defer block"
 }
 
-pub fn break_not_allowed_in_defer() -> &'static str {
-    "break statement is not allowed inside a defer block"
+pub fn loop_control_in_defer(keyword: &str) -> String {
+    format!("{keyword} statement is not allowed inside a defer block")
+}
+
+pub fn loop_control_outside_loop(keyword: &str) -> String {
+    format!("{keyword} used outside of a loop")
+}
+
+pub fn non_exhaustive_match(ty: &str, missing: &[&str]) -> String {
+    let missing = missing.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    format!("non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm")
+}
+
+/// `value` is the code point, negated for `-'c'`.
+pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) -> String {
+    if value < 0 {
+        format!("character literal -'{literal}' (value {value}) does not fit in type {ty}")
+    } else {
+        format!("character literal '{literal}' (code point {value}) does not fit in type {ty}")
+    }
+}
+
+pub fn non_exhaustive_string_match() -> &'static str {
+    "non-exhaustive match on string patterns: add a '_' arm"
+}
+
+pub fn string_pattern_needs_eq(ty: &impl Display) -> String {
+    format!(
+        "string literal pattern cannot match type {ty}: it has no applicable `bool __eq(&self, str)` method"
+    )
 }
 
 pub fn no_matching_overload(
@@ -728,9 +756,6 @@ pub fn cannot_assign_const(name: &str) -> String {
 pub fn cannot_assign_const_field(name: &str) -> String {
     format!("cannot assign to field of const variable '{name}'")
 }
-pub fn continue_not_allowed_in_defer() -> &'static str {
-    "continue statement is not allowed inside a defer block"
-}
 pub fn target_feature_exactly_one() -> &'static str {
     "#[target_feature] expects exactly one argument"
 }
@@ -869,6 +894,65 @@ pub fn method_not_in_bounds(param: &str, method: &str, bounds: &[String], provid
         many => format!("; add a bound that declares it, one of: {}", many.join(", ")),
     };
     format!("cannot call method `{method}` on type parameter `{param}`: {declared}{hint}")
+}
+
+/// `Source<i64>`.
+pub fn bound_text(trait_name: &str, args: &[impl Display]) -> String {
+    if args.is_empty() {
+        return trait_name.to_string();
+    }
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    format!("{trait_name}<{}>", args.join(", "))
+}
+
+/// Which declaration asks for a bound, as the end of a message about it.
+pub fn required_bound(callee: Option<&str>, param: &impl Display) -> String {
+    callee.map_or_else(String::new, |callee| format!(", which `{callee}` requires of `{param}`"))
+}
+
+pub fn unmet_bound(ty: &impl Display, required: &str, through: &str, reason: &str) -> String {
+    format!("`{ty}` does not implement `{required}`{through}{reason}")
+}
+
+pub fn parameter_lacks_bound(param: &str, required: &str, reason: &str) -> String {
+    format!("`{param}` does not implement `{required}`{reason}; add it to the bound set of `{param}`")
+}
+
+pub fn packed_field_view(ty: &impl Display) -> String {
+    format!("cannot view packed field {ty}: its elements may be unaligned; copy it to a local first")
+}
+
+pub fn packed_field_method(method: &str, ty: &impl Display) -> String {
+    format!(
+        "cannot call '{method}' on packed field {ty}: its elements may be unaligned; copy it to a local first"
+    )
+}
+
+/// What needs the Slice view: a method, or iterating.
+fn slice_view_use(ty: &impl Display, method: Option<&str>) -> String {
+    match method {
+        Some(method) => format!("method '{method}' on {ty}"),
+        None => format!("iterating {ty}"),
+    }
+}
+
+pub fn slice_view_needs_import(ty: &impl Display, method: Option<&str>) -> String {
+    format!("{} uses its Slice view: add `import std.slice;`", slice_view_use(ty, method))
+}
+
+pub fn mixed_sequence(ty: &impl Display, method: Option<&str>) -> String {
+    format!(
+        "{} needs a Slice view: only an array or a tuple whose elements share one type has Slice methods",
+        slice_view_use(ty, method)
+    )
+}
+
+pub fn missing_super_trait(missing: &str, child: &str) -> String {
+    format!("missing super trait '{missing}' for trait '{child}'")
+}
+
+pub fn missing_operator(method: &str, ty: &impl Display) -> String {
+    format!("missing operator overload '{method}' for {ty}")
 }
 
 /// More than one bound declares the method called on a type parameter.

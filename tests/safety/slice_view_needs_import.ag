@@ -1,6 +1,6 @@
 // safety: compile-fail
-// error: iterating i64[3] uses its Slice view: add `import std.slice;`
-// error: method 'len' on i64[3] uses its Slice view: add `import std.slice;`
+// error: iterating Array<i64, 3> uses its Slice view: add `import std.slice;`
+// error: method 'len' on Array<i64, 3> uses its Slice view: add `import std.slice;`
 //
 // An array's methods and `for` loop resolve on `Slice<T>`. Without the
 // declaration the call would reach the backend unresolved.

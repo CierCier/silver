@@ -45,12 +45,12 @@ i64 sibling_fields() {
     // `.a` views leaves `.b` live, in a declaration and an assignment.
     Vec<i64> w = Vec<i64>.new();
     w.push(2);
-    Holder g = Holder { .a = w.as_slice(), .b = arr[:] };
+    Holder g = { .a = w.as_slice(), .b = arr[:] };
     w.drop();
     x += g.b[0];
     Vec<i64> u = Vec<i64>.new();
     u.push(3);
-    g = Holder { .a = u.as_slice(), .b = arr[:] };
+    g = { .a = u.as_slice(), .b = arr[:] };
     u.drop();
     x += g.b[0];
     return x + h.a[0];
@@ -69,7 +69,7 @@ i64 repeated_closure() {
 
 i32 main() {
     Cells c = { .none = {}, .n = 3 };
-    Cells named = Cells { .none = {}, .n = 2 };
+    Cells named = { .none = {}, .n = 2 };
     i64 a[2] = { 5, 6 };
     &i64[2] r = &a;
     let q = &r;

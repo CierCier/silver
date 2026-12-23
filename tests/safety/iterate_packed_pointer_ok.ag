@@ -11,10 +11,10 @@ struct Cells { i64 values[2]; }
 struct Header { u8 tag; Cells* cells; }
 
 i32 main() {
-    Cells cells = Cells {};
+    Cells cells = {};
     cells.values[0] = 3;
     cells.values[1] = 4;
-    Header h = Header { .tag = 1, .cells = &cells };
+    Header h = { .tag = 1, .cells = &cells };
     // Reading through the raw pointer is an inferred-unsafe warning, not
     // an error.
     return (i32)h.cells.values.get(1) - 4;

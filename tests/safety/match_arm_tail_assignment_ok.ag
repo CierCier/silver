@@ -1,0 +1,13 @@
+// safety: run-pass
+//
+// An unterminated assignment at the end of a match-arm block is the arm's
+// value: it must not drop the `= rhs` and yield the old left-hand value.
+i32 main() {
+    i32 x = 1;
+    bool flag = true;
+    i32 v = match flag {
+        true: { x = 4 },
+        _: 0,
+    };
+    return v + x - 8;
+}

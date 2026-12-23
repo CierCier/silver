@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: constant expression evaluates to 300, which does not fit in type u8
+// error: argument 1 is 300, which does not fit in type u8
 //
 // A literal-only argument is folded and range-checked against its parameter,
 // so `take(200 + 100)` is an error, not 44 (#214).

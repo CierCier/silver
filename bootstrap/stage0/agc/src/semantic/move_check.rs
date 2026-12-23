@@ -4441,11 +4441,11 @@ mod tests {
             );
         }
         for (misuse, expected) in [
-            // A match without a catch-all may match no arm.
+            // An arm that leaves `w` moved.
             ("Mixed w = Mixed.Both(4, fresh()); \
              match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
              Mixed m = Mixed.Neither; \
-             match m { Both(n, leaf): { w = Mixed.Neither; } }; \
+             match m { Both(n, leaf): { w = Mixed.Neither; }, Neither: {} }; \
              match w { Both(n, leaf): {}, Neither: {} };",
              crate::diagnostics::messages::use_of_moved_value("w")),
             // A payload move from an array element moves the element.

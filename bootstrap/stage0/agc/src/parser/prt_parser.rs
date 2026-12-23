@@ -1710,7 +1710,7 @@ impl PRT_Parser {
                     Token::RightBrace,
                 ) else {
                     return Err(ParseError::InvalidSyntax {
-                        message: "missing else block".to_string(),
+                        message: "expected '{' or 'if' after 'else'".to_string(),
                         span: tokens[pos.min(end - 1)].span,
                     });
                 };
@@ -1761,7 +1761,7 @@ impl PRT_Parser {
                     Token::RightBrace,
                 ) else {
                     return Err(ParseError::InvalidSyntax {
-                        message: "missing else block".to_string(),
+                        message: "expected '{' or 'if' after 'else'".to_string(),
                         span: tokens[cursor.min(end - 1)].span,
                     });
                 };
@@ -5008,66 +5008,33 @@ impl PRT_Parser {
         cursor = next_after_where;
         generics = self.merge_generics_where(generics, where_clause);
 
-        let body_open = tokens
-            .iter()
-            .enumerate()
-            .take(end)
-            .skip(cursor)
-            .find_map(|(idx, token)| {
-                if matches!(token.kind, Token::LeftBrace) {
-                    Some(idx)
-                } else {
-                    None
-                }
-            })
+        let header_end = (cursor..end)
+            .find(|index| matches!(tokens[*index].kind, Token::LeftBrace))
             .ok_or_else(|| ParseError::InvalidSyntax {
                 message: "expected impl body".to_string(),
                 span: tokens[start].span,
             })?;
-
-        let for_index = tokens
-            .iter()
-            .enumerate()
-            .take(body_open)
-            .skip(cursor)
-            .find_map(|(idx, token)| {
-                if matches!(token.kind, Token::For) {
-                    Some(idx)
-                } else {
-                    None
-                }
-            });
-
-        let (trait_ref, self_type) = if let Some(for_idx) = for_index {
-            let trait_ref = self.parse_trait_ref_range(tokens, cursor, for_idx)?;
-            let (self_ty, after_self) = self
-                .parse_type_prefix(tokens, for_idx + 1, body_open)
-                .ok_or_else(|| ParseError::InvalidSyntax {
-                    message: "invalid impl self type".to_string(),
-                    span: tokens[for_idx].span,
-                })?;
-            if after_self != body_open {
-                return Err(ParseError::InvalidSyntax {
-                    message: "unexpected tokens before impl body".to_string(),
-                    span: tokens[after_self].span,
-                });
-            }
-            (Some(trait_ref), self_ty)
-        } else {
-            let (self_ty, after_self) = self
-                .parse_type_prefix(tokens, cursor, body_open)
-                .ok_or_else(|| ParseError::InvalidSyntax {
-                    message: "invalid impl self type".to_string(),
-                    span: tokens[cursor].span,
-                })?;
-            if after_self != body_open {
-                return Err(ParseError::InvalidSyntax {
-                    message: "unexpected tokens before impl body".to_string(),
-                    span: tokens[after_self].span,
-                });
-            }
-            (None, self_ty)
+        let for_index =
+            (cursor..header_end).find(|index| matches!(tokens[*index].kind, Token::For));
+        let (trait_ref, self_start) = match for_index {
+            Some(index) => (Some(self.parse_trait_ref_range(tokens, cursor, index)?), index + 1),
+            None => (None, cursor),
         };
+        let (self_type, after_self) = self
+            .parse_type_prefix(tokens, self_start, end)
+            .ok_or_else(|| ParseError::InvalidSyntax {
+                message: "invalid impl self type".to_string(),
+                span: tokens[self_start.min(end - 1)].span,
+            })?;
+        // `impl<T> Trait for Box<T> where T{Bound} { .. }`
+        let (where_clause, body_open) = self.parse_where_clause_prefix(tokens, after_self, end)?;
+        generics = self.merge_generics_where(generics, where_clause);
+        if !matches!(tokens.get(body_open).map(|token| &token.kind), Some(Token::LeftBrace)) {
+            return Err(ParseError::InvalidSyntax {
+                message: "unexpected tokens before impl body".to_string(),
+                span: tokens[body_open.min(end - 1)].span,
+            });
+        }
 
         let mut items = Vec::new();
         cursor = body_open + 1;
@@ -5698,9 +5665,17 @@ impl PRT_Parser {
 
             let (param_type, next_after_type) = self
                 .parse_type_prefix(tokens, cursor, end)
-                .ok_or_else(|| ParseError::InvalidSyntax {
-                    message: "invalid parameter type".to_string(),
-                    span: param_type_token.span,
+                .ok_or_else(|| {
+                    let is_nested_reference = matches!(param_type_token.kind, Token::And);
+                    let message = if is_nested_reference {
+                        "a reference to a reference (`&&T`) is not supported"
+                    } else {
+                        "invalid parameter type"
+                    };
+                    ParseError::InvalidSyntax {
+                        message: message.to_string(),
+                        span: param_type_token.span,
+                    }
                 })?;
             cursor = next_after_type;
 

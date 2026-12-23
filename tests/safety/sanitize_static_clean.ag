@@ -30,7 +30,7 @@ void shadowed_free(void(i32*) free, i32* x) {
 }
 
 void main() {
-    i32 arr[3] = [1, 2, 3];
+    i32 arr[3] = { 1, 2, 3 };
     i32 ok = arr[2];
     i32 wrapped = arr[(u8)256];
 

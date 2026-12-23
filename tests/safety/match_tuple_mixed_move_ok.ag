@@ -1,8 +1,8 @@
-// safety: compile-fail
-// error: cannot move the elements of a tuple payload out of the matched enum
+// safety: run-pass
 //
-// In a multi-payload variant arm `Pair(move [a, b], [c, d])`, the second
-// non-`move` tuple keeps borrowed status and must reject moving non-Copy parts.
+// One `move` payload gives the arm every payload of the variant, so the
+// second tuple of `Both(move [a, b], [c, d])` is owned too and each string is
+// dropped once.
 import std.string;
 
 enum TwoPairs {

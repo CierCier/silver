@@ -9,6 +9,6 @@ import std.slice;
 struct Header { u8 tag; [i64, i64] pair; }
 
 i32 main() {
-    Header h = Header { .tag = 1, .pair = [5, 7] };
+    Header h = { .tag = 1, .pair = [5, 7] };
     return (i32)h.pair.get(1);
 }

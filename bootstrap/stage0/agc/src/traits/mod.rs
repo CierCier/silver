@@ -434,11 +434,7 @@ impl TraitRegistry {
                     }
                     if !self.has_impl(&trait_name, arg_type, program, &mut copy, &mut Vec::new()) {
                         errors.push(TraitError {
-                            message: format!(
-                                "missing impl for bound '{}' on {}",
-                                trait_name,
-                                type_key(arg_type)
-                            ),
+                            message: crate::diagnostics::messages::unmet_bound(arg_type, &trait_name, "", ""),
                             span: bound.trait_ref.span,
                         });
                     }
@@ -484,19 +480,6 @@ impl TraitRegistry {
             // reference them (e.g. fn next(&self) -> Optional<Item>)
             for (name, assoc) in &impl_assoc {
                 subst.insert(name.clone(), Type::from_ast(&assoc.type_def));
-            }
-
-            for super_name in &trait_def.super_traits {
-                let self_type = Type::from_ast(&impl_item.self_type);
-                if !self.has_impl(super_name, &self_type, program, &mut copy, &mut Vec::new()) {
-                    errors.push(TraitError {
-                        message: format!(
-                            "missing super trait '{}' for trait '{}'",
-                            super_name, trait_def.name
-                        ),
-                        span: trait_ref.span,
-                    });
-                }
             }
 
             let mut impl_subst = HashMap::default();
@@ -867,11 +850,7 @@ fn validate_impl_bounds(
                         && !registry.has_impl(&trait_name, &bounded, program, copy, &mut Vec::new())
                     {
                         errors.push(TraitError {
-                            message: format!(
-                                "missing impl for bound '{}' on {}",
-                                trait_name,
-                                type_key(&bounded)
-                            ),
+                            message: crate::diagnostics::messages::unmet_bound(&bounded, &trait_name, "", ""),
                             span: bound.trait_ref.span,
                         });
                     }
