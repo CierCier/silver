@@ -810,6 +810,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let Some(param) = param.map(Type::from_ast) else {
                 continue;
             };
+            // A widened scalar and an incompatible array otherwise tie at one conversion.
+            rank.misfit |= matches!((&param, found), (Type::Array { .. }, Some(Type::Primitive(_))))
+                || matches!(param, Type::Primitive(_))
+                    && matches!(*argument.kind, ast::ExpressionKind::Initializer { .. });
             if let Type::Primitive(to) = &param {
                 rank.misfit |= match found {
                     Some(Type::Primitive(from)) => {

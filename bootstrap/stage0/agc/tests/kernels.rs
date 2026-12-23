@@ -616,17 +616,92 @@ fn std_kernel_rejects_non_copy_and_shared_output_writes() {
 }
 
 #[test]
+fn tensor_transforms_and_reductions_keep_intermediates_resident() {
+    let project = KernelProject::new("numerics");
+    let source = r#"
+import std.kernel;
+import std.kernel.reduce;
+import std.kernel.cuda;
+import std.kernel.transform;
+import std.args;
+import std.math;
+
+i32 verify(&Device dev, bool gpu) {
+    let a = arange_f32(0.0, 390.0, 1.0);
+    a[3] += 2.0;
+    if (!(a[3] == 5.0 && a[{2}] == 2.0)) { return 1; }
+    a[{3}] -= 2.0;
+    let x = reshape(move a, { 3, 130 });
+    let y = sum_axis(dev, &x, 1);
+    if (gpu && (y.uploads() != 0 || y.downloads() != 0)) { return 2; }
+    let v = flatten(move y);
+    let z = sum(dev, &v);
+    if (gpu && (v.uploads() != 0 || v.downloads() != 0)) { return 3; }
+    if (!(z.len() == 1 && z[0] == 75855.0 && v[1] == 25285.0)) { return 4; }
+    let rows = mean_axis(dev, &x, 1);
+    let cols = max_axis(dev, &x, 0);
+    let low = min_axis(dev, &x, 1);
+    if (!(rows.dim(1) == 1 && rows[{2,0}] == 324.5
+        && cols[{0,1}] == 261.0 && low[{1,0}] == 130.0)) { return 5; }
+    let avg = mean(dev, &x);
+    let peak = max(dev, &x);
+    let base = min(dev, &x);
+    if (!(avg[0] == 194.5 && peak[0] == 389.0 && base[0] == 0.0)) { return 6; }
+    let ints = Tensor<i64, 1>.full({ 8193 }, (i64)-3);
+    let total = sum(dev, &ints);
+    if (total[0] != -24579) { return 7; }
+    let empty = Tensor<f64, 2>.zeros({ 2, 0 });
+    let zeros = sum_axis(dev, &empty, 1);
+    if (!(zeros.len() == 2 && zeros[{1,0}] == 0.0)) { return 8; }
+    let expanded = broadcast_to(dev, &rows, { 3, 4 });
+    let swapped = transpose(dev, &expanded);
+    let tail = slice_axis(dev, &swapped, 1, 1, 3);
+    let copy = tensor_copy(dev, &tail);
+    if (gpu && (expanded.downloads() != 0 || swapped.downloads() != 0 || tail.downloads() != 0)) { return 9; }
+    copy[{0, 0}] = -1.0;
+    if (!(tail[{0, 0}] == 194.5 && copy[{3, 1}] == 324.5)) { return 10; }
+    let repeated = broadcast_to(dev, &v, { 2, 3 });
+    if (!(repeated[{1, 2}] == v[2])) { return 11; }
+    let values = Tensor<f64, 2>.full({ 2, 65 }, -3.5);
+    values[{1, 64}] = sqrt(-1.0);
+    let lowest = min(dev, &values);
+    let highest = max_axis(dev, &values, 1);
+    if (lowest[0] == lowest[0] || highest[{1,0}] == highest[{1,0}]) { return 12; }
+    if (!(highest[{0,0}] == -3.5)) { return 13; }
+    return 0;
+}
+i32 main() {
+    i32 cpu = verify(&Device.cpu(), false);
+    if (cpu != 0) { return cpu; }
+    if (silver_argc() > 1 && CudaDevice.count() > 0) {
+        let cuda = CudaDevice.open(0).unwrap();
+        return verify(cuda.device(), true);
+    }
+    return 0;
+}
+"#;
+    for (flags, args) in [(&["--leak-check"][..], &[][..]), (&["-O2", "--leak-check"], &["cuda"])] {
+        let run = project.build_and_run(source, flags, args);
+        assert!(run.status.success(), "{flags:?}: {run:?}");
+    }
+}
+
+#[test]
 fn std_kernel_aborts_on_invalid_shapes_and_out_of_bounds() {
     let project = KernelProject::new("aborts");
     let source = r#"
 import std.kernel;
 import std.args;
+import std.kernel.reduce;
+import std.kernel.transform;
 
 i32 main() {
     i64 which = 0;
     if (silver_argc() > 1) {
         i8** argv = silver_argv();
-        which = (i64)(argv[1][0] - (i8)'0');
+        for (i64 i = 0; argv[1][i] != 0; i += 1) {
+            which = which * 10 + (i64)(argv[1][i] - (i8)'0');
+        }
     }
     // Cases return 0, so only an abort makes one fail.
     if (which == 1) {
@@ -670,6 +745,13 @@ i32 main() {
         g.count();
         return 0;
     }
+    let v = Tensor<f32, 1>.zeros({ 0 });
+    if (which == 8) { let bad = reshape(move v, { 1, 2 }); return 0; }
+    if (which == 9) { let bad = mean(&Device.cpu(), &v); }
+    if (which == 10) { let bad = min_axis(&Device.cpu(), &v, 0); }
+    if (which == 11) { let bad = broadcast_to(&Device.cpu(), &v, { 3 }); }
+    if (which == 12) { let bad = slice_axis(&Device.cpu(), &v, 0, 0, 1); }
+    if (which == 13) { let bad = sum_axis(&Device.cpu(), &v, 1); }
     return 0;
 }
 "#;
@@ -680,8 +762,8 @@ i32 main() {
         "build failed:\n{}",
         String::from_utf8_lossy(&build.stderr)
     );
-    for case in ["1", "2", "3", "4", "5", "6", "7"] {
-        let run = Command::new(&bin).arg(case).output().unwrap();
+    for case in 1..=13 {
+        let run = Command::new(&bin).arg(case.to_string()).output().unwrap();
         assert!(
             !run.status.success(),
             "case {case} unexpectedly succeeded (status={:?})",

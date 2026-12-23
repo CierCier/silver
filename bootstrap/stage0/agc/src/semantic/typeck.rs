@@ -5668,6 +5668,15 @@ impl TypeChecker {
                 for (param_offset, (param_ty, arg_ty)) in iter.zip(arg_types.iter()).enumerate() {
                     let param_ty = self.substitute_self_type(param_ty, receiver_ty);
                     let mut matched = false;
+                    // Brace initializers have no type yet. Prefer an aggregate
+                    // overload when both scalar and array indices exist.
+                    if matches!(param_ty, Type::Primitive(_))
+                        && arg_exprs.and_then(|args| args.get(param_offset)).is_some_and(|arg| {
+                            matches!(*arg.kind, ast::ExpressionKind::Initializer { .. })
+                        })
+                    {
+                        score += 1;
+                    }
 
                     // Phase 0: integer literals cannot narrow into a parameter
                     // type they overflow; otherwise the natural-typed arg flows

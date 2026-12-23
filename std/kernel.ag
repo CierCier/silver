@@ -953,6 +953,37 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     }
 }
 
+impl<T{Copy}> Tensor<T, 1> {
+    /// Reads a vector element. Aborts on an invalid index or sync failure.
+    T __index_get(&self, i64 index) {
+        return self.flat_get(index);
+    }
+
+    /// Writes a vector element. Aborts on an invalid index or sync failure.
+    void __index_set(&mut self, i64 index, T value) {
+        self.flat_set(index, value);
+    }
+}
+
+/// Reuses the row-major buffer, including any device allocation. Aborts if
+/// the new shape is invalid or changes the element count.
+Tensor<T, R> reshape<T{Copy}, const i64 D, const i64 R>(Tensor<T, D> src, i64[R] shape) {
+    if (kernel_shape_count(shape) != src.len()) {
+        abort();
+    }
+    Tensor<T, R> result;
+    result.dims = shape;
+    result.buf = src.buf;
+    src.buf = (KernelBuf*)0;
+    return move result;
+}
+
+/// Consumes a tensor and keeps its elements in row-major order.
+Tensor<T, 1> flatten<T{Copy}, const i64 D>(Tensor<T, D> src) {
+    i64 count = src.len();
+    return reshape<T, D, 1>(move src, { count });
+}
+
 impl<T{Copy}, const i64 D> Drop for Tensor<T, D> {
     void drop(*self) {
         kernel_buf_drop(self.buf);

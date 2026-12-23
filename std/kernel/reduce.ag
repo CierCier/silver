@@ -1,0 +1,122 @@
+import std.kernel;
+import std.ops;
+
+// A pass combines at most 64 values per invocation. Adjacent lanes read
+// adjacent elements along the reduced axis when it is contiguous.
+const i64 REDUCE_WIDTH = 64;
+
+enum Reduction {
+    Sum = 0;
+    Min = 1;
+    Max = 2;
+}
+
+/// Mean retains the floating-point element type.
+trait MeanElement {}
+impl MeanElement for f32 {}
+impl MeanElement for f64 {}
+
+#[kernel]
+void reduce_pass<T{Copy}, const i64 D>(
+    Kernel<D> k, Input<T, D> src, Output<T, D> dst, i64 axis, Reduction op, T divisor
+) {
+    i64 pos[D] = k.position;
+    T acc = src[pos];
+    i64 step = dst.dim(axis);
+    i64 size = src.dim(axis);
+    while (size - pos[axis] > step) {
+        pos[axis] += step;
+        T value = src[pos];
+        // Stage0's ordered != is false for NaNs, so negate equality.
+        if ((i32)op == (i32)Reduction.Min) {
+            if (value < acc || !(value == value)) { acc = value; }
+        } else if ((i32)op == (i32)Reduction.Max) {
+            if (value > acc || !(value == value)) { acc = value; }
+        } else {
+            acc += value;
+        }
+    }
+    if (divisor != (T)1 && step == 1) {
+        if (divisor == (T)0) { abort(); }
+        acc = acc / divisor;
+    }
+    dst[k] = acc;
+}
+
+/// Reduces one axis to length one, preserving all other dimensions.
+/// Empty sums are zero. Other empty reductions and invalid axes abort.
+Tensor<T, D> reduce_axis<T{Copy}, const i64 D>(
+    &Device dev, &Tensor<T, D> src, i64 axis, Reduction op, T divisor
+) {
+    i64 size = src.dim(axis);
+    i64 shape[D] = src.shape();
+    if (size == 0) {
+        if ((i32)op != (i32)Reduction.Sum || divisor == (T)0) { abort(); }
+        shape[axis] = 1;
+        return Tensor<T, D>.zeros(shape);
+    }
+    shape[axis] = 1 + (size - 1) / REDUCE_WIDTH;
+    Tensor<T, D> partial = Tensor<T, D>.new(shape);
+    reduce_pass(dev, src, &mut partial, axis, op, divisor);
+    while (shape[axis] > 1) {
+        shape[axis] = 1 + (shape[axis] - 1) / REDUCE_WIDTH;
+        Tensor<T, D> next = Tensor<T, D>.new(shape);
+        reduce_pass(dev, &partial, &mut next, axis, op, divisor);
+        partial = move next;
+    }
+    return move partial;
+}
+
+/// Reduces the innermost axis first and returns a single resident element.
+Tensor<T, 1> reduce_all<T{Copy}, const i64 D>(&Device dev, &Tensor<T, D> src, Reduction op, T divisor) {
+    if (src.len() == 0) {
+        if ((i32)op != (i32)Reduction.Sum || divisor == (T)0) { abort(); }
+        return Tensor<T, 1>.zeros({ 1 });
+    }
+    // Divide just once, after combining the final axis.
+    Tensor<T, D> result = reduce_axis(dev, src, D - 1, op, D == 1 ? divisor : (T)1);
+    for (i64 axis = D - 2; axis >= 0; axis -= 1) {
+        result = reduce_axis(dev, &result, axis, op, axis == 0 ? divisor : (T)1);
+    }
+    return flatten(move result);
+}
+
+/// Sum of all elements as a one-element tensor. Empty sums are zero.
+Tensor<T, 1> sum<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src) {
+    return reduce_all(dev, src, Reduction.Sum, (T)1);
+}
+
+/// Sum along one axis, keeping its dimension. Empty sums are zero.
+Tensor<T, D> sum_axis<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src, i64 axis) {
+    return reduce_axis(dev, src, axis, Reduction.Sum, (T)1);
+}
+
+/// Minimum of all elements as a one-element tensor. Aborts on an empty reduction.
+Tensor<T, 1> min<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src) {
+    return reduce_all(dev, src, Reduction.Min, (T)1);
+}
+
+/// Minimum along one axis, keeping its dimension. Aborts on an empty reduction.
+Tensor<T, D> min_axis<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src, i64 axis) {
+    return reduce_axis(dev, src, axis, Reduction.Min, (T)1);
+}
+
+/// Maximum of all elements as a one-element tensor. Aborts on an empty reduction.
+Tensor<T, 1> max<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src) {
+    return reduce_all(dev, src, Reduction.Max, (T)1);
+}
+
+/// Maximum along one axis, keeping its dimension. Aborts on an empty reduction.
+Tensor<T, D> max_axis<T{Copy, Numeric}, const i64 D>(&Device dev, &Tensor<T, D> src, i64 axis) {
+    return reduce_axis(dev, src, axis, Reduction.Max, (T)1);
+}
+
+/// Arithmetic mean of all elements as a one-element tensor. Aborts on an empty reduction.
+Tensor<T, 1> mean<T{Copy, MeanElement}, const i64 D>(&Device dev, &Tensor<T, D> src) {
+    return reduce_all(dev, src, Reduction.Sum, (T)src.len());
+}
+
+/// Arithmetic mean along one axis, keeping its dimension. Aborts on an empty reduction.
+Tensor<T, D> mean_axis<T{Copy, MeanElement}, const i64 D>(&Device dev, &Tensor<T, D> src, i64 axis) {
+    return reduce_axis(dev, src, axis, Reduction.Sum, (T)src.dim(axis));
+}
