@@ -324,6 +324,17 @@ i32 main() {
         if (dst.get({ 0 }) != 6.0 || dst.get({ 3 }) != 24.0) { return 15; }
         if (dst.downloads() != 1) { return 16; }
 
+        // A device read cannot make an untouched zero input depend on a download.
+        Tensor<f32, 1> lazy = Tensor<f32, 1>.zeros({ 4 });
+        Tensor<f32, 1> scratch = Tensor<f32, 1>.zeros({ 4 });
+        bufs1[0].buf = lazy.kernel_buf();
+        bufs1[1].buf = scratch.kernel_buf();
+        if (dev_a.run(&job1).is_err() || dev_a.run(&job1).is_err()) { return 70; }
+        if (lazy.dev_zeros() != 1 || lazy.uploads() != 0) { return 71; }
+        gpu_a_state.fail_download = true;
+        if (lazy.sync().is_err() || lazy.get({ 0 }) != 0.0) { return 72; }
+        gpu_a_state.fail_download = false;
+
         // Conditional output (full_overwrite=false) preserves pre-existing host elements.
         Tensor<f32, 1> partial = Tensor<f32, 1>.new({ 4 });
         partial.set({ 1 }, 77.0);

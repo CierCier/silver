@@ -161,7 +161,7 @@ Each `Tensor<T, D>` tracks coherence with `KernelBufState`:
 | --- | --- |
 | `Zero` | Logically all zero. Host reads keep `Zero`; GPU reads zero-fill on device without a PCIe upload. |
 | `HostDirty` | Host memory is authoritative; GPU launch uploads before running. |
-| `Synced` | Host and current device hold identical bytes. |
+| `Synced` | Host and current device agree. An unallocated host copy represents zeros and needs no download. |
 | `DeviceDirty` | Device memory is authoritative; subsequent GPU launches reuse VRAM with zero transfers. |
 | `Poisoned` | A failed launch may have partially overwritten device-only contents. Reads and partial writes return `KernelError.Poisoned` until a proven full-overwrite launch replaces every element. |
 

@@ -81,7 +81,7 @@ enum KernelBufState {
     Zero;
     /// Host memory is authoritative; any device mirror is stale or absent.
     HostDirty;
-    /// Host memory and `dev_ptr` on `backend` hold identical bytes.
+    /// Host and device agree. A null host represents implicit zeros.
     Synced;
     /// Device memory on `backend` is authoritative; host memory is stale or null.
     DeviceDirty;
@@ -569,7 +569,7 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
         bool is_zero = match buf.state {
             Zero : true,
             HostDirty : false,
-            Synced : false,
+            Synced : buf.host == (void*)0,
             DeviceDirty : false,
             Poisoned : false,
         };
@@ -582,11 +582,7 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
                 return zr;
             }
             buf.dev_zeros += 1;
-            if (buf.host != (void*)0) {
-                buf.state = KernelBufState.Synced;
-            } else {
-                buf.state = KernelBufState.DeviceDirty;
-            }
+            buf.state = KernelBufState.Synced;
         } else {
             void* host = kernel_buf_ensure_host(buf);
             Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
@@ -635,11 +631,7 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
             return zr;
         }
         buf.dev_zeros += 1;
-        if (buf.host != (void*)0) {
-            buf.state = KernelBufState.Synced;
-        } else {
-            buf.state = KernelBufState.DeviceDirty;
-        }
+        buf.state = KernelBufState.Synced;
     } else if (action == 2) {
         void* host = kernel_buf_ensure_host(buf);
         Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
@@ -1509,7 +1501,7 @@ impl Device {
                 } else if (job.launched) {
                     // Execution was attempted in-place on `b.buf.dev_ptr` and
                     // failed, so device outputs may hold partial writes:
-                    // `Synced` reverts to `HostDirty` (clean host copy survives),
+                    // `Synced` keeps the clean host copy or implicit zeros,
                     // while `DeviceDirty` becomes `Poisoned` until a proven full
                     // overwrite replaces every element. Pre-launch rejections
                     // (`job.launched == false`, e.g. `WrongThread` or module
@@ -1523,7 +1515,7 @@ impl Device {
                             Poisoned : 4,
                         };
                         if (prev == 2) {
-                            b.buf.state = KernelBufState.HostDirty;
+                            b.buf.state = b.buf.host == (void*)0 ? KernelBufState.Zero : KernelBufState.HostDirty;
                         } else if (prev == 3) {
                             b.buf.state = KernelBufState.Poisoned;
                         }
