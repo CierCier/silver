@@ -2703,7 +2703,11 @@ pub fn run(cli: Cli) {
                         };
                         cmd.env("ASAN_OPTIONS", asan_opts);
                     }
-                    let status = cmd.status();
+                    let status = if plan.sanitize_address || plan.sanitize_leak {
+                        crate::sanitizer_report::run(cmd, plan.verbose)
+                    } else {
+                        cmd.status()
+                    };
                     if plan.auto_output {
                         let _ = std::fs::remove_file(&plan.output);
                     }

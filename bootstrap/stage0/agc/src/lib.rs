@@ -16,6 +16,7 @@ pub mod frontend;
 pub mod intrinsics;
 pub mod grammar;
 pub mod lexer;
+pub mod sanitizer_report;
 pub mod sync_sugar;
 pub mod link;
 pub mod mangling;
