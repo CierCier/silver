@@ -461,9 +461,10 @@ impl Engine {
                 }
                 let ret = self.call(function, &actual, env)?;
                 env.invalidate_aliases();
+                // An unresolved generic return can carry a pointer to an argument.
                 if ret
                     .as_ref()
-                    .is_none_or(|t| matches!(*t.kind, K::Primitive(_)))
+                    .is_some_and(|t| matches!(*t.kind, K::Primitive(_)))
                 {
                     env.escaped = previous;
                 }

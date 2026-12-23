@@ -407,6 +407,24 @@ i32 main() {
 }
 
 #[test]
+fn generic_pointer_return_keeps_the_pointee_escaped() {
+    let project = Project::new("generic-pointer-escape");
+    project.write("main.ag", r#"
+T* relay<T>(T* p) { return p; }
+i64 extent<const i64 N>() { return N; }
+i32 main() {
+    i64 n = 0;
+    i64* p = relay<i64>(&mut n);
+    n = 3;
+    *p = 4;
+    return (i32)extent<n>();
+}
+"#);
+    let build = project.cached(&[]);
+    assert!(!build.success && build.stderr.contains("value is unknown at this use"), "{}", build.stderr);
+}
+
+#[test]
 fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let project = Project::new("const-impl-bounds");
     let program = |main: &str| {
