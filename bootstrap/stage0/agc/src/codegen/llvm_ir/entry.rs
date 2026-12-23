@@ -19,7 +19,7 @@ use crate::codegen::SilverGenerator;
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::llvm_ir::generate;
-use crate::codegen::llvm_ir::{FunctionSig, LlvmIrGenerator, SanitizeConfig};
+use crate::codegen::llvm_ir::{CodegenInput, FunctionSig, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::module_artifact::{ModuleArtifact, ast_type_from_canonical_key};
@@ -111,852 +111,33 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    pub fn generate(program: &ast::Program) -> CodegenResult<String> {
-        let mut table = CompilerSymbolTable::new();
-        Self::generate_with_table(program, &mut table)
-    }
-
-    pub fn generate_with_table(
-        program: &ast::Program,
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<String> {
-        Self::generate_with_table_and_source(program, table, None, None, false)
-    }
-
-    pub fn generate_with_table_and_source(
-        program: &ast::Program,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&std::path::Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-    ) -> CodegenResult<String> {
-        let context = Context::create();
-        let module = context.create_module("silver");
-        let builder = context.create_builder();
-        let debug = if debug_info {
-            match (source_path, source_text) {
-                (Some(path), Some(text)) => {
-                    let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
-                    Some(DebugContext::new(
-                        &context,
-                        &module,
-                        main_file_id,
-                        path,
-                        text,
-                    ))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let mut generator = LlvmIrGenerator {
-            ownership: crate::semantic::move_check::analyze_program_with_imports(program, &[], &Default::default(), &Default::default(), &Default::default(), &Default::default(), &Default::default()).init_plan,
-            owner_function: None,
-            owner_states: HashMap::default(),
-            indexed_owner_states: HashMap::default(),
-            borrowed_binding_states: HashMap::default(),
-            context: &context,
-            module,
-            builder,
-            current_fn: None,
-            current_return_type: None,
-            variables: vec![HashMap::default()],
-            argument_type_scopes: Vec::new(),
-            function_sigs: HashMap::default(),
-            function_name_to_symbol: HashMap::default(),
-            imported_function_links: HashMap::default(),
-            extern_globals: HashMap::default(),
-            global_variables: HashMap::default(),
-            inline_global_owner: None,
-            global_const_values: HashMap::default(),
-            const_global_initializers: HashMap::default(),
-            const_eval_stack: Vec::new(),
-            const_int_cache: HashMap::default(),
-            struct_types: HashMap::default(),
-            struct_fields: HashMap::default(),
-            union_types: HashSet::default(),
-            struct_packed: HashSet::default(),
-            enum_backing_types: HashMap::default(),
-            enum_variants: HashMap::default(),
-            enum_variant_payload_types: HashMap::default(),
-            enum_payload_layouts: HashMap::default(),
-            defers: vec![vec![]],
-            volatile_globals: HashSet::default(),
-            type_aliases: HashSet::default(),
-            static_local_counter: 0,
-            method_receivers: HashMap::default(),
-            method_overload_signatures: HashMap::default(),
-            overloaded_method_names: HashSet::default(),
-            string_constants: HashMap::default(),
-            struct_generics: HashMap::default(),
-            free_function_sigs: HashMap::default(),
-            source_function_symbols: HashMap::default(),
-            drop_trait_impl_owners: HashSet::default(),
-            display_trait_impl_owners: HashSet::default(),
-            generic_impl_templates: Vec::new(),
-            generic_function_templates: HashMap::default(),
-            kernel_entries: Vec::new(),
-            kernel_ptx_placeholder: None,
-            loop_stack: Vec::new(),
-            doc_comments: Vec::new(),
-            loop_defers_base: Vec::new(),
-            hidden_scopes: Vec::new(),
-            symbol_table: table.clone(),
-            temp_counter: 0,
-            rvalue_temporaries: Default::default(),
-            task_trampoline_counter: 0,
-            debug,
-            debug_nested: false,
-            fn_source_info: rustc_hash::FxHashMap::default(),
-            stable_places: rustc_hash::FxHashSet::default(),
-            abi_handler: abi::get_abi_handler(
-                TargetMachine::get_default_triple()
-                    .as_str()
-                    .to_str()
-                    .unwrap_or("x86_64-unknown-linux-gnu"),
-            ),
-            leak_check: false,
-            sanitize: SanitizeConfig::default(),
-            no_sanitize_fns: HashSet::default(),
-            emit_bt_tables: true,
-            root_symbols: HashSet::default(),
-            keep_items: Vec::new(),
-            noreturn_functions: Self::default_noreturn_functions(),
-        };
-        // Set the module's target triple and data layout from the effective
-        // target before generating IR: lower_abi_type and TargetData queries
-        // must observe the target's layout (Win64 i128 alignment etc.), and
-        // emit_asm_expression branches on the module triple.
-        Target::initialize_all(&InitializationConfig::default());
-        let host_triple = TargetMachine::get_default_triple();
-        generator.module.set_triple(&host_triple);
-        if let Ok(target) = Target::from_triple(&host_triple) {
-            if let Some(machine) = target.create_target_machine(
-                &host_triple,
-                "generic",
-                "",
-                generate::map_opt_level(None),
-                RelocMode::Default,
-                CodeModel::Default,
-            ) {
-                generator
-                    .module
-                    .set_data_layout(&machine.get_target_data().get_data_layout());
-            }
-        }
-        generator.generate_program(program)?;
-        generator.emit_sanitize_entry_thunk();
-        generator.apply_sanitize_attributes();
-        generator.collect_doc_comments(program);
-        generator.emit_backtrace_table();
-        table.absorb_from(&generator.symbol_table);
-        Ok(generator.finish())
-    }
-
-    pub fn generate_with_imports_and_table(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<String> {
-        Self::generate_with_imports_and_table_and_source(
-            program,
-            imported_modules,
-            table,
-            None,
-            None,
-            false,
-        )
-    }
-
-    pub fn generate_with_imports_and_table_and_source(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&std::path::Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-    ) -> CodegenResult<String> {
-        Self::generate_with_imports_and_table_and_source_with_leak_check(
-            program,
-            imported_modules,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            false,
-            None,
-            None,
-        )
-    }
-    pub fn generate_with_imports_and_table_and_source_with_leak_check(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&std::path::Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        target_triple: Option<&str>,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<String> {
-        Self::generate_with_imports_and_table_and_source_with_sanitize(
-            program,
-            imported_modules,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            SanitizeConfig::default(),
-            target_triple,
-            ownership,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; mirrors existing entry points"
-    )]
-    pub fn generate_with_imports_and_table_and_source_with_sanitize(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&std::path::Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        sanitize: SanitizeConfig,
-        target_triple: Option<&str>,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<String> {
-        let context = Context::create();
-        let module = context.create_module("silver");
-        let builder = context.create_builder();
-        let effective_triple = target_triple.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("x86_64-unknown-linux-gnu")
-                .to_string()
-        });
-        let debug = if debug_info {
-            match (source_path, source_text) {
-                (Some(path), Some(text)) => {
-                    let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
-                    Some(DebugContext::new(
-                        &context,
-                        &module,
-                        main_file_id,
-                        path,
-                        text,
-                    ))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-        let mut generator = LlvmIrGenerator {
-            ownership: ownership.cloned().unwrap_or_else(|| crate::semantic::move_check::analyze_program_with_imports(program, imported_modules, &Default::default(), &Default::default(), &Default::default(), &Default::default(), &Default::default()).init_plan),
-            owner_function: None,
-            owner_states: HashMap::default(),
-            indexed_owner_states: HashMap::default(),
-            borrowed_binding_states: HashMap::default(),
-            context: &context,
-            module,
-            builder,
-            current_fn: None,
-            current_return_type: None,
-            variables: vec![HashMap::default()],
-            argument_type_scopes: Vec::new(),
-            function_sigs: HashMap::default(),
-            function_name_to_symbol: HashMap::default(),
-            imported_function_links: HashMap::default(),
-            extern_globals: HashMap::default(),
-            global_variables: HashMap::default(),
-            inline_global_owner: None,
-            global_const_values: HashMap::default(),
-            const_global_initializers: HashMap::default(),
-            const_eval_stack: Vec::new(),
-            const_int_cache: HashMap::default(),
-            struct_types: HashMap::default(),
-            struct_fields: HashMap::default(),
-            union_types: HashSet::default(),
-            struct_packed: HashSet::default(),
-            enum_backing_types: HashMap::default(),
-            enum_variant_payload_types: HashMap::default(),
-            enum_variants: HashMap::default(),
-            enum_payload_layouts: HashMap::default(),
-            defers: vec![vec![]],
-            volatile_globals: HashSet::default(),
-            type_aliases: HashSet::default(),
-            static_local_counter: 0,
-            method_receivers: HashMap::default(),
-            method_overload_signatures: HashMap::default(),
-            overloaded_method_names: HashSet::default(),
-            string_constants: HashMap::default(),
-            struct_generics: HashMap::default(),
-            free_function_sigs: HashMap::default(),
-            source_function_symbols: HashMap::default(),
-            generic_impl_templates: Vec::new(),
-            generic_function_templates: HashMap::default(),
-            kernel_entries: Vec::new(),
-            kernel_ptx_placeholder: None,
-            drop_trait_impl_owners: HashSet::default(),
-            display_trait_impl_owners: HashSet::default(),
-            loop_stack: Vec::new(),
-            doc_comments: Vec::new(),
-            loop_defers_base: Vec::new(),
-            hidden_scopes: Vec::new(),
-            symbol_table: table.clone(),
-            debug,
-            debug_nested: false,
-            fn_source_info: rustc_hash::FxHashMap::default(),
-            stable_places: rustc_hash::FxHashSet::default(),
-            abi_handler: abi::get_abi_handler(&effective_triple),
-            temp_counter: 0,
-            rvalue_temporaries: Default::default(),
-            task_trampoline_counter: 0,
-            leak_check,
-            sanitize,
-            no_sanitize_fns: HashSet::default(),
-            emit_bt_tables: true,
-            root_symbols: HashSet::default(),
-            keep_items: Vec::new(),
-            noreturn_functions: Self::default_noreturn_functions(),
-        };
-        // Configure the module's target before declare_imported_modules: it
-        // performs TargetData queries for imported enums, which must observe
-        // the effective target's layout, not the module's unset default.
-        Target::initialize_all(&InitializationConfig::default());
-        let triple = inkwell::targets::TargetTriple::create(&effective_triple);
-        generator.module.set_triple(&triple);
-        let target = Target::from_triple(&triple).map_err(|e| {
-            CodegenError::new(format!("failed to resolve LLVM target `{}`: {e}", triple))
-        })?;
-        let machine = target
-            .create_target_machine(
-                &triple,
-                "generic",
-                "",
-                generate::map_opt_level(None),
-                RelocMode::Default,
-                CodeModel::Default,
-            )
-            .ok_or_else(|| {
-                CodegenError::new(format!(
-                    "failed to create LLVM target machine for `{}`",
-                    triple
-                ))
-            })?;
-        generator
-            .module
-            .set_data_layout(&machine.get_target_data().get_data_layout());
-        generator.declare_imported_modules(program, imported_modules)?;
-        generator.generate_program(program)?;
-        generator.emit_sanitize_entry_thunk();
-        generator.apply_sanitize_attributes();
-        generator.collect_doc_comments(program);
-        generator.emit_backtrace_table();
-        table.absorb_from(&generator.symbol_table);
-        Ok(generator.finish())
-    }
-
-    pub fn emit_object_file(
-        program: &ast::Program,
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-    ) -> CodegenResult<()> {
-        let mut table = CompilerSymbolTable::new();
-        Self::emit_object_file_with_table(program, path, target_triple, opt_level, &mut table)
-    }
-
-    pub fn emit_object_file_with_table(
-        program: &ast::Program,
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file(
-            program,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Object,
-            table,
-            None,
-            None,
-            false,
-        )
-    }
-
-    pub fn emit_object_file_with_imports_and_table(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file_with_imports(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Object,
-            table,
-            None,
-            None,
-            false,
-            false,
-            SanitizeConfig::default(),
-            true,
-            None,
-            None,
-            false,
-        )
-        .map(drop)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    pub fn emit_object_file_with_imports_and_table_and_source(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-    ) -> CodegenResult<()> {
-        Self::emit_object_file_with_imports_and_table_and_source_with_leak_check(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            false,
-            None,
-        )
-    }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    pub fn emit_object_file_with_imports_and_table_and_source_with_leak_check(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<()> {
-        Self::emit_object_file_with_imports_and_table_and_source_with_leak_check_and_bt(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            true,
-            ownership,
-        )
-    }
-
-    /// Emits an executable's root object like
-    /// [`Self::emit_object_file_with_imports_and_table_and_source_with_leak_check`],
-    /// but a large module may be split across several objects emitted in
-    /// parallel: `path` and its [`part_object_path`] siblings. Returns every
-    /// object written, in link order.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    pub fn emit_split_object_files(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        sanitize: SanitizeConfig,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<Vec<PathBuf>> {
-        Self::emit_target_file_with_imports(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Object,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            sanitize,
-            true,
-            None,
-            ownership,
-            true,
-        )
-    }
-
-    /// `emit_bt_tables=false` is used by per-module unit builds: the
-    /// backtrace tables are process-global (only the entry-point object's
-    /// copy survives linkonce dedup on ELF), and COFF has no equivalent
-    /// dedup for their weak symbols, so unit objects must not define them.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; mirrors existing entry points"
-    )]
-    pub fn emit_object_file_with_imports_and_table_and_source_with_leak_check_and_bt(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        emit_bt_tables: bool,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<()> {
-        Self::emit_object_file_with_inline_global_owner(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            SanitizeConfig::default(),
-            emit_bt_tables,
-            None,
-            ownership,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; mirrors existing entry points"
-    )]
-    pub fn emit_object_file_with_inline_global_owner(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        sanitize: SanitizeConfig,
-        emit_bt_tables: bool,
-        inline_global_owner: Option<&Path>,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file_with_imports(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Object,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            sanitize,
-            emit_bt_tables,
-            inline_global_owner,
-            ownership,
-            false,
-        )
-        .map(drop)
-    }
-
-    pub fn emit_assembly_file(
-        program: &ast::Program,
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-    ) -> CodegenResult<()> {
-        let mut table = CompilerSymbolTable::new();
-        Self::emit_assembly_file_with_table(program, path, target_triple, opt_level, &mut table)
-    }
-
-    pub fn emit_assembly_file_with_table(
-        program: &ast::Program,
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file(
-            program,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Assembly,
-            table,
-            None,
-            None,
-            false,
-        )
-    }
-
-    pub fn emit_assembly_file_with_imports_and_table(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file_with_imports(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Assembly,
-            table,
-            None,
-            None,
-            false,
-            false,
-            SanitizeConfig::default(),
-            true,
-            None,
-            None,
-            false,
-        )
-        .map(drop)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    pub fn emit_assembly_file_with_imports_and_table_and_source(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-    ) -> CodegenResult<()> {
-        Self::emit_assembly_file_with_imports_and_table_and_source_with_leak_check(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            false,
-            None,
-        )
-    }
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    pub fn emit_assembly_file_with_imports_and_table_and_source_with_leak_check(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<()> {
-        Self::emit_assembly_file_with_sanitize(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            SanitizeConfig::default(),
-            ownership,
-        )
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; mirrors existing entry points"
-    )]
-    pub fn emit_assembly_file_with_sanitize(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        sanitize: SanitizeConfig,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file_with_imports(
-            program,
-            imported_modules,
-            path,
-            target_triple,
-            opt_level,
-            FileType::Assembly,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            leak_check,
-            sanitize,
-            true,
-            None,
-            ownership,
-            false,
-        )
-        .map(drop)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    fn emit_target_file(
-        program: &ast::Program,
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        file_type: FileType,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-    ) -> CodegenResult<()> {
-        Self::emit_target_file_with_imports(
-            program,
-            &[],
-            path,
-            target_triple,
-            opt_level,
-            file_type,
-            table,
-            source_path,
-            source_text,
-            debug_info,
-            false,
-            SanitizeConfig::default(),
-            true,
-            None,
-            None,
-            false,
-        )
-        .map(drop)
-    }
-
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "codegen context threading; a config struct would hide more than it clarifies"
-    )]
-    fn emit_target_file_with_imports(
-        program: &ast::Program,
-        imported_modules: &[ModuleArtifact],
-        path: &Path,
-        target_triple: Option<&str>,
-        opt_level: Option<&str>,
-        file_type: FileType,
-        table: &mut CompilerSymbolTable,
-        source_path: Option<&Path>,
-        source_text: Option<&str>,
-        debug_info: bool,
-        leak_check: bool,
-        sanitize: SanitizeConfig,
-        emit_bt_tables: bool,
-        inline_global_owner: Option<&Path>,
-        ownership: Option<&crate::semantic::init_plan::ProgramInitPlan>,
-        split: bool,
-    ) -> CodegenResult<Vec<PathBuf>> {
-        let context = Context::create();
+    /// Generates the module of `input` up to its function bodies.
+    fn begin(
+        context: &'ctx Context,
+        input: &CodegenInput<'_>,
+        table: &CompilerSymbolTable,
+    ) -> CodegenResult<(Self, TargetMachine, String)> {
+        let options = &input.options;
         let module = context.create_module("silver");
         let builder = context.create_builder();
         // One resolved triple drives both the ABI handler and the module
         // triple: a windows triple must select Win64 struct passing, and the
         // default must be the host triple (not a hardcoded Linux triple).
-        let effective_triple = target_triple.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("x86_64-unknown-linux-gnu")
-                .to_string()
+        let triple = options.target.map(str::to_string).unwrap_or_else(|| {
+            TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
         });
-        let debug = if debug_info {
-            match (source_path, source_text) {
-                (Some(p), Some(text)) => {
-                    let main_file_id = crate::lexer::register_source(&p.to_string_lossy(), text);
-                    Some(DebugContext::new(&context, &module, main_file_id, p, text))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
+        let debug = options.debug_info.then(|| {
+            let (path, text) = input.source;
+            let main_file_id = crate::lexer::register_source(&path.to_string_lossy(), text);
+            DebugContext::new(context, &module, main_file_id, path, text)
+        });
         let mut generator = LlvmIrGenerator {
-            ownership: ownership.cloned().unwrap_or_else(|| crate::semantic::move_check::analyze_program_with_imports(program, imported_modules, &Default::default(), &Default::default(), &Default::default(), &Default::default(), &Default::default()).init_plan),
+            ownership: input.ownership.clone(),
             owner_function: None,
             owner_states: HashMap::default(),
             indexed_owner_states: HashMap::default(),
             borrowed_binding_states: HashMap::default(),
-            context: &context,
+            context,
             module,
             builder,
             current_fn: None,
@@ -968,7 +149,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             imported_function_links: HashMap::default(),
             extern_globals: HashMap::default(),
             global_variables: HashMap::default(),
-            inline_global_owner: inline_global_owner.map(Path::to_path_buf),
+            inline_global_owner: options.inline_global_owner.map(Path::to_path_buf),
             global_const_values: HashMap::default(),
             const_global_initializers: HashMap::default(),
             const_eval_stack: Vec::new(),
@@ -1007,121 +188,89 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             debug_nested: false,
             fn_source_info: rustc_hash::FxHashMap::default(),
             stable_places: rustc_hash::FxHashSet::default(),
-            abi_handler: abi::get_abi_handler(&effective_triple),
+            abi_handler: abi::get_abi_handler(&triple),
             temp_counter: 0,
             rvalue_temporaries: Default::default(),
             task_trampoline_counter: 0,
-            leak_check,
-            sanitize,
+            leak_check: options.leak_check,
+            sanitize: options.sanitize,
             no_sanitize_fns: HashSet::default(),
-            emit_bt_tables,
+            emit_bt_tables: options.emit_bt_tables,
             root_symbols: HashSet::default(),
             keep_items: Vec::new(),
             noreturn_functions: Self::default_noreturn_functions(),
         };
-        // Set the module's target triple and data layout BEFORE declaring
-        // imported modules: declare_imported_modules performs TargetData
-        // queries for imported enums and must observe the effective target's
-        // layout, not the module's unset default.
+        // The target layout comes before declaring imported modules, which
+        // query the layout of imported enums.
         Target::initialize_all(&InitializationConfig::default());
-        let triple = inkwell::targets::TargetTriple::create(&effective_triple);
-        generator.module.set_triple(&triple);
-        let machine = create_target_machine(&effective_triple, generate::map_opt_level(opt_level))?;
-        generator
-            .module
-            .set_data_layout(&machine.get_target_data().get_data_layout());
-        generator.declare_imported_modules(program, imported_modules)?;
-        let elf = !crate::codegen::abi::target_is_windows(Some(&effective_triple))
-            && !crate::codegen::abi::target_is_wasm(Some(&effective_triple))
-            && !effective_triple.contains("apple");
+        generator.module.set_triple(&inkwell::targets::TargetTriple::create(&triple));
+        let machine = create_target_machine(&triple, generate::map_opt_level(options.opt_level))?;
+        generator.module.set_data_layout(&machine.get_target_data().get_data_layout());
+        generator.declare_imported_modules(input.program, input.imported_modules)?;
+        Ok((generator, machine, triple))
+    }
+
+    /// The program's LLVM IR as text, before any optimization.
+    pub fn generate_ir(input: &CodegenInput<'_>, table: &mut CompilerSymbolTable) -> CodegenResult<String> {
+        let context = Context::create();
+        let (mut generator, ..) = LlvmIrGenerator::begin(&context, input, table)?;
+        generator.generate_program(input.program)?;
+        generator.emit_sanitize_entry_thunk();
+        generator.apply_sanitize_attributes();
+        generator.collect_doc_comments(input.program);
+        generator.emit_backtrace_table();
+        table.absorb_from(&generator.symbol_table);
+        Ok(generator.finish())
+    }
+
+    /// Emits an object or assembly file at `path`. Returns every file
+    /// written, in link order; only `split` makes that more than one.
+    pub fn emit_file(
+        input: &CodegenInput<'_>,
+        table: &mut CompilerSymbolTable,
+        file_type: FileType,
+        path: &Path,
+    ) -> CodegenResult<Vec<PathBuf>> {
+        use crate::profiler::phase;
+        let options = &input.options;
+        let context = Context::create();
+        let (mut generator, machine, triple) = LlvmIrGenerator::begin(&context, input, table)?;
+        let elf = !crate::codegen::abi::target_is_windows(Some(&triple))
+            && !crate::codegen::abi::target_is_wasm(Some(&triple))
+            && !triple.contains("apple");
         // Split objects rely on ELF symbol semantics and on bt_tables'
         // ELF writer for debug builds. Disable splitting under ASAN so
         // module-level sanitizer ctors and global redzone tables stay intact.
-        let split = split && elf && file_type == FileType::Object && !sanitize.any();
-
-        if !debug_info {
+        let split = options.split && elf && file_type == FileType::Object && !options.sanitize.any();
+        if !options.debug_info {
             generator.emit_bt_debug_tables(&crate::codegen::bt_tables::BtTables::default());
-            crate::profiler::begin_phase("codegen IR generation");
-            generator.generate_program(program)?;
+        }
+        phase("codegen IR generation", || {
+            generator.generate_program(input.program)?;
             generator.emit_sanitize_entry_thunk();
             table.absorb_from(&generator.symbol_table);
-            crate::profiler::end_phase("codegen IR generation");
-
-            crate::profiler::begin_phase("eliminate dead functions");
-            generator.eliminate_dead_functions(&machine)?;
-            crate::profiler::end_phase("eliminate dead functions");
-
-            crate::profiler::begin_phase("emit backtrace table");
+            Ok(())
+        })?;
+        phase("eliminate dead functions", || generator.eliminate_dead_functions(&machine))?;
+        phase("emit backtrace table", || {
             generator.emit_backtrace_table();
-            crate::profiler::end_phase("emit backtrace table");
-
-            // The inliner rewrites debug locations, so debug metadata must be
-            // final before the opt pipeline runs.
-            crate::profiler::begin_phase("finalize debug info");
-            generator.finalize_debug();
-            crate::profiler::end_phase("finalize debug info");
-
-            generator.apply_sanitize_attributes();
-            crate::profiler::begin_phase("LLVM opt passes");
+            if options.debug_info && elf && file_type == FileType::Object {
+                generator.reserve_bt_debug_tables();
+            }
+        });
+        // The inliner rewrites debug locations, so debug metadata must be
+        // final before the opt pipeline runs.
+        phase("finalize debug info", || generator.finalize_debug());
+        generator.apply_sanitize_attributes();
+        phase("LLVM opt passes", || {
             generate::run_module_optimization_passes(
                 &generator.module,
                 &machine,
-                generate::wasm_min_opt_level(Some(&effective_triple), opt_level),
-                sanitize.address,
-            )?;
-            crate::profiler::end_phase("LLVM opt passes");
-
-            return generator.emit_machine_code(
-                &machine,
-                &effective_triple,
-                opt_level,
-                file_type,
-                path,
-                split,
-                false,
-            );
-        }
-
-        crate::profiler::begin_phase("codegen IR generation");
-        generator.generate_program(program)?;
-        generator.emit_sanitize_entry_thunk();
-        table.absorb_from(&generator.symbol_table);
-        crate::profiler::end_phase("codegen IR generation");
-
-        crate::profiler::begin_phase("eliminate dead functions");
-        generator.eliminate_dead_functions(&machine)?;
-        crate::profiler::end_phase("eliminate dead functions");
-
-        crate::profiler::begin_phase("emit backtrace table");
-        generator.emit_backtrace_table();
-        if elf && file_type == FileType::Object {
-            generator.reserve_bt_debug_tables();
-        }
-        crate::profiler::end_phase("emit backtrace table");
-
-        crate::profiler::begin_phase("finalize debug info");
-        generator.finalize_debug();
-        crate::profiler::end_phase("finalize debug info");
-
-        generator.apply_sanitize_attributes();
-        crate::profiler::begin_phase("LLVM opt passes");
-        generate::run_module_optimization_passes(
-            &generator.module,
-            &machine,
-            generate::wasm_min_opt_level(Some(&effective_triple), opt_level),
-            sanitize.address,
-        )?;
-        crate::profiler::end_phase("LLVM opt passes");
-
-        generator.emit_machine_code(
-            &machine,
-            &effective_triple,
-            opt_level,
-            file_type,
-            path,
-            split,
-            true,
-        )
+                generate::wasm_min_opt_level(Some(&triple), options.opt_level),
+                options.sanitize.address,
+            )
+        })?;
+        generator.emit_machine_code(&machine, &triple, options.opt_level, file_type, path, split, options.debug_info)
     }
 
     /// Emits the finished module to `path`. With `split`, a large module

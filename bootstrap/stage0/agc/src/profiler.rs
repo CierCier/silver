@@ -336,6 +336,14 @@ pub fn end_phase(name: &str) {
     with_profiler(|p| p.end_phase(name));
 }
 
+/// Runs `work` as phase `name`.
+pub fn phase<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    begin_phase(name);
+    let result = work();
+    end_phase(name);
+    result
+}
+
 /// Record an instantaneous skipped phase (e.g. a duplicate import).
 pub fn skip_phase(name: &str) {
     with_profiler(|p| p.skip_phase(name));

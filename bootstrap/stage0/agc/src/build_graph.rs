@@ -8,10 +8,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use inkwell::targets::FileType;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::cache_store::{CacheKey, CacheStore, CachedModule};
+use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator, SanitizeConfig};
 use crate::diagnostics::messages as msg;
 use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
 
@@ -1603,25 +1605,25 @@ impl<'a> ParallelGraphExecutor<'a> {
             return Err(error.message.clone());
         }
         let temp_o = std::env::temp_dir().join(format!("par_mod_{pid}_{}.o", key.hash_hex));
-        crate::codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
-            &ast,
-            &import_lowering.module_artifacts,
-            &temp_o,
-            self.loader.target.as_deref(),
-            self.loader.opt_level.as_deref(),
-            &mut symbol_table,
-            Some(&node.source_path),
-            Some(&src),
-            self.loader.debug_info,
-            self.loader.leak_check,
-            crate::codegen::llvm_ir::SanitizeConfig {
-                address: self.loader.sanitize_address,
-                leak: self.loader.sanitize_leak,
+        let input = CodegenInput {
+            program: &ast,
+            imported_modules: &import_lowering.module_artifacts,
+            ownership: &ownership.init_plan,
+            source: (&node.source_path, &src),
+            options: CodegenOptions {
+                target: self.loader.target.as_deref(),
+                opt_level: self.loader.opt_level.as_deref(),
+                debug_info: self.loader.debug_info,
+                leak_check: self.loader.leak_check,
+                sanitize: SanitizeConfig { address: self.loader.sanitize_address, leak: self.loader.sanitize_leak },
+                // Backtrace tables are process-global: on ELF only the entry
+                // object's copy survives, and COFF cannot merge them.
+                emit_bt_tables: false,
+                inline_global_owner: Some(&node.source_path),
+                split: false,
             },
-            false,
-            Some(&node.source_path),
-            Some(&ownership.init_plan),
-        )
+        };
+        LlvmIrGenerator::emit_file(&input, &mut symbol_table, FileType::Object, &temp_o)
         .map_err(|e| {
             if let Some(span) = e.span {
                 self.report(&crate::diagnostics::render(

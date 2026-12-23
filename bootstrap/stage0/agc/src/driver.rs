@@ -10,7 +10,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_manifest::BuildManifest;
-use crate::cache_store::{CacheKey, CacheKeyBuilder};
+use crate::build_graph::DependencyGraph;
+use crate::cache_store::{CacheKey, CacheKeyBuilder, CacheStore};
+use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator, SanitizeConfig};
 use crate::module_artifact::{
     ModuleArtifact, ModuleCodeArtifacts, module_name_from_path,
 };
@@ -26,14 +28,10 @@ use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use clap::builder::styling::{AnsiColor, Styles};
 use clap::{ArgAction, CommandFactory, FromArgMatches, Parser, ValueEnum};
-use inkwell::targets::{InitializationConfig, Target, TargetMachine, TargetTriple};
+use inkwell::targets::{FileType, InitializationConfig, Target, TargetMachine, TargetTriple};
 use owo_colors::OwoColorize;
 
 use crate::link::{link_exe, link_shared_module};
-
-/// Root object keys include both graph dependencies and source files inlined
-/// during import lowering, including implicit imports.
-const ROOT_OBJECT_CACHE_ENABLED: bool = true;
 
 /// Command-line options for the `agc` driver binary.
 #[derive(Parser, Debug)]
@@ -1286,6 +1284,74 @@ fn build_manifest_key(plan: &CompilePlan, loader: &ModuleLoader) -> Option<Cache
     Some(builder.finish())
 }
 
+/// Reports `error` and ends the process.
+fn fail(error: impl std::fmt::Display) -> ! {
+    eprintln!("agc: {}: {error}", "error".red().bold());
+    std::process::exit(2);
+}
+
+fn fail_codegen(error: &codegen::CodegenError) -> ! {
+    let Some(span) = error.span else { fail(&error.message) };
+    eprintln!("{}", diagnostics::render(span, &error.message, diagnostics::Severity::Error));
+    std::process::exit(2);
+}
+
+/// The cache key of root source `input`: its own content and every module
+/// and source file it was compiled against.
+fn root_cache_key(
+    plan: &CompilePlan,
+    loader: &ModuleLoader,
+    graph: &DependencyGraph,
+    source_imports: &[PathBuf],
+    imported_modules: &[ModuleArtifact],
+    input: &Path,
+    stem: &str,
+) -> Option<CacheKey> {
+    let canonical = |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let roots: Vec<PathBuf> = plan.inputs.iter().map(|input| canonical(input)).collect();
+    let in_graph: Vec<PathBuf> = graph.source_paths.values().map(|path| canonical(path)).collect();
+    let mut dependencies: Vec<(String, String)> = Vec::new();
+    for (name, path) in &graph.source_paths {
+        if !roots.contains(&canonical(path)) {
+            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, name));
+            dependencies.extend(key.map(|key| (name.clone(), key.hash_hex)));
+        }
+    }
+    for path in source_imports.iter().map(|path| canonical(path)).filter(|path| !in_graph.contains(path)) {
+        let name = format!("source:{}", path.display());
+        let key = loader.compute_cache_key(&path, &name);
+        dependencies.extend(key.map(|key| (name, key.hash_hex)));
+    }
+    dependencies.extend(
+        imported_modules.iter().map(|module| (module.module_path.clone(), module_artifact_content_hash(module))),
+    );
+    loader.compute_cache_key_with_deps(input, stem, &dependencies)
+}
+
+/// An executable's root unit may be split into several objects.
+fn cached_root_objects(store: &CacheStore, key: &CacheKey, is_exe: bool) -> Option<Vec<Vec<u8>>> {
+    if is_exe { store.get_objs(key) } else { Some(vec![std::fs::read(store.get_obj(key)?).ok()?]) }
+}
+
+fn cache_root_objects(store: &CacheStore, key: &CacheKey, objects: &[PathBuf], is_exe: bool) -> std::io::Result<()> {
+    let objects = objects.iter().map(std::fs::read).collect::<Result<Vec<_>, _>>()?;
+    match objects.as_slice() {
+        [object] if !is_exe => store.put_obj(key, object).map(drop),
+        objects => store.put_objs(key, objects).map(drop),
+    }
+}
+
+fn write_root_objects(path: &Path, objects: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
+    objects
+        .iter()
+        .enumerate()
+        .map(|(part, object)| {
+            let path = codegen::llvm_ir::entry::part_object_path(path, part);
+            std::fs::write(&path, object).ok().map(|()| path)
+        })
+        .collect()
+}
+
 fn module_artifact_content_hash(module: &ModuleArtifact) -> String {
     if let Some(path) = &module.artifact_path {
         if let Ok(bytes) = std::fs::read(path) {
@@ -1639,8 +1705,7 @@ pub fn run(cli: Cli) {
                 )
                 && let Err(e) = validate_target_triple_with_help(target)
             {
-                eprintln!("agc: {}: {e}", "error".red().bold());
-                std::process::exit(2);
+                fail(format_args!("{e}"));
             }
 
             if plan.emit == EmitKind::Tokens {
@@ -1751,11 +1816,7 @@ pub fn run(cli: Cli) {
                 .and_then(|(key, store)| {
                     profiler::begin_phase("build manifest");
                     let reused = BuildManifest::load_current(store, key, |root| {
-                        if plan.emit == EmitKind::Exe {
-                            store.get_objs(root)
-                        } else {
-                            Some(vec![std::fs::read(store.get_obj(root)?).ok()?])
-                        }
+                        cached_root_objects(store, root, plan.emit == EmitKind::Exe)
                     });
                     profiler::end_phase("build manifest");
                     reused
@@ -1845,7 +1906,6 @@ pub fn run(cli: Cli) {
                     }
                 }
             }
-            let active_progress = Some(progress);
 
             let mut llvm_units: Vec<(PathBuf, String)> = Vec::new();
             let mut exe_object_files: Vec<PathBuf> = Vec::new();
@@ -1854,21 +1914,12 @@ pub fn run(cli: Cli) {
                 let nonce = match SystemTime::now().duration_since(UNIX_EPOCH) {
                     Ok(d) => d.as_nanos(),
                     Err(e) => {
-                        eprintln!(
-                            "agc: {}: failed to compute temp dir nonce: {e}",
-                            "error".red().bold()
-                        );
-                        std::process::exit(2);
+                        fail(format_args!("failed to compute temp dir nonce: {e}"));
                     }
                 };
                 let dir = std::env::temp_dir().join(format!("agc-exe-{pid}-{nonce}"));
                 if let Err(e) = std::fs::create_dir_all(&dir) {
-                    eprintln!(
-                        "agc: {}: failed to create temp dir {}: {e}",
-                        "error".red().bold(),
-                        dir.display()
-                    );
-                    std::process::exit(2);
+                    fail(format_args!("failed to create temp dir {}: {e}", dir.display()));
                 }
                 Some(dir)
             } else {
@@ -1975,8 +2026,7 @@ pub fn run(cli: Cli) {
                         }
                     }
                     Err(error) => {
-                        eprintln!("agc: {}: {error}", "error".red().bold());
-                        std::process::exit(2);
+                        fail(format_args!("{error}"));
                     }
                 }
 
@@ -2042,6 +2092,24 @@ pub fn run(cli: Cli) {
                     profiler::end_phase("tree-shake");
                 }
 
+                let options = CodegenOptions {
+                    target: plan.target.as_deref(),
+                    opt_level: plan.opt_level.as_deref(),
+                    debug_info: plan.debug_info,
+                    leak_check: plan.leak_check,
+                    sanitize: SanitizeConfig { address: plan.sanitize_address, leak: plan.sanitize_leak },
+                    emit_bt_tables: true,
+                    inline_global_owner: None,
+                    split: false,
+                };
+                let unit = |options| CodegenInput {
+                    program: &ast,
+                    imported_modules: &imported_modules,
+                    ownership: &init_plan,
+                    source: (input, &src),
+                    options,
+                };
+
                 if matches!(plan.emit, EmitKind::Module) {
                     let target_triple = plan.target.clone().unwrap_or_else(|| {
                         TargetMachine::get_default_triple()
@@ -2070,468 +2138,91 @@ pub fn run(cli: Cli) {
                     let bytes = match artifact.to_bytes() {
                         Ok(bytes) => bytes,
                         Err(e) => {
-                            eprintln!(
-                                "agc: {}: failed to encode module artifact: {e}",
-                                "error".red().bold()
-                            );
-                            std::process::exit(2);
+                            fail(format_args!("failed to encode module artifact: {e}"));
                         }
                     };
                     if let Err(e) = std::fs::write(&plan.output, bytes) {
-                        eprintln!(
-                            "agc: {}: failed to write {}: {e}",
-                            "error".red().bold(),
-                            plan.output.display()
-                        );
-                        std::process::exit(2);
+                        fail(format_args!("failed to write {}: {e}", plan.output.display()));
                     }
                     let binary_output =
                         module_binary_output_path(&plan.output, plan.shared, plan.target.as_deref());
-                    if plan.shared {
-                        let temp_object = plan.output.with_extension("module.tmp.o");
-                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
-                                &ast,
-                                &imported_modules,
-                                &temp_object,
-                                plan.target.as_deref(),
-                                plan.opt_level.as_deref(),
-                                &mut symbol_table,
-                                Some(input),
-                                Some(&src),
-                                plan.debug_info,
-                                plan.leak_check,
-                                codegen::llvm_ir::SanitizeConfig {
-                                    address: plan.sanitize_address,
-                                    leak: plan.sanitize_leak,
-                                },
-                                true,
-                                None,
-                                Some(&init_plan),
-                            );
-                        if let Err(error) = result {
-                            if let Some(span) = error.span {
-                                eprintln!(
-                                    "{}",
-                                    diagnostics::render(
-                                        span,
-                                        &error.message,
-                                        diagnostics::Severity::Error,
-                                    )
-                                );
-                            } else {
-                                eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                            }
-                            std::process::exit(2);
-                        }
-                        if let Err(error) = link_shared_module(
-                            &plan,
-                            &temp_object,
-                            &binary_output,
-                            &dependency_link_artifacts,
-                            &native_libs,
-                        ) {
-                            eprintln!("agc: {}: {error}", "error".red().bold());
-                            std::process::exit(2);
-                        }
-                        let _ = std::fs::remove_file(&temp_object);
+                    let object = if plan.shared {
+                        plan.output.with_extension("module.tmp.o")
                     } else {
-                        let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
-                                &ast,
-                                &imported_modules,
-                                &binary_output,
-                                plan.target.as_deref(),
-                                plan.opt_level.as_deref(),
-                                &mut symbol_table,
-                                Some(input),
-                                Some(&src),
-                                plan.debug_info,
-                                plan.leak_check,
-                                codegen::llvm_ir::SanitizeConfig {
-                                    address: plan.sanitize_address,
-                                    leak: plan.sanitize_leak,
-                                },
-                                false,
-                                None,
-                                Some(&init_plan),
-                            );
-                        if let Err(error) = result {
-                            if let Some(span) = error.span {
-                                eprintln!(
-                                    "{}",
-                                    diagnostics::render(
-                                        span,
-                                        &error.message,
-                                        diagnostics::Severity::Error,
-                                    )
-                                );
-                            } else {
-                                eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                            }
-                            std::process::exit(2);
-                        }
+                        binary_output.clone()
+                    };
+                    // Only a shared library is linked here, so only it needs
+                    // the process-global backtrace tables.
+                    let unit = unit(CodegenOptions { emit_bt_tables: plan.shared, ..options });
+                    LlvmIrGenerator::emit_file(&unit, &mut symbol_table, FileType::Object, &object)
+                        .unwrap_or_else(|error| fail_codegen(&error));
+                    if plan.shared {
+                        link_shared_module(&plan, &object, &binary_output, &dependency_link_artifacts, &native_libs)
+                            .unwrap_or_else(|error| fail(error));
+                        let _ = std::fs::remove_file(&object);
                     }
                     continue;
                 }
 
-                if matches!(
-                    plan.emit,
-                    EmitKind::LlvmIr | EmitKind::Exe | EmitKind::Obj | EmitKind::Asm
-                ) {
-                    symbol_table.touch_phase(CompilerPhase::Codegen, "LLVM codegen");
-                    symbol_table.record_program_symbols(&ast, CompilerPhase::Codegen);
-                    if matches!(plan.emit, EmitKind::Obj) {
-                        profiler::begin_phase("codegen");
-                        let stem = input
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("input");
-                        let root_elements = crate::build_graph::CodegenElements::from_program(&ast);
-                        let start_time = std::time::Instant::now();
-
-                        let mut root_cache_hit = false;
-                        let mut root_key_opt = None;
-                        if !plan.no_cache && ROOT_OBJECT_CACHE_ENABLED {
-                            if let Some(store) = &loader.cache_store {
-                                let root_deps: Vec<(String, String)> = dep_graph
-                                    .source_paths
-                                    .iter()
-                                    .filter_map(|(name, path)| {
-                                        let is_root = plan.inputs.iter().any(|input| {
-                                            std::fs::canonicalize(input).ok()
-                                                == std::fs::canonicalize(path).ok()
-                                        });
-                                        if is_root {
-                                            return None;
-                                        }
-                                        loader
-                                            .lookup_computed_cache_key(path)
-                                            .or_else(|| loader.compute_cache_key(path, name))
-                                            .map(|key| (name.clone(), key.hash_hex))
-                                    })
-                                    .chain(source_import_files.iter().filter_map(|path| {
-                                        let path = std::fs::canonicalize(path)
-                                            .unwrap_or_else(|_| path.clone());
-                                        let represented_by_graph = dep_graph.source_paths.values().any(|graph_path| {
-                                            std::fs::canonicalize(graph_path)
-                                                .unwrap_or_else(|_| graph_path.clone())
-                                                == path
-                                        });
-                                        if represented_by_graph {
-                                            return None;
-                                        }
-                                        let name = format!("source:{}", path.display());
-                                        loader
-                                            .compute_cache_key(&path, &name)
-                                            .map(|key| (name, key.hash_hex))
-                                    }))
-                                    .chain(imported_modules.iter().map(|artifact| {
-                                        (
-                                            artifact.module_path.clone(),
-                                            module_artifact_content_hash(artifact),
-                                        )
-                                    }))
-                                    .collect();
-                                if let Some(key) = loader.compute_cache_key_with_deps(input, stem, &root_deps) {
-                                    if let Some(cached_o) = store.get_obj(&key) {
-                                        if std::fs::copy(&cached_o, &plan.output).is_ok() {
-                                            root_cache_hit = true;
-                                            root_object_keys.push(key.clone());
-                                            cached_count += 1;
-                                            if let Some(p) = &active_progress {
-                                                p.on_finish(stem, &root_elements, true, std::time::Duration::ZERO);
-                                            }
-                                        }
-                                    }
-                                    root_key_opt = Some(key);
-                                }
-                            }
-                        }
-
-                        if !root_cache_hit {
-                            if let Some(p) = &active_progress {
-                                p.on_start(stem, &root_elements);
-                            }
-                            let result = codegen::llvm_ir::LlvmIrGenerator::emit_object_file_with_inline_global_owner(
-                                    &ast,
-                                    &imported_modules,
-                                    &plan.output,
-                                    plan.target.as_deref(),
-                                    plan.opt_level.as_deref(),
-                                    &mut symbol_table,
-                                    Some(input),
-                                    Some(&src),
-                                    plan.debug_info,
-                                    plan.leak_check,
-                                    codegen::llvm_ir::SanitizeConfig {
-                                        address: plan.sanitize_address,
-                                        leak: plan.sanitize_leak,
-                                    },
-                                    true,
-                                    None,
-                                    Some(&init_plan),
-                                );
-                            if let Some(p) = &active_progress {
-                                if result.is_ok() {
-                                    p.on_finish(stem, &root_elements, false, start_time.elapsed());
-                                }
-                            }
-                            if let Err(error) = result {
-                                if let Some(p) = &active_progress {
-                                    p.on_fail(stem);
-                                }
-                                if let Some(span) = error.span {
-                                    eprintln!(
-                                        "{}",
-                                        diagnostics::render(
-                                            span,
-                                            &error.message,
-                                            diagnostics::Severity::Error,
-                                        )
-                                    );
-                                } else {
-                                    eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                                }
-                                std::process::exit(2);
-                            }
-                            if !plan.no_cache && ROOT_OBJECT_CACHE_ENABLED {
-                                if let (Some(store), Some(root_key)) = (&loader.cache_store, &root_key_opt) {
-                                    if let Ok(bytes) = std::fs::read(&plan.output)
-                                        && store.put_obj(root_key, &bytes).is_ok()
-                                    {
-                                        root_object_keys.push(root_key.clone());
-                                    }
-                                }
+                symbol_table.touch_phase(CompilerPhase::Codegen, "LLVM codegen");
+                symbol_table.record_program_symbols(&ast, CompilerPhase::Codegen);
+                profiler::begin_phase("codegen");
+                match plan.emit {
+                    EmitKind::LlvmIr => {
+                        let ir = LlvmIrGenerator::generate_ir(&unit(options), &mut symbol_table)
+                            .unwrap_or_else(|error| fail_codegen(&error));
+                        llvm_units.push((input.clone(), apply_llvm_target_metadata(ir, plan.target.as_deref())));
+                    }
+                    EmitKind::Asm => {
+                        LlvmIrGenerator::emit_file(&unit(options), &mut symbol_table, FileType::Assembly, &plan.output)
+                            .unwrap_or_else(|error| fail_codegen(&error));
+                    }
+                    _ => {
+                        let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("input");
+                        let is_exe = plan.emit == EmitKind::Exe;
+                        let object = match &exe_temp_dir {
+                            Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(plan.target.as_deref()))),
+                            None => plan.output.clone(),
+                        };
+                        let elements = crate::build_graph::CodegenElements::from_program(&ast);
+                        let store = loader.cache_store.as_ref().filter(|_| !plan.no_cache);
+                        let key = store.and_then(|_| {
+                            root_cache_key(&plan, &loader, &dep_graph, &source_import_files, &imported_modules, input, stem)
+                        });
+                        let cached = store.zip(key.as_ref()).and_then(|(store, key)| {
+                            let objects = cached_root_objects(store, key, is_exe)?;
+                            write_root_objects(&object, &objects)
+                        });
+                        let objects = if let Some(objects) = cached {
+                            cached_count += 1;
+                            root_object_keys.extend(key);
+                            progress.on_finish(stem, &elements, true, std::time::Duration::ZERO);
+                            objects
+                        } else {
+                            progress.on_start(stem, &elements);
+                            let started = std::time::Instant::now();
+                            let unit = unit(CodegenOptions { split: is_exe, ..options });
+                            let objects =
+                                LlvmIrGenerator::emit_file(&unit, &mut symbol_table, FileType::Object, &object)
+                                    .unwrap_or_else(|error| {
+                                        progress.on_fail(stem);
+                                        fail_codegen(&error)
+                                    });
+                            progress.on_finish(stem, &elements, false, started.elapsed());
+                            if let Some((store, key)) = store.zip(key)
+                                && cache_root_objects(store, &key, &objects, is_exe).is_ok()
+                            {
+                                root_object_keys.push(key);
                             }
                             compiled_count += 1;
+                            objects
+                        };
+                        if is_exe {
+                            exe_object_files.extend(objects);
                         }
-                        profiler::end_phase("codegen");
-                    } else if matches!(plan.emit, EmitKind::Asm) {
-                        profiler::begin_phase("codegen");
-                        let result =
-                                codegen::llvm_ir::LlvmIrGenerator::emit_assembly_file_with_sanitize(
-                                    &ast,
-                                    &imported_modules,
-                                    &plan.output,
-                                    plan.target.as_deref(),
-                                    plan.opt_level.as_deref(),
-                                    &mut symbol_table,
-                                    Some(input),
-                                    Some(&src),
-                                    plan.debug_info,
-                                    plan.leak_check,
-                                    codegen::llvm_ir::SanitizeConfig {
-                                        address: plan.sanitize_address,
-                                        leak: plan.sanitize_leak,
-                                    },
-                                    Some(&init_plan),
-                                );
-                        profiler::end_phase("codegen");
-                        if let Err(error) = result {
-                            if let Some(span) = error.span {
-                                eprintln!(
-                                    "{}",
-                                    diagnostics::render(
-                                        span,
-                                        &error.message,
-                                        diagnostics::Severity::Error,
-                                    )
-                                );
-                            } else {
-                                eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                            }
-                            std::process::exit(2);
-                        }
-                    } else if matches!(plan.emit, EmitKind::LlvmIr) {
-                        profiler::begin_phase("codegen");
-                        let output = codegen::llvm_ir::LlvmIrGenerator::generate_with_imports_and_table_and_source_with_sanitize(
-                                &ast,
-                                &imported_modules,
-                                &mut symbol_table,
-                                Some(input),
-                                Some(&src),
-                                plan.debug_info,
-                                plan.leak_check,
-                                codegen::llvm_ir::SanitizeConfig {
-                                    address: plan.sanitize_address,
-                                    leak: plan.sanitize_leak,
-                                },
-                                plan.target.as_deref(),
-                                Some(&init_plan),
-                            );
-                        profiler::end_phase("codegen");
-                        match output {
-                            Ok(ir) => {
-                                llvm_units.push((
-                                    input.clone(),
-                                    apply_llvm_target_metadata(ir, plan.target.as_deref()),
-                                ));
-                            }
-                            Err(error) => {
-                                if let Some(span) = error.span {
-                                    eprintln!(
-                                        "{}",
-                                        diagnostics::render(
-                                            span,
-                                            &error.message,
-                                            diagnostics::Severity::Error,
-                                        )
-                                    );
-                                } else {
-                                    eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                                }
-                                std::process::exit(2);
-                            }
-                        }
-                    } else if matches!(plan.emit, EmitKind::Exe) {
-                        profiler::begin_phase("codegen");
-                        let temp_dir = exe_temp_dir.as_ref().unwrap();
-                        let stem = input
-                            .file_stem()
-                            .and_then(|s| s.to_str())
-                            .unwrap_or("input");
-                        let temp_o = temp_dir.join(format!(
-                            "{stem}.{}",
-                            exe_object_extension(plan.target.as_deref())
-                        ));
-                        // The root object, or its partitions when stage0 splits
-                        // it; filled from the cache or by the emit.
-                        let mut root_objects = Vec::new();
-                        let root_elements = crate::build_graph::CodegenElements::from_program(&ast);
-                        let start_time = std::time::Instant::now();
-
-                        let mut root_cache_hit = false;
-                        let mut root_key_opt = None;
-                        if !plan.no_cache && ROOT_OBJECT_CACHE_ENABLED {
-                            if let Some(store) = &loader.cache_store {
-                                let root_deps: Vec<(String, String)> = dep_graph
-                                    .source_paths
-                                    .iter()
-                                    .filter_map(|(name, path)| {
-                                        let is_root = plan.inputs.iter().any(|input| {
-                                            std::fs::canonicalize(input).ok()
-                                                == std::fs::canonicalize(path).ok()
-                                        });
-                                        if is_root {
-                                            return None;
-                                        }
-                                        loader
-                                            .lookup_computed_cache_key(path)
-                                            .or_else(|| loader.compute_cache_key(path, name))
-                                            .map(|key| (name.clone(), key.hash_hex))
-                                    })
-                                    .chain(source_import_files.iter().filter_map(|path| {
-                                        let path = std::fs::canonicalize(path)
-                                            .unwrap_or_else(|_| path.clone());
-                                        let represented_by_graph = dep_graph.source_paths.values().any(|graph_path| {
-                                            std::fs::canonicalize(graph_path)
-                                                .unwrap_or_else(|_| graph_path.clone())
-                                                == path
-                                        });
-                                        if represented_by_graph {
-                                            return None;
-                                        }
-                                        let name = format!("source:{}", path.display());
-                                        loader
-                                            .compute_cache_key(&path, &name)
-                                            .map(|key| (name, key.hash_hex))
-                                    }))
-                                    .chain(imported_modules.iter().map(|artifact| {
-                                        (
-                                            artifact.module_path.clone(),
-                                            module_artifact_content_hash(artifact),
-                                        )
-                                    }))
-                                    .collect();
-                                if let Some(key) = loader.compute_cache_key_with_deps(input, stem, &root_deps) {
-                                    if let Some(objects) = store.get_objs(&key) {
-                                        let paths: Vec<PathBuf> = (0..objects.len())
-                                            .map(|part| {
-                                                codegen::llvm_ir::entry::part_object_path(
-                                                    &temp_o, part,
-                                                )
-                                            })
-                                            .collect();
-                                        if paths.iter().zip(&objects).all(|(path, object)| {
-                                            std::fs::write(path, object).is_ok()
-                                        }) {
-                                            root_objects = paths;
-                                            root_cache_hit = true;
-                                            root_object_keys.push(key.clone());
-                                            cached_count += 1;
-                                            if let Some(p) = &active_progress {
-                                                p.on_finish(stem, &root_elements, true, std::time::Duration::ZERO);
-                                            }
-                                        }
-                                    }
-                                    root_key_opt = Some(key);
-                                }
-                            }
-                        }
-
-                        if !root_cache_hit {
-                            if let Some(p) = &active_progress {
-                                p.on_start(stem, &root_elements);
-                            }
-                            let result = codegen::llvm_ir::LlvmIrGenerator::emit_split_object_files(
-                                    &ast,
-                                    &imported_modules,
-                                    &temp_o,
-                                    plan.target.as_deref(),
-                                    plan.opt_level.as_deref(),
-                                    &mut symbol_table,
-                                    Some(input),
-                                    Some(&src),
-                                    plan.debug_info,
-                                    plan.leak_check,
-                                    codegen::llvm_ir::SanitizeConfig {
-                                        address: plan.sanitize_address,
-                                        leak: plan.sanitize_leak,
-                                    },
-                                    Some(&init_plan),
-                                );
-                            if let Some(p) = &active_progress {
-                                if result.is_ok() {
-                                    p.on_finish(stem, &root_elements, false, start_time.elapsed());
-                                }
-                            }
-                            match result {
-                                Ok(paths) => root_objects = paths,
-                                Err(error) => {
-                                    if let Some(p) = &active_progress {
-                                        p.on_fail(stem);
-                                    }
-                                    if let Some(span) = error.span {
-                                        eprintln!(
-                                            "{}",
-                                            diagnostics::render(
-                                                span,
-                                                &error.message,
-                                                diagnostics::Severity::Error,
-                                            )
-                                        );
-                                    } else {
-                                        eprintln!("agc: {}: {}", "error".red().bold(), error.message);
-                                    }
-                                    std::process::exit(2);
-                                }
-                            }
-                            if !plan.no_cache && ROOT_OBJECT_CACHE_ENABLED {
-                                if let (Some(store), Some(root_key)) = (&loader.cache_store, &root_key_opt) {
-                                    let objects: Result<Vec<_>, _> =
-                                        root_objects.iter().map(std::fs::read).collect();
-                                    if let Ok(objects) = objects
-                                        && store.put_objs(root_key, &objects).is_ok()
-                                    {
-                                        root_object_keys.push(root_key.clone());
-                                    }
-                                }
-                            }
-                            compiled_count += 1;
-                        }
-                        profiler::end_phase("codegen");
-                        exe_object_files.extend(root_objects);
                     }
                 }
+                profiler::end_phase("codegen");
                 if plan.verbose {
                     eprintln!(
                         "agc: symbol table [{}]: {}",
@@ -2558,12 +2249,7 @@ pub fn run(cli: Cli) {
                 };
                 for (path, object) in destinations.iter().zip(&reused.root_objects) {
                     if let Err(e) = std::fs::write(path, object) {
-                        eprintln!(
-                            "agc: {}: failed to write {}: {e}",
-                            "error".red().bold(),
-                            path.display()
-                        );
-                        std::process::exit(2);
+                        fail(format_args!("failed to write {}: {e}", path.display()));
                     }
                 }
                 cached_count += manifest.root_objects.len();
@@ -2592,25 +2278,15 @@ pub fn run(cli: Cli) {
 
             if plan.emit == EmitKind::LlvmIr {
                 let Some((_, ir)) = llvm_units.first() else {
-                    eprintln!("agc: {}: no LLVM IR units generated", "error".red().bold());
-                    std::process::exit(2);
+                    fail(format_args!("no LLVM IR units generated"));
                 };
                 if plan.output.as_os_str() == std::ffi::OsStr::new("-") {
                     use std::io::Write as _;
                     if let Err(e) = std::io::stdout().lock().write_all(ir.as_bytes()) {
-                        eprintln!(
-                            "agc: {}: failed to write to stdout: {e}",
-                            "error".red().bold()
-                        );
-                        std::process::exit(2);
+                        fail(format_args!("failed to write to stdout: {e}"));
                     }
                 } else if let Err(e) = std::fs::write(&plan.output, ir) {
-                    eprintln!(
-                        "agc: {}: failed to write {}: {e}",
-                        "error".red().bold(),
-                        plan.output.display()
-                    );
-                    std::process::exit(2);
+                    fail(format_args!("failed to write {}: {e}", plan.output.display()));
                 }
                 profiler::print_report();
                 return;
@@ -2627,10 +2303,10 @@ pub fn run(cli: Cli) {
 
             if matches!(plan.emit, EmitKind::Exe) {
                 if exe_object_files.is_empty() {
-                    eprintln!("agc: {}: no object files to link", "error".red().bold());
-                    std::process::exit(2);
+                    fail(format_args!("no object files to link"));
                 }
-                if let Some(p) = &active_progress {
+                {
+                    let p = &progress;
                     p.on_link(&plan.output);
                 }
                 profiler::begin_phase("link");
@@ -2640,11 +2316,11 @@ pub fn run(cli: Cli) {
                     &dependency_link_artifacts,
                     &native_libs,
                 ) {
-                    eprintln!("agc: {}: {e}", "error".red().bold());
-                    std::process::exit(2);
+                    fail(format_args!("{e}"));
                 }
                 profiler::end_phase("link");
-                if let Some(p) = &active_progress {
+                {
+                    let p = &progress;
                     p.on_complete(
                         total_modules,
                         &total_graph_elements,
@@ -2706,16 +2382,10 @@ pub fn run(cli: Cli) {
                 return;
             }
 
-            eprintln!(
-                "agc: {}: unsupported emit mode {:?}",
-                "error".red().bold(),
-                plan.emit
-            );
-            std::process::exit(2);
+            fail(format_args!("unsupported emit mode {:?}", plan.emit));
         }
         Err(e) => {
-            eprintln!("agc: {}: {e}", "error".red().bold());
-            std::process::exit(2);
+            fail(format_args!("{e}"));
         }
     }
 }
