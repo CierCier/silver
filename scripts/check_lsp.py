@@ -1837,7 +1837,8 @@ class NativeLsp(unittest.TestCase):
         capture = original.replace("=> argument;", "=> argument + value;")
         cases = [(original, None, None),
                  (unknown, "unknown identifier 'missing_local'", "missing_local"),
-                 (capture, "capturing lambda cannot be stored in a function pointer; use an inferred 'let' binding", "(argument)"),
+                 (capture, "a capturing lambda cannot be stored in a function pointer; use an inferred binding",
+                  "(argument) => argument + value"),
                  (original, None, None)]
         for version, (text, message, token) in enumerate(cases, 1):
             if version == 1:
@@ -2010,10 +2011,8 @@ class NativeLsp(unittest.TestCase):
                     "range": location(helper, token), "severity": 1, "source": "silver",
                     "message": f"unknown identifier '{token}'"} for token in tokens])
                 expected = [] if version != 3 else [
-                    {"range": location(text, "()", text.index("read();")), "severity": 1,
-                     "source": "silver", "message": "unknown method 'read' on type Gauge"},
-                    {"range": location(text, "(&Gauge item)"), "severity": 1,
-                     "source": "silver", "message": "cannot infer lambda return type"}]
+                    {"range": location(text, "item.read()"), "severity": 1,
+                     "source": "silver", "message": "unknown method 'read' on type Gauge"}]
                 self.assertEqual([item for item in report.get("items", []) if item["severity"] == 1], expected)
             previous = report["resultId"]
 

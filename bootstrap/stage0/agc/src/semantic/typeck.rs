@@ -3134,6 +3134,13 @@ impl TypeChecker {
                                 }
                             }
                             *return_type.clone()
+                        } else if self.is_bare_type_param(&fn_ty) {
+                            // What `F` is, and so whether it can be called, is
+                            // known per instantiation.
+                            for argument in arguments {
+                                self.check_expr(argument, None);
+                            }
+                            Type::Unknown
                         } else {
                             self.error(msg::not_callable(&ident.name), expr.span);
                             Type::Unknown

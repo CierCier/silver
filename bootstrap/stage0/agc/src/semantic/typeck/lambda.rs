@@ -607,6 +607,7 @@ impl TypeChecker {
             && !self.lambdas.callable_arguments.contains(&key(span))
         {
             self.error(msg::capturing_lambda_not_function_pointer(), span);
+            return Type::Unknown;
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
         captures.sort_by_key(|(_, capture)| (capture.span.file, capture.span.start));

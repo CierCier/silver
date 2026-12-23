@@ -190,6 +190,10 @@ impl<'a> Resolver<'a> {
         let location = self.analysis().callees.get(&call?)?;
         let file = self.visible().iter().find(|file| file.path == location.path)?;
         let decl = file.index.decls.iter().position(|decl| decl.name_span == location.span)?;
+        // The compiler resolves calls to another file's private functions too.
+        if file.index.decls[decl].is_private && file.path != self.file.path {
+            return None;
+        }
         // An alias calls a declaration of another name.
         let decl_name = &file.index.decls[decl].name;
         (decl_name == name || self.original_name(name) == *decl_name)

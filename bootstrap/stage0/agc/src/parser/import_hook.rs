@@ -723,11 +723,11 @@ fn apply_selection_to_artifact(
 }
 
 /// Materialize `name as alias` selections for SOURCE-inlined modules: the
-/// merged program is a single symbol space, so an aliased function is
-/// cloned under its local name (a distinct symbol; unused clones cost only
-/// dead code). Selections without an alias need no clone; non-restrictive
+/// merged program is a single symbol space, so an aliased function or type
+/// alias is cloned under its local name (a distinct symbol; unused clones
+/// cost only dead code). Selections without an alias need no clone; non-restrictive
 /// semantics keep everything else reachable.
-fn build_function_aliases(
+fn build_item_aliases(
     selection: &[ast::ImportedName],
     program_items: &[ast::Item],
 ) -> Vec<ast::Item> {
@@ -737,20 +737,15 @@ fn build_function_aliases(
             continue;
         }
         for item in program_items {
-            if let ast::ItemKind::Function(func) = &item.kind {
-                if func.name.name == selected.name.name {
-                    let mut alias_func = func.clone();
-                    alias_func.name = ast::Identifier {
-                        name: selected.local_name.name.clone(),
-                        span: selected.local_name.span,
-                    };
-                    aliases.push(ast::Item {
-                        kind: ast::ItemKind::Function(alias_func),
-                        span: item.span,
-                        visibility: item.visibility.clone(),
-                        attributes: item.attributes.clone(),
-                    });
-                }
+            let mut kind = item.kind.clone();
+            let name = match &mut kind {
+                ast::ItemKind::Function(func) => &mut func.name,
+                ast::ItemKind::TypeAlias(alias) => &mut alias.name,
+                _ => continue,
+            };
+            if name.name == selected.name.name {
+                *name = selected.local_name.clone();
+                aliases.push(ast::Item { kind, ..item.clone() });
             }
         }
     }
@@ -781,7 +776,7 @@ fn apply_all_pending_selections(
     }
     pending.retain(|(_module_path, selection)| !selection.is_empty());
     for (_module_path, selection) in pending {
-        let aliases = build_function_aliases(&selection, &program.items);
+        let aliases = build_item_aliases(&selection, &program.items);
         program.items.extend(aliases);
     }
 }
