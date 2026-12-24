@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
@@ -81,7 +82,8 @@ pub fn build_artifact(
         "-I".to_string(),
         base_dir.display().to_string(),
     ];
-    arguments.extend(config_flags(config, base_dir, target));
+    arguments.extend(config_flags(config, base_dir));
+    arguments.extend(target.map(|target| format!("--target={target}")));
     let mut system_dirs = include_dirs(&std::env::var("NIX_CFLAGS_COMPILE").unwrap_or_default());
     for paths in ["C_INCLUDE_PATH", "CPATH"].into_iter().filter_map(|name| std::env::var(name).ok()) {
         system_dirs.extend(std::env::split_paths(&paths));
@@ -206,7 +208,10 @@ pub fn build_artifact(
             .arg(&obj_path)
             .arg("-I")
             .arg(base_dir);
-        cmd.args(config_flags(config, base_dir, target));
+        cmd.args(config_flags(config, base_dir));
+        if let Some(target) = target {
+            cmd.args(stub_target_flag(&compiler, target)?);
+        }
 
         let output = cmd.output().map_err(|err| {
             ExtractError::Unsupported(format!("failed to run {compiler_name} for stubs: {err}"))
@@ -248,12 +253,11 @@ pub fn build_artifact(
     })
 }
 
-/// The include paths, defines and target of `config` as compiler arguments.
-fn config_flags(config: &ResolvedConfig, base_dir: &Path, target: Option<&str>) -> Vec<String> {
+/// The include paths and defines of `config` as compiler arguments.
+fn config_flags(config: &ResolvedConfig, base_dir: &Path) -> Vec<String> {
     let include = |path: &PathBuf| format!("-I{}", config.resolve_path(base_dir, path).display());
     let mut flags: Vec<String> = config.include_paths.iter().map(include).collect();
     flags.extend(config.defines.iter().map(|define| format!("-D{define}")));
-    flags.extend(target.map(|target| format!("--target={target}")));
     flags
 }
 
@@ -1014,6 +1018,45 @@ fn c_compiler() -> std::ffi::OsString {
     std::env::var_os("CC").unwrap_or_else(|| if cfg!(windows) { "clang" } else { "cc" }.into())
 }
 
+/// What makes `compiler` compile for `target`. Clang takes `--target`; any
+/// other compiler has one target of its own, so it has to be the right one.
+fn stub_target_flag(compiler: &OsStr, target: &str) -> Result<Option<String>, ExtractError> {
+    let ask = |question: &str| {
+        let output = std::process::Command::new(compiler).arg(question).output().map_err(|err| {
+            ExtractError::Unsupported(format!("failed to run {} for stubs: {err}", compiler.to_string_lossy()))
+        })?;
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+    };
+    if ask("--version")?.contains("clang") {
+        return Ok(Some(format!("--target={target}")));
+    }
+    let own = ask("-dumpmachine")?;
+    if same_platform(&own, target) {
+        return Ok(None);
+    }
+    Err(ExtractError::Unsupported(format!(
+        "the C compiler '{}' compiles for '{own}', not for '{target}': set CC to clang or to a compiler for that target",
+        compiler.to_string_lossy()
+    )))
+}
+
+/// Whether two target triples name the same architecture, system and C
+/// library. GCC spells them differently: `x86_64-linux-gnu` or
+/// `x86_64-redhat-linux` for `x86_64-unknown-linux-gnu`.
+fn same_platform(left: &str, right: &str) -> bool {
+    let platform = |triple: &str| {
+        let system = ["linux", "darwin", "windows", "mingw"].into_iter().find(|system| triple.contains(system));
+        (
+            triple.split('-').next().map(str::to_string),
+            system.map(|system| if system == "mingw" { "windows" } else { system }),
+            triple.contains("musl"),
+            triple.contains("msvc"),
+        )
+    };
+    let (left, right) = (platform(left), platform(right));
+    left.1.is_some() && left == right
+}
+
 fn query_compiler_include_paths() -> Vec<PathBuf> {
     let null_device = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let Ok(output) = std::process::Command::new(c_compiler())
@@ -1041,6 +1084,18 @@ fn query_compiler_include_paths() -> Vec<PathBuf> {
 mod tests {
     use super::*;
     use crate::config::SourcemapConfig;
+
+    #[test]
+    fn a_compiler_with_one_target_serves_only_that_platform() {
+        let host = "x86_64-unknown-linux-gnu";
+        for own in ["x86_64-linux-gnu", "x86_64-pc-linux-gnu", "x86_64-redhat-linux"] {
+            assert!(same_platform(own, host), "{own}");
+        }
+        assert!(same_platform("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"));
+        for own in ["aarch64-linux-gnu", "x86_64-linux-musl", "x86_64-w64-mingw32", ""] {
+            assert!(!same_platform(own, host), "{own}");
+        }
+    }
 
     fn build_header(name: &str, header: &str, extra_config: &str) -> ModuleArtifact {
         let nanos = std::time::SystemTime::now()
