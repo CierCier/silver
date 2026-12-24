@@ -70,8 +70,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let value = self.emit_expression_value(object)?;
                 let ptr =
                     self.create_entry_alloca(function, "compound.object", value.get_type())?;
-                self.store_value(ptr, value)
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                self.store_value(ptr, value)?;
                 (ptr, true)
             };
             let object_alias = self.compound_alias(
@@ -99,8 +98,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let index_ptr =
                 self.create_entry_alloca(function, "compound.index", index_value.get_type())?;
             self.builder
-                .build_store(index_ptr, index_value)
-                .map_err(|e| CodegenError::new(e.to_string()))?;
+                .build_store(index_ptr, index_value)?;
             let index_alias =
                 self.compound_alias("$compound.index", index_ptr, index_ty, index.span);
             let target = ast::Expression {
@@ -122,8 +120,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             let value_ptr =
                 self.create_entry_alloca(function, "compound.value", value.get_type())?;
-            self.store_value(value_ptr, value)
-                .map_err(|e| CodegenError::new(e.to_string()))?;
+            self.store_value(value_ptr, value)?;
             let value_alias =
                 self.compound_alias("$compound.value", value_ptr, value_ty, whole_expr.span);
             self.emit_binary_expression(
@@ -310,8 +307,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.emit_volatile_load(llvm_ty, target_ptr, "incdec.load")?
         } else {
             self.builder
-                .build_load(llvm_ty, target_ptr, "incdec.load")
-                .map_err(|e| CodegenError::new(format!("load failed: {e}")))?
+                .build_load(llvm_ty, target_ptr, "incdec.load")?
         };
 
         let updated = match current {
@@ -319,12 +315,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let one = value.get_type().const_int(1, false);
                 let next = if increment {
                     self.builder
-                        .build_int_add(value, one, "inc")
-                        .map_err(|e| CodegenError::new(format!("inc failed: {e}")))?
+                        .build_int_add(value, one, "inc")?
                 } else {
                     self.builder
-                        .build_int_sub(value, one, "dec")
-                        .map_err(|e| CodegenError::new(format!("dec failed: {e}")))?
+                        .build_int_sub(value, one, "dec")?
                 };
                 next.as_basic_value_enum()
             }
@@ -332,12 +326,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let one = value.get_type().const_float(1.0);
                 let next = if increment {
                     self.builder
-                        .build_float_add(value, one, "finc")
-                        .map_err(|e| CodegenError::new(format!("inc failed: {e}")))?
+                        .build_float_add(value, one, "finc")?
                 } else {
                     self.builder
-                        .build_float_sub(value, one, "fdec")
-                        .map_err(|e| CodegenError::new(format!("dec failed: {e}")))?
+                        .build_float_sub(value, one, "fdec")?
                 };
                 next.as_basic_value_enum()
             }
@@ -352,9 +344,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if volatile {
             self.emit_volatile_store(target_ptr, updated)?;
         } else {
-            self.builder.build_store(target_ptr, updated).map_err(|e| {
-                CodegenError::with_span(format!("failed to update value: {e}"), whole_expr.span)
-            })?;
+            self.builder.build_store(target_ptr, updated)?;
         }
 
         if return_old { Ok(current) } else { Ok(updated) }
@@ -515,9 +505,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if self.lvalue_is_volatile(left) {
                     self.emit_volatile_store(target_ptr, value)?;
                 } else {
-                    self.store_value(target_ptr, value).map_err(|e| {
-                        CodegenError::with_span(format!("failed assignment: {e}"), whole_expr.span)
-                    })?;
+                    self.store_value(target_ptr, value)?;
                 }
                 // The incoming value now lives in the target: mark the
                 // overwritten field(s) as live so the scope-exit cascade
@@ -579,8 +567,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.emit_volatile_load(llvm_ty, target_ptr, "assign.load")?
                 } else {
                     self.builder
-                        .build_load(llvm_ty, target_ptr, "assign.load")
-                        .map_err(|e| CodegenError::new(format!("load failed: {e}")))?
+                        .build_load(llvm_ty, target_ptr, "assign.load")?
                 };
                 let updated = if lhs.get_type().is_struct_type() {
                     // Use trait method for struct types: a += b desugars to a = a + b
@@ -626,9 +613,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if self.lvalue_is_volatile(left) {
                     self.emit_volatile_store(target_ptr, updated)?;
                 } else {
-                    self.builder.build_store(target_ptr, updated).map_err(|e| {
-                        CodegenError::with_span(format!("failed assignment: {e}"), whole_expr.span)
-                    })?;
+                    self.builder.build_store(target_ptr, updated)?;
                 }
                 match left.kind.as_ref() {
                     ast::ExpressionKind::FieldAccess { .. } | ast::ExpressionKind::Index { .. } => {
@@ -742,10 +727,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             lhs.get_type().into_int_type(),
                             false,
                             "shift.amount",
-                        )
-                        .map_err(|e| {
-                            CodegenError::with_span(format!("shift amount cast failed: {e}"), right.span)
-                        })?
+                        )?
                         .as_basic_value_enum();
                 }
                 // Mixed widths meet at the wider operand's type, which decides
@@ -954,16 +936,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Check: if lhs_ptr == null || rhs_ptr == null → use pointer equality
         let lhs_is_null = self
             .builder
-            .build_is_null(lhs_ptr, "strcmp.lhs_null")
-            .map_err(|e| CodegenError::new(format!("strcmp null check: {e}")))?;
+            .build_is_null(lhs_ptr, "strcmp.lhs_null")?;
         let rhs_is_null = self
             .builder
-            .build_is_null(rhs_ptr, "strcmp.rhs_null")
-            .map_err(|e| CodegenError::new(format!("strcmp null check: {e}")))?;
+            .build_is_null(rhs_ptr, "strcmp.rhs_null")?;
         let any_null = self
             .builder
-            .build_or(lhs_is_null, rhs_is_null, "strcmp.any_null")
-            .map_err(|e| CodegenError::new(format!("strcmp null or: {e}")))?;
+            .build_or(lhs_is_null, rhs_is_null, "strcmp.any_null")?;
 
         // Create blocks: then compare pointers, else call strcmp, merge
         let ptr_cmp_bb = self.context.append_basic_block(function, "strcmp.ptr");
@@ -971,8 +950,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let merge_bb = self.context.append_basic_block(function, "strcmp.merge");
 
         self.builder
-            .build_conditional_branch(any_null, ptr_cmp_bb, strcmp_bb)
-            .map_err(|e| CodegenError::new(format!("strcmp branch: {e}")))?;
+            .build_conditional_branch(any_null, ptr_cmp_bb, strcmp_bb)?;
 
         // Block 1: pointer comparison
         self.builder.position_at_end(ptr_cmp_bb);
@@ -983,30 +961,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let lhs_int = self
             .builder
-            .build_ptr_to_int(lhs_ptr, i64_ty, "strcmp.ptr.lhs")
-            .map_err(|e| CodegenError::new(format!("strcmp ptr-to-int: {e}")))?;
+            .build_ptr_to_int(lhs_ptr, i64_ty, "strcmp.ptr.lhs")?;
         let rhs_int = self
             .builder
-            .build_ptr_to_int(rhs_ptr, i64_ty, "strcmp.ptr.rhs")
-            .map_err(|e| CodegenError::new(format!("strcmp ptr-to-int: {e}")))?;
+            .build_ptr_to_int(rhs_ptr, i64_ty, "strcmp.ptr.rhs")?;
         let ptr_result = self
             .builder
-            .build_int_compare(ptr_pred, lhs_int, rhs_int, "strcmp.ptr.cmp")
-            .map_err(|e| CodegenError::new(format!("strcmp ptr compare: {e}")))?;
+            .build_int_compare(ptr_pred, lhs_int, rhs_int, "strcmp.ptr.cmp")?;
         let ptr_result_bb = self
             .builder
             .get_insert_block()
             .ok_or_else(|| CodegenError::new("missing ptr cmp block"))?;
         self.builder
-            .build_unconditional_branch(merge_bb)
-            .map_err(|e| CodegenError::new(format!("strcmp branch merge: {e}")))?;
+            .build_unconditional_branch(merge_bb)?;
 
         // Block 2: strcmp call
         self.builder.position_at_end(strcmp_bb);
         let call_result = self
             .builder
-            .build_call(strcmp_fn, &[lhs_ptr.into(), rhs_ptr.into()], "strcmp")
-            .map_err(|e| CodegenError::new(format!("strcmp call failed: {e}")))?;
+            .build_call(strcmp_fn, &[lhs_ptr.into(), rhs_ptr.into()], "strcmp")?;
         let result_val = call_result
             .try_as_basic_value()
             .basic()
@@ -1017,22 +990,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let zero = i32_ty.const_zero();
         let cmp = self
             .builder
-            .build_int_compare(ptr_pred, result_int, zero, "strcmp.cmp")
-            .map_err(|e| CodegenError::new(format!("strcmp compare failed: {e}")))?;
+            .build_int_compare(ptr_pred, result_int, zero, "strcmp.cmp")?;
         let strcmp_result_bb = self
             .builder
             .get_insert_block()
             .ok_or_else(|| CodegenError::new("missing strcmp block"))?;
         self.builder
-            .build_unconditional_branch(merge_bb)
-            .map_err(|e| CodegenError::new(format!("strcmp branch merge: {e}")))?;
+            .build_unconditional_branch(merge_bb)?;
 
         // Merge block: phi node for the result
         self.builder.position_at_end(merge_bb);
         let phi = self
             .builder
-            .build_phi(i1_ty, "strcmp.result")
-            .map_err(|e| CodegenError::new(format!("strcmp phi: {e}")))?;
+            .build_phi(i1_ty, "strcmp.result")?;
         phi.add_incoming(&[(&ptr_result, ptr_result_bb), (&cmp, strcmp_result_bb)]);
         Ok(phi.as_basic_value().as_basic_value_enum())
     }
@@ -1066,12 +1036,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         if is_and {
             self.builder
-                .build_conditional_branch(lhs_bool, rhs_bb, cont_bb)
-                .map_err(|e| CodegenError::new(format!("failed logical-and branch: {e}")))?;
+                .build_conditional_branch(lhs_bool, rhs_bb, cont_bb)?;
         } else {
             self.builder
-                .build_conditional_branch(lhs_bool, cont_bb, rhs_bb)
-                .map_err(|e| CodegenError::new(format!("failed logical-or branch: {e}")))?;
+                .build_conditional_branch(lhs_bool, cont_bb, rhs_bb)?;
         }
 
         self.builder.position_at_end(rhs_bb);
@@ -1084,15 +1052,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let rhs_terminated = rhs_end.get_terminator().is_some();
         if !rhs_terminated {
             self.builder
-                .build_unconditional_branch(cont_bb)
-                .map_err(|e| CodegenError::new(format!("failed rhs->cont branch: {e}")))?;
+                .build_unconditional_branch(cont_bb)?;
         }
 
         self.builder.position_at_end(cont_bb);
         let phi = self
             .builder
-            .build_phi(self.context.bool_type(), "logic.phi")
-            .map_err(|e| CodegenError::new(format!("failed logical phi: {e}")))?;
+            .build_phi(self.context.bool_type(), "logic.phi")?;
 
         let short_const = self
             .context
@@ -1145,7 +1111,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     *offset,
                     operator,
                     left_ast,
-                    &whole_expr.span,
                 );
             }
             if *operator == ast::BinaryOperator::Add
@@ -1157,7 +1122,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     *offset,
                     operator,
                     right_ast,
-                    &whole_expr.span,
                 );
             }
         }
@@ -1199,60 +1163,48 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let value = match operator {
                     ast::BinaryOperator::Add | ast::BinaryOperator::AddAssign => self
                         .builder
-                        .build_int_add(*lhs, *rhs, "iadd")
-                        .map_err(|e| CodegenError::new(format!("int add failed: {e}")))?,
+                        .build_int_add(*lhs, *rhs, "iadd")?,
                     ast::BinaryOperator::Subtract | ast::BinaryOperator::SubtractAssign => self
                         .builder
-                        .build_int_sub(*lhs, *rhs, "isub")
-                        .map_err(|e| CodegenError::new(format!("int sub failed: {e}")))?,
+                        .build_int_sub(*lhs, *rhs, "isub")?,
                     ast::BinaryOperator::Multiply | ast::BinaryOperator::MultiplyAssign => self
                         .builder
-                        .build_int_mul(*lhs, *rhs, "imul")
-                        .map_err(|e| CodegenError::new(format!("int mul failed: {e}")))?,
+                        .build_int_mul(*lhs, *rhs, "imul")?,
                     ast::BinaryOperator::Divide | ast::BinaryOperator::DivideAssign => {
                         // Signed vs unsigned division matters once the high bit
                         // is set (e.g. u64::MAX / 10 must not be -1 / 10).
                         if is_unsigned {
                             self.builder
-                                .build_int_unsigned_div(*lhs, *rhs, "idiv")
-                                .map_err(|e| CodegenError::new(format!("int div failed: {e}")))?
+                                .build_int_unsigned_div(*lhs, *rhs, "idiv")?
                         } else {
                             self.builder
-                                .build_int_signed_div(*lhs, *rhs, "idiv")
-                                .map_err(|e| CodegenError::new(format!("int div failed: {e}")))?
+                                .build_int_signed_div(*lhs, *rhs, "idiv")?
                         }
                     }
                     ast::BinaryOperator::Modulo | ast::BinaryOperator::ModuloAssign => {
                         if is_unsigned {
                             self.builder
-                                .build_int_unsigned_rem(*lhs, *rhs, "irem")
-                                .map_err(|e| CodegenError::new(format!("int rem failed: {e}")))?
+                                .build_int_unsigned_rem(*lhs, *rhs, "irem")?
                         } else {
                             self.builder
-                                .build_int_signed_rem(*lhs, *rhs, "irem")
-                                .map_err(|e| CodegenError::new(format!("int rem failed: {e}")))?
+                                .build_int_signed_rem(*lhs, *rhs, "irem")?
                         }
                     }
                     ast::BinaryOperator::BitwiseAnd | ast::BinaryOperator::BitwiseAndAssign => self
                         .builder
-                        .build_and(*lhs, *rhs, "band")
-                        .map_err(|e| CodegenError::new(format!("bitwise and failed: {e}")))?,
+                        .build_and(*lhs, *rhs, "band")?,
                     ast::BinaryOperator::BitwiseOr | ast::BinaryOperator::BitwiseOrAssign => self
                         .builder
-                        .build_or(*lhs, *rhs, "bor")
-                        .map_err(|e| CodegenError::new(format!("bitwise or failed: {e}")))?,
+                        .build_or(*lhs, *rhs, "bor")?,
                     ast::BinaryOperator::BitwiseXor | ast::BinaryOperator::BitwiseXorAssign => self
                         .builder
-                        .build_xor(*lhs, *rhs, "bxor")
-                        .map_err(|e| CodegenError::new(format!("bitwise xor failed: {e}")))?,
+                        .build_xor(*lhs, *rhs, "bxor")?,
                     ast::BinaryOperator::LeftShift | ast::BinaryOperator::LeftShiftAssign => self
                         .builder
-                        .build_left_shift(*lhs, *rhs, "shl")
-                        .map_err(|e| CodegenError::new(format!("left shift failed: {e}")))?,
+                        .build_left_shift(*lhs, *rhs, "shl")?,
                     ast::BinaryOperator::RightShift | ast::BinaryOperator::RightShiftAssign => self
                         .builder
-                        .build_right_shift(*lhs, *rhs, !is_unsigned, "shr")
-                        .map_err(|e| CodegenError::new(format!("right shift failed: {e}")))?,
+                        .build_right_shift(*lhs, *rhs, !is_unsigned, "shr")?,
                     _ => {
                         return Err(CodegenError::with_span(
                             "unsupported arithmetic operation",
@@ -1266,24 +1218,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let value = match operator {
                     ast::BinaryOperator::Add | ast::BinaryOperator::AddAssign => self
                         .builder
-                        .build_float_add(*lhs, *rhs, "fadd")
-                        .map_err(|e| CodegenError::new(format!("float add failed: {e}")))?,
+                        .build_float_add(*lhs, *rhs, "fadd")?,
                     ast::BinaryOperator::Subtract | ast::BinaryOperator::SubtractAssign => self
                         .builder
-                        .build_float_sub(*lhs, *rhs, "fsub")
-                        .map_err(|e| CodegenError::new(format!("float sub failed: {e}")))?,
+                        .build_float_sub(*lhs, *rhs, "fsub")?,
                     ast::BinaryOperator::Multiply | ast::BinaryOperator::MultiplyAssign => self
                         .builder
-                        .build_float_mul(*lhs, *rhs, "fmul")
-                        .map_err(|e| CodegenError::new(format!("float mul failed: {e}")))?,
+                        .build_float_mul(*lhs, *rhs, "fmul")?,
                     ast::BinaryOperator::Divide | ast::BinaryOperator::DivideAssign => self
                         .builder
-                        .build_float_div(*lhs, *rhs, "fdiv")
-                        .map_err(|e| CodegenError::new(format!("float div failed: {e}")))?,
+                        .build_float_div(*lhs, *rhs, "fdiv")?,
                     ast::BinaryOperator::Modulo | ast::BinaryOperator::ModuloAssign => self
                         .builder
-                        .build_float_rem(*lhs, *rhs, "frem")
-                        .map_err(|e| CodegenError::new(format!("float rem failed: {e}")))?,
+                        .build_float_rem(*lhs, *rhs, "frem")?,
                     _ => {
                         return Err(CodegenError::with_span(
                             "unsupported float arithmetic operation",
@@ -1309,7 +1256,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         offset: inkwell::values::IntValue<'ctx>,
         operator: &ast::BinaryOperator,
         pointer_expr: &ast::Expression,
-        span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let element_ty = self.pointer_arith_element_type(pointer_expr)?;
         let index = if *operator == ast::BinaryOperator::Subtract {
@@ -1319,10 +1265,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let gep = unsafe {
             self.builder
-                .build_gep(element_ty, ptr, &[index], "ptr.offset")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("pointer arithmetic failed: {e}"), *span)
-                })?
+                .build_gep(element_ty, ptr, &[index], "ptr.offset")?
         };
         Ok(gep.as_basic_value_enum())
     }
@@ -1380,8 +1323,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
                 let value = self
                     .builder
-                    .build_and(lhs_bool, rhs_bool, "land")
-                    .map_err(|e| CodegenError::new(format!("logical and failed: {e}")))?;
+                    .build_and(lhs_bool, rhs_bool, "land")?;
                 Ok(value.as_basic_value_enum())
             }
             ast::BinaryOperator::LogicalOr => {
@@ -1389,8 +1331,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
                 let value = self
                     .builder
-                    .build_or(lhs_bool, rhs_bool, "lor")
-                    .map_err(|e| CodegenError::new(format!("logical or failed: {e}")))?;
+                    .build_or(lhs_bool, rhs_bool, "lor")?;
                 Ok(value.as_basic_value_enum())
             }
             ast::BinaryOperator::BitwiseAnd => {
@@ -1518,8 +1459,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let value = self
                     .builder
-                    .build_int_compare(pred, *lhs, *rhs, "icmp")
-                    .map_err(|e| CodegenError::new(format!("int compare failed: {e}")))?;
+                    .build_int_compare(pred, *lhs, *rhs, "icmp")?;
                 Ok(value.as_basic_value_enum())
             }
             (BasicValueEnum::FloatValue(lhs), BasicValueEnum::FloatValue(rhs)) => {
@@ -1539,8 +1479,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let value = self
                     .builder
-                    .build_float_compare(pred, *lhs, *rhs, "fcmp")
-                    .map_err(|e| CodegenError::new(format!("float compare failed: {e}")))?;
+                    .build_float_compare(pred, *lhs, *rhs, "fcmp")?;
                 Ok(value.as_basic_value_enum())
             }
             (BasicValueEnum::PointerValue(lhs), BasicValueEnum::PointerValue(rhs)) => {
@@ -1557,16 +1496,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let intptr = self.context.i64_type();
                 let lhs_int = self
                     .builder
-                    .build_ptr_to_int(*lhs, intptr, "pcmp.lhs")
-                    .map_err(|e| CodegenError::new(format!("ptr-to-int cast failed: {e}")))?;
+                    .build_ptr_to_int(*lhs, intptr, "pcmp.lhs")?;
                 let rhs_int = self
                     .builder
-                    .build_ptr_to_int(*rhs, intptr, "pcmp.rhs")
-                    .map_err(|e| CodegenError::new(format!("ptr-to-int cast failed: {e}")))?;
+                    .build_ptr_to_int(*rhs, intptr, "pcmp.rhs")?;
                 let value = self
                     .builder
-                    .build_int_compare(pred, lhs_int, rhs_int, "pcmp")
-                    .map_err(|e| CodegenError::new(format!("pointer compare failed: {e}")))?;
+                    .build_int_compare(pred, lhs_int, rhs_int, "pcmp")?;
                 Ok(value.as_basic_value_enum())
             }
             (BasicValueEnum::StructValue(lhs), BasicValueEnum::StructValue(rhs))
@@ -1585,10 +1521,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         "comparison requires matching numeric types", whole_expr.span,
                     ));
                 }
-                let lhs_data = self.extract_field(*lhs, 0, "reference.cmp.lhs")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), whole_expr.span))?;
-                let rhs_data = self.extract_field(*rhs, 0, "reference.cmp.rhs")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), whole_expr.span))?;
+                let lhs_data = self.extract_field(*lhs, 0, "reference.cmp.lhs")?;
+                let rhs_data = self.extract_field(*rhs, 0, "reference.cmp.rhs")?;
                 self.emit_compare_values(&lhs_data, operator, &rhs_data, whole_expr, is_unsigned)
             }
             _ => Err(CodegenError::with_span(
@@ -1662,8 +1596,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             args.iter().map(|v| (*v).into()).collect();
         let call = self
             .builder
-            .build_call(fun, &call_args, "rt.call")
-            .map_err(|e| CodegenError::with_span(format!("128-bit helper call failed: {e}"), *span))?;
+            .build_call(fun, &call_args, "rt.call")?;
         if ret.is_some() {
             let v = call
                 .try_as_basic_value()
@@ -1728,10 +1661,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 BasicValueEnum::FloatValue(fv) if fv.get_type().get_bit_width() == 64 => fv,
                 BasicValueEnum::FloatValue(fv) => self
                     .builder
-                    .build_float_cast(fv, f64_ty, "cast.f128.fcast")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("float cast failed: {e}"), *span)
-                    })?,
+                    .build_float_cast(fv, f64_ty, "cast.f128.fcast")?,
                 _ => unreachable!(),
             };
             let i128_ty = self
@@ -1824,13 +1754,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let mut result = target_struct_ty.get_undef();
                         for (i, dst_ty) in dst_fields.iter().enumerate() {
                             let elem = self
-                                .extract_field(struct_val, i as u32, &format!("struct.cast.ext.{i}"))
-                                .map_err(|e| CodegenError::with_span(format!("struct cast extract failed: {e}"), *span))?;
+                                .extract_field(struct_val, i as u32, &format!("struct.cast.ext.{i}"))?;
                             let casted = self.cast_value_to_basic_type(elem, *dst_ty, span)?;
                             result = self
                                 .builder
-                                .build_insert_value(result, casted, i as u32, &format!("struct.cast.ins.{i}"))
-                                .map_err(|e| CodegenError::with_span(format!("struct cast insert failed: {e}"), *span))?
+                                .build_insert_value(result, casted, i as u32, &format!("struct.cast.ins.{i}"))?
                                 .into_struct_value();
                         }
                         Ok(result.as_basic_value_enum())
@@ -1852,8 +1780,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             (BasicValueEnum::StructValue(struct_val), BasicTypeEnum::PointerType(ptr_ty)) => {
                 let data_val = self
-                    .extract_field(struct_val, 0, "slice.to_ptr")
-                    .map_err(|e| CodegenError::with_span(format!("failed to extract slice data: {e}"), *span))?;
+                    .extract_field(struct_val, 0, "slice.to_ptr")?;
                 if data_val.is_pointer_value() {
                     let ptr = data_val.into_pointer_value();
                     if ptr.get_type() == ptr_ty {
@@ -1900,16 +1827,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "cast.arr.dst",
                     target_arr_ty.as_basic_type_enum(),
                 )?;
-                self.store_value(target_alloca, target_arr_ty.const_zero())
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                self.store_value(target_alloca, target_arr_ty.const_zero())?;
                 let src_alloca = self.create_entry_alloca(
                     function,
                     "cast.arr.src",
                     arr_val.get_type().as_basic_type_enum(),
                 )?;
                 self.builder
-                    .build_store(src_alloca, arr_val)
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                    .build_store(src_alloca, arr_val)?;
 
                 let target_data =
                     TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
@@ -1920,8 +1845,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.build_memcpy(target_alloca, 1, src_alloca, 1, copy_size)?;
                 let loaded = self
                     .builder
-                    .build_load(target_arr_ty, target_alloca, "cast.arr.loaded")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                    .build_load(target_arr_ty, target_alloca, "cast.arr.loaded")?;
                 Ok(loaded)
             }
             (source, _) => Err(CodegenError::with_span(
@@ -1961,13 +1885,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let mut result = target_struct_ty.get_undef();
                     result = self
                         .builder
-                        .build_insert_value(result, ptr_val, 0, "lit2slice.ptr")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, ptr_val, 0, "lit2slice.ptr")?
                         .into_struct_value();
                     result = self
                         .builder
-                        .build_insert_value(result, const_len, 1, "lit2slice.len")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, const_len, 1, "lit2slice.len")?
                         .into_struct_value();
                     return Ok(Some(result.as_basic_value_enum()));
                 }
@@ -1995,8 +1917,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 {
                     let inner_llvm_ty = self.lower_basic_type(inner_ty)?;
                     value = self
-                        .load_value(inner_llvm_ty, value.into_pointer_value(), "slice.borrow.value")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                        .load_value(inner_llvm_ty, value.into_pointer_value(), "slice.borrow.value")?;
                 }
 
                 // Check for String or Vec
@@ -2017,29 +1938,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         );
                         let data_gep = self
                             .builder
-                            .build_struct_gep(three_field_ty, ptr_val, 0, "obj.ref.data")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .build_struct_gep(three_field_ty, ptr_val, 0, "obj.ref.data")?;
                         let data = self
                             .builder
-                            .build_load(ptr_ty, data_gep, "obj.data")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .build_load(ptr_ty, data_gep, "obj.data")?;
                         let len_gep = self
                             .builder
-                            .build_struct_gep(three_field_ty, ptr_val, 1, "obj.ref.len")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .build_struct_gep(three_field_ty, ptr_val, 1, "obj.ref.len")?;
                         let len = self
                             .builder
-                            .build_load(i64_ty, len_gep, "obj.len")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .build_load(i64_ty, len_gep, "obj.len")?;
                         (data, len)
                     } else if value.is_struct_value() {
                         let struct_val = value.into_struct_value();
                         let data = self
-                            .extract_field(struct_val, 0, "obj.data")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .extract_field(struct_val, 0, "obj.data")?;
                         let len = self
-                            .extract_field(struct_val, 1, "obj.len")
-                            .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                            .extract_field(struct_val, 1, "obj.len")?;
                         (data, len)
                     } else {
                         return Ok(None);
@@ -2050,13 +1965,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let mut result = target_struct_ty.get_undef();
                     result = self
                         .builder
-                        .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")?
                         .into_struct_value();
                     result = self
                         .builder
-                        .build_insert_value(result, cast_len, 1, "slice.res.len")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, cast_len, 1, "slice.res.len")?
                         .into_struct_value();
                     return Ok(Some(result.as_basic_value_enum()));
                 }
@@ -2075,8 +1988,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     ptr_val,
                                     &[zero, zero],
                                     "arr.slice.ptr",
-                                )
-                                .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                                )?
                         }
                     } else if value.is_pointer_value() {
                         value.into_pointer_value()
@@ -2092,13 +2004,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let mut result = target_struct_ty.get_undef();
                     result = self
                         .builder
-                        .build_insert_value(result, cast_ptr, 0, "slice.arr.ptr")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, cast_ptr, 0, "slice.arr.ptr")?
                         .into_struct_value();
                     result = self
                         .builder
-                        .build_insert_value(result, const_len, 1, "slice.arr.len")
-                        .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                        .build_insert_value(result, const_len, 1, "slice.arr.len")?
                         .into_struct_value();
                     return Ok(Some(result.as_basic_value_enum()));
                 }
@@ -2113,23 +2023,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 && src_fields[1].is_int_type()
             {
                 let elem_ptr = self
-                    .extract_field(struct_val, 0, "slice.cast.ptr")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                    .extract_field(struct_val, 0, "slice.cast.ptr")?;
                 let cast_ptr = self.cast_value_to_basic_type(elem_ptr, dst_fields[0], span)?;
                 let len_val = self
-                    .extract_field(struct_val, 1, "slice.cast.len")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                    .extract_field(struct_val, 1, "slice.cast.len")?;
                 let cast_len = self.cast_value_to_basic_type(len_val, dst_fields[1], span)?;
                 let mut result = target_struct_ty.get_undef();
                 result = self
                     .builder
-                    .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                    .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")?
                     .into_struct_value();
                 result = self
                     .builder
-                    .build_insert_value(result, cast_len, 1, "slice.res.len")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), *span))?
+                    .build_insert_value(result, cast_len, 1, "slice.res.len")?
                     .into_struct_value();
                 return Ok(Some(result.as_basic_value_enum()));
             }
@@ -2144,8 +2050,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or_else(|| self.module.add_function("strlen", strlen_ty, None));
             let len_call = self
                 .builder
-                .build_call(strlen_fn, &[ptr_val.into()], "str.len")
-                .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                .build_call(strlen_fn, &[ptr_val.into()], "str.len")?;
             let len_val = len_call
                 .try_as_basic_value()
                 .basic()
@@ -2154,12 +2059,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let undef = target_struct_ty.get_undef();
             let s1 = self
                 .builder
-                .build_insert_value(undef, ptr_val, 0, "str2slice.ptr")
-                .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                .build_insert_value(undef, ptr_val, 0, "str2slice.ptr")?;
             let s2 = self
                 .builder
-                .build_insert_value(s1, len_val, 1, "str2slice.len")
-                .map_err(|e| CodegenError::with_span(e.to_string(), *span))?;
+                .build_insert_value(s1, len_val, 1, "str2slice.len")?;
             return Ok(Some(s2.as_basic_value_enum()));
         }
 
@@ -2323,23 +2226,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ok_or_else(|| CodegenError::new("no active function for pre-drop"))?;
         let flag_val = self
             .builder
-            .build_load(self.context.bool_type(), flag_ptr, "predrop.flag")
-            .map_err(|e| CodegenError::new(format!("failed to load pre-drop flag: {e}")))?;
+            .build_load(self.context.bool_type(), flag_ptr, "predrop.flag")?;
         let run_bb = self.context.append_basic_block(function, "predrop.run");
         let after_bb = self.context.append_basic_block(function, "predrop.after");
         self.builder
-            .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)
-            .map_err(|e| CodegenError::new(format!("failed to branch pre-drop: {e}")))?;
+            .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)?;
         self.builder.position_at_end(run_bb);
         if let Some(func) = self.module.get_function(drop_fn) {
             let args = vec![BasicMetadataValueEnum::from(target_ptr)];
             self.builder
-                .build_call(func, &args, "predrop")
-                .map_err(|e| CodegenError::new(format!("failed to call pre-drop: {e}")))?;
+                .build_call(func, &args, "predrop")?;
         }
         self.builder
-            .build_unconditional_branch(after_bb)
-            .map_err(|e| CodegenError::new(format!("failed to join pre-drop: {e}")))?;
+            .build_unconditional_branch(after_bb)?;
         self.builder.position_at_end(after_bb);
         let _ = span;
         Ok(())
@@ -2408,8 +2307,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let tuple_struct_ty = self.context.struct_type(&field_llvm_types, false);
                 ptr = self
                     .builder
-                    .build_struct_gep(tuple_struct_ty, ptr, index as u32, segment)
-                    .map_err(|e| CodegenError::with_span(format!("tuple field path GEP: {e}"), *span))?;
+                    .build_struct_gep(tuple_struct_ty, ptr, index as u32, segment)?;
                 ty = types[index].clone();
                 continue;
             }
@@ -2430,8 +2328,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &[zero, idx_val],
                         segment,
                     )
-                }
-                .map_err(|e| CodegenError::with_span(format!("array field path GEP: {e}"), *span))?;
+                }?;
                 ty = (*array.element_type).clone();
                 continue;
             }
@@ -2466,8 +2363,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ptr
             } else {
                 self.builder
-                    .build_struct_gep(struct_ty, ptr, index as u32, segment)
-                    .map_err(|e| CodegenError::with_span(format!("field path GEP: {e}"), *span))?
+                    .build_struct_gep(struct_ty, ptr, index as u32, segment)?
             };
             ty = fields[index].1.clone();
         }
@@ -2618,8 +2514,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Set a per-field drop flag (marks a field as holding a live value).
     fn set_field_flag(&mut self, flag: PointerValue<'ctx>) -> CodegenResult<()> {
         self.builder
-            .build_store(flag, self.context.bool_type().const_int(1, false))
-            .map_err(|e| CodegenError::new(format!("failed to set field flag: {e}")))?;
+            .build_store(flag, self.context.bool_type().const_int(1, false))?;
         Ok(())
     }
 
@@ -2768,10 +2663,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     BasicValueEnum::FloatValue(fv) if fv.get_type().get_bit_width() == 64 => fv,
                     BasicValueEnum::FloatValue(fv) => self
                         .builder
-                        .build_float_cast(fv, f64_ty, "cast.u128.fcast")
-                        .map_err(|e| {
-                            CodegenError::with_span(format!("float cast failed: {e}"), *span)
-                        })?,
+                        .build_float_cast(fv, f64_ty, "cast.u128.fcast")?,
                     _ => unreachable!(),
                 };
                 self.call_rt_helper(

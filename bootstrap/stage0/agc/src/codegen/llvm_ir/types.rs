@@ -502,8 +502,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 self.builder
                     .build_int_z_extend_or_bit_cast(value, abi_ty, "abi.enum.zext")
-            }
-            .map_err(|e| CodegenError::new(format!("failed to promote C enum argument: {e}")))?;
+            }?;
             return Ok(promoted.as_basic_value_enum());
         }
 
@@ -554,8 +553,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             let narrowed = self
                 .builder
-                .build_int_truncate(value, native_ty, "abi.enum.trunc")
-                .map_err(|e| CodegenError::new(format!("failed to narrow C enum return: {e}")))?;
+                .build_int_truncate(value, native_ty, "abi.enum.trunc")?;
             return Ok(narrowed.as_basic_value_enum());
         }
 
@@ -625,8 +623,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.context.bool_type().const_int(0, false).into(), // isVolatile = false
                 ],
                 "memcpy",
-            )
-            .map_err(|e| CodegenError::new(format!("failed to emit memcpy: {e}")))?;
+            )?;
 
         Ok(())
     }
@@ -672,8 +669,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .into(),
                 ],
                 "memset",
-            )
-            .map_err(|e| CodegenError::new(format!("failed to emit memset: {e}")))?;
+            )?;
 
         Ok(())
     }

@@ -31,25 +31,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let initialized = self.context.append_basic_block(function, "c.reference.initialized");
         let invalid = self.context.append_basic_block(function, "c.reference.uninitialized");
         let foreign = self.builder.build_int_compare(inkwell::IntPredicate::EQ, node,
-            self.initialized_reference_state(), "c.reference.foreign")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
-        self.builder.build_conditional_branch(foreign, initialized, tracked)
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+            self.initialized_reference_state(), "c.reference.foreign")?;
+        self.builder.build_conditional_branch(foreign, initialized, tracked)?;
         self.builder.position_at_end(tracked);
-        let state = self.builder.build_struct_gep(self.owner_node_type(), node, 3, "c.reference.state")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
-        let state = self.builder.build_load(self.context.i8_type(), state, "c.reference.state.value")
-            .map_err(|e| CodegenError::new(e.to_string()))?.into_int_value();
+        let state = self.builder.build_struct_gep(self.owner_node_type(), node, 3, "c.reference.state")?;
+        let state = self.builder.build_load(self.context.i8_type(), state, "c.reference.state.value")?.into_int_value();
         let full = self.builder.build_int_compare(inkwell::IntPredicate::EQ, state,
-            self.context.i8_type().const_int(super::owner_state::INIT, false), "c.reference.full")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
-        self.builder.build_conditional_branch(full, initialized, invalid)
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+            self.context.i8_type().const_int(super::owner_state::INIT, false), "c.reference.full")?;
+        self.builder.build_conditional_branch(full, initialized, invalid)?;
         self.builder.position_at_end(invalid);
         let trap = self.module.get_function("llvm.trap").unwrap_or_else(|| self.module.add_function(
             "llvm.trap", self.context.void_type().fn_type(&[], false), None));
-        self.builder.build_call(trap, &[], "").map_err(|e| CodegenError::new(e.to_string()))?;
-        self.builder.build_unreachable().map_err(|e| CodegenError::new(e.to_string()))?;
+        self.builder.build_call(trap, &[], "")?;
+        self.builder.build_unreachable()?;
         self.builder.position_at_end(initialized);
         Ok(())
     }
@@ -71,8 +65,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         while let ast::TypeKind::Reference(reference) = ty.kind.as_ref() {
             let data = self.reference_data(value, span)?;
             let llvm_type = self.lower_basic_type(&reference.inner)?;
-            value = self.load_value(llvm_type, data, "reference.value")
-                .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+            value = self.load_value(llvm_type, data, "reference.value")?;
             ty = (*reference.inner).clone();
         }
         Ok(value)
@@ -84,8 +77,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: Span,
     ) -> CodegenResult<ResolvedPlace<'ctx>> {
         while let ast::TypeKind::Reference(reference) = place.ty.kind.as_ref() {
-            let value = self.load_value(self.reference_type(), place.ptr, "reference.place")
-                .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+            let value = self.load_value(self.reference_type(), place.ptr, "reference.place")?;
             place = ResolvedPlace {
                 ptr: self.reference_data(value, span)?,
                 state: Some(self.reference_state(value, span)?),
@@ -123,7 +115,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let params = self.internal_params(adapter, &param_types, returns_in_memory)?;
             let mut arguments = Vec::with_capacity(signature.params.len());
             for (param, parameter) in params.into_iter().zip(&signature.params) {
-                let value = self.operand_value(param, "arg").map_err(|e| CodegenError::new(e.to_string()))?;
+                let value = self.operand_value(param, "arg")?;
                 arguments.push(BasicMetadataValueEnum::from(
                     self.coerce_value_to_abi(value, parameter, &ast::ExternLinkage::C, AbiSlot::Argument)?,
                 ));
@@ -131,10 +123,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let (_, value) = self.build_foreign_call(function, Some(signature), arguments, "")?;
             if let (Some(value), Some(result_type)) = (value, result_type) {
                 let value = self.internal_return_value(result_type, Operand::Value(value))?;
-                self.builder.build_return(value.as_ref().map(|value| value as &dyn BasicValue))
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                self.builder.build_return(value.as_ref().map(|value| value as &dyn BasicValue))?;
             } else {
-                self.builder.build_return(None).map_err(|e| CodegenError::new(e.to_string()))?;
+                self.builder.build_return(None)?;
             }
             Ok(adapter)
         })();
@@ -219,7 +210,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .current_fn
             .ok_or_else(|| CodegenError::new("reference argument outside a function"))?;
         let temp = self.create_entry_alloca(function, "argument.owner", value.get_type())?;
-        self.store_value(temp, value).map_err(|e| CodegenError::new(e.to_string()))?;
+        self.store_value(temp, value)?;
         let name = format!("argument.owner.{}", self.temp_counter);
         self.temp_counter += 1;
         if self.register_owner_state(&ast::Identifier { name: name.clone(), span }, ty, temp, true)? {
@@ -229,8 +220,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // skips the temporary does not drop it again.
             let flag = self.create_entry_drop_flag(function, &format!("{name}.built"))?;
             self.builder
-                .build_store(flag, self.context.bool_type().const_int(1, false))
-                .map_err(|e| CodegenError::new(e.to_string()))?;
+                .build_store(flag, self.context.bool_type().const_int(1, false))?;
             if let Some(entry) = self.defers.last_mut().and_then(|scope| scope.last_mut()) {
                 entry.flag = Some(flag);
             }
@@ -248,8 +238,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 crate::diagnostics::messages::reference_carrier_expected(), span,
             ));
         };
-        let state = self.extract_field(reference, 1, "reference.node")
-            .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+        let state = self.extract_field(reference, 1, "reference.node")?;
         match state {
             BasicValueEnum::PointerValue(state) => Ok(state),
             _ => Err(CodegenError::with_span(
@@ -265,13 +254,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<PointerValue<'ctx>> {
         if state == self.initialized_reference_state() { return Ok(state); }
         let external = self.builder.build_int_compare(inkwell::IntPredicate::EQ,
-            state, self.initialized_reference_state(), "reference.range.external")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+            state, self.initialized_reference_state(), "reference.range.external")?;
         // Initialized external ranges have no node array. Do not attach
         // inbounds to the unused arithmetic on their capability token.
         let node = unsafe {
             self.builder.build_gep(self.owner_node_type(), state, &[index], "reference.range.node")
-        }.map_err(|e| CodegenError::new(e.to_string()))?;
+        }?;
         self.builder.build_select(external, state, node, "reference.range.state")
             .map(|v| v.into_pointer_value())
             .map_err(|e| CodegenError::new(e.to_string()))
@@ -294,7 +282,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = self.builder.build_insert_value(
             self.reference_type().get_undef(), data, 0, "reference.data",
-        ).map_err(|e| CodegenError::new(e.to_string()))?;
+        )?;
         self.builder.build_insert_value(value, state, 1, "reference.state")
             .map(|v| v.as_basic_value_enum())
             .map_err(|e| CodegenError::new(e.to_string()))
@@ -310,8 +298,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 crate::diagnostics::messages::reference_carrier_expected(), span,
             ));
         };
-        let data = self.extract_field(reference, 0, "reference.address")
-            .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+        let data = self.extract_field(reference, 0, "reference.address")?;
         match data {
             BasicValueEnum::PointerValue(data) => Ok(data),
             _ => Err(CodegenError::with_span(

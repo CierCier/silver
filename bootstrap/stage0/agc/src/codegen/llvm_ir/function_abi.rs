@@ -258,8 +258,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(Operand::Value(value));
         }
         let slot = self.create_entry_alloca(self.insertion_function()?, "call.arg", ty)?;
-        self.store_value(slot, value)
-            .map_err(|e| CodegenError::new(format!("failed to copy call argument: {e}")))?;
+        self.store_value(slot, value)?;
         Ok(Operand::Memory { ptr: slot, ty })
     }
 
@@ -281,8 +280,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let args: Vec<BasicMetadataValueEnum<'ctx>> = args.iter().copied().map(Into::into).collect();
         let call = self
             .builder
-            .build_call(function, &args, name)
-            .map_err(|e| CodegenError::new(format!("failed to emit call: {e}")))?;
+            .build_call(function, &args, name)?;
         Ok(call.try_as_basic_value().basic())
     }
 
@@ -358,16 +356,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let internal_block = self.context.append_basic_block(function, "callable.internal");
         let foreign_block = self.context.append_basic_block(function, "callable.foreign");
         let after = self.context.append_basic_block(function, "callable.result");
-        let has_internal = self.builder.build_is_not_null(internal, "callable.has_internal")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
-        self.builder.build_conditional_branch(has_internal, internal_block, foreign_block)
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+        let has_internal = self.builder.build_is_not_null(internal, "callable.has_internal")?;
+        self.builder.build_conditional_branch(has_internal, internal_block, foreign_block)?;
         self.builder.position_at_end(internal_block);
         let internal_type = self.lower_function_type(&signature.parameters, Some(&signature.return_type), false, None)?;
         let internal_args: Vec<Operand<'ctx>> = args.iter().copied().map(Operand::Value).collect();
         let (_, result) = self.build_internal_call(Callee::Indirect(internal_type, internal), &signature.parameters,
             Some(&signature.return_type), &internal_args, "")?;
-        self.builder.build_unconditional_branch(after).map_err(|e| CodegenError::new(e.to_string()))?;
+        self.builder.build_unconditional_branch(after)?;
         let internal_end = self.builder.get_insert_block().expect("internal call block");
         self.builder.position_at_end(foreign_block);
         let foreign_type = self.lower_function_type(&signature.parameters, Some(&signature.return_type), false,
@@ -384,8 +380,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             foreign_args.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
                 *argument, ty, &ast::ExternLinkage::C, AbiSlot::Argument)?));
         }
-        let foreign_call = self.builder.build_indirect_call(foreign_type, foreign, &foreign_args, "")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+        let foreign_call = self.builder.build_indirect_call(foreign_type, foreign, &foreign_args, "")?;
         // An indirect call has no declaration, so `sret` and `byval` must sit
         // on the call site for LLVM to pass them as C expects.
         for (index, attribute) in self.c_abi_attributes(&signature.parameters, Some(&signature.return_type))? {
@@ -394,19 +389,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let foreign_result = foreign_call.try_as_basic_value().basic();
         let foreign_result = if let Some(slot) = return_slot {
             let ty = self.lower_basic_type(&signature.return_type)?;
-            Some(self.builder.build_load(ty, slot, "callback.sret.result")
-                .map_err(|e| CodegenError::new(e.to_string()))?)
+            Some(self.builder.build_load(ty, slot, "callback.sret.result")?)
         } else {
             foreign_result.map(|value| self.uncoerce_value_from_abi(
                 value, &signature.return_type, &ast::ExternLinkage::C, AbiSlot::Result)).transpose()?
         };
-        self.builder.build_unconditional_branch(after).map_err(|e| CodegenError::new(e.to_string()))?;
+        self.builder.build_unconditional_branch(after)?;
         let foreign_end = self.builder.get_insert_block().expect("foreign call block");
         self.builder.position_at_end(after);
         match (result, foreign_result) {
             (Some(internal), Some(foreign)) => {
-                let phi = self.builder.build_phi(internal.get_type(), "callable.result")
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                let phi = self.builder.build_phi(internal.get_type(), "callable.result")?;
                 phi.add_incoming(&[(&internal, internal_end), (&foreign, foreign_end)]);
                 Ok(Some(phi.as_basic_value()))
             }
@@ -435,8 +428,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn build_callable(&self, internal: PointerValue<'ctx>, foreign: PointerValue<'ctx>)
         -> CodegenResult<BasicValueEnum<'ctx>> {
-        let value = self.builder.build_insert_value(self.callable_type().get_undef(), internal, 0, "callable.internal")
-            .map_err(|e| CodegenError::new(e.to_string()))?;
+        let value = self.builder.build_insert_value(self.callable_type().get_undef(), internal, 0, "callable.internal")?;
         self.builder.build_insert_value(value, foreign, 1, "callable.foreign")
             .map(|v| v.as_basic_value_enum()).map_err(|e| CodegenError::new(e.to_string()))
     }
@@ -482,17 +474,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let Some(value) = result {
                     if sret {
                         self.builder.build_store(adapter.get_nth_param(0)
-                            .expect("C ABI return slot").into_pointer_value(), value)
-                            .map_err(|e| CodegenError::new(e.to_string()))?;
-                        self.builder.build_return(None).map_err(|e| CodegenError::new(e.to_string()))?;
+                            .expect("C ABI return slot").into_pointer_value(), value)?;
+                        self.builder.build_return(None)?;
                         return Ok(());
                     }
                     let value = if let Some(ty) = &signature.return_type {
                         self.coerce_value_to_abi(value, ty, &ast::ExternLinkage::C, AbiSlot::Result)?
                     } else { value };
-                    self.builder.build_return(Some(&value)).map_err(|e| CodegenError::new(e.to_string()))?;
+                    self.builder.build_return(Some(&value))?;
                 } else {
-                    self.builder.build_return(None).map_err(|e| CodegenError::new(e.to_string()))?;
+                    self.builder.build_return(None)?;
                 }
                 Ok(())
             })();

@@ -566,8 +566,7 @@ fn wrap_ptx_kernel<'nv>(
     // receives a generic `ptr`; LLVM's SROA + NVPTX passes eliminate the local
     // copy and fold field reads directly into `ld.param`.
     let args_local = builder
-        .build_alloca(args_st, "args.local")
-        .map_err(|e| CodegenError::new(format!("nvptx alloca: {e}")))?;
+        .build_alloca(args_st, "args.local")?;
     if let Some(inst) = args_local.as_instruction() {
         let _ = inst.set_alignment(args_align);
     }
@@ -578,8 +577,7 @@ fn wrap_ptx_kernel<'nv>(
             args_param,
             args_align,
             i64_ty.const_int(args_size, false),
-        )
-        .map_err(|e| CodegenError::new(format!("nvptx memcpy: {e}")))?;
+        )?;
 
     // Compute 64-bit unsigned start index and grid stride:
     //   start  = zext(ctaid.x) * zext(ntid.x) + zext(tid.x)
@@ -590,78 +588,60 @@ fn wrap_ptx_kernel<'nv>(
     let nctaid = read_nvvm_sreg(ctx, nv_mod, &builder, "llvm.nvvm.read.ptx.sreg.nctaid.x")?;
 
     let block_off = builder
-        .build_int_mul(ctaid, ntid, "block.off")
-        .map_err(|e| CodegenError::new(format!("nvptx mul: {e}")))?;
+        .build_int_mul(ctaid, ntid, "block.off")?;
     let start = builder
-        .build_int_add(block_off, tid, "gid.start")
-        .map_err(|e| CodegenError::new(format!("nvptx add: {e}")))?;
+        .build_int_add(block_off, tid, "gid.start")?;
     let stride = builder
-        .build_int_mul(ntid, nctaid, "gid.stride")
-        .map_err(|e| CodegenError::new(format!("nvptx mul: {e}")))?;
+        .build_int_mul(ntid, nctaid, "gid.stride")?;
     let zero = i64_ty.const_int(0, false);
     let non_empty = builder
-        .build_int_compare(IntPredicate::SGT, count_param, zero, "count.pos")
-        .map_err(|e| CodegenError::new(format!("nvptx cmp: {e}")))?;
+        .build_int_compare(IntPredicate::SGT, count_param, zero, "count.pos")?;
     let in_start = builder
-        .build_int_compare(IntPredicate::ULT, start, count_param, "start.in")
-        .map_err(|e| CodegenError::new(format!("nvptx cmp: {e}")))?;
+        .build_int_compare(IntPredicate::ULT, start, count_param, "start.in")?;
     let enter = builder
-        .build_and(non_empty, in_start, "enter")
-        .map_err(|e| CodegenError::new(format!("nvptx and: {e}")))?;
+        .build_and(non_empty, in_start, "enter")?;
     builder
-        .build_conditional_branch(enter, loop_bb, done_bb)
-        .map_err(|e| CodegenError::new(format!("nvptx br: {e}")))?;
+        .build_conditional_branch(enter, loop_bb, done_bb)?;
 
     builder.position_at_end(loop_bb);
     let idx_phi = builder
-        .build_phi(i64_ty, "gid")
-        .map_err(|e| CodegenError::new(format!("nvptx phi: {e}")))?;
+        .build_phi(i64_ty, "gid")?;
     idx_phi.add_incoming(&[(&start, entry_bb)]);
     builder
-        .build_unconditional_branch(body_bb)
-        .map_err(|e| CodegenError::new(format!("nvptx br: {e}")))?;
+        .build_unconditional_branch(body_bb)?;
 
     builder.position_at_end(body_bb);
     let cur_idx = idx_phi.as_basic_value().into_int_value();
     builder
-        .build_call(orig_fn, &[args_local.into(), cur_idx.into()], "")
-        .map_err(|e| CodegenError::new(format!("nvptx call: {e}")))?;
+        .build_call(orig_fn, &[args_local.into(), cur_idx.into()], "")?;
 
     // Unsigned overflow-checked stride advance so `i + stride` cannot wrap.
     let uadd_ov = declare_intrinsic_i64_uadd_ov(ctx, nv_mod);
     let step_res = builder
-        .build_call(uadd_ov, &[cur_idx.into(), stride.into()], "step")
-        .map_err(|e| CodegenError::new(format!("nvptx uadd: {e}")))?
+        .build_call(uadd_ov, &[cur_idx.into(), stride.into()], "step")?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| CodegenError::new("uadd.with.overflow returned void"))?
         .into_struct_value();
     let next_idx = builder
-        .build_extract_value(step_res, 0, "gid.next")
-        .map_err(|e| CodegenError::new(format!("nvptx extract: {e}")))?
+        .build_extract_value(step_res, 0, "gid.next")?
         .into_int_value();
     let did_ov = builder
-        .build_extract_value(step_res, 1, "gid.ov")
-        .map_err(|e| CodegenError::new(format!("nvptx extract: {e}")))?
+        .build_extract_value(step_res, 1, "gid.ov")?
         .into_int_value();
     let no_ov = builder
-        .build_not(did_ov, "gid.no_ov")
-        .map_err(|e| CodegenError::new(format!("nvptx not: {e}")))?;
+        .build_not(did_ov, "gid.no_ov")?;
     let next_in = builder
-        .build_int_compare(IntPredicate::ULT, next_idx, count_param, "next.in")
-        .map_err(|e| CodegenError::new(format!("nvptx cmp: {e}")))?;
+        .build_int_compare(IntPredicate::ULT, next_idx, count_param, "next.in")?;
     let cont = builder
-        .build_and(no_ov, next_in, "cont")
-        .map_err(|e| CodegenError::new(format!("nvptx and: {e}")))?;
+        .build_and(no_ov, next_in, "cont")?;
     idx_phi.add_incoming(&[(&next_idx, body_bb)]);
     builder
-        .build_conditional_branch(cont, loop_bb, done_bb)
-        .map_err(|e| CodegenError::new(format!("nvptx br: {e}")))?;
+        .build_conditional_branch(cont, loop_bb, done_bb)?;
 
     builder.position_at_end(done_bb);
     builder
-        .build_return(None)
-        .map_err(|e| CodegenError::new(format!("nvptx ret: {e}")))?;
+        .build_return(None)?;
 
     Ok(())
 }
@@ -677,8 +657,7 @@ fn read_nvvm_sreg<'nv>(
         nv_mod.add_function(intrinsic, ty, None)
     });
     let val32 = builder
-        .build_call(f, &[], "sreg")
-        .map_err(|e| CodegenError::new(format!("nvptx sreg call: {e}")))?
+        .build_call(f, &[], "sreg")?
         .try_as_basic_value()
         .basic()
         .ok_or_else(|| CodegenError::new("nvvm sreg returned void"))?
@@ -737,11 +716,9 @@ fn rewrite_to_trap<'nv>(
     let builder = ctx.create_builder();
     builder.position_at_end(ctx.append_basic_block(device_fn, "entry"));
     builder
-        .build_call(intrinsic, &[], "")
-        .map_err(|e| CodegenError::new(format!("nvptx trap call: {e}")))?;
+        .build_call(intrinsic, &[], "")?;
     builder
-        .build_unreachable()
-        .map_err(|e| CodegenError::new(format!("nvptx trap unreachable: {e}")))?;
+        .build_unreachable()?;
     unsafe {
         LLVMReplaceAllUsesWith(host_fn.as_value_ref(), device_fn.as_value_ref());
     }

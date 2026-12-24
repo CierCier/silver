@@ -10,7 +10,6 @@ use inkwell::module::Linkage;
 use inkwell::types::{AnyType, BasicType};
 use inkwell::values::{AsValueRef, BasicMetadataValueEnum, PointerValue};
 
-use crate::codegen::SilverGenerator;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
@@ -400,17 +399,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let after_bb = if let Some(flag_ptr) = entry.flag {
                     let flag_val = self
                         .builder
-                        .build_load(self.context.bool_type(), flag_ptr, "defer.flag")
-                        .map_err(|e| {
-                            CodegenError::new(format!("failed to load defer flag: {e}"))
-                        })?;
+                        .build_load(self.context.bool_type(), flag_ptr, "defer.flag")?;
 
                     let run_bb = self.context.append_basic_block(function, "defer.run");
                     let after_bb = self.context.append_basic_block(function, "defer.after");
 
                     self.builder
-                        .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)
-                        .map_err(|e| CodegenError::new(format!("failed to branch defer: {e}")))?;
+                        .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)?;
 
                     self.builder.position_at_end(run_bb);
                     Some(after_bb)
@@ -435,9 +430,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     DeferAction::DropCall(drop_fn_name, var_ptr) => {
                         if let Some(func) = self.module.get_function(drop_fn_name) {
                             let args = vec![BasicMetadataValueEnum::from(*var_ptr)];
-                            self.builder.build_call(func, &args, "drop").map_err(|e| {
-                                CodegenError::new(format!("failed to call drop: {e}"))
-                            })?;
+                            self.builder.build_call(func, &args, "drop")?;
                         }
                     }
                     DeferAction::EnumPayloadDrop(enum_name, var_ptr) => {
@@ -448,10 +441,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // If we had a conditional guard, resume at after_bb
                 if let Some(after) = after_bb {
                     self.builder
-                        .build_unconditional_branch(after)
-                        .map_err(|e| {
-                            CodegenError::new(format!("failed to branch after defer: {e}"))
-                        })?;
+                        .build_unconditional_branch(after)?;
                     self.builder.position_at_end(after);
                 }
             }
@@ -495,8 +485,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(var) = self.lookup_variable(name) {
             for (_, flag) in var.field_flags {
                 self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))
-                    .map_err(|e| CodegenError::new(format!("failed to clear field flag: {e}")))?;
+                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
             }
         }
         Ok(())
@@ -526,10 +515,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             for (p, flag) in &var.field_flags {
                 if *p == path || p.starts_with(&prefix) {
                     self.builder
-                        .build_store(*flag, self.context.bool_type().const_int(0, false))
-                        .map_err(|e| {
-                            CodegenError::new(format!("failed to clear field flag: {e}"))
-                        })?;
+                        .build_store(*flag, self.context.bool_type().const_int(0, false))?;
                 }
             }
         }
@@ -812,16 +798,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ok_or_else(|| CodegenError::new("no active function for enum payload drop"))?;
         let tag_ptr = self
             .builder
-            .build_struct_gep(struct_ty, var_ptr, 0, "epd.tag.ptr")
-            .map_err(|e| CodegenError::new(format!("enum payload tag GEP: {e}")))?;
+            .build_struct_gep(struct_ty, var_ptr, 0, "epd.tag.ptr")?;
         let tag_val = self
             .builder
-            .build_load(self.context.i16_type(), tag_ptr, "epd.tag")
-            .map_err(|e| CodegenError::new(format!("enum payload tag load: {e}")))?;
+            .build_load(self.context.i16_type(), tag_ptr, "epd.tag")?;
         let data_ptr = self
             .builder
-            .build_struct_gep(struct_ty, var_ptr, 1, "epd.data")
-            .map_err(|e| CodegenError::new(format!("enum payload data GEP: {e}")))?;
+            .build_struct_gep(struct_ty, var_ptr, 1, "epd.data")?;
         let mut check_bb = self
             .builder
             .get_insert_block()
@@ -843,12 +826,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     tag_val.into_int_value(),
                     expected,
                     "epd.cmp",
-                )
-                .map_err(|e| CodegenError::new(format!("enum payload tag compare: {e}")))?;
+                )?;
             let run_bb = self.context.append_basic_block(function, "epd.run");
             self.builder
-                .build_conditional_branch(cond, run_bb, next_check_bb)
-                .map_err(|e| CodegenError::new(format!("enum payload branch: {e}")))?;
+                .build_conditional_branch(cond, run_bb, next_check_bb)?;
             self.builder.position_at_end(run_bb);
             for (byte_offset, payload_ty) in drops {
                 let field_ptr = if byte_offset == 0 {
@@ -861,14 +842,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             &[self.context.i32_type().const_int(byte_offset, false)],
                             "epd.field",
                         )
-                    }
-                    .map_err(|e| CodegenError::new(format!("enum payload field GEP: {e}")))?
+                    }?
                 };
                 self.emit_drop_glue_at_pointer(&payload_ty, field_ptr)?;
             }
             self.builder
-                .build_unconditional_branch(after_bb)
-                .map_err(|e| CodegenError::new(format!("enum payload join: {e}")))?;
+                .build_unconditional_branch(after_bb)?;
             check_bb = next_check_bb;
         }
         self.builder.position_at_end(after_bb);
@@ -954,8 +933,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     function,
                     &[BasicMetadataValueEnum::from(value_ptr)],
                     "drop.glue",
-                )
-                .map_err(|e| CodegenError::new(format!("drop glue call: {e}")))?;
+                )?;
         }
 
         if let Some(named) = Self::extract_named_type(ty).cloned() {
@@ -985,8 +963,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             for (index, (_, field_ty)) in fields.iter().enumerate() {
                 let field_ptr = self
                     .builder
-                    .build_struct_gep(struct_ty, value_ptr, index as u32, "drop.glue.field")
-                    .map_err(|e| CodegenError::new(format!("drop glue field GEP: {e}")))?;
+                    .build_struct_gep(struct_ty, value_ptr, index as u32, "drop.glue.field")?;
                 let field_ty = if substitutions.is_empty() {
                     field_ty.clone()
                 } else {
@@ -1007,8 +984,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 for (index, field_ty) in types.iter().enumerate() {
                     let field_ptr = self
                         .builder
-                        .build_struct_gep(tuple_ty, value_ptr, index as u32, "drop.glue.tuple")
-                        .map_err(|e| CodegenError::new(format!("drop glue tuple GEP: {e}")))?;
+                        .build_struct_gep(tuple_ty, value_ptr, index as u32, "drop.glue.tuple")?;
                     self.emit_drop_glue_at_pointer(field_ty, field_ptr)?;
                 }
             }
@@ -1026,13 +1002,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let body = self.context.append_basic_block(function, "drop.glue.array");
                 let done = self.context.append_basic_block(function, "drop.glue.array.done");
                 self.builder
-                    .build_unconditional_branch(body)
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                    .build_unconditional_branch(body)?;
                 self.builder.position_at_end(body);
                 let index = self
                     .builder
-                    .build_phi(i64_ty, "drop.glue.index")
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                    .build_phi(i64_ty, "drop.glue.index")?;
                 let index_value = index.as_basic_value().into_int_value();
                 let element_ptr = unsafe {
                     self.builder.build_in_bounds_gep(
@@ -1041,13 +1015,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &[i64_ty.const_zero(), index_value],
                         "drop.glue.element",
                     )
-                }
-                .map_err(|e| CodegenError::new(format!("drop glue array GEP: {e}")))?;
+                }?;
                 self.emit_drop_glue_at_pointer(&array.element_type, element_ptr)?;
                 let next = self
                     .builder
-                    .build_int_add(index_value, i64_ty.const_int(1, false), "drop.glue.next")
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                    .build_int_add(index_value, i64_ty.const_int(1, false), "drop.glue.next")?;
                 let more = self
                     .builder
                     .build_int_compare(
@@ -1055,15 +1027,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         next,
                         i64_ty.const_int(array.size as u64, false),
                         "drop.glue.more",
-                    )
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                    )?;
                 let latch = self
                     .builder
                     .get_insert_block()
                     .ok_or_else(|| CodegenError::new("array drop glue lost its block"))?;
                 self.builder
-                    .build_conditional_branch(more, body, done)
-                    .map_err(|e| CodegenError::new(e.to_string()))?;
+                    .build_conditional_branch(more, body, done)?;
                 index.add_incoming(&[(&i64_ty.const_zero(), entry), (&next, latch)]);
                 self.builder.position_at_end(done);
             }
@@ -1145,8 +1115,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.context.bool_type().as_basic_type_enum(),
         )?;
         self.builder
-            .build_store(flag_alloca, self.context.bool_type().const_int(1, false))
-            .map_err(|e| CodegenError::new(format!("failed to init enum flag: {e}")))?;
+            .build_store(flag_alloca, self.context.bool_type().const_int(1, false))?;
         if let Some(scope) = self.variables.last_mut()
             && let Some(var) = scope.get_mut(name)
         {
@@ -1182,8 +1151,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.context.bool_type().as_basic_type_enum(),
             )?;
             self.builder
-                .build_store(flag_alloca, self.context.bool_type().const_int(1, false))
-                .map_err(|e| CodegenError::new(format!("failed to init drop flag: {e}")))?;
+                .build_store(flag_alloca, self.context.bool_type().const_int(1, false))?;
             if let Some(scope) = self.variables.last_mut()
                 && let Some(var) = scope.get_mut(name)
             {
@@ -1267,8 +1235,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let field_name = field_index.to_string();
                 let field_ptr = self
                     .builder
-                    .build_struct_gep(tuple_struct_ty, struct_ptr, field_index as u32, &field_name)
-                    .map_err(|e| CodegenError::new(format!("cascade tuple GEP: {e}")))?;
+                    .build_struct_gep(tuple_struct_ty, struct_ptr, field_index as u32, &field_name)?;
 
                 if !Self::is_pointer_or_reference(field_ty) {
                     let nested = self.register_field_drops(field_ty, field_ptr, _parent_flag)?;
@@ -1287,10 +1254,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             self.context.bool_type().as_basic_type_enum(),
                         )?;
                         self.builder
-                            .build_store(field_flag, self.context.bool_type().const_int(0, false))
-                            .map_err(|e| {
-                                CodegenError::new(format!("failed to init field drop flag: {e}"))
-                            })?;
+                            .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
                         if let Some(scope) = self.defers.last_mut() {
                             scope.push(DeferredEntry {
                                 action: DeferAction::DropCall(drop_fn, field_ptr),
@@ -1318,8 +1282,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &[zero, idx_val],
                         &field_name,
                     )
-                }
-                .map_err(|e| CodegenError::new(format!("cascade array GEP: {e}")))?;
+                }?;
 
                 if !Self::is_pointer_or_reference(&array.element_type) {
                     let nested =
@@ -1339,10 +1302,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             self.context.bool_type().as_basic_type_enum(),
                         )?;
                         self.builder
-                            .build_store(field_flag, self.context.bool_type().const_int(0, false))
-                            .map_err(|e| {
-                                CodegenError::new(format!("failed to init field drop flag: {e}"))
-                            })?;
+                            .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
                         if let Some(scope) = self.defers.last_mut() {
                             scope.push(DeferredEntry {
                                 action: DeferAction::DropCall(drop_fn, field_ptr),
@@ -1394,8 +1354,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (field_index, (field_name, field_ty)) in fields.iter().enumerate().rev() {
             let field_ptr = self
                 .builder
-                .build_struct_gep(struct_ty, struct_ptr, field_index as u32, field_name)
-                .map_err(|e| CodegenError::new(format!("cascade field GEP: {e}")))?;
+                .build_struct_gep(struct_ty, struct_ptr, field_index as u32, field_name)?;
             // Only cascade drops into value-type fields — pointers/references are non-owning.
             if !Self::is_pointer_or_reference(field_ty) {
                 // Recursively register drops for nested fields first
@@ -1417,10 +1376,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         self.context.bool_type().as_basic_type_enum(),
                     )?;
                     self.builder
-                        .build_store(field_flag, self.context.bool_type().const_int(0, false))
-                        .map_err(|e| {
-                            CodegenError::new(format!("failed to init field drop flag: {e}"))
-                        })?;
+                        .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
                     if let Some(scope) = self.defers.last_mut() {
                         scope.push(DeferredEntry {
                             action: DeferAction::DropCall(drop_fn, field_ptr),

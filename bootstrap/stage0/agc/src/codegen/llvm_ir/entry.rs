@@ -15,7 +15,6 @@ use inkwell::types::{AsTypeRef, BasicType, BasicTypeEnum, IntType};
 use inkwell::values::AsValueRef;
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
-use crate::codegen::SilverGenerator;
 use crate::codegen::abi;
 use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::llvm_ir::generate;
@@ -249,7 +248,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generator.generate_program(input.program)?;
             generator.emit_sanitize_entry_thunk();
             table.absorb_from(&generator.symbol_table);
-            Ok(())
+            Ok::<(), CodegenError>(())
         })?;
         phase("eliminate dead functions", || generator.eliminate_dead_functions(&machine))?;
         phase("emit backtrace table", || {
@@ -1008,8 +1007,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function,
                 &[zero.into()],
                 "wasm_memory_size",
-            )
-            .map_err(|e| CodegenError::with_span(format!("wasm memory.size call failed: {e}"), expr.span))?;
+            )?;
         call.try_as_basic_value()
             .basic()
             .ok_or_else(|| CodegenError::with_span("wasm memory.size returned void".to_string(), expr.span))
@@ -1034,8 +1032,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 delta
             } else {
                 self.builder
-                    .build_int_cast(delta.into_int_value(), i32_ty, "wasm_grow_delta")
-                    .map_err(|e| CodegenError::with_span(format!("wasm memory.grow cast failed: {e}"), expr.span))?
+                    .build_int_cast(delta.into_int_value(), i32_ty, "wasm_grow_delta")?
                     .as_basic_value_enum()
             }
         } else {
@@ -1060,8 +1057,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function,
                 &[zero.into(), delta_u32.into()],
                 "wasm_memory_grow",
-            )
-            .map_err(|e| CodegenError::with_span(format!("wasm memory.grow call failed: {e}"), expr.span))?;
+            )?;
         call.try_as_basic_value()
             .basic()
             .ok_or_else(|| CodegenError::with_span("wasm memory.grow returned void".to_string(), expr.span))
@@ -1083,8 +1079,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })?;
         let call = self
             .builder
-            .build_call(function, &[], "call_main")
-            .map_err(|e| CodegenError::with_span(format!("@call_main call failed: {e}"), expr.span))?;
+            .build_call(function, &[], "call_main")?;
         let Some(value) = call.try_as_basic_value().basic() else {
             // `void main()`: exit code 0.
             return Ok(self.context.i32_type().const_int(0, false).as_basic_value_enum());
@@ -1106,8 +1101,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else {
             self.builder
                 .build_int_truncate(int, self.context.i32_type(), "main_rc")
-        }
-        .map_err(|e| CodegenError::with_span(format!("@call_main return coercion failed: {e}"), expr.span))?;
+        }?;
         Ok(normalized.as_basic_value_enum())
     }
 
@@ -1242,11 +1236,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let (data_ptr, len_val) = if val.is_struct_value() {
                 let struct_val = val.into_struct_value();
                 let data = self
-                    .extract_field(struct_val, 0, "str_data")
-                    .map_err(|e| CodegenError::new(format!("extract str data: {e}")))?;
+                    .extract_field(struct_val, 0, "str_data")?;
                 let len = self
-                    .extract_field(struct_val, 1, "str_len")
-                    .map_err(|e| CodegenError::new(format!("extract str len: {e}")))?;
+                    .extract_field(struct_val, 1, "str_len")?;
                 (data, len)
             } else if val.is_pointer_value() {
                 let ptr = val.into_pointer_value();
@@ -1255,20 +1247,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .struct_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
                 let data_gep = self
                     .builder
-                    .build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")
-                    .map_err(|e| CodegenError::new(format!("gep str data: {e}")))?;
+                    .build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")?;
                 let data = self
                     .builder
-                    .build_load(ptr_ty, data_gep, "str_data")
-                    .map_err(|e| CodegenError::new(format!("load str data: {e}")))?;
+                    .build_load(ptr_ty, data_gep, "str_data")?;
                 let len_gep = self
                     .builder
-                    .build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")
-                    .map_err(|e| CodegenError::new(format!("gep str len: {e}")))?;
+                    .build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")?;
                 let len = self
                     .builder
-                    .build_load(i64_ty, len_gep, "str_len")
-                    .map_err(|e| CodegenError::new(format!("load str len: {e}")))?;
+                    .build_load(i64_ty, len_gep, "str_len")?;
                 (data, len)
             } else {
                 return Err(CodegenError::with_span(
@@ -1282,8 +1270,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     hash_fn,
                     &[data_ptr.into(), len_val.into()],
                     "hash_string_call",
-                )
-                .map_err(|e| CodegenError::with_span(format!("hash_bytes call: {e}"), expr.span))?;
+                )?;
             return call
                 .try_as_basic_value()
                 .basic()
@@ -1301,8 +1288,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let str_ptr = val.into_pointer_value();
             let call = self
                 .builder
-                .build_call(hash_fn, &[str_ptr.into()], "hash_str_call")
-                .map_err(|e| CodegenError::with_span(format!("hash_str call: {e}"), expr.span))?;
+                .build_call(hash_fn, &[str_ptr.into()], "hash_str_call")?;
             return call
                 .try_as_basic_value()
                 .basic()
@@ -1321,17 +1307,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .ok_or_else(|| CodegenError::new("no active function for hash alloca"))?;
         let alloca = self.create_entry_alloca(function, "hash_val", llvm_ty)?;
         self.builder
-            .build_store(alloca, val)
-            .map_err(|e| CodegenError::new(format!("hash store: {e}")))?;
+            .build_store(alloca, val)?;
         let ptr = self
             .builder
-            .build_pointer_cast(alloca, ptr_ty, "hash_ptr")
-            .map_err(|e| CodegenError::new(format!("hash ptr cast: {e}")))?;
+            .build_pointer_cast(alloca, ptr_ty, "hash_ptr")?;
         let size_val = i64_ty.const_int(size, false);
         let call = self
             .builder
-            .build_call(hash_fn, &[ptr.into(), size_val.into()], "hash_call")
-            .map_err(|e| CodegenError::with_span(format!("hash_bytes call: {e}"), expr.span))?;
+            .build_call(hash_fn, &[ptr.into(), size_val.into()], "hash_call")?;
         call.try_as_basic_value()
             .basic()
             .ok_or_else(|| CodegenError::new("hash_bytes returned void"))
@@ -1432,8 +1415,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.context.bool_type().const_int(0, false).into(),
                 ],
                 "memcpy",
-            )
-            .map_err(|e| CodegenError::with_span(format!("@memcpy call failed: {e}"), expr.span))?;
+            )?;
         Ok(dst_ptr.into())
     }
 
@@ -1492,8 +1474,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.context.bool_type().const_int(0, false).into(),
                 ],
                 "memset",
-            )
-            .map_err(|e| CodegenError::with_span(format!("@memset call failed: {e}"), expr.span))?;
+            )?;
         Ok(dst_ptr.into())
     }
 
@@ -1551,10 +1532,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.context.bool_type().const_int(0, false).into(),
                 ],
                 "memmove",
-            )
-            .map_err(|e| {
-                CodegenError::with_span(format!("@memmove call failed: {e}"), expr.span)
-            })?;
+            )?;
         Ok(dst_ptr.into())
     }
 
@@ -1566,8 +1544,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(drop_fn_name) = self.get_drop_function_name(ty)? {
             if let Some(func) = self.module.get_function(&drop_fn_name) {
                 self.builder
-                    .build_call(func, &[val_ptr.into()], "")
-                    .map_err(|e| CodegenError::new(format!("failed to call drop: {e}")))?;
+                    .build_call(func, &[val_ptr.into()], "")?;
             }
             return Ok(());
         }
@@ -1579,8 +1556,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     if self.param_type_drops_on_exit(fty)? {
                         let field_ptr = self
                             .builder
-                            .build_struct_gep(struct_ty, val_ptr, idx as u32, "dip.fld")
-                            .map_err(|e| CodegenError::new(format!("{e}")))?;
+                            .build_struct_gep(struct_ty, val_ptr, idx as u32, "dip.fld")?;
                         self.emit_value_drop_at_ptr(fty, field_ptr)?;
                     }
                 }
@@ -1691,8 +1667,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Guard: ptr != null && count > 0
         let is_non_null = self
             .builder
-            .build_is_not_null(ptr_val, "dip.is_non_null")
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_is_not_null(ptr_val, "dip.is_non_null")?;
         let has_elems = self
             .builder
             .build_int_compare(
@@ -1700,22 +1675,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 count_val,
                 i64_type.const_zero(),
                 "dip.has_elems",
-            )
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            )?;
         let should_enter = self
             .builder
-            .build_and(is_non_null, has_elems, "dip.should_enter")
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_and(is_non_null, has_elems, "dip.should_enter")?;
 
         self.builder
-            .build_conditional_branch(should_enter, loop_bb, merge_bb)
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_conditional_branch(should_enter, loop_bb, merge_bb)?;
 
         self.builder.position_at_end(loop_bb);
         let i_phi = self
             .builder
-            .build_phi(i64_type, "dip.i")
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_phi(i64_type, "dip.i")?;
         let zero = i64_type.const_zero();
         i_phi.add_incoming(&[(&zero, entry_bb)]);
 
@@ -1723,8 +1694,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let elem_llvm_ty = self.lower_basic_type(&elem_ty)?.as_basic_type_enum();
         let elem_ptr = unsafe {
             self.builder
-                .build_gep(elem_llvm_ty, ptr_val, &[i_val], "dip.elem_ptr")
-                .map_err(|e| CodegenError::new(format!("{e}")))?
+                .build_gep(elem_llvm_ty, ptr_val, &[i_val], "dip.elem_ptr")?
         };
 
         if let Some(state) = reference_state {
@@ -1736,8 +1706,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let i_next = self
             .builder
-            .build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")?;
         let loop_end_bb = self.builder.get_insert_block().unwrap();
         i_phi.add_incoming(&[(&i_next, loop_end_bb)]);
 
@@ -1748,12 +1717,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 i_next,
                 count_val,
                 "dip.has_more",
-            )
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            )?;
 
         self.builder
-            .build_conditional_branch(has_more, loop_bb, merge_bb)
-            .map_err(|e| CodegenError::new(format!("{e}")))?;
+            .build_conditional_branch(has_more, loop_bb, merge_bb)?;
 
         self.builder.position_at_end(merge_bb);
         Ok(self.context.i64_type().const_zero().into())
@@ -1854,10 +1821,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.temp_counter += 1;
         let tmp = self.create_entry_alloca(function, &name, value.get_type())?;
         self.builder
-            .build_store(tmp, value)
-            .map_err(|e| {
-                CodegenError::with_span(format!("failed to spill format value: {e}"), *span)
-            })?;
+            .build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
         if let Some(scope) = self.variables.last_mut() {
             scope.insert(
@@ -1983,24 +1947,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })
                 .collect();
         self.builder
-            .build_switch(disc, default_bb, &switch_cases)
-            .map_err(|e| CodegenError::with_span(format!("format enum switch failed: {e}"), *span))?;
+            .build_switch(disc, default_bb, &switch_cases)?;
         for ((_, name), bb) in cases.iter().zip(case_bbs.iter()) {
             self.builder.position_at_end(*bb);
             self.emit_write_str_lit(writer_expr, name, span)?;
             self.builder
-                .build_unconditional_branch(end_bb)
-                .map_err(|e| {
-                    CodegenError::with_span(format!("format enum branch failed: {e}"), *span)
-                })?;
+                .build_unconditional_branch(end_bb)?;
         }
         self.builder.position_at_end(default_bb);
         self.emit_write_str_lit(writer_expr, "<unknown>", span)?;
         self.builder
-            .build_unconditional_branch(end_bb)
-            .map_err(|e| {
-                CodegenError::with_span(format!("format enum branch failed: {e}"), *span)
-            })?;
+            .build_unconditional_branch(end_bb)?;
         self.builder.position_at_end(end_bb);
         Ok(true)
     }
@@ -2123,13 +2080,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let writer_tmp =
                     self.create_entry_alloca(fn_ctx, "fprint.writer", writer_val.get_type())?;
                 self.builder
-                    .build_store(writer_tmp, writer_val)
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to spill fprint receiver: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_store(writer_tmp, writer_val)?;
                 let ast_ty = self.require_expr_type(w)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
@@ -2171,8 +2122,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })?;
                 let writer_tmp =
                     self.create_entry_alloca(fn_ctx, "sprint.writer", buf_writer_llvm_ty)?;
-                self.store_value(writer_tmp, buf_writer_llvm_ty.const_zero())
-                    .map_err(|e| CodegenError::with_span(e.to_string(), expr.span))?;
+                self.store_value(writer_tmp, buf_writer_llvm_ty.const_zero())?;
 
                 let zero_i64 = self.context.i64_type().const_int(0, false);
                 let neg_one_i32 = self.context.i32_type().const_int(u64::MAX, true);
@@ -2191,13 +2141,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?;
                 let scratch_addr = self
                     .builder
-                    .build_ptr_to_int(scratch_ptr, self.context.i64_type(), "sprint.scratch.addr")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint scratch addr failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_ptr_to_int(scratch_ptr, self.context.i64_type(), "sprint.scratch.addr")?;
                 let neg_128_i64 = self.context.i64_type().const_int((-128i64) as u64, true);
 
                 // Initialize BufWriter fields: data=scratch, len=0, cap=-128,
@@ -2205,59 +2149,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // descriptor), preventing flush from writing to a real fd.
                 let data_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint struct gep 0 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
                 self.builder
-                    .build_store(data_ptr, scratch_addr)
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("sprint store data failed: {e}"), expr.span)
-                    })?;
+                    .build_store(data_ptr, scratch_addr)?;
 
                 let len_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "sprint.len")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint struct gep 1 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
-                self.builder.build_store(len_ptr, zero_i64).map_err(|e| {
-                    CodegenError::with_span(format!("sprint store len failed: {e}"), expr.span)
-                })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "sprint.len")?;
+                self.builder.build_store(len_ptr, zero_i64)?;
 
                 let cap_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "sprint.cap")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint struct gep 2 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "sprint.cap")?;
                 self.builder
-                    .build_store(cap_ptr, neg_128_i64)
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("sprint store cap failed: {e}"), expr.span)
-                    })?;
+                    .build_store(cap_ptr, neg_128_i64)?;
 
                 let fd_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 3, "sprint.fd")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint struct gep 3 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
-                self.builder.build_store(fd_ptr, neg_one_i32).map_err(|e| {
-                    CodegenError::with_span(format!("sprint store fd failed: {e}"), expr.span)
-                })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 3, "sprint.fd")?;
+                self.builder.build_store(fd_ptr, neg_one_i32)?;
 
                 // mode = IOMODE_MEMORY (3) — marks this writer as an
                 // in-memory @format/@sprint buffer. The runtime keys its
@@ -2267,18 +2177,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // (0) and silently drop all output since fd is -1.
                 let mode_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 6, "sprint.mode")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("sprint struct gep 6 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 6, "sprint.mode")?;
                 self.builder
-                    .build_store(mode_ptr, self.context.i8_type().const_int(3, false))
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("sprint store mode failed: {e}"), expr.span)
-                    })?;
+                    .build_store(mode_ptr, self.context.i8_type().const_int(3, false))?;
 
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
@@ -2456,16 +2357,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })?;
             let data_ptr = self
                 .builder
-                .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("sprint struct gep 0 failed: {e}"), expr.span)
-                })?;
+                .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
             let data_val = self
                 .builder
-                .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("sprint load data failed: {e}"), expr.span)
-                })?;
+                .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
 
             if name == "format" {
                 let string_type = ast::Type {
@@ -2491,106 +2386,49 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         data_val.into_int_value(),
                         self.context.ptr_type(inkwell::AddressSpace::default()),
                         "format.data.ptr",
-                    )
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format int to ptr failed: {e}"), expr.span)
-                    })?;
+                    )?;
 
                 // len in BufWriter includes the NUL byte we just wrote; String len is len - 1
                 let len_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "format.len")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format struct gep 1 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "format.len")?;
                 let len_val = self
                     .builder
-                    .build_load(self.context.i64_type(), len_ptr, "format.len.val")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format load len failed: {e}"), expr.span)
-                    })?;
+                    .build_load(self.context.i64_type(), len_ptr, "format.len.val")?;
                 let one_i64 = self.context.i64_type().const_int(1, false);
                 let str_len_val = self
                     .builder
-                    .build_int_sub(len_val.into_int_value(), one_i64, "format.str.len")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format len sub 1 failed: {e}"), expr.span)
-                    })?;
+                    .build_int_sub(len_val.into_int_value(), one_i64, "format.str.len")?;
 
                 let cap_ptr = self
                     .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "format.cap")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format struct gep 2 failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "format.cap")?;
                 let cap_val = self
                     .builder
-                    .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format load cap failed: {e}"), expr.span)
-                    })?;
+                    .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
 
                 // Store into String fields: 0=data, 1=len, 2=capacity
                 let str_data_slot = self
                     .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 0, "str.data")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format str gep 0 failed: {e}"), expr.span)
-                    })?;
+                    .build_struct_gep(string_llvm_ty, string_tmp, 0, "str.data")?;
                 self.builder
-                    .build_store(str_data_slot, data_as_ptr)
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format store str data failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_store(str_data_slot, data_as_ptr)?;
 
                 let str_len_slot = self
                     .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 1, "str.len")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format str gep 1 failed: {e}"), expr.span)
-                    })?;
+                    .build_struct_gep(string_llvm_ty, string_tmp, 1, "str.len")?;
                 self.builder
-                    .build_store(str_len_slot, str_len_val)
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format store str len failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_store(str_len_slot, str_len_val)?;
 
                 let str_cap_slot = self
                     .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 2, "str.cap")
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("format str gep 2 failed: {e}"), expr.span)
-                    })?;
+                    .build_struct_gep(string_llvm_ty, string_tmp, 2, "str.cap")?;
                 self.builder
-                    .build_store(str_cap_slot, cap_val)
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format store str cap failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_store(str_cap_slot, cap_val)?;
 
                 let loaded_str = self
                     .builder
-                    .build_load(string_llvm_ty, string_tmp, "format.result")
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("format load result failed: {e}"),
-                            expr.span,
-                        )
-                    })?;
+                    .build_load(string_llvm_ty, string_tmp, "format.result")?;
 
                 return Ok(loaded_str);
             }
@@ -2601,10 +2439,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     data_val.into_int_value(),
                     self.context.ptr_type(inkwell::AddressSpace::default()),
                     "sprint.str",
-                )
-                .map_err(|e| {
-                    CodegenError::with_span(format!("sprint int to ptr failed: {e}"), expr.span)
-                })?;
+                )?;
 
             Ok(str_val.as_basic_value_enum())
         } else {

@@ -587,8 +587,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let value = if self.lvalue_is_volatile(expression) {
             self.emit_volatile_load(value_type, place.ptr, "indexed.owner.value")?
         } else {
-            self.load_value(value_type, place.ptr, "indexed.owner.value")
-                .map_err(|e| CodegenError::with_span(e.to_string(), expression.span))?
+            self.load_value(value_type, place.ptr, "indexed.owner.value")?
         };
         let Some(state) = place.state else {
             return Ok(Some(value));

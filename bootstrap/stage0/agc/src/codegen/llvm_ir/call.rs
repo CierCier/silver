@@ -7,7 +7,6 @@ use inkwell::values::{
 };
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
-use crate::codegen::SilverGenerator;
 use crate::codegen::abi::AbiSlot;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
@@ -93,8 +92,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             let function = self.insertion_function()?;
             let slot = self.create_entry_alloca(function, "discarded.owned", value.get_type())?;
-            self.store_value(slot, value)
-                .map_err(|e| CodegenError::new(format!("store discarded owned value: {e}")))?;
+            self.store_value(slot, value)?;
             self.emit_drop_glue_at_pointer(&ty, slot)?;
         }
         Ok(())
@@ -503,8 +501,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let noreturn_attr = self.context.create_enum_attribute(noreturn_kind, 0);
             call.add_attribute(AttributeLoc::Function, noreturn_attr);
             self.builder
-                .build_unreachable()
-                .map_err(|e| CodegenError::new(format!("failed to emit unreachable: {e}")))?;
+                .build_unreachable()?;
         }
         if let Some(value) = value {
             Ok(Some(value))
@@ -674,8 +671,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let ast::ExpressionKind::Identifier(ident) = expr.kind.as_ref() {
             if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag) {
                 self.builder
-                    .build_store(flag_ptr, self.context.bool_type().const_int(0, false))
-                    .map_err(|e| CodegenError::new(format!("failed to clear drop flag: {e}")))?;
+                    .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
             }
             self.clear_field_flags(&ident.name)?;
         } else if let Some((root_name, path)) = self.lvalue_root_and_path(expr) {
@@ -734,15 +730,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             arr_alloca,
                             &[i64_ty.const_zero(), idx_val],
                             "var.elem.ptr",
-                        )
-                        .map_err(|e| CodegenError::with_span(e.to_string(), arg.span))?
+                        )?
                 };
-                self.store_value(elem_ptr, arg_val).map_err(|e| {
-                    CodegenError::with_span(
-                        format!("failed to store variadic element: {e}"),
-                        arg.span,
-                    )
-                })?;
+                self.store_value(elem_ptr, arg_val)?;
                 if self.param_type_drops_on_exit(elem_ast_ty).unwrap_or(false) {
                     self.clear_drop_flag_of(arg)?;
                 }
@@ -750,8 +740,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let zero = i64_ty.const_zero();
             unsafe {
                 self.builder
-                    .build_gep(arr_llvm_ty, arr_alloca, &[zero, zero], "var.data.ptr")
-                    .map_err(|e| CodegenError::with_span(e.to_string(), span))?
+                    .build_gep(arr_llvm_ty, arr_alloca, &[zero, zero], "var.data.ptr")?
             }
         };
 
@@ -767,12 +756,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let s0 = slice_struct_ty.get_undef();
         let s1 = self
             .builder
-            .build_insert_value(s0, data_ptr, 0, "var.slice.ptr")
-            .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+            .build_insert_value(s0, data_ptr, 0, "var.slice.ptr")?;
         let s2 = self
             .builder
-            .build_insert_value(s1, len_val, 1, "var.slice.len")
-            .map_err(|e| CodegenError::with_span(e.to_string(), span))?;
+            .build_insert_value(s1, len_val, 1, "var.slice.len")?;
         Ok(s2.as_basic_value_enum())
     }
 
@@ -1059,7 +1046,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         value: &mut BasicValueEnum<'ctx>,
         ty: Option<&ast::Type>,
-        span: Span,
     ) -> CodegenResult<()> {
         let Some(ty) = ty.filter(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_))) else {
             return Ok(());
@@ -1069,10 +1055,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let array_ty = self.lower_basic_type(ty)?;
         *value = self
-            .load_value(array_ty, value.into_pointer_value(), "array.value")
-            .map_err(|e| {
-                CodegenError::with_span(format!("failed to load array: {e}"), span)
-            })?;
+            .load_value(array_ty, value.into_pointer_value(), "array.value")?;
         Ok(())
     }
 
@@ -1273,13 +1256,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     };
                     if let Some(expected_receiver_ty) = expected_receiver_llvm_ty {
                         self.load_value(expected_receiver_ty, receiver_ptr, "method.recv.load")
-                            .map(|value| value.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed to load pointer receiver: {e}"),
-                                    receiver.span,
-                                )
-                            })?
+                            .map(|value| value.as_basic_value_enum())?
                     } else {
                         value
                     }
@@ -1312,13 +1289,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 if let Some(expected_receiver_ty) = expected_receiver_llvm_ty {
                     self.load_value(expected_receiver_ty, receiver_ptr, "method.recv.load")
-                        .map(|value| value.as_basic_value_enum())
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to load pointer receiver: {e}"),
-                                receiver.span,
-                            )
-                        })?
+                        .map(|value| value.as_basic_value_enum())?
                 } else {
                     receiver_value
                 }
@@ -1336,7 +1307,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // The temporary owns an array receiver, whether moved
                     // from a place or returned by value, and drops its
                     // elements through its owner state, also for `*self`.
-                    self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
+                    self.load_moved_array(&mut value, receiver_ty.as_ref())?;
                     let owned_array = receiver_ty
                         .as_ref()
                         .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
@@ -1345,12 +1316,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         "method.recv.tmp",
                         value.get_type(),
                     )?;
-                    self.store_value(temp, value).map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to spill receiver for method call: {e}"),
-                            receiver.span,
-                        )
-                    })?;
+                    self.store_value(temp, value)?;
 
                     // If the spilled temporary owns heap memory (implements Drop),
                     // register a deferred cleanup so it doesn't leak.  Without this,
@@ -1370,10 +1336,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .build_store(
                                 flag_alloca,
                                 self.context.bool_type().const_int(1, false),
-                            )
-                            .map_err(|e| {
-                                CodegenError::new(format!("failed to init temp drop flag: {e}"))
-                            })?;
+                            )?;
                         if let Some(scope) = self.defers.last_mut() {
                             scope.push(DeferredEntry {
                                 action: DeferAction::DropCall(drop_fn_name, temp),
@@ -1410,7 +1373,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)))
                 {
                     let mut value = self.emit_expression_value(receiver)?;
-                    self.load_moved_array(&mut value, receiver_ty.as_ref(), receiver.span)?;
+                    self.load_moved_array(&mut value, receiver_ty.as_ref())?;
                     value
                 } else {
                     self.emit_value_with_target(
@@ -1518,12 +1481,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         })?;
                         let temp =
                             self.create_entry_alloca(function_ctx, "arg.ref.tmp", val.get_type())?;
-                        self.store_value(temp, val).map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to spill argument for reference param: {e}"),
-                                argument.span,
-                            )
-                        })?;
+                        self.store_value(temp, val)?;
                         temp.as_basic_value_enum()
                     }
                 } else {
@@ -1612,12 +1570,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         })?;
                         let temp =
                             self.create_entry_alloca(function_ctx, "arg.ref.tmp", val.get_type())?;
-                        self.store_value(temp, val).map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to spill argument for reference param: {e}"),
-                                argument.span,
-                            )
-                        })?;
+                        self.store_value(temp, val)?;
                         temp.as_basic_value_enum()
                     }
                 } else {
@@ -1697,8 +1650,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.clear_drop_flag_of(receiver)?;
             if let Some(flag) = receiver_temporary_flag {
                 self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))
-                    .map_err(|e| CodegenError::new(format!("failed to clear temp drop flag: {e}")))?;
+                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
             }
         }
 
@@ -1915,14 +1867,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 int
             } else if from > to {
                 self.builder
-                    .build_int_truncate(int, ty, "atomic.trunc")
-                    .map_err(|e| CodegenError::new(format!("atomic width truncate: {e}")))?
+                    .build_int_truncate(int, ty, "atomic.trunc")?
             } else {
                 self.builder
-                    .build_int_z_extend(int, ty, "atomic.zext")
-                    .map_err(|e| CodegenError::new(format!("atomic width extend: {e}")))?
+                    .build_int_z_extend(int, ty, "atomic.zext")?
             };
-            Ok(coerced)
+            Ok::<_, CodegenError>(coerced)
         };
         let elem_ty = || int_ty.expect("elemental atomic op carries a width");
 
@@ -1933,13 +1883,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let int_ty = int_ty.expect("load carries an element width");
                 let value = self
                     .builder
-                    .build_load(int_ty, addr, "atomic.load")
-                    .map_err(|e| CodegenError::new(format!("atomic load failed: {e}")))?;
+                    .build_load(int_ty, addr, "atomic.load")?;
                 value
                     .as_instruction_value()
                     .expect("load produces an instruction")
-                    .set_atomic_ordering(ordering)
-                    .map_err(|e| CodegenError::new(format!("atomic load ordering: {e}")))?;
+                    .set_atomic_ordering(ordering)?;
                 Ok(Some(Some(value)))
             }
             "store" => {
@@ -1950,10 +1898,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let val = coerce(values[1], elem_ty())?;
                 let ordering = order_of(&self.global_const_values, 2)?;
                 self.builder
-                    .build_store(addr, val)
-                    .map_err(|e| CodegenError::new(format!("atomic store failed: {e}")))?
-                    .set_atomic_ordering(ordering)
-                    .map_err(|e| CodegenError::new(format!("atomic store ordering: {e}")))?;
+                    .build_store(addr, val)?
+                    .set_atomic_ordering(ordering)?;
                 Ok(Some(None))
             }
             "exchange" | "fetch_add" | "fetch_sub" => {
@@ -1968,8 +1914,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let result = self
                     .builder
-                    .build_atomicrmw(rmw, addr, val, ordering)
-                    .map_err(|e| CodegenError::new(format!("atomicrmw failed: {e}")))?;
+                    .build_atomicrmw(rmw, addr, val, ordering)?;
                 Ok(Some(Some(result.as_basic_value_enum())))
             }
             "cmpxchg" => {
@@ -1980,13 +1925,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let failure = order_of(&self.global_const_values, 4)?;
                 let pair = self
                     .builder
-                    .build_cmpxchg(addr, expected, desired, success, failure)
-                    .map_err(|e| CodegenError::new(format!("cmpxchg failed: {e}")))?;
+                    .build_cmpxchg(addr, expected, desired, success, failure)?;
                 // cmpxchg yields `{T old, i1 success}` on this LLVM; the flag
                 // is a real extractvalue (operand access would return the address).
                 let flag = self
-                    .extract_field(pair, 1, "cmpxchg.ok")
-                    .map_err(|e| CodegenError::new(format!("cmpxchg flag: {e}")))?;
+                    .extract_field(pair, 1, "cmpxchg.ok")?;
                 Ok(Some(Some(flag)))
             }
             "fence" => {
@@ -2014,8 +1957,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // rejects ("instructions returning void cannot have a name")
                 // and crashes the backend. Emit it unnamed.
                 self.builder
-                    .build_fence(ordering, false, "")
-                    .map_err(|e| CodegenError::new(format!("fence failed: {e}")))?;
+                    .build_fence(ordering, false, "")?;
                 Ok(Some(None))
             }
             _ => unreachable!("atomic op table covers load/store/exchange/fetch/cmpxchg/fence"),
