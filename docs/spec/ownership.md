@@ -11,11 +11,21 @@ only of types that copy, as long as it does not implement `Drop`. Using such a
 value copies its bytes and leaves the original usable.
 
 **`own.move`** Every other value has to be moved. `move x` hands the value to a new
-owner and leaves the place `x` empty. Nothing else moves a value that a place
-holds: storing or passing a bare `x` is an error (`D20` in
-[Open questions](open-questions.md)). Whether `return x` and a by-value receiver
-need the word is `Q11`. A value that no place holds, such as the result of a call,
-needs no `move`.
+owner and leaves the place `x` empty. Storing or passing a bare `x` is an error
+(`D20` in [Open questions](open-questions.md)). A value that no place holds, such
+as the result of a call, needs no `move`.
+
+**`own.move-bare`** Two forms move without the word. `return x` does, because the
+function ends there. The receiver of a method that takes `self` by value does, as
+in `x.unwrap()`, and so does `for a in x`, which calls such a method.
+
+```silver error="use of moved value 'found'"
+import std.string;
+import std.optional;
+Optional<String> found = Some(String.from_str("text"));
+String text = found.unwrap();
+@println("{}", found.is_some());
+```
 
 ```silver error="use of moved value 'a'"
 import std.string;
