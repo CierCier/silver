@@ -124,7 +124,7 @@ flowchart TD
     Source[Source File .ag] --> Lex[Lexer: Tokenization & Spans]
     Lex --> Parse[Parser: Tokens to AST]
     Parse --> Import[Import Lowering: Inlines Files / Ingests .agm Metadata]
-    Import --> Semantic[Semantic Analyzer: Symbol Validation & Comptime Hooks]
+    Import --> Semantic[Semantic Analyzer: Symbol & Scope Validation]
     Semantic --> TypeCheck[Type Checker: Resolves Aliases, Overloads, and Computes Layouts]
     TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / InitPlan]
     Ownership --> Monomorph[Monomorphization: Resolves Generics to Fixpoint]
@@ -157,7 +157,7 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 #### 4. Semantic Analyzer (`semantic/analyzer.rs`)
 - Registers top-level functions, structs, enums, globals, aliases and traits, and tracks the local names each block binds.
 - Performs static checks (checking for duplicate symbols and validating declaration formats).
-- Runs `SemanticAnalyzerHook` steps, such as `ComptimeCastHook`, which folds constant casts (e.g. `comptime (i32) 3.9` into `3`).
+- Then `semantic/comptime_cast_hook.rs` folds constant casts (e.g. `comptime (i32) 3.9` into `3`).
 
 #### 5. Type Checker (`semantic/typeck.rs`)
 - Calculates struct memory layouts (System V / C structure alignment).
