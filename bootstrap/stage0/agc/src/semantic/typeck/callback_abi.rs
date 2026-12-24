@@ -132,7 +132,7 @@ impl TypeChecker {
         self.callback_abi.aliases = self.type_aliases.clone();
         self.callback_abi
             .aliases
-            .extend(Self::local_type_aliases(program));
+            .extend(super::aliases::declared_aliases(program, &[]));
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::ExternFunction(function) => {

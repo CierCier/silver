@@ -315,6 +315,91 @@ visitor!(
     walk_type_mut, iter_mut, as_mut, mut
 );
 
+fn walk_trait_ref(v: &mut (impl VisitMut + ?Sized), trait_ref: &mut TraitRef) {
+    trait_ref.generics.iter_mut().flatten().for_each(|ty| v.ty(ty));
+    trait_ref.assoc_bindings.iter_mut().for_each(|(_, ty)| v.ty(ty));
+}
+
+fn walk_bounds(v: &mut (impl VisitMut + ?Sized), bounds: &mut [TraitBound]) {
+    bounds.iter_mut().for_each(|bound| walk_trait_ref(v, &mut bound.trait_ref));
+}
+
+fn walk_predicate(v: &mut (impl VisitMut + ?Sized), predicate: &mut WherePredicate) {
+    if let WherePredicate::Type { bounded_type, bounds } = predicate {
+        v.ty(bounded_type);
+        walk_bounds(v, bounds);
+    }
+}
+
+/// The types in generic parameters: bounds, defaults, const types and the
+/// where clause.
+pub fn walk_generics(v: &mut (impl VisitMut + ?Sized), generics: Option<&mut Generics>) {
+    let Some(generics) = generics else { return };
+    for param in &mut generics.params {
+        match param {
+            GenericParam::Type(param) => {
+                walk_bounds(v, &mut param.bounds);
+                param.default.iter_mut().for_each(|ty| v.ty(ty));
+            }
+            GenericParam::Const { ty, .. } => v.ty(ty),
+            GenericParam::Lifetime(_) => {}
+        }
+    }
+    for clause in &mut generics.where_clause {
+        clause.predicates.iter_mut().for_each(|predicate| walk_predicate(v, predicate));
+    }
+}
+
+/// The types of an item's declaration that `walk_item` leaves out: generics,
+/// trait references, associated types and extern declarations. Only a pass
+/// that renames types needs them.
+pub fn walk_declared_types(v: &mut (impl VisitMut + ?Sized), item: &mut Item) {
+    match &mut item.kind {
+        ItemKind::Struct(item) => walk_generics(v, item.generics.as_mut()),
+        ItemKind::Enum(item) => walk_generics(v, item.generics.as_mut()),
+        ItemKind::Function(f) => walk_generics(v, f.generics.as_mut()),
+        ItemKind::Impl(item) => {
+            walk_generics(v, item.generics.as_mut());
+            item.trait_ref.iter_mut().for_each(|trait_ref| walk_trait_ref(v, trait_ref));
+            for member in &mut item.items {
+                match member {
+                    ImplItemKind::Function(f) => {
+                        walk_generics(v, f.generics.as_mut());
+                        f.body_bounds.iter_mut().for_each(|predicate| walk_predicate(v, predicate));
+                    }
+                    ImplItemKind::AssociatedType(associated) => v.ty(&mut associated.type_def),
+                    ImplItemKind::Cast(_) => {}
+                }
+            }
+        }
+        ItemKind::Trait(item) => {
+            walk_generics(v, item.generics.as_mut());
+            item.super_traits.iter_mut().for_each(|bound| walk_trait_ref(v, &mut bound.trait_ref));
+            for member in &mut item.items {
+                match member {
+                    TraitItemKind::Function(f) => walk_generics(v, f.generics.as_mut()),
+                    TraitItemKind::AssociatedType(associated) => associated.default.iter_mut().for_each(|ty| v.ty(ty)),
+                    TraitItemKind::AssociatedFunctionValue(value) => {
+                        value.fn_type.parameters.iter_mut().for_each(|ty| v.ty(ty));
+                        v.ty(&mut value.fn_type.return_type);
+                    }
+                }
+            }
+        }
+        ItemKind::ExternFunction(f) => {
+            walk_function_mut(v, &mut f.signature.parameters, f.signature.return_type.as_mut(), None)
+        }
+        ItemKind::ExternBlock(block) => {
+            for f in &mut block.functions {
+                walk_function_mut(v, &mut f.signature.parameters, f.signature.return_type.as_mut(), None);
+            }
+            block.variables.iter_mut().for_each(|variable| v.ty(&mut variable.var_type));
+        }
+        ItemKind::ExternVariable(variable) => v.ty(&mut variable.var_type),
+        _ => {}
+    }
+}
+
 struct LeavesFirst<F>(F);
 
 impl<F: FnMut(&mut Expression)> VisitMut for LeavesFirst<F> {
