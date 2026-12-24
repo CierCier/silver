@@ -321,8 +321,6 @@ impl TraitRegistry {
                     "trait '{}' expects {} type parameters, found {}",
                     trait_name, expected_params, provided_params
                 );
-                // Reported twice, as it always has been.
-                report(&mut errors, trait_ref.span, message.clone());
                 report(&mut errors, trait_ref.span, message);
             } else if let Some(generics) = &trait_ref.generics {
                 for (name, ty) in trait_def.type_params.iter().zip(generics.iter()) {
@@ -916,6 +914,13 @@ mod tests {
         let tokens = lexer::lex(source).expect("probe should lex");
         let program = parse_tokens(tokens).expect("probe should parse");
         super::validate_traits(&program).into_iter().map(|error| error.message).collect()
+    }
+
+    #[test]
+    fn a_wrong_number_of_trait_arguments_is_reported_once() {
+        let errors = trait_errors("trait Conv<T> { T conv(&self); }\nstruct S {}\nimpl Conv for S { i64 conv(&self) { return 1; } }\n");
+        let count = errors.iter().filter(|e| *e == "trait 'Conv' expects 1 type parameters, found 0").count();
+        assert_eq!(count, 1, "{errors:?}");
     }
 
     /// Aliases that name each other are reported, and checking an impl
