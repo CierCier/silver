@@ -292,6 +292,19 @@ fn a_lock_block_keeps_the_place_it_locks_borrowed() {
     check(&program("i64 v = owner.inner.value;"), &[]);
     check(&program("owner.drop();"), &[(6, "'owner'")]);
     check(&program("Owner moved = move owner;"), &[(6, "cannot move out of 'owner'")]);
+    // Through a view, and for an owner without a destructor.
+    let program = |lock: &str| {
+        format!(
+            "struct Mutex {{ i64 value; }} struct Owner {{ Mutex inner; }}\n\
+             impl Mutex {{ i64 lock(&self) {{ return self.value; }} }} void take(Owner owner) {{}}\n\
+             &Mutex get(&Owner owner) {{ return &owner.inner; }}\n\
+             i64 main() {{ Owner owner; owner.inner.value = 1;\n\
+             {lock} take(move owner); return 0; }}"
+        )
+    };
+    for lock in ["let __lock_0__n_guard = get(&owner).lock();", "&Mutex view = &owner.inner; let __lock_0__n_guard = view.lock();"] {
+        check(&program(lock), &[(5, "cannot move out of 'owner'")]);
+    }
 }
 
 #[test]
@@ -302,5 +315,20 @@ fn a_task_keeps_its_arguments_borrowed_until_it_is_waited_for() {
          wait launch bump(&mut x); return wait t; }\n\
          i64 good() { i64 x = 1; wait launch bump(&mut x); return x; }",
         &[(3, "cannot borrow 'x' as mutable")],
+    );
+    // An element write changes what the task reads.
+    check(
+        "i64 read(&i64[2] pair) { return pair[1]; }\n\
+         i64 bad() { i64 pair[2] = { 1, 2 }; Task<i64> t = launch read(&pair);\n\
+         pair[0] = 2; return wait t; }",
+        &[(3, "cannot assign to 'pair'")],
+    );
+    // Waiting for the task after the move is not a second error.
+    check(
+        "trait Drop { void drop(&mut self); } struct Data { i64 n; } impl Drop for Data { void drop(&mut self) {} }\n\
+         void consume(Data data) {} i64 first(&Data data) { return data.n; }\n\
+         i64 bad() { Data data = { .n = 1 }; Task<i64> t = launch first(&data);\n\
+         consume(data); return wait t; }",
+        &[(4, "cannot move out of 'data'")],
     );
 }

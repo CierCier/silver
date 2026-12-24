@@ -155,6 +155,8 @@ enum Access {
     /// Takes a mutable borrow of it.
     Borrow,
     Assign,
+    /// Writes an element of it, which frees none of its storage.
+    AssignElement,
     Move,
     Drop,
 }
@@ -167,7 +169,7 @@ impl Access {
             (Access::Share, _) => msg::cannot_borrow_as_shared_while_mutable(name),
             (Access::Borrow, _) if loan.is_mutable => msg::cannot_borrow_as_mutable_more_than_once(name),
             (Access::Borrow, _) => msg::cannot_borrow_as_mutable_while_shared(name),
-            (Access::Assign, _) => msg::cannot_assign_to_borrowed(name),
+            (Access::Assign | Access::AssignElement, _) => msg::cannot_assign_to_borrowed(name),
             (Access::Move, _) => msg::cannot_move_out_of_borrowed(name),
             (Access::Drop, Some(Pin::Lock)) => msg::cannot_drop_locked_owner(name),
             (Access::Drop, _) => msg::cannot_drop_task_borrowed(name),
@@ -703,7 +705,11 @@ impl<'a> Walker<'a> {
                     message.push_str(&msg::thread_share_help(&self.path(root.slot)));
                 }
                 self.report_loan(span, message, loan, note.to_string());
-            } else if !matches!(access, Access::Move | Access::Drop) {
+                if matches!(access, Access::Drop | Access::Move) {
+                    // Reported here: the holder's later use is the same mistake.
+                    state.edges.remove(&(holder, root));
+                }
+            } else if !matches!(access, Access::Move | Access::Drop | Access::AssignElement) {
                 let known = self.conflicts.iter().position(|conflict| conflict.span == span && conflict.loan == loan);
                 let conflict = known.unwrap_or_else(|| {
                     self.conflicts.push(Conflict { span, message, loan });
@@ -1165,6 +1171,13 @@ impl<'a> Walker<'a> {
             E::Move(inner) => {
                 self.eval(state, inner, out);
                 self.end_storage(state, inner, Access::Move);
+                let ty = self.ty(inner);
+                if owns_storage(&ty) && !self.index.is_owned(&ty) {
+                    // Its storage stays readable, but a lock or a task may
+                    // still use it: a `Mutex<i64>` moved while held guards
+                    // nothing.
+                    self.access(state, inner, inner.span, Access::Move);
+                }
             }
             E::Reference { expression, is_mutable } => {
                 self.borrow(state, expr, expression, *is_mutable, false, out);
@@ -2063,6 +2076,8 @@ impl<'a> Walker<'a> {
             self.pins.insert(slot, Pin::Lock);
             let mut locked = Roots::new();
             self.view_of_place(state, place, true, false, &mut locked);
+            // `lock view as n` locks what `view` points at.
+            self.value_roots(state, place, &mut locked);
             state.add(slot, &locked);
         }
         if by_field {
@@ -2155,6 +2170,11 @@ impl<'a> Walker<'a> {
             self.report(target.span, message);
         }
         self.access(state, target, target.span, Access::Assign);
+        if let Some(object) = indexed(target)
+            && owns_storage(self.ty(object).strip_refs())
+        {
+            self.access(state, object, target.span, Access::AssignElement);
+        }
         if let Some(holder) = holder {
             self.forget_tree(state, holder);
             // The assignment drops an owner's old value, so its views end
@@ -2177,6 +2197,15 @@ impl<'a> Walker<'a> {
         } else if self.index.carries(&ty) {
             self.store(state, &place, place.external, &roots, &ty, target.span);
         }
+    }
+}
+
+/// What the first index of place `expr` reads: `a.items` in `a.items[0].n`.
+fn indexed(expr: &ast::Expression) -> Option<&ast::Expression> {
+    match expr.kind.as_ref() {
+        ast::ExpressionKind::Index { object, .. } => Some(indexed(object).unwrap_or(object)),
+        ast::ExpressionKind::FieldAccess { object, .. } => indexed(object),
+        _ => None,
     }
 }
 
