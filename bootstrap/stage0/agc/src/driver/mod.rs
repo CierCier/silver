@@ -198,26 +198,25 @@ fn root_cache_key(
     graph: &DependencyGraph,
     unit: &frontend::Frontend,
     input: &Path,
-    stem: &str,
 ) -> Option<CacheKey> {
     let roots: Vec<PathBuf> = plan.inputs.iter().map(|input| canonical(input)).collect();
     let in_graph: Vec<PathBuf> = graph.source_paths.values().map(|path| canonical(path)).collect();
     let mut dependencies: Vec<(String, String)> = Vec::new();
     for (name, path) in &graph.source_paths {
         if !roots.contains(&canonical(path)) {
-            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, name));
+            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, &[]));
             dependencies.extend(key.map(|key| (name.clone(), key.hash_hex)));
         }
     }
     for path in unit.source_files.iter().map(|path| canonical(path)).filter(|path| !in_graph.contains(path)) {
         let name = format!("source:{}", path.display());
-        let key = loader.compute_cache_key(&path, &name);
+        let key = loader.compute_cache_key(&path, &[]);
         dependencies.extend(key.map(|key| (name, key.hash_hex)));
     }
     dependencies.extend(
         unit.imported_modules.iter().map(|module| (module.module_path.clone(), module_artifact_content_hash(module))),
     );
-    loader.compute_cache_key_with_deps(input, stem, &dependencies)
+    loader.compute_cache_key(input, &dependencies)
 }
 
 /// An executable's root unit may be split into several objects.
@@ -796,7 +795,7 @@ fn compile_input(
             };
             let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
             let store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache);
-            let key = store.and_then(|_| root_cache_key(plan, loader, graph, &unit, input, stem));
+            let key = store.and_then(|_| root_cache_key(plan, loader, graph, &unit, input));
             let cached = store.zip(key.as_ref()).and_then(|(store, key)| {
                 write_root_objects(&object, &cached_root_objects(store, key, is_exe)?)
             });

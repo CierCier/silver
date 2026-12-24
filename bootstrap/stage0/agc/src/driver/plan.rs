@@ -186,7 +186,7 @@ impl CompilePlan {
         (cli.progress, cli.no_progress, cli.verbose, cli.dry_run, cli.profile) = (false, false, false, false, false);
         (cli.show_graph, cli.no_cache, cli.clean, cli.cache_info) = (false, false, false, false);
         let mut key = CacheKeyBuilder::new("build-manifest");
-        key.add_compiler_version(compiler_identity()?);
+        key.add_field("compiler_version", compiler_identity()?);
         // Import resolution searches the working directory and the search
         // dirs, which also reflect SILVER_SYSROOT, XDG_DATA_HOME and HOME.
         key.add_str(&format!("{plan:?} {:?} {:?}", loader.cwd, loader.search_dirs));

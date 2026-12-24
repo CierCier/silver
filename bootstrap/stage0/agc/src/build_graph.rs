@@ -300,7 +300,7 @@ impl DependencyGraph {
             .map(|dependency| {
                 let key = module_keys.get(dependency).cloned().or_else(|| {
                     let path = self.source_paths.get(dependency)?;
-                    loader.compute_cache_key(path, dependency)
+                    loader.compute_cache_key(path, &[])
                 });
                 let key = key.ok_or_else(|| msg::cache_dependency_key_failed(dependency, &node.module_path))?;
                 Ok((dependency.to_string(), key.hash_hex))
@@ -769,7 +769,7 @@ pub fn build_dependencies(
             for node in layer {
                 let key = graph.cache_dependency_hashes(loader, node, &module_keys).and_then(|hashes| {
                     loader
-                        .compute_cache_key_with_deps(&node.source_path, &node.module_path, &hashes)
+                        .compute_cache_key(&node.source_path, &hashes)
                         .ok_or_else(|| format!("failed to compute cache key for {}", node.source_path.display()))
                 });
                 let key = match key {

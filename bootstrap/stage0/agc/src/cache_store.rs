@@ -128,14 +128,7 @@ impl Sha256 {
                 .wrapping_add(s1);
         }
 
-        let mut a = self.state[0];
-        let mut b = self.state[1];
-        let mut c = self.state[2];
-        let mut d = self.state[3];
-        let mut e = self.state[4];
-        let mut f = self.state[5];
-        let mut g = self.state[6];
-        let mut h = self.state[7];
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = self.state;
 
         for i in 0..64 {
             let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
@@ -159,23 +152,14 @@ impl Sha256 {
             a = temp1.wrapping_add(temp2);
         }
 
-        self.state[0] = self.state[0].wrapping_add(a);
-        self.state[1] = self.state[1].wrapping_add(b);
-        self.state[2] = self.state[2].wrapping_add(c);
-        self.state[3] = self.state[3].wrapping_add(d);
-        self.state[4] = self.state[4].wrapping_add(e);
-        self.state[5] = self.state[5].wrapping_add(f);
-        self.state[6] = self.state[6].wrapping_add(g);
-        self.state[7] = self.state[7].wrapping_add(h);
+        for (word, value) in self.state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *word = word.wrapping_add(value);
+        }
     }
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
-    let mut s = String::with_capacity(bytes.len() * 2);
-    for b in bytes {
-        s.push_str(&format!("{b:02x}"));
-    }
-    s
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 // ===========================================================================
@@ -276,28 +260,13 @@ impl CacheKeyBuilder {
         Ok(self)
     }
 
-    pub fn add_compiler_version(&mut self, version: &str) -> &mut Self {
-        self.add_str("compiler_version");
-        self.add_str(version);
-        self
-    }
-
-    pub fn add_target(&mut self, target: &str) -> &mut Self {
-        self.add_str("target");
-        self.add_str(target);
-        self
-    }
-
-    pub fn add_opt_level(&mut self, opt: Option<&str>) -> &mut Self {
-        self.add_str("opt_level");
-        self.add_str(opt.unwrap_or("0"));
-        self
-    }
-
     pub fn add_bool(&mut self, name: &str, value: bool) -> &mut Self {
-        self.add_str(name);
-        self.add_str(if value { "1" } else { "0" });
-        self
+        self.add_field(name, if value { "1" } else { "0" })
+    }
+
+    /// A named input, such as `target` or `opt_level`.
+    pub fn add_field(&mut self, name: &str, value: &str) -> &mut Self {
+        self.add_str(name).add_str(value)
     }
 
     pub fn add_flags(&mut self, flags: &[String]) -> &mut Self {
@@ -308,20 +277,13 @@ impl CacheKeyBuilder {
         self
     }
 
-    pub fn add_dependency_hash(&mut self, dep_name: &str, dep_hash: &str) -> &mut Self {
-        self.add_str("dep");
-        self.add_str(dep_name);
-        self.add_str(dep_hash);
-        self
-    }
-
     pub fn add_dependencies(&mut self, deps: &[(String, String)]) -> &mut Self {
         self.add_str("dependencies");
         self.hasher.update(&(deps.len() as u64).to_be_bytes());
         let mut sorted = deps.to_vec();
-        sorted.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+        sorted.sort();
         for (name, hash) in sorted {
-            self.add_dependency_hash(&name, &hash);
+            self.add_str("dep").add_str(&name).add_str(&hash);
         }
         self
     }
@@ -335,31 +297,23 @@ impl CacheKeyBuilder {
 
 static STAGING_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
+fn read_array_at<const N: usize>(bytes: &[u8], offset: usize) -> Option<[u8; N]> {
+    bytes.get(offset..offset.checked_add(N)?)?.try_into().ok()
+}
+
 fn read_u16_at(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u16> {
-    let raw = bytes.get(offset..offset.checked_add(2)?)?;
-    Some(if little_endian {
-        u16::from_le_bytes(raw.try_into().ok()?)
-    } else {
-        u16::from_be_bytes(raw.try_into().ok()?)
-    })
+    let from = if little_endian { u16::from_le_bytes } else { u16::from_be_bytes };
+    read_array_at(bytes, offset).map(from)
 }
 
 fn read_u32_at(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u32> {
-    let raw = bytes.get(offset..offset.checked_add(4)?)?;
-    Some(if little_endian {
-        u32::from_le_bytes(raw.try_into().ok()?)
-    } else {
-        u32::from_be_bytes(raw.try_into().ok()?)
-    })
+    let from = if little_endian { u32::from_le_bytes } else { u32::from_be_bytes };
+    read_array_at(bytes, offset).map(from)
 }
 
 fn read_u64_at(bytes: &[u8], offset: usize, little_endian: bool) -> Option<u64> {
-    let raw = bytes.get(offset..offset.checked_add(8)?)?;
-    Some(if little_endian {
-        u64::from_le_bytes(raw.try_into().ok()?)
-    } else {
-        u64::from_be_bytes(raw.try_into().ok()?)
-    })
+    let from = if little_endian { u64::from_le_bytes } else { u64::from_be_bytes };
+    read_array_at(bytes, offset).map(from)
 }
 
 fn range_fits(bytes: &[u8], offset: usize, len: usize) -> bool {
@@ -391,12 +345,16 @@ fn elf_object_is_well_formed(bytes: &[u8]) -> bool {
         return false;
     }
 
-    let section_offset = match address_len {
-        4 => read_u32_at(bytes, 32, little_endian).map(|value| value as usize),
-        8 => read_u64_at(bytes, 40, little_endian).and_then(|value| usize::try_from(value).ok()),
-        _ => return false,
-    }
-    .unwrap_or(usize::MAX);
+    // An offset or size field, four or eight bytes wide with the file class.
+    let word = |bytes: &[u8], narrow: usize, wide: usize| {
+        if address_len == 4 {
+            read_u32_at(bytes, narrow, little_endian).map(|value| value as usize)
+        } else {
+            read_u64_at(bytes, wide, little_endian).and_then(|value| usize::try_from(value).ok())
+        }
+        .unwrap_or(usize::MAX)
+    };
+    let section_offset = word(bytes, 32, 40);
     let section_entry_len =
         read_u16_at(bytes, section_entry_offset, little_endian).unwrap_or(0) as usize;
     let section_count =
@@ -420,21 +378,7 @@ fn elf_object_is_well_formed(bytes: &[u8]) -> bool {
             return false;
         };
         let section_type = read_u32_at(section, 4, little_endian).unwrap_or(u32::MAX);
-        let (data_offset, data_len) = if address_len == 4 {
-            (
-                read_u32_at(section, 16, little_endian).unwrap_or(u32::MAX) as usize,
-                read_u32_at(section, 20, little_endian).unwrap_or(u32::MAX) as usize,
-            )
-        } else {
-            (
-                read_u64_at(section, 24, little_endian)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(usize::MAX),
-                read_u64_at(section, 32, little_endian)
-                    .and_then(|value| usize::try_from(value).ok())
-                    .unwrap_or(usize::MAX),
-            )
-        };
+        let (data_offset, data_len) = (word(section, 16, 24), word(section, 20, 32));
         if section_type != 8 && !range_fits(bytes, data_offset, data_len) {
             return false;
         }
@@ -829,13 +773,43 @@ impl CacheStore {
         self.obj_dir().join(format!("{}.o", key.hash_hex))
     }
 
+    /// Takes the shared store lock, creates the directories, then takes the key's lock.
+    fn lock_for_write(&self, key: &CacheKey) -> io::Result<[fs::File; 2]> {
+        let store_lock = self.lock_store(false)?;
+        self.ensure_dirs()?;
+        Ok([store_lock, self.lock_key(key)?])
+    }
+
+    fn lock_for_read(&self, key: &CacheKey) -> Option<[fs::File; 2]> {
+        Some([self.lock_store(false).ok()?, self.lock_key(key).ok()?])
+    }
+
+    /// Stages `bytes` and renames them over `destination`, unless it already
+    /// holds a valid artifact.
+    fn put_file(
+        &self,
+        key: &CacheKey,
+        kind: &str,
+        destination: PathBuf,
+        bytes: &[u8],
+        validate: fn(&[u8]) -> bool,
+    ) -> io::Result<PathBuf> {
+        let _locks = self.lock_for_write(key)?;
+        if Self::artifact_is_valid(&destination, validate) {
+            return Ok(destination);
+        }
+        let mut staged = StagedFile::create(self.staging_path(key, kind), bytes)?;
+        Self::remove_file_if_exists(&destination)?;
+        staged.publish(&destination)?;
+        Ok(destination)
+    }
+
     /// Query the cache for a compiled module and its corresponding object file.
     ///
     /// Missing, incomplete, unreadable, or malformed entries are discarded so
     /// the caller recompiles the module from source.
     pub fn get(&self, key: &CacheKey) -> Option<CachedModule> {
-        let _store_lock = self.lock_store(false).ok()?;
-        let _key_lock = self.lock_key(key).ok()?;
+        let _locks = self.lock_for_read(key)?;
         let agm_path = self.agm_path(key);
         let obj_path = self.obj_path(key);
         let valid = Self::artifact_is_valid(&agm_path, agm_bytes_are_well_formed)
@@ -870,48 +844,39 @@ impl CacheStore {
             return Err(invalid_artifact_error("object"));
         }
 
-        let _store_lock = self.lock_store(false)?;
-        self.ensure_dirs()?;
-        let _key_lock = self.lock_key(key)?;
-        let final_agm = self.agm_path(key);
-        let final_obj = self.obj_path(key);
+        let _locks = self.lock_for_write(key)?;
+        let cached = CachedModule {
+            key: key.clone(),
+            agm_path: self.agm_path(key),
+            obj_path: self.obj_path(key),
+        };
 
-        if Self::artifact_is_valid(&final_agm, agm_bytes_are_well_formed)
-            && Self::artifact_is_valid(&final_obj, object_bytes_are_well_formed)
+        if Self::artifact_is_valid(&cached.agm_path, agm_bytes_are_well_formed)
+            && Self::artifact_is_valid(&cached.obj_path, object_bytes_are_well_formed)
         {
-            return Ok(CachedModule {
-                key: key.clone(),
-                agm_path: final_agm,
-                obj_path: final_obj,
-            });
+            return Ok(cached);
         }
 
         let mut staged_agm = StagedFile::create(self.staging_path(key, "agm"), agm_bytes)?;
         let mut staged_obj = StagedFile::create(self.staging_path(key, "o"), obj_bytes)?;
 
-        Self::remove_file_if_exists(&final_agm)?;
-        Self::remove_file_if_exists(&final_obj)?;
+        Self::remove_file_if_exists(&cached.agm_path)?;
+        Self::remove_file_if_exists(&cached.obj_path)?;
 
-        if let Err(error) = staged_obj.publish(&final_obj) {
-            Self::discard_pair(&final_agm, &final_obj);
+        if let Err(error) = staged_obj
+            .publish(&cached.obj_path)
+            .and_then(|()| staged_agm.publish(&cached.agm_path))
+        {
+            Self::discard_pair(&cached.agm_path, &cached.obj_path);
             return Err(error);
         }
-        if let Err(error) = staged_agm.publish(&final_agm) {
-            Self::discard_pair(&final_agm, &final_obj);
-            return Err(error);
-        }
 
-        Ok(CachedModule {
-            key: key.clone(),
-            agm_path: final_agm,
-            obj_path: final_obj,
-        })
+        Ok(cached)
     }
 
     /// Checks for a cached standalone object artifact.
     pub fn get_obj(&self, key: &CacheKey) -> Option<PathBuf> {
-        let _store_lock = self.lock_store(false).ok()?;
-        let _key_lock = self.lock_key(key).ok()?;
+        let _locks = self.lock_for_read(key)?;
         let path = self.obj_path(key);
         if Self::artifact_is_valid(&path, object_bytes_are_well_formed) {
             Some(path)
@@ -926,20 +891,7 @@ impl CacheStore {
         if !object_bytes_are_well_formed(obj_bytes) {
             return Err(invalid_artifact_error("object"));
         }
-
-        let _store_lock = self.lock_store(false)?;
-        self.ensure_dirs()?;
-        let _key_lock = self.lock_key(key)?;
-        let final_obj = self.obj_path(key);
-
-        if Self::artifact_is_valid(&final_obj, object_bytes_are_well_formed) {
-            return Ok(final_obj);
-        }
-
-        let mut staged_obj = StagedFile::create(self.staging_path(key, "o"), obj_bytes)?;
-        Self::remove_file_if_exists(&final_obj)?;
-        staged_obj.publish(&final_obj)?;
-        Ok(final_obj)
+        self.put_file(key, "o", self.obj_path(key), obj_bytes, object_bytes_are_well_formed)
     }
 
     fn manifest_path(&self, key: &CacheKey) -> PathBuf {
@@ -948,16 +900,13 @@ impl CacheStore {
 
     /// Reads a build manifest. The caller decodes and verifies it.
     pub fn get_manifest(&self, key: &CacheKey) -> Option<Vec<u8>> {
-        let _store_lock = self.lock_store(false).ok()?;
-        let _key_lock = self.lock_key(key).ok()?;
+        let _locks = self.lock_for_read(key)?;
         fs::read(self.manifest_path(key)).ok()
     }
 
     /// Atomically replaces a build manifest.
     pub fn put_manifest(&self, key: &CacheKey, bytes: &[u8]) -> io::Result<()> {
-        let _store_lock = self.lock_store(false)?;
-        self.ensure_dirs()?;
-        let _key_lock = self.lock_key(key)?;
+        let _locks = self.lock_for_write(key)?;
         let mut staged = StagedFile::create(self.staging_path(key, "manifest"), bytes)?;
         staged.publish(&self.manifest_path(key))
     }
@@ -968,8 +917,7 @@ impl CacheStore {
 
     /// Reads a cached object set (see [`Self::put_objs`]), in link order.
     pub fn get_objs(&self, key: &CacheKey) -> Option<Vec<Vec<u8>>> {
-        let _store_lock = self.lock_store(false).ok()?;
-        let _key_lock = self.lock_key(key).ok()?;
+        let _locks = self.lock_for_read(key)?;
         let path = self.objs_path(key);
         let objects = fs::read(&path).ok().and_then(|bytes| {
             decode_object_set(&bytes).map(|set| set.into_iter().map(<[u8]>::to_vec).collect())
@@ -987,20 +935,7 @@ impl CacheStore {
         if !object_set_is_well_formed(&bytes) {
             return Err(invalid_artifact_error("object set"));
         }
-
-        let _store_lock = self.lock_store(false)?;
-        self.ensure_dirs()?;
-        let _key_lock = self.lock_key(key)?;
-        let final_objs = self.objs_path(key);
-
-        if Self::artifact_is_valid(&final_objs, object_set_is_well_formed) {
-            return Ok(final_objs);
-        }
-
-        let mut staged = StagedFile::create(self.staging_path(key, "objs"), &bytes)?;
-        Self::remove_file_if_exists(&final_objs)?;
-        staged.publish(&final_objs)?;
-        Ok(final_objs)
+        self.put_file(key, "objs", self.objs_path(key), &bytes, object_set_is_well_formed)
     }
 
     /// Compute summary statistics of the cache store.
@@ -1012,44 +947,18 @@ impl CacheStore {
         };
 
         let now = std::time::SystemTime::now();
-        let mut min_mtime: Option<std::time::SystemTime> = None;
-        let mut max_mtime: Option<std::time::SystemTime> = None;
-
-        if let Ok(entries) = fs::read_dir(self.agm_dir()) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        stats.agm_count += 1;
-                        stats.agm_bytes += meta.len();
-                        if let Ok(modified) = meta.modified() {
-                            min_mtime = Some(min_mtime.map_or(modified, |m| m.min(modified)));
-                            max_mtime = Some(max_mtime.map_or(modified, |m| m.max(modified)));
-                        }
-                    }
-                }
-            }
-        }
-
-        if let Ok(entries) = fs::read_dir(self.obj_dir()) {
-            for entry in entries.flatten() {
-                if let Ok(meta) = entry.metadata() {
-                    if meta.is_file() {
-                        stats.obj_count += 1;
-                        stats.obj_bytes += meta.len();
-                        if let Ok(modified) = meta.modified() {
-                            min_mtime = Some(min_mtime.map_or(modified, |m| m.min(modified)));
-                            max_mtime = Some(max_mtime.map_or(modified, |m| m.max(modified)));
-                        }
-                    }
-                }
-            }
-        }
-
+        let agm = files_in(&self.agm_dir());
+        let obj = files_in(&self.obj_dir());
+        let size = |files: &[(PathBuf, fs::Metadata)]| files.iter().map(|(_, meta)| meta.len()).sum::<u64>();
+        (stats.agm_count, stats.agm_bytes) = (agm.len(), size(&agm));
+        (stats.obj_count, stats.obj_bytes) = (obj.len(), size(&obj));
         stats.total_bytes = stats.agm_bytes + stats.obj_bytes;
         stats.total_files = stats.agm_count + stats.obj_count;
 
-        stats.oldest_entry_age_secs = min_mtime.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
-        stats.newest_entry_age_secs = max_mtime.and_then(|m| now.duration_since(m).ok()).map(|d| d.as_secs());
+        let modified = || agm.iter().chain(&obj).filter_map(|(_, meta)| meta.modified().ok());
+        let age = |time: std::time::SystemTime| now.duration_since(time).ok().map(|age| age.as_secs());
+        stats.oldest_entry_age_secs = modified().min().and_then(age);
+        stats.newest_entry_age_secs = modified().max().and_then(age);
 
         Ok(stats)
     }
@@ -1059,23 +968,15 @@ impl CacheStore {
     /// Returns the number of files deleted and total bytes freed.
     pub fn prune_to_max_size(&self, max_bytes: u64) -> io::Result<(usize, u64)> {
         let _store_lock = self.lock_store(true)?;
-        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
-        let mut total_bytes: u64 = 0;
-
-        for dir in &[self.agm_dir(), self.obj_dir(), self.manifest_dir()] {
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        if meta.is_file() {
-                            let len = meta.len();
-                            total_bytes += len;
-                            let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
-                            files.push((entry.path(), len, mtime));
-                        }
-                    }
-                }
-            }
-        }
+        let mut files: Vec<(PathBuf, u64, std::time::SystemTime)> = [self.agm_dir(), self.obj_dir(), self.manifest_dir()]
+            .iter()
+            .flat_map(|dir| files_in(dir))
+            .map(|(path, meta)| {
+                let mtime = meta.modified().unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+                (path, meta.len(), mtime)
+            })
+            .collect();
+        let total_bytes: u64 = files.iter().map(|file| file.1).sum();
 
         if total_bytes <= max_bytes {
             return Ok((0, 0));
@@ -1099,7 +1000,17 @@ impl CacheStore {
 
         Ok((deleted_count, freed_bytes))
     }
+}
 
+/// The regular files directly in `dir`; unreadable entries are left out.
+fn files_in(dir: &Path) -> Vec<(PathBuf, fs::Metadata)> {
+    fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| Some((entry.path(), entry.metadata().ok()?)))
+        .filter(|(_, meta)| meta.is_file())
+        .collect()
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1121,23 +1032,16 @@ pub fn parse_size_to_bytes(s: &str) -> Option<u64> {
     if s.is_empty() {
         return None;
     }
-    let (num_str, unit) = if let Some(stripped) = s.strip_suffix(['G', 'g']) {
-        (stripped, 1024 * 1024 * 1024)
-    } else if let Some(stripped) = s.strip_suffix("GB").or_else(|| s.strip_suffix("gb")) {
-        (stripped, 1024 * 1024 * 1024)
-    } else if let Some(stripped) = s.strip_suffix(['M', 'm']) {
-        (stripped, 1024 * 1024)
-    } else if let Some(stripped) = s.strip_suffix("MB").or_else(|| s.strip_suffix("mb")) {
-        (stripped, 1024 * 1024)
-    } else if let Some(stripped) = s.strip_suffix(['K', 'k']) {
-        (stripped, 1024)
-    } else if let Some(stripped) = s.strip_suffix("KB").or_else(|| s.strip_suffix("kb")) {
-        (stripped, 1024)
-    } else if let Some(stripped) = s.strip_suffix(['B', 'b']) {
-        (stripped, 1)
-    } else {
-        (s, 1024 * 1024) // Default unit is MB
-    };
+    let units: [(&[&str], u64); 4] = [
+        (&["G", "g", "GB", "gb"], 1024 * 1024 * 1024),
+        (&["M", "m", "MB", "mb"], 1024 * 1024),
+        (&["K", "k", "KB", "kb"], 1024),
+        (&["B", "b"], 1),
+    ];
+    let (num_str, unit) = units
+        .into_iter()
+        .find_map(|(suffixes, unit)| Some((suffixes.iter().find_map(|suffix| s.strip_suffix(suffix))?, unit)))
+        .unwrap_or((s, 1024 * 1024)); // Default unit is MB
     let num: f64 = num_str.trim().parse().ok()?;
     Some((num * unit as f64) as u64)
 }
