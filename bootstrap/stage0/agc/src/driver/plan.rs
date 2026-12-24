@@ -10,7 +10,7 @@ use crate::cache_store::{CacheKey, CacheKeyBuilder, compiler_identity};
 use crate::codegen::abi::{target_is_wasm, target_is_windows};
 use crate::codegen::llvm_ir::SanitizeConfig;
 use crate::module_loader::ModuleLoader;
-use crate::package::{self, MANIFEST_FILE, PackageResolver, TargetKind, TargetSelection};
+use crate::package::{self, MANIFEST_FILE, PackageGraph, TargetKind, TargetSelection};
 use crate::semantic::linter::WarningConfig;
 
 #[derive(Debug, Clone)]
@@ -59,13 +59,7 @@ impl CompilePlan {
             }
         }
         if let Some(manifest) = manifest {
-            let mut resolver = match &cli.cache_dir {
-                Some(dir) => PackageResolver::with_cache_root(dir.clone()),
-                None => {
-                    PackageResolver::new().map_err(|error| format!("failed to initialize package cache: {error}"))?
-                }
-            };
-            let graph = resolver.resolve(&manifest)?;
+            let graph = PackageGraph::resolve(&manifest, cli.cache_dir.as_deref())?;
             let kind =
                 if cli.bin.is_some() { Some(TargetKind::Bin) } else { cli.lib.as_ref().map(|_| TargetKind::Lib) };
             let target = graph.select_target(&TargetSelection { kind, name: selected_name })?;

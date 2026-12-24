@@ -24,33 +24,7 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::parser::ast;
-use crate::symbol_table::{CompilerPhase, SymbolKind};
-pub(crate) fn choose_enum_backing_type(min_value: i128, max_value: i128) -> ast::PrimitiveType {
-    if min_value < 0 {
-        if min_value >= i8::MIN as i128 && max_value <= i8::MAX as i128 {
-            ast::PrimitiveType::I8
-        } else if min_value >= i16::MIN as i128 && max_value <= i16::MAX as i128 {
-            ast::PrimitiveType::I16
-        } else if min_value >= i32::MIN as i128 && max_value <= i32::MAX as i128 {
-            ast::PrimitiveType::I32
-        } else if min_value >= i64::MIN as i128 && max_value <= i64::MAX as i128 {
-            ast::PrimitiveType::I64
-        } else {
-            ast::PrimitiveType::I128
-        }
-    } else if max_value <= u8::MAX as i128 {
-        ast::PrimitiveType::U8
-    } else if max_value <= u16::MAX as i128 {
-        ast::PrimitiveType::U16
-    } else if max_value <= u32::MAX as i128 {
-        ast::PrimitiveType::U32
-    } else if max_value <= u64::MAX as i128 {
-        ast::PrimitiveType::U64
-    } else {
-        ast::PrimitiveType::U128
-    }
-}
-
+use crate::types::choose_enum_backing_type;
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
     match opt_level.unwrap_or("0") {
         "0" => OptimizationLevel::None,
@@ -952,8 +926,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 is_slice_variadic: has_variadic_param,
                 linkage: None,
             },
-            Some(func.name.span),
-            SymbolKind::Function,
         );
 
         if link_name.is_some() {
@@ -974,8 +946,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     is_slice_variadic: has_variadic_param,
                     linkage: None,
                 },
-                Some(func.name.span),
-                SymbolKind::Function,
             );
         }
 
@@ -1286,8 +1256,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         is_slice_variadic: has_variadic_param,
                         linkage: None,
                     },
-                    Some(function_item.name.span),
-                    SymbolKind::Function,
                 );
                 self.register_source_function_symbol(&function_item.name.name, &symbol_name);
                 let fn_ty = self.lower_function_type(
@@ -1746,23 +1714,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Aliases may expose the same C symbol using semantic references or
         // raw pointers. Preserve the original symbol's source signature.
         if llvm_name == item.name.name || self.signature_for_name(llvm_name).is_none() {
-            self.register_function_signature(
-                llvm_name,
-                FunctionSig {
-                    params: item
-                        .signature
-                        .parameters
-                        .iter()
-                        .map(|param| param.param_type.clone())
-                        .collect(),
-                    return_type: item.signature.return_type.clone(),
-                    is_variadic: item.signature.is_variadic,
-                    is_slice_variadic: false,
-                    linkage: Some(item.linkage.clone()),
-                },
-                Some(item.name.span),
-                SymbolKind::ExternFunction,
-            );
+        self.register_function_signature(
+            llvm_name,
+            FunctionSig {
+                params: item
+                    .signature
+                    .parameters
+                    .iter()
+                    .map(|param| param.param_type.clone())
+                    .collect(),
+                return_type: item.signature.return_type.clone(),
+                is_variadic: item.signature.is_variadic,
+                is_slice_variadic: false,
+                linkage: Some(item.linkage.clone()),
+            },
+        );
         }
         // Also register under source name so callers using it can resolve, and
         // record the source → linked-symbol mapping so call sites emit the
@@ -1784,8 +1750,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     is_slice_variadic: false,
                     linkage: Some(item.linkage.clone()),
                 },
-                Some(item.name.span),
-                SymbolKind::ExternFunction,
             );
         }
 
@@ -1877,12 +1841,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         self.extern_globals
             .insert(item.name.name.clone(), item.var_type.clone());
-        self.symbol_table.intern_symbol(
-            format!("codegen::extern_var::{}", item.name.name),
-            SymbolKind::ExternVariable,
-            Some(item.name.span),
-            CompilerPhase::Codegen,
-        );
+        self.symbol_table.intern(format!("codegen::extern_var::{}", item.name.name));
         Ok(())
     }
 

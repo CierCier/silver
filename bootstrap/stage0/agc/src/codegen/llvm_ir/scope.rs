@@ -15,7 +15,6 @@ use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
-use crate::symbol_table::{CompilerPhase, SymbolKind};
 use crate::types::Type;
 use inkwell::IntPredicate;
 use inkwell::targets::TargetData;
@@ -594,13 +593,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         llvm_name: &str,
         sig: FunctionSig,
-        span: Option<Span>,
-        kind: SymbolKind,
     ) {
         let symbol_key = format!("codegen::fn::{llvm_name}");
         let symbol_id =
             self.symbol_table
-                .intern_symbol(symbol_key, kind, span, CompilerPhase::Codegen);
+                .intern(symbol_key);
         self.function_name_to_symbol
             .insert(llvm_name.to_string(), symbol_id);
         self.function_sigs.insert(symbol_id, sig);

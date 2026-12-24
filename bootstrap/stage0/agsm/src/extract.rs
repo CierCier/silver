@@ -278,7 +278,7 @@ pub fn build_artifact(
         generic_templates: Vec::new(),
         const_templates: Vec::new(),
         unsafe_to_call: Vec::new(),
-        active_cfg: agc::cfg::CfgSet::default(),
+        active_cfg: Default::default(),
     })
 }
 
@@ -395,26 +395,10 @@ fn export_typedef(
             if target_type == name {
                 return Ok(None);
             }
+            let signature = format!("type {target_type}");
             Ok(Some(ModuleExport {
-                kind: ExportKind::TypeAlias,
-                name: name.to_string(),
-                signature: format!("type {target_type}"),
-                type_params: Vec::new(),
-                link_name: None,
-                abi: None,
-                is_variadic: false,
                 type_key: Some(target_type),
-                fields: Vec::new(),
-                layout: None,
-                enum_backing_type: None,
-                enum_variants: Vec::new(),
-                trait_items: Vec::new(),
-                super_traits: Vec::new(),
-        is_alias: false,
-                const_value: None,
-                is_mutable: false,
-                thread_safe: false,
-                impl_trait: None,
+                ..ModuleExport::new(ExportKind::TypeAlias, name, signature)
             }))
         }
         Err(_) if export_opaque_types => Ok(Some(export_opaque_record(name))),
@@ -434,25 +418,11 @@ fn export_var(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>, E
         ExportKind::Global
     };
     Ok(Some(ModuleExport {
-        kind,
-        name: name.to_string(),
-        signature: type_key.clone(),
-        type_params: Vec::new(),
         link_name: Some(name.to_string()),
         abi: Some(ModuleAbi::C),
-        is_variadic: false,
-        type_key: Some(type_key),
-        fields: Vec::new(),
-        layout: None,
-        enum_backing_type: None,
-        enum_variants: Vec::new(),
-        trait_items: Vec::new(),
-        super_traits: Vec::new(),
-        is_alias: false,
-        const_value: None,
+        type_key: Some(type_key.clone()),
         is_mutable: !is_const,
-        thread_safe: false,
-        impl_trait: None,
+        ..ModuleExport::new(kind, name, type_key)
     }))
 }
 
@@ -473,25 +443,9 @@ fn export_macro(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>,
     };
 
     Ok(Some(ModuleExport {
-        kind: ExportKind::Constant,
-        name: name.to_string(),
-        signature: inferred_type.clone(),
-        type_params: Vec::new(),
-        link_name: None,
-        abi: None,
-        is_variadic: false,
-        type_key: Some(inferred_type),
-        fields: Vec::new(),
-        layout: None,
-        enum_backing_type: None,
-        enum_variants: Vec::new(),
-        trait_items: Vec::new(),
-        super_traits: Vec::new(),
-        is_alias: false,
+        type_key: Some(inferred_type.clone()),
         const_value: Some(const_val),
-        is_mutable: false,
-        thread_safe: false,
-        impl_trait: None,
+        ..ModuleExport::new(ExportKind::Constant, name, inferred_type)
     }))
 }
 
@@ -569,26 +523,12 @@ fn export_function(
         name.to_string()
     };
 
+    let signature = format!("fn({}) -> {return_type}", parameters.join(","));
     Ok(Some(ModuleExport {
-        kind: ExportKind::Function,
-        name: name.to_string(),
-        signature: format!("fn({}) -> {return_type}", parameters.join(",")),
-        type_params: Vec::new(),
         link_name: Some(link_name),
         abi: Some(ModuleAbi::C),
         is_variadic: entity.is_variadic(),
-        type_key: None,
-        fields: Vec::new(),
-        layout: None,
-        enum_backing_type: None,
-        enum_variants: Vec::new(),
-        trait_items: Vec::new(),
-        super_traits: Vec::new(),
-        is_alias: false,
-        const_value: None,
-        is_mutable: false,
-        thread_safe: false,
-        impl_trait: None,
+        ..ModuleExport::new(ExportKind::Function, name, signature)
     }))
 }
 
@@ -596,25 +536,8 @@ fn export_function(
 // never thread-safe by declaration.
 fn export_opaque_record(name: &str) -> ModuleExport {
     ModuleExport {
-        kind: ExportKind::Struct,
-        name: name.to_string(),
-        signature: "struct{}".to_string(),
-        type_params: Vec::new(),
-        link_name: None,
-        abi: None,
-        is_variadic: false,
         type_key: Some(name.to_string()),
-        fields: Vec::new(),
-        layout: None,
-        enum_backing_type: None,
-        enum_variants: Vec::new(),
-        trait_items: Vec::new(),
-        super_traits: Vec::new(),
-        is_alias: false,
-        const_value: None,
-        is_mutable: false,
-        thread_safe: false,
-        impl_trait: None,
+        ..ModuleExport::new(ExportKind::Struct, name, "struct{}")
     }
 }
 
@@ -737,45 +660,22 @@ fn export_record(
         // already reflect the true ABI.
         packed: false,
     };
-    let mut tags = String::new();
-    if is_union {
-        tags.push_str("union");
-    }
+    let shape: Vec<String> = fields.iter().map(|field| format!("{}:{}", field.name, field.type_key)).collect();
+    let signature = format!("struct{{{}}}", shape.join(","));
+    let trait_items = is_union
+        .then(|| agc::module_artifact::ModuleTraitItem {
+            name: "__foreign_record_kind".to_string(),
+            signature: "union".to_string(),
+            type_params: Vec::new(),
+        })
+        .into_iter()
+        .collect();
     Ok(ModuleExport {
-        kind: ExportKind::Struct,
-        name: name.to_string(),
-        signature: format!(
-            "struct{{{}}}",
-            fields
-                .iter()
-                .map(|field| format!("{}:{}", field.name, field.type_key))
-                .collect::<Vec<_>>()
-                .join(",")
-        ),
-        type_params: Vec::new(),
-        link_name: None,
-        abi: None,
-        is_variadic: false,
         type_key: Some(name.to_string()),
         fields,
         layout: Some(layout),
-        enum_backing_type: None,
-        enum_variants: Vec::new(),
-        trait_items: if tags.is_empty() {
-            Vec::new()
-        } else {
-            vec![agc::module_artifact::ModuleTraitItem {
-                name: "__foreign_record_kind".to_string(),
-                signature: tags,
-                type_params: Vec::new(),
-            }]
-        },
-        super_traits: Vec::new(),
-        is_alias: false,
-        const_value: None,
-        is_mutable: false,
-        thread_safe: false,
-        impl_trait: None,
+        trait_items,
+        ..ModuleExport::new(ExportKind::Struct, name, signature)
     })
 }
 
@@ -799,26 +699,12 @@ fn export_enum(entity: &Entity<'_>, name: &str) -> Result<ModuleExport, ExtractE
             })
         })
         .collect::<Vec<_>>();
+    let signature = format!("enum[{} variants]", variants.len());
     Ok(ModuleExport {
-        kind: ExportKind::Enum,
-        name: name.to_string(),
-        signature: format!("enum[{} variants]", variants.len()),
-        type_params: Vec::new(),
-        link_name: None,
-        abi: None,
-        is_variadic: false,
         type_key: Some(name.to_string()),
-        fields: Vec::new(),
-        layout: None,
         enum_backing_type: Some(backing_type),
         enum_variants: variants,
-        trait_items: Vec::new(),
-        super_traits: Vec::new(),
-        is_alias: false,
-        const_value: None,
-        is_mutable: false,
-        thread_safe: false,
-        impl_trait: None,
+        ..ModuleExport::new(ExportKind::Enum, name, signature)
     })
 }
 

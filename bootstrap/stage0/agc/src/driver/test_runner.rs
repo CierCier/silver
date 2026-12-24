@@ -12,7 +12,7 @@ use rustc_hash::FxHashSet;
 use super::cli::Cli;
 use super::{TempDir, canonical, target};
 use crate::codegen::abi::target_is_windows;
-use crate::package::{MANIFEST_FILE, PackageResolver};
+use crate::package::{MANIFEST_FILE, PackageGraph};
 
 struct TestTarget {
     name: String,
@@ -120,8 +120,7 @@ fn discover(cli: &Cli) -> Vec<TestTarget> {
     if targets.is_empty() {
         let root = cli.root.clone().unwrap_or_else(|| PathBuf::from("."));
         let manifest = root.join(MANIFEST_FILE);
-        let graph = PackageResolver::new().ok().filter(|_| manifest.is_file());
-        let graph = graph.and_then(|mut resolver| resolver.resolve(&manifest).ok());
+        let graph = manifest.is_file().then(|| PackageGraph::resolve(&manifest, None).ok()).flatten();
         let mut sanitize = None;
         if let Some(graph) = graph {
             sanitize = graph.package(graph.root()).and_then(|package| package.sanitize.clone());
