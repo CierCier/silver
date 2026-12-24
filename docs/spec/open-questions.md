@@ -13,7 +13,6 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | --- | --- | --- | --- |
 | `Q1` | What does integer overflow do? ([#129](https://github.com/CierCier/silver/issues/129)) | It wraps, in every build. Nothing is reported. | Trap in every build, as Swift does, and add named wrapping operations. A different result in debug and release builds, as in Rust, hides bugs until release. |
 | `Q2` | What do `x / 0`, the lowest value divided by `-1`, and a shift by too much do? ([#129](https://github.com/CierCier/silver/issues/129)) | Division kills the program with `SIGFPE` on x86_64. A constant `5 / 0` compiles and gives an arbitrary number. So does an oversized shift. | Trap. Make it an error when the compiler knows the value. |
-| `Q3` | Does `{ .field = x }` move an owned `x`? | It moves. The recorded decision of 2026-11-27 says it copies unless `move` is written, and an owned value cannot be copied. | Require `move` for owned values in a brace initializer, with an error that suggests it. That keeps the decision's reason, that moves are visible. |
 | `Q4` | What converts to a reference or pointer on its own? ([#123](https://github.com/CierCier/silver/issues/123), [#124](https://github.com/CierCier/silver/issues/124)) | `f(x)` borrows `x` for a `&T` parameter. `T*` converts to `&T`. `&T` converts to `T*`, which can then be written through. `str` converts to `u8*`. `T*` to `const T*`, which is harmless, needs a cast. | Keep `f(x)` for `&T`. Make the next three errors: each one breaks `borrow.shared-read` or `type.reference` without a cast. Allow `T*` to `const T*`. |
 | `Q5` | Can a generic body use `a + b`, or copy an `a`, without a bound? ([#179](https://github.com/CierCier/silver/issues/179)) | Yes. It is checked for each use of the generic, and the error points into its body. Numbers do not implement `Add`, so the bound cannot be written for them. | Require the bound, as `generic.checked-once` does for methods, once the built-in types implement the operator traits. |
 | `Q6` | What does a cast give when the value does not fit the target? ([#121](https://github.com/CierCier/silver/issues/121)) | A float outside the integer's range gives an arbitrary number. `(Color)7` and `(char)0xD800` give values that the type does not have. So does a `u16` of `0xD800`, which converts to `char` on its own. A `match` on such an enum can crash. | Saturate floats, as Rust does. Make integer to enum, and integer to `char`, go through a checked function. Keep only `u8` to `char` implicit. |
@@ -205,4 +204,16 @@ library, but a variable cannot be called either.
 
 ```silver rejected="unsupported expression form"
 i32 Vec = 1;
+```
+
+**`D20`** `own.brace-move`: a brace initializer takes an owned value without `move`.
+
+```silver accepted
+import std.string;
+struct User { String name; }
+i32 main() {
+    String s = String.from_str("text");
+    User u = { .name = s };
+    return 0;
+}
 ```

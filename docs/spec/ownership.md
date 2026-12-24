@@ -12,14 +12,30 @@ value copies its bytes and leaves the original usable.
 
 **`own.move`** Every other value moves. Passing it by value, returning it, assigning
 it or initializing with it hands it to a new owner, and the old place is empty.
-`move x` says so in the source and does the same. Whether a brace initializer
-needs the word is `Q3` in [Open questions](open-questions.md).
+`move x` says so in the source and does the same. A brace initializer needs
+the word (`own.brace-move`).
 
 ```silver error="use of moved value 'a'"
 import std.string;
 String a = String.from_str("text");
 String b = a;
 @println("{}", a);
+```
+
+**`own.brace-move`** In a brace initializer, a variable, field or element with an owned
+value needs `move`: `{ .name = move s }`. Without it, it is an error. A new value,
+such as a call's result, does not need it. The compiler does not check this yet
+(`D20` in [Open questions](open-questions.md)).
+
+```silver prints="text"
+import std.string;
+struct User { String name; }
+i32 main() {
+    String s = String.from_str("text");
+    User u = { .name = move s };
+    @println("{}", u.name);
+    return 0;
+}
 ```
 
 **`own.path`** Using a place is an error if any path to it has emptied it. This
