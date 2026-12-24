@@ -645,13 +645,13 @@ therefore tests whether specialization accounts for `N` in the body.
 
 1. **Represent type and value arguments.** Extend the
    [AST](../bootstrap/stage0/agc/src/parser/ast.rs) and
-   [parser](../bootstrap/stage0/agc/src/parser/prt_parser.rs) for declarations,
+   [parser](../bootstrap/stage0/agc/src/parser/types.rs) for declarations,
    type uses, explicit calls, and symbolic array bounds. Preserve source spans.
    `GenericParam::Const` records the binding. The parser keeps literal
    bounds in `ArrayType.size` and symbolic bounds in a named `Array`
    application. `TypeKind::Value` preserves each unambiguous expression.
    Share the [argument grammar](#generic-argument-expressions) between
-   type uses and the [expression parser](../bootstrap/stage0/agc/src/parser/expr_parser.rs).
+   type uses and the [expression parser](../bootstrap/stage0/agc/src/parser/expressions.rs).
    Check nested generic closers, tuple commas, comparisons, shifts, and
    existing pointer qualifiers. Inspect the parsed forms of `extent<1024>()`,
    `Block<f64, N * 2>`, `Matrix<f64, _, 1024>`, and `Vec<T*>`.
@@ -723,7 +723,7 @@ behavior checks and link the evidence here.
 | Feature | Status | Evidence to check |
 | --- | --- | --- |
 | Fixed arrays and borrowed slice methods | Existing | [Array iteration](../tests/iterator_ergonomics_test.ag) |
-| Type and value expressions in generic lists | Implemented with parsing limits | [Parser cases](../bootstrap/stage0/agc/src/parser/const_generics_tests.rs) |
+| Type and value expressions in generic lists | Implemented with parsing limits | [Parser cases](../bootstrap/stage0/agc/src/parser/tests.rs) |
 | Any compile-time value as a const argument | Partial | [Typed scalar, string and tuple cases](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
 | Constant propagation at each use | Partial | [Assignments, joins, loops and invalidation](../bootstrap/stage0/agc/src/semantic/const_generics/tests.rs) |
 | Direct inference from argument types | Implemented for direct matches | [Imported block and array calls](../bootstrap/stage0/agc/tests/build_cache.rs) |

@@ -140,8 +140,9 @@ flowchart TD
 - Supports multi-character tokens, complex numbers (e.g. `3.5i`), escape sequences, and keyword mapping.
 
 #### 2. Parser (`parser/`)
-- Recursive descent over the token stream; `parse_source` returns the program or its syntax errors.
-- `parse_recovering` keeps every item and statement that parses, for the language server.
+- A hand-written recursive-descent parser over one token cursor (`cursor.rs`), with precedence climbing for binary operators.
+- `items.rs`, `statements.rs`, `expressions.rs`, `patterns.rs` and `types.rs` each hold that part of the grammar. `cursor.rs` documents how ambiguities are resolved.
+- `recover.rs` keeps what can be read from a file being edited, for the language server.
 
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
@@ -423,9 +424,8 @@ When introducing a new syntax item or language capability, follow this checklist
    - Add scanner rules mapping keyword text or character sequences to the token.
 2. **AST (`parser/ast.rs`)**:
    - Add the AST structural representation (struct or enum variant).
-3. **Parser (`parser/prt_parser.rs`)**:
-   - Register token class mappings in `TokenClass` if lookahead is affected.
-   - Implement the syntactic reduction rule function mapping from token streams to your AST node.
+3. **Parser (`parser/`)**:
+   - Parse the new form where its kind is read, such as `Parser::item` in `items.rs` or `block_statement` in `statements.rs`.
 4. **Symbol Table (`symbol_table.rs`)**:
    - Add a matching `SymbolKind` if the new item defines a scope or binds names.
    - Implement name recording in `record_item_symbols`.
