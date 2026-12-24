@@ -1,6 +1,6 @@
 //! Code actions.
 
-use lsp_types::{Range, TextEdit};
+use lsp_types::{Diagnostic, Range, TextEdit};
 use serde_json::{Value, json};
 
 use crate::analysis::Problem;
@@ -10,6 +10,7 @@ use crate::edits::workspace_edit;
 use crate::imports::candidates;
 use crate::index::{DeclKind, Name, NodeKind, Role};
 use crate::resolve::Resolver;
+use crate::sanitizer_fixes;
 use crate::text::Bytes;
 use crate::workspace::SourceFile;
 
@@ -33,6 +34,7 @@ pub fn code_actions(
     client: &Client,
     range: Bytes,
     only: Option<&[String]>,
+    diagnostics: &[Diagnostic],
 ) -> Vec<Value> {
     let mut actions = Vec::new();
     let file = &resolver.file;
@@ -52,6 +54,11 @@ pub fn code_actions(
             let fix = did_you_mean(file, problem).or_else(|| missing_arms(resolver, problem));
             if let Some((title, edits)) = fix {
                 offer(title, "quickfix", edits);
+            }
+        }
+        for diagnostic in diagnostics {
+            if let Some((title, edit)) = sanitizer_fixes::fix(file, diagnostic) {
+                offer(title, "quickfix", vec![edit]);
             }
         }
     }

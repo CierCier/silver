@@ -356,10 +356,14 @@ fn value(
                 Value::Null => None,
                 only => Some(parse::<Vec<String>>(only.clone())?),
             };
+            let diagnostics = match &params["context"]["diagnostics"] {
+                Value::Null => Vec::new(),
+                diagnostics => parse(diagnostics.clone())?,
+            };
             match ranged(params)? {
                 Some((file, span)) => {
                     let resolver = Resolver::new(snapshot, file);
-                    json!(actions::code_actions(&resolver, client, span, only.as_deref()))
+                    json!(actions::code_actions(&resolver, client, span, only.as_deref(), &diagnostics))
                 }
                 None => json!([]),
             }

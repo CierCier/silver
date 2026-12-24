@@ -21,6 +21,7 @@ mod pool;
 mod requests;
 mod resolve;
 mod sanitizer;
+mod sanitizer_fixes;
 mod server;
 mod text;
 mod tokens;

@@ -5728,7 +5728,7 @@ class NativeLsp(unittest.TestCase):
             "    i32 again = extra;\n"
             "}\n"
             "void main() {\n"
-            "    i32 arr[3] = [1, 2, 3];\n"
+            "    i32 arr[3] = { 1, 2, 3 };\n"
             "    i32 oob = arr[5];\n"
             "    i32* np = (i32*)0;\n"
             "    *np = 1;\n"
