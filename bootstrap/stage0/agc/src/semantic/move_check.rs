@@ -2550,17 +2550,8 @@ impl MoveChecker {
                 }
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i + 1, arg, state);
-                    if self.method_has_value_argument(receiver, &method.name, i, var_types) {
-                        self.move_value_argument(
-                            arg,
-                            msg::NOTE_VALUE_MOVED_INTO_PARAM,
-                            state,
-                            scopes,
-                            var_types,
-                        );
-                    } else {
-                        self.check_expr(arg, state, scopes, var_types);
-                    }
+                    let by_value = self.method_has_value_argument(receiver, &method.name, i, var_types);
+                    self.check_argument(arg, by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
                 // A computed index such as `slot(t)` in `items[slot(t)]`
@@ -2584,17 +2575,9 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    if self.is_value_call_argument(function, fn_name.as_deref(), i, var_types) {
-                        self.move_value_argument(
-                            arg,
-                            msg::NOTE_VALUE_MOVED_INTO_PARAM,
-                            state,
-                            scopes,
-                            var_types,
-                        );
-                    } else {
-                        self.check_expr(arg, state, scopes, var_types);
-                    }
+                    let by_value =
+                        self.is_value_call_argument(function, fn_name.as_deref(), i, var_types);
+                    self.check_argument(arg, by_value, state, scopes, var_types);
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
                 self.check_expr(function, state, scopes, var_types);
@@ -2886,8 +2869,9 @@ impl MoveChecker {
                     if caught {
                         break;
                     }
+                    let has_move = Self::pattern_has_move(&arm.pattern);
                     caught = arm.guard.is_none() && !Self::pattern_is_refutable(&arm.pattern);
-                    if arm.guard.is_some() && Self::pattern_has_move(&arm.pattern) {
+                    if arm.guard.is_some() && has_move {
                         self.error(
                             "cannot move out of payload in a match arm with a guard".to_string(),
                             arm.pattern.span,
@@ -2909,7 +2893,7 @@ impl MoveChecker {
                     // evaluated once, above, so its call or index operands are
                     // not walked again.
                     if guarded
-                        && Self::pattern_has_move(&arm.pattern)
+                        && has_move
                         && let Some(owner) = plain_prefix(expression)
                     {
                         self.check_expr(owner, &mut arm_state, &mut scopes.clone(), var_types);
@@ -2925,25 +2909,19 @@ impl MoveChecker {
                     // recorded.
                     let indexed = place_from_expr(expression)
                         .filter(|place| place.projections.iter().any(Projection::is_element));
-                    if Self::pattern_has_move(&arm.pattern)
-                        && !container_move
-                        && let Some(place) = indexed
-                    {
-                        // An element place is index-insensitive, like `move v[i]`.
-                        if let Some(var) = arm_state.get_mut(&place.local) {
-                            var.mark_place_moved(
-                                &place,
-                                expression.span,
-                                msg::NOTE_VALUE_MOVED_HERE,
-                            );
+                    if has_move && !container_move {
+                        if let Some(place) = indexed {
+                            // An element place is index-insensitive, like `move v[i]`.
+                            if let Some(var) = arm_state.get_mut(&place.local) {
+                                let note = msg::NOTE_VALUE_MOVED_HERE;
+                                var.mark_place_moved(&place, expression.span, note);
+                            }
+                        } else if let Some((root, path)) = expr_root_and_path(expression)
+                            && let Some(var) = arm_state.get_mut(&root)
+                        {
+                            let place = place_from_root_and_path(&root, &path);
+                            var.empty(&place, expression.span, msg::NOTE_VALUE_MOVED_HERE);
                         }
-                    } else if Self::pattern_has_move(&arm.pattern)
-                        && !container_move
-                        && let Some((root, path)) = expr_root_and_path(expression)
-                        && let Some(var) = arm_state.get_mut(&root)
-                    {
-                        let place = place_from_root_and_path(&root, &path);
-                        var.empty(&place, expression.span, msg::NOTE_VALUE_MOVED_HERE);
                     }
                     // A `move` binding owns its payload within the arm.
                     arm_scopes.push(Vec::new());
@@ -2955,25 +2933,10 @@ impl MoveChecker {
                         self.declare(binding, Some(ty), &mut arm_state, &mut arm_scopes, var_types);
                     }
                     if let ast::PatternKind::Identifier(binding) = &arm.pattern.kind {
-                        let name = binding.name.clone();
-                        let old_state = arm_state.remove(&name);
-                        let old_type = var_types.remove(&name);
-                        let old_owner = self.owner_bindings.remove(&name);
-                        let old_borrowed = self.borrowed_payloads.remove(&name);
-                        if let Some(ty) = scrutinee.as_ref() {
-                            var_types.insert(name.clone(), ty.clone());
-                            if self.facts.is_tracked(ty) {
-                                self.borrowed_payloads.insert(name.clone());
-                            }
-                        }
-                        arm_scopes.last_mut().expect("arm scope is pushed").push((
-                            name,
-                            old_state,
-                            old_type,
-                            old_owner,
-                            None,
-                            old_borrowed,
-                        ));
+                        let ty = scrutinee.as_ref();
+                        let borrowed = ty.is_some_and(|ty| self.facts.is_tracked(ty));
+                        let name = &binding.name;
+                        self.shadow_in_arm(name, ty, borrowed, &mut arm_state, &mut arm_scopes, var_types);
                     }
                     // A borrowed payload binding owns nothing, but it still
                     // hides an outer local of its name until the arm ends,
@@ -2983,22 +2946,9 @@ impl MoveChecker {
                         if owned.iter().any(|(o, _)| o.name == binding.name) {
                             continue;
                         }
-                        let name = binding.name.clone();
-                        let old_state = arm_state.remove(&name);
-                        let old_type = var_types.remove(&name);
-                        let old_owner = self.owner_bindings.remove(&name);
-                        if let Some((_, ty)) = typed.iter().find(|(t, _)| t.name == name) {
-                            var_types.insert(name.clone(), ty.clone());
-                        }
-                        let old_borrowed = !self.borrowed_payloads.insert(name.clone());
-                        arm_scopes.last_mut().expect("arm scope is pushed").push((
-                            name,
-                            old_state,
-                            old_type,
-                            old_owner,
-                            None,
-                            old_borrowed,
-                        ));
+                        let name = &binding.name;
+                        let ty = typed.iter().find(|(t, _)| t.name == *name).map(|(_, ty)| ty);
+                        self.shadow_in_arm(name, ty, true, &mut arm_state, &mut arm_scopes, var_types);
                     }
                     // The arm's result is consumed even when the match is a
                     // statement: codegen moves it out, as it does a block's
@@ -3039,10 +2989,8 @@ impl MoveChecker {
             ast::ExpressionKind::Initializer { items } => {
                 for item in items {
                     match item {
-                        ast::InitializerItem::Positional(expr) => {
-                            self.transfer_value(expr, state, scopes, var_types);
-                        }
-                        ast::InitializerItem::Field { value, .. } => {
+                        ast::InitializerItem::Positional(value)
+                        | ast::InitializerItem::Field { value, .. } => {
                             self.transfer_value(value, state, scopes, var_types);
                         }
                         ast::InitializerItem::Index { index, value } => {
@@ -3062,14 +3010,10 @@ impl MoveChecker {
                     self.transfer_value(&field.value, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::EnumVariant { fields, .. } => {
-                for field in fields {
-                    self.check_expr(field, state, scopes, var_types);
-                }
-            }
-            ast::ExpressionKind::Asm { inputs, .. } => {
-                for input in inputs {
-                    self.check_expr(input, state, scopes, var_types);
+            ast::ExpressionKind::EnumVariant { fields: values, .. }
+            | ast::ExpressionKind::Asm { inputs: values, .. } => {
+                for value in values {
+                    self.check_expr(value, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::MacroCall { args, .. } => {
@@ -3081,6 +3025,55 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Literal(_) | ast::ExpressionKind::TypeName(_) => {}
         }
+    }
+
+    /// Checks a call argument, moving it when the parameter takes it by value.
+    fn check_argument(
+        &mut self,
+        arg: &ast::Expression,
+        by_value: bool,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        if by_value {
+            let note = msg::NOTE_VALUE_MOVED_INTO_PARAM;
+            self.move_value_argument(arg, note, state, scopes, var_types);
+        } else {
+            self.check_expr(arg, state, scopes, var_types);
+        }
+    }
+
+    /// Hides any outer local of `name` behind a match arm's binding of type
+    /// `ty`, which owns nothing, until the arm's scope is popped. `borrowed`
+    /// marks a value the scrutinee keeps owning.
+    fn shadow_in_arm(
+        &mut self,
+        name: &str,
+        ty: Option<&ast::Type>,
+        borrowed: bool,
+        state: &mut State,
+        scopes: &mut [Vec<ScopeEntry>],
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        let old_state = state.remove(name);
+        let old_type = var_types.remove(name);
+        let old_owner = self.owner_bindings.remove(name);
+        let old_borrowed = self.borrowed_payloads.remove(name);
+        if let Some(ty) = ty {
+            var_types.insert(name.to_string(), ty.clone());
+        }
+        if borrowed {
+            self.borrowed_payloads.insert(name.to_string());
+        }
+        scopes.last_mut().expect("arm scope is pushed").push((
+            name.to_string(),
+            old_state,
+            old_type,
+            old_owner,
+            None,
+            old_borrowed,
+        ));
     }
 
     /// Updates `locked_bindings` for one arm of a match on `locked`, the type
