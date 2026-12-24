@@ -10,7 +10,10 @@ use inkwell::module::{Linkage, Module};
 use inkwell::passes::PassBuilderOptions;
 use inkwell::targets::{TargetData, TargetMachine};
 use inkwell::types::{AnyType, AsTypeRef};
-use inkwell::values::{ArrayValue, AsValueRef, BasicValue, InstructionValue};
+use inkwell::values::{
+    ArrayValue, AsValueRef, BasicValue, BasicValueEnum, FunctionValue, GlobalValue,
+    InstructionValue,
+};
 use llvm_sys::error::LLVMErrorRef;
 use llvm_sys::prelude::LLVMValueRef;
 use llvm_sys::transforms::pass_builder::{LLVMRunPasses, LLVMRunPassesOnFunction};
@@ -23,6 +26,7 @@ use crate::codegen::dwarf_bt::BtFnDebug;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::lexer::Span;
 use crate::parser::ast;
 use crate::types::choose_enum_backing_type;
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
@@ -55,20 +59,6 @@ pub(crate) fn wasm_min_opt_level<'a>(
 /// Run a lightweight LLVM optimization pipeline on a module before machine-code
 /// emission. Uses the new pass manager (LLVM 17+) via LLVMRunPasses.
 /// At opt-level 0 this is a no-op.
-/// True for generic-instance mangled names: `name__<types>__<16 hex>`.
-/// These are re-instantiated per consumer, so unit objects keep them local
-/// (COFF weak symbols never dedup across objects).
-#[allow(dead_code)]
-fn is_generic_instance_name(name: &str) -> bool {
-    match name.rfind("__") {
-        Some(pos) => {
-            let hash = &name[pos + 2..];
-            hash.len() == 16 && hash.chars().all(|c| c.is_ascii_hexdigit())
-        }
-        None => false,
-    }
-}
-
 pub(crate) fn run_module_optimization_passes(
     module: &Module<'_>,
     machine: &TargetMachine,
@@ -113,7 +103,7 @@ pub(crate) fn run_module_optimization_passes(
     };
 
     let options = PassBuilderOptions::create();
-    check_passes(unsafe {
+    check_passes(PIPELINE, unsafe {
         LLVMRunPasses(
             module.as_mut_ptr(),
             pipeline.as_ptr(),
@@ -125,7 +115,7 @@ pub(crate) fn run_module_optimization_passes(
         .iter()
         .filter_map(|name| module.get_function(name))
     {
-        check_passes(unsafe {
+        check_passes(PIPELINE, unsafe {
             LLVMRunPassesOnFunction(
                 worker.as_value_ref(),
                 KERNEL_WORKER_PASSES.as_ptr(),
@@ -136,6 +126,8 @@ pub(crate) fn run_module_optimization_passes(
     }
     Ok(())
 }
+
+const PIPELINE: &str = "LLVM optimization pipeline";
 
 /// Loop passes for the CPU loop around an inlined kernel body. They unroll the
 /// per-axis loops and keep the grid position in registers. The rest of the
@@ -167,7 +159,7 @@ fn kernel_workers(module: &Module<'_>) -> Vec<String> {
     workers
 }
 
-fn check_passes(err: LLVMErrorRef) -> CodegenResult<()> {
+fn check_passes(what: &str, err: LLVMErrorRef) -> CodegenResult<()> {
     if err.is_null() {
         return Ok(());
     }
@@ -178,7 +170,7 @@ fn check_passes(err: LLVMErrorRef) -> CodegenResult<()> {
         text
     };
     Err(CodegenError::new(format!(
-        "LLVM optimization pipeline returned an error: {detail}"
+        "{what} returned an error: {detail}"
     )))
 }
 
@@ -363,13 +355,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// `ptrtoint (ptr @name to i64)`, resolved to the function's address at
     /// link time.
     fn bt_function_address(&self, name: &str) -> Option<LLVMValueRef> {
-        let function = self.module.get_function(name)?;
-        Some(unsafe {
+        self.module
+            .get_function(name)
+            .map(|function| self.function_address(function))
+    }
+
+    fn function_address(&self, function: FunctionValue<'ctx>) -> LLVMValueRef {
+        unsafe {
             llvm_sys::core::LLVMConstPtrToInt(
                 function.as_value_ref(),
                 self.context.i64_type().as_any_type_enum().as_type_ref(),
             )
-        })
+        }
     }
 
     fn bt_const_struct(&self, fields: &mut [LLVMValueRef]) -> LLVMValueRef {
@@ -409,6 +406,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         global.as_pointer_value()
     }
 
+    /// The global `name`, adding one of `value`'s type if there is none.
+    fn get_or_add_global(&self, name: &str, value: BasicValueEnum<'ctx>) -> GlobalValue<'ctx> {
+        self.module
+            .get_global(name)
+            .unwrap_or_else(|| self.module.add_global(value.get_type(), None, name))
+    }
+
     /// Defines a runtime-visible table symbol, reusing the runtime's own
     /// `extern "C"` declaration when the module already has one.
     fn define_bt_symbol(
@@ -416,10 +420,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         name: &str,
         value: inkwell::values::BasicValueEnum<'ctx>,
     ) -> inkwell::values::GlobalValue<'ctx> {
-        let global = self
-            .module
-            .get_global(name)
-            .unwrap_or_else(|| self.module.add_global(value.get_type(), None, name));
+        let global = self.get_or_add_global(name, value);
         global.set_initializer(&value);
         global.set_linkage(Linkage::LinkOnceODR);
         global
@@ -469,51 +470,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // table indices), and the runtime printer is a stub anyway. Define the
         // runtime-visible tables as empty so std/rt/backtrace.ag's externs
         // resolve and `bt_resolve` short-circuits on a zero count.
-        if crate::codegen::abi::target_is_wasm(Some(
-            self.module.get_triple().as_str().to_str().unwrap_or(""),
-        )) {
+        if self.is_wasm_target() {
             let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
-            let zero_i64 = self.context.i64_type().const_zero();
-            let ptr_zero = ptr_ty.const_null();
-            let entries = self
-                .module
-                .get_global("__silver_bt_entries")
-                .unwrap_or_else(|| self.module.add_global(ptr_ty, None, "__silver_bt_entries"));
-            entries.set_initializer(&ptr_zero);
-            let count = self
-                .module
-                .get_global("__silver_bt_count")
-                .unwrap_or_else(|| {
-                    self.module
-                        .add_global(self.context.i64_type(), None, "__silver_bt_count")
-                });
-            count.set_initializer(&zero_i64);
-            let lines = self
-                .module
-                .get_global("__silver_bt_lines")
-                .unwrap_or_else(|| self.module.add_global(ptr_ty, None, "__silver_bt_lines"));
-            lines.set_initializer(&ptr_zero);
-            let lines_count = self
-                .module
-                .get_global("__silver_bt_lines_count")
-                .unwrap_or_else(|| {
-                    self.module
-                        .add_global(self.context.i64_type(), None, "__silver_bt_lines_count")
-                });
-            lines_count.set_initializer(&zero_i64);
-            let args = self
-                .module
-                .get_global("__silver_bt_args")
-                .unwrap_or_else(|| self.module.add_global(ptr_ty, None, "__silver_bt_args"));
-            args.set_initializer(&ptr_zero);
-            let args_count = self
-                .module
-                .get_global("__silver_bt_args_count")
-                .unwrap_or_else(|| {
-                    self.module
-                        .add_global(self.context.i64_type(), None, "__silver_bt_args_count")
-                });
-            args_count.set_initializer(&zero_i64);
+            let i64_ty = self.context.i64_type();
+            let ptr_zero: BasicValueEnum<'ctx> = ptr_ty.const_null().into();
+            let zero_i64: BasicValueEnum<'ctx> = i64_ty.const_zero().into();
+            for (name, value) in [
+                ("__silver_bt_entries", ptr_zero),
+                ("__silver_bt_count", zero_i64),
+                ("__silver_bt_lines", ptr_zero),
+                ("__silver_bt_lines_count", zero_i64),
+                ("__silver_bt_args", ptr_zero),
+                ("__silver_bt_args_count", zero_i64),
+            ] {
+                self.get_or_add_global(name, value).set_initializer(&value);
+            }
             return;
         }
         let functions: Vec<_> = self
@@ -524,20 +495,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if functions.is_empty() {
             return;
         }
+        let i64_ty = self.context.i64_type();
+        let ptr_ty = self.context.ptr_type(inkwell::AddressSpace::default());
         let record_ty = self.context.struct_type(
-            &[
-                self.context.i64_type().into(),
-                self.context
-                    .ptr_type(inkwell::AddressSpace::default())
-                    .into(),
-                self.context
-                    .ptr_type(inkwell::AddressSpace::default())
-                    .into(),
-                self.context.i64_type().into(),
-            ],
+            &[i64_ty.into(), ptr_ty.into(), ptr_ty.into(), i64_ty.into()],
             false,
         );
-        let array_ty = record_ty.array_type(functions.len() as u32);
         let mut records: Vec<LLVMValueRef> = Vec::with_capacity(functions.len());
         for (i, function) in functions.iter().enumerate() {
             let name = function.get_name().to_string_lossy().into_owned();
@@ -547,75 +510,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
             let name_global = self.emit_bt_string(i, &name);
             let file_global = self.emit_bt_string(i + functions.len(), &file);
-            // ptrtoint (ptr @F to i64) — resolved to the function's
-            // address at link time.
-            let addr = unsafe {
-                llvm_sys::core::LLVMConstPtrToInt(
-                    function.as_value_ref(),
-                    self.context.i64_type().as_any_type_enum().as_type_ref(),
-                )
-            };
-            let name_ptr = name_global.as_pointer_value().as_value_ref();
-            let file_ptr = file_global.as_pointer_value().as_value_ref();
-            let line_const = self
-                .context
-                .i64_type()
-                .const_int(line as u64, false)
-                .as_value_ref();
-            let record = unsafe {
-                llvm_sys::core::LLVMConstStructInContext(
-                    self.context.as_ctx_ref(),
-                    [addr, name_ptr, file_ptr, line_const].as_mut_ptr(),
-                    4,
-                    0,
-                )
-            };
-            records.push(record);
+            records.push(self.bt_const_struct(&mut [
+                self.function_address(*function),
+                name_global.as_pointer_value().as_value_ref(),
+                file_global.as_pointer_value().as_value_ref(),
+                i64_ty.const_int(line as u64, false).as_value_ref(),
+            ]));
         }
-        let existing_ptr = self.module.get_global("__silver_bt_entries");
-        let existing_count = self.module.get_global("__silver_bt_count");
-        let table = self.module.add_global(array_ty, None, "__silver_bt_data");
-        let array = unsafe {
-            llvm_sys::core::LLVMConstArray2(
-                record_ty.as_any_type_enum().as_type_ref(),
-                records.as_mut_ptr(),
-                records.len() as u64,
-            )
-        };
-        table.set_initializer(&unsafe { ArrayValue::new(array) });
-        table.set_linkage(inkwell::module::Linkage::Private);
         // Runtime-visible symbols: a pointer to the table (the runtime cannot
         // declare an array of unknown length) and the entry count. The
         // runtime's own `extern "C"` declarations may already exist as bare
         // declarations in the module (inlined std/rt/backtrace.ag) — reuse
         // them so the definitions land on the same symbols.
-        let table_ptr = if let Some(existing) = existing_ptr {
-            existing
-        } else {
-            self.module.add_global(
-                self.context.ptr_type(inkwell::AddressSpace::default()),
-                None,
-                "__silver_bt_entries",
-            )
-        };
-        table_ptr.set_initializer(&table.as_pointer_value());
+        let count = i64_ty.const_int(functions.len() as u64, false);
+        let table = self.emit_bt_array("__silver_bt_data", record_ty, records);
         // linkonce_odr: every object (including .agm library modules) emits
         // this table, and the linker keeps one copy — the application's own
         // (first in link order), whose addresses match the final binary.
-        table_ptr.set_linkage(inkwell::module::Linkage::LinkOnceODR);
-        let count = if let Some(existing) = existing_count {
-            existing
-        } else {
-            self.module
-                .add_global(self.context.i64_type(), None, "__silver_bt_count")
-        };
-        count.set_initializer(
-            &self
-                .context
-                .i64_type()
-                .const_int(functions.len() as u64, false),
-        );
-        count.set_linkage(inkwell::module::Linkage::LinkOnceODR);
+        self.define_bt_symbol("__silver_bt_entries", table.into());
+        self.define_bt_symbol("__silver_bt_count", count.into());
     }
 
     /// Emits `i32 @__silver_invoke_main()` when the module defines
@@ -692,8 +605,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return;
         }
         let fp_attr = self.context.create_string_attribute("frame-pointer", "all");
-        let asan_kind = Attribute::get_named_enum_kind_id("sanitize_address");
-        let asan_attr = self.context.create_enum_attribute(asan_kind, 0);
+        let asan_attr = self.enum_attribute("sanitize_address");
         for function in self.module.get_functions() {
             if function.count_basic_blocks() == 0 {
                 continue;
@@ -790,29 +702,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let pipeline = std::ffi::CString::new("globaldce")
             .expect("pipeline CString should not contain null bytes");
         let options = inkwell::passes::PassBuilderOptions::create();
-        unsafe {
-            let err = llvm_sys::transforms::pass_builder::LLVMRunPasses(
+        check_passes("globaldce", unsafe {
+            LLVMRunPasses(
                 self.module.as_mut_ptr(),
                 pipeline.as_ptr(),
                 machine.as_mut_ptr(),
                 options.as_mut_ptr(),
-            );
-            if !err.is_null() {
-                let detail = {
-                    let msg = llvm_sys::error::LLVMGetErrorMessage(err);
-                    let text = if msg.is_null() {
-                        "<no detail>".to_string()
-                    } else {
-                        std::ffi::CStr::from_ptr(msg).to_string_lossy().into_owned()
-                    };
-                    llvm_sys::error::LLVMDisposeErrorMessage(msg);
-                    text
-                };
-                return Err(CodegenError::new(format!(
-                    "globaldce returned an error: {detail}"
-                )));
-            }
-        }
+            )
+        })?;
 
         for function in self.module.get_functions() {
             if function.count_basic_blocks() == 0 {
@@ -854,34 +751,90 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         global.set_initializer(&initializer);
     }
 
+    pub(crate) fn enum_attribute(&self, name: &str) -> Attribute {
+        let kind = Attribute::get_named_enum_kind_id(name);
+        self.context.create_enum_attribute(kind, 0)
+    }
+
+    /// Generic and placeholder-typed functions are emitted per instantiation.
+    fn is_template_function(&self, func: &ast::FunctionItem) -> bool {
+        func.generics.is_some()
+            || self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref())
+    }
+
+    /// The symbol of a free function before any `#[link_name]`.
+    fn function_item_symbol(
+        &mut self,
+        func: &ast::FunctionItem,
+        link_name: Option<&str>,
+    ) -> String {
+        if link_name.is_none() && self.sanitize.any() && func.name.name == "main" {
+            return "__silver_main".to_string();
+        }
+        self.free_function_symbol_name(
+            &func.name.name,
+            &Self::free_signature_from_ast(
+                &func.parameters,
+                func.return_type.as_ref(),
+                func.is_variadic,
+            ),
+        )
+    }
+
+    fn function_item_signature(func: &ast::FunctionItem) -> FunctionSig {
+        let params = func
+            .parameters
+            .iter()
+            .map(|param| {
+                if param.is_variadic {
+                    ast::Type {
+                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
+                            element_type: Box::new(param.param_type.clone()),
+                        }))),
+                        span: param.param_type.span,
+                    }
+                } else {
+                    param.param_type.clone()
+                }
+            })
+            .collect();
+        FunctionSig {
+            params,
+            return_type: func.return_type.clone(),
+            is_variadic: func.is_variadic,
+            is_slice_variadic: func.parameters.iter().any(|p| p.is_variadic),
+            linkage: None,
+        }
+    }
+
+    /// Records a `#[noreturn]` function under both its names.
+    fn mark_noreturn(&mut self, name: &str, llvm_name: &str, attributes: &[ast::Attribute]) {
+        let noreturn = attributes.iter().any(|attr| attr.name.name == "noreturn")
+            || self.noreturn_functions.contains(name)
+            || self.noreturn_functions.contains(llvm_name);
+        if !noreturn {
+            return;
+        }
+        self.noreturn_functions.insert(name.to_string());
+        self.noreturn_functions.insert(llvm_name.to_string());
+        if let Some(function) = self.module.get_function(llvm_name) {
+            function.add_attribute(AttributeLoc::Function, self.enum_attribute("noreturn"));
+        }
+    }
+
     pub(crate) fn declare_function_item(
         &mut self,
         func: &ast::FunctionItem,
         visibility: &ast::Visibility,
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
-        if func.generics.is_some() {
-            return Ok(());
-        }
-        if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
+        if self.is_template_function(func) {
             return Ok(());
         }
 
         let keep_item = attributes.iter().any(|attr| attr.name.name == "volatile");
         let link_name = function_link_name(attributes);
-        let symbol_name = if link_name.is_none() && self.sanitize.any() && func.name.name == "main"
-        {
-            "__silver_main".to_string()
-        } else {
-            self.free_function_symbol_name(
-                &func.name.name,
-                &Self::free_signature_from_ast(
-                    &func.parameters,
-                    func.return_type.as_ref(),
-                    func.is_variadic,
-                ),
-            )
-        };
+        let symbol_name = self.function_item_symbol(func, link_name);
         let llvm_name = link_name.unwrap_or(&symbol_name);
         if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
             self.no_sanitize_fns.insert(llvm_name.to_string());
@@ -899,34 +852,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.keep_items.push(llvm_name.to_string());
         }
 
-        let has_variadic_param = func.parameters.iter().any(|p| p.is_variadic);
-        let sig_params = func
-            .parameters
-            .iter()
-            .map(|param| {
-                if param.is_variadic {
-                    ast::Type {
-                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                            element_type: Box::new(param.param_type.clone()),
-                        }))),
-                        span: param.param_type.span,
-                    }
-                } else {
-                    param.param_type.clone()
-                }
-            })
-            .collect::<Vec<_>>();
-
-        self.register_function_signature(
-            llvm_name,
-            FunctionSig {
-                params: sig_params.clone(),
-                return_type: func.return_type.clone(),
-                is_variadic: func.is_variadic,
-                is_slice_variadic: has_variadic_param,
-                linkage: None,
-            },
-        );
+        let signature = Self::function_item_signature(func);
+        self.register_function_signature(llvm_name, signature.clone());
 
         if link_name.is_some() {
             self.root_symbols.insert(llvm_name.to_string());
@@ -937,21 +864,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.keep_items.push(llvm_name.to_string());
             self.imported_function_links
                 .insert(func.name.name.clone(), llvm_name.to_string());
-            self.register_function_signature(
-                &func.name.name,
-                FunctionSig {
-                    params: sig_params.clone(),
-                    return_type: func.return_type.clone(),
-                    is_variadic: func.is_variadic,
-                    is_slice_variadic: has_variadic_param,
-                    linkage: None,
-                },
-            );
+            self.register_function_signature(&func.name.name, signature.clone());
         }
 
         if self.module.get_function(llvm_name).is_none() {
             let fn_ty = self.lower_function_type(
-                &sig_params,
+                &signature.params,
                 func.return_type.as_ref(),
                 func.is_variadic,
                 None,
@@ -969,17 +887,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.apply_function_linkage(function, visibility, attributes);
         Self::apply_target_feature_attributes(function, attributes);
         Self::apply_inline_always_attribute(function, attributes, self.context);
-        let is_noreturn = attributes.iter().any(|attr| attr.name.name == "noreturn")
-            || self.noreturn_functions.contains(&func.name.name)
-            || self.noreturn_functions.contains(llvm_name);
-        if is_noreturn {
-            self.noreturn_functions.insert(func.name.name.clone());
-            self.noreturn_functions.insert(llvm_name.to_string());
-            let noreturn_kind = Attribute::get_named_enum_kind_id("noreturn");
-            let noreturn_attr = self.context.create_enum_attribute(noreturn_kind, 0);
-            function.add_attribute(AttributeLoc::Function, noreturn_attr);
-        }
-
+        self.mark_noreturn(&func.name.name, llvm_name, attributes);
         if llvm_name == "_start" {
             let body_is_pure_asm = func.body.statements.len() == 1
                 && match &func.body.statements[0].kind {
@@ -989,9 +897,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     _ => false,
                 };
             if body_is_pure_asm {
-                let naked_kind = Attribute::get_named_enum_kind_id("naked");
-                let naked_attr = self.context.create_enum_attribute(naked_kind, 0);
-                function.add_attribute(AttributeLoc::Function, naked_attr);
+                function.add_attribute(AttributeLoc::Function, self.enum_attribute("naked"));
             }
         }
         Ok(())
@@ -1002,10 +908,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         func: &ast::FunctionItem,
         attributes: &[ast::Attribute],
     ) -> CodegenResult<()> {
-        if func.generics.is_some() {
-            return Ok(());
-        }
-        if self.has_generic_placeholder_signature(&func.parameters, func.return_type.as_ref()) {
+        if self.is_template_function(func) {
             return Ok(());
         }
 
@@ -1014,19 +917,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let link_name = function_link_name(attributes);
-        let symbol_name = if link_name.is_none() && self.sanitize.any() && func.name.name == "main"
-        {
-            "__silver_main".to_string()
-        } else {
-            self.free_function_symbol_name(
-                &func.name.name,
-                &Self::free_signature_from_ast(
-                    &func.parameters,
-                    func.return_type.as_ref(),
-                    func.is_variadic,
-                ),
-            )
-        };
+        let symbol_name = self.function_item_symbol(func, link_name);
         let llvm_name = link_name.unwrap_or(&symbol_name);
 
         let Some(function) = self.module.get_function(llvm_name) else {
@@ -1074,22 +965,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let mut variants = HashMap::default();
         let mut next_value = 0i128;
-        let mut min_value = 0i128;
-        let mut max_value = 0i128;
-        let mut saw_any = false;
+        let mut range: Option<(i128, i128)> = None;
 
         for variant in &item.variants {
             let value = variant.discriminant.unwrap_or(next_value);
             variants.insert(variant.name.name.clone(), value);
             next_value = value.checked_add(1).unwrap_or(value);
-            if !saw_any {
-                min_value = value;
-                max_value = value;
-                saw_any = true;
-            } else {
-                min_value = min_value.min(value);
-                max_value = max_value.max(value);
-            }
+            range = Some(range.map_or((value, value), |(low, high)| {
+                (low.min(value), high.max(value))
+            }));
             // Compute payload size for this variant using known type sizes
             let payload_types = match &variant.data {
                 ast::EnumVariantData::Unit => vec![],
@@ -1106,6 +990,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
 
+        let (min_value, max_value) = range.unwrap_or_default();
         self.enum_backing_types.insert(
             item.name.name.clone(),
             choose_enum_backing_type(min_value, max_value),
@@ -1175,16 +1060,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // latter keep their user-chosen symbol verbatim).
         for item in &program.items {
             if let ast::ItemKind::Function(function_item) = &item.kind {
-                if function_item.generics.is_some() {
-                    continue;
-                }
-                if self.has_generic_placeholder_signature(
-                    &function_item.parameters,
-                    function_item.return_type.as_ref(),
-                ) {
-                    continue;
-                }
-                if function_link_name(&item.attributes).is_some() {
+                if self.is_template_function(function_item)
+                    || function_link_name(&item.attributes).is_some()
+                {
                     continue;
                 }
                 let sig = Self::free_signature_from_ast(
@@ -1205,63 +1083,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Pass 1a: Declare all functions (declaration only, no bodies) so forward references resolve.
         for item in &program.items {
             if let ast::ItemKind::Function(function_item) = &item.kind {
-                if function_item.generics.is_some() {
+                if self.is_template_function(function_item) {
                     continue;
                 }
-                if self.has_generic_placeholder_signature(
-                    &function_item.parameters,
-                    function_item.return_type.as_ref(),
-                ) {
-                    continue;
-                }
-                let sig = Self::free_signature_from_ast(
-                    &function_item.parameters,
-                    function_item.return_type.as_ref(),
-                    function_item.is_variadic,
-                );
-                let link_name = function_link_name(&item.attributes);
-                let symbol_name = if let Some(ln) = link_name {
-                    ln.to_string()
-                } else if self.sanitize.any() && function_item.name.name == "main" {
-                    "__silver_main".to_string()
-                } else {
-                    self.free_function_symbol_name(&function_item.name.name, &sig)
+                let symbol_name = match function_link_name(&item.attributes) {
+                    Some(link_name) => link_name.to_string(),
+                    None => self.function_item_symbol(function_item, None),
                 };
                 if self.module.get_function(&symbol_name).is_some() {
                     continue;
                 }
-                let sig_params = function_item
-                    .parameters
-                    .iter()
-                    .map(|param| {
-                        if param.is_variadic {
-                            ast::Type {
-                                kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                                    element_type: Box::new(param.param_type.clone()),
-                                }))),
-                                span: param.param_type.span,
-                            }
-                        } else {
-                            param.param_type.clone()
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                let has_variadic_param = function_item.parameters.iter().any(|p| p.is_variadic);
-                self.register_function_signature(
-                    &symbol_name,
-                    FunctionSig {
-                        params: sig_params.clone(),
-                        return_type: function_item.return_type.clone(),
-                        is_variadic: function_item.is_variadic,
-                        is_slice_variadic: has_variadic_param,
-                        linkage: None,
-                    },
-                );
+                let signature = Self::function_item_signature(function_item);
+                self.register_function_signature(&symbol_name, signature.clone());
                 self.register_source_function_symbol(&function_item.name.name, &symbol_name);
                 let fn_ty = self.lower_function_type(
-                    &sig_params,
-                    function_item.return_type.as_ref(),
-                    function_item.is_variadic,
+                    &signature.params,
+                    signature.return_type.as_ref(),
+                    signature.is_variadic,
                     None,
                 )?;
                 self.module.add_function(&symbol_name, fn_ty, None);
@@ -1287,13 +1125,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 for impl_item in &impl_item.items {
                     let (method_name, sig) = match impl_item {
                         ast::ImplItemKind::Function(func) => {
-                            if func.generics.is_some() {
-                                continue;
-                            }
-                            if self.has_generic_placeholder_signature(
-                                &func.parameters,
-                                func.return_type.as_ref(),
-                            ) {
+                            if func.generics.is_some()
+                                || self.has_generic_placeholder_signature(
+                                    &func.parameters,
+                                    func.return_type.as_ref(),
+                                )
+                            {
                                 continue;
                             }
                             (
@@ -1366,19 +1203,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .push(std::rc::Rc::new(impl_item.clone()));
                     }
                     self.collect_impl_method_signatures(impl_item, &item.visibility)?;
-                    if Self::is_drop_trait_impl(impl_item)
-                        && impl_item.generics.is_none()
+                    if impl_item.generics.is_none()
                         && !self.has_generic_placeholder_type(&impl_item.self_type)
                         && let Some(owner) = Self::owner_name_from_type(&impl_item.self_type)
                     {
-                        self.drop_trait_impl_owners.insert(owner);
-                    }
-                    if Self::is_display_trait_impl(impl_item)
-                        && impl_item.generics.is_none()
-                        && !self.has_generic_placeholder_type(&impl_item.self_type)
-                        && let Some(owner) = Self::owner_name_from_type(&impl_item.self_type)
-                    {
-                        self.display_trait_impl_owners.insert(owner);
+                        if Self::is_drop_trait_impl(impl_item) {
+                            self.drop_trait_impl_owners.insert(owner.clone());
+                        }
+                        if Self::is_display_trait_impl(impl_item) {
+                            self.display_trait_impl_owners.insert(owner);
+                        }
                     }
                 }
                 _ => {}
@@ -1512,9 +1346,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if self.has_generic_placeholder_type(&item.self_type) {
             return Ok(());
         }
-        if self.has_generic_placeholder_type(&item.self_type) {
-            return Ok(());
-        }
 
         let Some(owner) = Self::owner_name_from_type(&item.self_type) else {
             return Ok(());
@@ -1564,13 +1395,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                     }
 
-                    if func.generics.is_some() {
-                        continue;
-                    }
-                    if self.has_generic_placeholder_signature(
-                        &func.parameters,
-                        func.return_type.as_ref(),
-                    ) {
+                    if func.generics.is_some()
+                        || self.has_generic_placeholder_signature(
+                            &func.parameters,
+                            func.return_type.as_ref(),
+                        )
+                    {
                         continue;
                     }
 
@@ -1581,62 +1411,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         func.return_type.as_ref(),
                         func.is_variadic,
                     );
-                    let effective_visibility =
-                        Self::method_effective_visibility(visibility, &func.visibility);
-                    if self.module.get_function(&mangled_name).is_none() {
-                        let fn_ty = self.lower_function_type(
-                            &func
-                                .parameters
-                                .iter()
-                                .map(|param| param.param_type.clone())
-                                .collect::<Vec<_>>(),
-                            func.return_type.as_ref(),
-                            false,
-                            None,
-                        )?;
-                        let function = self.module.add_function(&mangled_name, fn_ty, None);
-                        self.apply_function_linkage(
-                            function,
-                            &effective_visibility,
-                            &func.attributes,
-                        );
-                    }
-
-                    let Some(function) = self.module.get_function(&mangled_name) else {
-                        return Err(CodegenError::with_span(
-                            format!("method `{mangled_name}` declaration is missing"),
-                            func.span,
-                        ));
-                    };
-                    self.apply_function_linkage(function, &effective_visibility, &func.attributes);
-                    Self::apply_target_feature_attributes(function, &func.attributes);
-                    Self::apply_inline_always_attribute(function, &func.attributes, self.context);
-                    if self.sanitize.address
-                        && function_has_no_sanitize(&func.attributes, "address")
-                    {
-                        self.no_sanitize_fns.insert(mangled_name.clone());
-                    }
-
-                    let saved_debug = self.debug.as_mut().map(|d| {
-                        (
-                            d.current_subprogram,
-                            std::mem::take(&mut d.current_lexical_blocks),
-                        )
-                    });
-                    self.emit_function_body(
-                        function,
+                    self.emit_method(
+                        &mangled_name,
                         &func.parameters,
                         func.return_type.as_ref(),
                         &func.body,
-                        &mangled_name,
+                        &Self::method_effective_visibility(visibility, &func.visibility),
+                        &func.attributes,
                         &func.name.span,
                         false,
                     )?;
-                    if let Some((saved_subprogram, saved_blocks)) = saved_debug {
-                        let debug = self.debug.as_mut().expect("saved debug state");
-                        debug.current_subprogram = saved_subprogram;
-                        debug.current_lexical_blocks = saved_blocks;
-                    }
                 }
                 ast::ImplItemKind::Cast(cast) => {
                     let cast_method_name = Self::cast_method_name(&cast.target_type);
@@ -1647,59 +1431,79 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         Some(&cast.target_type),
                         false,
                     );
-                    let effective_visibility =
-                        Self::method_effective_visibility(visibility, &ast::Visibility::Private);
-                    if self.module.get_function(&mangled_name).is_none() {
-                        let fn_ty = self.lower_function_type(
-                            &cast
-                                .parameters
-                                .iter()
-                                .map(|param| param.param_type.clone())
-                                .collect::<Vec<_>>(),
-                            Some(&cast.target_type),
-                            false,
-                            None,
-                        )?;
-                        let function = self.module.add_function(&mangled_name, fn_ty, None);
-                        self.apply_function_linkage(function, &effective_visibility, &[]);
-                    }
-
-                    let Some(function) = self.module.get_function(&mangled_name) else {
-                        return Err(CodegenError::with_span(
-                            format!("cast function `{mangled_name}` declaration is missing"),
-                            cast.span,
-                        ));
-                    };
-                    self.apply_function_linkage(function, &effective_visibility, &[]);
-
                     // Cast receivers are borrowed: skip the by-value self
                     // param's destructor so it does not free the caller's
                     // resources (see emit_function_body).
-                    let saved_debug = self.debug.as_mut().map(|d| {
-                        (
-                            d.current_subprogram,
-                            std::mem::take(&mut d.current_lexical_blocks),
-                        )
-                    });
-                    self.emit_function_body(
-                        function,
+                    self.emit_method(
+                        &mangled_name,
                         &cast.parameters,
                         Some(&cast.target_type),
                         &cast.body,
-                        &mangled_name,
+                        &Self::method_effective_visibility(visibility, &ast::Visibility::Private),
+                        &[],
                         &cast.span,
                         true,
                     )?;
-                    if let Some((saved_subprogram, saved_blocks)) = saved_debug {
-                        let debug = self.debug.as_mut().expect("saved debug state");
-                        debug.current_subprogram = saved_subprogram;
-                        debug.current_lexical_blocks = saved_blocks;
-                    }
                 }
                 _ => {}
             }
         }
 
+        Ok(())
+    }
+
+    /// Declares a method if needed and emits its body, keeping the debug scope
+    /// of whatever was being emitted around it.
+    #[expect(clippy::too_many_arguments, reason = "the parts of one method")]
+    fn emit_method(
+        &mut self,
+        symbol: &str,
+        parameters: &[ast::Parameter],
+        return_type: Option<&ast::Type>,
+        body: &ast::Block,
+        visibility: &ast::Visibility,
+        attributes: &[ast::Attribute],
+        span: &Span,
+        borrows_self: bool,
+    ) -> CodegenResult<()> {
+        let function = match self.module.get_function(symbol) {
+            Some(function) => function,
+            None => {
+                let types: Vec<_> = parameters
+                    .iter()
+                    .map(|param| param.param_type.clone())
+                    .collect();
+                let fn_ty = self.lower_function_type(&types, return_type, false, None)?;
+                self.module.add_function(symbol, fn_ty, None)
+            }
+        };
+        self.apply_function_linkage(function, visibility, attributes);
+        Self::apply_target_feature_attributes(function, attributes);
+        Self::apply_inline_always_attribute(function, attributes, self.context);
+        if self.sanitize.address && function_has_no_sanitize(attributes, "address") {
+            self.no_sanitize_fns.insert(symbol.to_string());
+        }
+
+        let saved_debug = self.debug.as_mut().map(|d| {
+            (
+                d.current_subprogram,
+                std::mem::take(&mut d.current_lexical_blocks),
+            )
+        });
+        self.emit_function_body(
+            function,
+            parameters,
+            return_type,
+            body,
+            symbol,
+            span,
+            borrows_self,
+        )?;
+        if let Some((saved_subprogram, saved_blocks)) = saved_debug {
+            let debug = self.debug.as_mut().expect("saved debug state");
+            debug.current_subprogram = saved_subprogram;
+            debug.current_lexical_blocks = saved_blocks;
+        }
         Ok(())
     }
 
@@ -1711,24 +1515,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let link_name = function_link_name(attributes);
         let llvm_name = link_name.unwrap_or(&item.name.name);
 
+        let signature = FunctionSig {
+            params: item
+                .signature
+                .parameters
+                .iter()
+                .map(|param| param.param_type.clone())
+                .collect(),
+            return_type: item.signature.return_type.clone(),
+            is_variadic: item.signature.is_variadic,
+            is_slice_variadic: false,
+            linkage: Some(item.linkage.clone()),
+        };
         // Aliases may expose the same C symbol using semantic references or
         // raw pointers. Preserve the original symbol's source signature.
         if llvm_name == item.name.name || self.signature_for_name(llvm_name).is_none() {
-        self.register_function_signature(
-            llvm_name,
-            FunctionSig {
-                params: item
-                    .signature
-                    .parameters
-                    .iter()
-                    .map(|param| param.param_type.clone())
-                    .collect(),
-                return_type: item.signature.return_type.clone(),
-                is_variadic: item.signature.is_variadic,
-                is_slice_variadic: false,
-                linkage: Some(item.linkage.clone()),
-            },
-        );
+            self.register_function_signature(llvm_name, signature.clone());
         }
         // Also register under source name so callers using it can resolve, and
         // record the source → linked-symbol mapping so call sites emit the
@@ -1736,44 +1538,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if link_name.is_some() {
             self.imported_function_links
                 .insert(item.name.name.clone(), llvm_name.to_string());
-            self.register_function_signature(
-                &item.name.name,
-                FunctionSig {
-                    params: item
-                        .signature
-                        .parameters
-                        .iter()
-                        .map(|param| param.param_type.clone())
-                        .collect(),
-                    return_type: item.signature.return_type.clone(),
-                    is_variadic: item.signature.is_variadic,
-                    is_slice_variadic: false,
-                    linkage: Some(item.linkage.clone()),
-                },
-            );
+            self.register_function_signature(&item.name.name, signature.clone());
         }
 
         if self.module.get_function(llvm_name).is_none() {
-            let sig = FunctionSig {
-                params: item
-                    .signature
-                    .parameters
-                    .iter()
-                    .map(|param| param.param_type.clone())
-                    .collect(),
-                return_type: item.signature.return_type.clone(),
-                is_variadic: item.signature.is_variadic,
-                is_slice_variadic: false,
-                linkage: Some(item.linkage.clone()),
-            };
             let fn_ty = self.lower_function_type(
-                &sig.params,
-                sig.return_type.as_ref(),
-                sig.is_variadic,
-                sig.linkage.clone(),
+                &signature.params,
+                signature.return_type.as_ref(),
+                signature.is_variadic,
+                signature.linkage.clone(),
             )?;
             let function = self.module.add_function(llvm_name, fn_ty, None);
-            self.apply_abi_attributes(function, &sig)?;
+            self.apply_abi_attributes(function, &signature)?;
         }
         // #[link_module("...")] declares a WebAssembly import: the function
         // resolves in the host environment under the named wasm module (e.g.
@@ -1781,14 +1557,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // as `wasm-import-module`/`wasm-import-name` attributes; on native
         // targets the attribute set is meaningless and is not emitted.
         if let Some(import_module) = function_link_module(attributes) {
-            let triple = self
-                .module
-                .get_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("")
-                .to_string();
-            if !crate::codegen::abi::target_is_wasm(Some(&triple)) {
+            if !self.is_wasm_target() {
+                let triple = self.module.get_triple();
+                let triple = triple.as_str().to_str().unwrap_or("");
                 return Err(CodegenError::with_span(
                     format!(
                         "#[link_module] is only meaningful on WebAssembly targets (this module targets `{triple}`); use #[link(\"lib\")] + #[link_name] for native symbols"
@@ -1811,18 +1582,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 function.add_attribute(AttributeLoc::Function, import_name_attr);
             }
         }
-        let is_noreturn = attributes.iter().any(|attr| attr.name.name == "noreturn")
-            || self.noreturn_functions.contains(&item.name.name)
-            || self.noreturn_functions.contains(llvm_name);
-        if is_noreturn {
-            self.noreturn_functions.insert(item.name.name.clone());
-            self.noreturn_functions.insert(llvm_name.to_string());
-            if let Some(function) = self.module.get_function(llvm_name) {
-                let noreturn_kind = Attribute::get_named_enum_kind_id("noreturn");
-                let noreturn_attr = self.context.create_enum_attribute(noreturn_kind, 0);
-                function.add_attribute(AttributeLoc::Function, noreturn_attr);
-            }
-        }
+        self.mark_noreturn(&item.name.name, llvm_name, attributes);
 
         Ok(())
     }
@@ -1841,7 +1601,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         self.extern_globals
             .insert(item.name.name.clone(), item.var_type.clone());
-        self.symbol_table.intern(format!("codegen::extern_var::{}", item.name.name));
+        self.symbol_table
+            .intern(format!("codegen::extern_var::{}", item.name.name));
         Ok(())
     }
 
@@ -1981,15 +1742,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // expressions (`return x + y;`, `return x.field;`, ternaries)
                     // leave the variable owned and still require explicit `move`.
                     if let ast::ExpressionKind::Identifier(ident) = expr.kind.as_ref() {
-                        if let Some(flag_ptr) =
-                            self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
-                        {
-                            self.builder.build_store(
-                                flag_ptr,
-                                self.context.bool_type().const_int(0, false),
-                            )?;
-                        }
-                        self.clear_field_flags(&ident.name)?;
+                        self.clear_binding_flags(&ident.name)?;
                     }
                     if let Some(return_ty) = &return_type {
                         value =
@@ -2019,30 +1772,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_return(saved_value.as_ref().map(|value| value as &dyn BasicValue))?;
                 Ok(())
             }
-            ast::StatementKind::Break(_) => {
+            ast::StatementKind::Break(_) | ast::StatementKind::Continue => {
                 let loop_base = self.loop_defers_base.last().copied().unwrap_or(0);
                 let levels = self.defers.len().saturating_sub(loop_base);
                 self.emit_defers(levels)?;
-                let Some((break_block, _)) = self.loop_stack.last().copied() else {
+                let breaks = matches!(statement.kind, ast::StatementKind::Break(_));
+                let Some((break_block, continue_block)) = self.loop_stack.last().copied() else {
+                    let keyword = if breaks { "break" } else { "continue" };
                     return Err(CodegenError::with_span(
-                        "break used outside of a loop",
+                        format!("{keyword} used outside of a loop"),
                         statement.span,
                     ));
                 };
-                self.builder.build_unconditional_branch(break_block)?;
-                Ok(())
-            }
-            ast::StatementKind::Continue => {
-                let loop_base = self.loop_defers_base.last().copied().unwrap_or(0);
-                let levels = self.defers.len().saturating_sub(loop_base);
-                self.emit_defers(levels)?;
-                let Some((_, continue_block)) = self.loop_stack.last().copied() else {
-                    return Err(CodegenError::with_span(
-                        "continue used outside of a loop",
-                        statement.span,
-                    ));
-                };
-                self.builder.build_unconditional_branch(continue_block)?;
+                let target = if breaks { break_block } else { continue_block };
+                self.builder.build_unconditional_branch(target)?;
                 Ok(())
             }
         }

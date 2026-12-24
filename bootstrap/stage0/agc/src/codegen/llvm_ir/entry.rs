@@ -21,7 +21,8 @@ use crate::codegen::llvm_ir::generate;
 use crate::codegen::llvm_ir::{CodegenInput, FunctionSig, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
-use crate::module_artifact::{ModuleArtifact, ast_type_from_canonical_key};
+use crate::lexer::Span;
+use crate::module_artifact::{ModuleArtifact, ModuleExport, ast_type_from_canonical_key};
 use crate::parser::ast;
 use crate::types::Type;
 impl<'ctx> LlvmIrGenerator<'ctx> {
@@ -426,15 +427,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.struct_types
                         .entry(export.name.clone())
                         .or_insert_with(|| self.context.opaque_struct_type(&export.name));
-                    let fields = export
-                        .fields
-                        .iter()
-                        .map(|field| {
-                            ast_type_from_canonical_key(&field.type_key)
-                                .map(|ty| (field.name.clone(), ty))
-                                .map_err(CodegenError::new)
-                        })
-                        .collect::<CodegenResult<Vec<_>>>()?;
+                    let types = imported_field_types(export)?;
+                    let names = export.fields.iter().map(|field| field.name.clone());
+                    let fields = names.zip(types).collect();
                     self.struct_fields.insert(export.name.clone(), fields);
                     if !export.type_params.is_empty() {
                         self.struct_generics
@@ -452,11 +447,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // Discriminants cross the boundary so imported enums
                     // match on the same values; payload layouts are set in
                     // the body phase below, once all struct bodies exist.
-                    let mut variants = HashMap::default();
-                    for variant in &export.enum_variants {
-                        variants.insert(variant.name.clone(), variant.value);
-                    }
-                    self.enum_variants.insert(export.name.clone(), variants);
+                    self.enum_variants
+                        .insert(export.name.clone(), imported_variants(export));
                 }
             }
         }
@@ -537,17 +529,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
-                        let abi = export.abi;
-                        self.register_function_signature(
-                            &llvm_name,
-                            FunctionSig {
-                                params: param_ast.clone(),
-                                return_type: return_ast.clone(),
-                                is_variadic: export.is_variadic,
-                                is_slice_variadic: false,
-                                linkage: abi.clone(),
-                            },
-                        );
+                        let signature = FunctionSig {
+                            params: param_ast.clone(),
+                            return_type: return_ast.clone(),
+                            is_variadic: export.is_variadic,
+                            is_slice_variadic: false,
+                            linkage: export.abi.clone(),
+                        };
+                        self.register_function_signature(&llvm_name, signature.clone());
                         // Trait-visibility bridge: `impl Display for Owner`
                         // items from cached modules never enter
                         // `program.items`, so the pass-1
@@ -570,28 +559,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                         if self.module.get_function(&llvm_name).is_none() {
                             let fn_ty = self.lower_function_type(
-                                &param_ast,
-                                return_ast.as_ref(),
-                                export.is_variadic,
-                                abi.clone(),
+                                &signature.params,
+                                signature.return_type.as_ref(),
+                                signature.is_variadic,
+                                signature.linkage.clone(),
                             )?;
                             let function = self.module.add_function(&llvm_name, fn_ty, None);
-                            self.apply_abi_attributes(
-                                function,
-                                &FunctionSig {
-                                    params: param_ast.clone(),
-                                    return_type: return_ast.clone(),
-                                    is_variadic: export.is_variadic,
-                                    is_slice_variadic: false,
-                                    linkage: abi,
-                                },
-                            )?;
+                            self.apply_abi_attributes(function, &signature)?;
                         }
                     }
                     crate::module_artifact::ExportKind::Struct => {
-                        let is_union = export.trait_items.iter().any(|item| {
-                            item.name == "__foreign_record_kind" && item.signature == "union"
-                        });
+                        let is_union = is_union(export);
                         if is_union {
                             self.union_types.insert(export.name.clone());
                         }
@@ -605,15 +583,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 struct_ty.set_body(&[i8_arr.into()], false);
                             }
                         } else {
-                            let field_types = export
-                                .fields
-                                .iter()
-                                .map(|field| {
-                                    ast_type_from_canonical_key(&field.type_key)
-                                        .map_err(CodegenError::new)
-                                })
-                                .collect::<CodegenResult<Vec<_>>>()?;
-                            let llvm_fields = field_types
+                            let llvm_fields = imported_field_types(export)?
                                 .iter()
                                 .map(|field| self.lower_basic_type(field))
                                 .collect::<CodegenResult<Vec<_>>>()?;
@@ -634,14 +604,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     .insert(export.name.clone(), primitive);
                             }
                         }
-                        self.enum_variants.insert(
-                            export.name.clone(),
-                            export
-                                .enum_variants
-                                .iter()
-                                .map(|variant| (variant.name.clone(), variant.value))
-                                .collect(),
-                        );
+                        self.enum_variants
+                            .insert(export.name.clone(), imported_variants(export));
                         // Register payload layouts for imported enums with payload
                         // variants. Generic enums defer layout to the monomorphized
                         // concrete instantiation (fields may reference T).
@@ -660,15 +624,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     .unwrap_or_else(|_| vec![]);
                                 variant_payload_types.insert(variant.name.clone(), payload_types);
                             }
-                            if let Some(struct_ty) = self.enum_payload_layout(
-                                variant_payload_types.values().map(Vec::as_slice),
-                            )? {
-                                self.enum_payload_layouts
-                                    .insert(export.name.clone(), struct_ty);
-                                self.struct_types.insert(export.name.clone(), struct_ty);
-                            }
-                            self.enum_variant_payload_types
-                                .insert(export.name.clone(), variant_payload_types);
+                            self.register_imported_payloads(&export.name, variant_payload_types)?;
                         }
                     }
                     crate::module_artifact::ExportKind::Trait => {}
@@ -722,6 +678,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
+    /// Records the payload types of an imported enum and lays them out.
+    fn register_imported_payloads(
+        &mut self,
+        name: &str,
+        payload_types: HashMap<String, Vec<ast::Type>>,
+    ) -> CodegenResult<()> {
+        if let Some(struct_ty) =
+            self.enum_payload_layout(payload_types.values().map(Vec::as_slice))?
+        {
+            self.enum_payload_layouts
+                .insert(name.to_string(), struct_ty);
+            self.struct_types.insert(name.to_string(), struct_ty);
+        }
+        self.enum_variant_payload_types
+            .insert(name.to_string(), payload_types);
+        Ok(())
+    }
+
     fn lay_out_imported_types(&mut self, imported_modules: &[ModuleArtifact]) -> CodegenResult<()> {
         // Enums whose variants carry payloads (payload layouts required).
         let mut payload_enums: HashSet<String> = HashSet::default();
@@ -752,10 +726,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             if bodied.contains(&export.name) || !export.type_params.is_empty() {
                                 continue;
                             }
-                            let is_union = export.trait_items.iter().any(|item| {
-                                item.name == "__foreign_record_kind" && item.signature == "union"
-                            });
-                            if is_union {
+                            if is_union(export) {
                                 let size = export.layout.and_then(|l| l.size).unwrap_or(0);
                                 if let Some(struct_ty) =
                                     self.struct_types.get(&export.name).copied()
@@ -771,14 +742,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 }
                                 continue;
                             }
-                            let field_types = export
-                                .fields
-                                .iter()
-                                .map(|field| {
-                                    ast_type_from_canonical_key(&field.type_key)
-                                        .map_err(CodegenError::new)
-                                })
-                                .collect::<CodegenResult<Vec<_>>>()?;
+                            let field_types = imported_field_types(export)?;
                             if !field_types
                                 .iter()
                                 .all(|t| self.imported_layout_ready(t, &bodied, &payload_enums))
@@ -834,15 +798,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             if !ready {
                                 continue;
                             }
-                            if let Some(struct_ty) = self.enum_payload_layout(
-                                variant_payload_types.values().map(Vec::as_slice),
-                            )? {
-                                self.enum_payload_layouts
-                                    .insert(export.name.clone(), struct_ty);
-                                self.struct_types.insert(export.name.clone(), struct_ty);
-                            }
-                            self.enum_variant_payload_types
-                                .insert(export.name.clone(), variant_payload_types);
+                            self.register_imported_payloads(&export.name, variant_payload_types)?;
                             bodied.insert(export.name.clone());
                             progress = true;
                         }
@@ -912,33 +868,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    fn type_name_to_ast_type(&self, name: &str) -> Option<ast::Type> {
-        let prim = match name {
-            "i8" => ast::PrimitiveType::I8,
-            "i16" => ast::PrimitiveType::I16,
-            "i32" => ast::PrimitiveType::I32,
-            "i64" => ast::PrimitiveType::I64,
-            "i128" => ast::PrimitiveType::I128,
-            "u8" => ast::PrimitiveType::U8,
-            "u16" => ast::PrimitiveType::U16,
-            "u32" => ast::PrimitiveType::U32,
-            "u64" => ast::PrimitiveType::U64,
-            "u128" => ast::PrimitiveType::U128,
-            "f32" => ast::PrimitiveType::F32,
-            "f64" => ast::PrimitiveType::F64,
-            "f80" => ast::PrimitiveType::F80,
-            "c32" => ast::PrimitiveType::C32,
-            "c64" => ast::PrimitiveType::C64,
-            "c80" => ast::PrimitiveType::C80,
-            "bool" => ast::PrimitiveType::Bool,
-            "char" => ast::PrimitiveType::Char,
-            "str" => ast::PrimitiveType::Str,
-            "void" => ast::PrimitiveType::Void,
-            _ => return None,
-        };
-        Some(ast::Type {
-            kind: Box::new(ast::TypeKind::Primitive(prim)),
-            span: crate::lexer::Span::default(),
+    /// The primitive type `name` spells.
+    fn primitive_named(name: &str) -> Option<ast::Type> {
+        crate::types::parse_primitive_name(name).map(|primitive| ast::Type {
+            kind: Box::new(ast::TypeKind::Primitive(primitive)),
+            span: Span::default(),
         })
     }
 
@@ -968,7 +902,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// True when this module targets a WebAssembly triple.
-    fn is_wasm_target(&self) -> bool {
+    pub(super) fn is_wasm_target(&self) -> bool {
         crate::codegen::abi::target_is_wasm(Some(
             self.module.get_triple().as_str().to_str().unwrap_or(""),
         ))
@@ -1109,16 +1043,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let named = match operand.kind.as_ref() {
             ast::ExpressionKind::TypeName(ty) => return self.lower_basic_type(ty),
-            ast::ExpressionKind::Identifier(ident) => match self.type_name_to_ast_type(&ident.name)
-            {
+            ast::ExpressionKind::Identifier(ident) => match Self::primitive_named(&ident.name) {
                 Some(ty) => return self.lower_basic_type(&ty),
-                None => Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                        path: vec![ident.clone()],
-                        generics: None,
-                    })),
-                    span: expr.span,
-                }),
+                None => Some(named_type(&ident.name, ident.span, expr.span)),
             },
             _ => None,
         };
@@ -1406,40 +1333,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         args: &[ast::MacroArg],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let operand = |index: usize, what: &str| match args.get(index) {
+            Some(ast::MacroArg::Expression(operand)) => Ok(operand),
+            _ => Err(CodegenError::with_span(
+                format!("@drop_in_place requires {what}"),
+                expr.span,
+            )),
+        };
         let (elem_ty, ptr_expr, count_expr) = if args.len() == 3 {
-            let Some(ast::MacroArg::Expression(arg0)) = args.first() else {
-                return Err(CodegenError::with_span(
-                    "@drop_in_place requires expression arguments".to_string(),
-                    expr.span,
-                ));
-            };
-            let Some(ast::MacroArg::Expression(arg1)) = args.get(1) else {
-                return Err(CodegenError::with_span(
-                    "@drop_in_place requires ptr argument".to_string(),
-                    expr.span,
-                ));
-            };
-            let Some(ast::MacroArg::Expression(arg2)) = args.get(2) else {
-                return Err(CodegenError::with_span(
-                    "@drop_in_place requires count argument".to_string(),
-                    expr.span,
-                ));
-            };
+            let arg0 = operand(0, "expression arguments")?;
+            let arg1 = operand(1, "ptr argument")?;
+            let arg2 = operand(2, "count argument")?;
             let ty = match arg0.kind.as_ref() {
                 ast::ExpressionKind::TypeName(t) => t.clone(),
-                ast::ExpressionKind::Identifier(ident) => {
-                    if let Some(prim) = self.type_name_to_ast_type(&ident.name) {
-                        prim
-                    } else {
-                        ast::Type {
-                            kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                                path: vec![ident.clone()],
-                                generics: None,
-                            })),
-                            span: expr.span,
-                        }
-                    }
-                }
+                ast::ExpressionKind::Identifier(ident) => Self::primitive_named(&ident.name)
+                    .unwrap_or_else(|| named_type(&ident.name, ident.span, expr.span)),
                 _ => self.resolve_argument_type(arg0).ok_or_else(|| {
                     CodegenError::with_span(
                         "cannot resolve type for @drop_in_place".to_string(),
@@ -1449,18 +1357,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             (ty, arg1, arg2)
         } else if args.len() == 2 {
-            let Some(ast::MacroArg::Expression(ptr_arg)) = args.first() else {
-                return Err(CodegenError::with_span(
-                    "@drop_in_place requires ptr argument".to_string(),
-                    expr.span,
-                ));
-            };
-            let Some(ast::MacroArg::Expression(count_arg)) = args.get(1) else {
-                return Err(CodegenError::with_span(
-                    "@drop_in_place requires count argument".to_string(),
-                    expr.span,
-                ));
-            };
+            let ptr_arg = operand(0, "ptr argument")?;
+            let count_arg = operand(1, "count argument")?;
             let ptr_ty = self.resolve_argument_type(ptr_arg).ok_or_else(|| {
                 CodegenError::with_span(
                     "cannot resolve pointer type for @drop_in_place".to_string(),
@@ -1578,19 +1476,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         writer_expr: &ast::Expression,
         text: &str,
-        span: &crate::lexer::Span,
+        span: &Span,
     ) -> CodegenResult<()> {
         let method = ast::Identifier {
             name: "write_str".to_string(),
             span: *span,
         };
-        let lit_expr = ast::Expression {
-            kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(
-                text.to_string(),
-            ))),
-            span: *span,
-            ty: Default::default(),
-        };
+        let lit_expr = synthetic(
+            ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())),
+            *span,
+        );
         self.emit_method_call_expression(writer_expr, &method, &[lit_expr], true, span)?;
         Ok(())
     }
@@ -1600,40 +1495,48 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         writer_expr: &ast::Expression,
         val_expr: &ast::Expression,
-        span: &crate::lexer::Span,
+        span: &Span,
     ) -> CodegenResult<()> {
         let fmt_method = ast::Identifier {
             name: "fmt".to_string(),
             span: *span,
         };
-        let writer_arg = if let Some(ty) = self.resolve_receiver_type(writer_expr) {
-            if matches!(
+        let by_address = self.resolve_receiver_type(writer_expr).is_some_and(|ty| {
+            matches!(
                 ty.kind.as_ref(),
                 ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-            ) {
-                writer_expr.clone()
-            } else {
-                ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Reference {
-                        is_mutable: true,
-                        expression: Box::new(writer_expr.clone()),
-                    }),
-                    span: *span,
-                    ty: Default::default(),
-                }
-            }
+            )
+        });
+        let writer_arg = if by_address {
+            writer_expr.clone()
         } else {
-            ast::Expression {
-                kind: Box::new(ast::ExpressionKind::Reference {
+            synthetic(
+                ast::ExpressionKind::Reference {
                     is_mutable: true,
                     expression: Box::new(writer_expr.clone()),
-                }),
-                span: *span,
-                ty: Default::default(),
-            }
+                },
+                *span,
+            )
         };
         self.emit_method_call_expression(val_expr, &fmt_method, &[writer_arg], true, span)?;
         Ok(())
+    }
+
+    /// A local the source cannot name, borrowing `ptr`: no drop flag.
+    fn bind_hidden(&mut self, name: &str, ptr: PointerValue<'ctx>, ty: ast::Type) {
+        if let Some(scope) = self.variables.last_mut() {
+            scope.insert(
+                name.to_string(),
+                VarInfo {
+                    ptr,
+                    ty,
+                    is_mutable: false,
+                    is_volatile: false,
+                    drop_flag: None,
+                    field_flags: Vec::new(),
+                },
+            );
+        }
     }
 
     /// Clone `val_expr` for repeated field reads, spilling side-effecting
@@ -1643,7 +1546,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn format_base_expr(
         &mut self,
         val_expr: &ast::Expression,
-        span: &crate::lexer::Span,
+        span: &Span,
     ) -> CodegenResult<ast::Expression> {
         if matches!(
             val_expr.kind.as_ref(),
@@ -1666,19 +1569,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let tmp = self.create_entry_alloca(function, &name, value.get_type())?;
         self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
-        if let Some(scope) = self.variables.last_mut() {
-            scope.insert(
-                name.clone(),
-                VarInfo {
-                    ptr: tmp,
-                    ty: ast_ty.clone(),
-                    is_mutable: false,
-                    is_volatile: false,
-                    drop_flag: None,
-                    field_flags: Vec::new(),
-                },
-            );
-        }
+        self.bind_hidden(&name, tmp, ast_ty.clone());
         self.register_owner_state(
             &ast::Identifier {
                 name: name.clone(),
@@ -1688,14 +1579,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             tmp,
             true,
         )?;
-        Ok(ast::Expression {
-            kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                name,
-                span: *span,
-            })),
-            span: *span,
-            ty: Default::default(),
-        })
+        Ok(identifier_expression(&name, *span))
     }
 
     /// Comptime unit-enum fallback: the variant name (`Red`), `<unknown>`
@@ -1706,7 +1590,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         writer_expr: &ast::Expression,
         val_expr: &ast::Expression,
-        span: &crate::lexer::Span,
+        span: &Span,
         depth: u32,
     ) -> CodegenResult<bool> {
         if depth >= Self::MAX_FMT_DEBUG_DEPTH {
@@ -1821,7 +1705,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         writer_expr: &ast::Expression,
         val_expr: &ast::Expression,
-        span: &crate::lexer::Span,
+        span: &Span,
         depth: u32,
     ) -> CodegenResult<bool> {
         if depth >= Self::MAX_FMT_DEBUG_DEPTH {
@@ -1845,17 +1729,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_write_str_lit(writer_expr, ", ", span)?;
             }
             self.emit_write_str_lit(writer_expr, &format!("{field_name}: "), span)?;
-            let field_expr = ast::Expression {
-                kind: Box::new(ast::ExpressionKind::FieldAccess {
+            let field_expr = synthetic(
+                ast::ExpressionKind::FieldAccess {
                     object: Box::new(base.clone()),
                     field: ast::Identifier {
                         name: field_name.clone(),
                         span: val_expr.span,
                     },
-                }),
-                span: val_expr.span,
-                ty: Default::default(),
-            };
+                },
+                val_expr.span,
+            );
             self.emit_format_value(writer_expr, &field_expr, span, depth + 1)?;
         }
         self.emit_write_str_lit(writer_expr, " }", span)?;
@@ -1869,7 +1752,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         writer_expr: &ast::Expression,
         val_expr: &ast::Expression,
-        span: &crate::lexer::Span,
+        span: &Span,
         depth: u32,
     ) -> CodegenResult<()> {
         if self.is_string_type_expr(val_expr) {
@@ -1933,40 +1816,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.create_entry_alloca(fn_ctx, "fprint.writer", writer_val.get_type())?;
                 self.builder.build_store(writer_tmp, writer_val)?;
                 let ast_ty = self.require_expr_type(w)?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        "__fprint_writer".to_string(),
-                        VarInfo {
-                            ptr: writer_tmp,
-                            ty: ast_ty,
-                            is_mutable: false,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
-                let w_ident = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                        name: "__fprint_writer".to_string(),
-                        span: expr.span,
-                    })),
-                    span: expr.span,
-                    ty: Default::default(),
-                };
-                (1, w_ident)
+                self.bind_hidden("__fprint_writer", writer_tmp, ast_ty);
+                (1, identifier_expression("__fprint_writer", expr.span))
             }
             "sprint" | "format" => {
-                let buf_writer_type = ast::Type {
-                    kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                        path: vec![ast::Identifier {
-                            name: "BufWriter".to_string(),
-                            span: expr.span,
-                        }],
-                        generics: None,
-                    })),
-                    span: expr.span,
-                };
+                let buf_writer_type = named_type("BufWriter", expr.span, expr.span);
                 let buf_writer_llvm_ty = self.lower_basic_type(&buf_writer_type)?;
                 let fn_ctx = self.current_fn.ok_or_else(|| {
                     CodegenError::with_span("@sprint requires an active function", expr.span)
@@ -2000,66 +1854,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // Initialize BufWriter fields: data=scratch, len=0, cap=-128,
                 // fd=-1. fd=-1 marks this as a string-only writer (no file
                 // descriptor), preventing flush from writing to a real fd.
-                let data_ptr = self.builder.build_struct_gep(
-                    buf_writer_llvm_ty,
-                    writer_tmp,
-                    0,
-                    "sprint.data",
-                )?;
-                self.builder.build_store(data_ptr, scratch_addr)?;
-
-                let len_ptr = self.builder.build_struct_gep(
-                    buf_writer_llvm_ty,
-                    writer_tmp,
-                    1,
-                    "sprint.len",
-                )?;
-                self.builder.build_store(len_ptr, zero_i64)?;
-
-                let cap_ptr = self.builder.build_struct_gep(
-                    buf_writer_llvm_ty,
-                    writer_tmp,
-                    2,
-                    "sprint.cap",
-                )?;
-                self.builder.build_store(cap_ptr, neg_128_i64)?;
-
-                let fd_ptr = self.builder.build_struct_gep(
-                    buf_writer_llvm_ty,
-                    writer_tmp,
-                    3,
-                    "sprint.fd",
-                )?;
-                self.builder.build_store(fd_ptr, neg_one_i32)?;
-
                 // mode = IOMODE_MEMORY (3) — marks this writer as an
                 // in-memory @format/@sprint buffer. The runtime keys its
                 // grow-into-heap path off this (u8 loads are exact), never
                 // off fd, whose i32 slot reads as i64 with garbage upper
                 // bits. An uninitialized mode would read as IOMODE_UNBUFFERED
                 // (0) and silently drop all output since fd is -1.
-                let mode_ptr = self.builder.build_struct_gep(
-                    buf_writer_llvm_ty,
-                    writer_tmp,
-                    6,
-                    "sprint.mode",
-                )?;
-                self.builder
-                    .build_store(mode_ptr, self.context.i8_type().const_int(3, false))?;
-
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        "__sprint_writer".to_string(),
-                        VarInfo {
-                            ptr: writer_tmp,
-                            ty: buf_writer_type.clone(),
-                            is_mutable: false,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
+                let mode = self.context.i8_type().const_int(3, false);
+                let fields: [(u32, BasicValueEnum<'ctx>, &str); 5] = [
+                    (0, scratch_addr.into(), "sprint.data"),
+                    (1, zero_i64.into(), "sprint.len"),
+                    (2, neg_128_i64.into(), "sprint.cap"),
+                    (3, neg_one_i32.into(), "sprint.fd"),
+                    (6, mode.into(), "sprint.mode"),
+                ];
+                for (index, value, name) in fields {
+                    let slot = self.builder.build_struct_gep(
+                        buf_writer_llvm_ty,
+                        writer_tmp,
+                        index,
+                        name,
+                    )?;
+                    self.builder.build_store(slot, value)?;
                 }
+
+                self.bind_hidden("__sprint_writer", writer_tmp, buf_writer_type.clone());
                 self.register_owner_state(
                     &ast::Identifier {
                         name: "__sprint_writer".to_string(),
@@ -2069,15 +1888,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     writer_tmp,
                     true,
                 )?;
-                let w_ident = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                        name: "__sprint_writer".to_string(),
-                        span: expr.span,
-                    })),
-                    span: expr.span,
-                    ty: Default::default(),
-                };
-                (0, w_ident)
+                (0, identifier_expression("__sprint_writer", expr.span))
             }
             _ => {
                 // @print, @println, @eprint, @eprintln
@@ -2086,15 +1897,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     "STDOUT"
                 };
-                let w = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                        name: writer_name.to_string(),
-                        span: expr.span,
-                    })),
-                    span: expr.span,
-                    ty: Default::default(),
-                };
-                (0, w)
+                (0, identifier_expression(writer_name, expr.span))
             }
         };
 
@@ -2134,24 +1937,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for segment in &segments {
             match segment {
                 crate::builtin_macros::FormatSegment::Literal(text) => {
-                    let method = ast::Identifier {
-                        name: "write_str".to_string(),
-                        span: expr.span,
-                    };
-                    let lit_expr = ast::Expression {
-                        kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(
-                            text.clone(),
-                        ))),
-                        span: expr.span,
-                        ty: Default::default(),
-                    };
-                    self.emit_method_call_expression(
-                        &writer_expr,
-                        &method,
-                        &[lit_expr],
-                        true, // allow_void
-                        &expr.span,
-                    )?;
+                    self.emit_write_str_lit(&writer_expr, text, &expr.span)?;
                 }
                 crate::builtin_macros::FormatSegment::Placeholder => {
                     let val_expr = value_args[placeholder_idx];
@@ -2163,18 +1949,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // For println/eprintln, append a newline
         if name == "println" || name == "eprintln" {
-            let method = ast::Identifier {
-                name: "write_str".to_string(),
-                span: expr.span,
-            };
-            let nl_expr = ast::Expression {
-                kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::String(
-                    "\n".to_string(),
-                ))),
-                span: expr.span,
-                ty: Default::default(),
-            };
-            self.emit_method_call_expression(&writer_expr, &method, &[nl_expr], true, &expr.span)?;
+            self.emit_write_str_lit(&writer_expr, "\n", &expr.span)?;
         }
 
         if name == "sprint" || name == "format" {
@@ -2183,11 +1958,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 name: "write_u8".to_string(),
                 span: expr.span,
             };
-            let zero_expr = ast::Expression {
-                kind: Box::new(ast::ExpressionKind::Literal(ast::Literal::Integer(0))),
-                span: expr.span,
-                ty: Default::default(),
-            };
+            let zero_expr = synthetic(
+                ast::ExpressionKind::Literal(ast::Literal::Integer(0)),
+                expr.span,
+            );
             self.emit_method_call_expression(
                 &writer_expr,
                 &method,
@@ -2207,16 +1981,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.clear_drop_flag_of(&writer_expr)?;
 
             // Load `data` from the stack BufWriter
-            let buf_writer_type = ast::Type {
-                kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                    path: vec![ast::Identifier {
-                        name: "BufWriter".to_string(),
-                        span: expr.span,
-                    }],
-                    generics: None,
-                })),
-                span: expr.span,
-            };
+            let buf_writer_type = named_type("BufWriter", expr.span, expr.span);
             let buf_writer_llvm_ty = self.lower_basic_type(&buf_writer_type)?;
             let writer_tmp = self
                 .variables
@@ -2234,16 +1999,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
 
             if name == "format" {
-                let string_type = ast::Type {
-                    kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                        path: vec![ast::Identifier {
-                            name: "String".to_string(),
-                            span: expr.span,
-                        }],
-                        generics: None,
-                    })),
-                    span: expr.span,
-                };
+                let string_type = named_type("String", expr.span, expr.span);
                 let string_llvm_ty = self.lower_basic_type(&string_type)?;
                 let fn_ctx = self.current_fn.ok_or_else(|| {
                     CodegenError::with_span("@format requires an active function", expr.span)
@@ -2319,6 +2075,62 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Ok(self.context.i8_type().const_zero().into())
         }
     }
+}
+
+fn is_union(export: &ModuleExport) -> bool {
+    export
+        .trait_items
+        .iter()
+        .any(|item| item.name == "__foreign_record_kind" && item.signature == "union")
+}
+
+fn imported_field_types(export: &ModuleExport) -> CodegenResult<Vec<ast::Type>> {
+    export
+        .fields
+        .iter()
+        .map(|field| ast_type_from_canonical_key(&field.type_key).map_err(CodegenError::new))
+        .collect()
+}
+
+fn imported_variants(export: &ModuleExport) -> HashMap<String, i128> {
+    export
+        .enum_variants
+        .iter()
+        .map(|variant| (variant.name.clone(), variant.value))
+        .collect()
+}
+
+/// A non-generic named type, such as `BufWriter`.
+fn named_type(name: &str, name_span: Span, span: Span) -> ast::Type {
+    ast::Type {
+        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+            path: vec![ast::Identifier {
+                name: name.to_string(),
+                span: name_span,
+            }],
+            generics: None,
+        })),
+        span,
+    }
+}
+
+/// An expression the lowering builds itself, with no checked type.
+pub(super) fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
+    ast::Expression {
+        kind: Box::new(kind),
+        span,
+        ty: Default::default(),
+    }
+}
+
+fn identifier_expression(name: &str, span: Span) -> ast::Expression {
+    synthetic(
+        ast::ExpressionKind::Identifier(ast::Identifier {
+            name: name.to_string(),
+            span,
+        }),
+        span,
+    )
 }
 
 /// The one LLVM target machine configuration, shared by the main emit and

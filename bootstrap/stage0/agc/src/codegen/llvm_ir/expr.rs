@@ -12,6 +12,7 @@ use inkwell::values::{
 };
 
 use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
 use crate::diagnostics::messages as msg;
@@ -166,15 +167,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
         if let Some((ptr, ty, state)) = scrutinee_addr {
-            if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref()
-                && let Some(var) = self.lookup_variable(&ident.name)
-                && let Some(flag) = var.drop_flag
-            {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
-            }
             if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
-                self.clear_field_flags(&ident.name)?;
+                self.clear_binding_flags(&ident.name)?;
             } else if let Some((root_name, path)) = self.lvalue_root_and_path(expression) {
                 // A field enum's owner must not drop the payloads the arm now owns.
                 self.clear_field_flags_for_path(&root_name, &path)?;
@@ -1739,13 +1733,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 let value = self.emit_expression_value(inner)?;
                 if let ast::ExpressionKind::Identifier(ident) = inner.kind.as_ref() {
-                    if let Some(flag_ptr) =
-                        self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
-                    {
-                        self.builder
-                            .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
-                    }
-                    self.clear_field_flags(&ident.name)?;
+                    self.clear_binding_flags(&ident.name)?;
                 } else if let Some((root_name, path)) = self.lvalue_root_and_path(inner) {
                     self.clear_field_flags_for_path(&root_name, &path)?;
                 }
@@ -2945,14 +2933,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     fn clear_yielded_value_flags(&mut self, expression: &ast::Expression) -> CodegenResult<()> {
         if let ast::ExpressionKind::Identifier(ident) = expression.kind.as_ref() {
-            if let Some(flag) = self
-                .lookup_variable(&ident.name)
-                .and_then(|var| var.drop_flag)
-            {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
-            }
-            self.clear_field_flags(&ident.name)?;
+            self.clear_binding_flags(&ident.name)?;
         } else {
             match expression.kind.as_ref() {
                 ast::ExpressionKind::Tuple(items)
@@ -3752,15 +3733,6 @@ impl ConstEnv for LlvmIrGenerator<'_> {
         let value = value?;
         self.const_int_cache.insert(name.to_string(), value);
         Some(ConstOperand::typed(value, shape))
-    }
-}
-
-/// An expression the lowering builds itself, with no checked type.
-fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
-    ast::Expression {
-        kind: Box::new(kind),
-        span,
-        ty: Default::default(),
     }
 }
 

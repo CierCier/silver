@@ -1,4 +1,4 @@
-use inkwell::attributes::{Attribute, AttributeLoc};
+use inkwell::attributes::AttributeLoc;
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
     BasicMetadataValueEnum, BasicValue, BasicValueEnum, CallSiteValue, FunctionValue,
@@ -399,9 +399,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .noreturn_functions
                 .contains(function.get_name().to_str().unwrap_or(""));
         if is_noreturn {
-            let noreturn_kind = Attribute::get_named_enum_kind_id("noreturn");
-            let noreturn_attr = self.context.create_enum_attribute(noreturn_kind, 0);
-            call.add_attribute(AttributeLoc::Function, noreturn_attr);
+            call.add_attribute(AttributeLoc::Function, self.enum_attribute("noreturn"));
             self.builder.build_unreachable()?;
         }
         call_result(value, allow_void, "function", span)
@@ -696,16 +694,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Marks a named binding, and its fields, as no longer owned here.
+    pub(crate) fn clear_binding_flags(&mut self, name: &str) -> CodegenResult<()> {
+        if let Some(flag) = self.lookup_variable(name).and_then(|var| var.drop_flag) {
+            self.builder
+                .build_store(flag, self.context.bool_type().const_int(0, false))?;
+        }
+        self.clear_field_flags(name)
+    }
+
     pub(crate) fn clear_drop_flag_of(&mut self, expr: &ast::Expression) -> CodegenResult<()> {
         if self.release_indexed_owner(expr)? {
             return Ok(());
         }
         if let ast::ExpressionKind::Identifier(ident) = expr.kind.as_ref() {
-            if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag) {
-                self.builder
-                    .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
-            }
-            self.clear_field_flags(&ident.name)?;
+            self.clear_binding_flags(&ident.name)?;
         } else if let Some((root_name, path)) = self.lvalue_root_and_path(expr) {
             self.clear_field_flags_for_path(&root_name, &path)?;
         } else {
