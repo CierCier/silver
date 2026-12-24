@@ -259,16 +259,6 @@ impl Span {
         self.file == 0 || self.start_line == 0
     }
 
-    /// Human-readable `path:line:col` for messages rendered without carets.
-    pub fn display_location(&self) -> String {
-        if self.is_synthetic() {
-            return String::from("unknown location");
-        }
-        let path = source_file(self.file)
-            .map(|f| f.path)
-            .unwrap_or_else(|| format!("file#{}", self.file));
-        format!("{}:{}:{}", path, self.start_line, self.start_col)
-    }
 }
 
 #[derive(Debug, Clone)]

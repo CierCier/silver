@@ -1,7 +1,7 @@
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use std::path::{Path, PathBuf};
 
-use crate::module_artifact::{ExportKind, ModuleArtifact, ModuleExport};
+use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
 
 #[derive(Debug, Clone)]
@@ -232,79 +232,6 @@ impl ModuleLoader {
         let cached = result.clone();
         cache.insert(module_path.to_string(), cached);
         result
-    }
-
-    pub fn resolve_imports(&self, program: &ast::Program) -> Result<ModuleCatalog, String> {
-        let mut modules = Vec::new();
-        let mut native_libs = Vec::new();
-        let mut seen_modules = HashSet::default();
-        let mut loaded_paths = Vec::new();
-        let mut import_entries: Vec<(String, ModuleArtifact)> = Vec::new();
-
-        for item in &program.items {
-            let ast::ItemKind::Import(import_item) = &item.kind else {
-                continue;
-            };
-            let module_path = import_path_to_string(&import_item.path);
-            if seen_modules.contains(&module_path) {
-                continue;
-            }
-            let module = self.load_cached_module(&module_path)?;
-            let artifact_path = module.artifact_path.clone().unwrap_or_default();
-            for lib in &module.native_libs {
-                if !native_libs.contains(lib) {
-                    native_libs.push(lib.clone());
-                }
-            }
-            loaded_paths.push(artifact_path);
-            seen_modules.insert(module_path.clone());
-            import_entries.push((module_path, module));
-        }
-
-        validate_import_conflicts(
-            import_entries
-                .iter()
-                .map(|(module_path, module)| (module_path.as_str(), module)),
-        )?;
-        for (_, module) in import_entries {
-            modules.push(module);
-        }
-
-        Ok(ModuleCatalog {
-            modules,
-            native_libs,
-            loaded_paths,
-        })
-    }
-
-    pub fn resolve_source_imports(
-        &self,
-        program: &ast::Program,
-        base_dir: Option<&Path>,
-    ) -> Result<SourceImportCatalog, String> {
-        let mut imports = Vec::new();
-        let mut loaded_paths = Vec::new();
-        let mut seen_modules = HashSet::default();
-
-        for item in &program.items {
-            let ast::ItemKind::Import(import_item) = &item.kind else {
-                continue;
-            };
-            let module_path = import_path_to_string(&import_item.path);
-            if !seen_modules.insert(module_path.clone()) {
-                continue;
-            }
-            let resolved = self
-                .find_source_import(&import_item.path, base_dir)
-                .ok_or_else(|| format!("import `{module_path}` could not be resolved"))?;
-            loaded_paths.push(resolved.source_path.clone());
-            imports.push(resolved);
-        }
-
-        Ok(SourceImportCatalog {
-            imports,
-            loaded_paths,
-        })
     }
 
     pub fn find_module_path(&self, module: &str) -> Option<PathBuf> {
@@ -593,11 +520,6 @@ pub fn import_path_to_string(path: &[ast::Identifier]) -> String {
         .join(".")
 }
 
-/// Returns all exports from the artifact (import guards removed).
-pub fn filter_exports(artifact: &ModuleArtifact, _import: &ast::ImportItem) -> Vec<ModuleExport> {
-    artifact.exports.clone()
-}
-
 fn add_dir_unique(dirs: &mut Vec<PathBuf>, path: PathBuf) {
     if !dirs.contains(&path) {
         dirs.push(path);
@@ -686,43 +608,6 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
     }
 
     dirs
-}
-
-pub fn collect_imported_libs(
-    program: &ast::Program,
-    loader: &ModuleLoader,
-) -> Result<Vec<String>, String> {
-    let catalog = loader.resolve_imports(program)?;
-    Ok(catalog.native_libs)
-}
-
-pub fn collect_imported_artifacts(
-    program: &ast::Program,
-    loader: &ModuleLoader,
-    base_dir: Option<&Path>,
-) -> Result<Vec<ModuleArtifact>, String> {
-    let catalog = loader.resolve_source_imports(program, base_dir)?;
-    let mut artifacts = Vec::new();
-    let mut import_entries: Vec<(String, ModuleArtifact)> = Vec::new();
-
-    for import in &catalog.imports {
-        let artifact = match import.kind {
-            ResolvedSourceImportKind::File => ModuleArtifact::from_source(&import.source_path)?,
-            ResolvedSourceImportKind::Module => ModuleArtifact::from_path(&import.source_path)?,
-        };
-        import_entries.push((import.module_path.clone(), artifact));
-    }
-
-    validate_import_conflicts(
-        import_entries
-            .iter()
-            .map(|(module_path, module)| (module_path.as_str(), module)),
-    )?;
-    for (_, artifact) in import_entries {
-        artifacts.push(artifact);
-    }
-
-    Ok(artifacts)
 }
 
 pub fn validate_import_conflicts<'a>(

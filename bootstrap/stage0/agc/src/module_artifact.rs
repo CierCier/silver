@@ -205,13 +205,6 @@ impl ModuleExport {
         matches!(self.kind, ExportKind::Constant)
     }
 
-    pub fn is_global(&self) -> bool {
-        matches!(self.kind, ExportKind::Global)
-    }
-
-    pub fn is_type_alias(&self) -> bool {
-        matches!(self.kind, ExportKind::TypeAlias)
-    }
 }
 
 impl ModuleArtifact {

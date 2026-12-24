@@ -363,16 +363,6 @@ pub fn read_rss_kb() -> Option<u64> {
     None
 }
 
-pub fn format_bytes(kb: u64) -> String {
-    if kb < 1024 {
-        format!("{kb} KB")
-    } else if kb < 1024 * 1024 {
-        format!("{:.1} MB", kb as f64 / 1024.0)
-    } else {
-        format!("{:.2} GB", kb as f64 / (1024.0 * 1024.0))
-    }
-}
-
 impl fmt::Display for Profiler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if !self.enabled || self.records.is_empty() {
