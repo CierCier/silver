@@ -43,7 +43,7 @@ silver/
 │   ├── stage0/
 │   │   ├── agc/                 # The Silver compiler source code (Rust crate)
 │   │   │   ├── src/
-│   │   │   │   ├── main.rs          # Compiler driver, CLI options parsing, and build orchestrator
+│   │   │   │   ├── main.rs          # Entry point; the driver is in driver/
 │   │   │   │   ├── lib.rs           # Exported compiler modules
 │   │   │   │   ├── lexer.rs         # Token definition, lexical scanner, and spans
 │   │   │   │   ├── parser/          # Syntactic analysis and import resolution
@@ -196,7 +196,7 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - Keeps struct and array values in memory (`aggregate.rs`), as clang does. A value is the `load` of its place: storing it copies the place with `memcpy`, and reading a field loads through a GEP, as long as nothing has written memory since the load. Structs of one or two scalar fields stay SSA values and are loaded and stored field by field. The -O2 pipeline runs `sroa` to promote these GEP- and `memcpy`-accessed locals to registers.
 - Never passes or returns a struct or array as a first-class LLVM value between Silver functions, because LLVM's -O0 instruction selector (FastISel) cannot lower one. `function_abi.rs` (`PassMode`) defines the internal ABI. A struct of one to four scalar fields passes as those fields, so it travels in registers. Any other aggregate passes as a pointer to a caller-owned copy, and the callee copies it into its own frame slot, where debug info and backtraces read it. A one-field struct returns as its field; any other aggregate result returns through a hidden first pointer argument. `extern "C"` and other foreign linkages keep the platform ABI.
 
-#### 10. Linker (`main.rs` link driver)
+#### 10. Linker (`link.rs`)
 - Compiles generated LLVM IR into temporary object files.
 - Invokes target toolchains (system `cc` or `ld.lld`) to perform symbol resolution, linking in required library dependencies and producing executables or shared libraries.
 
@@ -364,7 +364,7 @@ Compiler diagnostic messages are rendered using the `diagnostics::render` utilit
 
 DWARF is emitted by default for non-release builds (no `-O` / `-O0`) and
 stripped for release builds (`-O1+`). `-g` forces it on, `-g0` (normalized
-to `--g0` by the `main.rs` shim — clap shorts are single characters) forces
+to `--g0` in `driver/cli.rs` — clap shorts are single characters) forces
 it off; an explicit flag always wins.
 
 Full DWARF (not just line tables):

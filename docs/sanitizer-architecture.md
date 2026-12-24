@@ -45,7 +45,7 @@ agc run, standalone binary ──> std/rt/sanitizer.ag callback renders review
 ## Configuration
 
 File: `resolve_sanitizers` in
-[bootstrap/stage0/agc/src/driver.rs](../bootstrap/stage0/agc/src/driver.rs).
+[bootstrap/stage0/agc/src/driver/plan.rs](../bootstrap/stage0/agc/src/driver/plan.rs).
 
 - `address` implies `leak` unless `-fno-sanitize=leak` is given.
 - Precedence: nested manifests follow innermost-wins (`child target > child package > parent target > parent package`), and CLI `-fsanitize` / `-fno-sanitize` flags apply afterwards in exact command-line order. An explicit empty `sanitize = ""` in a manifest is rejected as a parse error. `agc test` compiles each test from its source path, so it passes the target's resolved manifest default as `--sanitize` before the CLI flags; tests discovered outside `[test.*]` targets use the package default.
