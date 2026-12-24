@@ -358,6 +358,24 @@ bool hpack_resolve_name(HpackDecoder* d, i64 idx, HpackField* out) {
 
 // --- Header block (RFC 7541 §6) ------------------------------------------
 
+/// Decodes a literal field whose name index has a `prefix`-bit prefix. On
+/// success the caller owns the buffers in `f`.
+private bool hpack_decode_literal(HpackDecoder* d, u8* data, i64* pos, i64 len, i64 prefix, HpackField* f) {
+    i64 idx = hpack_int_decode(data, pos, len, prefix);
+    if (idx < 0) { return false; }
+    f.name = (u8*)0; f.name_len = 0; f.value = (u8*)0; f.value_len = 0;
+    if (idx == 0) {
+        if (hpack_string_decode(data, pos, len, &f.name, &f.name_len) != 0) { return false; }
+    } else {
+        if (!hpack_resolve_name(d, idx, f)) { return false; }
+    }
+    if (hpack_string_decode(data, pos, len, &f.value, &f.value_len) != 0) {
+        hpack_free_field(f);
+        return false;
+    }
+    return true;
+}
+
 /// Decode a header block into caller-provided `out` (capacity `out_cap`).
 /// Returns the number of fields decoded, or -1 on error. On error any fields
 /// already written to `out` are freed before returning (self-cleaning).
@@ -376,20 +394,8 @@ i64 hpack_decode(HpackDecoder* d, u8* data, i64 len, HpackField* out, i64 out_ca
             count += 1;
         } else if ((b & 0xC0) == 0x40) {
             // Literal with incremental indexing: 01xxxxxx (6-bit prefix).
-            i64 idx = hpack_int_decode(data, &pos, len, 6);
-            if (idx < 0) { failed = true; break; }
             HpackField f;
-            f.name = (u8*)0; f.name_len = 0; f.value = (u8*)0; f.value_len = 0;
-            if (idx == 0) {
-                if (hpack_string_decode(data, &pos, len, &f.name, &f.name_len) != 0) { failed = true; break; }
-            } else {
-                if (!hpack_resolve_name(d, idx, &f)) { failed = true; break; }
-            }
-            if (hpack_string_decode(data, &pos, len, &f.value, &f.value_len) != 0) {
-                hpack_free_field(&f);
-                failed = true;
-                break;
-            }
+            if (!hpack_decode_literal(d, data, &pos, len, 6, &f)) { failed = true; break; }
             hpack_copy_field(&out[count], &f); // caller's copy
             hpack_insert(d, &f);               // table takes f's buffers
             count += 1;
@@ -401,20 +407,8 @@ i64 hpack_decode(HpackDecoder* d, u8* data, i64 len, HpackField* out, i64 out_ca
         } else {
             // Literal without indexing (0000) or never indexed (0001):
             // 4-bit prefix, never-indexed flag in bit 4.
-            i64 idx = hpack_int_decode(data, &pos, len, 4);
-            if (idx < 0) { failed = true; break; }
             HpackField f;
-            f.name = (u8*)0; f.name_len = 0; f.value = (u8*)0; f.value_len = 0;
-            if (idx == 0) {
-                if (hpack_string_decode(data, &pos, len, &f.name, &f.name_len) != 0) { failed = true; break; }
-            } else {
-                if (!hpack_resolve_name(d, idx, &f)) { failed = true; break; }
-            }
-            if (hpack_string_decode(data, &pos, len, &f.value, &f.value_len) != 0) {
-                hpack_free_field(&f);
-                failed = true;
-                break;
-            }
+            if (!hpack_decode_literal(d, data, &pos, len, 4, &f)) { failed = true; break; }
             out[count] = f; // move ownership to caller
             count += 1;
         }
