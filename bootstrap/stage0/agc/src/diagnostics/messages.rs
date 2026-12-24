@@ -110,14 +110,6 @@ pub fn lambda_in_generic_scope() -> &'static str {
     "lambdas in generic functions or impls are not supported yet"
 }
 
-pub fn missing_match_arm_cleanup_block() -> &'static str {
-    "missing match arm cleanup block"
-}
-
-pub fn clear_yielded_value_drop_flag(error: impl std::fmt::Display) -> String {
-    format!("clear yielded value drop flag: {error}")
-}
-
 pub fn clear_moved_value_drop_flag(error: impl std::fmt::Display) -> String {
     format!("clear moved value drop flag: {error}")
 }
