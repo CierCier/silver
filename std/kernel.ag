@@ -516,6 +516,47 @@ Result<i64, KernelError> kernel_buf_host_write_prep(KernelBuf* buf, bool full_ov
     return Result<i64, KernelError>.Ok((i64)0);
 }
 
+/// A fresh device allocation of `buf.bytes` on `target`.
+private Result<i64, KernelError> kernel_buf_alloc_device(KernelBuf* buf, KernelBackend* target) {
+    Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
+    Result<i64, KernelError> r = alloc_buf(target.ctx, buf.bytes);
+    if (r.is_err()) {
+        return r;
+    }
+    i64 addr = r.unwrap();
+    if (addr == 0) {
+        return Result<i64, KernelError>.Err(KernelError.Device("backend returned null device pointer"));
+    }
+    return Result<i64, KernelError>.Ok(addr);
+}
+
+/// Zero-fills or uploads the device copy at `dev_ptr`, then marks `buf` synced.
+private Result<i64, KernelError> kernel_buf_fill_device(
+    KernelBuf* buf,
+    KernelBackend* target,
+    i64 dev_ptr,
+    bool zero
+) {
+    if (zero) {
+        Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
+        Result<i64, KernelError> zr = memset_zero(target.ctx, dev_ptr, buf.bytes);
+        if (zr.is_err()) {
+            return zr;
+        }
+        buf.dev_zeros += 1;
+    } else {
+        void* host = kernel_buf_ensure_host(buf);
+        Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
+        Result<i64, KernelError> ur = upload(target.ctx, dev_ptr, host, buf.bytes);
+        if (ur.is_err()) {
+            return ur;
+        }
+        buf.uploads += 1;
+    }
+    buf.state = KernelBufState.Synced;
+    return Result<i64, KernelError>.Ok((i64)0);
+}
+
 /// Prepares a non-full-overwrite `buf` (input or partial output) on `target`
 /// without discarding any authoritative copy on failure.
 Result<i64, KernelError> kernel_buf_prepare_device_preserving(
@@ -556,15 +597,11 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
                 return dl;
             }
         }
-        Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
-        Result<i64, KernelError> ar = alloc_buf(target.ctx, buf.bytes);
+        Result<i64, KernelError> ar = kernel_buf_alloc_device(buf, target);
         if (ar.is_err()) {
             return ar;
         }
         i64 new_ptr = ar.unwrap();
-        if (new_ptr == 0) {
-            return Result<i64, KernelError>.Err(KernelError.Device("backend returned null device pointer"));
-        }
         bool is_zero = match buf.state {
             Zero : true,
             HostDirty : false,
@@ -572,27 +609,11 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
             DeviceDirty : false,
             Poisoned : false,
         };
-        if (is_zero) {
-            Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
-            Result<i64, KernelError> zr = memset_zero(target.ctx, new_ptr, buf.bytes);
-            if (zr.is_err()) {
-                void(void*, i64) free_new = target.free_buf;
-                free_new(target.ctx, new_ptr);
-                return zr;
-            }
-            buf.dev_zeros += 1;
-            buf.state = KernelBufState.Synced;
-        } else {
-            void* host = kernel_buf_ensure_host(buf);
-            Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
-            Result<i64, KernelError> ur = upload(target.ctx, new_ptr, host, buf.bytes);
-            if (ur.is_err()) {
-                void(void*, i64) free_new = target.free_buf;
-                free_new(target.ctx, new_ptr);
-                return ur;
-            }
-            buf.uploads += 1;
-            buf.state = KernelBufState.Synced;
+        Result<i64, KernelError> filled = kernel_buf_fill_device(buf, target, new_ptr, is_zero);
+        if (filled.is_err()) {
+            void(void*, i64) free_new = target.free_buf;
+            free_new(target.ctx, new_ptr);
+            return filled;
         }
         KernelBackend* old_backend = buf.backend;
         i64 old_ptr = buf.dev_ptr;
@@ -604,15 +625,11 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
     }
 
     if (buf.dev_ptr == 0) {
-        Result<i64, KernelError>(void*, i64) alloc_buf = target.alloc_buf;
-        Result<i64, KernelError> ar = alloc_buf(target.ctx, buf.bytes);
+        Result<i64, KernelError> ar = kernel_buf_alloc_device(buf, target);
         if (ar.is_err()) {
             return ar;
         }
         i64 addr = ar.unwrap();
-        if (addr == 0) {
-            return Result<i64, KernelError>.Err(KernelError.Device("backend returned null device pointer"));
-        }
         buf.dev_ptr = addr;
         buf.backend = target;
     }
@@ -623,23 +640,11 @@ Result<i64, KernelError> kernel_buf_prepare_device_preserving(
         DeviceDirty : 0,
         Poisoned : 0,
     };
-    if (action == 1) {
-        Result<i64, KernelError>(void*, i64, i64) memset_zero = target.memset_zero;
-        Result<i64, KernelError> zr = memset_zero(target.ctx, buf.dev_ptr, buf.bytes);
-        if (zr.is_err()) {
-            return zr;
+    if (action != 0) {
+        Result<i64, KernelError> filled = kernel_buf_fill_device(buf, target, buf.dev_ptr, action == 1);
+        if (filled.is_err()) {
+            return filled;
         }
-        buf.dev_zeros += 1;
-        buf.state = KernelBufState.Synced;
-    } else if (action == 2) {
-        void* host = kernel_buf_ensure_host(buf);
-        Result<i64, KernelError>(void*, i64, const void*, i64) upload = target.upload;
-        Result<i64, KernelError> ur = upload(target.ctx, buf.dev_ptr, host, buf.bytes);
-        if (ur.is_err()) {
-            return ur;
-        }
-        buf.uploads += 1;
-        buf.state = KernelBufState.Synced;
     }
     return Result<i64, KernelError>.Ok(buf.dev_ptr);
 }
@@ -673,6 +678,25 @@ Result<i64, KernelError> kernel_check_aliasing(KernelBuffer* bufs, i64 n) {
         }
     }
     return Result<i64, KernelError>.Ok((i64)0);
+}
+
+/// The host pointer with current bytes. Aborts when syncing fails.
+private void* kernel_read_host(KernelBuf* buf) {
+    Result<i64, KernelError> r = kernel_buf_sync_host(buf);
+    if (r.is_err()) {
+        abort();
+    }
+    return buf.host;
+}
+
+/// The host pointer for writing; marks host memory authoritative. With
+/// `full_overwrite` nothing is downloaded first. Aborts when syncing fails.
+private void* kernel_write_host(KernelBuf* buf, bool full_overwrite) {
+    Result<i64, KernelError> r = kernel_buf_host_write_prep(buf, full_overwrite);
+    if (r.is_err()) {
+        abort();
+    }
+    return buf.host;
 }
 
 /// Contiguous row-major storage of `T` with rank `D`. `T` must be `Copy`:
@@ -718,11 +742,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         }
         Tensor<T, D> t = Tensor<T, D>.new(shape);
         if (count > 0) {
-            Result<i64, KernelError> r = kernel_buf_host_write_prep(t.buf, true);
-            if (r.is_err()) {
-                abort();
-            }
-            T* ptr = (T*)t.buf.host;
+            T* ptr = (T*)kernel_write_host(t.buf, true);
             for (i64 i = 0; i < count; i += 1) {
                 ptr[i] = values.data[i];
             }
@@ -778,11 +798,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     /// dirty device buffer fails (call `sync()` first to handle errors).
     T get(&self, i64[D] position) {
         i64 off = kernel_offset(self.dims, position);
-        Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
-        if (r.is_err()) {
-            abort();
-        }
-        T* ptr = (T*)self.buf.host;
+        T* ptr = (T*)kernel_read_host(self.buf);
         return ptr[off];
     }
 
@@ -790,11 +806,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
     /// dirty device buffer fails.
     void set(&mut self, i64[D] position, T value) {
         i64 off = kernel_offset(self.dims, position);
-        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
-        if (r.is_err()) {
-            abort();
-        }
-        T* ptr = (T*)self.buf.host;
+        T* ptr = (T*)kernel_write_host(self.buf, false);
         ptr[off] = value;
     }
 
@@ -813,11 +825,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (index < 0 || index >= self.len()) {
             abort();
         }
-        Result<i64, KernelError> r = self.sync();
-        if (r.is_err()) {
-            abort();
-        }
-        T* ptr = (T*)self.buf.host;
+        T* ptr = (T*)kernel_read_host(self.buf);
         return ptr[index];
     }
 
@@ -826,11 +834,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (index < 0 || index >= self.len()) {
             abort();
         }
-        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
-        if (r.is_err()) {
-            abort();
-        }
-        T* ptr = (T*)self.buf.host;
+        T* ptr = (T*)kernel_write_host(self.buf, false);
         ptr[index] = value;
     }
 
@@ -840,11 +844,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (count == 0) {
             return;
         }
-        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, true);
-        if (r.is_err()) {
-            abort();
-        }
-        T* ptr = (T*)self.buf.host;
+        T* ptr = (T*)kernel_write_host(self.buf, true);
         for (i64 i = 0; i < count; i += 1) {
             ptr[i] = value;
         }
@@ -886,28 +886,28 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         @eprintln("");
     }
 
-    /// A read-only host kernel view. Syncs dirty device bytes to host.
-    Input<T, D> input(&self) {
-        Result<i64, KernelError> r = kernel_buf_sync_host(self.buf);
-        if (r.is_err()) {
-            abort();
-        }
+    private Input<T, D> input_at(&self, void* data) {
         Input<T, D> view;
-        view.data = (T*)self.buf.host;
+        view.data = (T*)data;
         view.shape = self.dims;
         return view;
     }
 
-    /// A writable host kernel view. Syncs dirty device bytes and marks host dirty.
-    Output<T, D> output(&mut self) {
-        Result<i64, KernelError> r = kernel_buf_host_write_prep(self.buf, false);
-        if (r.is_err()) {
-            abort();
-        }
+    private Output<T, D> output_at(&self, void* data) {
         Output<T, D> view;
-        view.data = (T*)self.buf.host;
+        view.data = (T*)data;
         view.shape = self.dims;
         return view;
+    }
+
+    /// A read-only host kernel view. Syncs dirty device bytes to host.
+    Input<T, D> input(&self) {
+        return self.input_at(kernel_read_host(self.buf));
+    }
+
+    /// A writable host kernel view. Syncs dirty device bytes and marks host dirty.
+    Output<T, D> output(&mut self) {
+        return self.output_at(kernel_write_host(self.buf, false));
     }
 
     /// Fallible CPU input view for generated `#[kernel]` dispatchers.
@@ -916,10 +916,7 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (r.is_err()) {
             return Result<Input<T, D>, KernelError>.Err(r.unwrap_err());
         }
-        Input<T, D> view;
-        view.data = (T*)self.buf.host;
-        view.shape = self.dims;
-        return Result<Input<T, D>, KernelError>.Ok(view);
+        return Result<Input<T, D>, KernelError>.Ok(self.input_at(self.buf.host));
     }
 
     /// Fallible CPU output view for generated `#[kernel]` dispatchers.
@@ -929,26 +926,17 @@ impl<T{Copy}, const i64 D> Tensor<T, D> {
         if (r.is_err()) {
             return Result<Output<T, D>, KernelError>.Err(r.unwrap_err());
         }
-        Output<T, D> view;
-        view.data = (T*)self.buf.host;
-        view.shape = self.dims;
-        return Result<Output<T, D>, KernelError>.Ok(view);
+        return Result<Output<T, D>, KernelError>.Ok(self.output_at(self.buf.host));
     }
 
     /// Device-side input placeholder for GPU launches (0 host allocation/sync).
     Input<T, D> device_input(&self) {
-        Input<T, D> view;
-        view.data = (T*)0;
-        view.shape = self.dims;
-        return view;
+        return self.input_at((void*)0);
     }
 
     /// Device-side output placeholder for GPU launches (0 host allocation/sync).
     Output<T, D> device_output(&mut self) {
-        Output<T, D> view;
-        view.data = (T*)0;
-        view.shape = self.dims;
-        return view;
+        return self.output_at((void*)0);
     }
 }
 
@@ -1056,14 +1044,6 @@ private i64 kernel_range_count(f64 start, f64 stop, f64 step) {
     return count;
 }
 
-private void* kernel_overwrite_host(KernelBuf* buf) {
-    Result<i64, KernelError> r = kernel_buf_host_write_prep(buf, true);
-    if (r.is_err()) {
-        abort();
-    }
-    return buf.host;
-}
-
 /// Values spaced by `step` from `start`, excluding `stop`. Aborts on a zero
 /// or NaN step or an unrepresentable length.
 Tensor<f32, 1> arange_f32(f32 start, f32 stop, f32 step) {
@@ -1072,7 +1052,7 @@ Tensor<f32, 1> arange_f32(f32 start, f32 stop, f32 step) {
         return Tensor<f32, 1>.zeros({ 0 });
     }
     Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
-    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    f32* ptr = (f32*)kernel_write_host(t.buf, true);
     for (i64 i = 0; i < count; i += 1) {
         ptr[i] = start + (f32)i * step;
     }
@@ -1092,7 +1072,7 @@ Tensor<f32, 1> linspace_f32(f32 start, f32 stop, i64 count) {
         return Tensor<f32, 1>.full({ 1 }, start);
     }
     Tensor<f32, 1> t = Tensor<f32, 1>.new({ count });
-    f32* ptr = (f32*)kernel_overwrite_host(t.buf);
+    f32* ptr = (f32*)kernel_write_host(t.buf, true);
     f32 delta = stop - start;
     // Only infinity is nonzero and unchanged by halving.
     bool overflow = delta != 0.0 && delta * 0.5 == delta;
@@ -1112,7 +1092,7 @@ Tensor<f64, 1> arange_f64(f64 start, f64 stop, f64 step) {
         return Tensor<f64, 1>.zeros({ 0 });
     }
     Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
-    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    f64* ptr = (f64*)kernel_write_host(t.buf, true);
     for (i64 i = 0; i < count; i += 1) {
         ptr[i] = start + (f64)i * step;
     }
@@ -1132,7 +1112,7 @@ Tensor<f64, 1> linspace_f64(f64 start, f64 stop, i64 count) {
         return Tensor<f64, 1>.full({ 1 }, start);
     }
     Tensor<f64, 1> t = Tensor<f64, 1>.new({ count });
-    f64* ptr = (f64*)kernel_overwrite_host(t.buf);
+    f64* ptr = (f64*)kernel_write_host(t.buf, true);
     f64 delta = stop - start;
     // Only infinity is nonzero and unchanged by halving.
     bool overflow = delta != 0.0 && delta * 0.5 == delta;
