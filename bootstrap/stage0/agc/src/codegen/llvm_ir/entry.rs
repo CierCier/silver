@@ -11,7 +11,9 @@ use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     TargetTriple,
 };
-use inkwell::types::{AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType};
+use inkwell::types::{
+    AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType, StructType,
+};
 use inkwell::values::AsValueRef;
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
@@ -576,22 +578,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             continue;
                         };
                         if is_union {
-                            let size = export.layout.and_then(|l| l.size).unwrap_or(0);
-                            let i8_arr = self.context.i8_type().array_type(size as u32);
-                            if struct_ty.count_fields() == 0 {
-                                struct_ty.set_body(&[i8_arr.into()], false);
-                            }
+                            self.set_union_body(struct_ty, export);
                         } else {
-                            let llvm_fields = imported_field_types(export)?
-                                .iter()
-                                .map(|field| self.lower_basic_type(field))
-                                .collect::<CodegenResult<Vec<_>>>()?;
-                            if struct_ty.count_fields() == 0 {
-                                struct_ty.set_body(
-                                    &llvm_fields,
-                                    export.layout.map(|l| l.packed).unwrap_or(false),
-                                );
-                            }
+                            let types = imported_field_types(export)?;
+                            self.set_struct_body(struct_ty, &types, export)?;
                         }
                     }
                     crate::module_artifact::ExportKind::Enum => {
@@ -726,18 +716,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 continue;
                             }
                             if is_union(export) {
-                                let size = export.layout.and_then(|l| l.size).unwrap_or(0);
                                 if let Some(struct_ty) =
                                     self.struct_types.get(&export.name).copied()
                                 {
-                                    if struct_ty.count_fields() == 0 {
-                                        let i8_arr = self.context.i8_type().array_type(size as u32);
-                                        struct_ty.set_body(&[i8_arr.into()], false);
-                                        bodied.insert(export.name.clone());
-                                        progress = true;
-                                    } else {
-                                        bodied.insert(export.name.clone());
-                                    }
+                                    progress |= self.set_union_body(struct_ty, export);
+                                    bodied.insert(export.name.clone());
                                 }
                                 continue;
                             }
@@ -748,17 +731,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             {
                                 continue;
                             }
-                            let llvm_fields = field_types
-                                .iter()
-                                .map(|field| self.lower_basic_type(field))
-                                .collect::<CodegenResult<Vec<_>>>()?;
                             if let Some(struct_ty) = self.struct_types.get(&export.name).copied() {
-                                if struct_ty.count_fields() == 0 {
-                                    struct_ty.set_body(
-                                        &llvm_fields,
-                                        export.layout.map(|l| l.packed).unwrap_or(false),
-                                    );
-                                    progress = true;
+                                progress |=
+                                    self.set_struct_body(struct_ty, &field_types, export)?;
+                            } else {
+                                // Lowering the fields still reports their errors.
+                                for field in &field_types {
+                                    self.lower_basic_type(field)?;
                                 }
                             }
                             bodied.insert(export.name.clone());
@@ -810,6 +789,37 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         Ok(())
+    }
+
+    /// Gives an opaque imported union its byte storage. Returns whether it
+    /// was opaque.
+    fn set_union_body(&self, union_ty: StructType<'ctx>, export: &ModuleExport) -> bool {
+        let opaque = union_ty.count_fields() == 0;
+        if opaque {
+            let size = export.layout.and_then(|l| l.size).unwrap_or(0);
+            let bytes = self.context.i8_type().array_type(size as u32);
+            union_ty.set_body(&[bytes.into()], false);
+        }
+        opaque
+    }
+
+    /// Lowers the fields of an imported struct and gives them to `struct_ty`
+    /// if it is still opaque, which is what it returns.
+    fn set_struct_body(
+        &mut self,
+        struct_ty: StructType<'ctx>,
+        field_types: &[ast::Type],
+        export: &ModuleExport,
+    ) -> CodegenResult<bool> {
+        let llvm_fields = field_types
+            .iter()
+            .map(|field| self.lower_basic_type(field))
+            .collect::<CodegenResult<Vec<_>>>()?;
+        let opaque = struct_ty.count_fields() == 0;
+        if opaque {
+            struct_ty.set_body(&llvm_fields, export.layout.is_some_and(|l| l.packed));
+        }
+        Ok(opaque)
     }
 
     /// True when `ty` has a complete LLVM layout in this unit already:
@@ -1477,10 +1487,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         text: &str,
         span: &Span,
     ) -> CodegenResult<()> {
-        let method = ast::Identifier {
-            name: "write_str".to_string(),
-            span: *span,
-        };
+        let method = identifier("write_str", *span);
         let lit_expr = synthetic(
             ast::ExpressionKind::Literal(ast::Literal::String(text.to_string())),
             *span,
@@ -1496,10 +1503,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         val_expr: &ast::Expression,
         span: &Span,
     ) -> CodegenResult<()> {
-        let fmt_method = ast::Identifier {
-            name: "fmt".to_string(),
-            span: *span,
-        };
+        let fmt_method = identifier("fmt", *span);
         let by_address = self.resolve_receiver_type(writer_expr).is_some_and(|ty| {
             matches!(
                 ty.kind.as_ref(),
@@ -1552,15 +1556,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
         self.declare_local(&name, tmp, ast_ty.clone(), false, false);
-        self.register_owner_state(
-            &ast::Identifier {
-                name: name.clone(),
-                span: *span,
-            },
-            &ast_ty,
-            tmp,
-            true,
-        )?;
+        self.register_owner_state(&identifier(&name, *span), &ast_ty, tmp, true)?;
         Ok(identifier_expression(&name, *span))
     }
 
@@ -1714,10 +1710,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let field_expr = synthetic(
                 ast::ExpressionKind::FieldAccess {
                     object: Box::new(base.clone()),
-                    field: ast::Identifier {
-                        name: field_name.clone(),
-                        span: val_expr.span,
-                    },
+                    field: identifier(field_name, val_expr.span),
                 },
                 val_expr.span,
             );
@@ -1749,10 +1742,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         match self.value_write_method_name(val_expr) {
             Ok(method_name) => {
-                let method = ast::Identifier {
-                    name: method_name,
-                    span: *span,
-                };
+                let method = identifier(&method_name, *span);
                 self.emit_method_call_expression(
                     writer_expr,
                     &method,
@@ -1863,10 +1853,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let ty = buf_writer_type.clone();
                 self.declare_local("__sprint_writer", writer_tmp, ty, false, false);
                 self.register_owner_state(
-                    &ast::Identifier {
-                        name: "__sprint_writer".to_string(),
-                        span: expr.span,
-                    },
+                    &identifier("__sprint_writer", expr.span),
                     &buf_writer_type,
                     writer_tmp,
                     true,
@@ -1937,10 +1924,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         if name == "sprint" || name == "format" {
             // Write a null terminator at the end of the buffer
-            let method = ast::Identifier {
-                name: "write_u8".to_string(),
-                span: expr.span,
-            };
+            let method = identifier("write_u8", expr.span);
             let zero_expr = synthetic(
                 ast::ExpressionKind::Literal(ast::Literal::Integer(0)),
                 expr.span,
@@ -1955,10 +1939,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
             // Hand the buffer off as an owned heap block: if the writer is
             // still on its stack scratch buffer (cap < 0), copy it out.
-            let promote_method = ast::Identifier {
-                name: "__promote_in_memory".to_string(),
-                span: expr.span,
-            };
+            let promote_method = identifier("__promote_in_memory", expr.span);
             self.emit_method_call_expression(&writer_expr, &promote_method, &[], true, &expr.span)?;
             // Ownership of the promoted allocation passes to the macro result.
             self.clear_drop_flag_of(&writer_expr)?;
@@ -2024,20 +2005,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
 
                 // Store into String fields: 0=data, 1=len, 2=capacity
-                let str_data_slot =
-                    self.builder
-                        .build_struct_gep(string_llvm_ty, string_tmp, 0, "str.data")?;
-                self.builder.build_store(str_data_slot, data_as_ptr)?;
-
-                let str_len_slot =
-                    self.builder
-                        .build_struct_gep(string_llvm_ty, string_tmp, 1, "str.len")?;
-                self.builder.build_store(str_len_slot, str_len_val)?;
-
-                let str_cap_slot =
-                    self.builder
-                        .build_struct_gep(string_llvm_ty, string_tmp, 2, "str.cap")?;
-                self.builder.build_store(str_cap_slot, cap_val)?;
+                let fields: [(u32, BasicValueEnum<'ctx>, &str); 3] = [
+                    (0, data_as_ptr.into(), "str.data"),
+                    (1, str_len_val.into(), "str.len"),
+                    (2, cap_val, "str.cap"),
+                ];
+                for (index, value, name) in fields {
+                    let slot =
+                        self.builder
+                            .build_struct_gep(string_llvm_ty, string_tmp, index, name)?;
+                    self.builder.build_store(slot, value)?;
+                }
 
                 let loaded_str =
                     self.builder
@@ -2108,12 +2086,16 @@ pub(super) fn synthetic(kind: ast::ExpressionKind, span: Span) -> ast::Expressio
 
 fn identifier_expression(name: &str, span: Span) -> ast::Expression {
     synthetic(
-        ast::ExpressionKind::Identifier(ast::Identifier {
-            name: name.to_string(),
-            span,
-        }),
+        ast::ExpressionKind::Identifier(identifier(name, span)),
         span,
     )
+}
+
+fn identifier(name: &str, span: Span) -> ast::Identifier {
+    ast::Identifier {
+        name: name.to_string(),
+        span,
+    }
 }
 
 /// The one LLVM target machine configuration, shared by the main emit and
