@@ -242,6 +242,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_value_with_target(argument, parameter)?
             };
             if index < declared_param_count {
+                // As in a direct call, the callee drops an owned argument.
+                if !parameter.is_some_and(is_reference_type)
+                    && self.argument_moves_to_callee(argument, parameter)
+                {
+                    self.clear_drop_flag_of(argument)?;
+                }
                 value =
                     self.convert_argument(value, argument, &func_type.parameters[index], None)?;
             }
