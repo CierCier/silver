@@ -26,11 +26,7 @@ use crate::module_artifact::{
 };
 use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
 use crate::package;
-use crate::semantic::{
-    self,
-    analyzer::{Analyzer, SemanticAnalyzerHook},
-    comptime_cast_hook::ComptimeCastHook,
-};
+use crate::semantic::{self, analyzer::Analyzer};
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
@@ -905,9 +901,9 @@ pub(crate) fn run_semantic_hooks(
 ) -> Vec<semantic::analyzer::SemanticError> {
     let mut analyzer = Analyzer::new();
     analyzer.inject_imported_modules(imported_modules);
-    let mut comptime_cast_hook = ComptimeCastHook::new();
-    let mut hooks: [&mut dyn SemanticAnalyzerHook; 1] = [&mut comptime_cast_hook];
-    analyzer.analyze_program_with_hooks_and_table(program, &mut hooks, symbol_table)
+    let errors = analyzer.analyze_program_with_table(program, symbol_table);
+    semantic::comptime_cast_hook::fold_comptime_casts(program);
+    errors
 }
 
 fn apply_llvm_target_metadata(ir: String, target: Option<&str>) -> String {

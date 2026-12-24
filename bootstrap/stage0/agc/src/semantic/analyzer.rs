@@ -4,13 +4,8 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
-use crate::symbol_table::{BindVarResult, CompilerPhase, CompilerSymbolTable, VarRecord};
-
-pub trait SemanticAnalyzerHook {
-    fn before_analysis(&mut self, _program: &ast::Program) {}
-    fn on_item_analyzed(&mut self, _item: &ast::Item) {}
-    fn after_analysis(&mut self, _program: &mut ast::Program, _errors: &[SemanticError]) {}
-}
+use crate::parser::visit::{Visit, walk_block, walk_expression, walk_item, walk_type};
+use crate::symbol_table::{BindVarResult, CompilerPhase, CompilerSymbolTable};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticError {
@@ -61,43 +56,23 @@ impl Analyzer {
     pub fn inject_imported_modules(&mut self, modules: &[ModuleArtifact]) {
         for module in modules {
             for export in &module.exports {
-                match export.kind {
-                    ExportKind::Function => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::Function);
-                    }
-                    ExportKind::Struct => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::Struct);
-                        self.imported_types.insert(export.name.clone());
-                    }
-                    ExportKind::Enum => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::Enum);
-                        self.imported_types.insert(export.name.clone());
-                    }
-                    ExportKind::Trait => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::Trait);
-                        self.imported_traits.insert(export.name.clone());
-                    }
-                    ExportKind::Constant | ExportKind::Global => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::GlobalVariable);
-                    }
-                    ExportKind::TypeAlias => {
-                        self.imported_symbols
-                            .insert(export.name.clone(), SymbolKind::TypeAlias);
-                        self.imported_types.insert(export.name.clone());
-                    }
+                let name = || export.name.clone();
+                let kind = match export.kind {
+                    ExportKind::Function => SymbolKind::Function,
+                    ExportKind::Struct => SymbolKind::Struct,
+                    ExportKind::Enum => SymbolKind::Enum,
+                    ExportKind::Trait => SymbolKind::Trait,
+                    ExportKind::Constant | ExportKind::Global => SymbolKind::GlobalVariable,
+                    ExportKind::TypeAlias => SymbolKind::TypeAlias,
+                };
+                self.imported_symbols.insert(name(), kind);
+                if matches!(kind, SymbolKind::Struct | SymbolKind::Enum | SymbolKind::TypeAlias) {
+                    self.imported_types.insert(name());
+                } else if kind == SymbolKind::Trait {
+                    self.imported_traits.insert(name());
                 }
             }
         }
-    }
-
-    pub fn analyze_program(&mut self, program: &ast::Program) -> Vec<SemanticError> {
-        let mut table = CompilerSymbolTable::new();
-        self.analyze_program_with_table(program, &mut table)
     }
 
     pub fn analyze_program_with_table(
@@ -112,7 +87,7 @@ impl Analyzer {
         self.table_backend
             .record_program_symbols(program, CompilerPhase::SemanticAnalyze);
         for item in &program.items {
-            self.check_item(item);
+            self.item(item);
         }
         self.table_backend.touch_phase(
             CompilerPhase::SemanticAnalyze,
@@ -120,60 +95,6 @@ impl Analyzer {
         );
         table.absorb_from(&self.table_backend);
         self.errors.clone()
-    }
-
-    pub fn analyze_program_with_hooks(
-        &mut self,
-        program: &mut ast::Program,
-        hooks: &mut [&mut dyn SemanticAnalyzerHook],
-    ) -> Vec<SemanticError> {
-        let mut table = CompilerSymbolTable::new();
-        self.analyze_program_with_hooks_and_table(program, hooks, &mut table)
-    }
-
-    pub fn analyze_program_with_hooks_and_table(
-        &mut self,
-        program: &mut ast::Program,
-        hooks: &mut [&mut dyn SemanticAnalyzerHook],
-        table: &mut CompilerSymbolTable,
-    ) -> Vec<SemanticError> {
-        self.table_backend = CompilerSymbolTable::new();
-        for hook in hooks.iter_mut() {
-            hook.before_analysis(program);
-        }
-
-        self.table_backend.touch_phase(
-            CompilerPhase::SemanticAnalyze,
-            "semantic analysis with hooks start",
-        );
-        self.collect_symbols(program);
-        self.table_backend
-            .record_program_symbols(program, CompilerPhase::SemanticAnalyze);
-        for item in &program.items {
-            self.check_item(item);
-            for hook in hooks.iter_mut() {
-                hook.on_item_analyzed(item);
-            }
-        }
-
-        let errors = self.errors.clone();
-        for hook in hooks.iter_mut() {
-            hook.after_analysis(program, &errors);
-        }
-
-        self.table_backend.touch_phase(
-            CompilerPhase::SemanticAnalyze,
-            format!(
-                "semantic analysis with hooks done (errors={})",
-                errors.len()
-            ),
-        );
-        table.absorb_from(&self.table_backend);
-        errors
-    }
-
-    pub fn var_records(&self) -> &[VarRecord] {
-        self.table_backend.var_records()
     }
 
     fn collect_symbols(&mut self, program: &ast::Program) {
@@ -221,19 +142,17 @@ impl Analyzer {
             if matches!(existing, SymbolKind::Function) && matches!(kind, SymbolKind::Function) {
                 return;
             }
-            let message = match existing {
-                SymbolKind::Struct => format!("duplicate struct '{}'", ident.name),
-                SymbolKind::Enum => format!("duplicate enum '{}'", ident.name),
-                SymbolKind::Trait => format!("duplicate trait '{}'", ident.name),
-                SymbolKind::Function => format!("duplicate function '{}'", ident.name),
-                SymbolKind::GlobalVariable => format!("duplicate global variable '{}'", ident.name),
-                SymbolKind::ExternVariable => {
-                    format!("duplicate extern variable '{}'", ident.name)
-                }
-                SymbolKind::TypeAlias => format!("duplicate type alias '{}'", ident.name),
+            let kind = match existing {
+                SymbolKind::Struct => "struct",
+                SymbolKind::Enum => "enum",
+                SymbolKind::Trait => "trait",
+                SymbolKind::Function => "function",
+                SymbolKind::GlobalVariable => "global variable",
+                SymbolKind::ExternVariable => "extern variable",
+                SymbolKind::TypeAlias => "type alias",
             };
             self.errors.push(SemanticError {
-                message,
+                message: format!("duplicate {kind} '{}'", ident.name),
                 span: ident.span,
             });
             return;
@@ -248,527 +167,120 @@ impl Analyzer {
             .or_else(|| self.imported_symbols.get(name).copied())
     }
 
-    fn check_item(&mut self, item: &ast::Item) {
-        match &item.kind {
-            ast::ItemKind::Struct(struct_item) => {
-                self.push_type_params(struct_item.generics.as_ref());
-                self.check_generics_bounds(struct_item.generics.as_ref());
-                for field in &struct_item.fields {
-                    self.check_type(&field.field_type);
-                }
-                self.pop_type_params();
-            }
-            ast::ItemKind::Enum(enum_item) => {
-                self.push_type_params(enum_item.generics.as_ref());
-                self.check_generics_bounds(enum_item.generics.as_ref());
-                for variant in &enum_item.variants {
-                    match &variant.data {
-                        ast::EnumVariantData::Unit => {}
-                        ast::EnumVariantData::Tuple(items) => {
-                            for ty in items {
-                                self.check_type(ty);
-                            }
-                        }
-                        ast::EnumVariantData::Struct(fields) => {
-                            for field in fields {
-                                self.check_type(&field.field_type);
-                            }
-                        }
-                    }
-                }
-                self.pop_type_params();
-            }
-            ast::ItemKind::Trait(trait_item) => {
-                self.push_type_params(trait_item.generics.as_ref());
-                self.check_generics_bounds(trait_item.generics.as_ref());
-                // `Self` is the implicit first type parameter of every trait.
-                if let Some(scope) = self.type_params.last_mut() {
-                    scope.insert("Self".to_string());
-                }
-                // Register associated type names so method signatures can reference them
-                for item in &trait_item.items {
-                    if let ast::TraitItemKind::AssociatedType(assoc) = item
-                        && let Some(scope) = self.type_params.last_mut()
-                    {
-                        scope.insert(assoc.name.name.clone());
-                    }
-                }
-                for item in &trait_item.items {
-                    match item {
-                        ast::TraitItemKind::Function(func) => {
-                            self.push_type_params(func.generics.as_ref());
-                            self.check_generics_bounds(func.generics.as_ref());
-                            for param in &func.parameters {
-                                self.check_type(&param.param_type);
-                            }
-                            if let Some(return_type) = &func.return_type {
-                                self.check_type(return_type);
-                            }
-                            self.pop_type_params();
-                        }
-                        ast::TraitItemKind::AssociatedType(assoc) => {
-                            self.check_trait_bounds(&assoc.bounds);
-                            if let Some(default) = &assoc.default {
-                                self.check_type(default);
-                            }
-                        }
-                        ast::TraitItemKind::AssociatedFunctionValue(fv) => {
-                            for param in &fv.fn_type.parameters {
-                                self.check_type(param);
-                            }
-                            self.check_type(&fv.fn_type.return_type);
-                        }
-                    }
-                }
-                self.pop_type_params();
-            }
-            ast::ItemKind::Function(func) => {
-                self.push_type_params(func.generics.as_ref());
-                self.check_generics_bounds(func.generics.as_ref());
-                self.push_var_scope();
-                for param in &func.parameters {
-                    self.check_type(&param.param_type);
-                    self.bind_var(&param.name, param.span);
-                }
-                if let Some(return_type) = &func.return_type {
-                    self.check_type(return_type);
-                }
-                self.check_block(&func.body);
-                self.pop_var_scope();
-                self.pop_type_params();
-            }
-            ast::ItemKind::GlobalVariable(var) => {
-                self.check_type(&var.var_type);
-                if let Some(initializer) = &var.initializer {
-                    self.check_expression(initializer);
-                }
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                let mut implicit = HashSet::default();
-                if !impl_item.generics.as_ref().is_some_and(|generics| {
-                    generics.params.iter().any(|param| matches!(param, ast::GenericParam::Type(_)))
-                }) {
-                    self.collect_implicit_type_params(&impl_item.self_type, &mut implicit);
-                }
-                self.push_type_params(impl_item.generics.as_ref());
-                if !implicit.is_empty()
-                    && let Some(scope) = self.type_params.last_mut()
-                {
-                    scope.extend(implicit);
-                }
-                if let Some(scope) = self.type_params.last_mut() {
-                    scope.insert("Self".to_string());
-                }
-                self.check_generics_bounds(impl_item.generics.as_ref());
-                if let Some(trait_ref) = &impl_item.trait_ref
-                    && trait_ref.path.len() == 1
-                {
-                    let name = trait_ref.path[0].name.clone();
-                    if self.has_symbol(&name).is_none() {
-                        let suggestion = self.trait_suggestion(&name);
-                        self.errors.push(SemanticError {
-                            message: msg::unknown_trait(&name, &suggestion),
-                            span: trait_ref.span,
-                        });
-                    }
-                }
-                self.check_type(&impl_item.self_type);
-                // Lint: inherent method named 'drop' that should be a Drop trait impl
-                if impl_item.trait_ref.is_none() {
-                    for item in &impl_item.items {
-                        if let ast::ImplItemKind::Function(func) = item
-                            && func.name.name == "drop"
-                            && !func.parameters.is_empty()
-                        {
-                            self.errors.push(SemanticError {
-                                message: msg::inherent_drop_not_trait_impl().to_string(),
-                                span: func.name.span,
-                            });
-                        }
-                    }
-                }
-                for item in &impl_item.items {
-                    match item {
-                        ast::ImplItemKind::Function(func) => {
-                            self.push_type_params(func.generics.as_ref());
-                            self.check_generics_bounds(func.generics.as_ref());
-                            self.push_var_scope();
-                            for param in &func.parameters {
-                                self.check_type(&param.param_type);
-                                self.bind_var(&param.name, param.span);
-                            }
-                            if let Some(return_type) = &func.return_type {
-                                self.check_type(return_type);
-                            }
-                            self.check_block(&func.body);
-                            self.pop_var_scope();
-                            self.pop_type_params();
-                        }
-                        ast::ImplItemKind::AssociatedType(assoc) => {
-                            self.check_type(&assoc.type_def);
-                        }
-                        ast::ImplItemKind::Cast(cast) => {
-                            self.check_type(&cast.target_type);
-                            self.push_var_scope();
-                            for param in &cast.parameters {
-                                self.check_type(&param.param_type);
-                                self.bind_var(&param.name, param.span);
-                            }
-                            self.check_block(&cast.body);
-                            self.pop_var_scope();
-                        }
-                    }
-                }
-                self.pop_type_params();
-            }
-            ast::ItemKind::ExternVariable(var) => {
-                self.check_type(&var.var_type);
-            }
-            _ => {}
-        }
-    }
-
-    fn check_block(&mut self, block: &ast::Block) {
+    /// Checks the signature and body of a function, method or cast.
+    fn check_function(&mut self, parameters: &[ast::Parameter], return_type: &Option<ast::Type>, body: &ast::Block) {
         self.push_var_scope();
-        for stmt in &block.statements {
-            self.check_statement(stmt);
+        for param in parameters {
+            self.ty(&param.param_type);
+            self.bind_var(&param.name, param.span);
         }
+        if let Some(return_type) = return_type {
+            self.ty(return_type);
+        }
+        self.block(body);
         self.pop_var_scope();
     }
 
-    fn check_statement(&mut self, stmt: &ast::Statement) {
-        match &stmt.kind {
-            ast::StatementKind::Block(block) => self.check_block(block),
-            ast::StatementKind::Let(let_stmt) => {
-                if let Some(init) = &let_stmt.initializer {
-                    self.check_expression(init);
-                }
-                self.bind_pattern(&let_stmt.pattern);
-            }
-            ast::StatementKind::Expression(expr) => self.check_expression(expr),
-            ast::StatementKind::Return(value) => {
-                if let Some(expr) = value {
-                    self.check_expression(expr);
-                }
-            }
-            ast::StatementKind::Break(value) => {
-                if let Some(expr) = value {
-                    self.check_expression(expr);
-                }
-            }
-            ast::StatementKind::Continue => {}
-            ast::StatementKind::Defer(inner) => self.check_statement(inner),
+    fn check_impl(&mut self, impl_item: &ast::ImplItem) {
+        let mut implicit = HashSet::default();
+        if !impl_item.generics.as_ref().is_some_and(|generics| {
+            generics.params.iter().any(|param| matches!(param, ast::GenericParam::Type(_)))
+        }) {
+            let mut collector = ImplicitTypeParams { symbols: &self.symbols, params: &mut implicit };
+            collector.ty(&impl_item.self_type);
         }
-    }
-
-    fn check_type(&mut self, ty: &ast::Type) {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Value(e) => self.check_expression(e),
-            ast::TypeKind::Named(named) => {
-                if named.path.len() == 1 {
-                    let name = &named.path[0].name;
-                    if self.is_type_param(name) {
-                        return;
-                    }
-                    // `Task<T>` is the builtin handle type of `launch`.
-                    if name == "Task" {
-                        if let Some(generics) = &named.generics {
-                            for arg in generics {
-                                self.check_type(arg);
-                            }
-                        }
-                        return;
-                    }
-                    if self.has_symbol(name).is_none() && !self.imported_types.contains(name) {
-                        let suggestion = self.type_suggestion(name);
-                        self.errors.push(SemanticError {
-                            message: msg::unknown_type(name, &suggestion),
-                            span: named.path[0].span,
-                        });
-                    }
-                } else {
-                    let name = named
-                        .path
-                        .last()
-                        .map(|id| id.name.clone())
-                        .unwrap_or_default();
-                    if !name.is_empty()
-                        && self.has_symbol(&name).is_none()
-                        && !self.imported_types.contains(&name)
-                    {
-                        let suggestion = self.type_suggestion(&name);
-                        self.errors.push(SemanticError {
-                            message: msg::unknown_type(&name, &suggestion),
-                            span: named
-                                .path
-                                .last()
-                                .map(|id| id.span)
-                                .unwrap_or_else(Span::default),
-                        });
-                    }
-                }
-
-                if let Some(generics) = &named.generics {
-                    for arg in generics {
-                        self.check_type(arg);
-                    }
-                }
+        self.push_type_params(impl_item.generics.as_ref());
+        if let Some(scope) = self.type_params.last_mut() {
+            scope.extend(implicit);
+            scope.insert("Self".to_string());
+        }
+        self.check_generics_bounds(impl_item.generics.as_ref());
+        if let Some(trait_ref) = &impl_item.trait_ref
+            && trait_ref.path.len() == 1
+        {
+            let name = &trait_ref.path[0].name;
+            if self.has_symbol(name).is_none() {
+                let suggestion = self.trait_suggestion(name);
+                self.errors.push(SemanticError {
+                    message: msg::unknown_trait(name, &suggestion),
+                    span: trait_ref.span,
+                });
             }
-            ast::TypeKind::Generic(generic) => {
-                if !self.is_type_param(&generic.name.name)
-                    && self.has_symbol(&generic.name.name).is_none()
-                    && !self.imported_types.contains(&generic.name.name)
+        }
+        self.ty(&impl_item.self_type);
+        // Lint: inherent method named 'drop' that should be a Drop trait impl
+        if impl_item.trait_ref.is_none() {
+            for item in &impl_item.items {
+                if let ast::ImplItemKind::Function(func) = item
+                    && func.name.name == "drop"
+                    && !func.parameters.is_empty()
                 {
-                    let suggestion = self.type_suggestion(&generic.name.name);
                     self.errors.push(SemanticError {
-                        message: msg::unknown_type(&generic.name.name, &suggestion),
-                        span: generic.name.span,
+                        message: msg::inherent_drop_not_trait_impl().to_string(),
+                        span: func.name.span,
                     });
                 }
-                for arg in &generic.args {
-                    self.check_type(arg);
-                }
             }
-            ast::TypeKind::Reference(reference) => self.check_type(&reference.inner),
-            ast::TypeKind::Pointer(pointer) => self.check_type(&pointer.inner),
-            ast::TypeKind::Slice(slice) => {
-                self.check_type(&slice.element_type);
-            }
-            ast::TypeKind::Array(array) => {
-                self.check_type(&array.element_type);
-            }
-            ast::TypeKind::Optional(inner) => self.check_type(inner),
-            ast::TypeKind::Tuple(items) => {
-                for item in items {
-                    self.check_type(item);
-                }
-            }
-            ast::TypeKind::Function(func) => {
-                for param in &func.parameters {
-                    self.check_type(param);
-                }
-                self.check_type(&func.return_type);
-            }
-            ast::TypeKind::Primitive(_) => {}
         }
+        for item in &impl_item.items {
+            match item {
+                ast::ImplItemKind::Function(func) => {
+                    self.push_type_params(func.generics.as_ref());
+                    self.check_generics_bounds(func.generics.as_ref());
+                    self.check_function(&func.parameters, &func.return_type, &func.body);
+                    self.pop_type_params();
+                }
+                ast::ImplItemKind::AssociatedType(assoc) => self.ty(&assoc.type_def),
+                ast::ImplItemKind::Cast(cast) => {
+                    self.ty(&cast.target_type);
+                    self.check_function(&cast.parameters, &None, &cast.body);
+                }
+            }
+        }
+        self.pop_type_params();
     }
 
-    fn check_expression(&mut self, expr: &ast::Expression) {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::Lambda { parameters, body } => {
-                self.push_var_scope();
-                for parameter in parameters {
-                    if let Some(ty) = &parameter.type_annotation {
-                        self.check_type(ty);
-                    }
-                    self.bind_var(&parameter.name, parameter.span);
-                }
-                self.check_block(body);
-                self.pop_var_scope();
-            }
-            ast::ExpressionKind::Literal(_) => {}
-            ast::ExpressionKind::Identifier(ident) => self.resolve_var(ident),
-            ast::ExpressionKind::TypeName(_) => {}
-            ast::ExpressionKind::Binary {
-                left,
-                operator,
-                right,
-            } => {
-                if matches!(
-                    operator,
-                    ast::BinaryOperator::Assign
-                        | ast::BinaryOperator::AddAssign
-                        | ast::BinaryOperator::SubtractAssign
-                        | ast::BinaryOperator::MultiplyAssign
-                        | ast::BinaryOperator::DivideAssign
-                        | ast::BinaryOperator::ModuloAssign
-                        | ast::BinaryOperator::BitwiseAndAssign
-                        | ast::BinaryOperator::BitwiseOrAssign
-                        | ast::BinaryOperator::BitwiseXorAssign
-                        | ast::BinaryOperator::LeftShiftAssign
-                        | ast::BinaryOperator::RightShiftAssign
-                ) {
-                    self.mark_mutated(left);
-                }
-                self.check_expression(left);
-                self.check_expression(right);
-            }
-            ast::ExpressionKind::Unary { operator, operand } => {
-                if matches!(
-                    operator,
-                    ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement
-                ) {
-                    self.mark_mutated(operand);
-                }
-                self.check_expression(operand);
-            }
-            ast::ExpressionKind::Postfix { operator, operand } => {
-                if matches!(
-                    operator,
-                    ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement
-                ) {
-                    self.mark_mutated(operand);
-                }
-                self.check_expression(operand);
-            }
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.check_expression(function);
-                for arg in arguments {
-                    self.check_expression(arg);
+    fn check_trait(&mut self, trait_item: &ast::TraitItem) {
+        self.push_type_params(trait_item.generics.as_ref());
+        self.check_generics_bounds(trait_item.generics.as_ref());
+        // `Self` is the implicit first type parameter of every trait, and
+        // method signatures may name associated types.
+        if let Some(scope) = self.type_params.last_mut() {
+            scope.insert("Self".to_string());
+            for item in &trait_item.items {
+                if let ast::TraitItemKind::AssociatedType(assoc) = item {
+                    scope.insert(assoc.name.name.clone());
                 }
             }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                arguments,
-                ..
-            } => {
-                if !matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(ident)
-                    if self.is_type_param(&ident.name) && !self.table_backend.resolve_var(&ident.name))
-                {
-                    self.check_expression(receiver);
-                }
-                for arg in arguments {
-                    self.check_expression(arg);
-                }
-            }
-            ast::ExpressionKind::FieldAccess { object, .. } => {
-                self.check_expression(object);
-            }
-            ast::ExpressionKind::Index { object, index } => {
-                self.check_expression(object);
-                self.check_expression(index);
-            }
-            ast::ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
-                self.check_expression(object);
-                if let Some(s) = start {
-                    self.check_expression(s);
-                }
-                if let Some(e) = end {
-                    self.check_expression(e);
-                }
-                if let Some(st) = step {
-                    self.check_expression(st);
-                }
-            }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.check_expression(condition);
-                self.check_expression(then_expr);
-                self.check_expression(else_expr);
-            }
-            ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                self.check_expression(value);
-                self.check_expression(fallback);
-            }
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.check_expression(condition);
-                self.check_block(then_branch);
-                if let Some(block) = else_branch {
-                    self.check_block(block);
-                }
-            }
-            ast::ExpressionKind::While { condition, body } => {
-                self.check_expression(condition);
-                self.check_block(body);
-            }
-            ast::ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
-                self.push_var_scope();
-                if let Some(init_expr) = &init.initializer {
-                    self.check_expression(init_expr);
-                }
-                self.bind_pattern(&init.pattern);
-                self.check_expression(condition);
-                self.check_expression(increment);
-                self.check_block(body);
-                self.pop_var_scope();
-            }
-            ast::ExpressionKind::Match { expression, arms } => {
-                self.check_expression(expression);
-                for arm in arms {
-                    self.push_var_scope();
-                    self.bind_pattern(&arm.pattern);
-                    if let Some(guard) = &arm.guard {
-                        self.check_expression(guard);
-                    }
-                    self.check_expression(&arm.body);
-                    self.pop_var_scope();
-                }
-            }
-            ast::ExpressionKind::Block(block) => self.check_block(block),
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(expr) => self.check_expression(expr),
-                        ast::InitializerItem::Field { value, .. } => self.check_expression(value),
-                        ast::InitializerItem::Index { index, value } => {
-                            self.check_expression(index);
-                            self.check_expression(value);
-                        }
-                    }
-                }
-            }
-            ast::ExpressionKind::Array(items) | ast::ExpressionKind::Tuple(items) => {
-                for item in items {
-                    self.check_expression(item);
-                }
-            }
-            ast::ExpressionKind::StructLiteral { fields, .. } => {
-                for field in fields {
-                    self.check_expression(&field.value);
-                }
-            }
-            ast::ExpressionKind::Cast { expression, .. } => self.check_expression(expression),
-            ast::ExpressionKind::Move(expr)
-            | ast::ExpressionKind::Comptime(expr)
-            | ast::ExpressionKind::Launch(expr)
-            | ast::ExpressionKind::Wait(expr)
-            | ast::ExpressionKind::Reference {
-                expression: expr, ..
-            } => self.check_expression(expr),
-            ast::ExpressionKind::ForIn {
-                binding,
-                iterable,
-                body,
-                ..
-            } => {
-                self.check_expression(iterable);
-                self.push_var_scope();
-                self.bind_var(binding, binding.span);
-                self.check_block(body);
-                self.pop_var_scope();
-            }
-            ast::ExpressionKind::Asm { inputs, .. } => {
-                for input in inputs {
-                    self.check_expression(input);
-                }
-            }
-            ast::ExpressionKind::EnumVariant { fields, .. } => {
-                for field in fields {
-                    self.check_expression(field);
-                }
-            }
-            ast::ExpressionKind::MacroCall { .. } => {}
         }
+        for item in &trait_item.items {
+            match item {
+                ast::TraitItemKind::Function(func) => {
+                    self.push_type_params(func.generics.as_ref());
+                    self.check_generics_bounds(func.generics.as_ref());
+                    for param in &func.parameters {
+                        self.ty(&param.param_type);
+                    }
+                    if let Some(return_type) = &func.return_type {
+                        self.ty(return_type);
+                    }
+                    self.pop_type_params();
+                }
+                ast::TraitItemKind::AssociatedType(assoc) => {
+                    self.check_trait_bounds(&assoc.bounds);
+                    if let Some(default) = &assoc.default {
+                        self.ty(default);
+                    }
+                }
+                ast::TraitItemKind::AssociatedFunctionValue(value) => {
+                    for param in &value.fn_type.parameters {
+                        self.ty(param);
+                    }
+                    self.ty(&value.fn_type.return_type);
+                }
+            }
+        }
+        self.pop_type_params();
     }
 
     fn check_generics_bounds(&mut self, generics: Option<&ast::Generics>) {
@@ -787,7 +299,7 @@ impl Analyzer {
                         bounded_type,
                         bounds,
                     } => {
-                        self.check_type(bounded_type);
+                        self.ty(bounded_type);
                         self.check_trait_bounds(bounds);
                     }
                     ast::WherePredicate::Lifetime { .. } => {}
@@ -799,52 +311,21 @@ impl Analyzer {
     fn check_trait_bounds(&mut self, bounds: &[ast::TraitBound]) {
         for bound in bounds {
             let path = &bound.trait_ref.path;
-            if path.is_empty() {
+            let Some(last) = path.last() else {
                 continue;
-            }
+            };
+            let name = &last.name;
             if path.len() == 1
-                && (path[0].name == crate::traits::BUILTIN_COPY
-                    || path[0].name == crate::traits::BUILTIN_CALLABLE)
+                && (name == crate::traits::BUILTIN_COPY || name == crate::traits::BUILTIN_CALLABLE)
             {
                 continue;
             }
-            if path.len() == 1 {
-                let name = &path[0].name;
-                match self.has_symbol(name) {
-                    Some(SymbolKind::Trait) => {}
-                    Some(_) => {
-                        self.errors.push(SemanticError {
-                            message: msg::not_a_trait(name),
-                            span: path[0].span,
-                        });
-                    }
-                    None => {
-                        let suggestion = self.trait_suggestion(name);
-                        self.errors.push(SemanticError {
-                            message: msg::unknown_trait(name, &suggestion),
-                            span: path[0].span,
-                        });
-                    }
-                }
-            } else if let Some(last) = path.last() {
-                let name = &last.name;
-                match self.has_symbol(name) {
-                    Some(SymbolKind::Trait) => {}
-                    Some(_) => {
-                        self.errors.push(SemanticError {
-                            message: msg::not_a_trait(name),
-                            span: last.span,
-                        });
-                    }
-                    None => {
-                        let suggestion = self.trait_suggestion(name);
-                        self.errors.push(SemanticError {
-                            message: msg::unknown_trait(name, &suggestion),
-                            span: last.span,
-                        });
-                    }
-                }
-            }
+            let message = match self.has_symbol(name) {
+                Some(SymbolKind::Trait) => continue,
+                Some(_) => msg::not_a_trait(name),
+                None => msg::unknown_trait(name, &self.trait_suggestion(name)),
+            };
+            self.errors.push(SemanticError { message, span: last.span });
         }
     }
 
@@ -858,58 +339,6 @@ impl Analyzer {
             }
         }
         self.type_params.push(params);
-    }
-
-    fn collect_implicit_type_params(&self, ty: &ast::Type, params: &mut HashSet<String>) {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Value(_) => {}
-            ast::TypeKind::Named(named) => {
-                if named.path.len() == 1 {
-                    let name = &named.path[0].name;
-                    if !self.symbols.contains_key(name) {
-                        params.insert(name.clone());
-                    }
-                }
-                if let Some(generics) = &named.generics {
-                    for arg in generics {
-                        self.collect_implicit_type_params(arg, params);
-                    }
-                }
-            }
-            ast::TypeKind::Generic(generic) => {
-                if !self.symbols.contains_key(&generic.name.name) {
-                    params.insert(generic.name.name.clone());
-                }
-                for arg in &generic.args {
-                    self.collect_implicit_type_params(arg, params);
-                }
-            }
-            ast::TypeKind::Reference(reference) => {
-                self.collect_implicit_type_params(&reference.inner, params)
-            }
-            ast::TypeKind::Pointer(pointer) => {
-                self.collect_implicit_type_params(&pointer.inner, params)
-            }
-            ast::TypeKind::Slice(slice) => {
-                self.collect_implicit_type_params(&slice.element_type, params)
-            }
-            ast::TypeKind::Array(array) => {
-                self.collect_implicit_type_params(&array.element_type, params)
-            }
-            ast::TypeKind::Optional(inner) => self.collect_implicit_type_params(inner, params),
-            ast::TypeKind::Tuple(items) => {
-                for item in items {
-                    self.collect_implicit_type_params(item, params);
-                }
-            }
-            ast::TypeKind::Function(func) => {
-                for param in &func.parameters {
-                    self.collect_implicit_type_params(param, params);
-                }
-                self.collect_implicit_type_params(&func.return_type, params)
-            }
-            ast::TypeKind::Primitive(_) => {}
-        }
     }
 
     fn pop_type_params(&mut self) {
@@ -981,15 +410,8 @@ impl Analyzer {
         if matches!(ident.name.as_str(), "Some" | "None" | "Ok" | "Err") {
             return;
         }
-        match self.has_symbol(&ident.name) {
-            Some(SymbolKind::Function)
-            | Some(SymbolKind::GlobalVariable)
-            | Some(SymbolKind::Struct)
-            | Some(SymbolKind::Enum)
-            | Some(SymbolKind::Trait)
-            | Some(SymbolKind::ExternVariable)
-            | Some(SymbolKind::TypeAlias) => return,
-            None => {}
+        if self.has_symbol(&ident.name).is_some() {
+            return;
         }
 
         let suggestion = self.identifier_suggestion(&ident.name);
@@ -1071,5 +493,168 @@ impl Analyzer {
             .chain(self.imported_symbols.keys().map(|s| s.as_str()))
             .collect();
         crate::diagnostics::suggestion_suffix(name, candidates)
+    }
+}
+
+impl<'ast> Visit<'ast> for Analyzer {
+    fn item(&mut self, item: &'ast ast::Item) {
+        match &item.kind {
+            ast::ItemKind::Struct(struct_item) => {
+                self.push_type_params(struct_item.generics.as_ref());
+                self.check_generics_bounds(struct_item.generics.as_ref());
+                walk_item(self, item);
+                self.pop_type_params();
+            }
+            ast::ItemKind::Enum(enum_item) => {
+                self.push_type_params(enum_item.generics.as_ref());
+                self.check_generics_bounds(enum_item.generics.as_ref());
+                walk_item(self, item);
+                self.pop_type_params();
+            }
+            ast::ItemKind::Function(func) => {
+                self.push_type_params(func.generics.as_ref());
+                self.check_generics_bounds(func.generics.as_ref());
+                self.check_function(&func.parameters, &func.return_type, &func.body);
+                self.pop_type_params();
+            }
+            ast::ItemKind::Trait(trait_item) => self.check_trait(trait_item),
+            ast::ItemKind::Impl(impl_item) => self.check_impl(impl_item),
+            ast::ItemKind::GlobalVariable(_) => walk_item(self, item),
+            ast::ItemKind::ExternVariable(var) => self.ty(&var.var_type),
+            _ => {}
+        }
+    }
+
+    fn block(&mut self, block: &'ast ast::Block) {
+        self.push_var_scope();
+        walk_block(self, block);
+        self.pop_var_scope();
+    }
+
+    /// The annotation is left to the type checker.
+    fn local(&mut self, local: &'ast ast::LetStatement) {
+        if let Some(value) = &local.initializer {
+            self.expression(value);
+        }
+        self.bind_pattern(&local.pattern);
+    }
+
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        let name = match ty.kind.as_ref() {
+            ast::TypeKind::Value(value) => return self.expression(value),
+            ast::TypeKind::Named(named) => match named.path.last() {
+                Some(name) if named.path.len() == 1 => {
+                    if self.is_type_param(&name.name) {
+                        return;
+                    }
+                    // `Task<T>` is the builtin handle type of `launch`.
+                    Some(name).filter(|name| name.name != "Task")
+                }
+                name => name,
+            },
+            ast::TypeKind::Generic(generic) => {
+                Some(&generic.name).filter(|name| !self.is_type_param(&name.name))
+            }
+            _ => None,
+        };
+        if let Some(name) = name
+            && self.has_symbol(&name.name).is_none()
+            && !self.imported_types.contains(&name.name)
+        {
+            let suggestion = self.type_suggestion(&name.name);
+            self.errors.push(SemanticError {
+                message: msg::unknown_type(&name.name, &suggestion),
+                span: name.span,
+            });
+        }
+        walk_type(self, ty);
+    }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Lambda { parameters, body } => {
+                self.push_var_scope();
+                for parameter in parameters {
+                    if let Some(ty) = &parameter.type_annotation {
+                        self.ty(ty);
+                    }
+                    self.bind_var(&parameter.name, parameter.span);
+                }
+                self.block(body);
+                self.pop_var_scope();
+            }
+            ast::ExpressionKind::Identifier(ident) => self.resolve_var(ident),
+            ast::ExpressionKind::TypeName(_) | ast::ExpressionKind::MacroCall { .. } => {}
+            ast::ExpressionKind::Binary { left, operator, .. } => {
+                if *operator == ast::BinaryOperator::Assign || operator.is_compound_assignment() {
+                    self.mark_mutated(left);
+                }
+                walk_expression(self, expr);
+            }
+            ast::ExpressionKind::Unary { operator, operand }
+            | ast::ExpressionKind::Postfix { operator, operand } => {
+                if matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
+                    self.mark_mutated(operand);
+                }
+                walk_expression(self, expr);
+            }
+            // `T.method()` on a type parameter names no variable.
+            ast::ExpressionKind::MethodCall { receiver, arguments, .. } => {
+                if !matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(ident)
+                    if self.is_type_param(&ident.name) && !self.table_backend.resolve_var(&ident.name))
+                {
+                    self.expression(receiver);
+                }
+                for argument in arguments {
+                    self.expression(argument);
+                }
+            }
+            ast::ExpressionKind::For { .. } => {
+                self.push_var_scope();
+                walk_expression(self, expr);
+                self.pop_var_scope();
+            }
+            ast::ExpressionKind::Match { expression, arms } => {
+                self.expression(expression);
+                for arm in arms {
+                    self.push_var_scope();
+                    self.bind_pattern(&arm.pattern);
+                    if let Some(guard) = &arm.guard {
+                        self.expression(guard);
+                    }
+                    self.expression(&arm.body);
+                    self.pop_var_scope();
+                }
+            }
+            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
+            ast::ExpressionKind::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
+                self.push_var_scope();
+                self.bind_var(binding, binding.span);
+                self.block(body);
+                self.pop_var_scope();
+            }
+            _ => walk_expression(self, expr),
+        }
+    }
+}
+
+/// The names in an impl's self type that no declaration defines.
+struct ImplicitTypeParams<'a> {
+    symbols: &'a HashMap<String, SymbolKind>,
+    params: &'a mut HashSet<String>,
+}
+
+impl<'ast> Visit<'ast> for ImplicitTypeParams<'_> {
+    fn ty(&mut self, ty: &'ast ast::Type) {
+        let name = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) if named.path.len() == 1 => Some(&named.path[0].name),
+            ast::TypeKind::Generic(generic) => Some(&generic.name.name),
+            _ => None,
+        };
+        if let Some(name) = name.filter(|name| !self.symbols.contains_key(*name)) {
+            self.params.insert(name.clone());
+        }
+        walk_type(self, ty);
     }
 }

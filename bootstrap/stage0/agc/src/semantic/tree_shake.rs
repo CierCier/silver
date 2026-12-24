@@ -7,6 +7,9 @@
 
 use rustc_hash::FxHashSet as HashSet;
 use crate::parser::ast::*;
+use crate::parser::visit::{
+    Visit, walk_expression, walk_function, walk_item, walk_statement, walk_type,
+};
 use crate::semantic::monomorph::MonomorphRequest;
 
 /// Prune unreferenced standalone functions and impl methods from `program`.
@@ -27,7 +30,7 @@ pub fn eliminate_dead_ast_items(
         match req {
             MonomorphRequest::Function { source, .. } => {
                 collector.names.insert(source.name.name.clone());
-                collector.walk_function_item(source);
+                collector.function_item(source);
             }
             MonomorphRequest::ImplMethod {
                 impl_item,
@@ -38,7 +41,7 @@ pub fn eliminate_dead_ast_items(
                 if let Some(owner) = base_type_name(&impl_item.self_type) {
                     collector.names.insert(owner);
                 }
-                collector.walk_impl_function(method);
+                collector.method(method);
             }
         }
     }
@@ -48,14 +51,14 @@ pub fn eliminate_dead_ast_items(
 
     for (idx, item) in program.items.iter().enumerate() {
         if is_root_item(item, root_file_id, is_module) {
-            collector.walk_item(item);
+            collector.item(item);
             if let ItemKind::Function(_) = &item.kind {
                 live_function_indices.insert(idx);
             } else {
                 walked_types.insert(idx);
             }
         } else if let ItemKind::GlobalVariable(_) = &item.kind {
-            collector.walk_item(item);
+            collector.item(item);
         }
     }
 
@@ -67,35 +70,23 @@ pub fn eliminate_dead_ast_items(
         let prev_types_count = walked_types.len();
 
         for (item_idx, item) in program.items.iter().enumerate() {
+            let declared = match &item.kind {
+                ItemKind::Struct(s) => Some(&s.name),
+                ItemKind::Enum(e) => Some(&e.name),
+                ItemKind::TypeAlias(a) => Some(&a.name),
+                ItemKind::Trait(t) => Some(&t.name),
+                _ => None,
+            };
+            if let Some(name) = declared
+                && collector.names.contains(&name.name)
+                && walked_types.insert(item_idx)
+            {
+                collector.item(item);
+            }
             match &item.kind {
                 ItemKind::Function(f) => {
-                    if !live_function_indices.contains(&item_idx) && collector.names.contains(&f.name.name) {
-                        live_function_indices.insert(item_idx);
-                        collector.walk_function_item(f);
-                    }
-                }
-                ItemKind::Struct(s) => {
-                    if !walked_types.contains(&item_idx) && collector.names.contains(&s.name.name) {
-                        walked_types.insert(item_idx);
-                        collector.walk_item(item);
-                    }
-                }
-                ItemKind::Enum(e) => {
-                    if !walked_types.contains(&item_idx) && collector.names.contains(&e.name.name) {
-                        walked_types.insert(item_idx);
-                        collector.walk_item(item);
-                    }
-                }
-                ItemKind::TypeAlias(a) => {
-                    if !walked_types.contains(&item_idx) && collector.names.contains(&a.name.name) {
-                        walked_types.insert(item_idx);
-                        collector.walk_item(item);
-                    }
-                }
-                ItemKind::Trait(t) => {
-                    if !walked_types.contains(&item_idx) && collector.names.contains(&t.name.name) {
-                        walked_types.insert(item_idx);
-                        collector.walk_item(item);
+                    if collector.names.contains(&f.name.name) && live_function_indices.insert(item_idx) {
+                        collector.function_item(f);
                     }
                 }
                 ItemKind::Impl(imp) => {
@@ -105,20 +96,15 @@ pub fn eliminate_dead_ast_items(
 
                     if owner_live {
                         let is_generic = is_generic_impl(imp);
+                        let of_trait = imp.trait_ref.is_some();
                         for (method_idx, member) in imp.items.iter().enumerate() {
                             if let ImplItemKind::Function(f) = member {
-                                let is_always_live = is_generic
-                                    || f.name.name == "drop"
-                                    || f.name.name.starts_with("__")
-                                    || imp.trait_ref.is_some()
-                                    || has_keep_attribute(&f.attributes)
-                                    || root_file_id.map_or(false, |id| f.name.span.file == id);
-
-                                if (is_always_live || collector.names.contains(&f.name.name))
-                                    && !walked_impl_methods.contains(&(item_idx, method_idx))
+                                if (is_generic
+                                    || is_kept_method(of_trait, f, root_file_id)
+                                    || collector.names.contains(&f.name.name))
+                                    && walked_impl_methods.insert((item_idx, method_idx))
                                 {
-                                    walked_impl_methods.insert((item_idx, method_idx));
-                                    collector.walk_impl_function(f);
+                                    collector.method(f);
                                 }
                             }
                         }
@@ -165,14 +151,11 @@ pub fn eliminate_dead_ast_items(
                     retained_items.push(item);
                 } else {
                     let original_count = imp.items.len();
+                    let of_trait = imp.trait_ref.is_some();
                     imp.items.retain(|member| {
                         match member {
                             ImplItemKind::Function(f) => {
-                                let keep = f.name.name == "drop"
-                                    || f.name.name.starts_with("__")
-                                    || imp.trait_ref.is_some()
-                                    || has_keep_attribute(&f.attributes)
-                                    || root_file_id.map_or(false, |id| f.name.span.file == id)
+                                let keep = is_kept_method(of_trait, f, root_file_id)
                                     || collector.names.contains(&f.name.name);
                                 if !keep {
                                     pruned_count += 1;
@@ -199,6 +182,15 @@ pub fn eliminate_dead_ast_items(
 
     program.items = retained_items;
     pruned_count
+}
+
+/// Methods that stay whether or not anything names them.
+fn is_kept_method(of_trait: bool, method: &ImplFunction, root_file_id: Option<u32>) -> bool {
+    method.name.name == "drop"
+        || method.name.name.starts_with("__")
+        || of_trait
+        || has_keep_attribute(&method.attributes)
+        || root_file_id.is_some_and(|id| method.name.span.file == id)
 }
 
 fn has_keep_attribute(attributes: &[Attribute]) -> bool {
@@ -289,456 +281,211 @@ pub fn base_type_name(ty: &Type) -> Option<String> {
     }
 }
 
+/// Every name the live code could reach an item by.
 struct NameCollector {
-    pub names: HashSet<String>,
+    names: HashSet<String>,
 }
 
 impl NameCollector {
-    pub fn new() -> Self {
-        let mut names = HashSet::default();
-        names.insert("main".to_string());
-        names.insert("_start".to_string());
-        names.insert("drop".to_string());
-        Self { names }
+    fn new() -> Self {
+        let mut collector = Self { names: HashSet::default() };
+        collector.add_all(&["main", "_start", "drop"]);
+        collector
     }
 
-    pub fn walk_item(&mut self, item: &Item) {
-        match &item.kind {
-            ItemKind::Function(f) => self.walk_function_item(f),
-            ItemKind::GlobalVariable(g) => {
-                self.walk_type(&g.var_type);
-                if let Some(init) = &g.initializer {
-                    self.walk_expr(init);
+    fn add(&mut self, name: &str) {
+        if !self.names.contains(name) {
+            self.names.insert(name.to_string());
+        }
+    }
+
+    fn add_all(&mut self, names: &[&str]) {
+        names.iter().for_each(|name| self.add(name));
+    }
+
+    fn add_path(&mut self, path: &[Identifier]) {
+        path.iter().for_each(|id| self.add(&id.name));
+    }
+
+    fn function_item(&mut self, func: &FunctionItem) {
+        self.add(&func.name.name);
+        walk_function(self, &func.parameters, func.return_type.as_ref(), Some(&func.body));
+    }
+
+    fn method(&mut self, func: &ImplFunction) {
+        self.add(&func.name.name);
+        walk_function(self, &func.parameters, func.return_type.as_ref(), Some(&func.body));
+    }
+
+    fn pattern(&mut self, pattern: &Pattern) {
+        match &pattern.kind {
+            PatternKind::Identifier(id) | PatternKind::Move(id) => self.add(&id.name),
+            PatternKind::Tuple(items) => items.iter().for_each(|item| self.pattern(item)),
+            PatternKind::Struct { path, fields } => {
+                self.add_path(path);
+                fields.iter().filter_map(|field| field.pattern.as_ref()).for_each(|p| self.pattern(p));
+            }
+            PatternKind::Enum { path, variant, data } => {
+                self.add_path(path);
+                self.add(&variant.name);
+                if let Some(data) = data {
+                    self.pattern(data);
                 }
             }
+            PatternKind::Range { start, end, .. } => {
+                self.expression(start);
+                self.expression(end);
+            }
+            // A string pattern may compare through a type's `__eq(&self, str)`.
+            PatternKind::Literal(Literal::String(_)) => self.add("__eq"),
+            PatternKind::Literal(_) | PatternKind::Wildcard => {}
+        }
+    }
+}
+
+/// The methods an operator may call.
+fn binary_operator_methods(operator: &BinaryOperator) -> &'static [&'static str] {
+    use BinaryOperator as Op;
+    match operator {
+        Op::Add | Op::AddAssign => &["__add"],
+        Op::Subtract | Op::SubtractAssign => &["__sub"],
+        Op::Multiply | Op::MultiplyAssign => &["__mul"],
+        Op::Divide | Op::DivideAssign => &["__div"],
+        Op::Modulo | Op::ModuloAssign => &["__mod", "__rem"],
+        Op::Equal => &["__eq"],
+        Op::NotEqual => &["__ne"],
+        Op::Less => &["__lt"],
+        Op::LessEqual => &["__le"],
+        Op::Greater => &["__gt"],
+        Op::GreaterEqual => &["__ge"],
+        Op::BitwiseAnd | Op::BitwiseAndAssign => &["__bitand"],
+        Op::BitwiseOr | Op::BitwiseOrAssign => &["__bitor"],
+        Op::BitwiseXor | Op::BitwiseXorAssign => &["__bitxor"],
+        Op::LeftShift | Op::LeftShiftAssign => &["__shl"],
+        Op::RightShift | Op::RightShiftAssign => &["__shr"],
+        _ => &[],
+    }
+}
+
+/// The items a builtin macro's expansion in codegen reaches.
+fn builtin_macro_uses(name: &str) -> &'static [&'static str] {
+    match name {
+        "print" | "println" | "eprint" | "eprintln" | "format" => &[
+            "write_str", "write_i64", "write_u64", "write_f64", "write_bool", "write_u8", "write_char",
+            "write_i128", "write_u128", "write_ptr", "flush", "Stdout", "Stderr", "BufWriter", "stdout",
+            "stderr", "STDOUT", "STDERR", "__promote_in_memory",
+        ],
+        "vec" => &["Vec", "new", "push"],
+        "json" => &["JsonWriter", "new", "write_raw", "to_json", "finish"],
+        "from_json" => &["JsonReader", "new", "from_json", "JsonError"],
+        _ => &[],
+    }
+}
+
+impl<'ast> Visit<'ast> for NameCollector {
+    fn item(&mut self, item: &'ast Item) {
+        match &item.kind {
+            ItemKind::Function(f) => self.function_item(f),
+            ItemKind::GlobalVariable(_) => walk_item(self, item),
             ItemKind::Struct(s) => {
-                self.names.insert(s.name.name.clone());
-                for f in &s.fields {
-                    self.walk_type(&f.field_type);
-                }
+                self.add(&s.name.name);
+                walk_item(self, item);
             }
             ItemKind::Enum(e) => {
-                self.names.insert(e.name.name.clone());
-                for v in &e.variants {
-                    self.names.insert(v.name.name.clone());
-                    match &v.data {
-                        EnumVariantData::Unit => {}
-                        EnumVariantData::Tuple(types) => {
-                            for t in types {
-                                self.walk_type(t);
-                            }
-                        }
-                        EnumVariantData::Struct(fields) => {
-                            for f in fields {
-                                self.walk_type(&f.field_type);
-                            }
-                        }
-                    }
-                }
+                self.add(&e.name.name);
+                e.variants.iter().for_each(|variant| self.add(&variant.name.name));
+                walk_item(self, item);
             }
             ItemKind::Impl(imp) => {
-                self.walk_type(&imp.self_type);
-                if let Some(tr) = &imp.trait_ref {
-                    self.walk_trait_ref(tr);
+                self.ty(&imp.self_type);
+                if let Some(trait_ref) = &imp.trait_ref {
+                    self.add_path(&trait_ref.path);
+                    trait_ref.generics.iter().flatten().for_each(|arg| self.ty(arg));
                 }
                 for member in &imp.items {
                     if let ImplItemKind::Function(f) = member {
-                        self.walk_impl_function(f);
+                        self.method(f);
                     }
                 }
             }
-            ItemKind::Trait(t) => {
-                self.names.insert(t.name.name.clone());
-            }
+            ItemKind::Trait(t) => self.add(&t.name.name),
             ItemKind::TypeAlias(a) => {
-                self.names.insert(a.name.name.clone());
-                self.walk_type(&a.type_def);
+                self.add(&a.name.name);
+                self.ty(&a.type_def);
             }
             _ => {}
         }
     }
 
-    pub fn walk_function_item(&mut self, func: &FunctionItem) {
-        self.names.insert(func.name.name.clone());
-        for p in &func.parameters {
-            self.walk_type(&p.param_type);
-        }
-        if let Some(ret) = &func.return_type {
-            self.walk_type(ret);
-        }
-        self.walk_block(&func.body);
-    }
-
-    pub fn walk_impl_function(&mut self, func: &ImplFunction) {
-        self.names.insert(func.name.name.clone());
-        for p in &func.parameters {
-            self.walk_type(&p.param_type);
-        }
-        if let Some(ret) = &func.return_type {
-            self.walk_type(ret);
-        }
-        self.walk_block(&func.body);
-    }
-
-    pub fn walk_block(&mut self, block: &Block) {
-        for stmt in &block.statements {
-            self.walk_stmt(stmt);
+    fn statement(&mut self, statement: &'ast Statement) {
+        walk_statement(self, statement);
+        if let StatementKind::Let(local) = &statement.kind {
+            self.pattern(&local.pattern);
         }
     }
 
-    pub fn walk_stmt(&mut self, stmt: &Statement) {
-        match &stmt.kind {
-            StatementKind::Block(b) => self.walk_block(b),
-            StatementKind::Expression(e) => self.walk_expr(e),
-            StatementKind::Let(ls) => {
-                if let Some(ty) = &ls.type_annotation {
-                    self.walk_type(ty);
-                }
-                if let Some(init) = &ls.initializer {
-                    self.walk_expr(init);
-                }
-                self.walk_pattern(&ls.pattern);
-            }
-            StatementKind::Return(Some(e)) | StatementKind::Break(Some(e)) => {
-                self.walk_expr(e);
-            }
-            StatementKind::Return(None) | StatementKind::Break(None) | StatementKind::Continue => {}
-            StatementKind::Defer(s) => self.walk_stmt(s),
-        }
-    }
-
-    pub fn walk_pattern(&mut self, pattern: &Pattern) {
-        match &pattern.kind {
-            PatternKind::Identifier(id) | PatternKind::Move(id) => {
-                self.names.insert(id.name.clone());
-            }
-            PatternKind::Tuple(pats) => {
-                for p in pats {
-                    self.walk_pattern(p);
-                }
-            }
-            PatternKind::Struct { path, fields } => {
-                for id in path {
-                    self.names.insert(id.name.clone());
-                }
-                for f in fields {
-                    if let Some(p) = &f.pattern {
-                        self.walk_pattern(p);
-                    }
-                }
-            }
-            PatternKind::Enum { path, variant, data } => {
-                for id in path {
-                    self.names.insert(id.name.clone());
-                }
-                self.names.insert(variant.name.clone());
-                if let Some(p) = data {
-                    self.walk_pattern(p);
-                }
-            }
-            PatternKind::Range { start, end, .. } => {
-                self.walk_expr(start);
-                self.walk_expr(end);
-            }
-            // A string pattern may compare through a type's `__eq(&self, str)`.
-            PatternKind::Literal(Literal::String(_)) => {
-                self.names.insert("__eq".to_string());
-            }
-            PatternKind::Literal(_) | PatternKind::Wildcard => {}
-        }
-    }
-
-    pub fn walk_expr(&mut self, expr: &Expression) {
+    fn expression(&mut self, expr: &'ast Expression) {
         match expr.kind.as_ref() {
-            ExpressionKind::Identifier(id) => {
-                self.names.insert(id.name.clone());
+            ExpressionKind::Identifier(id) => self.add(&id.name),
+            ExpressionKind::Literal(literal) => self.add(match literal {
+                Literal::Integer(_) => "i32",
+                Literal::Float(_) => "f64",
+                Literal::Complex(_, _) => "c64",
+                Literal::String(_) => "str",
+                Literal::Char(_) => "char",
+                Literal::Bool(_) => "bool",
+            }),
+            ExpressionKind::Binary { operator, .. } => self.add_all(binary_operator_methods(operator)),
+            ExpressionKind::Unary { operator, .. } | ExpressionKind::Postfix { operator, .. } => {
+                self.add_all(match operator {
+                    UnaryOperator::Minus => &["__neg"],
+                    UnaryOperator::Not => &["__not"],
+                    UnaryOperator::BitwiseNot => &["__bitnot", "__bit_not"],
+                    _ => &[],
+                });
             }
-            ExpressionKind::TypeName(t) => {
-                self.walk_type(t);
-            }
-            ExpressionKind::Binary { left, operator, right } => {
-                self.walk_expr(left);
-                self.walk_expr(right);
-                match operator {
-                    BinaryOperator::Add | BinaryOperator::AddAssign => { self.names.insert("__add".to_string()); }
-                    BinaryOperator::Subtract | BinaryOperator::SubtractAssign => { self.names.insert("__sub".to_string()); }
-                    BinaryOperator::Multiply | BinaryOperator::MultiplyAssign => { self.names.insert("__mul".to_string()); }
-                    BinaryOperator::Divide | BinaryOperator::DivideAssign => { self.names.insert("__div".to_string()); }
-                    BinaryOperator::Modulo | BinaryOperator::ModuloAssign => {
-                        self.names.insert("__mod".to_string());
-                        self.names.insert("__rem".to_string());
-                    }
-                    BinaryOperator::Equal => { self.names.insert("__eq".to_string()); }
-                    BinaryOperator::NotEqual => { self.names.insert("__ne".to_string()); }
-                    BinaryOperator::Less => { self.names.insert("__lt".to_string()); }
-                    BinaryOperator::LessEqual => { self.names.insert("__le".to_string()); }
-                    BinaryOperator::Greater => { self.names.insert("__gt".to_string()); }
-                    BinaryOperator::GreaterEqual => { self.names.insert("__ge".to_string()); }
-                    BinaryOperator::BitwiseAnd | BinaryOperator::BitwiseAndAssign => { self.names.insert("__bitand".to_string()); }
-                    BinaryOperator::BitwiseOr | BinaryOperator::BitwiseOrAssign => { self.names.insert("__bitor".to_string()); }
-                    BinaryOperator::BitwiseXor | BinaryOperator::BitwiseXorAssign => { self.names.insert("__bitxor".to_string()); }
-                    BinaryOperator::LeftShift | BinaryOperator::LeftShiftAssign => { self.names.insert("__shl".to_string()); }
-                    BinaryOperator::RightShift | BinaryOperator::RightShiftAssign => { self.names.insert("__shr".to_string()); }
-                    _ => {}
-                }
-            }
-            ExpressionKind::Unary { operator, operand }
-            | ExpressionKind::Postfix { operator, operand } => {
-                self.walk_expr(operand);
-                match operator {
-                    UnaryOperator::Minus => { self.names.insert("__neg".to_string()); }
-                    UnaryOperator::Not => { self.names.insert("__not".to_string()); }
-                    UnaryOperator::BitwiseNot => {
-                        self.names.insert("__bitnot".to_string());
-                        self.names.insert("__bit_not".to_string());
-                    }
-                    _ => {}
-                }
-            }
-            ExpressionKind::Call { function, arguments } => {
-                self.walk_expr(function);
-                for arg in arguments {
-                    self.walk_expr(arg);
-                }
-            }
-            ExpressionKind::MethodCall { receiver, method, arguments } => {
-                self.walk_expr(receiver);
-                self.names.insert(method.name.clone());
-                for arg in arguments {
-                    self.walk_expr(arg);
-                }
-            }
-            ExpressionKind::FieldAccess { object, field } => {
-                self.walk_expr(object);
-                self.names.insert(field.name.clone());
-            }
-            ExpressionKind::Index { object, index } => {
-                self.walk_expr(object);
-                self.walk_expr(index);
-                self.names.insert("__index_get".to_string());
-                self.names.insert("__index_set".to_string());
-            }
-            ExpressionKind::Slice { object, start, end, step } => {
-                self.walk_expr(object);
-                if let Some(s) = start { self.walk_expr(s); }
-                if let Some(e) = end { self.walk_expr(e); }
-                if let Some(st) = step { self.walk_expr(st); }
-                self.names.insert("__slice".to_string());
-            }
-            ExpressionKind::If { condition, then_branch, else_branch } => {
-                self.walk_expr(condition);
-                self.walk_block(then_branch);
-                if let Some(eb) = else_branch {
-                    self.walk_block(eb);
-                }
-            }
-            ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                self.walk_expr(condition);
-                self.walk_expr(then_expr);
-                self.walk_expr(else_expr);
-            }
-            ExpressionKind::UnwrapOr { value, fallback } => {
-                self.walk_expr(value);
-                self.walk_expr(fallback);
-            }
-            ExpressionKind::While { condition, body } => {
-                self.walk_expr(condition);
-                self.walk_block(body);
-            }
-            ExpressionKind::ForIn { iterable, body, iterator_type, item_type, .. } => {
-                self.walk_expr(iterable);
-                self.walk_block(body);
-                if let Some(it) = iterator_type { self.walk_type(it); }
-                if let Some(it) = item_type { self.walk_type(it); }
-                self.names.insert("__next".to_string());
-                self.names.insert("next".to_string());
-            }
-            ExpressionKind::For { init, condition, increment, body } => {
-                if let Some(ty) = &init.type_annotation { self.walk_type(ty); }
-                if let Some(ini) = &init.initializer { self.walk_expr(ini); }
-                self.walk_expr(condition);
-                self.walk_expr(increment);
-                self.walk_block(body);
-            }
-            ExpressionKind::Match { expression, arms } => {
-                self.walk_expr(expression);
-                for arm in arms {
-                    self.walk_pattern(&arm.pattern);
-                    if let Some(g) = &arm.guard { self.walk_expr(g); }
-                    self.walk_expr(&arm.body);
-                }
-            }
-            ExpressionKind::Block(b) | ExpressionKind::Lambda { body: b, .. } => self.walk_block(b),
-            ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(e) | InitializerItem::Field { value: e, .. } => {
-                            self.walk_expr(e);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            self.walk_expr(index);
-                            self.walk_expr(value);
-                        }
-                    }
-                }
-            }
-            ExpressionKind::Array(exprs) | ExpressionKind::Tuple(exprs) => {
-                for e in exprs {
-                    self.walk_expr(e);
-                }
-            }
+            ExpressionKind::MethodCall { method, .. } => self.add(&method.name),
+            ExpressionKind::FieldAccess { field, .. } => self.add(&field.name),
+            ExpressionKind::Index { .. } => self.add_all(&["__index_get", "__index_set"]),
+            ExpressionKind::Slice { .. } => self.add("__slice"),
+            ExpressionKind::ForIn { .. } => self.add_all(&["__next", "next"]),
+            ExpressionKind::Match { arms, .. } => arms.iter().for_each(|arm| self.pattern(&arm.pattern)),
             ExpressionKind::StructLiteral { path, fields } => {
-                for id in path {
-                    self.names.insert(id.name.clone());
-                }
-                for f in fields {
-                    self.names.insert(f.name.name.clone());
-                    self.walk_expr(&f.value);
-                }
+                self.add_path(path);
+                fields.iter().for_each(|field| self.add(&field.name.name));
             }
-            ExpressionKind::Cast { expression, target_type } => {
-                self.walk_expr(expression);
-                self.walk_type(target_type);
-            }
-            ExpressionKind::Move(e)
-            | ExpressionKind::Reference { expression: e, .. }
-            | ExpressionKind::Launch(e)
-            | ExpressionKind::Wait(e)
-            | ExpressionKind::Comptime(e) => {
-                self.walk_expr(e);
-            }
-            ExpressionKind::EnumVariant { path, variant, fields } => {
-                for id in path {
-                    self.names.insert(id.name.clone());
-                }
-                self.names.insert(variant.name.clone());
-                for f in fields {
-                    self.walk_expr(f);
-                }
+            ExpressionKind::EnumVariant { path, variant, .. } => {
+                self.add_path(path);
+                self.add(&variant.name);
             }
             ExpressionKind::MacroCall { name, args } => {
-                self.names.insert(name.name.clone());
-                if matches!(name.name.as_str(), "print" | "println" | "eprint" | "eprintln" | "format") {
-                    self.names.insert("write_str".to_string());
-                    self.names.insert("write_i64".to_string());
-                    self.names.insert("write_u64".to_string());
-                    self.names.insert("write_f64".to_string());
-                    self.names.insert("write_bool".to_string());
-                    self.names.insert("write_u8".to_string());
-                    self.names.insert("write_char".to_string());
-                    self.names.insert("write_i128".to_string());
-                    self.names.insert("write_u128".to_string());
-                    self.names.insert("write_ptr".to_string());
-                    self.names.insert("flush".to_string());
-                    self.names.insert("Stdout".to_string());
-                    self.names.insert("Stderr".to_string());
-                    self.names.insert("BufWriter".to_string());
-                    self.names.insert("stdout".to_string());
-                    self.names.insert("stderr".to_string());
-                    self.names.insert("STDOUT".to_string());
-                    self.names.insert("STDERR".to_string());
-                    self.names.insert("__promote_in_memory".to_string());
-                } else if name.name == "vec" {
-                    self.names.insert("Vec".to_string());
-                    self.names.insert("new".to_string());
-                    self.names.insert("push".to_string());
-                } else if name.name == "json" {
-                    self.names.insert("JsonWriter".to_string());
-                    self.names.insert("new".to_string());
-                    self.names.insert("write_raw".to_string());
-                    self.names.insert("to_json".to_string());
-                    self.names.insert("finish".to_string());
-                } else if name.name == "from_json" {
-                    self.names.insert("JsonReader".to_string());
-                    self.names.insert("new".to_string());
-                    self.names.insert("from_json".to_string());
-                    self.names.insert("JsonError".to_string());
-                }
+                self.add(&name.name);
+                self.add_all(builtin_macro_uses(&name.name));
                 for arg in args {
                     match arg {
-                        MacroArg::Expression(e) => self.walk_expr(e),
-                        MacroArg::Type(t) => self.walk_type(t),
-                        MacroArg::Identifier(id) => {
-                            self.names.insert(id.name.clone());
-                        }
+                        MacroArg::Expression(value) => self.expression(value),
+                        MacroArg::Type(ty) => self.ty(ty),
+                        MacroArg::Identifier(id) => self.add(&id.name),
                         _ => {}
                     }
                 }
+                return;
             }
-            ExpressionKind::Asm { inputs, .. } => {
-                for inp in inputs {
-                    self.walk_expr(inp);
-                }
-            }
-            ExpressionKind::Literal(lit) => {
-                let prim = match lit {
-                    Literal::Integer(_) => "i32",
-                    Literal::Float(_) => "f64",
-                    Literal::Complex(_, _) => "c64",
-                    Literal::String(_) => "str",
-                    Literal::Char(_) => "char",
-                    Literal::Bool(_) => "bool",
-                };
-                self.names.insert(prim.to_string());
-            }
+            _ => {}
         }
+        walk_expression(self, expr);
     }
 
-    pub fn walk_type(&mut self, ty: &Type) {
+    fn ty(&mut self, ty: &'ast Type) {
         match ty.kind.as_ref() {
-            TypeKind::Value(expr) => self.walk_expr(expr),
-            TypeKind::Named(n) => {
-                for id in &n.path {
-                    self.names.insert(id.name.clone());
-                }
-                if let Some(generics) = &n.generics {
-                    for g in generics {
-                        self.walk_type(g);
-                    }
-                }
-            }
-            TypeKind::Generic(g) => {
-                self.names.insert(g.name.name.clone());
-                for arg in &g.args {
-                    self.walk_type(arg);
-                }
-            }
-            TypeKind::Pointer(p) => self.walk_type(&p.inner),
-            TypeKind::Reference(r) => self.walk_type(&r.inner),
-            TypeKind::Optional(o) => {
-                self.names.insert("Optional".to_string());
-                self.walk_type(o);
-            }
-            TypeKind::Slice(s) => {
-                self.names.insert("Slice".to_string());
-                self.walk_type(&s.element_type);
-            }
-            TypeKind::Array(a) => self.walk_type(&a.element_type),
-            TypeKind::Tuple(types) => {
-                for t in types {
-                    self.walk_type(t);
-                }
-            }
-            TypeKind::Function(f) => {
-                for p in &f.parameters {
-                    self.walk_type(p);
-                }
-                self.walk_type(&f.return_type);
-            }
-            TypeKind::Primitive(p) => {
-                self.names.insert(format!("{p:?}").to_lowercase());
-            }
+            TypeKind::Value(value) => self.expression(value),
+            TypeKind::Named(named) => self.add_path(&named.path),
+            TypeKind::Generic(generic) => self.add(&generic.name.name),
+            TypeKind::Optional(_) => self.add("Optional"),
+            TypeKind::Slice(_) => self.add("Slice"),
+            TypeKind::Primitive(p) => self.add(&format!("{p:?}").to_lowercase()),
+            _ => {}
         }
-    }
-
-    pub fn walk_trait_ref(&mut self, tr: &TraitRef) {
-        for id in &tr.path {
-            self.names.insert(id.name.clone());
-        }
-        if let Some(args) = &tr.generics {
-            for arg in args {
-                self.walk_type(arg);
-            }
-        }
+        walk_type(self, ty);
     }
 }

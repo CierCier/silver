@@ -7,135 +7,25 @@
 
 use crate::lexer;
 use crate::parser::ast;
+use crate::parser::visit::{Visit, walk_expression, walk_local};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-/// Supported serialization format backends.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum SerializationFormat {
-    Json,
-    Yaml,
-    Toml,
-}
-
-impl SerializationFormat {
-    pub fn from_str(s: &str) -> Option<Self> {
-        match s.to_ascii_lowercase().as_str() {
-            "json" => Some(Self::Json),
-            "yaml" | "yml" => Some(Self::Yaml),
-            "toml" => Some(Self::Toml),
-            _ => None,
-        }
-    }
-
-    pub fn name(&self) -> &'static str {
-        match self {
-            Self::Json => "json",
-            Self::Yaml => "yaml",
-            Self::Toml => "toml",
-        }
-    }
-
-    pub fn tag_key(&self) -> &'static str {
-        match self {
-            Self::Json => "json",
-            Self::Yaml => "yaml",
-            Self::Toml => "toml",
-        }
-    }
-
-    pub fn to_trait_name(&self) -> &'static str {
-        match self {
-            Self::Json => "ToJson",
-            Self::Yaml => "ToYaml",
-            Self::Toml => "ToToml",
-        }
-    }
-
-    pub fn from_trait_name(&self) -> &'static str {
-        match self {
-            Self::Json => "FromJson",
-            Self::Yaml => "FromYaml",
-            Self::Toml => "FromToml",
-        }
-    }
-
-    pub fn writer_type(&self) -> &'static str {
-        match self {
-            Self::Json => "JsonWriter",
-            Self::Yaml => "YamlWriter",
-            Self::Toml => "TomlWriter",
-        }
-    }
-
-    pub fn reader_type(&self) -> &'static str {
-        match self {
-            Self::Json => "JsonReader",
-            Self::Yaml => "YamlReader",
-            Self::Toml => "TomlReader",
-        }
-    }
-
-    pub fn error_type(&self) -> &'static str {
-        match self {
-            Self::Json => "JsonError",
-            Self::Yaml => "YamlError",
-            Self::Toml => "TomlError",
-        }
-    }
-
-    pub fn to_method_name(&self) -> &'static str {
-        match self {
-            Self::Json => "to_json",
-            Self::Yaml => "to_yaml",
-            Self::Toml => "to_toml",
-        }
-    }
-
-    pub fn from_method_name(&self) -> &'static str {
-        match self {
-            Self::Json => "from_json",
-            Self::Yaml => "from_yaml",
-            Self::Toml => "from_toml",
-        }
-    }
-}
-
-/// Parses the arguments of a `#[serialize(...)]` attribute into format backends.
-pub fn parse_serialize_attribute(
-    attr: &ast::Attribute,
-) -> Result<Vec<SerializationFormat>, String> {
-    if attr.name.name != "serialize" && attr.name.name != "serialise" {
-        return Ok(Vec::new());
-    }
-    if attr.args.is_empty() {
-        return Ok(vec![SerializationFormat::Json]);
-    }
-    let mut formats = Vec::new();
+/// Checks the arguments of a `#[serialize(...)]` attribute. JSON is the only
+/// backend that synthesizes anything yet.
+pub fn check_serialize_attribute(attr: &ast::Attribute) -> Result<(), String> {
     for arg in &attr.args {
-        let format_str = match arg {
+        let format = match arg {
             ast::AttributeArg::Identifier(id) => id.name.as_str(),
             ast::AttributeArg::Literal(ast::Literal::String(s)) => s.as_str(),
             _ => {
-                return Err(
-                    "serialize expects format identifiers or strings (e.g. json, yaml, toml)"
-                        .to_string(),
-                );
+                return Err("serialize expects format identifiers or strings (e.g. json, yaml, toml)".to_string());
             }
         };
-        match SerializationFormat::from_str(format_str) {
-            Some(fmt) => {
-                if !formats.contains(&fmt) {
-                    formats.push(fmt);
-                }
-            }
-            None => {
-                return Err(format!(
-                    "unknown serialization format '{format_str}'; supported formats: json, yaml, toml"
-                ));
-            }
+        if !matches!(format.to_ascii_lowercase().as_str(), "json" | "yaml" | "yml" | "toml") {
+            return Err(format!("unknown serialization format '{format}'; supported formats: json, yaml, toml"));
         }
     }
-    Ok(formats)
+    Ok(())
 }
 
 /// Render a type back to source text with generics (Vec<String>), matching
@@ -172,28 +62,12 @@ fn type_to_source(ty: &ast::Type) -> String {
     }
 }
 
-/// Helper to canonicalize a type into a simple name string.
+/// Canonicalizes a type into a simple name string.
 fn type_to_canonical_name(ty: &ast::Type) -> String {
     match ty.kind.as_ref() {
         ast::TypeKind::Primitive(p) => match p {
-            ast::PrimitiveType::I8 => "i8".to_string(),
-            ast::PrimitiveType::I16 => "i16".to_string(),
-            ast::PrimitiveType::I32 => "i32".to_string(),
-            ast::PrimitiveType::I64 => "i64".to_string(),
-            ast::PrimitiveType::I128 => "i128".to_string(),
-            ast::PrimitiveType::U8 => "u8".to_string(),
-            ast::PrimitiveType::U16 => "u16".to_string(),
-            ast::PrimitiveType::U32 => "u32".to_string(),
-            ast::PrimitiveType::U64 => "u64".to_string(),
-            ast::PrimitiveType::U128 => "u128".to_string(),
-            ast::PrimitiveType::F32 => "f32".to_string(),
-            ast::PrimitiveType::F64 => "f64".to_string(),
-            ast::PrimitiveType::F80 => "f80".to_string(),
-            ast::PrimitiveType::Bool => "bool".to_string(),
-            ast::PrimitiveType::Str => "str".to_string(),
-            ast::PrimitiveType::Char => "char".to_string(),
-            ast::PrimitiveType::Void => "void".to_string(),
-            _ => "unknown".to_string(),
+            ast::PrimitiveType::C32 | ast::PrimitiveType::C64 | ast::PrimitiveType::C80 => "unknown".to_string(),
+            _ => format!("{p:?}").to_lowercase(),
         },
         ast::TypeKind::Named(named) => {
             named.path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("::")
@@ -228,7 +102,7 @@ fn is_internal_stdlib_struct(name: &str) -> bool {
 /// do not already exist in the program.
 pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
     // 1. Collect all explicit trait impls for each struct
-    let mut existing_to_impls: FxHashSet<(String, String)> = FxHashSet::default(); // (trait_name, struct_name)
+    let mut existing_impls: FxHashSet<(String, String)> = FxHashSet::default(); // (trait_name, struct_name)
     let mut structs: Vec<ast::StructItem> = Vec::new();
     let mut structs_with_attr: FxHashSet<String> = FxHashSet::default();
 
@@ -248,7 +122,7 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
                     && let ast::TypeKind::Named(named) = impl_item.self_type.kind.as_ref()
                     && let Some(self_id) = named.path.last()
                 {
-                    existing_to_impls.insert((trait_id.name.clone(), self_id.name.clone()));
+                    existing_impls.insert((trait_id.name.clone(), self_id.name.clone()));
                 }
             }
             _ => {}
@@ -256,8 +130,12 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
     }
 
     // 2. Scan program expressions for target struct types used with @json / @from_json
-    let mut json_target_types: FxHashSet<String> = FxHashSet::default();
-    scan_program_for_json_targets(program, &mut json_target_types);
+    let mut json_targets = JsonTargets::default();
+    program.items.iter().for_each(|item| match &item.kind {
+        ast::ItemKind::Function(_) | ast::ItemKind::Impl(_) => json_targets.item(item),
+        _ => {}
+    });
+    let json_target_types = json_targets.targets;
 
     // 3. For each struct, synthesize missing ToJson / FromJson
     let mut synthesized_items = Vec::new();
@@ -272,50 +150,26 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
             continue;
         }
 
-        let is_explicit = structs_with_attr.contains(struct_name);
-        let is_target = json_target_types.contains(struct_name);
-
-        let should_synthesize = is_explicit || is_target;
-
-        if !should_synthesize {
+        if !structs_with_attr.contains(struct_name) && !json_target_types.contains(struct_name) {
             continue;
         }
 
-        // ToJson
-        if !existing_to_impls.contains(&("ToJson".to_string(), struct_name.clone())) {
-            let to_json_src = generate_to_json_source(s);
-            if let Some(item) = parse_impl_snippet(&to_json_src) {
+        // `JsonDecode` lets containers (Vec<T>, Optional<T>) decode this
+        // struct as an element type; `JsonDispose` lets a partial container
+        // decode release it when the decode fails after it was stored.
+        let generators: [(&str, fn(&ast::StructItem) -> String); 4] = [
+            ("ToJson", to_json_source),
+            ("FromJson", from_json_source),
+            ("JsonDecode", json_decode_source),
+            ("JsonDispose", json_dispose_source),
+        ];
+        for (trait_name, generate) in generators {
+            let key = (trait_name.to_string(), struct_name.clone());
+            if !existing_impls.contains(&key)
+                && let Some(item) = parse_impl_snippet(&generate(s))
+            {
                 synthesized_items.push(item);
-                existing_to_impls.insert(("ToJson".to_string(), struct_name.clone()));
-            }
-        }
-
-        // FromJson
-        if !existing_to_impls.contains(&("FromJson".to_string(), struct_name.clone())) {
-            let from_json_src = generate_from_json_source(s);
-            if let Some(item) = parse_impl_snippet(&from_json_src) {
-                synthesized_items.push(item);
-                existing_to_impls.insert(("FromJson".to_string(), struct_name.clone()));
-            }
-        }
-
-        // JsonDecode: lets containers (Vec<T>, Optional<T>) decode this
-        // struct as an element type.
-        if !existing_to_impls.contains(&("JsonDecode".to_string(), struct_name.clone())) {
-            let json_decode_src = generate_json_decode_source(s);
-            if let Some(item) = parse_impl_snippet(&json_decode_src) {
-                synthesized_items.push(item);
-                existing_to_impls.insert(("JsonDecode".to_string(), struct_name.clone()));
-            }
-        }
-
-        // JsonDispose: partial container decodes release this struct's
-        // resources when the decode fails after it was stored.
-        if !existing_to_impls.contains(&("JsonDispose".to_string(), struct_name.clone())) {
-            let json_dispose_src = generate_json_dispose_source(s);
-            if let Some(item) = parse_impl_snippet(&json_dispose_src) {
-                synthesized_items.push(item);
-                existing_to_impls.insert(("JsonDispose".to_string(), struct_name.clone()));
+                existing_impls.insert(key);
             }
         }
     }
@@ -323,146 +177,63 @@ pub fn synthesize_serialization_for_program(program: &mut ast::Program) {
     program.items.extend(synthesized_items);
 }
 
-fn scan_program_for_json_targets(program: &ast::Program, targets: &mut FxHashSet<String>) {
-    for item in &program.items {
-        match &item.kind {
-            ast::ItemKind::Function(func) => {
-                let mut var_types = FxHashMap::default();
-                for param in &func.parameters {
-                    let ty_name = type_to_canonical_name(&param.param_type);
-                    if !ty_name.is_empty() && ty_name != "other" && ty_name != "unknown" {
-                        var_types.insert(param.name.name.clone(), ty_name);
-                    }
-                }
-                scan_block_for_json_targets(&func.body, &mut var_types, targets);
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                for member in &impl_item.items {
-                    if let ast::ImplItemKind::Function(func) = member {
-                        let mut var_types = FxHashMap::default();
-                        for param in &func.parameters {
-                            let ty_name = type_to_canonical_name(&param.param_type);
-                            if !ty_name.is_empty() && ty_name != "other" && ty_name != "unknown" {
-                                var_types.insert(param.name.name.clone(), ty_name);
-                            }
-                        }
-                        scan_block_for_json_targets(&func.body, &mut var_types, targets);
-                    }
-                }
-            }
-            _ => {}
+/// The structs named by `@json` and `@from_json`.
+#[derive(Default)]
+struct JsonTargets {
+    /// The declared types of the function's variables, for `@json(name)`.
+    var_types: FxHashMap<String, String>,
+    targets: FxHashSet<String>,
+}
+
+impl JsonTargets {
+    fn declare(&mut self, name: &str, ty: &ast::Type) {
+        let ty = type_to_canonical_name(ty);
+        if !ty.is_empty() && ty != "other" && ty != "unknown" {
+            self.var_types.insert(name.to_string(), ty);
         }
     }
 }
 
-fn scan_block_for_json_targets(
-    block: &ast::Block,
-    var_types: &mut FxHashMap<String, String>,
-    targets: &mut FxHashSet<String>,
-) {
-    for stmt in &block.statements {
-        match &stmt.kind {
-            ast::StatementKind::Let(let_stmt) => {
-                if let ast::PatternKind::Identifier(id) = &let_stmt.pattern.kind {
-                    if let Some(ty) = &let_stmt.type_annotation {
-                        let ty_name = type_to_canonical_name(ty);
-                        if !ty_name.is_empty() && ty_name != "other" && ty_name != "unknown" {
-                            var_types.insert(id.name.clone(), ty_name);
-                        }
-                    }
-                }
-                if let Some(init) = &let_stmt.initializer {
-                    scan_expr_for_json_targets(init, var_types, targets);
-                }
-            }
-            ast::StatementKind::Expression(expr)
-            | ast::StatementKind::Return(Some(expr))
-            | ast::StatementKind::Break(Some(expr)) => {
-                scan_expr_for_json_targets(expr, var_types, targets);
-            }
-            ast::StatementKind::Block(inner) => {
-                scan_block_for_json_targets(inner, var_types, targets);
-            }
-            _ => {}
+impl<'ast> Visit<'ast> for JsonTargets {
+    fn function(
+        &mut self,
+        _generics: Option<&'ast ast::Generics>,
+        parameters: &'ast [ast::Parameter],
+        _return_type: Option<&'ast ast::Type>,
+        body: Option<&'ast ast::Block>,
+    ) {
+        self.var_types.clear();
+        parameters.iter().for_each(|p| self.declare(&p.name.name, &p.param_type));
+        if let Some(body) = body {
+            self.block(body);
         }
     }
-}
 
-fn scan_expr_for_json_targets(
-    expr: &ast::Expression,
-    var_types: &FxHashMap<String, String>,
-    targets: &mut FxHashSet<String>,
-) {
-    match expr.kind.as_ref() {
-        ast::ExpressionKind::MacroCall { name, args } => {
-            if name.name == "json" {
-                if let Some(ast::MacroArg::Expression(arg_expr)) = args.first() {
-                    match arg_expr.kind.as_ref() {
-                        ast::ExpressionKind::Identifier(id) => {
-                            if let Some(ty_name) = var_types.get(&id.name) {
-                                targets.insert(ty_name.clone());
-                            }
-                        }
-                        ast::ExpressionKind::StructLiteral { path, .. } => {
-                            let ty_name = path
-                                .iter()
-                                .map(|id| id.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join("::");
-                            if !ty_name.is_empty() {
-                                targets.insert(ty_name);
-                            }
-                        }
-                        _ => {}
-                    }
+    fn local(&mut self, local: &'ast ast::LetStatement) {
+        if let ast::PatternKind::Identifier(id) = &local.pattern.kind
+            && let Some(ty) = &local.type_annotation
+        {
+            self.declare(&id.name, ty);
+        }
+        walk_local(self, local);
+    }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        if let ast::ExpressionKind::MacroCall { name, args } = expr.kind.as_ref()
+            && let Some(ast::MacroArg::Expression(argument)) = args.first()
+        {
+            let target = match (name.name.as_str(), argument.kind.as_ref()) {
+                ("json", ast::ExpressionKind::Identifier(id)) => self.var_types.get(&id.name).cloned(),
+                ("json", ast::ExpressionKind::StructLiteral { path, .. }) => {
+                    Some(path.iter().map(|id| id.name.as_str()).collect::<Vec<_>>().join("::"))
                 }
-            } else if name.name == "from_json" {
-                if let Some(ast::MacroArg::Expression(target_expr)) = args.first() {
-                    match target_expr.kind.as_ref() {
-                        ast::ExpressionKind::TypeName(ty) => {
-                            targets.insert(type_to_canonical_name(ty));
-                        }
-                        ast::ExpressionKind::Identifier(id) => {
-                            targets.insert(id.name.clone());
-                        }
-                        _ => {}
-                    }
-                }
-            }
+                ("from_json", ast::ExpressionKind::TypeName(ty)) => Some(type_to_canonical_name(ty)),
+                ("from_json", ast::ExpressionKind::Identifier(id)) => Some(id.name.clone()),
+                _ => None,
+            };
+            self.targets.extend(target);
         }
-        ast::ExpressionKind::Binary { left, right, .. } => {
-            scan_expr_for_json_targets(left, var_types, targets);
-            scan_expr_for_json_targets(right, var_types, targets);
-        }
-        ast::ExpressionKind::Unary { operand, .. }
-        | ast::ExpressionKind::Postfix { operand, .. }
-        | ast::ExpressionKind::Move(operand)
-        | ast::ExpressionKind::Reference {
-            expression: operand,
-            ..
-        } => {
-            scan_expr_for_json_targets(operand, var_types, targets);
-        }
-        ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } => {
-            scan_expr_for_json_targets(function, var_types, targets);
-            for arg in arguments {
-                scan_expr_for_json_targets(arg, var_types, targets);
-            }
-        }
-        ast::ExpressionKind::MethodCall {
-            receiver,
-            arguments,
-            ..
-        } => {
-            scan_expr_for_json_targets(receiver, var_types, targets);
-            for arg in arguments {
-                scan_expr_for_json_targets(arg, var_types, targets);
-            }
-        }
-        _ => {}
+        walk_expression(self, expr);
     }
 }
 
@@ -470,462 +241,194 @@ fn emit_to_json_value(expr: &str, ty: &ast::Type, body: &mut String) {
     if let ast::TypeKind::Tuple(elem_types) = ty.kind.as_ref() {
         body.push_str("        out.begin_array();\n");
         for (i, elem_ty) in elem_types.iter().enumerate() {
-            let elem_expr = format!("{expr}[{i}]");
-            emit_to_json_value(&elem_expr, elem_ty, body);
+            emit_to_json_value(&format!("{expr}[{i}]"), elem_ty, body);
         }
         body.push_str("        out.end_array();\n");
         return;
     }
-    let canonical = type_to_canonical_name(ty);
-    match canonical.as_str() {
-        "i8" | "i16" | "i32" | "i64" => {
-            body.push_str(&format!("        out.write_i64((i64){expr});\n"));
-        }
-        "i128" => {
-            body.push_str(&format!("        out.write_i128({expr});\n"));
-        }
-        "u8" | "u16" | "u32" | "u64" => {
-            body.push_str(&format!("        out.write_u64((u64){expr});\n"));
-        }
-        "u128" => {
-            body.push_str(&format!("        out.write_u128({expr});\n"));
-        }
-        "f32" | "f64" => {
-            body.push_str(&format!("        out.write_f64((f64){expr});\n"));
-        }
-        "bool" => {
-            body.push_str(&format!("        out.write_bool({expr});\n"));
-        }
-        "str" => {
-            body.push_str(&format!("        out.write_string({expr});\n"));
-        }
-        "String" => {
-            body.push_str(&format!("        out.write_string((str){expr}.data);\n"));
-        }
-        _ => {
-            body.push_str(&format!("        {expr}.to_json(out);\n"));
-        }
-    }
+    let call = match type_to_canonical_name(ty).as_str() {
+        "i8" | "i16" | "i32" | "i64" => format!("out.write_i64((i64){expr})"),
+        "i128" => format!("out.write_i128({expr})"),
+        "u8" | "u16" | "u32" | "u64" => format!("out.write_u64((u64){expr})"),
+        "u128" => format!("out.write_u128({expr})"),
+        "f32" | "f64" => format!("out.write_f64((f64){expr})"),
+        "bool" => format!("out.write_bool({expr})"),
+        "str" => format!("out.write_string({expr})"),
+        "String" => format!("out.write_string((str){expr}.data)"),
+        _ => format!("{expr}.to_json(out)"),
+    };
+    body.push_str(&format!("        {call};\n"));
 }
 
-pub fn generate_to_json_source(s: &ast::StructItem) -> String {
-    let struct_name = &s.name.name;
-    let mut body = String::new();
-    body.push_str(&format!("impl ToJson for {struct_name} {{\n"));
-    body.push_str(&format!(
-        "    void to_json({struct_name}* self, JsonWriter* out) {{\n"
-    ));
-    body.push_str("        out.begin_object();\n");
+/// The JSON key of a field, or `None` for one tagged `-`.
+fn json_key(field: &ast::Field) -> Option<&str> {
+    let tag = field.tags.get("json").map_or(field.name.name.as_str(), String::as_str);
+    let key = tag.split(',').next().unwrap_or(tag).trim();
+    (key != "-").then_some(key)
+}
 
+fn to_json_source(s: &ast::StructItem) -> String {
+    let name = &s.name.name;
+    let mut body = format!(
+        "impl ToJson for {name} {{\n    void to_json({name}* self, JsonWriter* out) {{\n        out.begin_object();\n"
+    );
     for field in &s.fields {
-        let tag_val = field
-            .tags
-            .get("json")
-            .map(|s| s.as_str())
-            .unwrap_or(field.name.name.as_str());
-        let json_key = tag_val.split(',').next().unwrap_or(tag_val).trim();
-        if json_key == "-" {
-            continue;
+        if let Some(key) = json_key(field) {
+            body.push_str(&format!("        out.field(\"{key}\");\n"));
+            emit_to_json_value(&format!("(*self).{}", field.name.name), &field.field_type, &mut body);
         }
-        let field_name = &field.name.name;
-        body.push_str(&format!("        out.field(\"{json_key}\");\n"));
-        let field_expr = format!("(*self).{field_name}");
-        emit_to_json_value(&field_expr, &field.field_type, &mut body);
     }
-
-    body.push_str("        out.end_object();\n");
-    body.push_str("    }\n");
-    body.push_str("}\n");
+    body.push_str("        out.end_object();\n    }\n}\n");
     body
 }
 
-pub fn generate_json_decode_source(s: &ast::StructItem) -> String {
-    let struct_name = &s.name.name;
-    let mut body = String::new();
-    body.push_str(&format!("impl JsonDecode for {struct_name} {{\n"));
-    body.push_str(&format!(
-        "    Result<{struct_name}, JsonError> json_decode(*self, JsonReader* input) {{\n"
-    ));
-    body.push_str(&format!(
-        "        return {struct_name}.from_json(input);\n"
-    ));
-    body.push_str("    }\n");
-    body.push_str("}\n");
-    body
+fn json_decode_source(s: &ast::StructItem) -> String {
+    let name = &s.name.name;
+    format!(
+        "impl JsonDecode for {name} {{\n    Result<{name}, JsonError> json_decode(*self, JsonReader* input) {{\n        \
+         return {name}.from_json(input);\n    }}\n}}\n"
+    )
 }
 
 fn emit_json_dispose_value(expr: &str, ty: &ast::Type, body: &mut String) {
     if let ast::TypeKind::Tuple(elem_types) = ty.kind.as_ref() {
         for (i, elem_ty) in elem_types.iter().enumerate() {
-            let elem_expr = format!("{expr}[{i}]");
-            emit_json_dispose_value(&elem_expr, elem_ty, body);
+            emit_json_dispose_value(&format!("{expr}[{i}]"), elem_ty, body);
         }
     } else {
         body.push_str(&format!("        {expr}.dispose();\n"));
     }
 }
 
-/// JsonDispose lets a struct be a container element: when a Vec/Optional
-/// decode fails part-way, the decoder runs dispose on already-decoded
-/// elements to release their resources.
-pub fn generate_json_dispose_source(s: &ast::StructItem) -> String {
-    let struct_name = &s.name.name;
-    let mut body = String::new();
-    body.push_str(&format!("impl JsonDispose for {struct_name} {{\n"));
-    body.push_str("    void dispose(*self) {\n");
+fn json_dispose_source(s: &ast::StructItem) -> String {
+    let mut body = format!("impl JsonDispose for {} {{\n    void dispose(*self) {{\n", s.name.name);
     for field in &s.fields {
-        let field_name = &field.name.name;
-        let field_expr = format!("(*self).{field_name}");
-        emit_json_dispose_value(&field_expr, &field.field_type, &mut body);
+        emit_json_dispose_value(&format!("(*self).{}", field.name.name), &field.field_type, &mut body);
     }
-    body.push_str("    }\n");
-    body.push_str("}\n");
+    body.push_str("    }\n}\n");
     body
 }
 
-pub fn generate_from_json_source(s: &ast::StructItem) -> String {
-    let struct_name = &s.name.name;
-    let mut body = String::new();
-    body.push_str(&format!("impl FromJson for {struct_name} {{\n"));
-    body.push_str(&format!(
-        "    Result<{struct_name}, JsonError> from_json(JsonReader* input) {{\n"
-    ));
-    body.push_str("        if (!input.begin_object()) {\n");
-    body.push_str("            JsonError err = JsonError.at_index(input.index);\n");
-    body.push_str(&format!(
-        "            return Result<{struct_name}, JsonError>.Err(move err);\n"
-    ));
-    body.push_str("        }\n");
-    body.push_str(&format!("        {struct_name} result;\n"));
+/// The source of a `from_json` body being written.
+struct Decoder<'a> {
+    name: &'a str,
+    body: String,
+}
 
-    if !s.fields.is_empty() {
-        body.push_str("        while (true) {\n");
-        body.push_str("            if (input.at_object_end()) { break; }\n");
-        body.push_str("            String key = input.read_string();\n");
-        body.push_str("            if (input.failed) { break; }\n");
-        body.push_str("            if (!input.expect((u8)58)) {\n");
-        body.push_str("                JsonError err = JsonError.at_index(input.index);\n");
-        body.push_str(&format!(
-            "                return Result<{struct_name}, JsonError>.Err(move err);\n"
-        ));
-        body.push_str("            }\n");
+impl Decoder<'_> {
+    fn line(&mut self, indent: usize, text: &str) {
+        self.body.push_str(&format!("{:indent$}{text}\n", ""));
+    }
 
-        let mut first = true;
-        for field in &s.fields {
-            let tag_val = field
-                .tags
-                .get("json")
-                .map(|s| s.as_str())
-                .unwrap_or(field.name.name.as_str());
-            let json_key = tag_val.split(',').next().unwrap_or(tag_val).trim();
-            if json_key == "-" {
-                continue;
-            }
-            let field_name = &field.name.name;
-            let else_prefix = if first { "" } else { "else " };
-            first = false;
+    /// Returns the decode error when `condition` holds.
+    fn guard(&mut self, indent: usize, condition: &str) {
+        let name = self.name;
+        self.line(indent, &format!("if ({condition}) {{"));
+        self.line(indent + 4, "JsonError err = JsonError.at_index(input.index);");
+        self.line(indent + 4, &format!("return Result<{name}, JsonError>.Err(move err);"));
+        self.line(indent, "}");
+    }
 
-            body.push_str(&format!(
-                "            {else_prefix}if (key.equals(\"{json_key}\")) {{\n"
-            ));
-
-            if let ast::TypeKind::Tuple(elem_types) = field.field_type.kind.as_ref() {
-                body.push_str("                if (!input.begin_array()) {\n");
-                body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                body.push_str(&format!(
-                    "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                ));
-                body.push_str("                }\n");
-                for (i, elem_ty) in elem_types.iter().enumerate() {
-                    if i > 0 {
-                        body.push_str("                if (!input.comma()) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                    }
-                    let canonical = type_to_canonical_name(elem_ty);
-                    match canonical.as_str() {
-                        "i8" | "i16" | "i32" | "i64" => {
-                            body.push_str(&format!("                i64 t_val_{i} = 0;\n"));
-                            body.push_str(&format!("                if (!input.read_i64(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = ({canonical})t_val_{i};\n"
-                            ));
-                        }
-                        "i128" => {
-                            body.push_str(&format!("                i128 t_val_{i} = (i128)0;\n"));
-                            body.push_str(&format!("                if (!input.read_i128(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = t_val_{i};\n"
-                            ));
-                        }
-                        "u8" | "u16" | "u32" | "u64" => {
-                            body.push_str(&format!("                u64 t_val_{i} = 0;\n"));
-                            body.push_str(&format!("                if (!input.read_u64(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = ({canonical})t_val_{i};\n"
-                            ));
-                        }
-                        "u128" => {
-                            body.push_str(&format!("                u128 t_val_{i} = (u128)0;\n"));
-                            body.push_str(&format!("                if (!input.read_u128(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = t_val_{i};\n"
-                            ));
-                        }
-                        "f32" | "f64" => {
-                            body.push_str(&format!("                f64 t_val_{i} = 0.0;\n"));
-                            body.push_str(&format!("                if (!input.read_f64(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = ({canonical})t_val_{i};\n"
-                            ));
-                        }
-                        "bool" => {
-                            body.push_str(&format!("                bool t_val_{i} = false;\n"));
-                            body.push_str(&format!("                if (!input.read_bool(&t_val_{i})) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = t_val_{i};\n"
-                            ));
-                        }
-                        "str" => {
-                            body.push_str(&format!("                String t_val_{i} = input.read_string();\n"));
-                            body.push_str("                if (input.failed) {\n");
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = (str)t_val_{i}.data;\n                t_val_{i}.data = (u8*)0;\n"
-                            ));
-                        }
-                        "String" => {
-                            body.push_str(&format!("                String t_val_{i} = input.read_string();\n"));
-                            body.push_str("                if (input.failed) {\n");
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = move t_val_{i};\n"
-                            ));
-                        }
-                        _ => {
-                            let elem_type_src = type_to_source(elem_ty);
-                            body.push_str(&format!("                {elem_type_src} t_elem_{i};\n"));
-                            body.push_str(&format!(
-                                "                Result<{elem_type_src}, JsonError> t_res_{i} = t_elem_{i}.json_decode(input);\n"
-                            ));
-                            body.push_str(&format!("                if (t_res_{i}.is_err()) {{\n"));
-                            body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                            body.push_str(&format!(
-                                "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                            ));
-                            body.push_str("                }\n");
-                            body.push_str(&format!(
-                                "                result.{field_name}[{i}] = t_res_{i}.unwrap();\n"
-                            ));
-                        }
-                    }
-                }
-                body.push_str("                if (!input.end_array()) {\n");
-                body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                body.push_str(&format!(
-                    "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                ));
-                body.push_str("                }\n");
+    /// Reads one value of type `ty` into `target`, through the locals named
+    /// `value`, or `element` and `result` for a type with a `JsonDecode` impl.
+    fn value(&mut self, ty: &ast::Type, target: &str, [value, element, result]: [&str; 3]) {
+        let canonical = type_to_canonical_name(ty);
+        // (type read, zero, reader method, whether the target needs a cast)
+        let scalar = match canonical.as_str() {
+            "i8" | "i16" | "i32" | "i64" => Some(("i64", "0", "read_i64", true)),
+            "i128" => Some(("i128", "(i128)0", "read_i128", false)),
+            "u8" | "u16" | "u32" | "u64" => Some(("u64", "0", "read_u64", true)),
+            "u128" => Some(("u128", "(u128)0", "read_u128", false)),
+            "f32" | "f64" => Some(("f64", "0.0", "read_f64", true)),
+            "bool" => Some(("bool", "false", "read_bool", false)),
+            _ => None,
+        };
+        if let Some((read, zero, method, cast)) = scalar {
+            self.line(16, &format!("{read} {value} = {zero};"));
+            self.guard(16, &format!("!input.{method}(&{value})"));
+            let cast = if cast { format!("({canonical})") } else { String::new() };
+            self.line(16, &format!("{target} = {cast}{value};"));
+        } else if canonical == "str" || canonical == "String" {
+            self.line(16, &format!("String {value} = input.read_string();"));
+            self.guard(16, "input.failed");
+            if canonical == "str" {
+                self.line(16, &format!("{target} = (str){value}.data;"));
+                self.line(16, &format!("{value}.data = (u8*)0;"));
             } else {
-                let canonical = type_to_canonical_name(&field.field_type);
-                match canonical.as_str() {
-                    "i8" | "i16" | "i32" | "i64" => {
-                        body.push_str("                i64 val = 0;\n");
-                        body.push_str("                if (!input.read_i64(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = ({canonical})val;\n"
-                        ));
-                    }
-                    "i128" => {
-                        body.push_str("                i128 val = (i128)0;\n");
-                        body.push_str("                if (!input.read_i128(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = val;\n"
-                        ));
-                    }
-                    "u8" | "u16" | "u32" | "u64" => {
-                        body.push_str("                u64 val = 0;\n");
-                        body.push_str("                if (!input.read_u64(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = ({canonical})val;\n"
-                        ));
-                    }
-                    "u128" => {
-                        body.push_str("                u128 val = (u128)0;\n");
-                        body.push_str("                if (!input.read_u128(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = val;\n"
-                        ));
-                    }
-                    "f32" | "f64" => {
-                        body.push_str("                f64 val = 0.0;\n");
-                        body.push_str("                if (!input.read_f64(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = ({canonical})val;\n"
-                        ));
-                    }
-                    "bool" => {
-                        body.push_str("                bool val = false;\n");
-                        body.push_str("                if (!input.read_bool(&val)) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = val;\n"
-                        ));
-                    }
-                    "str" => {
-                        body.push_str("                String val = input.read_string();\n");
-                        body.push_str("                if (input.failed) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = (str)val.data;\n                val.data = (u8*)0;\n"
-                        ));
-                    }
-                    "String" => {
-                        body.push_str("                String val = input.read_string();\n");
-                        body.push_str("                if (input.failed) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = move val;\n"
-                        ));
-                    }
-                    _ => {
-                        // Non-primitive field: Vec<T>, Optional<T>, nested
-                        // structs, or user types with a JsonDecode impl. Decode
-                        // through a zero-init receiver, then move the value into
-                        // the result so partial failures never leave dangling
-                        // values.
-                        let field_type_src = type_to_source(&field.field_type);
-                        body.push_str(&format!("                {field_type_src} elem;\n"));
-                        body.push_str(&format!(
-                            "                Result<{field_type_src}, JsonError> elem_res = elem.json_decode(input);\n"
-                        ));
-                        body.push_str("                if (elem_res.is_err()) {\n");
-                        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-                        body.push_str(&format!(
-                            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-                        ));
-                        body.push_str("                }\n");
-                        body.push_str(&format!(
-                            "                result.{field_name} = elem_res.unwrap();\n"
-                        ));
-                    }
-                }
+                self.line(16, &format!("{target} = move {value};"));
             }
-            body.push_str("            }\n");
+        } else {
+            // Vec<T>, Optional<T>, nested structs, or user types with a
+            // JsonDecode impl. Decode through a zero-init receiver, then move
+            // the value so partial failures never leave dangling values.
+            let source = type_to_source(ty);
+            self.line(16, &format!("{source} {element};"));
+            self.line(16, &format!("Result<{source}, JsonError> {result} = {element}.json_decode(input);"));
+            self.guard(16, &format!("{result}.is_err()"));
+            self.line(16, &format!("{target} = {result}.unwrap();"));
         }
-        body.push_str("            else {\n");
-        body.push_str("                if (!input.skip_value()) {\n");
-        body.push_str("                    JsonError err = JsonError.at_index(input.index);\n");
-        body.push_str(&format!(
-            "                    return Result<{struct_name}, JsonError>.Err(move err);\n"
-        ));
-        body.push_str("                }\n");
-        body.push_str("            }\n");
-        body.push_str("            if (input.at_object_end()) { break; }\n");
-        body.push_str("            if (!input.comma()) {\n");
-        body.push_str("                JsonError err = JsonError.at_index(input.index);\n");
-        body.push_str(&format!(
-            "                return Result<{struct_name}, JsonError>.Err(move err);\n"
-        ));
-        body.push_str("            }\n");
-        body.push_str("            if (input.at_object_end()) {\n");
-        body.push_str("                JsonError err = JsonError.at_index(input.index);\n");
-        body.push_str(&format!(
-            "                return Result<{struct_name}, JsonError>.Err(move err);\n"
-        ));
-        body.push_str("            }\n");
-        body.push_str("        }\n");
     }
 
-    body.push_str("        if (!input.end_object()) {\n");
-    body.push_str("            JsonError err = JsonError.at_index(input.index);\n");
-    body.push_str("            return Err(move err);\n");
-    body.push_str("        }\n");
-    body.push_str("        return Ok(move result);\n");
-    body.push_str("    }\n");
-    body.push_str("}\n");
-    body
+    fn field(&mut self, field: &ast::Field) {
+        let target = format!("result.{}", field.name.name);
+        let ast::TypeKind::Tuple(elem_types) = field.field_type.kind.as_ref() else {
+            return self.value(&field.field_type, &target, ["val", "elem", "elem_res"]);
+        };
+        self.guard(16, "!input.begin_array()");
+        for (i, elem_ty) in elem_types.iter().enumerate() {
+            if i > 0 {
+                self.guard(16, "!input.comma()");
+            }
+            let names = [format!("t_val_{i}"), format!("t_elem_{i}"), format!("t_res_{i}")];
+            self.value(elem_ty, &format!("{target}[{i}]"), names.each_ref().map(String::as_str));
+        }
+        self.guard(16, "!input.end_array()");
+    }
 }
 
-pub fn parse_impl_snippet(source: &str) -> Option<ast::Item> {
+fn from_json_source(s: &ast::StructItem) -> String {
+    let name = &s.name.name;
+    let mut out = Decoder {
+        name,
+        body: format!(
+            "impl FromJson for {name} {{\n    Result<{name}, JsonError> from_json(JsonReader* input) {{\n"
+        ),
+    };
+    out.guard(8, "!input.begin_object()");
+    out.line(8, &format!("{name} result;"));
+    if !s.fields.is_empty() {
+        out.line(8, "while (true) {");
+        out.line(12, "if (input.at_object_end()) { break; }");
+        out.line(12, "String key = input.read_string();");
+        out.line(12, "if (input.failed) { break; }");
+        out.guard(12, "!input.expect((u8)58)");
+        let mut else_prefix = "";
+        for field in &s.fields {
+            if let Some(key) = json_key(field) {
+                out.line(12, &format!("{else_prefix}if (key.equals(\"{key}\")) {{"));
+                out.field(field);
+                out.line(12, "}");
+                else_prefix = "else ";
+            }
+        }
+        out.line(12, "else {");
+        out.guard(16, "!input.skip_value()");
+        out.line(12, "}");
+        out.line(12, "if (input.at_object_end()) { break; }");
+        out.guard(12, "!input.comma()");
+        out.guard(12, "input.at_object_end()");
+        out.line(8, "}");
+    }
+    out.line(8, "if (!input.end_object()) {");
+    out.line(12, "JsonError err = JsonError.at_index(input.index);");
+    out.line(12, "return Err(move err);");
+    out.line(8, "}");
+    out.line(8, "return Ok(move result);");
+    out.body.push_str("    }\n}\n");
+    out.body
+}
+
+fn parse_impl_snippet(source: &str) -> Option<ast::Item> {
     let file_id = lexer::register_source("<synthetic:serialize>", source);
     let tokens = lexer::lex_with_source(source, file_id).ok()?;
     let program = crate::parser::parse_tokens(tokens).ok()?;
