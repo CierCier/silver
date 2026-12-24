@@ -200,13 +200,17 @@ fn run_test(
         }
     }
     for (flag, values) in [("-D", &cli.defines), ("-l", &cli.libs), ("--cfg", &cli.cfg_flags)] {
-        values.iter().for_each(|value| drop(compile.arg(flag).arg(value)));
+        for value in values {
+            compile.arg(flag).arg(value);
+        }
     }
     let single = [("--sysroot", &cli.sysroot), ("--root", &cli.root), ("--cache-dir", &cli.cache_dir)];
     let single = single.into_iter().flat_map(|(flag, path)| path.iter().map(move |path| (flag, path)));
     let include = cli.include_dirs.iter().map(|dir| ("-I", dir));
     let lib = cli.lib_dirs.iter().map(|dir| ("-L", dir));
-    single.chain(include).chain(lib).for_each(|(flag, path)| drop(compile.arg(flag).arg(path)));
+    for (flag, path) in single.chain(include).chain(lib) {
+        compile.arg(flag).arg(path);
+    }
     if let Some(target) = &cli.target {
         compile.arg("--target").arg(target);
     }

@@ -347,13 +347,72 @@ pub fn run(cli: Cli) {
                 eprintln!("agc: continuing with partial parse...");
                 ast
             });
-            // Formatted first: streaming `{:#?}` into the line-buffered stdout
-            // writes once per line, which is most of the time on a big file.
-            let text = format!("{ast:#?}");
-            println!("{text}");
+            println!("{}", wrap_debug(&format!("{ast:?}")));
         }),
         _ => compile(plan),
     }
+}
+
+/// Breaks a `{:?}` dump into indented lines, keeping a group that fits on one.
+/// `{:#?}` gives every leaf its own line and re-indents it once per nesting
+/// level, which made an AST dump ten times as long to write and to read.
+fn wrap_debug(text: &str) -> String {
+    const WIDTH: usize = 100;
+    // Brackets and commas outside quoted text, and whether a bracket's group is
+    // too wide for one line.
+    let mut marks: Vec<(usize, u8, bool)> = Vec::new();
+    let mut open = Vec::new();
+    let mut quote = None;
+    let mut bytes = text.bytes().enumerate();
+    while let Some((at, byte)) = bytes.next() {
+        match byte {
+            b'\\' if quote.is_some() => {
+                bytes.next();
+            }
+            _ if quote == Some(byte) => quote = None,
+            _ if quote.is_some() => {}
+            b'"' | b'\'' => quote = Some(byte),
+            b',' => marks.push((at, byte, false)),
+            b'{' | b'[' | b'(' => {
+                open.push(marks.len());
+                marks.push((at, byte, false));
+            }
+            b'}' | b']' | b')' => {
+                let start: usize = open.pop().expect("Debug output balances its brackets");
+                let wide = at - marks[start].0 > WIDTH;
+                marks[start].2 = wide;
+                marks.push((at, byte, wide));
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::with_capacity(text.len() * 2);
+    let mut groups = vec![false];
+    let (mut depth, mut from) = (0, 0);
+    for (at, byte, wide) in marks {
+        // A closing bracket starts the new line; the others end the old one.
+        let (breaks, end) = match byte {
+            b',' => (groups[groups.len() - 1], at + 1),
+            b'}' | b']' | b')' => {
+                groups.pop();
+                depth -= usize::from(wide);
+                (wide, at)
+            }
+            _ => {
+                groups.push(wide);
+                depth += usize::from(wide);
+                (wide, at + 1)
+            }
+        };
+        if breaks {
+            out.push_str(text[from..end].trim());
+            out.push('\n');
+            out.extend(std::iter::repeat_n("  ", depth));
+            from = end;
+        }
+    }
+    out.push_str(text[from..].trim());
+    out
 }
 
 /// Prints one representation of every input.
