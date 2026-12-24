@@ -5,7 +5,7 @@ use std::time::SystemTime;
 
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
-use crate::module_artifact::ModuleArtifact;
+use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::module_loader::{
     ModuleLoader, ResolvedSourceImportKind, import_path_to_string, validate_import_conflicts,
 };
@@ -139,12 +139,10 @@ impl<'a> FileImportResolverHook<'a> {
         // Auto-import: bare enum constructors (`Some`/`None` for Optional,
         // `Ok`/`Err` for Result) resolve via typeck's expected-type inference
         // but need the enum types registered. Inject the matching std module
-        // when the source uses those bare names without an explicit import.
-        for (enum_name, constructors, module) in CONSTRUCTOR_MODULES {
-            if !defines_type(&program.items, enum_name) && uses_type_or_constructor(&program.items, constructors) {
-                auto_modules.push(module);
-            }
-        }
+        // when the source uses those bare names, unless a module it imports
+        // turns out to define the type.
+        let used_types =
+            CONSTRUCTOR_MODULES.map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
 
         // Auto-import for builtin macros.
         for (macros, module) in MACRO_MODULES {
@@ -164,14 +162,21 @@ impl<'a> FileImportResolverHook<'a> {
         self.lower_program_recursive(program, base_dir)?;
 
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
-        for (enum_name, _, module) in &CONSTRUCTOR_MODULES[..2] {
-            let imports_use_it = self.module_imports.iter().any(|(_, artifact)| {
+        for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
+            let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
+                artifact.exports.iter().any(|export| {
+                    export.name == *enum_name
+                        && matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+                })
+            });
+            let imports_use_it = *enum_name != "Error" && self.module_imports.iter().any(|(_, artifact)| {
                 artifact.exports.iter().any(|export| {
                     export.signature.contains(enum_name)
                         || export.fields.iter().any(|f| f.type_key.contains(enum_name))
                 })
             });
-            if imports_use_it
+            if (used || imports_use_it)
+                && !imports_define_it
                 && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
             {

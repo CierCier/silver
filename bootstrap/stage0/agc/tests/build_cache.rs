@@ -801,6 +801,27 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
 }
 
 #[test]
+fn an_imported_type_replaces_the_automatic_import() {
+    let project = Project::new("imported-optional");
+    project.write("custom.ag", "struct Optional { i64 value; }\n");
+    project.write(
+        "main.ag",
+        "import custom;\n\
+         enum Slot { Full(Optional); Empty; }\n\
+         i64 get(Optional o) { return o.value; }\n\
+         i32 main() {\n    \
+         Optional o = { .value = 3 };\n    \
+         Slot slot = Slot.Full(o);\n    \
+         return match slot { Full(held) : (i32)get(held), Empty : 1, };\n}\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 3, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
     // traits only through the module artifact. `own_params` is checked but
