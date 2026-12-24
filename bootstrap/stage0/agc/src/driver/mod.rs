@@ -347,7 +347,10 @@ pub fn run(cli: Cli) {
                 eprintln!("agc: continuing with partial parse...");
                 ast
             });
-            println!("{ast:#?}");
+            // Formatted first: streaming `{:#?}` into the line-buffered stdout
+            // writes once per line, which is most of the time on a big file.
+            let text = format!("{ast:#?}");
+            println!("{text}");
         }),
         _ => compile(plan),
     }

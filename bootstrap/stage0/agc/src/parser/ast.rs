@@ -797,8 +797,14 @@ pub struct Expression {
 /// Holds an expression's resolved type. The type checker fills it through a
 /// shared reference, so it uses interior mutability. It never takes part in
 /// AST equality.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TypeSlot(std::cell::RefCell<Option<Type>>);
+
+impl std::fmt::Debug for TypeSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0.borrow(), f)
+    }
+}
 
 impl TypeSlot {
     pub fn set(&self, ty: Type) {
