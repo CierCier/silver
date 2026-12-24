@@ -10,9 +10,8 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::parser::visit::{
-    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_item, walk_item_mut,
-    walk_local_mut,
-    walk_statement_mut, walk_type, walk_type_mut,
+    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
+    walk_item_mut, walk_local_mut, walk_statement_mut, walk_type, walk_type_mut,
 };
 use crate::types::Type;
 
@@ -183,7 +182,7 @@ pub fn append_monomorphs(
     imported_modules: &[ModuleArtifact],
 ) -> Vec<ast::Item> {
     let defaults = collect_local_generic_defaults(program);
-    let mut fill = FillDefaults(&defaults);
+    let mut fill = FillDefaults::new(&defaults);
     program.items.iter_mut().for_each(|item| fill.item(item));
     let mut generic_types = collect_generic_types(program);
     // synthesize templates from the module export metadata (type params +
@@ -337,12 +336,40 @@ fn collect_local_generic_defaults(program: &ast::Program) -> Vec<(String, Vec<Op
 }
 
 /// Fills defaulted type arguments wherever a local generic type is written.
-struct FillDefaults<'a>(&'a [(String, Vec<Option<ast::Type>>)]);
+struct FillDefaults<'a> {
+    defaults: &'a [(String, Vec<Option<ast::Type>>)],
+    /// Type parameters in scope, which hide a generic type of the same name.
+    scopes: Vec<HashSet<String>>,
+}
+
+impl<'a> FillDefaults<'a> {
+    fn new(defaults: &'a [(String, Vec<Option<ast::Type>>)]) -> Self {
+        Self { defaults, scopes: Vec::new() }
+    }
+}
 
 impl VisitMut for FillDefaults<'_> {
+    fn item(&mut self, item: &mut ast::Item) {
+        self.scopes.push(item_type_params(item));
+        walk_item_mut(self, item);
+        self.scopes.pop();
+    }
+
+    fn function(
+        &mut self,
+        generics: Option<&ast::Generics>,
+        parameters: &mut [ast::Parameter],
+        return_type: Option<&mut ast::Type>,
+        body: Option<&mut ast::Block>,
+    ) {
+        self.scopes.push(type_params(generics));
+        walk_function_mut(self, parameters, return_type, body);
+        self.scopes.pop();
+    }
+
     fn ty(&mut self, ty: &mut ast::Type) {
         // The checker reports a wrong argument count.
-        let _ = ast::apply_generic_defaults(ty, self.0);
+        let _ = ast::apply_generic_defaults(ty, self.defaults, &|name| in_scope(&self.scopes, name));
     }
 }
 
@@ -350,7 +377,7 @@ fn normalize_requests_defaults(
     requests: &mut [MonomorphRequest],
     defaults: &[(String, Vec<Option<ast::Type>>)],
 ) {
-    let mut fill = FillDefaults(defaults);
+    let mut fill = FillDefaults::new(defaults);
     let mut functions = HashMap::default();
     let mut impls = HashMap::default();
     let mut methods = HashMap::default();
@@ -358,16 +385,20 @@ fn normalize_requests_defaults(
         match request {
             MonomorphRequest::Function { source, .. } => {
                 update_shared(&mut functions, Arc::as_ptr(source), source, |source| {
-                    fill.function(None, &mut source.parameters, source.return_type.as_mut(), Some(&mut source.body));
+                    let generics = source.generics.as_ref();
+                    fill.function(generics, &mut source.parameters, source.return_type.as_mut(), Some(&mut source.body));
                 });
             }
             MonomorphRequest::ImplMethod { impl_item, method, .. } => {
+                fill.scopes.push(impl_type_params(impl_item).into_iter().collect());
                 update_shared(&mut impls, Arc::as_ptr(impl_item), impl_item, |impl_item| {
                     fill.ty(&mut impl_item.self_type);
                 });
                 update_shared(&mut methods, Arc::as_ptr(method), method, |method| {
-                    fill.function(None, &mut method.parameters, method.return_type.as_mut(), Some(&mut method.body));
+                    let generics = method.generics.as_ref();
+                    fill.function(generics, &mut method.parameters, method.return_type.as_mut(), Some(&mut method.body));
                 });
+                fill.scopes.pop();
             }
         }
     }
@@ -580,30 +611,21 @@ struct Instantiations<'a> {
 
 impl<'ast> Visit<'ast> for Instantiations<'_> {
     fn item(&mut self, item: &'ast ast::Item) {
-        let generics = match &item.kind {
-            ast::ItemKind::Struct(item) => item.generics.as_ref(),
-            ast::ItemKind::Enum(item) => item.generics.as_ref(),
-            ast::ItemKind::Trait(item) => item.generics.as_ref(),
-            ast::ItemKind::Function(item) => item.generics.as_ref(),
-            ast::ItemKind::Impl(item) => item.generics.as_ref(),
-            _ => return,
-        };
-        let mut scope = type_params(generics);
-        match &item.kind {
-            // `Self` is the implicit first type parameter of every trait, and
-            // associated types stand for types as parameters do.
-            ast::ItemKind::Trait(item) => {
-                scope.insert("Self".to_string());
-                for member in &item.items {
-                    if let ast::TraitItemKind::AssociatedType(assoc) = member {
-                        scope.insert(assoc.name.name.clone());
-                    }
-                }
-            }
-            ast::ItemKind::Impl(item) if scope.is_empty() => {
-                collect_implicit_type_params(&item.self_type, &mut scope);
-            }
-            _ => {}
+        if !matches!(
+            item.kind,
+            ast::ItemKind::Struct(_)
+                | ast::ItemKind::Enum(_)
+                | ast::ItemKind::Trait(_)
+                | ast::ItemKind::Function(_)
+                | ast::ItemKind::Impl(_)
+        ) {
+            return;
+        }
+        let mut scope = item_type_params(item);
+        if let ast::ItemKind::Impl(item) = &item.kind
+            && scope.is_empty()
+        {
+            collect_implicit_type_params(&item.self_type, &mut scope);
         }
         self.scopes.push(scope);
         // A function's own generics are already the item's scope.
@@ -630,7 +652,8 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
 
     fn ty(&mut self, ty: &'ast ast::Type) {
         let mut normalized = ty.clone();
-        let _ = ast::apply_generic_defaults(&mut normalized, &self.defaults);
+        let is_parameter = |name: &str| in_scope(&self.scopes, name);
+        let _ = ast::apply_generic_defaults(&mut normalized, &self.defaults, &is_parameter);
         if let Some((base, args)) = concrete_named_type(&normalized, &self.scopes)
             && let Some(item) = self.generic_structs.get(&base)
         {
@@ -1671,6 +1694,33 @@ fn type_params(generics: Option<&ast::Generics>) -> HashSet<String> {
         .collect()
 }
 
+/// The type parameters `item` puts in scope for all it contains.
+fn item_type_params(item: &ast::Item) -> HashSet<String> {
+    match &item.kind {
+        ast::ItemKind::Struct(item) => type_params(item.generics.as_ref()),
+        ast::ItemKind::Enum(item) => type_params(item.generics.as_ref()),
+        ast::ItemKind::Function(item) => type_params(item.generics.as_ref()),
+        // `Self` is the implicit first type parameter of every trait, and
+        // associated types stand for types as parameters do.
+        ast::ItemKind::Trait(item) => {
+            let mut scope = type_params(item.generics.as_ref());
+            scope.insert("Self".to_string());
+            for member in &item.items {
+                if let ast::TraitItemKind::AssociatedType(assoc) = member {
+                    scope.insert(assoc.name.name.clone());
+                }
+            }
+            scope
+        }
+        ast::ItemKind::Impl(item) => impl_type_params(item).into_iter().collect(),
+        _ => HashSet::default(),
+    }
+}
+
+fn in_scope(scopes: &[HashSet<String>], name: &str) -> bool {
+    scopes.iter().any(|scope| scope.contains(name))
+}
+
 fn collect_implicit_type_params(ty: &ast::Type, params: &mut HashSet<String>) {
     match ty.kind.as_ref() {
         ast::TypeKind::Value(_) => {}
@@ -1731,13 +1781,8 @@ fn concrete_named_type(
 fn is_concrete_type(ty: &Type, scopes: &Vec<HashSet<String>>) -> bool {
     match ty {
         Type::Named { path, generics } => {
-            if path.len() == 1 {
-                let name = &path[0];
-                for scope in scopes.iter().rev() {
-                    if scope.contains(name) {
-                        return false;
-                    }
-                }
+            if path.len() == 1 && in_scope(scopes, &path[0]) {
+                return false;
             }
             generics.iter().all(|inner| is_concrete_type(inner, scopes))
         }

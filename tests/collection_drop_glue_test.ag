@@ -383,6 +383,9 @@ void test_owners_and_temporaries() {
     expect(6, "a temporary built in one iteration is dropped once");
 }
 
+// `Vec.sort_by_keys` has a type parameter with this name.
+struct G<T> { T value; i64 n; }
+
 void test_fields_of_elements() {
     test_start("a container drops the fields of its elements");
     { Vec<Outer> values = Vec<Outer>.new(); values.push(outer(1)); values.push(outer(3)); }
@@ -402,6 +405,12 @@ void test_fields_of_elements() {
         values.push(move value);
     }
     expect(912, "a Vec drops the payload of an enum");
+    { Vec<G<Outer>> values = Vec<G<Outer>>.new(); values.push({ .value = outer(3), .n = 1 }); }
+    expect(934, "a Vec drops the fields of a generic struct");
+
+    test_start("a local of a generic struct drops its fields");
+    { G<Outer> value = { .value = outer(1), .n = 1 }; }
+    expect(912, "a type parameter elsewhere with the same name changes nothing");
 }
 
 i32 main() {

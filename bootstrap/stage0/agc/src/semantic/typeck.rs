@@ -447,7 +447,8 @@ impl TypeChecker {
             .iter()
             .map(|(name, params)| (name.clone(), params.clone()))
             .collect::<Vec<_>>();
-        if let Err(message) = ast::apply_generic_defaults(&mut normalized, &defaults) {
+        let is_parameter = |name: &str| self.current_type_params.contains(name);
+        if let Err(message) = ast::apply_generic_defaults(&mut normalized, &defaults, &is_parameter) {
             self.error(message, source.span);
         }
         Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.type_aliases)
