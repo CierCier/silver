@@ -5786,7 +5786,7 @@ impl TypeChecker {
             .collect()
     }
 
-    fn variant_payload(variant_data: &ast::EnumVariantData) -> Vec<ast::Type> {
+    pub(crate) fn variant_payload(variant_data: &ast::EnumVariantData) -> Vec<ast::Type> {
         match variant_data {
             ast::EnumVariantData::Unit => vec![],
             ast::EnumVariantData::Tuple(types) => types.clone(),

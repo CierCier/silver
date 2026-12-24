@@ -15,7 +15,6 @@ pub struct TraitError {
 #[derive(Debug, Default)]
 pub struct TraitRegistry {
     traits: HashMap<String, TraitDef>,
-    local_types: HashMap<String, Span>,
     trait_names: HashSet<String>,
     /// Trait aliases from cached imports and the names of their traits.
     imported_aliases: HashMap<String, Vec<String>>,
@@ -23,7 +22,6 @@ pub struct TraitRegistry {
 
 #[derive(Debug, Clone)]
 struct TraitDef {
-    name: String,
     /// The overloads of each method name.
     methods: HashMap<String, Vec<TraitMethod>>,
     assoc_types: HashMap<String, TraitAssocType>,
@@ -38,14 +36,13 @@ struct TraitDef {
 
 #[derive(Debug, Clone)]
 struct TraitAssocFnValue {
-    name: String,
-    fn_type: Type,
+    params: Vec<Type>,
+    return_type: Type,
     span: Span,
 }
 
 #[derive(Debug, Clone)]
 struct TraitMethod {
-    name: String,
     params: Vec<Type>,
     return_type: Option<Type>,
     has_default: bool,
@@ -53,7 +50,6 @@ struct TraitMethod {
 
 #[derive(Debug, Clone)]
 struct TraitAssocType {
-    name: String,
     has_default: bool,
     span: Span,
 }
@@ -69,28 +65,11 @@ impl TraitRegistry {
     pub fn collect(program: &ast::Program) -> (Self, Vec<TraitError>) {
         let mut registry = TraitRegistry::default();
         let mut errors = Vec::new();
-        let mut trait_names = HashSet::default();
-
         for item in &program.items {
-            match &item.kind {
-                ast::ItemKind::Struct(struct_item) => {
-                    registry
-                        .local_types
-                        .insert(struct_item.name.name.clone(), struct_item.name.span);
-                }
-                ast::ItemKind::Enum(enum_item) => {
-                    registry
-                        .local_types
-                        .insert(enum_item.name.name.clone(), enum_item.name.span);
-                }
-                ast::ItemKind::Trait(trait_item) => {
-                    trait_names.insert(trait_item.name.name.clone());
-                }
-                _ => {}
+            if let ast::ItemKind::Trait(trait_item) = &item.kind {
+                registry.trait_names.insert(trait_item.name.name.clone());
             }
         }
-
-        registry.trait_names = trait_names;
 
         for item in &program.items {
             let ast::ItemKind::Trait(trait_item) = &item.kind else {
@@ -104,7 +83,6 @@ impl TraitRegistry {
             }
 
             let mut def = TraitDef {
-                name: trait_item.name.name.clone(),
                 methods: HashMap::default(),
                 assoc_types: HashMap::default(),
                 assoc_fn_values: HashMap::default(),
@@ -175,7 +153,6 @@ impl TraitRegistry {
                         }
                         let return_type = func.return_type.as_ref().map(Type::from_ast);
                         overloads.push(TraitMethod {
-                            name,
                             params,
                             return_type,
                             has_default: func.default_body.is_some(),
@@ -190,14 +167,8 @@ impl TraitRegistry {
                                 ));
                             continue;
                         }
-                        def.assoc_types.insert(
-                            name.clone(),
-                            TraitAssocType {
-                                name,
-                                has_default: assoc.default.is_some(),
-                                span: assoc.name.span,
-                            },
-                        );
+                        let has_default = assoc.default.is_some();
+                        def.assoc_types.insert(name, TraitAssocType { has_default, span: assoc.name.span });
 
                         for bound in &assoc.bounds {
                             validate_bound_trait(&registry.trait_names, bound, &mut errors);
@@ -212,15 +183,11 @@ impl TraitRegistry {
                                 ));
                             continue;
                         }
-                        let fn_type = Type::Function {
-                            params: fv.fn_type.parameters.iter().map(Type::from_ast).collect(),
-                            return_type: Box::new(Type::from_ast(&fv.fn_type.return_type)),
-                        };
                         def.assoc_fn_values.insert(
-                            name.clone(),
+                            name,
                             TraitAssocFnValue {
-                                name,
-                                fn_type,
+                                params: fv.fn_type.parameters.iter().map(Type::from_ast).collect(),
+                                return_type: Type::from_ast(&fv.fn_type.return_type),
                                 span: fv.span,
                             },
                         );
@@ -228,7 +195,7 @@ impl TraitRegistry {
                 }
             }
 
-            registry.traits.insert(def.name.clone(), def);
+            registry.traits.insert(trait_item.name.name.clone(), def);
         }
 
         registry.report_supertrait_cycles(program, &mut errors);
@@ -283,7 +250,7 @@ impl TraitRegistry {
     ) -> Vec<TraitError> {
         let mut errors = Vec::new();
         let mut copy = CopyCheck::new(program, imported_modules);
-        let mut impl_keys = HashMap::default();
+        let mut impl_keys = HashSet::default();
 
         for item in &program.items {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
@@ -312,7 +279,7 @@ impl TraitRegistry {
                 }
             };
             if trait_def.is_alias {
-                errors.push(alias_impl_error(&trait_def.name, trait_ref.span));
+                errors.push(alias_impl_error(&trait_name, trait_ref.span));
                 continue;
             }
 
@@ -329,14 +296,8 @@ impl TraitRegistry {
             } else {
                 format!("{}<{}> for {}", trait_key, args.join(","), self_key)
             };
-            if impl_keys.contains_key(&impl_key) {
+            if !impl_keys.insert(impl_key.clone()) {
                 report(&mut errors, trait_ref.span, format!("conflicting impl for '{}'", impl_key));
-            } else {
-                impl_keys.insert(impl_key.clone(), trait_ref.span);
-            }
-
-            if trait_ref.path.len() > 1 && !self.is_local_type(&impl_item.self_type) {
-                report(&mut errors, trait_ref.span, format!("orphan rule violation for '{}'", impl_key));
             }
 
             let mut impl_generics: HashSet<String> =
@@ -358,7 +319,7 @@ impl TraitRegistry {
             if expected_params != provided_params {
                 let message = format!(
                     "trait '{}' expects {} type parameters, found {}",
-                    trait_def.name, expected_params, provided_params
+                    trait_name, expected_params, provided_params
                 );
                 // Reported twice, as it always has been.
                 report(&mut errors, trait_ref.span, message.clone());
@@ -435,12 +396,13 @@ impl TraitRegistry {
 
             let mut impl_subst = HashMap::default();
 
-            for method in trait_def.methods.values().flatten() {
+            let methods = trait_def.methods.iter().flat_map(|(name, all)| all.iter().map(move |method| (name, method)));
+            for (name, method) in methods {
                 if method.has_default {
                     continue;
                 }
                 // The overload whose parameters match, else one to report on.
-                let overload = impl_methods.get(&method.name).and_then(|overloads| {
+                let overload = impl_methods.get(name).and_then(|overloads| {
                     overloads
                         .iter()
                         .find(|function| {
@@ -464,7 +426,7 @@ impl TraitRegistry {
                 let Some(impl_method) = overload else {
                     report(&mut errors, trait_def.span, format!(
                             "missing method '{}' for trait '{}'",
-                            method.name, trait_def.name
+                            name, trait_name
                         ));
                     continue;
                 };
@@ -475,7 +437,7 @@ impl TraitRegistry {
                     .map(|param| Type::from_ast(&param.param_type))
                     .collect::<Vec<_>>();
                 if params.len() != method.params.len() {
-                    report(&mut errors, impl_method.span, format!("method '{}' parameter count mismatch", method.name));
+                    report(&mut errors, impl_method.span, format!("method '{}' parameter count mismatch", name));
                     continue;
                 }
                 for (idx, (expected, found)) in method.params.iter().zip(params.iter()).enumerate()
@@ -483,7 +445,7 @@ impl TraitRegistry {
                     if !unify_type(expected, found, &subst, &impl_generics, &mut impl_subst) {
                         report(&mut errors, impl_method.span, format!(
                                 "method '{}' parameter {} type mismatch",
-                                method.name, idx
+                                name, idx
                             ));
                         break;
                     }
@@ -498,27 +460,24 @@ impl TraitRegistry {
                     _ => false,
                 };
                 if !matches {
-                    report(&mut errors, impl_method.span, format!("method '{}' return type mismatch", method.name));
+                    report(&mut errors, impl_method.span, format!("method '{}' return type mismatch", name));
                 }
             }
 
-            for assoc in trait_def.assoc_types.values() {
-                if assoc.has_default {
-                    continue;
-                }
-                if !impl_assoc.contains_key(&assoc.name) {
+            for (name, assoc) in &trait_def.assoc_types {
+                if !assoc.has_default && !impl_assoc.contains_key(name) {
                     report(&mut errors, assoc.span, format!(
                             "missing associated type '{}' for trait '{}'",
-                            assoc.name, trait_def.name
+                            name, trait_name
                         ));
                 }
             }
 
-            for fv in trait_def.assoc_fn_values.values() {
-                let Some(impl_method) = impl_methods.get(&fv.name).and_then(|f| f.first()) else {
+            for (name, fv) in &trait_def.assoc_fn_values {
+                let Some(impl_method) = impl_methods.get(name).and_then(|f| f.first()) else {
                     report(&mut errors, fv.span, format!(
                             "missing associated function value '{}' for trait '{}'",
-                            fv.name, trait_def.name
+                            name, trait_name
                         ));
                     continue;
                 };
@@ -526,7 +485,7 @@ impl TraitRegistry {
                 if impl_method.method_kind != ast::MethodKind::Static {
                     report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' must be a static function (no self parameter)",
-                            fv.name
+                            name
                         ));
                     continue;
                 }
@@ -536,19 +495,12 @@ impl TraitRegistry {
                     .iter()
                     .map(|p| Type::from_ast(&p.param_type))
                     .collect();
-                let expected_fn = &fv.fn_type;
-                let Type::Function {
-                    params: expected_params,
-                    return_type: expected_ret,
-                } = expected_fn
-                else {
-                    continue;
-                };
+                let (expected_params, expected_ret) = (&fv.params, &fv.return_type);
 
                 if params.len() != expected_params.len() {
                     report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' parameter count mismatch: expected {}, found {}",
-                            fv.name, expected_params.len(), params.len()
+                            name, expected_params.len(), params.len()
                         ));
                     continue;
                 }
@@ -559,14 +511,14 @@ impl TraitRegistry {
                     if !unify_type(expected, found, &subst, &impl_generics, &mut impl_subst) {
                         report(&mut errors, impl_method.span, format!(
                                 "associated function value '{}' parameter {} type mismatch",
-                                fv.name, idx
+                                name, idx
                             ));
                         break;
                     }
                 }
 
                 let return_type = impl_method.return_type.as_ref().map(Type::from_ast);
-                let matches = match (expected_ret.as_ref(), &return_type) {
+                let matches = match (expected_ret, &return_type) {
                     (expected, Some(found)) => {
                         unify_type(expected, found, &subst, &impl_generics, &mut impl_subst)
                     }
@@ -576,7 +528,7 @@ impl TraitRegistry {
                 if !matches {
                     report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' return type mismatch",
-                            fv.name
+                            name
                         ));
                 }
             }
@@ -585,7 +537,6 @@ impl TraitRegistry {
         errors
     }
 }
-
 
 fn trait_name_from_ref(trait_ref: &ast::TraitRef) -> String {
     trait_ref
@@ -665,13 +616,7 @@ fn copy_rules(
                 enumeration
                     .variants
                     .iter()
-                    .flat_map(|variant| match &variant.data {
-                        ast::EnumVariantData::Unit => Vec::new(),
-                        ast::EnumVariantData::Tuple(types) => types.clone(),
-                        ast::EnumVariantData::Struct(fields) => {
-                            fields.iter().map(|field| field.field_type.clone()).collect()
-                        }
-                    })
+                    .flat_map(|variant| TypeChecker::variant_payload(&variant.data))
                     .collect(),
             ),
             ast::ItemKind::Impl(implementation)
@@ -769,8 +714,6 @@ fn validate_impl_bounds(
         }
     }
 }
-
-
 
 fn unify_type(
     expected: &Type,
@@ -881,23 +824,13 @@ impl TraitRegistry {
             return self.alias_holds(trait_name, supers, ty, program, copy, visiting);
         }
         let self_key = ty.canonical_key();
-        for item in &program.items {
+        program.items.iter().any(|item| {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
-                continue;
+                return false;
             };
-            let Some(trait_ref) = &impl_item.trait_ref else {
-                continue;
-            };
-            let name = trait_name_from_ref(trait_ref);
-            if name != trait_name {
-                continue;
-            }
-            let impl_key = Type::from_ast(&impl_item.self_type).canonical_key();
-            if impl_key == self_key {
-                return true;
-            }
-        }
-        false
+            impl_item.trait_ref.as_ref().is_some_and(|trait_ref| trait_name_from_ref(trait_ref) == trait_name)
+                && Type::from_ast(&impl_item.self_type).canonical_key() == self_key
+        })
     }
 
     /// Whether `ty` meets each trait of alias `alias`.
@@ -920,21 +853,7 @@ impl TraitRegistry {
         visiting.pop();
         holds
     }
-
-    fn is_local_type(&self, ty: &ast::Type) -> bool {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) => {
-                if let Some(first) = named.path.first() {
-                    self.local_types.contains_key(&first.name)
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        }
-    }
 }
-
 
 fn alias_impl_error(alias: &str, span: Span) -> TraitError {
     TraitError {
@@ -946,14 +865,7 @@ fn alias_impl_error(alias: &str, span: Span) -> TraitError {
 }
 
 fn trait_path_key(path: &[ast::Identifier]) -> String {
-    let mut key = String::new();
-    for (idx, part) in path.iter().enumerate() {
-        if idx > 0 {
-            key.push_str("::");
-        }
-        key.push_str(&part.name);
-    }
-    key
+    path.iter().map(|part| part.name.as_str()).collect::<Vec<_>>().join("::")
 }
 
 pub fn validate_traits(program: &ast::Program) -> Vec<TraitError> {
