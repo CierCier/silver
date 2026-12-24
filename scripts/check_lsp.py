@@ -3245,13 +3245,15 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(self.session.result("textDocument/definition", self.at(uri, text, "local", text.index("return add")))["range"], location(text, "local"))
 
     def test_superseded_completions_are_abandoned(self):
-        text = "i32 helper(i32 v) { return v; }\n\ni32 main() { helper(1); }\n"
+        # Many functions in scope keep a completion busy far longer than reading the next request.
+        text = self.heavy_text(None) + "i32 helper(i32 v) { return v; }\n\ni32 main() { helper(1); }\n"
         uri = self.open(text)
         position = location(text, "helper", text.index("helper(1)"))["start"]
         params = {"textDocument": {"uri": uri}, "position": position}
         # Pipeline several keystroke-rate requests; only the newest may be answered.
-        for request_id in range(500, 505):
-            self.session.send("textDocument/completion", params, request_id=request_id)
+        # One write, so the server reads them back to back.
+        self.session.send_batch([{"id": request_id, "method": "textDocument/completion", "params": params}
+                                 for request_id in range(500, 505)])
         responses = [self.session.wait_response(request_id, "completion")
                      for request_id in range(500, 505)]
         answered = [response for response in responses if "result" in response]
