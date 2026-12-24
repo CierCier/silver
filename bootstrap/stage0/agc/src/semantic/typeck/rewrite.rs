@@ -86,9 +86,9 @@ pub fn rewrite_bare_constructors(
 struct BareConstructors<'a>(&'a HashMap<(u32, usize, usize), BareConstructorRewrite>);
 
 /// A node typeck synthesizes, carrying the type it already resolved.
-fn typed(kind: ast::ExpressionKind, ty: ast::Type) -> ast::Expression {
+fn typed(kind: ast::ExpressionKind, ty: ast::Type, span: Span) -> ast::Expression {
     let expr = ast::Expression {
-        span: ty.span,
+        span,
         kind: Box::new(kind),
         ty: Default::default(),
     };
@@ -124,11 +124,13 @@ fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> a
             target_type: Box::new(i64_type.clone()),
         },
         i64_type,
+        span,
     );
     let error_type = named_type("Error", Vec::new(), span);
     let receiver = typed(
         ast::ExpressionKind::TypeName(error_type.clone()),
         error_type.clone(),
+        span,
     );
     typed(
         ast::ExpressionKind::MethodCall {
@@ -140,6 +142,7 @@ fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> a
             arguments: vec![code, message],
         },
         error_type,
+        span,
     )
 }
 
@@ -165,7 +168,7 @@ impl VisitMut for BareConstructors<'_> {
         });
         let enum_type = recorded
             .unwrap_or_else(|| named_type(&rewrite.enum_name, rewrite.generics.clone(), span));
-        let receiver = typed(ast::ExpressionKind::TypeName(enum_type.clone()), enum_type);
+        let receiver = typed(ast::ExpressionKind::TypeName(enum_type.clone()), enum_type, span);
         let mut arguments = match expr.kind.as_ref() {
             ast::ExpressionKind::Call { arguments, .. }
             | ast::ExpressionKind::MethodCall { arguments, .. } => arguments.clone(),
@@ -197,5 +200,52 @@ impl VisitMut for BareConstructors<'_> {
                 arguments,
             }
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frontend::{self, FrontendOptions};
+    use crate::module_loader::ModuleLoader;
+    use crate::semantic::linter::WarningConfig;
+
+    /// The source text each rewritten constructor and its receiver point to.
+    struct Receivers<'a>(&'a str, Vec<(String, String)>);
+
+    impl VisitMut for Receivers<'_> {
+        fn expression(&mut self, expr: &mut ast::Expression) {
+            if let ast::ExpressionKind::FieldAccess { object: receiver, .. }
+            | ast::ExpressionKind::MethodCall { receiver, .. } = expr.kind.as_ref()
+                && matches!(receiver.kind.as_ref(), ast::ExpressionKind::TypeName(_))
+            {
+                let text = |span: Span| self.0[span.start..span.end].to_string();
+                self.1.push((text(expr.span), text(receiver.span)));
+            }
+            walk_expression_mut(self, expr);
+        }
+    }
+
+    #[test]
+    fn a_rewritten_constructor_keeps_its_source_position() {
+        let source = "enum Optional<T> { Some(T); None; }\n\
+             Optional<i64> pick(bool b) { if (b) { return Some(7); } return None; }";
+        let mut unit = frontend::analyze(
+            std::path::Path::new("unit.ag"),
+            source,
+            &ModuleLoader::new(),
+            &FrontendOptions {
+                entry_import: false,
+                module: false,
+                test_harness: false,
+                warnings: WarningConfig::from_flags(&["no-unused".to_string()]),
+                tooling: None,
+            },
+        );
+        assert!(!unit.has_errors(), "{:?}", unit.diagnostics);
+        let mut receivers = Receivers(source, Vec::new());
+        unit.program.items.iter_mut().for_each(|item| receivers.item(item));
+        let same = |text: &str| (text.to_string(), text.to_string());
+        assert_eq!(receivers.1, [same("Some(7)"), same("None")]);
     }
 }
