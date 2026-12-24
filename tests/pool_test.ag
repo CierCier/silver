@@ -398,13 +398,14 @@ i32 main() {
     }
 
     test_start("pool: only a request that is safe to repeat is sent again");
-    for (i64 step = 0; step < 3; step += 1) {
+    for (i64 step = 0; step < 4; step += 1) {
         u16 port = 0;
         assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
-        bool get = step == 0;
-        i64 silent = step == 2 ? 1 : 0;
+        bool get = step % 2 == 0;
+        i64 silent = step >= 2 ? 1 : 0;
+        bool again = get && silent == 0;
         g_requests = 0;
-        g_total_a = get ? 3 : 2;
+        g_total_a = again ? 3 : 2;
         Task<void> server = launch failing_server_main(silent);
         assert_true(server.started(), "spawn");
         String url = build_url(port, "/");
@@ -416,7 +417,7 @@ i32 main() {
             Result<HttpResponse, Error> second = get
                 ? client.get((str)url.data)
                 : client.post((str)url.data, (str)0, "x=1");
-            assert_eq_i64(second.failed() ? 1 : 0, get ? 0 : 1, "second request");
+            assert_eq_i64(second.failed() ? 1 : 0, again ? 0 : 1, "second request");
             if (silent != 0) { assert_eq_i64(second.get_error().code, HTTP_ERR_TIMEOUT, "timeout"); }
         }
         url.drop();

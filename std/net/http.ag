@@ -1831,7 +1831,8 @@ impl HttpClient {
     private Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
                                            str host, u16 port, bool https, bool head_only) {
         Result<HttpResponse, Error> r = self.send_on(conn, request, head_only);
-        if (!r.failed() || !reused) { return r; }
+        bool timed_out = match r { Ok(_response) : false, Err(e) : e.code == HTTP_ERR_TIMEOUT, };
+        if (!r.failed() || !reused || timed_out) { return r; }
         bool repeatable = request.method == "GET" || request.method == "HEAD"
             || request.method == "OPTIONS" || request.method == "TRACE";
         if (!repeatable || conn.read_buf_len > 0 || conn.stream.pending() != 0) { return r; }
