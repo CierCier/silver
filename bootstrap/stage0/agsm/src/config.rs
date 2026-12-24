@@ -167,100 +167,62 @@ pub struct PkgConfigResolution {
     pub libs: Vec<String>,
 }
 
-fn push_unique<T: PartialEq>(values: &mut Vec<T>, value: T) {
-    if !values.contains(&value) {
-        values.push(value);
+fn extend_unique<T: PartialEq>(values: &mut Vec<T>, additions: impl IntoIterator<Item = T>) {
+    for value in additions {
+        if !values.contains(&value) {
+            values.push(value);
+        }
     }
 }
 
 fn merge_resolution(into: &mut PkgConfigResolution, addition: PkgConfigResolution) {
-    for path in addition.include_paths {
-        push_unique(&mut into.include_paths, path);
-    }
-    for path in addition.lib_paths {
-        push_unique(&mut into.lib_paths, path);
-    }
-    for define in addition.defines {
-        push_unique(&mut into.defines, define);
-    }
-    for lib in addition.libs {
-        push_unique(&mut into.libs, lib);
-    }
+    extend_unique(&mut into.include_paths, addition.include_paths);
+    extend_unique(&mut into.lib_paths, addition.lib_paths);
+    extend_unique(&mut into.defines, addition.defines);
+    extend_unique(&mut into.libs, addition.libs);
+}
+
+/// `token` without `flag`, unless nothing follows the flag.
+fn value_of<'a>(token: &'a str, flag: &str) -> Option<&'a str> {
+    token.strip_prefix(flag).filter(|value| !value.is_empty())
 }
 
 pub fn query_pkg_config(packages: &[String]) -> Result<PkgConfigResolution, ConfigError> {
     if packages.is_empty() {
         return Ok(PkgConfigResolution::default());
     }
+    let failed = |message: String| ConfigError::PkgConfig {
+        packages: packages.to_vec(),
+        message,
+    };
+    let run = |mode: &str| {
+        let output = std::process::Command::new("pkg-config")
+            .arg(mode)
+            .args(packages)
+            .output()
+            .map_err(|err| failed(format!("failed to execute pkg-config: {err}")))?;
+        if !output.status.success() {
+            return Err(failed(String::from_utf8_lossy(&output.stderr).trim().to_string()));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    };
 
     let mut resolution = PkgConfigResolution::default();
-
-    let cflags_output = std::process::Command::new("pkg-config")
-        .arg("--cflags")
-        .args(packages)
-        .output()
-        .map_err(|err| ConfigError::PkgConfig {
-            packages: packages.to_vec(),
-            message: format!("failed to execute pkg-config: {err}"),
-        })?;
-
-    if !cflags_output.status.success() {
-        let stderr = String::from_utf8_lossy(&cflags_output.stderr);
-        return Err(ConfigError::PkgConfig {
-            packages: packages.to_vec(),
-            message: stderr.trim().to_string(),
-        });
-    }
-
-    let cflags_str = String::from_utf8_lossy(&cflags_output.stdout);
-    for token in cflags_str.split_whitespace() {
-        if let Some(inc) = token.strip_prefix("-I") {
-            if !inc.is_empty() {
-                let path = PathBuf::from(inc);
-                if !resolution.include_paths.contains(&path) {
-                    resolution.include_paths.push(path);
-                }
-            }
-        } else if let Some(def) = token.strip_prefix("-D") {
-            if !def.is_empty() && !resolution.defines.iter().any(|d| d == def) {
-                resolution.defines.push(def.to_string());
-            }
+    for token in run("--cflags")?.split_whitespace() {
+        if let Some(path) = value_of(token, "-I") {
+            extend_unique(&mut resolution.include_paths, [PathBuf::from(path)]);
+        } else if let Some(define) = value_of(token, "-D") {
+            extend_unique(&mut resolution.defines, [define.to_string()]);
         }
     }
-
-    let libs_output = std::process::Command::new("pkg-config")
-        .arg("--libs")
-        .args(packages)
-        .output()
-        .map_err(|err| ConfigError::PkgConfig {
-            packages: packages.to_vec(),
-            message: format!("failed to execute pkg-config: {err}"),
-        })?;
-
-    if !libs_output.status.success() {
-        let stderr = String::from_utf8_lossy(&libs_output.stderr);
-        return Err(ConfigError::PkgConfig {
-            packages: packages.to_vec(),
-            message: stderr.trim().to_string(),
-        });
-    }
-
-    let libs_str = String::from_utf8_lossy(&libs_output.stdout);
-    for token in libs_str.split_whitespace() {
-        if let Some(lib_path) = token.strip_prefix("-L") {
-            if !lib_path.is_empty() {
-                let path = PathBuf::from(lib_path);
-                if !resolution.lib_paths.contains(&path) {
-                    resolution.lib_paths.push(path);
-                }
-            }
-        } else if let Some(lib) = token.strip_prefix("-l") {
-            if !lib.is_empty() && !resolution.libs.iter().any(|l| l == lib) {
-                resolution.libs.push(lib.to_string());
-            }
+    for token in run("--libs")?.split_whitespace() {
+        if let Some(path) = value_of(token, "-L") {
+            extend_unique(&mut resolution.lib_paths, [PathBuf::from(path)]);
+        } else if let Some(lib) = value_of(token, "-l") {
+            extend_unique(&mut resolution.libs, [lib.to_string()]);
         } else if let Some((path, lib)) = parse_library_path(token) {
-            push_unique(&mut resolution.lib_paths, path);
-            push_unique(&mut resolution.libs, lib);
+            extend_unique(&mut resolution.lib_paths, [path]);
+            extend_unique(&mut resolution.libs, [lib]);
         }
     }
 
@@ -312,45 +274,20 @@ pub fn query_llvm_config(
         let result = (|| {
             let mut resolution = PkgConfigResolution::default();
             let include_dir = run_llvm_config(command, &["--includedir"])?;
-            if !include_dir.trim().is_empty() {
-                push_unique(
-                    &mut resolution.include_paths,
-                    PathBuf::from(include_dir.trim()),
-                );
+            if !include_dir.is_empty() {
+                extend_unique(&mut resolution.include_paths, [PathBuf::from(include_dir)]);
             }
             let prefix = run_llvm_config(command, &["--prefix"])?;
-            if let Some(resource_include) = clang_resource_include(Path::new(prefix.trim()), major)
-            {
-                push_unique(&mut resolution.include_paths, resource_include);
-            }
+            extend_unique(&mut resolution.include_paths, clang_resource_include(Path::new(&prefix), major));
             let lib_dir = run_llvm_config(command, &["--libdir"])?;
-            if !lib_dir.trim().is_empty() {
-                push_unique(&mut resolution.lib_paths, PathBuf::from(lib_dir.trim()));
+            if !lib_dir.is_empty() {
+                extend_unique(&mut resolution.lib_paths, [PathBuf::from(lib_dir)]);
             }
-            parse_llvm_flags(
-                &run_llvm_config(command, &["--cflags"])?,
-                &mut resolution,
-                true,
-                false,
-            );
-            parse_llvm_flags(
-                &run_llvm_config(command, &["--ldflags"])?,
-                &mut resolution,
-                false,
-                true,
-            );
-            parse_llvm_flags(
-                &run_llvm_config(command, &["--libs"])?,
-                &mut resolution,
-                false,
-                true,
-            );
-            parse_llvm_flags(
-                &run_llvm_config(command, &["--system-libs"])?,
-                &mut resolution,
-                false,
-                true,
-            );
+            let cflags = run_llvm_config(command, &["--cflags"])?;
+            parse_llvm_flags(&cflags, &mut resolution, true, false);
+            for mode in ["--ldflags", "--libs", "--system-libs"] {
+                parse_llvm_flags(&run_llvm_config(command, &[mode])?, &mut resolution, false, true);
+            }
             Ok::<_, String>(resolution)
         })();
 
@@ -407,50 +344,41 @@ fn parse_llvm_flags(
 ) {
     let mut tokens = output.split_whitespace();
     while let Some(token) = tokens.next() {
-        if include_flags && (token == "-I" || token == "-isystem") {
-            if let Some(path) = tokens.next()
-                && !path.is_empty()
-            {
-                push_unique(&mut resolution.include_paths, PathBuf::from(path));
-            }
-        } else if include_flags {
-            if let Some(path) = token.strip_prefix("-I")
-                && !path.is_empty()
-            {
-                push_unique(&mut resolution.include_paths, PathBuf::from(path));
-            } else if let Some(define) = token.strip_prefix("-D")
-                && !define.is_empty()
-            {
-                push_unique(&mut resolution.defines, define.to_string());
+        if include_flags {
+            if token == "-I" || token == "-isystem" {
+                extend_unique(&mut resolution.include_paths, tokens.next().map(PathBuf::from));
+                continue;
+            } else if let Some(path) = value_of(token, "-I") {
+                extend_unique(&mut resolution.include_paths, [PathBuf::from(path)]);
+            } else if let Some(define) = value_of(token, "-D") {
+                extend_unique(&mut resolution.defines, [define.to_string()]);
             }
         }
-
-        if library_flags && (token == "-L" || token == "-l") {
-            if let Some(value) = tokens.next()
-                && !value.is_empty()
-            {
-                if token == "-L" {
-                    push_unique(&mut resolution.lib_paths, PathBuf::from(value));
-                } else if let Some((path, lib)) = parse_library_path(value) {
-                    push_unique(&mut resolution.lib_paths, path);
-                    push_unique(&mut resolution.libs, lib);
-                } else {
-                    push_unique(&mut resolution.libs, value.to_string());
-                }
-            }
-        } else if library_flags {
-            if let Some(path) = token.strip_prefix("-L")
-                && !path.is_empty()
-            {
-                push_unique(&mut resolution.lib_paths, PathBuf::from(path));
-            } else if let Some(lib) = token.strip_prefix("-l")
-                && !lib.is_empty()
-            {
-                push_unique(&mut resolution.libs, lib.to_string());
-            } else if let Some((path, lib)) = parse_library_path(token) {
-                push_unique(&mut resolution.lib_paths, path);
-                push_unique(&mut resolution.libs, lib);
-            }
+        if !library_flags {
+            continue;
+        }
+        if token == "-L" {
+            extend_unique(&mut resolution.lib_paths, tokens.next().map(PathBuf::from));
+            continue;
+        }
+        let separate = token == "-l";
+        let library = if separate {
+            let Some(value) = tokens.next() else { continue };
+            value
+        } else if let Some(path) = value_of(token, "-L") {
+            extend_unique(&mut resolution.lib_paths, [PathBuf::from(path)]);
+            continue;
+        } else if let Some(lib) = value_of(token, "-l") {
+            extend_unique(&mut resolution.libs, [lib.to_string()]);
+            continue;
+        } else {
+            token
+        };
+        if let Some((path, lib)) = parse_library_path(library) {
+            extend_unique(&mut resolution.lib_paths, [path]);
+            extend_unique(&mut resolution.libs, [lib]);
+        } else if separate {
+            extend_unique(&mut resolution.libs, [library.to_string()]);
         }
     }
 }
@@ -522,26 +450,7 @@ impl SourcemapConfig {
             });
         }
         let standard = CStandard::parse(raw.standard.as_deref().unwrap_or("c11"))?;
-        let pkg_config = raw
-            .pkg_config
-            .map(PkgConfigList::into_vec)
-            .unwrap_or_default();
-        let llvm_config = raw
-            .llvm_config
-            .map(PkgConfigList::into_vec)
-            .unwrap_or_default();
-        let prefix_strip = raw
-            .prefix_strip
-            .map(PkgConfigList::into_vec)
-            .unwrap_or_default();
-        let allow = raw
-            .allow
-            .map(PkgConfigList::into_vec)
-            .unwrap_or_default();
-        let deny = raw
-            .deny
-            .map(PkgConfigList::into_vec)
-            .unwrap_or_default();
+        let list = |list: Option<PkgConfigList>| list.map(PkgConfigList::into_vec).unwrap_or_default();
         Ok(Self {
             name,
             standard,
@@ -550,183 +459,60 @@ impl SourcemapConfig {
             lib_paths: raw.lib_paths,
             defines: raw.defines,
             libs: raw.libs,
-            pkg_config,
-            llvm_config,
+            pkg_config: list(raw.pkg_config),
+            llvm_config: list(raw.llvm_config),
             llvm_config_version: raw.llvm_config_version,
-            prefix_strip,
-            allow,
-            deny,
+            prefix_strip: list(raw.prefix_strip),
+            allow: list(raw.allow),
+            deny: list(raw.deny),
             export_types: raw.export_types,
             export_opaque_types: raw.export_opaque_types,
             opaque_types: raw.opaque_types,
             targets: raw.targets,
         })
     }
+
     pub fn resolve_target(&self, target: Option<&str>) -> Result<TargetResolution, ConfigError> {
-        let Some(target_name) = target else {
-            return Ok(TargetResolution {
-                config: self.base_config(None)?,
-                warnings: Vec::new(),
-            });
+        let mut warnings = Vec::new();
+        let defaults = TargetConfig::default();
+        let overrides = match target.map(|name| (name, self.targets.get(name))) {
+            Some((_, Some(overrides))) => overrides,
+            Some((name, None)) => {
+                warnings.push(format!("target `{name}` has no configuration; using top-level values"));
+                &defaults
+            }
+            None => &defaults,
         };
-        let Some(overrides) = self.targets.get(target_name) else {
-            return Ok(TargetResolution {
-                config: self.base_config(Some(target_name.to_string()))?,
-                warnings: vec![format!(
-                    "target `{target_name}` has no configuration; using top-level values"
-                )],
-            });
+        // A target's value replaces the top-level one.
+        let strings = |list: &Option<PkgConfigList>, top: &Vec<String>| {
+            list.clone().map_or_else(|| top.clone(), PkgConfigList::into_vec)
         };
-        let pkg_packages = overrides
-            .pkg_config
-            .as_ref()
-            .map(|p| p.clone().into_vec())
-            .unwrap_or_else(|| self.pkg_config.clone());
-        let llvm_commands = overrides
-            .llvm_config
-            .as_ref()
-            .map(|config| config.clone().into_vec())
-            .unwrap_or_else(|| self.llvm_config.clone());
-        let llvm_version = overrides
-            .llvm_config_version
-            .or(self.llvm_config_version);
-        let mut tool_res = query_pkg_config(&pkg_packages)?;
-        merge_resolution(
-            &mut tool_res,
-            query_llvm_config(&llvm_commands, llvm_version)?,
-        );
+        let mut tools = query_pkg_config(&strings(&overrides.pkg_config, &self.pkg_config))?;
+        let llvm_version = overrides.llvm_config_version.or(self.llvm_config_version);
+        let llvm_commands = strings(&overrides.llvm_config, &self.llvm_config);
+        merge_resolution(&mut tools, query_llvm_config(&llvm_commands, llvm_version)?);
 
-        let mut include_paths = overrides
-            .include_paths
-            .clone()
-            .unwrap_or_else(|| self.include_paths.clone());
-        for p in tool_res.include_paths {
-            if !include_paths.contains(&p) {
-                include_paths.push(p);
-            }
-        }
-
-        let mut lib_paths = overrides
-            .lib_paths
-            .clone()
-            .unwrap_or_else(|| self.lib_paths.clone());
-        for p in tool_res.lib_paths {
-            if !lib_paths.contains(&p) {
-                lib_paths.push(p);
-            }
-        }
-
-        let mut defines = overrides
-            .defines
-            .clone()
-            .unwrap_or_else(|| self.defines.clone());
-        for d in tool_res.defines {
-            if !defines.iter().any(|existing| existing == &d) {
-                defines.push(d);
-            }
-        }
-
-        let mut libs = overrides.libs.clone().unwrap_or_else(|| self.libs.clone());
-        for l in tool_res.libs {
-            if !libs.iter().any(|existing| existing == &l) {
-                libs.push(l);
-            }
-        }
-
-        let prefix_strip = overrides
-            .prefix_strip
-            .as_ref()
-            .map(|p| p.clone().into_vec())
-            .unwrap_or_else(|| self.prefix_strip.clone());
-        let allow = overrides
-            .allow
-            .as_ref()
-            .map(|p| p.clone().into_vec())
-            .unwrap_or_else(|| self.allow.clone());
-        let deny = overrides
-            .deny
-            .as_ref()
-            .map(|p| p.clone().into_vec())
-            .unwrap_or_else(|| self.deny.clone());
-
-        let config = ResolvedConfig {
+        let mut config = ResolvedConfig {
             name: self.name.clone(),
             standard: overrides.standard.unwrap_or(self.standard),
-            includes: overrides
-                .includes
-                .clone()
-                .unwrap_or_else(|| self.includes.clone()),
-            include_paths,
-            lib_paths,
-            defines,
-            libs,
-            prefix_strip,
-            allow,
-            deny,
+            includes: overrides.includes.clone().unwrap_or_else(|| self.includes.clone()),
+            include_paths: overrides.include_paths.clone().unwrap_or_else(|| self.include_paths.clone()),
+            lib_paths: overrides.lib_paths.clone().unwrap_or_else(|| self.lib_paths.clone()),
+            defines: overrides.defines.clone().unwrap_or_else(|| self.defines.clone()),
+            libs: overrides.libs.clone().unwrap_or_else(|| self.libs.clone()),
+            prefix_strip: strings(&overrides.prefix_strip, &self.prefix_strip),
+            allow: strings(&overrides.allow, &self.allow),
+            deny: strings(&overrides.deny, &self.deny),
             export_types: overrides.export_types.unwrap_or(self.export_types),
-            export_opaque_types: overrides
-                .export_opaque_types
-                .unwrap_or(self.export_opaque_types),
+            export_opaque_types: overrides.export_opaque_types.unwrap_or(self.export_opaque_types),
             opaque_types: self.opaque_types.clone(),
-            target: Some(target_name.to_string()),
+            target: target.map(str::to_string),
         };
-        Ok(TargetResolution {
-            config,
-            warnings: Vec::new(),
-        })
-    }
-
-    fn base_config(&self, target: Option<String>) -> Result<ResolvedConfig, ConfigError> {
-        let mut tool_res = query_pkg_config(&self.pkg_config)?;
-        merge_resolution(
-            &mut tool_res,
-            query_llvm_config(&self.llvm_config, self.llvm_config_version)?,
-        );
-
-        let mut include_paths = self.include_paths.clone();
-        for p in tool_res.include_paths {
-            if !include_paths.contains(&p) {
-                include_paths.push(p);
-            }
-        }
-
-        let mut lib_paths = self.lib_paths.clone();
-        for p in tool_res.lib_paths {
-            if !lib_paths.contains(&p) {
-                lib_paths.push(p);
-            }
-        }
-
-        let mut defines = self.defines.clone();
-        for d in tool_res.defines {
-            if !defines.iter().any(|existing| existing == &d) {
-                defines.push(d);
-            }
-        }
-
-        let mut libs = self.libs.clone();
-        for l in tool_res.libs {
-            if !libs.iter().any(|existing| existing == &l) {
-                libs.push(l);
-            }
-        }
-
-        Ok(ResolvedConfig {
-            name: self.name.clone(),
-            standard: self.standard,
-            includes: self.includes.clone(),
-            include_paths,
-            lib_paths,
-            libs,
-            defines,
-            prefix_strip: self.prefix_strip.clone(),
-            allow: self.allow.clone(),
-            deny: self.deny.clone(),
-            export_types: self.export_types,
-            export_opaque_types: self.export_opaque_types,
-            opaque_types: self.opaque_types.clone(),
-            target,
-        })
+        extend_unique(&mut config.include_paths, tools.include_paths);
+        extend_unique(&mut config.lib_paths, tools.lib_paths);
+        extend_unique(&mut config.defines, tools.defines);
+        extend_unique(&mut config.libs, tools.libs);
+        Ok(TargetResolution { config, warnings })
     }
 }
 
