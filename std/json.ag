@@ -521,21 +521,21 @@ impl JsonReader {
         return true;
     }
 
-    /// Reads an integer like `read_i64` that has to fit in `bits` bits.
+    /// Reads an integer like `read_i64` that has to fit in `bits` (1 to 64) bits.
     bool read_signed(*self, i64 bits, i64* out) {
         if (!self.read_i64(out)) { return false; }
-        i64 limit = (i64)1 << (bits - 1);
-        if (*out < -limit || *out >= limit) {
+        i64 limit = 9223372036854775807 >> (64 - bits);
+        if (*out < -limit - 1 || *out > limit) {
             self.failed = true;
             return false;
         }
         return true;
     }
 
-    /// Reads an integer like `read_u64` that has to fit in `bits` bits.
+    /// Reads an integer like `read_u64` that has to fit in `bits` (1 to 64) bits.
     bool read_unsigned(*self, i64 bits, u64* out) {
         if (!self.read_u64(out)) { return false; }
-        if (*out >= (u64)1 << (u64)bits) {
+        if (*out > (u64)18446744073709551615 >> (u64)(64 - bits)) {
             self.failed = true;
             return false;
         }
