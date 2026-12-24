@@ -504,8 +504,10 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
         "301 followed, POST rewritten to GET without body");
 
     test_start("307 preserves POST and body");
+    // The server closes after one response and says so: a POST is not sent
+    // again when a kept connection turns out to be closed.
     assert_eq_i64(0, run_redirect_case(
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         HTTP_OK_WIRE, "POST", "payload", "POST", "/final", "payload"),
         "307 followed, method and body preserved");
 
