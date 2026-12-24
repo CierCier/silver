@@ -23,6 +23,72 @@ struct OverloadRank {
     conversions: usize,
 }
 
+/// What a call site needs to know about its callee's parameter list.
+struct CalleeShape<'s> {
+    signature: Option<&'s FunctionSig>,
+    declared: usize,
+    variadic: bool,
+    slice_variadic: bool,
+    internal: bool,
+}
+
+impl<'s> CalleeShape<'s> {
+    /// The signature decides; a function without one is taken as declared.
+    fn new(signature: Option<&'s FunctionSig>, function: FunctionValue<'_>) -> Self {
+        let declared_type = function.get_type();
+        Self {
+            signature,
+            declared: signature.map_or_else(
+                || declared_type.get_param_types().len(),
+                |sig| sig.params.len(),
+            ),
+            variadic: signature.map_or_else(|| declared_type.is_var_arg(), |sig| sig.is_variadic),
+            slice_variadic: signature.is_some_and(|sig| sig.is_slice_variadic),
+            internal: signature
+                .is_some_and(|sig| LlvmIrGenerator::internal_abi(sig.linkage.as_ref())),
+        }
+    }
+}
+
+fn is_address_type(ty: &ast::Type) -> bool {
+    matches!(
+        ty.kind.as_ref(),
+        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+    )
+}
+
+fn is_reference_type(ty: &ast::Type) -> bool {
+    matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_))
+}
+
+/// The result of a `kind` call, which only a statement may leave void.
+fn call_result<'ctx>(
+    value: Option<BasicValueEnum<'ctx>>,
+    allow_void: bool,
+    kind: &str,
+    span: &Span,
+) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
+    if value.is_none() && !allow_void {
+        return Err(CodegenError::with_span(
+            format!("void {kind} call cannot be used as a value"),
+            *span,
+        ));
+    }
+    Ok(value)
+}
+
+/// The signature of a callable `ty`: a function type or a pointer to one.
+fn function_type_of(ty: &ast::Type) -> Option<ast::FunctionType> {
+    let ty = match ty.kind.as_ref() {
+        ast::TypeKind::Pointer(pointer) => &pointer.inner,
+        _ => ty,
+    };
+    match ty.kind.as_ref() {
+        ast::TypeKind::Function(function) => Some(function.clone()),
+        _ => None,
+    }
+}
+
 impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn emit_expression_statement(
         &mut self,
@@ -168,31 +234,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Self::function_has_reference_abi(&func_type.parameters, Some(&func_type.return_type));
         let mut args = Vec::with_capacity(arguments.len());
         for (index, argument) in arguments.iter().enumerate() {
-            let semantic_reference = func_type
-                .parameters
-                .get(index)
-                .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
-            let mut value = if semantic_reference {
+            let parameter = func_type.parameters.get(index);
+            let mut value = if parameter.is_some_and(is_reference_type) {
                 self.emit_reference_argument(argument)?
             } else {
-                self.emit_value_with_target(argument, func_type.parameters.get(index))?
+                self.emit_value_with_target(argument, parameter)?
             };
             if index < declared_param_count {
-                if let Some(casted) = self.try_apply_user_cast(
-                    value,
-                    argument,
-                    &func_type.parameters[index],
-                    &argument.span,
-                )? {
-                    value = casted;
-                } else {
-                    value = self.cast_expr_to_ast_type(
-                        value,
-                        Some(argument),
-                        &func_type.parameters[index],
-                        &argument.span,
-                    )?;
-                }
+                value =
+                    self.convert_argument(value, argument, &func_type.parameters[index], None)?;
             }
             args.push(if carried {
                 Operand::Value(value)
@@ -219,16 +269,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "calltmp",
         )?;
 
-        if let Some(value) = value {
-            Ok(Some(value))
-        } else if allow_void {
-            Ok(None)
-        } else {
-            Err(CodegenError::with_span(
-                "void function call cannot be used as a value",
-                *span,
-            ))
-        }
+        call_result(value, allow_void, "function", span)
     }
 
     pub(crate) fn emit_call_expression(
@@ -241,30 +282,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let is_indirect =
             if let ast::ExpressionKind::Identifier(identifier) = function_expr.kind.as_ref() {
                 self.lookup_storage(&identifier.name)
-                    .and_then(|(_, ty)| match ty.kind.as_ref() {
-                        ast::TypeKind::Function(f) => Some(f.clone()),
-                        ast::TypeKind::Pointer(p) => {
-                            if let ast::TypeKind::Function(f) = p.inner.kind.as_ref() {
-                                Some(f.clone())
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    })
+                    .and_then(|(_, ty)| function_type_of(&ty))
             } else {
                 self.resolve_receiver_type(function_expr)
-                    .and_then(|ty| match ty.kind.as_ref() {
-                        ast::TypeKind::Function(f) => Some(f.clone()),
-                        ast::TypeKind::Pointer(p) => {
-                            if let ast::TypeKind::Function(f) = p.inner.kind.as_ref() {
-                                Some(f.clone())
-                            } else {
-                                None
-                            }
-                        }
-                        _ => None,
-                    })
+                    .and_then(|ty| function_type_of(&ty))
             };
 
         if let Some(func_type) = is_indirect {
@@ -299,22 +320,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let (fn_name, explicit_generics) = match function_expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(identifier) => (identifier.name.clone(), None),
-            ast::ExpressionKind::TypeName(ty) => {
-                if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
-                    if named.path.len() == 1 {
-                        (named.path[0].name.clone(), named.generics.clone())
-                    } else {
-                        return Err(CodegenError::with_span(
-                            "only direct function calls are supported in LLVM IR codegen",
-                            function_expr.span,
-                        ));
-                    }
-                } else {
-                    return Err(CodegenError::with_span(
-                        "only direct function calls are supported in LLVM IR codegen",
-                        function_expr.span,
-                    ));
-                }
+            ast::ExpressionKind::TypeName(ty)
+                if let ast::TypeKind::Named(named) = ty.kind.as_ref()
+                    && named.path.len() == 1 =>
+            {
+                (named.path[0].name.clone(), named.generics.clone())
             }
             _ => {
                 return Err(CodegenError::with_span(
@@ -332,8 +342,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(emitted);
         }
 
-        let llvm_name = if let Some(generics) = explicit_generics {
-            if !generics.is_empty() {
+        let llvm_name = match explicit_generics {
+            Some(generics) if !generics.is_empty() => {
                 let type_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
                 let arg_keys = type_args
                     .iter()
@@ -341,32 +351,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .collect::<Vec<_>>();
                 let base_prefix = format!("{fn_name}__{}_{}__", arg_keys.len(), arg_keys.join("_"));
                 let param_prefix = format!("{base_prefix}{}_", arguments.len());
-                let found = self
+                let mangled = self
                     .function_name_to_symbol
                     .keys()
                     .filter(|name| name.starts_with(&param_prefix))
                     .min_by_key(|name| name.len())
-                    .cloned();
-                if let Some(mangled) = found {
-                    self.imported_function_links
-                        .get(&mangled)
-                        .cloned()
-                        .unwrap_or(mangled)
-                } else {
-                    let mangled = crate::semantic::monomorph::mangle_name(&fn_name, &type_args);
-                    self.imported_function_links
-                        .get(&mangled)
-                        .cloned()
-                        .unwrap_or(mangled)
-                }
-            } else {
-                self.imported_function_links
-                    .get(&fn_name)
                     .cloned()
-                    .unwrap_or_else(|| fn_name.clone())
+                    .unwrap_or_else(|| {
+                        crate::semantic::monomorph::mangle_name(&fn_name, &type_args)
+                    });
+                self.linked_symbol(mangled)
             }
-        } else {
-            self.resolve_free_function_symbol(&fn_name, arguments)?
+            Some(_) => self.linked_symbol(fn_name.clone()),
+            None => self.resolve_free_function_symbol(&fn_name, arguments)?,
         };
         let function = self.module.get_function(&llvm_name).ok_or_else(|| {
             CodegenError::with_span(
@@ -377,168 +374,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let signature = self
             .signature_for_name(&fn_name)
             .or_else(|| self.signature_for_name(&llvm_name));
-        let declared_param_count = signature
-            .as_ref()
-            .map(|sig| sig.params.len())
-            .unwrap_or_else(|| function.get_type().get_param_types().len());
-        let is_variadic = signature
-            .as_ref()
-            .map(|sig| sig.is_variadic)
-            .unwrap_or_else(|| function.get_type().is_var_arg());
-
-        let is_slice_variadic = signature
-            .as_ref()
-            .map(|sig| sig.is_slice_variadic)
-            .unwrap_or(false);
-
-        let internal = signature
-            .as_ref()
-            .is_some_and(|sig| Self::internal_abi(sig.linkage.as_ref()));
-        let mut args = Vec::with_capacity(arguments.len());
-        if is_slice_variadic {
-            let fixed_count = declared_param_count.saturating_sub(1);
-            for (index, argument) in arguments.iter().take(fixed_count).enumerate() {
-                let param_ty = signature.as_ref().and_then(|sig| sig.params.get(index));
-                let semantic_reference = param_ty
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
-                let mut value = if semantic_reference {
-                    self.emit_reference_argument(argument)?
-                } else {
-                    self.emit_value_with_target(argument, param_ty)?
-                };
-                if let Some(signature) = &signature {
-                    if signature.linkage.is_none() && !semantic_reference {
-                        let arg_drops =
-                            self.argument_moves_to_callee(argument, signature.params.get(index));
-                        if arg_drops {
-                            self.clear_drop_flag_of(argument)?;
-                        }
-                    }
-
-                    if let Some(casted) = self.try_apply_user_cast(
-                        value,
-                        argument,
-                        &signature.params[index],
-                        &argument.span,
-                    )? {
-                        value = casted;
-                    } else {
-                        value = self.cast_expr_to_ast_type(
-                            value,
-                            Some(argument),
-                            &signature.params[index],
-                            &argument.span,
-                        )?;
-                    }
-
-                    if let Some(linkage) = &signature.linkage {
-                        value = self.coerce_value_to_abi(
-                            value,
-                            &signature.params[index],
-                            linkage,
-                            AbiSlot::Argument,
-                        )?;
-                    }
-                }
-                args.push(if internal {
-                    self.internal_argument(value)?
-                } else {
-                    Operand::Value(value)
-                });
-            }
-            let trailing_args = &arguments[fixed_count..];
-            let slice_ty = &signature.as_ref().unwrap().params[fixed_count];
-            let slice_val =
-                self.emit_variadic_slice_pack(slice_ty, trailing_args, function_expr.span)?;
-            args.push(Operand::Value(slice_val));
+        let shape = CalleeShape::new(signature.as_ref(), function);
+        let fixed_count = if shape.slice_variadic {
+            shape.declared.saturating_sub(1)
         } else {
-            for (index, argument) in arguments.iter().enumerate() {
-                let source_type = self.resolve_argument_type(argument);
-                let param_ty = signature.as_ref().and_then(|sig| sig.params.get(index));
-                let semantic_reference = param_ty
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
-                let mut value = if semantic_reference {
-                    self.emit_reference_argument(argument)?
-                } else {
-                    self.emit_value_with_target(argument, param_ty)?
-                };
-                if index < declared_param_count {
-                    if let Some(signature) = &signature {
-                        // By-value argument of a Drop type: the callee's
-                        // parameter destructor runs on exit, transferring
-                        // ownership. Clear the caller's flag to avoid a
-                        // double free; extern functions never drop params.
-                        if signature.linkage.is_none() && !semantic_reference {
-                            let arg_drops = self
-                                .argument_moves_to_callee(argument, signature.params.get(index));
-                            if arg_drops {
-                                self.clear_drop_flag_of(argument)?;
-                            }
-                        }
-
-                        // Prefer a user-defined cast method (e.g. a struct arg that
-                        // `cast i32`s into an i32 parameter) over builtin casts.
-                        if let Some(casted) = self.try_apply_user_cast(
-                            value,
-                            argument,
-                            &signature.params[index],
-                            &argument.span,
-                        )? {
-                            value = casted;
-                        } else {
-                            value = self.cast_expr_to_ast_type(
-                                value,
-                                Some(argument),
-                                &signature.params[index],
-                                &argument.span,
-                            )?;
-                        }
-
-                        if let Some(linkage) = &signature.linkage {
-                            value = self.coerce_value_to_abi(
-                                value,
-                                &signature.params[index],
-                                linkage,
-                                AbiSlot::Argument,
-                            )?;
-                        }
-                    }
-                } else if is_variadic {
-                    value = self.apply_variadic_default_promotion(
-                        value,
-                        source_type.as_ref(),
-                        &argument.span,
-                        signature.as_ref().and_then(|sig| sig.linkage.as_ref()),
-                    )?;
-                }
-                args.push(if internal {
-                    self.internal_argument(value)?
-                } else {
-                    Operand::Value(value)
-                });
-            }
+            arguments.len()
+        };
+        let mut args = Vec::with_capacity(arguments.len());
+        for (index, argument) in arguments.iter().take(fixed_count).enumerate() {
+            args.push(self.lower_argument(argument, index, &shape, false)?);
+        }
+        if let Some(signature) = signature.as_ref().filter(|_| shape.slice_variadic) {
+            let slice_val = self.emit_variadic_slice_pack(
+                &signature.params[fixed_count],
+                &arguments[fixed_count..],
+                function_expr.span,
+            )?;
+            args.push(Operand::Value(slice_val));
         }
 
-        let (call, value) = match &signature {
-            Some(sig) if internal => self.build_internal_call(
-                Callee::Direct(function),
-                &sig.params,
-                sig.return_type.as_ref(),
-                &args,
-                "calltmp",
-            )?,
-            _ => {
-                let args = args
-                    .into_iter()
-                    .map(|arg| {
-                        self.operand_value(arg, "arg")
-                            .map(Into::into)
-                            .map_err(|e| CodegenError::new(e.to_string()))
-                    })
-                    .collect::<CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>>>()?;
-                self.build_foreign_call(function, signature.as_ref(), args, "calltmp")?
-            }
-        };
+        let (call, value) = self.build_resolved_call(function, &shape, args, "calltmp")?;
         let is_noreturn = self.noreturn_functions.contains(&fn_name)
             || self
                 .noreturn_functions
@@ -549,15 +404,154 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             call.add_attribute(AttributeLoc::Function, noreturn_attr);
             self.builder.build_unreachable()?;
         }
-        if let Some(value) = value {
-            Ok(Some(value))
-        } else if allow_void {
-            Ok(None)
+        call_result(value, allow_void, "function", span)
+    }
+
+    fn linked_symbol(&self, name: String) -> String {
+        self.imported_function_links
+            .get(&name)
+            .cloned()
+            .unwrap_or(name)
+    }
+
+    /// Converts `value` to parameter type `parameter`, preferring a user-defined
+    /// cast method (a struct argument that `cast i32`s into an i32 parameter),
+    /// then coerces it to the ABI of an extern callee.
+    fn convert_argument(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        argument: &ast::Expression,
+        parameter: &ast::Type,
+        linkage: Option<&ast::ExternLinkage>,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let value = match self.try_apply_user_cast(value, argument, parameter, &argument.span)? {
+            Some(casted) => casted,
+            None => self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?,
+        };
+        match linkage {
+            Some(linkage) => self.coerce_value_to_abi(value, parameter, linkage, AbiSlot::Argument),
+            None => Ok(value),
+        }
+    }
+
+    /// Lowers the argument for parameter `index` of a direct call. With
+    /// `auto_borrow`, as in method calls, a value passed to a pointer
+    /// parameter passes its address.
+    fn lower_argument(
+        &mut self,
+        argument: &ast::Expression,
+        index: usize,
+        shape: &CalleeShape<'_>,
+        auto_borrow: bool,
+    ) -> CodegenResult<Operand<'ctx>> {
+        let parameter = shape.signature.and_then(|sig| sig.params.get(index));
+        let promoted = index >= shape.declared && shape.variadic;
+        let source_type = if promoted {
+            self.resolve_argument_type(argument)
         } else {
-            Err(CodegenError::with_span(
-                "void function call cannot be used as a value",
-                *span,
-            ))
+            None
+        };
+        let semantic_reference = parameter.is_some_and(is_reference_type);
+        let by_address = auto_borrow && parameter.is_some_and(is_address_type);
+        let mut value = if semantic_reference {
+            self.emit_reference_argument(argument)?
+        } else if by_address
+            && self.resolve_argument_type(argument).is_some_and(|ty| {
+                !is_address_type(&ty)
+                    && !matches!(
+                        ty.kind.as_ref(),
+                        ast::TypeKind::Primitive(ast::PrimitiveType::Str)
+                    )
+            })
+        {
+            self.argument_address(argument)?
+        } else {
+            self.emit_value_with_target(argument, parameter)?
+        };
+        if index < shape.declared {
+            if let Some(signature) = shape.signature {
+                // By-value argument of a Drop type: the callee's parameter
+                // destructor runs on exit, transferring ownership. Clear the
+                // caller's flag to avoid a double free; extern functions never
+                // drop params.
+                let borrowed = if auto_borrow {
+                    by_address
+                } else {
+                    semantic_reference
+                };
+                if signature.linkage.is_none()
+                    && !borrowed
+                    && self.argument_moves_to_callee(argument, signature.params.get(index))
+                {
+                    self.clear_drop_flag_of(argument)?;
+                }
+                value = self.convert_argument(
+                    value,
+                    argument,
+                    &signature.params[index],
+                    signature.linkage.as_ref(),
+                )?;
+            }
+        } else if shape.variadic {
+            value = self.apply_variadic_default_promotion(
+                value,
+                source_type.as_ref(),
+                &argument.span,
+                shape.signature.and_then(|sig| sig.linkage.as_ref()),
+            )?;
+        }
+        if shape.internal {
+            self.internal_argument(value)
+        } else {
+            Ok(Operand::Value(value))
+        }
+    }
+
+    /// The address of `argument`, spilled to a temporary if it has no place.
+    fn argument_address(
+        &mut self,
+        argument: &ast::Expression,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let Ok((ptr, _)) = self.resolve_lvalue_ptr(argument) {
+            return Ok(ptr.as_basic_value_enum());
+        }
+        let value = self.emit_expression_value(argument)?;
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("no active function for argument spill"))?;
+        let temp = self.create_entry_alloca(function, "arg.ref.tmp", value.get_type())?;
+        self.store_value(temp, value)?;
+        Ok(temp.as_basic_value_enum())
+    }
+
+    /// Emits the call of a resolved function with lowered `args`, by the
+    /// internal or the foreign convention.
+    fn build_resolved_call(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        shape: &CalleeShape<'_>,
+        args: Vec<Operand<'ctx>>,
+        name: &str,
+    ) -> CodegenResult<(CallSiteValue<'ctx>, Option<BasicValueEnum<'ctx>>)> {
+        match shape.signature {
+            Some(sig) if shape.internal => self.build_internal_call(
+                Callee::Direct(function),
+                &sig.params,
+                sig.return_type.as_ref(),
+                &args,
+                name,
+            ),
+            _ => {
+                let args = args
+                    .into_iter()
+                    .map(|arg| {
+                        self.operand_value(arg, "arg")
+                            .map(Into::into)
+                            .map_err(|e| CodegenError::new(e.to_string()))
+                    })
+                    .collect::<CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>>>()?;
+                self.build_foreign_call(function, shape.signature, args, name)
+            }
         }
     }
 
@@ -619,17 +613,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(false);
         }
         let named_key = Self::named_type_key(&named);
-        if !self.struct_fields.contains_key(base_name)
-            && !self.struct_fields.contains_key(&named_key)
-        {
+        let Some(fields) = self
+            .struct_fields
+            .get(&named_key)
+            .or_else(|| self.struct_fields.get(base_name))
+            .cloned()
+        else {
             return Ok(false);
-        }
-        let fields: Vec<(String, ast::Type)> = match self.struct_fields.get(&named_key) {
-            Some(f) => f.clone(),
-            None => match self.struct_fields.get(base_name) {
-                Some(f) => f.clone(),
-                None => return Ok(false),
-            },
         };
         for (_, fty) in fields {
             if self.param_type_drops_on_exit(&fty)? {
@@ -756,14 +746,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.create_entry_alloca(function_ctx, "variadic.pack", arr_llvm_ty.into())?;
             for (i, arg) in arguments.iter().enumerate() {
                 let mut arg_val = self.emit_value_with_target(arg, Some(elem_ast_ty))?;
-                if let Some(casted) =
-                    self.try_apply_user_cast(arg_val, arg, elem_ast_ty, &arg.span)?
-                {
-                    arg_val = casted;
-                } else {
-                    arg_val =
-                        self.cast_expr_to_ast_type(arg_val, Some(arg), elem_ast_ty, &arg.span)?;
-                }
+                arg_val = self.convert_argument(arg_val, arg, elem_ast_ty, None)?;
                 let idx_val = i64_ty.const_int(i as u64, false);
                 let elem_ptr = unsafe {
                     self.builder.build_gep(
@@ -1051,18 +1034,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 continue;
             };
             let signature = self.signature_for_name(name);
-            let declared = signature
-                .as_ref()
-                .map(|sig| sig.params.len())
-                .unwrap_or_else(|| function.get_type().get_param_types().len());
-            let variadic = signature
-                .as_ref()
-                .map(|sig| sig.is_variadic)
-                .unwrap_or_else(|| function.get_type().is_var_arg());
-            let slice_variadic = signature
-                .as_ref()
-                .map(|sig| sig.is_slice_variadic)
-                .unwrap_or(false);
+            let CalleeShape {
+                declared,
+                variadic,
+                slice_variadic,
+                ..
+            } = CalleeShape::new(signature.as_ref(), function);
             let arity_matches = if slice_variadic {
                 let fixed_needed = if receiver_is_type {
                     declared.saturating_sub(1)
@@ -1114,6 +1091,60 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let array_ty = self.lower_basic_type(ty)?;
         *value = self.load_value(array_ty, value.into_pointer_value(), "array.value")?;
         Ok(())
+    }
+
+    /// The receiver a `&self` method takes for the place holding it.
+    fn receiver_address(
+        &mut self,
+        place: super::reference::ResolvedPlace<'ctx>,
+        semantic_reference: bool,
+        receiver: &ast::Expression,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if semantic_reference {
+            let volatile = self.lvalue_is_volatile(receiver);
+            self.reference_to_place(place, receiver.span, volatile)
+        } else {
+            Ok(place.ptr.as_basic_value_enum())
+        }
+    }
+
+    /// Wraps a pointer-valued receiver as the reference the parameter expects.
+    fn receiver_reference(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        semantic_reference: bool,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if semantic_reference && value.is_pointer_value() {
+            let state = self.initialized_reference_state();
+            self.build_reference(value.into_pointer_value(), state)
+        } else {
+            Ok(value)
+        }
+    }
+
+    /// Follows one level of the receiver for a method that takes it by less
+    /// indirection, loading it when the parameter type is known.
+    fn deref_receiver_value(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        receiver_ty: Option<&ast::Type>,
+        expected: Option<BasicTypeEnum<'ctx>>,
+        span: Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let pointer = if receiver_ty.is_some_and(is_reference_type) {
+            self.reference_data(value, span)?
+        } else if let BasicValueEnum::PointerValue(pointer) = value {
+            pointer
+        } else {
+            return Err(CodegenError::with_span(
+                "pointer receiver did not lower to a pointer",
+                span,
+            ));
+        };
+        match expected {
+            Some(expected) => Ok(self.load_value(expected, pointer, "method.recv.load")?),
+            None => Ok(value),
+        }
     }
 
     pub(crate) fn emit_method_call_with_values(
@@ -1214,21 +1245,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .or(lazy_name)
             .unwrap_or_else(|| method.name.clone());
         let signature = self.signature_for_name(&call_name);
-        let declared_param_count = signature
-            .as_ref()
-            .map(|sig| sig.params.len())
-            .unwrap_or_else(|| function.get_type().get_param_types().len());
-        let is_variadic = signature
-            .as_ref()
-            .map(|sig| sig.is_variadic)
-            .unwrap_or_else(|| function.get_type().is_var_arg());
-        let is_slice_variadic = signature
-            .as_ref()
-            .map(|sig| sig.is_slice_variadic)
-            .unwrap_or(false);
+        let shape = CalleeShape::new(signature.as_ref(), function);
 
         let inferred_param_count = function.get_type().get_param_types().len();
-        let inject_receiver = if is_slice_variadic {
+        let inject_receiver = if shape.slice_variadic {
             !self.receiver_names_type(receiver)
         } else {
             signature
@@ -1237,9 +1257,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or(inferred_param_count == arguments.len() + 1)
         };
 
-        let internal = signature
-            .as_ref()
-            .is_some_and(|sig| Self::internal_abi(sig.linkage.as_ref()));
         let mut args = Vec::with_capacity(arguments.len() + usize::from(inject_receiver));
         // The drop flag of a spilled receiver temporary, cleared by an explicit `drop()`.
         let mut receiver_temporary_flag = None;
@@ -1308,41 +1325,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
-                    if semantic_reference {
-                        let volatile = self.lvalue_is_volatile(receiver);
-                        self.reference_to_place(place, receiver.span, volatile)?
-                    } else {
-                        place.ptr.as_basic_value_enum()
-                    }
+                    self.receiver_address(place, semantic_reference, receiver)?
                 } else if deref_receiver {
-                    let receiver_ptr = if receiver_ty
-                        .as_ref()
-                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)))
-                    {
-                        self.reference_data(value, receiver.span)?
-                    } else if let BasicValueEnum::PointerValue(pointer) = value {
-                        pointer
-                    } else {
-                        return Err(CodegenError::with_span(
-                            "pointer receiver did not lower to a pointer",
-                            receiver.span,
-                        ));
-                    };
-                    if let Some(expected_receiver_ty) = expected_receiver_llvm_ty {
-                        self.load_value(expected_receiver_ty, receiver_ptr, "method.recv.load")
-                            .map(|value| value.as_basic_value_enum())?
-                    } else {
-                        value
-                    }
+                    self.deref_receiver_value(
+                        value,
+                        receiver_ty.as_ref(),
+                        expected_receiver_llvm_ty,
+                        receiver.span,
+                    )?
                 } else if expects_ref {
-                    if semantic_reference && value.is_pointer_value() {
-                        self.build_reference(
-                            value.into_pointer_value(),
-                            self.initialized_reference_state(),
-                        )?
-                    } else {
-                        value
-                    }
+                    self.receiver_reference(value, semantic_reference)?
                 } else {
                     if signature.as_ref().is_some_and(|sig| sig.linkage.is_none())
                         && receiver_ty
@@ -1354,34 +1346,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     value
                 }
             } else if deref_receiver {
-                let receiver_value = self.emit_expression_value(receiver)?;
-                let receiver_ptr = if receiver_ty
-                    .as_ref()
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)))
-                {
-                    self.reference_data(receiver_value, receiver.span)?
-                } else if let BasicValueEnum::PointerValue(pointer) = receiver_value {
-                    pointer
-                } else {
-                    return Err(CodegenError::with_span(
-                        "pointer receiver did not lower to a pointer",
-                        receiver.span,
-                    ));
-                };
-                if let Some(expected_receiver_ty) = expected_receiver_llvm_ty {
-                    self.load_value(expected_receiver_ty, receiver_ptr, "method.recv.load")
-                        .map(|value| value.as_basic_value_enum())?
-                } else {
-                    receiver_value
-                }
+                let value = self.emit_expression_value(receiver)?;
+                self.deref_receiver_value(
+                    value,
+                    receiver_ty.as_ref(),
+                    expected_receiver_llvm_ty,
+                    receiver.span,
+                )?
             } else if borrow_receiver {
                 if let Ok(place) = self.resolve_lvalue_place(receiver) {
-                    if semantic_reference {
-                        let volatile = self.lvalue_is_volatile(receiver);
-                        self.reference_to_place(place, receiver.span, volatile)?
-                    } else {
-                        place.ptr.as_basic_value_enum()
-                    }
+                    self.receiver_address(place, semantic_reference, receiver)?
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
                     let function_ctx = self
@@ -1453,14 +1427,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             } else if expects_ref {
                 let value = self.emit_expression_value(receiver)?;
-                if semantic_reference && value.is_pointer_value() {
-                    self.build_reference(
-                        value.into_pointer_value(),
-                        self.initialized_reference_state(),
-                    )?
-                } else {
-                    value
-                }
+                self.receiver_reference(value, semantic_reference)?
             } else {
                 // An array receiver passes by value, not as a decayed pointer.
                 let value = if receiver_ty
@@ -1503,270 +1470,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 value
             };
 
-            let receiver_arg = if let Some(signature) = &signature {
-                if let Some(first_param) = signature.params.first() {
-                    // Prefer a user-defined cast method for the receiver.
-                    let cast_arg = if let Some(casted) = self.try_apply_user_cast(
-                        receiver_arg,
-                        receiver,
-                        first_param,
-                        &receiver.span,
-                    )? {
-                        casted
-                    } else {
-                        self.cast_expr_to_ast_type(
-                            receiver_arg,
-                            Some(receiver),
-                            first_param,
-                            &receiver.span,
-                        )?
-                    };
-                    // Apply ABI coercion for extern methods
-                    if let Some(linkage) = &signature.linkage {
-                        self.coerce_value_to_abi(cast_arg, first_param, linkage, AbiSlot::Argument)?
-                    } else {
-                        cast_arg
-                    }
-                } else {
-                    receiver_arg
+            let first = signature
+                .as_ref()
+                .and_then(|sig| Some((sig.params.first()?, sig.linkage.as_ref())));
+            let receiver_arg = match first {
+                Some((parameter, linkage)) => {
+                    self.convert_argument(receiver_arg, receiver, parameter, linkage)?
                 }
-            } else {
-                receiver_arg
+                None => receiver_arg,
             };
-            args.push(if internal {
+            args.push(if shape.internal {
                 self.internal_argument(receiver_arg)?
             } else {
                 Operand::Value(receiver_arg)
             });
         }
 
-        if is_slice_variadic {
-            let fixed_count = declared_param_count.saturating_sub(usize::from(inject_receiver) + 1);
-            for (index, argument) in arguments.iter().take(fixed_count).enumerate() {
-                let param_index = index + usize::from(inject_receiver);
-                let expects_ref = signature
-                    .as_ref()
-                    .and_then(|sig| sig.params.get(param_index))
-                    .map(|p| {
-                        matches!(
-                            p.kind.as_ref(),
-                            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                        )
-                    })
-                    .unwrap_or(false);
-                let semantic_reference = signature
-                    .as_ref()
-                    .and_then(|sig| sig.params.get(param_index))
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
-                let mut value = if semantic_reference {
-                    self.emit_reference_argument(argument)?
-                } else if expects_ref
-                    && self
-                        .resolve_argument_type(argument)
-                        .map(|t| {
-                            !matches!(
-                                t.kind.as_ref(),
-                                ast::TypeKind::Pointer(_)
-                                    | ast::TypeKind::Reference(_)
-                                    | ast::TypeKind::Primitive(ast::PrimitiveType::Str)
-                            )
-                        })
-                        .unwrap_or(false)
-                {
-                    if let Ok((ptr, _)) = self.resolve_lvalue_ptr(argument) {
-                        ptr.as_basic_value_enum()
-                    } else {
-                        let val = self.emit_expression_value(argument)?;
-                        let function_ctx = self.current_fn.ok_or_else(|| {
-                            CodegenError::new("no active function for argument spill")
-                        })?;
-                        let temp =
-                            self.create_entry_alloca(function_ctx, "arg.ref.tmp", val.get_type())?;
-                        self.store_value(temp, val)?;
-                        temp.as_basic_value_enum()
-                    }
-                } else {
-                    let param_ty = signature
-                        .as_ref()
-                        .and_then(|sig| sig.params.get(param_index));
-                    self.emit_value_with_target(argument, param_ty)?
-                };
-                if let Some(signature) = &signature {
-                    if signature.linkage.is_none() {
-                        let arg_drops = !expects_ref
-                            && self.argument_moves_to_callee(
-                                argument,
-                                signature.params.get(param_index),
-                            );
-                        if arg_drops {
-                            self.clear_drop_flag_of(argument)?;
-                        }
-                    }
-                    if let Some(casted) = self.try_apply_user_cast(
-                        value,
-                        argument,
-                        &signature.params[param_index],
-                        &argument.span,
-                    )? {
-                        value = casted;
-                    } else {
-                        value = self.cast_expr_to_ast_type(
-                            value,
-                            Some(argument),
-                            &signature.params[param_index],
-                            &argument.span,
-                        )?;
-                    }
-                    if let Some(linkage) = &signature.linkage {
-                        value = self.coerce_value_to_abi(
-                            value,
-                            &signature.params[param_index],
-                            linkage,
-                            AbiSlot::Argument,
-                        )?;
-                    }
-                }
-                args.push(if internal {
-                    self.internal_argument(value)?
-                } else {
-                    Operand::Value(value)
-                });
-            }
-            let trailing_args = &arguments[fixed_count..];
-            let slice_param_index = fixed_count + usize::from(inject_receiver);
-            let slice_ty = &signature.as_ref().unwrap().params[slice_param_index];
-            let slice_val = self.emit_variadic_slice_pack(slice_ty, trailing_args, method.span)?;
-            args.push(Operand::Value(slice_val));
+        let offset = usize::from(inject_receiver);
+        let fixed_count = if shape.slice_variadic {
+            shape.declared.saturating_sub(offset + 1)
         } else {
-            for (index, argument) in arguments.iter().enumerate() {
-                let source_type = self.resolve_argument_type(argument);
-                let param_index = index + usize::from(inject_receiver);
-                let expects_ref = signature
-                    .as_ref()
-                    .and_then(|sig| sig.params.get(param_index))
-                    .map(|p| {
-                        matches!(
-                            p.kind.as_ref(),
-                            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                        )
-                    })
-                    .unwrap_or(false);
-                let semantic_reference = signature
-                    .as_ref()
-                    .and_then(|sig| sig.params.get(param_index))
-                    .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
-                let mut value = if semantic_reference {
-                    self.emit_reference_argument(argument)?
-                } else if expects_ref
-                    && self
-                        .resolve_argument_type(argument)
-                        .map(|t| {
-                            !matches!(
-                                t.kind.as_ref(),
-                                ast::TypeKind::Pointer(_)
-                                    | ast::TypeKind::Reference(_)
-                                    | ast::TypeKind::Primitive(ast::PrimitiveType::Str)
-                            )
-                        })
-                        .unwrap_or(false)
-                {
-                    if let Ok((ptr, _)) = self.resolve_lvalue_ptr(argument) {
-                        ptr.as_basic_value_enum()
-                    } else {
-                        let val = self.emit_expression_value(argument)?;
-                        let function_ctx = self.current_fn.ok_or_else(|| {
-                            CodegenError::new("no active function for argument spill")
-                        })?;
-                        let temp =
-                            self.create_entry_alloca(function_ctx, "arg.ref.tmp", val.get_type())?;
-                        self.store_value(temp, val)?;
-                        temp.as_basic_value_enum()
-                    }
-                } else {
-                    let param_ty = signature
-                        .as_ref()
-                        .and_then(|sig| sig.params.get(param_index));
-                    self.emit_value_with_target(argument, param_ty)?
-                };
-                if param_index < declared_param_count {
-                    if let Some(signature) = &signature {
-                        // By-value argument of a Drop type: the callee's
-                        // parameter destructor runs on exit, transferring
-                        // ownership. Clear the caller's flag to avoid a
-                        // double free; extern functions never drop params.
-                        if signature.linkage.is_none() {
-                            let arg_drops = !expects_ref
-                                && self.argument_moves_to_callee(
-                                    argument,
-                                    signature.params.get(param_index),
-                                );
-                            if arg_drops {
-                                self.clear_drop_flag_of(argument)?;
-                            }
-                        }
-                        // Prefer a user-defined cast method over builtin casts.
-                        if let Some(casted) = self.try_apply_user_cast(
-                            value,
-                            argument,
-                            &signature.params[param_index],
-                            &argument.span,
-                        )? {
-                            value = casted;
-                        } else {
-                            value = self.cast_expr_to_ast_type(
-                                value,
-                                Some(argument),
-                                &signature.params[param_index],
-                                &argument.span,
-                            )?;
-                        }
-                        // Apply ABI coercion for extern methods
-                        if let Some(linkage) = &signature.linkage {
-                            value = self.coerce_value_to_abi(
-                                value,
-                                &signature.params[param_index],
-                                linkage,
-                                AbiSlot::Argument,
-                            )?;
-                        }
-                    }
-                } else if is_variadic {
-                    value = self.apply_variadic_default_promotion(
-                        value,
-                        source_type.as_ref(),
-                        &argument.span,
-                        signature.as_ref().and_then(|sig| sig.linkage.as_ref()),
-                    )?;
-                }
-                args.push(if internal {
-                    self.internal_argument(value)?
-                } else {
-                    Operand::Value(value)
-                });
-            }
+            arguments.len()
+        };
+        for (index, argument) in arguments.iter().take(fixed_count).enumerate() {
+            args.push(self.lower_argument(argument, index + offset, &shape, true)?);
+        }
+        if let Some(signature) = signature.as_ref().filter(|_| shape.slice_variadic) {
+            let slice_val = self.emit_variadic_slice_pack(
+                &signature.params[fixed_count + offset],
+                &arguments[fixed_count..],
+                method.span,
+            )?;
+            args.push(Operand::Value(slice_val));
         }
 
         let name = format!("call.{call_name}");
-        let (_, value) = match &signature {
-            Some(sig) if internal => self.build_internal_call(
-                Callee::Direct(function),
-                &sig.params,
-                sig.return_type.as_ref(),
-                &args,
-                &name,
-            )?,
-            _ => {
-                let args = args
-                    .into_iter()
-                    .map(|arg| {
-                        self.operand_value(arg, "arg")
-                            .map(Into::into)
-                            .map_err(|e| CodegenError::new(e.to_string()))
-                    })
-                    .collect::<CodegenResult<Vec<BasicMetadataValueEnum<'ctx>>>>()?;
-                self.build_foreign_call(function, signature.as_ref(), args, &name)?
-            }
-        };
+        let (_, value) = self.build_resolved_call(function, &shape, args, &name)?;
         // If this is an explicit drop() call, clear the drop flag so
         // the implicit destructor at scope exit doesn't double-free.
         if method.name == "drop" {
@@ -1777,16 +1516,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
 
-        if let Some(value) = value {
-            Ok(Some(value))
-        } else if allow_void {
-            Ok(None)
-        } else {
-            Err(CodegenError::with_span(
-                "void method call cannot be used as a value",
-                *span,
-            ))
-        }
+        call_result(value, allow_void, "method", span)
     }
 
     pub(crate) fn apply_variadic_default_promotion(
@@ -1885,29 +1615,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(body) = name.strip_prefix("__atomic_") else {
             return Ok(None);
         };
-        let (op, width): (&str, u32) = match body {
-            "load_i8" => ("load", 8),
-            "load_i32" => ("load", 32),
-            "load_i64" => ("load", 64),
-            "store_i8" => ("store", 8),
-            "store_i32" => ("store", 32),
-            "store_i64" => ("store", 64),
-            "exchange_i8" => ("exchange", 8),
-            "exchange_i32" => ("exchange", 32),
-            "exchange_i64" => ("exchange", 64),
-            "fetch_add_i8" => ("fetch_add", 8),
-            "fetch_add_i32" => ("fetch_add", 32),
-            "fetch_add_i64" => ("fetch_add", 64),
-            "fetch_sub_i8" => ("fetch_sub", 8),
-            "fetch_sub_i32" => ("fetch_sub", 32),
-            "fetch_sub_i64" => ("fetch_sub", 64),
-            "cmpxchg_i8" => ("cmpxchg", 8),
-            "cmpxchg_i32" => ("cmpxchg", 32),
-            "cmpxchg_i64" => ("cmpxchg", 64),
-            "fence" => ("fence", 0),
-            _ => return Ok(None),
+        // The name is `<operation>_i<width>`, or `fence`.
+        let (op, width) = match body.rsplit_once("_i") {
+            Some((op, width)) => {
+                const SIZED: [&str; 6] = [
+                    "load",
+                    "store",
+                    "exchange",
+                    "fetch_add",
+                    "fetch_sub",
+                    "cmpxchg",
+                ];
+                match (SIZED.contains(&op), width) {
+                    (true, "8") => (op, 8),
+                    (true, "32") => (op, 32),
+                    (true, "64") => (op, 64),
+                    _ => return Ok(None),
+                }
+            }
+            None if body == "fence" => ("fence", 0),
+            None => return Ok(None),
         };
-
         let int_ty = match width {
             8 => Some(self.context.i8_type()),
             32 => Some(self.context.i32_type()),
