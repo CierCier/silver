@@ -60,6 +60,15 @@ impl Type {
         }
     }
 
+    /// The name of a type written as one identifier without arguments, as a
+    /// type parameter is.
+    pub fn bare_name(&self) -> Option<&str> {
+        match self {
+            Type::Named { path, generics } if generics.is_empty() && path.len() == 1 => Some(&path[0]),
+            _ => None,
+        }
+    }
+
     /// True when the type mentions 80-bit floats (`f80`/`c80`) anywhere,
     /// including nested positions (`Vec<f80>`, `f80*`, `f80` return types).
     /// Used by the WebAssembly target gate: wasm has no 80-bit float type.

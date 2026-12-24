@@ -71,11 +71,8 @@ fn merge_bound(out: &mut Vec<DeclaredBound>, bound: DeclaredBound) -> bool {
 /// True when `ty` is `Self` itself, through pointers and references.
 fn is_self_receiver(ty: &Type) -> bool {
     match ty {
-        Type::Named { path, generics } => {
-            generics.is_empty() && path.len() == 1 && path[0] == "Self"
-        }
         Type::Pointer { inner, .. } | Type::Reference { inner, .. } => is_self_receiver(inner),
-        _ => false,
+        _ => ty.bare_name() == Some("Self"),
     }
 }
 
@@ -233,24 +230,8 @@ impl TypeChecker {
                     entry.extend(param.bounds.iter().filter_map(declared_bound));
                 }
             }
-            let Some(clause) = &generics.where_clause else {
-                continue;
-            };
-            for predicate in &clause.predicates {
-                let ast::WherePredicate::Type {
-                    bounded_type,
-                    bounds,
-                } = predicate
-                else {
-                    continue;
-                };
-                if let Type::Named { path, generics } = Type::from_ast(bounded_type)
-                    && path.len() == 1
-                    && generics.is_empty()
-                {
-                    let entry = self.current_bounds.entry(path[0].clone()).or_default();
-                    entry.extend(bounds.iter().filter_map(declared_bound));
-                }
+            if let Some(clause) = &generics.where_clause {
+                self.add_body_bounds(&clause.predicates);
             }
         }
     }
@@ -266,11 +247,8 @@ impl TypeChecker {
             else {
                 continue;
             };
-            if let Type::Named { path, generics } = Type::from_ast(bounded_type)
-                && path.len() == 1
-                && generics.is_empty()
-            {
-                let entry = self.current_bounds.entry(path[0].clone()).or_default();
+            if let Some(name) = Type::from_ast(bounded_type).bare_name() {
+                let entry = self.current_bounds.entry(name.to_string()).or_default();
                 entry.extend(bounds.iter().filter_map(declared_bound));
             }
         }
@@ -279,13 +257,7 @@ impl TypeChecker {
     /// The function type a callable bound gives the type parameter `ty`
     /// (`F` in `F{Out(Item)}`), when it has one (#217).
     pub(super) fn callable_bound_of(&self, ty: &Type) -> Option<Type> {
-        let Type::Named { path, generics } = ty else {
-            return None;
-        };
-        if path.len() != 1 || !generics.is_empty() {
-            return None;
-        }
-        self.current_bounds.get(&path[0])?.iter().find_map(|bound| {
+        self.current_bounds.get(ty.bare_name()?)?.iter().find_map(|bound| {
             (bound.trait_name == crate::traits::BUILTIN_CALLABLE)
                 .then(|| bound.generics.first().cloned())
                 .flatten()
@@ -295,14 +267,11 @@ impl TypeChecker {
     /// The bounded parameter a method receiver names (`T`, `&T`, `T*`).
     pub(super) fn bounded_receiver_name(&self, ty: &Type) -> Option<String> {
         match ty {
-            Type::Named { path, generics } if path.len() == 1 && generics.is_empty() => {
-                let name = &path[0];
-                self.current_bounds.contains_key(name).then(|| name.clone())
-            }
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                self.bounded_receiver_name(inner)
-            }
-            _ => None,
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.bounded_receiver_name(inner),
+            _ => ty
+                .bare_name()
+                .filter(|name| self.current_bounds.contains_key(*name))
+                .map(str::to_string),
         }
     }
 

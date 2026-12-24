@@ -266,12 +266,7 @@ impl TypeChecker {
         }
         // Matching generic type params: the comparison is checked at
         // monomorphization time via the recorded implicit guard.
-        if left_ty == right_ty
-            && let Type::Named { path, generics } = &left_ty
-            && path.len() == 1
-            && generics.is_empty()
-            && !self.known_types.contains_key(&path[0])
-        {
+        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains_key(name)) {
             self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span);
             return BOOL;
         }
@@ -736,15 +731,8 @@ impl TypeChecker {
     /// parameter of the item being checked.
     pub(super) fn is_current_type_param(&self, ty: &Type) -> bool {
         match ty {
-            Type::Named { path, generics } => {
-                path.len() == 1
-                    && generics.is_empty()
-                    && self.current_type_params.contains(&path[0])
-            }
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                self.is_current_type_param(inner)
-            }
-            _ => false,
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.is_current_type_param(inner),
+            _ => ty.bare_name().is_some_and(|name| self.current_type_params.contains(name)),
         }
     }
 
@@ -753,16 +741,10 @@ impl TypeChecker {
     /// guards on generic functions.
     pub(super) fn is_bare_type_param(&self, ty: &Type) -> bool {
         match ty {
-            Type::Named { path, generics } => {
-                path.len() == 1
-                    && generics.is_empty()
-                    && (self.current_type_params.contains(&path[0])
-                        || !self.known_types.contains_key(&path[0]))
-            }
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                self.is_bare_type_param(inner)
-            }
-            _ => false,
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.is_bare_type_param(inner),
+            _ => ty.bare_name().is_some_and(|name| {
+                self.current_type_params.contains(name) || !self.known_types.contains_key(name)
+            }),
         }
     }
 

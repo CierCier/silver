@@ -3165,12 +3165,10 @@ impl TypeChecker {
             // A declared type parameter is never a concrete type, even when a
             // concrete type shares its name. It meets a bound only through
             // its own bounds: later instantiations do not count (#189).
-            let parameter = match &bounded {
-                Type::Named { path, generics } if path.len() == 1 && generics.is_empty() => {
-                    Some(path[0].clone()).filter(|name| self.current_bounds.contains_key(name))
-                }
-                _ => None,
-            };
+            let parameter = bounded
+                .bare_name()
+                .filter(|name| self.current_bounds.contains_key(*name))
+                .map(str::to_string);
             if parameter.is_none() && !self.is_concrete_type(&bounded) {
                 continue;
             }
@@ -3570,10 +3568,9 @@ impl TypeChecker {
                 // argument types instead).
                 if generics.len() != found_generics.len() {
                     return found_generics.is_empty()
-                        && generics.iter().all(|g| {
-                            matches!(g, Type::Named { path, generics }
-                                if path.len() == 1 && generics.is_empty() && type_params.contains(&path[0]))
-                        });
+                        && generics
+                            .iter()
+                            .all(|g| g.bare_name().is_some_and(|name| type_params.iter().any(|p| p == name)));
                 }
                 all(generics, found_generics, mapping)
             }
@@ -3639,11 +3636,7 @@ impl TypeChecker {
         }
         // `(T)0` in a generic body: each instance's concrete cast is checked
         // when it is monomorphized.
-        let is_type_param = |ty: &Type| {
-            matches!(ty, Type::Named { path, generics }
-                if generics.is_empty() && path.len() == 1
-                    && self.current_type_params.contains(&path[0]))
-        };
+        let is_type_param = |ty: &Type| ty.bare_name().is_some_and(|name| self.current_type_params.contains(name));
         if is_type_param(from) || is_type_param(to) {
             return true;
         }
@@ -4965,10 +4958,7 @@ impl TypeChecker {
     /// Replaces the bare type parameters of `ty` (`T` in `enum Box2<T>`) with
     /// their concrete arguments, so a payload of `Box2<i32>` binds as `i32`.
     fn substitute_type_params(&self, ty: &Type, mapping: &HashMap<String, Type>) -> Type {
-        ty.rewrite(&mut |ty| match ty {
-            Type::Named { path, generics } if path.len() == 1 && generics.is_empty() => mapping.get(&path[0]).cloned(),
-            _ => None,
-        })
+        ty.rewrite(&mut |ty| mapping.get(ty.bare_name()?).cloned())
     }
 
     fn is_void_like(ty: &Type) -> bool {
