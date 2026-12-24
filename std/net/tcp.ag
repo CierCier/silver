@@ -164,6 +164,21 @@ impl TcpStream {
         return r;
     }
 
+    /// What a read would find now, without blocking or consuming it: 1 for data,
+    /// 0 for the end of the stream or a failed connection, -1 for nothing yet.
+    i64 pending(*self) {
+        if (self.invalid()) { return 0; }
+        PollFd pfd;
+        pfd.fd = self.sock.fd;
+        pfd.events = (i16)POLLIN;
+        pfd.revents = (i16)0;
+        Result<i64, Error> polled = try_poll(&pfd, 1, 0);
+        if (polled.is_err() || polled.value() == 0) { return -1; }
+        u8 next = 0;
+        Result<i64, Error> r = try_recvfrom(self.sock.fd, (void*)&next, 1, MSG_PEEK, (void*)0, (u32*)0);
+        return r.is_err() ? 0 : r.value();
+    }
+
     /// Writes all `len` bytes, looping over short sends. Uses MSG_NOSIGNAL, so a
     /// closed peer gives EPIPE instead of SIGPIPE. Returns the bytes written; a
     /// partial count when an error follows some progress, or the error itself.
