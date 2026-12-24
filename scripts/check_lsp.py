@@ -15,6 +15,7 @@ import time
 import unittest
 
 
+REPO = Path(__file__).resolve().parent.parent
 SEMANTIC_TYPES = ["namespace", "type", "struct", "enum", "enumMember", "typeParameter", "parameter",
                   "variable", "property", "function", "method", "macro", "keyword", "comment", "string", "number", "operator"]
 SEMANTIC_MODIFIERS = ["declaration", "definition", "readonly"]
@@ -60,6 +61,11 @@ def editor_capabilities():
         "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
         "semanticTokens": semantic_capability(),
     }}
+
+
+def repo_env():
+    """The caller's environment with this checkout as the sysroot."""
+    return {**os.environ, "SILVER_SYSROOT": str(REPO)}
 
 
 def line_messages(items):
@@ -241,6 +247,9 @@ class Session:
         self.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
                                              "contentChanges": changes})
 
+    def completions(self, uri, text, offset):
+        return self.query("completion", uri, position=position(text, offset))["items"]
+
     def close_document(self, uri):
         self.send("textDocument/didClose", {"textDocument": {"uri": uri}})
 
@@ -308,6 +317,11 @@ class NativeLsp(unittest.TestCase):
 
     def open(self, text, name="main.ag", version=1):
         return self.open_in(self.session, text, name, version)
+
+    def assert_reports(self, text, expected):
+        """Opening `text` publishes exactly the `expected` (line, message) diagnostics."""
+        uri = self.open(text)
+        self.assertEqual(line_messages(self.session.published(uri, 1)["diagnostics"]), expected)
 
     def at(self, uri, text, word, start=0):
         return {"textDocument": {"uri": uri}, "position": location(text, word, start)["start"]}
@@ -748,11 +762,11 @@ class NativeLsp(unittest.TestCase):
         for use, definition in zip(uses, reversed(definitions)):
             self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
                              {"uri": uri, "range": {"start": position(text, definition), "end": position(text, definition + 5)}})
-        items = self.session.query("completion", uri, position=position(text, uses[0] + 5))["items"]
+        items = self.session.completions(uri, text, uses[0] + 5)
         self.assertEqual(sum(item["label"] == "value" for item in items), 1)
         incomplete = 'i32 main() { let f = (i32 argument) =>'
         uri = self.open(incomplete, "incomplete-lambda.ag")
-        items = self.session.query("completion", uri, position=position(incomplete, len(incomplete)))["items"]
+        items = self.session.completions(uri, incomplete, len(incomplete))
         self.assertIn("argument", {item["label"] for item in items})
 
     def test_local_inference_uses_the_lambda_scope_without_leaking_parameter_types(self):
@@ -765,16 +779,13 @@ class NativeLsp(unittest.TestCase):
         for at, expected in [(inner, "i32 copy"), (outer, "Point copy")]:
             hover = self.session.query("hover", uri, position=position(text, at))
             self.assertIn(expected, hover["contents"]["value"])
-        items = self.session.query("completion", uri, position=position(text, text.rindex("field;")))["items"]
+        items = self.session.completions(uri, text, text.rindex("field;"))
         self.assertEqual({item["label"] for item in items}, {"field"})
 
     def test_lambda_example_diagnostics_and_hints_use_lambda_semantics(self):
-        repo = Path(__file__).resolve().parent.parent
-        text = (repo / "examples" / "lambdas.ag").read_text()
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
+        text = (REPO / "examples" / "lambdas.ag").read_text()
         session = self.start({
-            "textDocument": {"diagnostic": {}}},env=env)
+            "textDocument": {"diagnostic": {}}}, env=repo_env())
         uri = self.uri("lambdas.ag")
         document = {"textDocument": {"uri": uri}}
         session.open(uri, text)
@@ -856,12 +867,9 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(warnings(), [])
 
     def test_json_macros_check_against_implicit_std_json_and_synthesized_impls(self):
-        repo = Path(__file__).resolve().parent.parent
-        example = (repo / "examples" / "struct_attributes.ag").read_text()
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
+        example = (REPO / "examples" / "struct_attributes.ag").read_text()
         session = self.start({
-            "textDocument": {"diagnostic": {}}},env=env)
+            "textDocument": {"diagnostic": {}}}, env=repo_env())
         broken = example.replace("i32 main() {\n", "i32 main() {\n    i32 wrong = \"text\";\n", 1)
         cases = [("attributes.ag", example, []),
                  ("primitive.ag", "i32 main() {\n    @println(\"{}\", @json(5));\n    return 0;\n}\n", []),
@@ -876,10 +884,7 @@ class NativeLsp(unittest.TestCase):
         text = ("struct Point { f64 x; f64 y; }\nimpl Point {\n"
                 " cast f64(Point self) {\n  return \"far\";\n }\n"
                 " cast i64(Point self) {\n  return (i64)self.x;\n }\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(3, "return type mismatch: expected f64, found str")])
+        self.assert_reports(text, [(3, "return type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
         # Methods on a type parameter come from its bounds (#179): `unused`
@@ -895,12 +900,9 @@ class NativeLsp(unittest.TestCase):
                 "i64 main() {\n Box b = { .v = 1 };\n Bag g = { .v = 2 };\n"
                 " i64 direct = call_get(&b) + call_get(&g);\n"
                 " return direct + outer(b) + outer(g) + shadowed(b);\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
-                          (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
-                          (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
+        self.assert_reports(text, [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
+            (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
+            (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
 
     def test_generic_method_calls_check_arity_and_concrete_parameters(self):
         text = ("struct Box { i64 v; }\nimpl Box {\n"
@@ -908,10 +910,8 @@ class NativeLsp(unittest.TestCase):
                 "i64 main() {\n Box b = { .v = 1 };\n"
                 " i64 fits = b.put(3, 2) + b.put(\"x\", 4);\n"
                 " return fits + b.put(3);\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(7, "no matching overload for 'put', given i32, expected one of: put(&Box, U, i64)")])
+        self.assert_reports(text,
+            [(7, "no matching overload for 'put', given i32, expected one of: put(&Box, U, i64)")])
 
     def test_global_and_designated_initializers_match_build(self):
         # Each initializer that `build` cannot emit fails `check` too. A
@@ -929,14 +929,11 @@ class NativeLsp(unittest.TestCase):
                 " i32 past[2] = { [1] = 7, 8 };\n"
                 " return first + sum + ordered.x + (i64)grid[2] + (i64)past[1];\n}\n"
                 "i64 dynamic() {\n i32 slots[4] = { [calls()] = 7 };\n return (i64)slots[1];\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(2, "global initializer must be a compile-time constant expression"),
-                          (4, "cannot mix positional/indexed items with named struct initializer"),
-                          (5, "type mismatch: expected i64, found str"),
-                          (10, "array initializer index 2 is out of bounds for 2 elements"),
-                          (14, "array initializer index must be a constant integer")])
+        self.assert_reports(text, [(2, "global initializer must be a compile-time constant expression"),
+            (4, "cannot mix positional/indexed items with named struct initializer"),
+            (5, "type mismatch: expected i64, found str"),
+            (10, "array initializer index 2 is out of bounds for 2 elements"),
+            (14, "array initializer index must be a constant integer")])
 
     def test_self_parameters_in_pointer_impls_take_the_pointer_type(self):
         text = ("struct Record { i64 v; }\nimpl Record* {\n"
@@ -954,11 +951,8 @@ class NativeLsp(unittest.TestCase):
         text = ("struct P { i64 x; str y; }\nimpl P {\n"
                 " Self make(i64 v) {\n  Self r = { .x = v, .y = 1 };\n  return r;\n }\n}\n"
                 "i64 main() {\n P ok = { 1, \"a\" };\n P bad = { 1, 2 };\n return ok.x + bad.x;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(3, "type mismatch: expected str, found i32"),
-                          (9, "type mismatch: expected str, found i32")])
+        self.assert_reports(text, [(3, "type mismatch: expected str, found i32"),
+            (9, "type mismatch: expected str, found i32")])
 
     def test_moves_and_initialization_are_checked_at_each_control_flow_boundary(self):
         # Each function from `branch` to `rvalue_field` misuses one boundary; `controls`
@@ -1011,28 +1005,25 @@ class NativeLsp(unittest.TestCase):
                 "}\n"
                 "i64 slot(Tok t) { return 0; }\n"
                 "i32 main() { return 0; }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(8, "use of possibly moved value 't'"),
-                          (9, "use of possibly moved value 't'"),
-                          (10, "use of moved value 't'"),
-                          (11, "use of moved value 't'"),
-                          (12, "use of possibly uninitialized value 't'"),
-                          (13, "use of moved value 'p.left'"),
-                          (14, "use of possibly moved value 't'"),
-                          (15, "use of moved value 'x'"),
-                          (18, "cannot move an element out of 'Bag' by indexing: the container still owns it; "
-                               "use take, pop, swap_remove, or a reference"),
-                          (19, "use of moved value 'p.left'"),
-                          (20, "use of moved value 'k'"),
-                          (21, "use of possibly moved value 't'"),
-                          (22, "use of possibly moved value 't'"),
-                          (25, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
-                               "use take, pop, swap_remove, or a reference"),
-                          (26, "use of moved value 't'"),
-                          (30, "cannot move 'leaf' out of 'Guard' because it implements Drop"),
-                          (30, "cannot move 'leaf' out of 'Guard' because it implements Drop")])
+        self.assert_reports(text, [(8, "use of possibly moved value 't'"),
+            (9, "use of possibly moved value 't'"),
+            (10, "use of moved value 't'"),
+            (11, "use of moved value 't'"),
+            (12, "use of possibly uninitialized value 't'"),
+            (13, "use of moved value 'p.left'"),
+            (14, "use of possibly moved value 't'"),
+            (15, "use of moved value 'x'"),
+            (18, "cannot move an element out of 'Bag' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (19, "use of moved value 'p.left'"),
+            (20, "use of moved value 'k'"),
+            (21, "use of possibly moved value 't'"),
+            (22, "use of possibly moved value 't'"),
+            (25, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (26, "use of moved value 't'"),
+            (30, "cannot move 'leaf' out of 'Guard' because it implements Drop"),
+            (30, "cannot move 'leaf' out of 'Guard' because it implements Drop")])
 
     def test_a_generic_body_is_move_checked_for_each_instantiation(self):
         # A value of type `T` or `GW<T>` is owned only once `T` is bound, so
@@ -1067,18 +1058,15 @@ class NativeLsp(unittest.TestCase):
                 "    Tok r = back(mk(13)); i64 k = back(14);\n"
                 "    return 0;\n"
                 "}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(10, "use of moved value 't'"),
-                          (6, "use of moved value 'a'"),
-                          (7, "use of moved value 'a'"),
-                          (8, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
-                              "use take, pop, swap_remove, or a reference"),
-                          (14, "use of moved value 'a'"),
-                          (15, "use of moved value 'a'"),
-                          (15, "use of moved value 'a'"),
-                          (12, "use of moved value 'a'")])
+        self.assert_reports(text, [(10, "use of moved value 't'"),
+            (6, "use of moved value 'a'"),
+            (7, "use of moved value 'a'"),
+            (8, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (14, "use of moved value 'a'"),
+            (15, "use of moved value 'a'"),
+            (15, "use of moved value 'a'"),
+            (12, "use of moved value 'a'")])
 
     def test_an_assignment_in_a_generic_instance_is_move_checked(self):
         # `b = a` compares `T` with the bound `Tok`, so the instance's
@@ -1089,10 +1077,7 @@ class NativeLsp(unittest.TestCase):
                 "Tok mk(i64 id) { Tok t; t.id = id; return move t; }\n"
                 "void bad<T>(T a) { T b; b = a; T c = a; }\n"
                 "i32 main() { bad(mk(1)); bad(2); return 0; }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(4, "use of moved value 'a'")])
+        self.assert_reports(text, [(4, "use of moved value 'a'")])
 
     def test_a_type_named_like_a_type_parameter_does_not_loop_the_instance_check(self):
         # Binding `T` to `GW<T>`, where the inner `T` is the struct, would
@@ -1179,11 +1164,8 @@ class NativeLsp(unittest.TestCase):
                 " return g([1, 2]);\n}\n"
                 "void print_it(str s) { }\ni64 add([i64, i64] p) { return p[0] + p[1]; }\n"
                 "i64 main() { return run(print_it, add); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(3, "function 'f' expected 1 arguments, got 0"),
-                          (4, "mismatched argument type for parameter 1: expected str, got bool")])
+        self.assert_reports(text, [(3, "function 'f' expected 1 arguments, got 0"),
+            (4, "mismatched argument type for parameter 1: expected str, got bool")])
 
     def test_an_unassigned_field_of_a_value_built_field_by_field_reads_as_zero(self):
         # Array elements are not zero-filled: a whole-array read needs each one,
@@ -1212,16 +1194,13 @@ class NativeLsp(unittest.TestCase):
                 "i64 deep() {\n Tower t;\n t.n = 1;\n Tower u = move t;\n return u.n;\n}\n"
                 "i64 main() { return built() + empty() + element() + whole() + full() + fields() + holder() + nested()\n"
                 "  + sibling() + inner() + deep(); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(12, "use of uninitialized value 'o'"),
-                          (17, "use of uninitialized value 'a[1]'"),
-                          (22, "use of 'a' before 'a[...]' is initialized"),
-                          (43, "use of 'h.items' before 'h.items[...]' is initialized"),
-                          (50, "use of 'h' before 'h.items[...]' is initialized"),
-                          (62, "use of uninitialized value 's.inner'"),
-                          (71, "use of 't' before 't.base' is initialized")])
+        self.assert_reports(text, [(12, "use of uninitialized value 'o'"),
+            (17, "use of uninitialized value 'a[1]'"),
+            (22, "use of 'a' before 'a[...]' is initialized"),
+            (43, "use of 'h.items' before 'h.items[...]' is initialized"),
+            (50, "use of 'h' before 'h.items[...]' is initialized"),
+            (62, "use of uninitialized value 's.inner'"),
+            (71, "use of 't' before 't.base' is initialized")])
 
     def test_a_computed_index_reads_a_field_no_element_moved(self):
         # A read through a computed index needs its field on every element,
@@ -1239,10 +1218,7 @@ class NativeLsp(unittest.TestCase):
                 " pairs[1].left = mk(3); pairs[1].right = mk(4);\n Text taken = move pairs[0].left;\n"
                 " return pairs[pick()].left.inspect();\n}\n"
                 "i64 main() { return sibling() + moved(); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(19, "use of partially moved value 'pairs': 'pairs[0].left' was moved")])
+        self.assert_reports(text, [(19, "use of partially moved value 'pairs': 'pairs[0].left' was moved")])
 
     def test_returned_pointee_places_and_unrelated_c_results_are_not_local_escapes(self):
         # A result of the parameter's pointee type (`i64*` from `i64**`) is a
@@ -1283,15 +1259,12 @@ class NativeLsp(unittest.TestCase):
                 "i64 aliased() {\n Bag<&Tok> refs;\n {\n Tok t;\n let r = &t;\n refs.put(r);\n }\n return refs.item.id;\n}\n"
                 "i64 local() {\n Tok t;\n Bag<&Tok> refs;\n refs.put(&t);\n let r = same(&t);\n return refs.item.id + r.id + same(5);\n}\n"
                 "bool inspected() {\n Bag<&Tok> refs;\n {\n Tok t;\n bool seen = refs.inspect(&t);\n }\n return true;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(8, "returned reference does not outlive the function (it borrows a local "
-                              "value; return a reference to a global or a reference parameter instead)"),
-                          (18, "returned reference does not outlive the function (it borrows a local "
-                               "value; return a reference to a global or a reference parameter instead)"),
-                          (26, "reference to a block-local value escapes its scope"),
-                          (35, "reference to a block-local value escapes its scope")])
+        self.assert_reports(text, [(8, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (18, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (26, "reference to a block-local value escapes its scope"),
+            (35, "reference to a block-local value escapes its scope")])
 
     def test_a_slice_keeps_its_vec_borrowed_while_it_is_used(self):
         # `[T] s = v[a:b]` views the container's buffer, which a push may move.
@@ -1302,10 +1275,7 @@ class NativeLsp(unittest.TestCase):
                 " v.push(2);\n return s[0];\n}\n"
                 "i64 done() {\n Buf v;\n v.len = 0;\n [i64] s = v[0:1];\n"
                 " i64 first = s[0];\n v.push(2);\n return first;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(9, "cannot borrow 'v' as mutable because it is already borrowed as shared")])
+        self.assert_reports(text, [(9, "cannot borrow 'v' as mutable because it is already borrowed as shared")])
 
     def test_explicit_generic_calls_raw_pointees_and_overwrites(self):
         # An explicit `same<&T>(...)` call keeps its argument's loan like an
@@ -1362,25 +1332,19 @@ class NativeLsp(unittest.TestCase):
                 " }\n"
                 " return 0;\n"
                 "}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual(line_messages(diagnostics),
-                         [(8, "returned reference does not outlive the function (it borrows a local "
-                              "value; return a reference to a global or a reference parameter instead)"),
-                          (13, "cannot assign to 'n' because it is borrowed"),
-                          (35, "reference to a block-local value escapes its scope")])
+        self.assert_reports(text, [(8, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (13, "cannot assign to 'n' because it is borrowed"),
+            (35, "reference to a block-local value escapes its scope")])
 
     def test_shared_values_and_lock_blocks_resolve_to_user_declarations(self):
-        repo = Path(__file__).resolve().parent.parent
         text = ("import std.sync;\n"
                 "void add(&shared i64 total, i64 amount) {\n"
                 " lock total { total += amount; }\n}\n"
                 "i64 main() {\n shared i64 count = 0;\n add(&count, 2);\n"
                 " i64 seen = 0;\n lock count { seen = count; }\n return seen;\n}\n")
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
         session = self.start({
-            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}},env=env)
+            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}, env=repo_env())
         legend = session.capabilities[
             "semanticTokensProvider"]["legend"]
         uri = self.uri("shared.ag")
@@ -2328,15 +2292,12 @@ class NativeLsp(unittest.TestCase):
     def test_import_path_completion_uses_module_paths_and_replaces_the_full_segment(self):
         (self.root / "nested").mkdir()
         (self.root / "nested" / "model.ag").write_text("i32 nested_value() { return 1; }\n")
-        repo = Path(__file__).resolve().parent.parent
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = self.start(env=env)
+        session = self.start(env=repo_env())
 
         text = "// 😀 header\r\nimport helSuffix;\r\n"
         uri = self.uri("paths.ag")
         session.open(uri, text)
-        items = session.query("completion", uri, position=position(text, text.index("helSuffix") + 3))["items"]
+        items = session.completions(uri, text, text.index("helSuffix") + 3)
         self.assertIn("helper", {item["label"] for item in items}, items)
         helper = next(item for item in items if item["label"] == "helper")
         self.assertEqual(helper["textEdit"], {"range": location(text, "helSuffix"), "newText": "helper"})
@@ -2346,7 +2307,7 @@ class NativeLsp(unittest.TestCase):
         nested = "import nested.mo;\n"
         nested_uri = self.uri("nested-path.ag")
         session.open(nested_uri, nested)
-        nested_items = session.query("completion", nested_uri, position=position(nested, len(nested) - 2))["items"]
+        nested_items = session.completions(nested_uri, nested, len(nested) - 2)
         self.assertIn("model", {item["label"] for item in nested_items}, nested_items)
         model = next(item for item in nested_items if item["label"] == "model")
         self.assertEqual(model["textEdit"]["newText"], "model")
@@ -2356,7 +2317,7 @@ class NativeLsp(unittest.TestCase):
         stdlib = "import std.opt;\n"
         stdlib_uri = self.uri("stdlib-path.ag")
         session.open(stdlib_uri, stdlib)
-        std_items = session.query("completion", stdlib_uri, position=position(stdlib, len(stdlib) - 2))["items"]
+        std_items = session.completions(stdlib_uri, stdlib, len(stdlib) - 2)
         self.assertIn("optional", {item["label"] for item in std_items}, std_items)
         optional = next(item for item in std_items if item["label"] == "optional")
         self.assertEqual(optional["textEdit"]["newText"], "optional")
@@ -2367,7 +2328,7 @@ class NativeLsp(unittest.TestCase):
             current = "import " + fragment
             current_uri = self.uri(f"unfinished-path-{index}.ag")
             session.open(current_uri, current)
-            choices = session.query("completion", current_uri, position=position(current, len(current)))["items"]
+            choices = session.completions(current_uri, current, len(current))
             expected = "helper" if index == 0 else "string"
             self.assertIn(expected, {item["label"] for item in choices}, choices)
             self.assertTrue(all(item["kind"] == 9 for item in choices))
@@ -2396,7 +2357,7 @@ class NativeLsp(unittest.TestCase):
             text = "import std.cus;"
             uri = (Path(outside) / "main.ag").as_uri()
             session.open(uri, text)
-            items = session.query("completion", uri, position=position(text, text.index(";")))["items"]
+            items = session.completions(uri, text, text.index(";"))
             item = next(item for item in items if item["label"] == "custom")
             self.assertEqual(apply_edits(text, [item["textEdit"]]), "import std.custom;")
 
@@ -2407,7 +2368,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "exports.ag").write_text(module)
         text = "import exports { answer as calculate, ex };\n"
         uri = self.open(text)
-        items = self.session.query("completion", uri, position=position(text, text.index("ex };") + 2))["items"]
+        items = self.session.completions(uri, text, text.index("ex };") + 2)
         self.assertIn("extra", {item["label"] for item in items}, items)
         candidate = next(item for item in items if item["label"] == "extra")
         self.assertEqual(candidate["textEdit"], {
@@ -2420,40 +2381,36 @@ class NativeLsp(unittest.TestCase):
 
         later = "import exports { ex, extra as taken };\n"
         later_uri = self.open(later, "later-selection.ag")
-        later_items = self.session.query("completion", later_uri, position=position(later, later.index("ex,") + 2))["items"]
+        later_items = self.session.completions(later_uri, later, later.index("ex,") + 2)
         self.assertNotIn("extra", {item["label"] for item in later_items})
 
         for index, occupied in enumerate(("answer as extra, ex", "ex, answer as extra")):
             alias_collision = "import exports { " + occupied + " };\n"
             collision_uri = self.open(alias_collision, f"selection-alias-collision-{index}.ag")
             offset = alias_collision.index("ex };") + 2 if index == 0 else alias_collision.index("ex,") + 2
-            collision_items = self.session.query("completion", collision_uri,
-                position=position(alias_collision, offset))["items"]
+            collision_items = self.session.completions(collision_uri, alias_collision, offset)
             self.assertNotIn("extra", {item["label"] for item in collision_items})
 
         alias_text = "import exports { answer as cal };\n"
         alias_uri = self.open(alias_text, "alias-import.ag")
-        aliases = self.session.query("completion", alias_uri, position=position(alias_text, len(alias_text) - 3))["items"]
+        aliases = self.session.completions(alias_uri, alias_text, len(alias_text) - 3)
         self.assertEqual(aliases, [])
 
         incomplete_as = "import exports { answer a };\n"
         incomplete_uri = self.open(incomplete_as, "incomplete-as.ag")
-        as_items = self.session.query("completion", incomplete_uri,
-            position=position(incomplete_as, incomplete_as.index("a };") + 1))["items"]
+        as_items = self.session.completions(incomplete_uri, incomplete_as, incomplete_as.index("a };") + 1)
         self.assertIn("as", {item["label"] for item in as_items}, as_items)
         as_item = next(item for item in as_items if item["label"] == "as")
         self.assertEqual(as_item["kind"], 14)
         self.assertEqual(as_item["insertTextFormat"], 1)
         no_alias = "import exports { answer as };\n"
         no_alias_uri = self.open(no_alias, "no-alias-completion.ag")
-        aliases = self.session.query("completion", no_alias_uri,
-            position=position(no_alias, no_alias.index("as };") + len("as ")))["items"]
+        aliases = self.session.completions(no_alias_uri, no_alias, no_alias.index("as };") + len("as "))
         self.assertEqual(aliases, [])
 
         selected_text = "import exports { answer };\ni32 main() { return ans; }\n"
         selected_uri = self.open(selected_text, "selected-import.ag")
-        selected = self.session.query("completion", selected_uri,
-            position=position(selected_text, selected_text.index("ans;") + 3))["items"]
+        selected = self.session.completions(selected_uri, selected_text, selected_text.index("ans;") + 3)
         self.assertIn("answer", {item["label"] for item in selected}, selected)
         answer = next(item for item in selected if item["label"] == "answer")
         self.assertFalse(answer.get("additionalTextEdits"))
@@ -2464,7 +2421,7 @@ class NativeLsp(unittest.TestCase):
         for version in range(1, 33):
             text = f"import repeat_exports {{ first as item_{version}, se }};\n"
             uri = self.open(text, "repeat-import.ag", version=version)
-            items = self.session.query("completion", uri, position=position(text, text.index("se };") + 2))["items"]
+            items = self.session.completions(uri, text, text.index("se };") + 2)
             self.assertEqual([item["label"] for item in items], ["second"])
             self.assertEqual(items[0]["textEdit"]["newText"], "second")
             self.assertEqual(self.session.result("textDocument/definition", self.at(uri, text, "first")),
@@ -2473,14 +2430,14 @@ class NativeLsp(unittest.TestCase):
     def test_keyword_and_type_completions_have_plain_text_kinds_and_respect_context(self):
         text = "i32 main() { return ca; }\n"
         uri = self.open(text)
-        items = self.session.query("completion", uri, position=position(text, text.index("ca;") + 2))["items"]
+        items = self.session.completions(uri, text, text.index("ca;") + 2)
         self.assertIn("cast", {item["label"] for item in items}, items)
         cast = next(item for item in items if item["label"] == "cast")
         self.assertEqual(cast["kind"], 14)
         self.assertEqual(cast["insertTextFormat"], 1)
         type_text = "i32 main() {  return 0; }\n"
         type_uri = self.open(type_text, "type-keywords.ag")
-        types = self.session.query("completion", type_uri, position=position(type_text, type_text.index("{ ") + 2))["items"]
+        types = self.session.completions(type_uri, type_text, type_text.index("{ ") + 2)
         by_label = {item["label"]: item for item in types}
         for name in ("c32", "c64", "c80", "Vec", "Optional"):
             self.assertIn(name, by_label)
@@ -2494,20 +2451,19 @@ class NativeLsp(unittest.TestCase):
             with self.subTest(source=source):
                 context_uri = self.open(source, f"keyword-context-{index}.ag")
                 offset = source.index("ca") + (1 if index == 0 else 2)
-                context = self.session.query("completion", context_uri, position=position(source, offset))["items"]
+                context = self.session.completions(context_uri, source, offset)
                 self.assertEqual(context, [])
 
         snippets = self.start({
             "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}},env=os.environ)
         snippet_uri = self.uri("snippet-keywords.ag")
         snippets.open(snippet_uri, text)
-        snippet_items = snippets.query("completion", snippet_uri, position=position(text, text.index("ca;") + 2))["items"]
+        snippet_items = snippets.completions(snippet_uri, text, text.index("ca;") + 2)
         self.assertIn("cast", {item["label"] for item in snippet_items}, snippet_items)
         self.assertEqual(next(item for item in snippet_items if item["label"] == "cast")["insertTextFormat"], 1)
         type_uri = self.uri("snippet-types.ag")
         snippets.open(type_uri, type_text)
-        snippet_types = snippets.query("completion", type_uri,
-            position=position(type_text, type_text.index("{ ") + 2))["items"]
+        snippet_types = snippets.completions(type_uri, type_text, type_text.index("{ ") + 2)
         for name in ("c32", "c64", "c80", "Vec", "Optional"):
             self.assertIn(name, {item["label"] for item in snippet_types}, snippet_types)
             self.assertEqual(next(item for item in snippet_types if item["label"] == name)["insertTextFormat"], 1)
@@ -2524,7 +2480,7 @@ class NativeLsp(unittest.TestCase):
         for index, (text, newline) in enumerate(variants):
             with self.subTest(index=index):
                 uri = self.open(text, f"auto-import-{index}.ag")
-                items = self.session.query("completion", uri, position=position(text, text.index("ans()") + 3))["items"]
+                items = self.session.completions(uri, text, text.index("ans()") + 3)
                 self.assertIn("answer", {item["label"] for item in items}, items)
                 answer = next(item for item in items if item["label"] == "answer" and item["data"].get("module") == "provider")
                 self.assertEqual(answer["kind"], 3)
@@ -2540,8 +2496,8 @@ class NativeLsp(unittest.TestCase):
                 self.assertEqual(self.session.published(uri, 3)["diagnostics"], [])
                 definition = self.session.result("textDocument/definition", self.at(uri, updated, "answer", updated.index("return")))
                 self.assertEqual(definition["uri"], self.uri("provider.ag"))
-                again = self.session.query("completion", uri,
-                    position=position(updated, updated.index("return answer") + len("return answer")))["items"]
+                again = self.session.completions(uri, updated,
+                    updated.index("return answer") + len("return answer"))
                 selected = next(item for item in again if item["label"] == "answer")
                 self.assertNotIn("additionalTextEdits", selected)
 
@@ -2599,7 +2555,7 @@ class NativeLsp(unittest.TestCase):
             for index in range(64):
                 (root / f"provider_{index}.ag").write_text(f"i32 exported_{index}() {{ return {index}; }}\n")
             # Indexing std takes long enough to complete while it runs.
-            env = {**self.clean_env(), "SILVER_SYSROOT": str(Path(__file__).resolve().parent.parent)}
+            env = {**self.clean_env(), "SILVER_SYSROOT": str(REPO)}
             session = self.start(root=root, env=env)
             text = "i32 main() { ret; }\n"
             uri = (root / "main.ag").as_uri()
@@ -2639,10 +2595,10 @@ class NativeLsp(unittest.TestCase):
                 context={"triggerKind": 2, "triggerCharacter": character})["items"], [])
         text = "import std.string;\n"
         uri = self.open(text, "replace-module-start.ag")
-        env_root = self.stdlib_root or Path(__file__).resolve().parent.parent / "std"
+        env_root = self.stdlib_root or REPO / "std"
         session = self.start(env=dict(os.environ, SILVER_SYSROOT=str(env_root.parent)))
         session.open(uri, text)
-        choices = session.query("completion", uri, position=position(text, text.index("string")))["items"]
+        choices = session.completions(uri, text, text.index("string"))
         item = next(item for item in choices if item["label"] == "slice")
         self.assertEqual(item["textEdit"]["range"], location(text, "string"))
         self.assertEqual(apply_edits(text, [item["textEdit"]]), "import std.slice;\n")
@@ -2655,7 +2611,7 @@ class NativeLsp(unittest.TestCase):
         text = ("struct Box { i32 answer; }\n"
                 "i32 main(Box box, i32 local) { return ans + local + box.answer; }\n")
         uri = self.open(text)
-        items = self.session.query("completion", uri, position=position(text, text.index("ans +") + 3))["items"]
+        items = self.session.completions(uri, text, text.index("ans +") + 3)
         answers = [item for item in items if item["label"] == "answer" and item["data"].get("module") in ("alpha", "beta")]
         self.assertEqual(len(answers), 2)
         details = [item.get("detail") or item.get("labelDetails", {}).get("detail") for item in answers]
@@ -2671,8 +2627,7 @@ class NativeLsp(unittest.TestCase):
         for index, detail in enumerate(details):
             selection_text = "i32 main() { return ans(); }\n"
             selection_uri = self.open(selection_text, f"provider-selection-{index}.ag")
-            choices = self.session.query("completion", selection_uri,
-                position=position(selection_text, selection_text.index("ans()") + 3))["items"]
+            choices = self.session.completions(selection_uri, selection_text, selection_text.index("ans()") + 3)
             selected = next(item for item in choices if item["label"] == "answer"
                             and (item.get("detail") or item.get("labelDetails", {}).get("detail")) == detail)
             imported_text = apply_edits(selection_text, [selected["textEdit"], *selected["additionalTextEdits"]])
@@ -2684,26 +2639,22 @@ class NativeLsp(unittest.TestCase):
                 selection_uri, imported_text, "answer", imported_text.index("return")))
             self.assertEqual(definition["uri"], self.uri(f"{expected_provider}.ag"))
 
-        member = self.session.query("completion", uri,
-            position=position(text, text.index("box.answer") + len("box.")))["items"]
+        member = self.session.completions(uri, text, text.index("box.answer") + len("box."))
         self.assertEqual({item["label"] for item in member}, {"answer"})
         self.assertFalse(any(item.get("additionalTextEdits") for item in member))
 
         collision_text = "i32 answer() { return 8; }\ni32 main() { return ans; }\n"
         collision_uri = self.open(collision_text, "auto-import-collision.ag")
-        collision = self.session.query("completion", collision_uri,
-            position=position(collision_text, collision_text.index("ans;") + 3))["items"]
+        collision = self.session.completions(collision_uri, collision_text, collision_text.index("ans;") + 3)
         self.assertFalse(any(item["label"] == "answer" and item.get("additionalTextEdits") for item in collision))
         local_collision = "i32 main() { i32 answer = 0; return ans; }\n"
         local_uri = self.open(local_collision, "auto-import-local-collision.ag")
-        local_items = self.session.query("completion", local_uri,
-            position=position(local_collision, local_collision.index("ans;") + 3))["items"]
+        local_items = self.session.completions(local_uri, local_collision, local_collision.index("ans;") + 3)
         self.assertFalse(any(item["label"] == "answer" and item.get("additionalTextEdits") for item in local_items))
 
         private_text = "i32 main() { return sec; }\n"
         private_uri = self.open(private_text, "auto-import-private.ag")
-        private = self.session.query("completion", private_uri,
-            position=position(private_text, private_text.index("sec;") + 3))["items"]
+        private = self.session.completions(private_uri, private_text, private_text.index("sec;") + 3)
         self.assertNotIn("secret", {item["label"] for item in private})
 
     def test_auto_import_completion_preserves_overloads_from_one_provider(self):
@@ -2712,7 +2663,7 @@ class NativeLsp(unittest.TestCase):
             "i32 lookup(str key, bool strict) { return 2; }\n")
         text = "import overloads;\ni32 main() { return loo; }\n"
         uri = self.open(text, "overload-completion.ag")
-        items = self.session.query("completion", uri, position=position(text, text.index("loo;") + 3))["items"]
+        items = self.session.completions(uri, text, text.index("loo;") + 3)
         lookups = [item for item in items if item["label"] == "lookup"]
         self.assertEqual(len(lookups), 2, items)
         self.assertEqual(len({item["data"].get("symbol") for item in lookups}), 2)
@@ -2725,7 +2676,7 @@ class NativeLsp(unittest.TestCase):
         self.session.open(overlay_uri, overlay)
         text = "i32 main() { return over; }\n"
         uri = self.open(text)
-        items = self.session.query("completion", uri, position=position(text, text.index("over;") + 4))["items"]
+        items = self.session.completions(uri, text, text.index("over;") + 4)
         self.assertIn("overlay_only", {item["label"] for item in items}, items)
         candidate = next(item for item in items if item["label"] == "overlay_only")
         updated = apply_edits(text, [candidate["textEdit"], *candidate["additionalTextEdits"]])
@@ -2734,8 +2685,7 @@ class NativeLsp(unittest.TestCase):
         closed_text = text.replace("over;", "disk;")
         self.session.change(uri, 2, closed_text)
         self.session.query("documentSymbol", uri)
-        restored = self.session.query("completion", uri,
-            position=position(closed_text, closed_text.index("disk;") + 4))["items"]
+        restored = self.session.completions(uri, closed_text, closed_text.index("disk;") + 4)
         self.assertIn("disk_only", {item["label"] for item in restored})
         self.assertNotIn("overlay_only", {item["label"] for item in restored})
 
@@ -2881,7 +2831,7 @@ class NativeLsp(unittest.TestCase):
         uri = self.uri("sysroot-import.ag")
         session.open(uri, text)
         session.result("workspace/symbol", {"query": "unique_std_value"})
-        items = session.query("completion", uri, position=position(text, text.index("uniq()") + 4))["items"]
+        items = session.completions(uri, text, text.index("uniq()") + 4)
         self.assertIn("unique_std_value", {item["label"] for item in items}, items)
         answer = next(item for item in items if item["label"] == "unique_std_value")
         self.assertEqual(answer["kind"], 3)
@@ -2919,8 +2869,7 @@ class NativeLsp(unittest.TestCase):
         session.query("documentSymbol", uri)
         self.assertEqual(session.request("completionItem/resolve", stale_source)["error"]["code"], -32801)
 
-        current = session.query("completion", uri,
-            position=position(changed, changed.index("answer()") + len("answer")))["items"]
+        current = session.completions(uri, changed, changed.index("answer()") + len("answer"))
         self.assertIn("answer", {item["label"] for item in current}, current)
         source_stale = next(item for item in current if item["label"] == "answer" and item["data"].get("module") == "deferred_provider")
 
@@ -2931,8 +2880,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(session.request("completionItem/resolve", source_stale)["error"]["code"], -32801)
 
     def test_auto_import_real_stdlib_string_allows_member_overloads(self):
-        repo = Path(__file__).resolve().parent.parent
-        stdlib = self.stdlib_root or repo / "std"
+        stdlib = self.stdlib_root or REPO / "std"
         env = dict(os.environ, SILVER_SYSROOT=str(stdlib.parent))
         session = self.start({"textDocument": {"publishDiagnostics": {"versionSupport": True}}}, env=env)
         session.result("workspace/symbol", {"query": "String"})
@@ -2965,13 +2913,12 @@ class NativeLsp(unittest.TestCase):
         session.result("workspace/symbol", {"query": "linked_answer"})
         path_uri = self.uri("linked-path.ag")
         session.open(path_uri, path_text)
-        modules = session.query("completion", path_uri, position=position(path_text, path_text.index(";")))["items"]
+        modules = session.completions(path_uri, path_text, path_text.index(";"))
         self.assertIn("provider_link", {item["label"] for item in modules})
         text = "i32 main() { return linked_a(); }\n"
         uri = self.uri("linked-use.ag")
         session.open(uri, text)
-        items = session.query("completion", uri,
-            position=position(text, text.index("linked_a()") + len("linked_a")))["items"]
+        items = session.completions(uri, text, text.index("linked_a()") + len("linked_a"))
         item = next(item for item in items if item["label"] == "linked_answer")
         updated = apply_edits(text, [item["textEdit"], *item["additionalTextEdits"]])
         self.assertTrue(updated.startswith("import provider_link;\n"))
@@ -2984,7 +2931,7 @@ class NativeLsp(unittest.TestCase):
                 'i32 unrelated() { return 3; }\ni32 main() {\n i32 get_data = 4;\n { i32 gone_data = 1; }\n return gdSuffix;\n}\n')
         uri = self.open(text)
         cursor = text.index("gdSuffix") + 2
-        items = self.session.query("completion", uri, position=position(text, cursor))["items"]
+        items = self.session.completions(uri, text, cursor)
         candidates = {item["label"]: item for item in items}
         self.assertIn("get_data", candidates)
         self.assertIn("GatherDetails", candidates)
@@ -3018,8 +2965,7 @@ class NativeLsp(unittest.TestCase):
                 'i32 main() { Point p; p.pl; return av; }\n')
         uri = self.uri("snippet.ag")
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": text}})
-        items = session.query("completion", uri,
-            position=position(text, text.index("return av") + len("return av")))["items"]
+        items = session.completions(uri, text, text.index("return av") + len("return av"))
         item = next(item for item in items if item["label"] == "add_values")
         self.assertNotIn("detail", item)
         self.assertNotIn("documentation", item)
@@ -3029,21 +2975,20 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("i32 left", resolved["detail"])
         self.assertEqual(resolved["documentation"], {"kind": "markdown", "value": "Add two values."})
         self.assertEqual({key: value for key, value in resolved.items() if key not in ("detail", "documentation")}, item)
-        method = session.query("completion", uri, position=position(text, text.index("p.pl") + 4))["items"]
+        method = session.completions(uri, text, text.index("p.pl") + 4)
         self.assertEqual(next(item for item in method if item["label"] == "plus")["textEdit"]["newText"], "plus(${1:amount})$0")
         called = text.replace("return av;", "return av(1, 2);")
         session.change(uri, 2, called)
         reply = session.request("completionItem/resolve", item)
         self.assertEqual(reply["error"]["code"], -32801)
-        items = session.query("completion", uri, position=position(called, called.index("av(1") + 2))["items"]
+        items = session.completions(uri, called, called.index("av(1") + 2)
         existing = next(item for item in items if item["label"] == "add_values")
         self.assertEqual(existing["textEdit"]["newText"], "add_values")
         self.assertEqual(existing["insertTextFormat"], 1)
         for version, call in enumerate(("av /* preserve comment */\n(1, 2)", "av<i32>(1, 2)"), start=3):
             continued = text.replace("return av;", f"return {call};")
             session.change(uri, version, continued)
-            items = session.query("completion", uri,
-                position=position(continued, continued.index("return av") + len("return av")))["items"]
+            items = session.completions(uri, continued, continued.index("return av") + len("return av"))
             self.assertEqual(next(item for item in items if item["label"] == "add_values")["textEdit"]["newText"], "add_values")
         self.assertEqual(session.request("completionItem/resolve", {"label": "bad", "data": {}})["error"]["code"], -32602)
 
@@ -3098,7 +3043,7 @@ class NativeLsp(unittest.TestCase):
             {"uri": self.uri(name), "type": 1} for name in sources]})
         text = "i32 main() { return wanted(); }\n"
         uri = self.open(text, "dependency-collision.ag")
-        items = self.session.query("completion", uri, position=position(text, text.index("wanted") + len("wanted")))["items"]
+        items = self.session.completions(uri, text, text.index("wanted") + len("wanted"))
         self.assertFalse(any(item["label"] == "wanted" for item in items))
         actions = self.session.query("codeAction", uri, range=location(text, "wanted"), context={"diagnostics": []})
         self.assertEqual(actions, [])
@@ -3116,7 +3061,7 @@ class NativeLsp(unittest.TestCase):
 
         text = "import callables.raw;\ni64 existing() { return sys_openat(1); }\ni32 main() { return wanted(); }\n"
         uri = self.open(text, "callable-overlap.ag")
-        items = self.session.query("completion", uri, position=position(text, text.index("wanted") + len("wanted")))["items"]
+        items = self.session.completions(uri, text, text.index("wanted") + len("wanted"))
         wanted = next(item for item in items if item["label"] == "wanted"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [wanted["textEdit"], *wanted.get("additionalTextEdits", [])])
@@ -3144,7 +3089,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(self.session.query("definition", uri,
             position=position(text, text.index("sys_openat(1)") + len("sys_openat")))["uri"],
             raw.as_uri())
-        items = self.session.query("completion", uri, position=position(text, text.index("want()") + len("want")))["items"]
+        items = self.session.completions(uri, text, text.index("want()") + len("want"))
         wanted = next(item for item in items if item["label"] == "wanted"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [wanted["textEdit"], *wanted.get("additionalTextEdits", [])])
@@ -3171,7 +3116,7 @@ class NativeLsp(unittest.TestCase):
 
         text = "i32 main() { String value; return 0; }\n"
         uri = self.open(text, "callable-overlap-string.ag")
-        items = self.session.query("completion", uri, position=position(text, text.index("String") + len("String")))["items"]
+        items = self.session.completions(uri, text, text.index("String") + len("String"))
         string = next(item for item in items if item["label"] == "String"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [string["textEdit"], *string.get("additionalTextEdits", [])])
@@ -5253,8 +5198,8 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("macro twice(i32 v)", self.session.result("textDocument/hover", macro_call)["contents"]["value"])
         self.assertEqual(self.session.result("textDocument/definition", macro_call)["range"],
                          location(shared, "twice", shared.index("macro twice")))
-        labels = [item["label"] for item in self.session.query("completion", shared_uri,
-            position=position(shared, shared.index("twice(3)") + 2))["items"]]
+        labels = [item["label"] for item in self.session.completions(shared_uri, shared,
+            shared.index("twice(3)") + 2)]
         self.assertEqual(labels.count("twice"), 1)
         # Signature help inside a macro call lists the macro's parameters.
         help_result = self.session.query("signatureHelp", shared_uri,
@@ -5270,8 +5215,7 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("Doubles a value.", typed_hover)
         self.assertEqual(self.session.result("textDocument/definition", typed_call)["range"],
                          location(typed, "double_it"))
-        typed_items = self.session.query("completion", typed_uri,
-            position=position(typed, typed.index("@double_it") + 2))["items"]
+        typed_items = self.session.completions(typed_uri, typed, typed.index("@double_it") + 2)
         self.assertIn("@double_it", [item["label"] for item in typed_items])
         self.assertNotIn("@i32", [item["label"] for item in typed_items])
         typed_help = self.session.query("signatureHelp", typed_uri,
@@ -5285,8 +5229,8 @@ class NativeLsp(unittest.TestCase):
             {"uri": self.uri("macro_provider.ag"), "type": 1}]})
         consumer = "i32 main() { return zz_; }\n"
         consumer_uri = self.open(consumer, "macro_consumer.ag")
-        offered = [item["label"] for item in self.session.query("completion", consumer_uri,
-            position=position(consumer, consumer.index("zz_") + 3))["items"]]
+        offered = [item["label"] for item in self.session.completions(consumer_uri, consumer,
+            consumer.index("zz_") + 3)]
         self.assertIn("zz_function_export", offered)
         self.assertNotIn("zz_macro_export", offered)
 
@@ -5529,9 +5473,8 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(len(session.result("workspace/symbol", {"query": "prompted_marker"})), 1)
 
     def test_static_sanitizer_diagnostics_and_quick_fixes(self):
-        repo = Path(__file__).resolve().parent.parent
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_SYSROOT"] = str(REPO)
         session = self.start({
             "textDocument": {
             "publishDiagnostics": {"relatedInformation": True},
@@ -5688,17 +5631,16 @@ class NativeLsp(unittest.TestCase):
         self.assertIsNone(decl_fix, f"must not wrap variable declaration in null guard, got: {decl_actions}")
 
     def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
-        repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:
-            candidate = repo / "target" / "debug" / "agc"
+            candidate = REPO / "target" / "debug" / "agc"
             if candidate.is_file():
                 agc_path = str(candidate)
         if not agc_path or not Path(agc_path).is_file():
             self.skipTest("no agc binary available for silver.runSanitizer test")
 
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_SYSROOT"] = str(REPO)
         env["SILVER_AGC"] = agc_path
         run_tmp = self.root / "sanitizer-tmp"
         run_tmp.mkdir()
@@ -5787,17 +5729,16 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
 
     def test_execute_command_run_sanitizer_withholds_locations_from_changed_files(self):
-        repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:
-            candidate = repo / "target" / "debug" / "agc"
+            candidate = REPO / "target" / "debug" / "agc"
             if candidate.is_file():
                 agc_path = str(candidate)
         if not agc_path or not Path(agc_path).is_file():
             self.skipTest("no agc binary available for silver.runSanitizer test")
 
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_SYSROOT"] = str(REPO)
         env["SILVER_AGC"] = agc_path
         session = self.start({
             "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
