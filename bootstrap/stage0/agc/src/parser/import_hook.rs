@@ -10,9 +10,28 @@ use crate::module_loader::{
     ModuleLoader, ResolvedSourceImportKind, import_path_to_string, validate_import_conflicts,
 };
 use crate::parser::ast;
+use crate::parser::visit::{Visit, walk_expression, walk_statement, walk_type};
 
 /// Cache keyed by file path: (mtime_nanos, fully-parsed program).
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
+
+/// The std module to import when the source names an enum or one of its constructors.
+const CONSTRUCTOR_MODULES: [(&str, &[&str], &[&str]); 3] = [
+    ("Optional", &["Some", "None", "Optional"], &["std", "optional"]),
+    ("Result", &["Ok", "Err", "Result"], &["std", "result"]),
+    ("Error", &["Err"], &["std", "error"]),
+];
+
+/// The std module each builtin macro expands into.
+const MACRO_MODULES: [(&[&str], &[&str]); 5] = [
+    (&["print", "println", "eprint", "eprintln", "fprint", "sprint", "format", "dbg"], &["std", "io"]),
+    (&["hash"], &["std", "hash"]),
+    // `__silver_assert_failed`.
+    (&["assert"], &["std", "mem", "memory"]),
+    // Also wanted by `#[serialize]` / `#[serialise]`.
+    (&["json", "from_json"], &["std", "json"]),
+    (&["vec"], &["std", "mem", "vec"]),
+];
 
 #[derive(Debug, Default)]
 pub struct ImportLoweringResult {
@@ -135,159 +154,59 @@ impl<'a> FileImportResolverHook<'a> {
         // it no executable would have an entry symbol. `seen_modules` dedupes
         // this against an explicit `import std.sys.entry;` or `import std.sys;`.
         if self.include_entry_import {
-            program.items.insert(
-                0,
-                ast::Item {
-                    kind: ast::ItemKind::Import(ast::ImportItem {
-                        path: vec![
-                            ast::Identifier {
-                                name: "std".to_string(),
-                                span: lexer::Span::default(),
-                            },
-                            ast::Identifier {
-                                name: "sys".to_string(),
-                                span: lexer::Span::default(),
-                            },
-                            ast::Identifier {
-                                name: "entry".to_string(),
-                                span: lexer::Span::default(),
-                            },
-                        ],
-                    selection: None,
-                    }),
-                    span: lexer::Span::default(),
-                    visibility: ast::Visibility::Private,
-                    attributes: Vec::new(),
-                },
-            );
+            program.items.insert(0, synthesized_import(&["std", "sys", "entry"]));
         }
 
-        let mut auto_modules: Vec<Vec<&str>> = Vec::new();
+        let mut auto_modules: Vec<&[&str]> = Vec::new();
 
         // Auto-import: bare enum constructors (`Some`/`None` for Optional,
         // `Ok`/`Err` for Result) resolve via typeck's expected-type inference
         // but need the enum types registered. Inject the matching std module
         // when the source uses those bare names without an explicit import.
-        if !defines_type(&program.items, "Optional")
-            && uses_type_or_constructor(&program.items, &["Some", "None", "Optional"])
-        {
-            auto_modules.push(vec!["std", "optional"]);
-        }
-        if !defines_type(&program.items, "Result")
-            && uses_type_or_constructor(&program.items, &["Ok", "Err", "Result"])
-        {
-            auto_modules.push(vec!["std", "result"]);
-        }
-        if !defines_type(&program.items, "Error")
-            && uses_type_or_constructor(&program.items, &["Err"])
-        {
-            auto_modules.push(vec!["std", "error"]);
+        for (enum_name, constructors, module) in CONSTRUCTOR_MODULES {
+            if !defines_type(&program.items, enum_name) && uses_type_or_constructor(&program.items, constructors) {
+                auto_modules.push(module);
+            }
         }
 
-        // Auto-import for builtin macros:
-        // @print / @println / @eprint / @eprintln / @fprint / @sprint / @format -> std.io
-        if uses_macro(
-            &program.items,
-            &[
-                "print", "println", "eprint", "eprintln", "fprint", "sprint", "format", "dbg",
-            ],
-        ) {
-            auto_modules.push(vec!["std", "io"]);
-        }
-
-        // @hash -> std.hash
-        if uses_macro(&program.items, &["hash"]) {
-            auto_modules.push(vec!["std", "hash"]);
-        }
-
-        // @assert -> std.mem.memory (provides __silver_assert_failed)
-        if uses_macro(&program.items, &["assert"]) {
-            auto_modules.push(vec!["std", "mem", "memory"]);
-        }
-
-        // @json / @from_json / #[serialize] / #[serialise] -> std.json
-        if uses_json_or_serialize(&program.items)
-            || uses_macro(&program.items, &["json", "from_json"])
-        {
-            auto_modules.push(vec!["std", "json"]);
-        }
-
-        // @vec -> std.mem.vec
-        if uses_macro(&program.items, &["vec"]) {
-            auto_modules.push(vec!["std", "mem", "vec"]);
+        // Auto-import for builtin macros.
+        for (macros, module) in MACRO_MODULES {
+            let serializes = module == ["std", "json"] && uses_json_or_serialize(&program.items);
+            if serializes || uses_macro(&program.items, macros) {
+                auto_modules.push(module);
+            }
         }
 
         for module_path in auto_modules {
             let module_key = module_path.join(".");
             if !self.seen_modules.contains(&module_key) {
-                program.items.insert(
-                    0,
-                    ast::Item {
-                        kind: ast::ItemKind::Import(ast::ImportItem {
-                            path: module_path
-                                .into_iter()
-                                .map(|seg| ast::Identifier {
-                                    name: seg.to_string(),
-                                    span: lexer::Span::default(),
-                                })
-                                .collect(),
-                            selection: None,
-                        }),
-                        span: lexer::Span::default(),
-                        visibility: ast::Visibility::Private,
-                        attributes: Vec::new(),
-                    },
-                );
+                program.items.insert(0, synthesized_import(module_path));
             }
         }
 
         self.lower_program_recursive(program, base_dir)?;
 
-        let mut post_auto_modules: Vec<Vec<&str>> = Vec::new();
-        let imports_use_optional = self.module_imports.iter().any(|(_, artifact)| {
-            artifact.exports.iter().any(|export| {
-                export.signature.contains("Optional")
-                    || export.fields.iter().any(|f| f.type_key.contains("Optional"))
-            })
-        });
-        if imports_use_optional
-            && !defines_type(&program.items, "Optional")
-            && !self.seen_modules.contains("std.optional")
-        {
-            post_auto_modules.push(vec!["std", "optional"]);
-        }
-        let imports_use_result = self.module_imports.iter().any(|(_, artifact)| {
-            artifact.exports.iter().any(|export| {
-                export.signature.contains("Result")
-                    || export.fields.iter().any(|f| f.type_key.contains("Result"))
-            })
-        });
-        if imports_use_result
-            && !defines_type(&program.items, "Result")
-            && !self.seen_modules.contains("std.result")
-        {
-            post_auto_modules.push(vec!["std", "result"]);
+        let mut post_auto_modules: Vec<&[&str]> = Vec::new();
+        for (enum_name, _, module) in &CONSTRUCTOR_MODULES[..2] {
+            let imports_use_it = self.module_imports.iter().any(|(_, artifact)| {
+                artifact.exports.iter().any(|export| {
+                    export.signature.contains(enum_name)
+                        || export.fields.iter().any(|f| f.type_key.contains(enum_name))
+                })
+            });
+            if imports_use_it
+                && !defines_type(&program.items, enum_name)
+                && !self.seen_modules.contains(&module.join("."))
+            {
+                post_auto_modules.push(module);
+            }
         }
 
         for module_path in post_auto_modules {
             let module_key = module_path.join(".");
             if !self.seen_modules.contains(&module_key) {
                 let mut extra_prog = ast::Program {
-                    items: vec![ast::Item {
-                        kind: ast::ItemKind::Import(ast::ImportItem {
-                            path: module_path
-                                .into_iter()
-                                .map(|seg| ast::Identifier {
-                                    name: seg.to_string(),
-                                    span: lexer::Span::default(),
-                                })
-                                .collect(),
-                            selection: None,
-                        }),
-                        span: lexer::Span::default(),
-                        visibility: ast::Visibility::Private,
-                        attributes: Vec::new(),
-                    }],
+                    items: vec![synthesized_import(module_path)],
                     attributes: Vec::new(),
                     comments: Vec::new(),
                     span: lexer::Span::default(),
@@ -622,6 +541,17 @@ impl<'a> FileImportResolverHook<'a> {
     }
 }
 
+/// An import of `path` that the source does not spell.
+fn synthesized_import(path: &[&str]) -> ast::Item {
+    let segment = |name: &&str| ast::Identifier { name: name.to_string(), span: lexer::Span::default() };
+    ast::Item {
+        kind: ast::ItemKind::Import(ast::ImportItem { path: path.iter().map(segment).collect(), selection: None }),
+        span: lexer::Span::default(),
+        visibility: ast::Visibility::Private,
+        attributes: Vec::new(),
+    }
+}
+
 fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
     errors
         .into_iter()
@@ -795,31 +725,6 @@ fn import_label(path: &Path) -> String {
     parts.join(".")
 }
 
-fn scan_type_for_ident(ty: &ast::Type, name: &str, found: &mut bool) {
-    if *found {
-        return;
-    }
-    match ty.kind.as_ref() {
-        ast::TypeKind::Named(named) => {
-            if named.path.iter().any(|id| id.name == name) {
-                *found = true;
-                return;
-            }
-            if let Some(generics) = &named.generics {
-                for g in generics {
-                    scan_type_for_ident(g, name, found);
-                }
-            }
-        }
-        ast::TypeKind::Reference(r) => scan_type_for_ident(&r.inner, name, found),
-        ast::TypeKind::Pointer(p) => scan_type_for_ident(&p.inner, name, found),
-        ast::TypeKind::Slice(s) => scan_type_for_ident(&s.element_type, name, found),
-        ast::TypeKind::Array(a) => scan_type_for_ident(&a.element_type, name, found),
-        ast::TypeKind::Optional(inner) => scan_type_for_ident(inner, name, found),
-        _ => {}
-    }
-}
-
 fn defines_type(items: &[ast::Item], name: &str) -> bool {
     items.iter().any(|item| match &item.kind {
         ast::ItemKind::Struct(s) => s.name.name == name,
@@ -829,281 +734,114 @@ fn defines_type(items: &[ast::Item], name: &str) -> bool {
     })
 }
 
-/// True when any item in `items` uses a bare identifier or type named `ctor` in an
-/// expression or type position. Used to decide whether to auto-inject
+/// True when any item in `items` uses a bare identifier or type named in `names`
+/// in an expression or type position. Used to decide whether to auto-inject
 /// `std.optional` / `std.result` / `std.error`.
 fn uses_type_or_constructor(items: &[ast::Item], names: &[&str]) -> bool {
-    items.iter().any(|item| {
-        let mut found = false;
+    let mut scan = Scan::new(
+        |names, expression| match expression {
+            // Bare `None` / `Err`, and the callee of a bare `Some(...)` / `Ok(...)`.
+            ast::ExpressionKind::Identifier(ident) => names.contains(&ident.name.as_str()),
+            ast::ExpressionKind::MethodCall { method, .. } => {
+                names.contains(&"Optional") && matches!(method.name.as_str(), "is_some" | "is_none")
+            }
+            _ => false,
+        },
+        names,
+    );
+    for item in items {
         match &item.kind {
-            ast::ItemKind::Function(func) => {
-                for p in &func.parameters {
-                    for n in names {
-                        scan_type_for_ident(&p.param_type, n, &mut found);
-                    }
-                }
-                if let Some(ret) = &func.return_type {
-                    for n in names {
-                        scan_type_for_ident(ret, n, &mut found);
-                    }
-                }
-                for n in names {
-                    scan_block_for_bare_ctor(&func.body, n, &mut found);
-                }
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                for n in names {
-                    scan_type_for_ident(&impl_item.self_type, n, &mut found);
-                }
-                for member in &impl_item.items {
-                    if let ast::ImplItemKind::Function(func) = member {
-                        for p in &func.parameters {
-                            for n in names {
-                                scan_type_for_ident(&p.param_type, n, &mut found);
-                            }
-                        }
-                        if let Some(ret) = &func.return_type {
-                            for n in names {
-                                scan_type_for_ident(ret, n, &mut found);
-                            }
-                        }
-                        for n in names {
-                            scan_block_for_bare_ctor(&func.body, n, &mut found);
-                        }
-                    }
-                }
-            }
-            ast::ItemKind::Struct(s) => {
-                for field in &s.fields {
-                    for n in names {
-                        scan_type_for_ident(&field.field_type, n, &mut found);
-                    }
-                }
-            }
-            ast::ItemKind::GlobalVariable(g) => {
-                for n in names {
-                    scan_type_for_ident(&g.var_type, n, &mut found);
-                }
-            }
-            ast::ItemKind::Macro(def) => {
-                for n in names {
-                    scan_block_for_bare_ctor(&def.body, n, &mut found);
-                }
-            }
+            ast::ItemKind::Struct(s) => s.fields.iter().for_each(|field| scan.ty(&field.field_type)),
+            ast::ItemKind::GlobalVariable(global) => scan.ty(&global.var_type),
+            ast::ItemKind::Impl(implementation) => scan.ty(&implementation.self_type),
             _ => {}
         }
-        found
-    })
+        for (parameters, return_type, body) in functions(item) {
+            parameters.iter().for_each(|p| scan.ty(&p.param_type));
+            return_type.into_iter().for_each(|ty| scan.ty(ty));
+            scan.block(body);
+        }
+        if let ast::ItemKind::Macro(definition) = &item.kind {
+            scan.block(&definition.body);
+        }
+    }
+    scan.found
 }
 
-fn scan_block_for_bare_ctor(block: &ast::Block, ctor: &str, found: &mut bool) {
-    for stmt in &block.statements {
-        match &stmt.kind {
-            ast::StatementKind::Let(let_stmt) => {
-                if let Some(ann) = &let_stmt.type_annotation {
-                    scan_type_for_ident(ann, ctor, found);
-                }
-                if let Some(init) = &let_stmt.initializer {
-                    scan_expr_for_bare_ctor(init, ctor, found);
-                }
-            }
-            ast::StatementKind::Expression(expr)
-            | ast::StatementKind::Return(Some(expr))
-            | ast::StatementKind::Break(Some(expr)) => {
-                scan_expr_for_bare_ctor(expr, ctor, found);
-            }
-            ast::StatementKind::Block(block) => scan_block_for_bare_ctor(block, ctor, found),
-            ast::StatementKind::Defer(inner) => {
-                // Defer holds a statement; scan its expression/block shape.
-                match &inner.kind {
-                    ast::StatementKind::Expression(expr) => {
-                        scan_expr_for_bare_ctor(expr, ctor, found);
-                    }
-                    ast::StatementKind::Block(block) => {
-                        scan_block_for_bare_ctor(block, ctor, found);
-                    }
-                    _ => {}
-                }
-            }
-            _ => {}
-        }
-        if *found {
+/// The signatures and bodies of the free function or methods that `item` defines.
+fn functions(item: &ast::Item) -> impl Iterator<Item = (&[ast::Parameter], Option<&ast::Type>, &ast::Block)> {
+    let (free, members) = match &item.kind {
+        ast::ItemKind::Function(f) => (Some((&f.parameters[..], f.return_type.as_ref(), &f.body)), &[][..]),
+        ast::ItemKind::Impl(implementation) => (None, &implementation.items[..]),
+        _ => (None, &[][..]),
+    };
+    free.into_iter().chain(members.iter().filter_map(|member| match member {
+        ast::ImplItemKind::Function(f) => Some((&f.parameters[..], f.return_type.as_ref(), &f.body)),
+        _ => None,
+    }))
+}
+
+/// A search for an expression or type that pulls in a std module. It looks at
+/// the positions listed here only: not casts' targets, `for` initializers and
+/// increments, match guards, `asm` or enum variant payloads.
+struct Scan<'n> {
+    names: &'n [&'n str],
+    hit: fn(&[&str], &ast::ExpressionKind) -> bool,
+    found: bool,
+}
+
+impl<'n> Scan<'n> {
+    fn new(hit: fn(&[&str], &ast::ExpressionKind) -> bool, names: &'n [&'n str]) -> Self {
+        Self { names, hit, found: false }
+    }
+}
+
+impl<'a> Visit<'a> for Scan<'_> {
+    fn statement(&mut self, statement: &'a ast::Statement) {
+        if let ast::StatementKind::Defer(inner) = &statement.kind
+            && !matches!(inner.kind, ast::StatementKind::Expression(_) | ast::StatementKind::Block(_))
+        {
             return;
         }
+        walk_statement(self, statement);
     }
-}
 
-fn scan_expr_for_bare_ctor(expr: &ast::Expression, ctor: &str, found: &mut bool) {
-    if *found {
-        return;
+    fn expression(&mut self, expression: &'a ast::Expression) {
+        if self.found || (self.hit)(self.names, expression.kind.as_ref()) {
+            self.found = true;
+            return;
+        }
+        match expression.kind.as_ref() {
+            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
+            ast::ExpressionKind::Lambda { body, .. } => self.block(body),
+            ast::ExpressionKind::For { condition, body, .. } => {
+                self.expression(condition);
+                self.block(body);
+            }
+            ast::ExpressionKind::Match { expression, arms } => {
+                self.expression(expression);
+                arms.iter().for_each(|arm| self.expression(&arm.body));
+            }
+            ast::ExpressionKind::MacroCall { args, .. } => {
+                for argument in args {
+                    if let ast::MacroArg::Expression(value) = argument {
+                        self.expression(value);
+                    }
+                }
+            }
+            ast::ExpressionKind::Asm { .. } | ast::ExpressionKind::EnumVariant { .. } => {}
+            _ => walk_expression(self, expression),
+        }
     }
-    match expr.kind.as_ref() {
-        // Bare `Some(...)` / `Ok(...)` call: the callee is a bare identifier.
-        ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } => {
-            if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
-                && ident.name == ctor
-            {
-                *found = true;
-                return;
+
+    fn ty(&mut self, ty: &'a ast::Type) {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) if named.path.iter().any(|id| self.names.contains(&id.name.as_str())) => {
+                self.found = true;
             }
-            scan_expr_for_bare_ctor(function, ctor, found);
-            for arg in arguments {
-                scan_expr_for_bare_ctor(arg, ctor, found);
-            }
+            ast::TypeKind::Generic(_) | ast::TypeKind::Function(_) | ast::TypeKind::Tuple(_) => {}
+            _ => walk_type(self, ty),
         }
-        // Bare `None` / `Err` (payload-less): a bare identifier not followed by
-        // a dot (i.e. not a field/method access target).
-        ast::ExpressionKind::Identifier(ident) => {
-            if ident.name == ctor {
-                *found = true;
-            }
-        }
-        ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => scan_block_for_bare_ctor(block, ctor, found),
-        ast::ExpressionKind::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => {
-            scan_expr_for_bare_ctor(condition, ctor, found);
-            scan_expr_for_bare_ctor(then_expr, ctor, found);
-            scan_expr_for_bare_ctor(else_expr, ctor, found);
-        }
-        ast::ExpressionKind::UnwrapOr { value, fallback } => {
-            scan_expr_for_bare_ctor(value, ctor, found);
-            scan_expr_for_bare_ctor(fallback, ctor, found);
-        }
-        ast::ExpressionKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            scan_expr_for_bare_ctor(condition, ctor, found);
-            scan_block_for_bare_ctor(then_branch, ctor, found);
-            if let Some(else_block) = else_branch {
-                scan_block_for_bare_ctor(else_block, ctor, found);
-            }
-        }
-        ast::ExpressionKind::While { condition, body } => {
-            scan_expr_for_bare_ctor(condition, ctor, found);
-            scan_block_for_bare_ctor(body, ctor, found);
-        }
-        ast::ExpressionKind::For {
-            condition, body, ..
-        } => {
-            scan_expr_for_bare_ctor(condition, ctor, found);
-            scan_block_for_bare_ctor(body, ctor, found);
-        }
-        ast::ExpressionKind::Binary { left, right, .. } => {
-            scan_expr_for_bare_ctor(left, ctor, found);
-            scan_expr_for_bare_ctor(right, ctor, found);
-        }
-        ast::ExpressionKind::Unary { operand, .. }
-        | ast::ExpressionKind::Postfix { operand, .. }
-        | ast::ExpressionKind::Move(operand)
-        | ast::ExpressionKind::Comptime(operand) => {
-            scan_expr_for_bare_ctor(operand, ctor, found);
-        }
-        ast::ExpressionKind::Cast { expression, .. } => {
-            scan_expr_for_bare_ctor(expression, ctor, found);
-        }
-        ast::ExpressionKind::FieldAccess { object, .. } => {
-            // `Some.variant` / `Optional.Some` are typed accesses, not bare
-            // constructors; scan the object but treat the field as a member.
-            scan_expr_for_bare_ctor(object, ctor, found);
-        }
-        ast::ExpressionKind::Index { object, index, .. } => {
-            scan_expr_for_bare_ctor(object, ctor, found);
-            scan_expr_for_bare_ctor(index, ctor, found);
-        }
-        ast::ExpressionKind::Slice {
-            object,
-            start,
-            end,
-            step,
-            ..
-        } => {
-            scan_expr_for_bare_ctor(object, ctor, found);
-            if let Some(s) = start {
-                scan_expr_for_bare_ctor(s, ctor, found);
-            }
-            if let Some(e) = end {
-                scan_expr_for_bare_ctor(e, ctor, found);
-            }
-            if let Some(st) = step {
-                scan_expr_for_bare_ctor(st, ctor, found);
-            }
-        }
-        ast::ExpressionKind::MethodCall {
-            receiver,
-            arguments,
-            method,
-            ..
-        } => {
-            if ctor == "Optional" && matches!(method.name.as_str(), "is_some" | "is_none") {
-                *found = true;
-                return;
-            }
-            scan_expr_for_bare_ctor(receiver, ctor, found);
-            for arg in arguments {
-                scan_expr_for_bare_ctor(arg, ctor, found);
-            }
-        }
-        ast::ExpressionKind::StructLiteral { fields, .. } => {
-            for field in fields {
-                scan_expr_for_bare_ctor(&field.value, ctor, found);
-            }
-        }
-        ast::ExpressionKind::Array(elements) | ast::ExpressionKind::Tuple(elements) => {
-            for element in elements {
-                scan_expr_for_bare_ctor(element, ctor, found);
-            }
-        }
-        ast::ExpressionKind::Initializer { items, .. } => {
-            for item in items {
-                match item {
-                    ast::InitializerItem::Positional(expr)
-                    | ast::InitializerItem::Field { value: expr, .. } => {
-                        scan_expr_for_bare_ctor(expr, ctor, found);
-                    }
-                    ast::InitializerItem::Index { index, value, .. } => {
-                        scan_expr_for_bare_ctor(index, ctor, found);
-                        scan_expr_for_bare_ctor(value, ctor, found);
-                    }
-                }
-            }
-        }
-        ast::ExpressionKind::Match { expression, arms } => {
-            scan_expr_for_bare_ctor(expression, ctor, found);
-            for arm in arms {
-                scan_expr_for_bare_ctor(&arm.body, ctor, found);
-            }
-        }
-        ast::ExpressionKind::MacroCall { args, .. } => {
-            for arg in args {
-                if let ast::MacroArg::Expression(expr) = arg {
-                    scan_expr_for_bare_ctor(expr, ctor, found);
-                }
-            }
-        }
-        ast::ExpressionKind::ForIn { iterable, body, .. } => {
-            scan_expr_for_bare_ctor(iterable, ctor, found);
-            scan_block_for_bare_ctor(body, ctor, found);
-        }
-        ast::ExpressionKind::Reference {
-            expression: operand,
-            ..
-        }
-        | ast::ExpressionKind::Launch(operand)
-        | ast::ExpressionKind::Wait(operand) => {
-            scan_expr_for_bare_ctor(operand, ctor, found);
-        }
-        ast::ExpressionKind::Literal(_)
-        | ast::ExpressionKind::TypeName(_)
-        | ast::ExpressionKind::Asm { .. }
-        | ast::ExpressionKind::EnumVariant { .. } => {}
     }
 }
 
@@ -1116,207 +854,19 @@ fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
 }
 
 fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
-    items.iter().any(|item| {
-        let mut found = false;
-        match &item.kind {
-            ast::ItemKind::Function(func) => {
-                scan_block_for_macro(&func.body, macro_names, &mut found);
-            }
-            ast::ItemKind::Impl(impl_item) => {
-                for member in &impl_item.items {
-                    if let ast::ImplItemKind::Function(func) = member {
-                        scan_block_for_macro(&func.body, macro_names, &mut found);
-                    }
-                }
-            }
-            ast::ItemKind::Macro(def) => {
-                scan_block_for_macro(&def.body, macro_names, &mut found);
-            }
-            _ => {}
+    let mut scan = Scan::new(
+        |names, expression| {
+            matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
+        },
+        macro_names,
+    );
+    for item in items {
+        for (_, _, body) in functions(item) {
+            scan.block(body);
         }
-        found
-    })
-}
-
-fn scan_block_for_macro(block: &ast::Block, macro_names: &[&str], found: &mut bool) {
-    for stmt in &block.statements {
-        match &stmt.kind {
-            ast::StatementKind::Let(let_stmt) => {
-                if let Some(init) = &let_stmt.initializer {
-                    scan_expr_for_macro(init, macro_names, found);
-                }
-            }
-            ast::StatementKind::Expression(expr)
-            | ast::StatementKind::Return(Some(expr))
-            | ast::StatementKind::Break(Some(expr)) => {
-                scan_expr_for_macro(expr, macro_names, found);
-            }
-            ast::StatementKind::Block(block) => scan_block_for_macro(block, macro_names, found),
-            ast::StatementKind::Defer(inner) => match &inner.kind {
-                ast::StatementKind::Expression(expr) => {
-                    scan_expr_for_macro(expr, macro_names, found);
-                }
-                ast::StatementKind::Block(block) => {
-                    scan_block_for_macro(block, macro_names, found);
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-        if *found {
-            return;
+        if let ast::ItemKind::Macro(definition) = &item.kind {
+            scan.block(&definition.body);
         }
     }
-}
-
-fn scan_expr_for_macro(expr: &ast::Expression, macro_names: &[&str], found: &mut bool) {
-    if *found {
-        return;
-    }
-    match expr.kind.as_ref() {
-        ast::ExpressionKind::MacroCall { name, args } => {
-            if macro_names.contains(&name.name.as_str()) {
-                *found = true;
-                return;
-            }
-            for arg in args {
-                if let ast::MacroArg::Expression(arg_expr) = arg {
-                    scan_expr_for_macro(arg_expr, macro_names, found);
-                }
-            }
-        }
-        ast::ExpressionKind::Call {
-            function,
-            arguments,
-        } => {
-            scan_expr_for_macro(function, macro_names, found);
-            for arg in arguments {
-                scan_expr_for_macro(arg, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::MethodCall {
-            receiver,
-            arguments,
-            ..
-        } => {
-            scan_expr_for_macro(receiver, macro_names, found);
-            for arg in arguments {
-                scan_expr_for_macro(arg, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::Binary { left, right, .. } => {
-            scan_expr_for_macro(left, macro_names, found);
-            scan_expr_for_macro(right, macro_names, found);
-        }
-        ast::ExpressionKind::Unary { operand, .. }
-        | ast::ExpressionKind::Postfix { operand, .. }
-        | ast::ExpressionKind::Move(operand)
-        | ast::ExpressionKind::Comptime(operand)
-        | ast::ExpressionKind::Reference {
-            expression: operand,
-            ..
-        }
-        | ast::ExpressionKind::Launch(operand)
-        | ast::ExpressionKind::Wait(operand) => {
-            scan_expr_for_macro(operand, macro_names, found);
-        }
-        ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => scan_block_for_macro(block, macro_names, found),
-        ast::ExpressionKind::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => {
-            scan_expr_for_macro(condition, macro_names, found);
-            scan_expr_for_macro(then_expr, macro_names, found);
-            scan_expr_for_macro(else_expr, macro_names, found);
-        }
-        ast::ExpressionKind::UnwrapOr { value, fallback } => {
-            scan_expr_for_macro(value, macro_names, found);
-            scan_expr_for_macro(fallback, macro_names, found);
-        }
-        ast::ExpressionKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            scan_expr_for_macro(condition, macro_names, found);
-            scan_block_for_macro(then_branch, macro_names, found);
-            if let Some(else_block) = else_branch {
-                scan_block_for_macro(else_block, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::While { condition, body } => {
-            scan_expr_for_macro(condition, macro_names, found);
-            scan_block_for_macro(body, macro_names, found);
-        }
-        ast::ExpressionKind::For {
-            condition, body, ..
-        } => {
-            scan_expr_for_macro(condition, macro_names, found);
-            scan_block_for_macro(body, macro_names, found);
-        }
-        ast::ExpressionKind::ForIn { iterable, body, .. } => {
-            scan_expr_for_macro(iterable, macro_names, found);
-            scan_block_for_macro(body, macro_names, found);
-        }
-        ast::ExpressionKind::Index { object, index, .. } => {
-            scan_expr_for_macro(object, macro_names, found);
-            scan_expr_for_macro(index, macro_names, found);
-        }
-        ast::ExpressionKind::Slice {
-            object,
-            start,
-            end,
-            step,
-            ..
-        } => {
-            scan_expr_for_macro(object, macro_names, found);
-            if let Some(s) = start {
-                scan_expr_for_macro(s, macro_names, found);
-            }
-            if let Some(e) = end {
-                scan_expr_for_macro(e, macro_names, found);
-            }
-            if let Some(st) = step {
-                scan_expr_for_macro(st, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::Cast { expression, .. } => {
-            scan_expr_for_macro(expression, macro_names, found);
-        }
-        ast::ExpressionKind::FieldAccess { object, .. } => {
-            scan_expr_for_macro(object, macro_names, found);
-        }
-        ast::ExpressionKind::StructLiteral { fields, .. } => {
-            for field in fields {
-                scan_expr_for_macro(&field.value, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::Array(elements) | ast::ExpressionKind::Tuple(elements) => {
-            for element in elements {
-                scan_expr_for_macro(element, macro_names, found);
-            }
-        }
-        ast::ExpressionKind::Initializer { items, .. } => {
-            for item in items {
-                match item {
-                    ast::InitializerItem::Positional(expr)
-                    | ast::InitializerItem::Field { value: expr, .. } => {
-                        scan_expr_for_macro(expr, macro_names, found);
-                    }
-                    ast::InitializerItem::Index { index, value, .. } => {
-                        scan_expr_for_macro(index, macro_names, found);
-                        scan_expr_for_macro(value, macro_names, found);
-                    }
-                }
-            }
-        }
-        ast::ExpressionKind::Match { expression, arms } => {
-            scan_expr_for_macro(expression, macro_names, found);
-            for arm in arms {
-                scan_expr_for_macro(&arm.body, macro_names, found);
-            }
-        }
-        _ => {}
-    }
+    scan.found
 }
