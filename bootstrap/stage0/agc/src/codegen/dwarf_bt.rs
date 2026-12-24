@@ -73,27 +73,20 @@ impl<'a> Reader<'a> {
     fn new(data: &'a [u8]) -> Self {
         Self { data, pos: 0 }
     }
+    fn array<const N: usize>(&mut self) -> Option<[u8; N]> {
+        self.bytes(N)?.try_into().ok()
+    }
     fn u8(&mut self) -> Option<u8> {
-        let b = *self.data.get(self.pos)?;
-        self.pos += 1;
-        Some(b)
+        self.array().map(u8::from_le_bytes)
     }
     fn u16(&mut self) -> Option<u16> {
-        let b = self.data.get(self.pos..self.pos + 2)?;
-        self.pos += 2;
-        Some(u16::from_le_bytes([b[0], b[1]]))
+        self.array().map(u16::from_le_bytes)
     }
     fn u32(&mut self) -> Option<u32> {
-        let b = self.data.get(self.pos..self.pos + 4)?;
-        self.pos += 4;
-        Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.array().map(u32::from_le_bytes)
     }
     fn u64(&mut self) -> Option<u64> {
-        let b = self.data.get(self.pos..self.pos + 8)?;
-        self.pos += 8;
-        Some(u64::from_le_bytes([
-            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
-        ]))
+        self.array().map(u64::from_le_bytes)
     }
     fn uleb(&mut self) -> Option<u64> {
         let mut result: u64 = 0;
@@ -150,6 +143,13 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The NUL-terminated string at `offset` of a string table, empty if malformed.
+fn string_at(table: &[u8], offset: usize) -> String {
+    let mut r = Reader::new(table);
+    r.skip(offset);
+    r.cstr().unwrap_or_default()
+}
+
 // ---------------------------------------------------------------------------
 // ELF
 // ---------------------------------------------------------------------------
@@ -159,13 +159,8 @@ const SHT_RELA: u32 = 4;
 
 struct ElfSection {
     name: String,
-    name_off: u32,
     offset: usize,
     size: usize,
-    link: u32,
-    info: u32,
-    entsize: u64,
-    ty: u32,
 }
 
 struct ElfSym {
@@ -209,58 +204,64 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
     }
     let mut r = Reader::new(data);
     r.skip(16); // e_ident
-    let _ = r.u16()?; // e_type
+    r.skip(2); // e_type
     let e_machine = r.u16()?;
-    let _ = r.u32()?; // e_version
-    let _ = r.u64()?; // e_entry
-    let _ = r.u64()?; // e_phoff
+    r.skip(4 + 8 + 8); // e_version, e_entry, e_phoff
     let e_shoff = r.u64()? as usize;
-    let _ = r.u32()?; // e_flags
-    let _ = r.u16()?; // e_ehsize
-    let _ = r.u16()?; // e_phentsize
-    let _ = r.u16()?; // e_phnum
+    r.skip(4 + 2 + 2 + 2); // e_flags, e_ehsize, e_phentsize, e_phnum
     let e_shentsize = r.u16()? as usize;
     let e_shnum = r.u16()? as usize;
     let e_shstrndx = r.u16()? as usize;
     if e_shentsize < 64 {
         return None;
     }
-    let mut sections = Vec::new();
+    struct Header {
+        name_off: u32,
+        ty: u32,
+        offset: usize,
+        size: usize,
+        link: u32,
+        info: u32,
+        entsize: u64,
+    }
+    let mut headers = Vec::new();
     for i in 0..e_shnum {
         let mut sr = Reader::new(data.get(e_shoff + i * e_shentsize..)?);
-        let sh_name = sr.u32()?;
-        let sh_type = sr.u32()?;
-        let _ = sr.u64()?; // flags
-        let _ = sr.u64()?; // addr
-        let sh_offset = sr.u64()? as usize;
-        let sh_size = sr.u64()? as usize;
-        let sh_link = sr.u32()?;
-        let sh_info = sr.u32()?;
-        let _ = sr.u64()?; // addralign
-        let sh_entsize = sr.u64()?;
-        sections.push(ElfSection {
-            name: String::new(),
-            name_off: sh_name,
-            offset: sh_offset,
-            size: sh_size,
-            link: sh_link,
-            info: sh_info,
-            entsize: sh_entsize,
-            ty: sh_type,
+        let name_off = sr.u32()?;
+        let ty = sr.u32()?;
+        let _flags = sr.u64()?;
+        let _addr = sr.u64()?;
+        let offset = sr.u64()? as usize;
+        let size = sr.u64()? as usize;
+        let link = sr.u32()?;
+        let info = sr.u32()?;
+        let _addralign = sr.u64()?;
+        let entsize = sr.u64()?;
+        headers.push(Header {
+            name_off,
+            ty,
+            offset,
+            size,
+            link,
+            info,
+            entsize,
         });
     }
-    let shstr_off = sections.get(e_shstrndx)?.offset;
-    for sec in &mut sections {
-        let mut sr = Reader::new(data.get(shstr_off..)?);
-        sr.skip(sec.name_off as usize);
-        sec.name = sr.cstr().unwrap_or_default();
+    let shstr_off = headers.get(e_shstrndx)?.offset;
+    let mut sections = Vec::with_capacity(headers.len());
+    for header in &headers {
+        sections.push(ElfSection {
+            name: string_at(data.get(shstr_off..)?, header.name_off as usize),
+            offset: header.offset,
+            size: header.size,
+        });
     }
     let mut symbols = Vec::new();
-    for sec in &sections {
+    for sec in &headers {
         if sec.ty != SHT_SYMTAB {
             continue;
         }
-        let strtab = sections.get(sec.link as usize)?;
+        let strtab = headers.get(sec.link as usize)?;
         let entsize = if sec.entsize == 0 {
             24
         } else {
@@ -274,9 +275,7 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             let st_shndx = sr.u16()?;
             let st_value = sr.u64()?;
             let st_size = sr.u64()?;
-            let mut nsr = Reader::new(data.get(strtab.offset..)?);
-            nsr.skip(st_name);
-            let name = nsr.cstr().unwrap_or_default();
+            let name = string_at(data.get(strtab.offset..)?, st_name);
             symbols.push(ElfSym {
                 name,
                 value: st_value,
@@ -288,13 +287,13 @@ fn elf_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
         }
     }
     let mut relocations = HashMap::default();
-    for sec in &sections {
+    for sec in &headers {
         if sec.ty != SHT_RELA {
             continue;
         }
         // sh_info names the section the relocations apply to (sh_link is
         // the symbol table).
-        let Some(target) = sections.get(sec.info as usize) else {
+        let Some(target) = headers.get(sec.info as usize) else {
             continue;
         };
         for i in 0..sec.size / 24 {
@@ -370,10 +369,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
     let mut secs: Vec<Sec> = Vec::with_capacity(number_of_sections);
     for i in 0..number_of_sections {
         let mut sr = Reader::new(data.get(20 + i * 40..)?);
-        let mut name_bytes = [0u8; 8];
-        for b in name_bytes.iter_mut() {
-            *b = sr.u8()?;
-        }
+        let name_bytes: [u8; 8] = sr.array()?;
         let _virtual_size = sr.u32()?;
         let _virtual_address = sr.u32()?;
         let raw_size = sr.u32()? as usize;
@@ -414,8 +410,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
 
     for sec in &mut secs {
         if let Some(off) = sec.long_name_off {
-            let mut sr = Reader::new(strtab.get(off..)?);
-            sec.name = sr.cstr().unwrap_or_default();
+            sec.name = string_at(strtab.get(off..)?, 0);
         }
     }
 
@@ -426,16 +421,17 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
     while i < sym_count {
         let rec = data.get(sym_table_off + i * 18..sym_table_off + (i + 1) * 18)?;
         let mut sr = Reader::new(rec);
-        let mut name_bytes = [0u8; 8];
-        for b in name_bytes.iter_mut() {
-            *b = sr.u8()?;
-        }
+        let name_bytes: [u8; 8] = sr.array()?;
         let value = sr.u32()? as u64;
         let section_number = sr.u16()? as i16;
         let sym_type = sr.u16()?;
         let _storage_class = sr.u8()?;
         let aux_count = sr.u8()? as usize;
 
+        let short_name = || {
+            let end = name_bytes.iter().position(|&c| c == 0).unwrap_or(8);
+            String::from_utf8_lossy(&name_bytes[..end]).into_owned()
+        };
         let name = if name_bytes[0] == b'/' {
             let digits = &name_bytes[1..];
             let end = digits.iter().position(|&c| c == 0).unwrap_or(digits.len());
@@ -443,10 +439,7 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
                 .ok()
                 .and_then(|s| s.parse::<usize>().ok())
             {
-                Some(off) => {
-                    let mut nsr = Reader::new(strtab.get(off..)?);
-                    nsr.cstr().unwrap_or_default()
-                }
+                Some(off) => string_at(strtab.get(off..)?, 0),
                 None => String::new(),
             }
         } else if name_bytes[0..4] == [0, 0, 0, 0] {
@@ -455,13 +448,10 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             // functions) use it; decoding them as empty would merge distinct
             // backtrace entries under one name.
             let off =
-                u32::from_le_bytes([name_bytes[4], name_bytes[5], name_bytes[6], name_bytes[7]])
-                    as usize;
-            let mut nsr = Reader::new(strtab.get(off..)?);
-            nsr.cstr().unwrap_or_default()
+                u32::from_le_bytes([name_bytes[4], name_bytes[5], name_bytes[6], name_bytes[7]]);
+            string_at(strtab.get(off as usize..)?, 0)
         } else {
-            let end = name_bytes.iter().position(|&c| c == 0).unwrap_or(8);
-            String::from_utf8_lossy(&name_bytes[..end]).into_owned()
+            short_name()
         };
 
         // Function size comes from the function aux record's TotalSize field.
@@ -506,27 +496,22 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
                 per_section.entry(sym.section).or_default().push(idx);
             }
         }
-        let mut ordered: Vec<(usize, u64, u64)> = Vec::new(); // (sym idx, value, section end)
         for (sec_no, mut idxs) in per_section {
-            let Some(sec_idx) = (sec_no as usize).checked_sub(1) else {
-                continue;
-            };
-            let Some(sec) = secs.get(sec_idx) else {
+            let Some(sec) = (sec_no as usize)
+                .checked_sub(1)
+                .and_then(|index| secs.get(index))
+            else {
                 continue;
             };
             idxs.sort_by_key(|&i| symbols[i].value);
-            for w in 0..idxs.len() {
-                let next = if w + 1 < idxs.len() {
-                    symbols[idxs[w + 1]].value
-                } else {
-                    sec.raw_size as u64
+            for (w, &idx) in idxs.iter().enumerate() {
+                let end = match idxs.get(w + 1) {
+                    Some(&next) => symbols[next].value,
+                    None => sec.raw_size as u64,
                 };
-                ordered.push((idxs[w], symbols[idxs[w]].value, next));
-            }
-        }
-        for (idx, _val, end) in ordered {
-            if end > symbols[idx].value {
-                symbols[idx].size = end - symbols[idx].value;
+                if end > symbols[idx].value {
+                    symbols[idx].size = end - symbols[idx].value;
+                }
             }
         }
     }
@@ -561,13 +546,8 @@ fn coff_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
             .into_iter()
             .map(|s| ElfSection {
                 name: s.name,
-                name_off: 0,
                 offset: s.raw_ptr,
                 size: s.raw_size,
-                link: 0,
-                info: 0,
-                entsize: 0,
-                ty: 0,
             })
             .collect(),
         symbols,
@@ -580,13 +560,21 @@ fn object_parse(data: &[u8]) -> Option<ObjectFile<'_>> {
     elf_parse(data).or_else(|| coff_parse(data))
 }
 
-fn elf_section<'a>(elf: &ObjectFile<'a>, name: &str) -> Option<&'a [u8]> {
-    for sec in &elf.sections {
-        if sec.name == name {
-            return elf.data.get(sec.offset..sec.offset + sec.size);
-        }
+impl<'a> ObjectFile<'a> {
+    /// The named section's bytes and its file offset, the base of its
+    /// relocation keys.
+    fn section_data(&self, name: &str) -> Option<(&'a [u8], usize)> {
+        let sec = self.sections.iter().find(|sec| sec.name == name)?;
+        let data = self.data.get(sec.offset..sec.offset + sec.size)?;
+        Some((data, sec.offset))
     }
-    None
+
+    /// Defined function symbols that have code.
+    fn functions(&self) -> impl Iterator<Item = &ElfSym> {
+        self.symbols
+            .iter()
+            .filter(|s| s.is_func && s.defined && s.size > 0)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -602,11 +590,7 @@ pub fn parse_defined_function_symbols(obj: &[u8]) -> HashSet<String> {
     let Some(elf) = object_parse(obj) else {
         return HashSet::default();
     };
-    elf.symbols
-        .iter()
-        .filter(|s| s.is_func && s.defined && s.size > 0)
-        .map(|s| s.name.clone())
-        .collect()
+    elf.functions().map(|s| s.name.clone()).collect()
 }
 
 /// Parse all line tables; returns per-function line entries.
@@ -614,31 +598,21 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
     let Some(elf) = object_parse(obj) else {
         return Vec::new();
     };
-    let Some(line_data) = elf_section(&elf, ".debug_line") else {
+    // Relocation keys are file-absolute (target section offset + r_offset);
+    // the line table's own offset lets per-row lookups use section-relative
+    // positions.
+    let Some((line_data, line_sec_off)) = elf.section_data(".debug_line") else {
         return Vec::new();
     };
-    // Relocation keys are file-absolute (target section offset + r_offset);
-    // resolve the line table's own offset once so per-row lookups can use
-    // section-relative positions.
-    let line_sec_off = elf
-        .sections
-        .iter()
-        .find(|s| s.name == ".debug_line")
-        .map(|s| s.offset)
-        .unwrap_or(0);
     let funcs: Vec<(String, u64, u64)> = elf
-        .symbols
-        .iter()
-        .filter(|s| s.is_func && s.defined && s.size > 0)
+        .functions()
         .map(|s| (s.name.clone(), s.value, s.size))
         .collect();
     if funcs.is_empty() {
         return Vec::new();
     }
     let fp_above_sp: HashMap<String, i64> = if elf.machine == EM_AARCH64 {
-        elf.symbols
-            .iter()
-            .filter(|s| s.is_func && s.defined && s.size > 0)
+        elf.functions()
             .filter_map(|s| {
                 let section = elf.sections.get(usize::from(s.section as u16))?;
                 let start = section.offset.checked_add(usize::try_from(s.value).ok()?)?;
@@ -674,7 +648,7 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
         let mut hr = Reader::new(&table[r.pos..(r.pos + header_len).min(table.len())]);
 
         let min_inst_len = hr.u8().unwrap_or(1) as u64;
-        let max_ops = hr.u8().unwrap_or(1) as u64;
+        hr.u8(); // maximum_operations_per_instruction
         hr.u8(); // default_is_stmt
         let line_base = hr.u8().unwrap_or(0xfb) as i8 as i64;
         let line_range = hr.u8().unwrap_or(14) as u64;
@@ -686,17 +660,15 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
 
         // Directories. Peek the terminator instead of consuming the first
         // name byte.
-        let mut dirs: Vec<String> = Vec::new();
         while hr.data.get(hr.pos).is_some_and(|&c| c != 0) {
             if is_v5 {
                 hr.uleb(); // dir index
             }
-            let name = hr.cstr().unwrap_or_default();
+            hr.cstr();
             if is_v5 {
                 hr.uleb(); // mtime
                 hr.uleb(); // size
             }
-            dirs.push(name);
         }
         hr.pos += 1; // terminator
         // Files: name, dir index, mtime, size (v4 and v5 both carry the
@@ -710,7 +682,6 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
             files.push((name, dir_idx));
         }
         hr.pos += 1; // terminator
-        let _ = dirs;
 
         // Program state machine.
         let mut pr = Reader::new(prog);
@@ -806,7 +777,6 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
                 push_entry(&mut per_fn, &funcs, &files, file_idx, address, line);
             }
         }
-        let _ = max_ops;
         pos += 4 + unit_len as usize;
     }
 
@@ -965,21 +935,15 @@ pub fn parse_object_params(
     let Some(elf) = object_parse(obj) else {
         return Vec::new();
     };
-    let Some(info) = elf_section(&elf, ".debug_info") else {
+    let Some((info, info_sec_off)) = elf.section_data(".debug_info") else {
         return Vec::new();
     };
-    let Some(abbrev) = elf_section(&elf, ".debug_abbrev") else {
+    let Some((abbrev, _)) = elf.section_data(".debug_abbrev") else {
         return Vec::new();
     };
-    let Some(strs) = elf_section(&elf, ".debug_str") else {
+    let Some((strs, _)) = elf.section_data(".debug_str") else {
         return Vec::new();
     };
-    let info_sec_off = elf
-        .sections
-        .iter()
-        .find(|s| s.name == ".debug_info")
-        .map(|s| s.offset)
-        .unwrap_or(0);
     let mut result: Vec<(String, Vec<(String, BtParamLoc)>)> = Vec::new();
 
     let mut pos = 0usize;
@@ -1096,7 +1060,6 @@ pub fn parse_object_params(
                 _ => {}
             }
         }
-        let _ = version;
         pos = unit_end;
     }
     result
@@ -1139,25 +1102,14 @@ fn read_flag(r: &mut Reader, form: u64) -> Option<bool> {
 /// DW_AT_location: exprloc with DW_OP_fbreg N / DW_OP_breg31 N / DW_OP_regN /
 /// DW_OP_regx.
 fn read_location(r: &mut Reader, form: u64) -> Option<BtParamLoc> {
-    let bytes = match form {
-        DW_FORM_EXPRLOC | DW_FORM_BLOCK => {
-            let len = r.uleb()? as usize;
-            r.bytes(len)?
-        }
-        DW_FORM_BLOCK1 => {
-            let len = r.u8()? as usize;
-            r.bytes(len)?
-        }
-        DW_FORM_BLOCK2 => {
-            let len = r.u16()? as usize;
-            r.bytes(len)?
-        }
-        DW_FORM_BLOCK4 => {
-            let len = r.u32()? as usize;
-            r.bytes(len)?
-        }
+    let len = match form {
+        DW_FORM_EXPRLOC | DW_FORM_BLOCK => r.uleb()? as usize,
+        DW_FORM_BLOCK1 => usize::from(r.u8()?),
+        DW_FORM_BLOCK2 => usize::from(r.u16()?),
+        DW_FORM_BLOCK4 => r.u32()? as usize,
         _ => return Some(BtParamLoc::Unknown),
     };
+    let bytes = r.bytes(len)?;
     let mut br = Reader::new(bytes);
     match br.u8()? {
         DW_OP_FBREG => Some(BtParamLoc::Fbreg(br.sleb()?)),
