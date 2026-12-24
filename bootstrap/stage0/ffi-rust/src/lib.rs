@@ -10,10 +10,10 @@
 //! static text, so language bindings can keep the messages borrowed without
 //! copying or freeing.
 
-use std::ffi::{CStr, c_void};
+use std::ffi::{CStr, OsStr, c_void};
 use std::io::{self, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::{env, mem, ptr, slice, str};
 
@@ -69,6 +69,19 @@ impl Failure {
     const fn new(code: i32, message: &'static str) -> Self {
         Self { code, message }
     }
+
+    const fn null(message: &'static str) -> Self {
+        Self::new(SILVER_FFI_ERR_NULL_POINTER, message)
+    }
+
+    const fn invalid(message: &'static str) -> Self {
+        Self::new(SILVER_FFI_ERR_INVALID_ARGUMENT, message)
+    }
+}
+
+/// Rejects a null output pointer.
+fn non_null<T>(pointer: *mut T, message: &'static str) -> Result<(), Failure> {
+    if pointer.is_null() { Err(Failure::null(message)) } else { Ok(()) }
 }
 
 struct ProcessHandle {
@@ -107,64 +120,49 @@ impl SilverError {
     }
 }
 
-fn failure_for_io(error: io::Error) -> Failure {
-    let message = match error.kind() {
-        io::ErrorKind::NotFound => "path was not found",
-        io::ErrorKind::PermissionDenied => "permission denied",
-        io::ErrorKind::InvalidInput => "invalid filesystem input",
-        io::ErrorKind::AlreadyExists => "path already exists",
-        _ => "filesystem operation failed",
+/// The message for each kind of error, and `code` for all but a missing path.
+fn failure_for(error: &io::Error, code: i32, [missing, denied, invalid, other]: [&'static str; 4]) -> Failure {
+    let kind = error.kind();
+    let message = match kind {
+        io::ErrorKind::NotFound => missing,
+        io::ErrorKind::PermissionDenied => denied,
+        io::ErrorKind::InvalidInput => invalid,
+        _ => other,
     };
-    let code = if error.kind() == io::ErrorKind::NotFound {
-        SILVER_FFI_ERR_NOT_FOUND
-    } else {
-        SILVER_FFI_ERR_IO
-    };
+    let code = if kind == io::ErrorKind::NotFound { SILVER_FFI_ERR_NOT_FOUND } else { code };
     Failure::new(code, message)
 }
 
+fn failure_for_io(error: io::Error) -> Failure {
+    if error.kind() == io::ErrorKind::AlreadyExists {
+        return Failure::new(SILVER_FFI_ERR_IO, "path already exists");
+    }
+    let messages =
+        ["path was not found", "permission denied", "invalid filesystem input", "filesystem operation failed"];
+    failure_for(&error, SILVER_FFI_ERR_IO, messages)
+}
+
 fn failure_for_process(error: io::Error) -> Failure {
-    let message = match error.kind() {
-        io::ErrorKind::NotFound => "program was not found",
-        io::ErrorKind::PermissionDenied => "program permission denied",
-        io::ErrorKind::InvalidInput => "invalid process input",
-        _ => "process operation failed",
-    };
-    let code = if error.kind() == io::ErrorKind::NotFound {
-        SILVER_FFI_ERR_NOT_FOUND
-    } else {
-        SILVER_FFI_ERR_PROCESS
-    };
-    Failure::new(code, message)
+    let messages =
+        ["program was not found", "program permission denied", "invalid process input", "process operation failed"];
+    failure_for(&error, SILVER_FFI_ERR_PROCESS, messages)
 }
 
 fn borrowed_bytes<'a>(value: SilverSlice) -> Result<&'a [u8], Failure> {
     if value.len < 0 {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "slice length must not be negative",
-        ));
+        return Err(Failure::invalid("slice length must not be negative"));
     }
     if value.len == 0 {
         return Ok(&[]);
     }
     if value.data.is_null() {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_NULL_POINTER,
-            "non-empty slice has a null data pointer",
-        ));
+        return Err(Failure::null("non-empty slice has a null data pointer"));
     }
     let len = usize::try_from(value.len).map_err(|_| {
-        Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "slice length does not fit this target",
-        )
+        Failure::invalid("slice length does not fit this target")
     })?;
     if len > isize::MAX as usize {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "slice is too large for this target",
-        ));
+        return Err(Failure::invalid("slice is too large for this target"));
     }
     // The caller owns this memory for the duration of the ABI call.
     Ok(unsafe { slice::from_raw_parts(value.data, len) })
@@ -181,66 +179,42 @@ fn text_from_slice<'a>(value: SilverSlice) -> Result<&'a str, Failure> {
 
 fn path_from_ptr(path: *const SilverSlice) -> Result<PathBuf, Failure> {
     if path.is_null() {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_NULL_POINTER,
-            "path pointer is null",
-        ));
+        return Err(Failure::null("path pointer is null"));
     }
     let text = text_from_slice(unsafe { *path })?;
     if text.is_empty() {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "path must not be empty",
-        ));
+        return Err(Failure::invalid("path must not be empty"));
     }
     Ok(PathBuf::from(text))
 }
 
 fn env_key_from_ptr(key: *const SilverSlice) -> Result<String, Failure> {
     if key.is_null() {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_NULL_POINTER,
-            "environment key pointer is null",
-        ));
+        return Err(Failure::null("environment key pointer is null"));
     }
     let text = text_from_slice(unsafe { *key })?;
     if text.is_empty() || text.contains(['=', '\0']) {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "environment key is empty or contains a forbidden character",
-        ));
+        return Err(Failure::invalid("environment key is empty or contains a forbidden character"));
     }
     Ok(text.to_owned())
 }
 
 fn args_from_ptr(args: *const SilverSlice, count: i64) -> Result<Vec<String>, Failure> {
     if count < 0 {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "argument count must not be negative",
-        ));
+        return Err(Failure::invalid("argument count must not be negative"));
     }
     if count == 0 {
         return Ok(Vec::new());
     }
     if args.is_null() {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_NULL_POINTER,
-            "non-empty argument list has a null pointer",
-        ));
+        return Err(Failure::null("non-empty argument list has a null pointer"));
     }
     let count = usize::try_from(count).map_err(|_| {
-        Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "argument count does not fit this target",
-        )
+        Failure::invalid("argument count does not fit this target")
     })?;
     let max_count = (isize::MAX as usize) / mem::size_of::<SilverSlice>();
     if count > max_count {
-        return Err(Failure::new(
-            SILVER_FFI_ERR_INVALID_ARGUMENT,
-            "argument list is too large for this target",
-        ));
+        return Err(Failure::invalid("argument list is too large for this target"));
     }
     let values = unsafe { slice::from_raw_parts(args, count) };
     values
@@ -250,21 +224,10 @@ fn args_from_ptr(args: *const SilverSlice, count: i64) -> Result<Vec<String>, Fa
         .collect()
 }
 
-fn path_bytes(path: &Path) -> Vec<u8> {
+fn os_bytes(value: &OsStr) -> Vec<u8> {
     #[cfg(unix)]
     {
-        path.as_os_str().as_bytes().to_vec()
-    }
-    #[cfg(not(unix))]
-    {
-        path.to_string_lossy().as_bytes().to_vec()
-    }
-}
-
-fn environment_bytes(value: std::ffi::OsString) -> Vec<u8> {
-    #[cfg(unix)]
-    {
-        value.as_os_str().as_bytes().to_vec()
+        value.as_bytes().to_vec()
     }
     #[cfg(not(unix))]
     {
@@ -320,18 +283,11 @@ fn free_buffer_inner(buffer: *mut SilverBuffer) {
     if buffer.is_null() {
         return;
     }
-    let value = unsafe { ptr::read(buffer) };
-    unsafe { *buffer = SilverBuffer::empty() };
-    if value.data.is_null() || value.len < 0 || value.cap < value.len {
-        return;
-    }
-    let Ok(len) = usize::try_from(value.len) else {
+    let value = unsafe { ptr::replace(buffer, SilverBuffer::empty()) };
+    let (Ok(len), Ok(cap)) = (usize::try_from(value.len), usize::try_from(value.cap)) else {
         return;
     };
-    let Ok(cap) = usize::try_from(value.cap) else {
-        return;
-    };
-    if cap == 0 || cap > isize::MAX as usize || len > cap {
+    if value.data.is_null() || cap == 0 || cap > isize::MAX as usize || len > cap {
         return;
     }
     // This pointer may only have come from SilverBuffer returned by this ABI.
@@ -384,13 +340,7 @@ pub unsafe extern "C" fn silver_ffi_error_init(error: *mut SilverError) {
 /// `error` must be null or point to an initialized `SilverError` whose message
 /// allocation came from this ABI, and it must not be accessed concurrently.
 pub unsafe extern "C" fn silver_ffi_error_clear(error: *mut SilverError) {
-    let _ = catch_unwind(AssertUnwindSafe(|| {
-        if error.is_null() {
-            return;
-        }
-        free_buffer_inner(unsafe { &mut (*error).message });
-        unsafe { (*error).code = SILVER_FFI_OK };
-    }));
+    let _ = catch_unwind(AssertUnwindSafe(|| reset_error(error)));
 }
 
 /// Process-lifetime message text for every status code. Bindings build
@@ -438,17 +388,12 @@ pub unsafe extern "C" fn silver_path_join(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "path output pointer is null",
-            ));
-        }
+        non_null(out, "path output pointer is null")?;
         free_buffer_inner(out);
         let base = path_from_ptr(base)?;
         let child = path_from_ptr(child)?;
         let joined = base.join(child);
-        unsafe { *out = SilverBuffer::from_vec(path_bytes(&joined)) };
+        unsafe { *out = SilverBuffer::from_vec(os_bytes(joined.as_os_str())) };
         Ok(())
     })
 }
@@ -465,12 +410,7 @@ pub unsafe extern "C" fn silver_fs_exists(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out_exists.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "exists output pointer is null",
-            ));
-        }
+        non_null(out_exists, "exists output pointer is null")?;
         unsafe { *out_exists = 0 };
         let path = path_from_ptr(path)?;
         match std::fs::metadata(path) {
@@ -495,12 +435,7 @@ pub unsafe extern "C" fn silver_fs_read_file(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "file output pointer is null",
-            ));
-        }
+        non_null(out, "file output pointer is null")?;
         free_buffer_inner(out);
         let path = path_from_ptr(path)?;
         let bytes = std::fs::read(path).map_err(failure_for_io)?;
@@ -523,15 +458,20 @@ pub unsafe extern "C" fn silver_fs_write_file(
     ffi_call(error, || {
         let path = path_from_ptr(path)?;
         if contents.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "file contents pointer is null",
-            ));
+            return Err(Failure::null("file contents pointer is null"));
         }
         let contents = borrowed_bytes(unsafe { *contents })?;
-        std::fs::write(path, contents).map_err(failure_for_io)?;
-        Ok(())
+        std::fs::write(path, contents).map_err(failure_for_io)
     })
+}
+
+/// Runs a filesystem operation on the path argument.
+fn with_path(
+    path: *const SilverSlice,
+    error: *mut SilverError,
+    operation: fn(PathBuf) -> io::Result<()>,
+) -> i32 {
+    ffi_call(error, || operation(path_from_ptr(path)?).map_err(failure_for_io))
 }
 
 #[unsafe(no_mangle)]
@@ -544,11 +484,7 @@ pub unsafe extern "C" fn silver_fs_remove_file(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    ffi_call(error, || {
-        let path = path_from_ptr(path)?;
-        std::fs::remove_file(path).map_err(failure_for_io)?;
-        Ok(())
-    })
+    with_path(path, error, |path| std::fs::remove_file(path))
 }
 
 #[unsafe(no_mangle)]
@@ -561,11 +497,7 @@ pub unsafe extern "C" fn silver_fs_create_dir(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    ffi_call(error, || {
-        let path = path_from_ptr(path)?;
-        std::fs::create_dir_all(path).map_err(failure_for_io)?;
-        Ok(())
-    })
+    with_path(path, error, |path| std::fs::create_dir_all(path))
 }
 
 #[unsafe(no_mangle)]
@@ -578,11 +510,7 @@ pub unsafe extern "C" fn silver_fs_remove_dir(
     path: *const SilverSlice,
     error: *mut SilverError,
 ) -> i32 {
-    ffi_call(error, || {
-        let path = path_from_ptr(path)?;
-        std::fs::remove_dir(path).map_err(failure_for_io)?;
-        Ok(())
-    })
+    with_path(path, error, |path| std::fs::remove_dir(path))
 }
 
 #[unsafe(no_mangle)]
@@ -599,10 +527,7 @@ pub unsafe extern "C" fn silver_fs_read_file_callback(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        let callback = callback.ok_or(Failure::new(
-            SILVER_FFI_ERR_NULL_POINTER,
-            "file callback is null",
-        ))?;
+        let callback = callback.ok_or(Failure::null("file callback is null"))?;
         let path = path_from_ptr(path)?;
         let mut file = std::fs::File::open(path).map_err(failure_for_io)?;
         let mut chunk = [0_u8; 8192];
@@ -639,12 +564,7 @@ pub unsafe extern "C" fn silver_env_get(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "environment output pointer is null",
-            ));
-        }
+        non_null(out, "environment output pointer is null")?;
         free_buffer_inner(out);
         let key = env_key_from_ptr(key)?;
         let Some(value) = env::var_os(key) else {
@@ -653,7 +573,7 @@ pub unsafe extern "C" fn silver_env_get(
                 "environment variable was not found",
             ));
         };
-        unsafe { *out = SilverBuffer::from_vec(environment_bytes(value)) };
+        unsafe { *out = SilverBuffer::from_vec(os_bytes(&value)) };
         Ok(())
     })
 }
@@ -670,16 +590,10 @@ pub unsafe extern "C" fn silver_env_current_dir(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "current-directory output pointer is null",
-            ));
-        }
+        non_null(out, "current-directory output pointer is null")?;
         free_buffer_inner(out);
-        unsafe { *out = SilverBuffer::empty() };
         let current = env::current_dir().map_err(failure_for_io)?;
-        unsafe { *out = SilverBuffer::from_vec(path_bytes(&current)) };
+        unsafe { *out = SilverBuffer::from_vec(os_bytes(current.as_os_str())) };
         Ok(())
     })
 }
@@ -698,33 +612,18 @@ pub unsafe extern "C" fn silver_process_spawn(
     error: *mut SilverError,
 ) -> i32 {
     ffi_call(error, || {
-        if out_handle.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "process handle output pointer is null",
-            ));
-        }
+        non_null(out_handle, "process handle output pointer is null")?;
         if unsafe { !(*out_handle).is_null() } {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_INVALID_ARGUMENT,
-                "process handle output must be null",
-            ));
+            return Err(Failure::invalid("process handle output must be null"));
         }
-        unsafe { *out_handle = ptr::null_mut() };
         let program = text_from_slice(unsafe {
             if program.is_null() {
-                return Err(Failure::new(
-                    SILVER_FFI_ERR_NULL_POINTER,
-                    "program pointer is null",
-                ));
+                return Err(Failure::null("program pointer is null"));
             }
             *program
         })?;
         if program.is_empty() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_INVALID_ARGUMENT,
-                "program must not be empty",
-            ));
+            return Err(Failure::invalid("program must not be empty"));
         }
         let args = args_from_ptr(args, arg_count)?;
         let child = Command::new(program)
@@ -753,10 +652,7 @@ pub unsafe extern "C" fn silver_process_wait(
 ) -> i32 {
     ffi_call(error, || {
         if handle.is_null() || out_exit_code.is_null() {
-            return Err(Failure::new(
-                SILVER_FFI_ERR_NULL_POINTER,
-                "process handle or exit-code output is null",
-            ));
+            return Err(Failure::null("process handle or exit-code output is null"));
         }
         unsafe { *out_exit_code = -1 };
         let process = unsafe { &mut *handle.cast::<ProcessHandle>() };
@@ -796,7 +692,6 @@ fn free_process_inner(handle: *mut *mut c_void) {
     if !process.waited {
         let _ = process.child.kill();
         let _ = process.child.wait();
-        process.waited = true;
     }
 }
 
