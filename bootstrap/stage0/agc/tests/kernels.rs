@@ -2313,7 +2313,8 @@ i32 main() {
 }
 "#,
     );
-    let mod_build = mod_proj.agc(&["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o", "app"]);
+    let args = ["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o", "app"];
+    let mod_build = mod_proj.agc(&args);
     assert_success(&mod_build, "cuda cached module build failed");
     let mod_run = mod_proj.run(&[]);
     assert_success(&mod_run, "cuda cached module run failed");
