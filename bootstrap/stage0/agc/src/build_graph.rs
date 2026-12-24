@@ -15,6 +15,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::cache_store::{CacheKey, CacheStore, CachedModule};
 use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator, SanitizeConfig};
 use crate::diagnostics::messages as msg;
+use crate::frontend::{self, FrontendOptions};
+use crate::module_artifact::ModuleCodeArtifacts;
+use crate::semantic::linter::WarningConfig;
 use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -1340,276 +1343,45 @@ impl<'a> ParallelGraphExecutor<'a> {
             return Ok(cached);
         }
 
-        // Fresh thread-local compilation context
-        let src = crate::build_record::read_to_string(&node.source_path)
-            .map_err(|e| format!("failed to read {}: {e}", node.source_path.display()))?;
-
-        let file_id = crate::lexer::register_source(&node.source_path.display().to_string(), &src);
-        let mut ast = match crate::parser::parse_source(&src, file_id) {
-            Ok(ast) => ast,
-            Err(errors) => {
-                errors.iter().for_each(|error| self.report(&error.render()));
-                return Err(format!("syntax error in {}", node.source_path.display()));
-            }
+        let path = &node.source_path;
+        let src = crate::build_record::read_to_string(path)
+            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+        // Warnings belong to the build that has the module as its input.
+        let warnings = WarningConfig {
+            unused_variables: false,
+            unused_parameters: false,
+            unreachable_code: false,
+            unsafe_operations: false,
+            warnings_as_errors: false,
         };
+        let options =
+            FrontendOptions { entry_import: false, module: true, test_harness: false, warnings, tooling: None };
+        let mut unit = frontend::analyze(path, &src, self.loader, &options);
+        if unit.has_errors() {
+            unit.diagnostics.iter().for_each(|error| self.report(&error.render()));
+            return Err(format!("errors in {}", path.display()));
+        }
 
-        let import_resolver =
-            crate::parser::FileImportResolverHook::new(self.loader).with_entry_import(false);
-        let import_lowering = import_resolver.lower_program_imports(
-            &mut ast,
-            node.source_path.parent(),
-            Some(&node.source_path),
-        )
-        .map_err(|errors| {
-            errors
-                .iter()
-                .map(crate::diagnostics::Diagnostic::render)
-                .collect::<Vec<_>>()
-                .join("\n")
-        })?;
-
-        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
-        crate::cfg::add_derived_cfgs(
-            &mut cfg_set,
-            self.loader.opt_level.as_deref(),
+        let mut native_libs = crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
+        for module in &unit.imported_modules {
+            crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
+        }
+        unit.export_own_items(true);
+        let artifact = unit.publish(
+            (node.module_path.clone(), node.module_path.clone()),
+            (path, &src),
             self.loader.target.as_deref(),
+            ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
+            native_libs,
         );
-        // Defensive: import lowering already expanded top-level cfg blocks.
-        let _ = crate::cfg::expand_cfg_blocks(&mut ast, &cfg_set);
-        crate::cfg::gate_items(&mut ast, &cfg_set);
-        crate::semantic::cfg_hook::fold_and_prune(&mut ast, &cfg_set);
-        crate::semantic::trait_defaults::materialize_trait_defaults(&mut ast);
-        crate::semantic::serialize::synthesize_serialization_for_program(&mut ast);
-        let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut ast);
-        if !macro_errors.is_empty() {
-            for error in &macro_errors {
-                self.report(&crate::diagnostics::render(
-                    error.span,
-                    &error.message,
-                    crate::diagnostics::Severity::Error,
-                ));
-            }
-            return Err(format!(
-                "macro expansion failed in {}",
-                node.source_path.display()
-            ));
-        }
+        let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
 
-        crate::semantic::kernels::lower(&mut ast).map_err(|error| {
-            self.report(&crate::diagnostics::render(
-                error.span,
-                &error.message,
-                crate::diagnostics::Severity::Error,
-            ));
-            format!("kernel lowering failed in {}", node.source_path.display())
-        })?;
-
-        // The same frontend step as a root build, so a source dependency
-        // publishes the same const templates as an explicitly emitted module.
-        let pointer_size = if crate::codegen::abi::target_is_wasm(self.loader.target.as_deref()) {
-            4
-        } else {
-            8
-        };
-        let const_generics = crate::semantic::const_generics::lower(
-            &mut ast,
-            &import_lowering.module_artifacts,
-            pointer_size,
-            file_id,
-            &cfg_set,
-        )
-        .map_err(|error| {
-            self.report(&crate::diagnostics::render(
-                error.span,
-                &error.message,
-                crate::diagnostics::Severity::Error,
-            ));
-            format!("const generic lowering failed in {}", node.source_path.display())
-        })?;
-        // Importers specialize this module's public templates from its
-        // artifact, which carries no private template they could need.
-        if !const_generics.private_uses.is_empty() {
-            for error in &const_generics.private_uses {
-                self.report(&crate::diagnostics::render(
-                    error.span,
-                    &error.message,
-                    crate::diagnostics::Severity::Error,
-                ));
-            }
-            return Err(format!(
-                "const generic lowering failed in {}",
-                node.source_path.display()
-            ));
-        }
-
-        let mut symbol_table = crate::symbol_table::CompilerSymbolTable::new();
-        symbol_table.record_program_symbols(&ast, crate::symbol_table::CompilerPhase::Parse);
-        crate::driver::run_semantic_hooks(
-            &mut ast,
-            &mut symbol_table,
-            &import_lowering.module_artifacts,
-        );
-
-        crate::semantic::typeck::TypeChecker::resolve_type_aliases_in_program_with_imports(
-            &mut ast,
-            &import_lowering.module_artifacts,
-        );
-        let mut checker = crate::semantic::typeck::TypeChecker::new()
-            .with_imported_modules(&import_lowering.module_artifacts);
-        checker.const_obligations = const_generics.obligations;
-        checker.const_conditions = const_generics.conditions;
-        let (type_errors, monomorphs) = checker.check_program_with_table(&ast, &mut symbol_table);
-        checker.drop_inapplicable_impls(&mut ast);
-        checker.lower_lambdas(&mut ast);
-        if !type_errors.is_empty() {
-            for error in &type_errors {
-                self.report(&crate::diagnostics::render(
-                    error.span,
-                    &error.message,
-                    crate::diagnostics::Severity::Error,
-                ));
-            }
-            return Err(format!("type errors in {}", node.source_path.display()));
-        }
-
-        let resolved_iter_types = checker.take_resolved_iter_types();
-        if !resolved_iter_types.is_empty() {
-            crate::semantic::typeck::populate_for_in_iterator_types(&mut ast, &resolved_iter_types);
-        }
-
-        let bare_constructors = checker.take_bare_constructors();
-        if !bare_constructors.is_empty() {
-            crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &bare_constructors);
-        }
-
-        let inferred_lets = checker.take_inferred_lets();
-        if !inferred_lets.is_empty() {
-            crate::semantic::typeck::populate_inferred_let_types(&mut ast, &inferred_lets);
-        }
-
-        let source_items = ast.items.len();
-        let unsafe_to_call = crate::semantic::unsafety::analyze(
-            &ast.items,
-            &import_lowering.module_artifacts,
-            checker.resolved_callables(),
-            file_id,
-        )
-        .unsafe_to_call;
-
-        let mut monomorphs = monomorphs;
-        crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &ast);
-        crate::semantic::monomorph::append_monomorphs(
-            &mut ast,
-            &monomorphs,
-            &import_lowering.module_artifacts,
-        );
-        let _ = checker.check_program_with_table(&ast, &mut symbol_table);
-        let post_bare = checker.take_bare_constructors();
-        if !post_bare.is_empty() {
-            crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &post_bare);
-        }
-
-        let borrow_errors = crate::semantic::borrow_check::check_program(
-            &ast,
-            source_items,
-            &import_lowering.module_artifacts,
-            checker.resolved_callables(),
-            checker.consuming_method_calls(),
-        );
-        if !borrow_errors.is_empty() {
-            for error in &borrow_errors {
-                self.report(&crate::diagnostics::render(
-                    error.span,
-                    &error.message,
-                    crate::diagnostics::Severity::Error,
-                ));
-            }
-            return Err(format!("borrow errors in {}", node.source_path.display()));
-        }
-
-        // Mark library items public and inlined non-library items private
-        let lib_file = file_id;
-        for item in &mut ast.items {
-            if item.span.file == lib_file {
-                item.visibility = crate::parser::ast::Visibility::Public;
-                if let crate::parser::ast::ItemKind::Impl(impl_item) = &mut item.kind {
-                    for member in &mut impl_item.items {
-                        if let crate::parser::ast::ImplItemKind::Function(func) = member {
-                            func.visibility = crate::parser::ast::Visibility::Public;
-                        }
-                    }
-                }
-            } else if !matches!(item.kind, crate::parser::ast::ItemKind::GlobalVariable(_)) {
-                item.visibility = crate::parser::ast::Visibility::Private;
-                if let crate::parser::ast::ItemKind::Impl(impl_item) = &mut item.kind {
-                    for member in &mut impl_item.items {
-                        if let crate::parser::ast::ImplItemKind::Function(func) = member {
-                            func.visibility = crate::parser::ast::Visibility::Private;
-                        }
-                    }
-                }
-            }
-        }
-
-        let target_triple = self.loader.target.clone().unwrap_or_else(|| {
-            inkwell::targets::TargetMachine::get_default_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or("x86_64-unknown-linux-gnu")
-                .to_string()
-        });
-
-        let mut module_native_libs =
-            crate::attributes::collect_program_link_libraries(&ast).unwrap_or_default();
-        for imp_art in &import_lowering.module_artifacts {
-            for lib in &imp_art.native_libs {
-                if !module_native_libs.contains(lib) {
-                    module_native_libs.push(lib.clone());
-                }
-            }
-        }
-
-        let mut artifact = crate::module_artifact::ModuleArtifact::from_program(
-            node.module_path.clone(),
-            node.module_path.clone(),
-            node.source_path.display().to_string(),
-            &src,
-            &ast,
-            target_triple,
-            crate::module_artifact::ModuleCodeArtifacts {
-                has_static_library: true,
-                has_shared_library: false,
-            },
-            import_lowering.module_dependencies,
-            import_lowering.transitive_module_deps,
-            module_native_libs,
-        );
-
-        artifact.const_templates = const_generics.published.sources(&artifact.exports);
-        artifact.record_unsafe_to_call(&unsafe_to_call);
-        let agm_bytes = artifact
-            .to_bytes()
-            .map_err(|e| format!("failed to encode .agm: {e}"))?;
-
-        let pid = std::process::id();
-        let ownership = crate::semantic::move_check::analyze_program_with_imports(
-            &ast,
-            &import_lowering.module_artifacts,
-            checker.consuming_method_calls(),
-            checker.indexed_elements(),
-            checker.field_rvalue_types(),
-            checker.scrutinee_types(),
-            checker.resolved_callables(),
-        );
-        if let Some(error) = ownership.errors.first() {
-            return Err(error.message.clone());
-        }
-        let temp_o = std::env::temp_dir().join(format!("par_mod_{pid}_{}.o", key.hash_hex));
+        let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
         let input = CodegenInput {
-            program: &ast,
-            imported_modules: &import_lowering.module_artifacts,
-            ownership: &ownership.init_plan,
-            source: (&node.source_path, &src),
+            program: &unit.program,
+            imported_modules: &unit.imported_modules,
+            ownership: &unit.init_plan,
+            source: (path, &src),
             options: CodegenOptions {
                 target: self.loader.target.as_deref(),
                 opt_level: self.loader.opt_level.as_deref(),
@@ -1619,26 +1391,16 @@ impl<'a> ParallelGraphExecutor<'a> {
                 // Backtrace tables are process-global: on ELF only the entry
                 // object's copy survives, and COFF cannot merge them.
                 emit_bt_tables: false,
-                inline_global_owner: Some(&node.source_path),
+                inline_global_owner: Some(path),
                 split: false,
             },
         };
-        LlvmIrGenerator::emit_file(&input, &mut symbol_table, FileType::Object, &temp_o)
-        .map_err(|e| {
-            if let Some(span) = e.span {
-                self.report(&crate::diagnostics::render(
-                    span,
-                    &e.message,
-                    crate::diagnostics::Severity::Error,
-                ));
-            } else {
-                self.report(&format!("error: {}", e.message));
-            }
-            format!(
-                "LLVM codegen error in {}: {}",
-                node.source_path.display(),
-                e.message
-            )
+        LlvmIrGenerator::emit_file(&input, &mut unit.symbol_table, FileType::Object, &temp_o).map_err(|e| {
+            self.report(&match e.span {
+                Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
+                None => format!("error: {}", e.message),
+            });
+            format!("LLVM codegen error in {}: {}", path.display(), e.message)
         })?;
 
         let obj_bytes =

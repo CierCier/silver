@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
 use crate::diagnostics::{Diagnostic, Severity, messages as msg};
-use crate::module_artifact::{ModuleArtifact, hash_source_text};
+use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::semantic::{
@@ -126,9 +126,9 @@ pub struct Frontend {
     pub monomorphs: Vec<MonomorphRequest>,
     /// How many of the program's items come before the monomorphs.
     source_items: usize,
-    pub published: Published,
+    published: Published,
     pub init_plan: ProgramInitPlan,
-    pub unsafety: Unsafety,
+    unsafety: Unsafety,
     pub diagnostics: Vec<Diagnostic>,
     pub facts: Facts,
 }
@@ -137,6 +137,63 @@ impl Frontend {
     pub fn has_errors(&self) -> bool {
         self.diagnostics.iter().any(Diagnostic::is_error)
     }
+}
+
+impl Frontend {
+    /// Makes the module's own items public, instances of its generics among
+    /// them, since importers link against those. What it inlined turns
+    /// private, so it does not collide with an importer's copy;
+    /// `shares_globals` keeps inlined globals as they are.
+    pub fn export_own_items(&mut self, shares_globals: bool) {
+        for item in &mut self.program.items {
+            let visibility = if item.span.file == self.file {
+                ast::Visibility::Public
+            } else if shares_globals && matches!(item.kind, ast::ItemKind::GlobalVariable(_)) {
+                continue;
+            } else {
+                ast::Visibility::Private
+            };
+            if let ast::ItemKind::Impl(implementation) = &mut item.kind {
+                for member in &mut implementation.items {
+                    if let ast::ImplItemKind::Function(function) = member {
+                        function.visibility = visibility.clone();
+                    }
+                }
+            }
+            item.visibility = visibility;
+        }
+    }
+
+    /// The artifact importers read, for the module `(name, path)` whose file
+    /// and text `source` is.
+    pub fn publish(
+        &mut self,
+        (name, module_path): (String, String),
+        (source_path, source): (&Path, &str),
+        target: Option<&str>,
+        code: ModuleCodeArtifacts,
+        native_libs: Vec<String>,
+    ) -> ModuleArtifact {
+        let mut artifact = ModuleArtifact::from_program(
+            name,
+            module_path,
+            source_path.display().to_string(),
+            source,
+            &self.program,
+            target.map_or_else(host_triple, str::to_string),
+            code,
+            std::mem::take(&mut self.module_dependencies),
+            std::mem::take(&mut self.transitive_module_deps),
+            native_libs,
+        );
+        artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
+        artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
+        artifact
+    }
+}
+
+pub(crate) fn host_triple() -> String {
+    TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
 }
 
 /// A phase that reports errors ends the analysis: later phases assume its
@@ -668,13 +725,7 @@ impl Frontend {
 
 /// Why a precompiled module cannot be used in this build.
 pub(crate) fn artifact_compatibility_error(module: &ModuleArtifact, target: Option<&str>) -> Option<String> {
-    let expected_target = target.map(str::to_string).unwrap_or_else(|| {
-        TargetMachine::get_default_triple()
-            .as_str()
-            .to_str()
-            .unwrap_or("<unknown>")
-            .to_string()
-    });
+    let expected_target = target.map_or_else(host_triple, str::to_string);
 
     if module.target_triple != "unknown" && module.target_triple != expected_target {
         return Some(format!(
