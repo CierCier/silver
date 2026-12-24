@@ -69,6 +69,8 @@ pub(super) struct Index<'a> {
     consuming: &'a FxHashMap<MethodCallKey, bool>,
     holds: RefCell<FxHashMap<(String, Holds), bool>>,
     owned: RefCell<FxHashMap<String, bool>>,
+    /// The type parameters of the body being checked.
+    type_parameters: RefCell<FxHashSet<String>>,
 }
 
 fn site(span: Span) -> CallSiteKey {
@@ -113,6 +115,7 @@ impl<'a> Index<'a> {
             consuming,
             holds: RefCell::default(),
             owned: RefCell::default(),
+            type_parameters: RefCell::default(),
         };
         for item in &program.items {
             index.add_item(item);
@@ -191,6 +194,41 @@ impl<'a> Index<'a> {
         }
     }
 
+    /// Names the type parameters in scope of the next body.
+    pub(super) fn enter_body(&self, generics: &[Option<&ast::Generics>]) {
+        let mut names = self.type_parameters.borrow_mut();
+        names.clear();
+        for parameter in generics.iter().flatten().flat_map(|generics| &generics.params) {
+            if let ast::GenericParam::Type(parameter) = parameter {
+                names.insert(parameter.name.name.clone());
+            }
+        }
+    }
+
+    /// Whether a value of `ty` stores a value of a type parameter's type.
+    fn holds_type_parameter(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Named { path, generics } if generics.is_empty() => {
+                matches!(path.as_slice(), [name] if self.type_parameters.borrow().contains(name))
+            }
+            Type::Named { path, generics } => {
+                let mapping = path.last().and_then(|name| self.members.get(name)).map(|members| {
+                    let arguments = members.parameters.iter().cloned().zip(generics.iter().cloned());
+                    (members, arguments.collect())
+                });
+                mapping.is_some_and(|(members, mapping)| {
+                    members.types.iter().any(|member| {
+                        !matches!(member, Type::Named { generics, .. } if !generics.is_empty())
+                            && self.holds_type_parameter(&member.substitute(&mapping))
+                    })
+                })
+            }
+            Type::Array { element: inner, .. } | Type::Optional { inner } => self.holds_type_parameter(inner),
+            Type::Tuple(items) => items.iter().any(|item| self.holds_type_parameter(item)),
+            _ => false,
+        }
+    }
+
     fn add_extern(&mut self, function: &'a ast::ExternFunctionItem) {
         self.callables.entry(CallableIdentity::from_decl_span(function.name.span, false)).or_insert(Callable {
             name: &function.name.name,
@@ -237,9 +275,14 @@ impl<'a> Index<'a> {
     }
 
     /// A value whose destruction or move ends its storage.
+    ///
+    /// A type parameter counts: some instance of the body owns memory.
     pub(super) fn is_owned(&self, ty: &Type) -> bool {
         if matches!(ty, Type::Primitive(_) | Type::Pointer { .. } | Type::Reference { .. } | Type::Slice { .. }) {
             return false;
+        }
+        if self.holds_type_parameter(ty) {
+            return true;
         }
         let key = ty.canonical_key();
         if let Some(known) = self.owned.borrow().get(&key) {

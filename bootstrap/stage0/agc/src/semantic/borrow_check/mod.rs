@@ -68,22 +68,25 @@ pub fn check_program(
 ) -> Vec<BorrowError> {
     let index = Index::new(program, imported_modules, resolved, consuming);
     let mut errors = Vec::new();
-    let mut check = |parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block| {
+    type Generics<'a> = [Option<&'a ast::Generics>];
+    let mut check = |generics: &Generics, parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block| {
+        index.enter_body(generics);
         errors.extend(Walker::new(&index, returns).check_body(parameters, body));
     };
     for item in program.items.iter().take(items) {
         match &item.kind {
             ast::ItemKind::Function(function) => {
-                check(&function.parameters, function.return_type.as_ref(), &function.body);
+                check(&[function.generics.as_ref()], &function.parameters, function.return_type.as_ref(), &function.body);
             }
             ast::ItemKind::Impl(implementation) => {
+                let generics = implementation.generics.as_ref();
                 for member in &implementation.items {
                     match member {
                         ast::ImplItemKind::Function(method) => {
-                            check(&method.parameters, method.return_type.as_ref(), &method.body);
+                            check(&[generics, method.generics.as_ref()], &method.parameters, method.return_type.as_ref(), &method.body);
                         }
                         ast::ImplItemKind::Cast(cast) => {
-                            check(&cast.parameters, Some(&cast.target_type), &cast.body);
+                            check(&[generics], &cast.parameters, Some(&cast.target_type), &cast.body);
                         }
                         ast::ImplItemKind::AssociatedType(_) => {}
                     }

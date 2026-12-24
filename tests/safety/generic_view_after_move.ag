@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: this view of 'owner' is used after 'owner' was moved
+// `T` may own memory that `consume` frees.
+void consume<T>(T _value) { }
+
+i64 look<T>(&T _value) { return 1; }
+
+i64 bad<T>(T owner) {
+    &T saved = &owner;
+    consume(move owner);
+    return look(saved);
+}
+
+i32 main() { return (i32)bad(1); }

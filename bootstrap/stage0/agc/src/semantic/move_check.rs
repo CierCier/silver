@@ -103,8 +103,10 @@ impl VarState {
         self.parts.push((place.clone(), emptied));
     }
 
+    /// A write restores `place`, but not the rest of a moved part around it,
+    /// nor another element that a computed index may not name.
     fn reinitialize(&mut self, place: &Place) {
-        self.parts.retain(|(p, _)| !p.overlaps(place));
+        self.parts.retain(|(p, _)| p.local != place.local || !p.projections.starts_with(&place.projections));
     }
 
     /// The moved part that a use of `place` would read: one holding it, or
