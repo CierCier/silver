@@ -268,6 +268,13 @@ void wasi_st64(u8* b, i64 off, i64 v) {
     }
 }
 
+/// Zero-fills `n` bytes.
+private void wasi_zero(u8* p, i64 n) {
+    for (i64 i = 0; i < n; i += 1) {
+        p[i] = (u8)0;
+    }
+}
+
 /// NUL-terminated byte length.
 i64 wasi_strlen(u8* p) {
     i64 n = 0;
@@ -309,14 +316,7 @@ i32 wasi_preopen_fd() {
     i32 fd = 3;
     while (fd < 64) {
         u8 pre[8];
-        pre[0] = (u8)0;
-        pre[1] = (u8)0;
-        pre[2] = (u8)0;
-        pre[3] = (u8)0;
-        pre[4] = (u8)0;
-        pre[5] = (u8)0;
-        pre[6] = (u8)0;
-        pre[7] = (u8)0;
+        wasi_zero(&pre[0], 8);
         i32 e = wasi_fd_prestat_get(fd, &pre[0]);
         if (e == 0 && pre[0] == (u8)0) {
             g_wasi_preopen_fd = fd;
@@ -485,6 +485,30 @@ i64 sys_lseek(i64 fd, i64 off, i64 whence) {
 // Filesystem.
 // ---------------------------------------------------------------------------
 
+/// The preopen directory fd and `path` made relative to it, for the path
+/// calls below; false when there is no preopen.
+private bool wasi_at_preopen(i64 path, i32* base, u8** rel, i32* len) {
+    *base = wasi_preopen_fd();
+    if (*base < 0) {
+        return false;
+    }
+    *rel = wasi_rel_path(path);
+    *len = (i32)wasi_strlen(*rel);
+    return true;
+}
+
+/// `path_filestat_get` on `path`, into the 64-byte `st`. Returns 0 or -errno.
+private i64 wasi_filestat(i64 path, u8* st) {
+    i32 base = -1;
+    u8* p = (u8*)0;
+    i32 plen = 0;
+    if (!wasi_at_preopen(path, &base, &p, &plen)) {
+        return -WASI_ENOENT;
+    }
+    wasi_zero(st, 64);
+    return wasi_err(wasi_path_filestat_get(base, 0, p, plen, st));
+}
+
 /// Open a path with Linux O_* `flags`. Relative paths resolve against the
 /// preopened directory; absolute paths have their leading `/` stripped (see
 /// wasi_rel_path). `mode` is ignored (WASI carries no creation mode).
@@ -533,8 +557,7 @@ i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
     if (cmd == 3) {
         // F_GETFL: translate WASI fdflags back to Linux O_* bits.
         u8 st[24];
-        i64 i = 0;
-        while (i < 24) { st[i] = (u8)0; i = i + 1; }
+        wasi_zero(&st[0], 24);
         i32 e = wasi_fd_fdstat_get((i32)fd, &st[0]);
         if (e != 0) {
             return wasi_err(e);
@@ -559,18 +582,10 @@ i64 sys_fcntl(i64 fd, i64 cmd, i64 arg) {
 /// st_mode at 24, st_size at 48, st_mtim (sec/nsec) at 88/96. Callers read
 /// exactly those offsets (std/io/file.ag).
 i64 sys_stat(i64 path, i64 buf) {
-    i32 base = wasi_preopen_fd();
-    if (base < 0) {
-        return -WASI_ENOENT;
-    }
-    u8* p = wasi_rel_path(path);
-    i32 plen = (i32)wasi_strlen(p);
     u8 st[64];
-    i64 i = 0;
-    while (i < 64) { st[i] = (u8)0; i = i + 1; }
-    i32 e = wasi_path_filestat_get(base, 0, p, plen, &st[0]);
-    if (e != 0) {
-        return wasi_err(e);
+    i64 failed = wasi_filestat(path, &st[0]);
+    if (failed != 0) {
+        return failed;
     }
     i64 size = wasi_le64(st, 32);
     i64 mtim = wasi_le64(st, 48);
@@ -590,50 +605,41 @@ i64 sys_stat(i64 path, i64 buf) {
 /// Seam: returns 0 when `path` exists under the preopen; `mode` bits are not
 /// checked.
 i64 sys_access(i64 path, i64 mode) {
-    i32 base = wasi_preopen_fd();
-    if (base < 0) {
-        return -WASI_ENOENT;
-    }
-    u8* p = wasi_rel_path(path);
-    i32 plen = (i32)wasi_strlen(p);
     u8 st[64];
-    i64 i = 0;
-    while (i < 64) { st[i] = (u8)0; i = i + 1; }
-    i32 e = wasi_path_filestat_get(base, 0, p, plen, &st[0]);
-    if (e != 0) {
-        return wasi_err(e);
-    }
-    return 0;
+    return wasi_filestat(path, &st[0]);
 }
 
 /// Seam: creates a directory under the preopen; `mode` is ignored.
 i64 sys_mkdir(i64 path, i64 mode) {
-    i32 base = wasi_preopen_fd();
-    if (base < 0) {
+    i32 base = -1;
+    u8* p = (u8*)0;
+    i32 plen = 0;
+    if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
     }
-    u8* p = wasi_rel_path(path);
-    return wasi_err(wasi_path_create_directory(base, p, (i32)wasi_strlen(p)));
+    return wasi_err(wasi_path_create_directory(base, p, plen));
 }
 
 /// Seam: removes an empty directory under the preopen.
 i64 sys_rmdir(i64 path) {
-    i32 base = wasi_preopen_fd();
-    if (base < 0) {
+    i32 base = -1;
+    u8* p = (u8*)0;
+    i32 plen = 0;
+    if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
     }
-    u8* p = wasi_rel_path(path);
-    return wasi_err(wasi_path_remove_directory(base, p, (i32)wasi_strlen(p)));
+    return wasi_err(wasi_path_remove_directory(base, p, plen));
 }
 
 /// Seam: deletes a file under the preopen.
 i64 sys_unlink(i64 path) {
-    i32 base = wasi_preopen_fd();
-    if (base < 0) {
+    i32 base = -1;
+    u8* p = (u8*)0;
+    i32 plen = 0;
+    if (!wasi_at_preopen(path, &base, &p, &plen)) {
         return -WASI_ENOENT;
     }
-    u8* p = wasi_rel_path(path);
-    return wasi_err(wasi_path_unlink_file(base, p, (i32)wasi_strlen(p)));
+    return wasi_err(wasi_path_unlink_file(base, p, plen));
 }
 
 /// Seam: renames within the preopen.
@@ -749,8 +755,7 @@ i64 sys_nanosleep(i64 req, i64 rem) {
     if (nsec < 0) { nsec = 0; }
     i64 timeout = sec * 1000000000 + nsec;
     u8 sub[48];
-    i64 i = 0;
-    while (i < 48) { sub[i] = (u8)0; i = i + 1; }
+    wasi_zero(&sub[0], 48);
     // subscription { userdata u64, type u8, ..., clock { id u32, ..., timeout u64, precision u64, flags u16 } }
     wasi_st64(sub, 0, 1);              // userdata
     sub[8] = (u8)0;                    // type = clock
@@ -848,8 +853,7 @@ i64 sys_console_size(i64 fd, i64 rows_ptr, i64 cols_ptr) {
 /// Seam: 1 when `fd` is a character device, else 0.
 i64 sys_is_tty(i64 fd) {
     u8 st[24];
-    i64 i = 0;
-    while (i < 24) { st[i] = (u8)0; i = i + 1; }
+    wasi_zero(&st[0], 24);
     i32 e = wasi_fd_fdstat_get((i32)fd, &st[0]);
     if (e != 0) {
         return 0;
@@ -872,10 +876,8 @@ i64 sys_raw_restore(i64 fd, u8* saved) {
 i64 sys_wait_readable(i64 fd, i64 timeout_ms) {
     u8 subs[96];
     u8 events[64];
-    i64 i = 0;
-    while (i < 96) { subs[i] = (u8)0; i = i + 1; }
-    i = 0;
-    while (i < 64) { events[i] = (u8)0; i = i + 1; }
+    wasi_zero(&subs[0], 96);
+    wasi_zero(&events[0], 64);
     // Subscription 0: fd_read.
     subs[8] = (u8)1; // type = fd_read
     i32* fdp = (i32*)(&subs[0] + 16);
