@@ -1128,36 +1128,43 @@ fn addr_of(expression: Expression, base: Span) -> Expression {
     )
 }
 
+fn binary(left: Expression, operator: BinaryOperator, right: Expression, base: Span) -> Expression {
+    let kind = ExpressionKind::Binary {
+        left: Box::new(left),
+        operator,
+        right: Box::new(right),
+    };
+    expr(kind, syn_span(base))
+}
+
 fn assign_stmt(left: Expression, right: Expression, base: Span) -> Statement {
-    let s = syn_span(base);
+    let value = binary(left, BinaryOperator::Assign, right, base);
     Statement {
-        kind: StatementKind::Expression(expr(
-            ExpressionKind::Binary {
-                left: Box::new(left),
-                operator: BinaryOperator::Assign,
-                right: Box::new(right),
-            },
-            s,
-        )),
-        span: s,
+        span: value.span,
+        kind: StatementKind::Expression(value),
+    }
+}
+
+fn let_binding(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> LetStatement {
+    let s = syn_span(base);
+    LetStatement {
+        pattern: Pattern {
+            kind: PatternKind::Identifier(ident(name, s)),
+            span: s,
+        },
+        type_annotation: Some(ty),
+        initializer,
+        is_mutable: true,
+        is_static: false,
+        is_volatile: false,
     }
 }
 
 fn let_stmt(name: &str, ty: Type, initializer: Option<Expression>, base: Span) -> Statement {
-    let s = syn_span(base);
+    let binding = let_binding(name, ty, initializer, base);
     Statement {
-        kind: StatementKind::Let(LetStatement {
-            pattern: Pattern {
-                kind: PatternKind::Identifier(ident(name, s)),
-                span: s,
-            },
-            type_annotation: Some(ty),
-            initializer,
-            is_mutable: true,
-            is_static: false,
-            is_volatile: false,
-        }),
-        span: s,
+        span: binding.pattern.span,
+        kind: StatementKind::Let(binding),
     }
 }
 
@@ -1309,19 +1316,14 @@ fn lower_returned_element(spec: &mut KernelSpec, elem: Type) -> Item {
         },
         span: syn_span(base),
     });
-    Item {
-        kind: ItemKind::Function(FunctionItem {
-            name: ident(value_name, spec.name.span),
-            generics: spec.generics.clone(),
-            is_variadic: false,
-            parameters,
-            return_type: Some(elem),
-            body,
-        }),
-        span: syn_span(base),
-        visibility: spec.visibility.clone(),
-        attributes: inlined(&spec.attributes),
-    }
+    spec.function(
+        ident(value_name, spec.name.span),
+        parameters,
+        elem,
+        body,
+        syn_span(base),
+        inlined(&spec.attributes),
+    )
 }
 
 /// `attributes` plus `#[inline(always)]`: a kernel body runs once per element,
@@ -1335,6 +1337,34 @@ fn inlined(attributes: &[Attribute]) -> Vec<Attribute> {
         span,
     });
     all
+}
+
+impl KernelSpec {
+    /// A function emitted for this kernel, which shares its generics and
+    /// visibility.
+    fn function(
+        &self,
+        name: Identifier,
+        parameters: Vec<Parameter>,
+        return_type: Type,
+        body: Block,
+        span: Span,
+        attributes: Vec<Attribute>,
+    ) -> Item {
+        Item {
+            kind: ItemKind::Function(FunctionItem {
+                name,
+                generics: self.generics.clone(),
+                is_variadic: false,
+                parameters,
+                return_type: Some(return_type),
+                body,
+            }),
+            span,
+            visibility: self.visibility.clone(),
+            attributes,
+        }
+    }
 }
 
 /// Host parameters of a dispatcher and the arguments that forward them.
@@ -1418,19 +1448,8 @@ fn emit_value_dispatcher(
     );
     stmts.push(return_stmt(result_value(result_ty(), "Ok", moved, base), base));
 
-    Item {
-        kind: ItemKind::Function(FunctionItem {
-            name,
-            generics: spec.generics.clone(),
-            is_variadic: false,
-            parameters,
-            return_type: Some(result_ty()),
-            body: block(stmts, base),
-        }),
-        span: source_span(base),
-        visibility: spec.visibility.clone(),
-        attributes: spec.attributes.clone(),
-    }
+    let body = block(stmts, base);
+    spec.function(name, parameters, result_ty(), body, source_span(base), spec.attributes.clone())
 }
 
 /// Span at the start of the kernel in its own file, which `syn_span` leaves
@@ -1498,25 +1517,14 @@ fn emit_loud_wrapper(spec: &KernelSpec, try_name: &Identifier, elem: Option<&Typ
         Some(_) => ok_ty,
         None => prim_type(PrimitiveType::Void, syn_span(base)),
     };
-    Item {
-        kind: ItemKind::Function(FunctionItem {
-            name: spec.name.clone(),
-            generics: spec.generics.clone(),
-            is_variadic: false,
-            parameters,
-            return_type: Some(return_type),
-            body: block(stmts, base),
-        }),
-        span: base,
-        visibility: spec.visibility.clone(),
-        attributes: spec.attributes.clone(),
-    }
+    let body = block(stmts, base);
+    spec.function(spec.name.clone(), parameters, return_type, body, base, spec.attributes.clone())
 }
 
 /// Emits the body helper, argument struct, device entry, and the dispatcher
 /// `Result<i64, KernelError> <dispatcher>(&Device, ...)`.
 fn emit_kernel_items(
-    spec: KernelSpec,
+    mut spec: KernelSpec,
     dispatcher: Identifier,
     dispatcher_span: Span,
 ) -> Vec<Item> {
@@ -1533,37 +1541,21 @@ fn emit_kernel_items(
     let void_ptr_ty = || ptr_type(prim_type(PrimitiveType::Void, syn_span(base)), syn_span(base));
     let void_ptr_ptr_ty = || ptr_type(void_ptr_ty(), syn_span(base));
 
+    let kernel_body = std::mem::replace(&mut spec.body, block(Vec::new(), base));
     // 1. Original kernel body helper: `__kernel_body_<name>`.
-    let mut body_params = Vec::with_capacity(spec.params.len() + 1);
-    body_params.push(Parameter {
-        name: spec.grid_param.clone(),
-        param_type: kernel_ty(),
-        is_mutable: true,
-        is_variadic: false,
-        span: syn_span(base),
-    });
+    let mut body_params = vec![param(&spec.grid_param, kernel_ty(), base)];
     for p in &spec.params {
-        body_params.push(Parameter {
-            name: p.name.clone(),
-            param_type: p.orig_type.clone(),
-            is_mutable: true,
-            is_variadic: false,
-            span: p.span,
-        });
+        let parameter = param(&p.name, p.orig_type.clone(), base);
+        body_params.push(Parameter { span: p.span, ..parameter });
     }
-    let body_item = Item {
-        kind: ItemKind::Function(FunctionItem {
-            name: ident(&body_name, spec.name.span),
-            generics: spec.generics.clone(),
-            is_variadic: false,
-            parameters: body_params,
-            return_type: Some(prim_type(PrimitiveType::Void, syn_span(base))),
-            body: spec.body,
-        }),
-        span: syn_span(base),
-        visibility: spec.visibility.clone(),
-        attributes: inlined(&spec.attributes),
-    };
+    let body_item = spec.function(
+        ident(&body_name, spec.name.span),
+        body_params,
+        prim_type(PrimitiveType::Void, syn_span(base)),
+        kernel_body,
+        syn_span(base),
+        inlined(&spec.attributes),
+    );
 
     let param_field_name = |idx: usize, kind: &KernelParamKind| -> String {
         match kind {
@@ -1576,22 +1568,16 @@ fn emit_kernel_items(
     // 2. Argument block struct: `struct __kernel_args_<name>`.
     // Fields use `__agk_in_`, `__agk_out_`, and `__agk_u_` names so user
     // parameters can never collide and typeck knows each parameter's exact kind.
-    let mut fields = Vec::with_capacity(spec.params.len() + 1);
-    fields.push(Field {
-        name: ident("__agk_grid", syn_span(base)),
-        field_type: kernel_ty(),
+    let field = |name: String, field_type: Type, span: Span| Field {
+        name: ident(name, syn_span(base)),
+        field_type,
         visibility: Visibility::Public,
         tags: HashMap::default(),
-        span: syn_span(base),
-    });
+        span,
+    };
+    let mut fields = vec![field("__agk_grid".to_string(), kernel_ty(), syn_span(base))];
     for (idx, p) in spec.params.iter().enumerate() {
-        fields.push(Field {
-            name: ident(param_field_name(idx, &p.kind), syn_span(base)),
-            field_type: p.orig_type.clone(),
-            visibility: Visibility::Public,
-            tags: HashMap::default(),
-            span: p.span,
-        });
+        fields.push(field(param_field_name(idx, &p.kind), p.orig_type.clone(), p.span));
     }
     let args_item = Item {
         kind: ItemKind::Struct(StructItem {
@@ -1616,41 +1602,19 @@ fn emit_kernel_items(
         let fname = param_field_name(idx, &p.kind);
         entry_call_args.push(field_access(id_expr("__agk_a", base), &fname, base));
     }
-    let entry_stmt = Statement {
-        kind: StatementKind::Expression(fn_call(&body_name, g_args.clone(), entry_call_args, base)),
-        span: syn_span(base),
-    };
-    let entry_item = Item {
-        kind: ItemKind::Function(FunctionItem {
-            name: ident(&entry_name, syn_span(base)),
-            generics: spec.generics.clone(),
-            is_variadic: false,
-            parameters: vec![
-                Parameter {
-                    name: ident("__agk_a", syn_span(base)),
-                    param_type: args_ty(),
-                    is_mutable: true,
-                    is_variadic: false,
-                    span: syn_span(base),
-                },
-                Parameter {
-                    name: ident("__agk_i", syn_span(base)),
-                    param_type: prim_type(PrimitiveType::I64, syn_span(base)),
-                    is_mutable: true,
-                    is_variadic: false,
-                    span: syn_span(base),
-                },
-            ],
-            return_type: Some(prim_type(PrimitiveType::Void, syn_span(base))),
-            body: Block {
-                statements: vec![entry_stmt],
-                span: syn_span(base),
-            },
-        }),
-        span: syn_span(base),
-        visibility: spec.visibility.clone(),
-        attributes: Vec::new(),
-    };
+    let entry_call = fn_call(&body_name, g_args.clone(), entry_call_args, base);
+    let entry_params = vec![
+        param(&ident("__agk_a", syn_span(base)), args_ty(), base),
+        param(&ident("__agk_i", syn_span(base)), prim_type(PrimitiveType::I64, syn_span(base)), base),
+    ];
+    let entry_item = spec.function(
+        ident(&entry_name, syn_span(base)),
+        entry_params,
+        prim_type(PrimitiveType::Void, syn_span(base)),
+        block(vec![expr_stmt(entry_call, base)], base),
+        syn_span(base),
+        Vec::new(),
+    );
 
     // 4. Host/GPU dispatcher: `Result<i64, KernelError> <name>(&Device __agk_dev, ...)`.
     let mut buffer_params: Vec<(usize, &KernelParam)> = Vec::new();
@@ -1677,23 +1641,7 @@ fn emit_kernel_items(
                 vec![addr_of(id_expr(&p.name.name, base), base)],
                 base,
             );
-            stmts.push(Statement {
-                kind: StatementKind::Expression(expr(
-                    ExpressionKind::If {
-                        condition: Box::new(bool_expr(false, base)),
-                        then_branch: Block {
-                            statements: vec![Statement {
-                                kind: StatementKind::Expression(check_call),
-                                span: syn_span(base),
-                            }],
-                            span: syn_span(base),
-                        },
-                        else_branch: None,
-                    },
-                    syn_span(base),
-                )),
-                span: syn_span(base),
-            });
+            stmts.push(if_stmt(bool_expr(false, base), vec![expr_stmt(check_call, base)], base));
         }
     }
 
@@ -1720,6 +1668,24 @@ fn emit_kernel_items(
         base,
     ));
 
+    // One entry of the buffer table that the launch and the aliasing check read.
+    let fill_slot = |stmts: &mut Vec<Statement>, table: &str, index: usize, p: &KernelParam, slot| {
+        let (is_out, full_ov) = match &p.kind {
+            KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
+            _ => (false, false),
+        };
+        let buffer = method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base);
+        for (field, value) in [
+            ("buf", buffer),
+            ("slot", slot),
+            ("output", bool_expr(is_out, base)),
+            ("full_overwrite", bool_expr(full_ov, base)),
+        ] {
+            let entry = index_expr(id_expr(table, base), int_expr(index as i128, base), base);
+            stmts.push(assign_stmt(field_access(entry, field, base), value, base));
+        }
+    };
+
     // ---- CPU branch ----
     let mut cpu_stmts: Vec<Statement> = Vec::new();
     let buf_count = buffer_params.len() as i64;
@@ -1730,31 +1696,8 @@ fn emit_kernel_items(
         base,
     ));
     for (buf_idx, (_, p)) in buffer_params.iter().enumerate() {
-        let (is_out, full_ov) = match &p.kind {
-            KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
-            _ => (false, false),
-        };
-        let slot_i = || index_expr(id_expr("__agk_cbufs", base), int_expr(buf_idx as i128, base), base);
-        cpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "buf", base),
-            method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base),
-            base,
-        ));
-        cpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "slot", base),
-            cast_expr(int_expr(0, base), void_ptr_ptr_ty(), base),
-            base,
-        ));
-        cpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "output", base),
-            bool_expr(is_out, base),
-            base,
-        ));
-        cpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "full_overwrite", base),
-            bool_expr(full_ov, base),
-            base,
-        ));
+        let slot = cast_expr(int_expr(0, base), void_ptr_ptr_ty(), base);
+        fill_slot(&mut cpu_stmts, "__agk_cbufs", buf_idx, p, slot);
     }
     // Preflight aliasing check before touching any host buffer.
     let alias_call = fn_call(
@@ -1767,52 +1710,18 @@ fn emit_kernel_items(
         base,
     );
     cpu_stmts.push(let_stmt("__agk_alias", result_i64_ty(), Some(alias_call), base));
-    cpu_stmts.push(Statement {
-        kind: StatementKind::Expression(expr(
-            ExpressionKind::If {
-                condition: Box::new(method_call(id_expr("__agk_alias", base), "is_err", vec![], base)),
-                then_branch: Block {
-                    statements: vec![return_stmt(id_expr("__agk_alias", base), base)],
-                    span: syn_span(base),
-                },
-                else_branch: None,
-            },
-            syn_span(base),
-        )),
-        span: syn_span(base),
-    });
+    let alias_failed = method_call(id_expr("__agk_alias", base), "is_err", vec![], base);
+    let alias_return = return_stmt(id_expr("__agk_alias", base), base);
+    cpu_stmts.push(if_stmt(alias_failed, vec![alias_return], base));
 
+    let done = || {
+        let ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base));
+        return_stmt(method_call(ty, "Ok", vec![id_expr("__agk_count", base)], base), base)
+    };
     // Empty grid succeeds after shape + aliasing validation.
-    let zero_cond = expr(
-        ExpressionKind::Binary {
-            left: Box::new(id_expr("__agk_count", base)),
-            operator: BinaryOperator::Equal,
-            right: Box::new(int_expr(0, base)),
-        },
-        syn_span(base),
-    );
-    cpu_stmts.push(Statement {
-        kind: StatementKind::Expression(expr(
-            ExpressionKind::If {
-                condition: Box::new(zero_cond),
-                then_branch: Block {
-                    statements: vec![return_stmt(
-                        method_call(
-                            expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base)),
-                            "Ok",
-                            vec![id_expr("__agk_count", base)],
-                            base,
-                        ),
-                        base,
-                    )],
-                    span: syn_span(base),
-                },
-                else_branch: None,
-            },
-            syn_span(base),
-        )),
-        span: syn_span(base),
-    });
+    let count = id_expr("__agk_count", base);
+    let empty = binary(count, BinaryOperator::Equal, int_expr(0, base), base);
+    cpu_stmts.push(if_stmt(empty, vec![done()], base));
 
     // Prepare CPU views in two passes so every fallible sync (inputs and
     // non-full-overwrite outputs) succeeds BEFORE any full-overwrite output
@@ -1825,99 +1734,10 @@ fn emit_kernel_items(
     ));
     let emit_cpu_param_prep = |idx: usize, p: &KernelParam, cpu_stmts: &mut Vec<Statement>| {
         let fname = param_field_name(idx, &p.kind);
-        match &p.kind {
-            KernelParamKind::Input { .. } => {
-                let r_name = format!("__agk_r_{idx}");
-                let r_ty = named_type(
-                    "Result",
-                    Some(vec![
-                        p.orig_type.clone(),
-                        named_type("KernelError", None, syn_span(base)),
-                    ]),
-                    syn_span(base),
-                );
-                cpu_stmts.push(let_stmt(
-                    &r_name,
-                    r_ty,
-                    Some(method_call(id_expr(&p.name.name, base), "cpu_input", vec![], base)),
-                    base,
-                ));
-                cpu_stmts.push(Statement {
-                    kind: StatementKind::Expression(expr(
-                        ExpressionKind::If {
-                            condition: Box::new(method_call(id_expr(&r_name, base), "is_err", vec![], base)),
-                            then_branch: Block {
-                                statements: vec![return_stmt(
-                                    method_call(
-                                        expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base)),
-                                        "Err",
-                                        vec![method_call(id_expr(&r_name, base), "unwrap_err", vec![], base)],
-                                        base,
-                                    ),
-                                    base,
-                                )],
-                                span: syn_span(base),
-                            },
-                            else_branch: None,
-                        },
-                        syn_span(base),
-                    )),
-                    span: syn_span(base),
-                });
-                cpu_stmts.push(assign_stmt(
-                    field_access(id_expr("__agk_args", base), &fname, base),
-                    method_call(id_expr(&r_name, base), "unwrap", vec![], base),
-                    base,
-                ));
-            }
+        let (view, view_args) = match &p.kind {
+            KernelParamKind::Input { .. } => ("cpu_input", vec![]),
             KernelParamKind::Output { full_overwrite, .. } => {
-                let r_name = format!("__agk_r_{idx}");
-                let r_ty = named_type(
-                    "Result",
-                    Some(vec![
-                        p.orig_type.clone(),
-                        named_type("KernelError", None, syn_span(base)),
-                    ]),
-                    syn_span(base),
-                );
-                cpu_stmts.push(let_stmt(
-                    &r_name,
-                    r_ty,
-                    Some(method_call(
-                        id_expr(&p.name.name, base),
-                        "cpu_output",
-                        vec![bool_expr(*full_overwrite, base)],
-                        base,
-                    )),
-                    base,
-                ));
-                cpu_stmts.push(Statement {
-                    kind: StatementKind::Expression(expr(
-                        ExpressionKind::If {
-                            condition: Box::new(method_call(id_expr(&r_name, base), "is_err", vec![], base)),
-                            then_branch: Block {
-                                statements: vec![return_stmt(
-                                    method_call(
-                                        expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base)),
-                                        "Err",
-                                        vec![method_call(id_expr(&r_name, base), "unwrap_err", vec![], base)],
-                                        base,
-                                    ),
-                                    base,
-                                )],
-                                span: syn_span(base),
-                            },
-                            else_branch: None,
-                        },
-                        syn_span(base),
-                    )),
-                    span: syn_span(base),
-                });
-                cpu_stmts.push(assign_stmt(
-                    field_access(id_expr("__agk_args", base), &fname, base),
-                    method_call(id_expr(&r_name, base), "unwrap", vec![], base),
-                    base,
-                ));
+                ("cpu_output", vec![bool_expr(*full_overwrite, base)])
             }
             KernelParamKind::Uniform { .. } => {
                 cpu_stmts.push(assign_stmt(
@@ -1925,8 +1745,24 @@ fn emit_kernel_items(
                     id_expr(&p.name.name, base),
                     base,
                 ));
+                return;
             }
-        }
+        };
+        let r_name = format!("__agk_r_{idx}");
+        let error_ty = named_type("KernelError", None, syn_span(base));
+        let r_ty = named_type("Result", Some(vec![p.orig_type.clone(), error_ty]), syn_span(base));
+        let view = method_call(id_expr(&p.name.name, base), view, view_args, base);
+        cpu_stmts.push(let_stmt(&r_name, r_ty, Some(view), base));
+        let result = |method| method_call(id_expr(&r_name, base), method, vec![], base);
+        let is_err = result("is_err");
+        let failed_ty = expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base));
+        let failed = method_call(failed_ty, "Err", vec![result("unwrap_err")], base);
+        cpu_stmts.push(if_stmt(is_err, vec![return_stmt(failed, base)], base));
+        cpu_stmts.push(assign_stmt(
+            field_access(id_expr("__agk_args", base), &fname, base),
+            result("unwrap"),
+            base,
+        ));
     };
     // Pass 1: inputs, partial outputs, and uniforms.
     for (idx, p) in spec.params.iter().enumerate() {
@@ -1950,72 +1786,32 @@ fn emit_kernel_items(
         let fname = param_field_name(idx, &p.kind);
         loop_body_args.push(field_access(id_expr("__agk_a", base), &fname, base));
     }
-    let loop_stmt = Statement {
-        kind: StatementKind::Expression(expr(
-            ExpressionKind::For {
-                init: LetStatement {
-                    pattern: Pattern {
-                        kind: PatternKind::Identifier(ident("__agk_i", syn_span(base))),
-                        span: syn_span(base),
-                    },
-                    type_annotation: Some(prim_type(PrimitiveType::I64, syn_span(base))),
-                    initializer: Some(id_expr("__agk_start", base)),
-                    is_mutable: true,
-                    is_static: false,
-                    is_volatile: false,
-                },
-                condition: Box::new(expr(
-                    ExpressionKind::Binary {
-                        left: Box::new(id_expr("__agk_i", base)),
-                        operator: BinaryOperator::Less,
-                        right: Box::new(id_expr("__agk_end", base)),
-                    },
-                    syn_span(base),
-                )),
-                increment: Box::new(expr(
-                    ExpressionKind::Binary {
-                        left: Box::new(id_expr("__agk_i", base)),
-                        operator: BinaryOperator::AddAssign,
-                        right: Box::new(int_expr(1, base)),
-                    },
-                    syn_span(base),
-                )),
-                body: block(
-                    vec![
-                        expr_stmt(fn_call(&body_name, g_args.clone(), loop_body_args, base), base),
-                        expr_stmt(
-                            method_call(id_expr("__agk_k", base), "advance", vec![], base),
-                            base,
-                        ),
-                    ],
-                    base,
-                ),
-            },
-            syn_span(base),
-        )),
+    let index = || id_expr("__agk_i", base);
+    let i64_ty = || prim_type(PrimitiveType::I64, syn_span(base));
+    let init = let_binding("__agk_i", i64_ty(), Some(id_expr("__agk_start", base)), base);
+    let condition = binary(index(), BinaryOperator::Less, id_expr("__agk_end", base), base);
+    let increment = binary(index(), BinaryOperator::AddAssign, int_expr(1, base), base);
+    let call = fn_call(&body_name, g_args.clone(), loop_body_args, base);
+    let advance = method_call(id_expr("__agk_k", base), "advance", vec![], base);
+    let loop_kind = ExpressionKind::For {
+        init,
+        condition: Box::new(condition),
+        increment: Box::new(increment),
+        body: block(vec![expr_stmt(call, base), expr_stmt(advance, base)], base),
+    };
+    let loop_stmt = expr_stmt(expr(loop_kind, syn_span(base)), base);
+    let lambda_param = |name: &str, ty: Type| LambdaParameter {
+        name: ident(name, syn_span(base)),
+        type_annotation: Some(ty),
+        mode: LambdaParameterMode::Value,
         span: syn_span(base),
     };
     let worker_lambda = expr(
         ExpressionKind::Lambda {
             parameters: vec![
-                LambdaParameter {
-                    name: ident("__agk_raw", syn_span(base)),
-                    type_annotation: Some(void_ptr_ty()),
-                    mode: LambdaParameterMode::Value,
-                    span: syn_span(base),
-                },
-                LambdaParameter {
-                    name: ident("__agk_start", syn_span(base)),
-                    type_annotation: Some(prim_type(PrimitiveType::I64, syn_span(base))),
-                    mode: LambdaParameterMode::Value,
-                    span: syn_span(base),
-                },
-                LambdaParameter {
-                    name: ident("__agk_end", syn_span(base)),
-                    type_annotation: Some(prim_type(PrimitiveType::I64, syn_span(base))),
-                    mode: LambdaParameterMode::Value,
-                    span: syn_span(base),
-                },
+                lambda_param("__agk_raw", void_ptr_ty()),
+                lambda_param("__agk_start", i64_ty()),
+                lambda_param("__agk_end", i64_ty()),
             ],
             body: Block {
                 statements: vec![
@@ -2047,29 +1843,20 @@ fn emit_kernel_items(
         },
         source_span(base),
     );
-    cpu_stmts.push(Statement {
-        kind: StatementKind::Expression(fn_call(
-            "kernel_cpu_parallel",
-            None,
-            vec![
-                id_expr("__agk_count", base),
-                method_call(id_expr(DEVICE_NAME, base), "cpu_thread_count", vec![], base),
-                cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base),
-                worker_lambda,
-            ],
-            base,
-        )),
-        span: syn_span(base),
-    });
-    cpu_stmts.push(return_stmt(
-        method_call(
-            expr(ExpressionKind::TypeName(result_i64_ty()), syn_span(base)),
-            "Ok",
-            vec![id_expr("__agk_count", base)],
-            base,
-        ),
+    let thread_count = method_call(id_expr(DEVICE_NAME, base), "cpu_thread_count", vec![], base);
+    let parallel = fn_call(
+        "kernel_cpu_parallel",
+        None,
+        vec![
+            id_expr("__agk_count", base),
+            thread_count,
+            cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base),
+            worker_lambda,
+        ],
         base,
-    ));
+    );
+    cpu_stmts.push(expr_stmt(parallel, base));
+    cpu_stmts.push(done());
 
     // ---- GPU branch ----
     let mut gpu_stmts: Vec<Statement> = Vec::new();
@@ -2105,36 +1892,9 @@ fn emit_kernel_items(
     ));
     for (buf_idx, (param_idx, p)) in buffer_params.iter().enumerate() {
         let fname = param_field_name(*param_idx, &p.kind);
-        let (is_out, full_ov) = match &p.kind {
-            KernelParamKind::Output { full_overwrite, .. } => (true, *full_overwrite),
-            _ => (false, false),
-        };
-        let slot_i = || index_expr(id_expr("__agk_bufs", base), int_expr(buf_idx as i128, base), base);
-        gpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "buf", base),
-            method_call(id_expr(&p.name.name, base), "kernel_buf", vec![], base),
-            base,
-        ));
-        let data_field = field_access(
-            field_access(id_expr("__agk_args", base), &fname, base),
-            "data",
-            base,
-        );
-        gpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "slot", base),
-            cast_expr(addr_of(data_field, base), void_ptr_ptr_ty(), base),
-            base,
-        ));
-        gpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "output", base),
-            bool_expr(is_out, base),
-            base,
-        ));
-        gpu_stmts.push(assign_stmt(
-            field_access(slot_i(), "full_overwrite", base),
-            bool_expr(full_ov, base),
-            base,
-        ));
+        let data = field_access(field_access(id_expr("__agk_args", base), &fname, base), "data", base);
+        let slot = cast_expr(addr_of(data, base), void_ptr_ptr_ty(), base);
+        fill_slot(&mut gpu_stmts, "__agk_bufs", buf_idx, p, slot);
     }
 
     gpu_stmts.push(let_stmt(
@@ -2143,70 +1903,26 @@ fn emit_kernel_items(
         None,
         base,
     ));
-    let mod_macro = expr(
-        ExpressionKind::MacroCall {
-            name: ident("kernel_module", syn_span(base)),
-            args: vec![],
-        },
-        syn_span(base),
-    );
-    let entry_macro = expr(
-        ExpressionKind::MacroCall {
-            name: ident("kernel_entry", syn_span(base)),
-            args: vec![MacroArg::Expression(fn_call(
-                &entry_name,
-                g_args.clone(),
-                vec![id_expr("__agk_args", base), int_expr(0, base)],
-                base,
-            ))],
-        },
-        syn_span(base),
-    );
-    let size_macro = expr(
-        ExpressionKind::MacroCall {
-            name: ident("size", syn_span(base)),
-            args: vec![MacroArg::Expression(expr(
-                ExpressionKind::TypeName(args_ty()),
-                syn_span(base),
-            ))],
-        },
-        syn_span(base),
-    );
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "module", base),
-        mod_macro,
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "entry", base),
-        entry_macro,
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "args", base),
-        cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base),
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "args_bytes", base),
-        size_macro,
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "count", base),
-        id_expr("__agk_count", base),
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "buffers", base),
-        addr_of(index_expr(id_expr("__agk_bufs", base), int_expr(0, base), base), base),
-        base,
-    ));
-    gpu_stmts.push(assign_stmt(
-        field_access(id_expr("__agk_job", base), "buffer_count", base),
-        int_expr(buf_count as i128, base),
-        base,
-    ));
+    let builtin = |name: &str, args: Vec<MacroArg>| {
+        let name = ident(name, syn_span(base));
+        expr(ExpressionKind::MacroCall { name, args }, syn_span(base))
+    };
+    let call_args = vec![id_expr("__agk_args", base), int_expr(0, base)];
+    let entry_call = fn_call(&entry_name, g_args.clone(), call_args, base);
+    let args_type = expr(ExpressionKind::TypeName(args_ty()), syn_span(base));
+    let job_fields = [
+        ("module", builtin("kernel_module", vec![])),
+        ("entry", builtin("kernel_entry", vec![MacroArg::Expression(entry_call)])),
+        ("args", cast_expr(addr_of(id_expr("__agk_args", base), base), void_ptr_ty(), base)),
+        ("args_bytes", builtin("size", vec![MacroArg::Expression(args_type)])),
+        ("count", id_expr("__agk_count", base)),
+        ("buffers", addr_of(index_expr(id_expr("__agk_bufs", base), int_expr(0, base), base), base)),
+        ("buffer_count", int_expr(buf_count as i128, base)),
+    ];
+    for (field, value) in job_fields {
+        let target = field_access(id_expr("__agk_job", base), field, base);
+        gpu_stmts.push(assign_stmt(target, value, base));
+    }
     gpu_stmts.push(return_stmt(
         method_call(
             id_expr(DEVICE_NAME, base),
@@ -2217,40 +1933,21 @@ fn emit_kernel_items(
         base,
     ));
 
-    stmts.push(Statement {
-        kind: StatementKind::Expression(expr(
-            ExpressionKind::If {
-                condition: Box::new(method_call(id_expr(DEVICE_NAME, base), "is_cpu", vec![], base)),
-                then_branch: Block {
-                    statements: cpu_stmts,
-                    span: syn_span(base),
-                },
-                else_branch: Some(Block {
-                    statements: gpu_stmts,
-                    span: syn_span(base),
-                }),
-            },
-            syn_span(base),
-        )),
-        span: syn_span(base),
-    });
-
-    let dispatcher_item = Item {
-        kind: ItemKind::Function(FunctionItem {
-            name: dispatcher,
-            generics: spec.generics,
-            is_variadic: false,
-            parameters: disp_params,
-            return_type: Some(result_i64_ty()),
-            body: Block {
-                statements: stmts,
-                span: syn_span(base),
-            },
-        }),
-        span: dispatcher_span,
-        visibility: spec.visibility,
-        attributes: spec.attributes,
+    let branch = ExpressionKind::If {
+        condition: Box::new(method_call(id_expr(DEVICE_NAME, base), "is_cpu", vec![], base)),
+        then_branch: block(cpu_stmts, base),
+        else_branch: Some(block(gpu_stmts, base)),
     };
+    stmts.push(expr_stmt(expr(branch, syn_span(base)), base));
+
+    let dispatcher_item = spec.function(
+        dispatcher,
+        disp_params,
+        result_i64_ty(),
+        block(stmts, base),
+        dispatcher_span,
+        spec.attributes.clone(),
+    );
 
     vec![body_item, args_item, entry_item, dispatcher_item]
 }
