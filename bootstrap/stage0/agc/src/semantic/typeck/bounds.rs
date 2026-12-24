@@ -32,7 +32,8 @@ pub(super) struct BoundTraitSig {
     type_params: Vec<String>,
     /// Associated type names (`type Item;`), which a bound binds by name.
     assoc_types: Vec<String>,
-    methods: HashMap<String, BoundMethodSig>,
+    /// The overloads of each method name.
+    methods: HashMap<String, Vec<BoundMethodSig>>,
     /// Supertrait edges as written, over this trait's parameters and `Self`.
     super_traits: Vec<DeclaredBound>,
 }
@@ -153,7 +154,7 @@ impl TypeChecker {
                     {
                         let mut method_sig = split_receiver(params, ret);
                         method_sig.type_params = item.type_params.clone();
-                        sig.methods.insert(item.name.clone(), method_sig);
+                        sig.methods.entry(item.name.clone()).or_default().push(method_sig);
                     }
                 }
                 self.bound_trait_sigs.insert(export.name.clone(), sig);
@@ -200,7 +201,7 @@ impl TypeChecker {
                     method_sig.type_params = Self::type_param_names(func.generics.as_ref())
                         .into_iter()
                         .collect();
-                    sig.methods.insert(func.name.name.clone(), method_sig);
+                    sig.methods.entry(func.name.name.clone()).or_default().push(method_sig);
                 }
             }
             self.bound_trait_sigs
@@ -505,16 +506,21 @@ impl TypeChecker {
         span: Span,
     ) -> Type {
         let bounds = self.expanded_bounds(param);
+        let is_callable = |sig: &&BoundMethodSig| sig.has_receiver == (style == MethodCallStyle::Instance);
         let mut found: Vec<(DeclaredBound, BoundMethodSig, Vec<String>)> = Vec::new();
         for bound in &bounds {
             let Some(sig) = self.bound_trait_sigs.get(&bound.trait_name) else {
                 continue;
             };
-            if let Some(method_sig) = sig.methods.get(&method.name)
-                && method_sig.has_receiver == (style == MethodCallStyle::Instance)
-            {
-                found.push((bound.clone(), method_sig.clone(), sig.type_params.clone()));
+            let type_params = sig.type_params.clone();
+            let mut overloads: Vec<BoundMethodSig> =
+                sig.methods.get(&method.name).into_iter().flatten().filter(is_callable).cloned().collect();
+            if overloads.len() > 1 {
+                let mapping = bound_mapping(receiver_ty, bound, &type_params);
+                let fitting = overloads.iter().position(|sig| self.bound_overload_fits(sig, &mapping, arguments, arg_types));
+                overloads.swap(0, fitting.unwrap_or(0));
             }
+            found.extend(overloads.into_iter().next().map(|sig| (bound.clone(), sig, type_params)));
         }
         let bound_names: Vec<String> = bounds.iter().map(|b| b.trait_name.clone()).collect();
         match found.len() {
@@ -523,9 +529,7 @@ impl TypeChecker {
                     .bound_trait_sigs
                     .iter()
                     .filter(|(_, sig)| {
-                        sig.methods.get(&method.name).is_some_and(|m| {
-                            m.has_receiver == (style == MethodCallStyle::Instance)
-                        })
+                        sig.methods.get(&method.name).is_some_and(|overloads| overloads.iter().any(|sig| is_callable(&sig)))
                     })
                     .map(|(name, _)| name.clone())
                     .collect();
@@ -538,15 +542,7 @@ impl TypeChecker {
             }
             1 => {
                 let (bound, method_sig, trait_params) = found.remove(0);
-                let mut mapping: HashMap<String, Type> = HashMap::default();
-                mapping.insert("Self".to_string(), Self::strip_receiver(receiver_ty));
-                for (name, ty) in trait_params.iter().zip(&bound.generics) {
-                    mapping.insert(name.clone(), ty.clone());
-                }
-                for (name, ty) in &bound.assoc_bindings {
-                    mapping.insert(name.clone(), ty.clone());
-                    mapping.insert(format!("Self.{name}"), ty.clone());
-                }
+                let mut mapping = bound_mapping(receiver_ty, &bound, &trait_params);
                 // The method's own type parameters get names no source type
                 // can spell, so a trait argument that names a caller's type
                 // parameter (`T{Sink<U>}` with `put<U>`) is not mistaken
@@ -636,12 +632,45 @@ impl TypeChecker {
         }
     }
 
-    fn strip_receiver(ty: &Type) -> Type {
-        match ty {
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                Self::strip_receiver(inner)
-            }
-            other => other.clone(),
-        }
+    /// Whether a call with `arguments` fits one overload of a bound's
+    /// method. A literal may take its type from the parameter.
+    fn bound_overload_fits(
+        &mut self,
+        sig: &BoundMethodSig,
+        mapping: &HashMap<String, Type>,
+        arguments: &[ast::Expression],
+        arg_types: &[Type],
+    ) -> bool {
+        // The method's own type parameters take any argument.
+        let own = sig.type_params.iter().map(|name| (name.clone(), Type::Unknown)).collect();
+        sig.params.len() == arg_types.len()
+            && sig.params.iter().zip(arg_types).zip(arguments).all(|((param, arg), argument)| {
+                let param = self.substitute_type(param, mapping);
+                if self.is_assignable(&param, arg) || param.substitute(&own) != param {
+                    return true;
+                }
+                let reported = self.errors.len();
+                let typed = self.check_expr(argument, Some(&param));
+                let fits = self.errors.len() == reported && self.is_assignable(&param, &typed);
+                self.errors.truncate(reported);
+                fits
+            })
     }
+}
+
+/// What a bound's method signature says in terms of the caller: `Self`, the
+/// trait's arguments and its associated types.
+fn bound_mapping(receiver: &Type, bound: &DeclaredBound, trait_params: &[String]) -> HashMap<String, Type> {
+    let mut receiver = receiver;
+    while let Type::Pointer { inner, .. } | Type::Reference { inner, .. } = receiver {
+        receiver = inner;
+    }
+    let mut mapping: HashMap<String, Type> = HashMap::default();
+    mapping.insert("Self".to_string(), receiver.clone());
+    mapping.extend(trait_params.iter().cloned().zip(bound.generics.iter().cloned()));
+    for (name, ty) in &bound.assoc_bindings {
+        mapping.insert(name.clone(), ty.clone());
+        mapping.insert(format!("Self.{name}"), ty.clone());
+    }
+    mapping
 }

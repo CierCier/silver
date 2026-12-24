@@ -1,0 +1,22 @@
+// safety: run-pass
+// A bound offers every overload its trait declares.
+trait Pick {
+    i64 pick(&self, i64 value);
+    i64 pick(&self, str text);
+    i64 pick(&self, i64 value, i64 extra);
+}
+
+struct Source { i64 base; }
+
+impl Pick for Source {
+    i64 pick(&self, i64 value) { return self.base + value; }
+    i64 pick(&self, str text) { return self.base + (text[0] == 102 ? 4 : 0); }
+    i64 pick(&self, i64 value, i64 extra) { return self.base + value * extra; }
+}
+
+i64 sum<T{Pick}>(&T source) { return source.pick(1) + source.pick("four") + source.pick(2, 5); }
+
+i32 main() {
+    Source source = { .base = 100 };
+    return sum(&source) == 315 ? 0 : 1;
+}
