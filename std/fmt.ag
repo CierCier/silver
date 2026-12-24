@@ -161,6 +161,19 @@ u64 __fmt_pow10(i64 i) {
 // Buffer requirements: itoa <= 20 bytes, utoa <= 20 bytes, btoa <= 5 bytes.
 // ---------------------------------------------------------------------------
 
+/// Digits are produced least-significant first; this puts them in order.
+private void __fmt_reverse(u8* buf, i64 n) {
+    i64 lo = 0;
+    i64 hi = n - 1;
+    while (lo < hi) {
+        u8 t = buf[lo];
+        buf[lo] = buf[hi];
+        buf[hi] = t;
+        lo += 1;
+        hi -= 1;
+    }
+}
+
 /// Writes the decimal digits of `v` to `buf` (at least 20 bytes) and returns
 /// the length. No NUL terminator.
 i64 utoa(u64 v, u8* buf) {
@@ -176,16 +189,7 @@ i64 utoa(u64 v, u8* buf) {
         n += 1;
         v = q;
     }
-    // Digits were produced least-significant first; reverse in place.
-    i64 lo = 0;
-    i64 hi = n - 1;
-    while (lo < hi) {
-        u8 t = buf[lo];
-        buf[lo] = buf[hi];
-        buf[hi] = t;
-        lo += 1;
-        hi -= 1;
-    }
+    __fmt_reverse(buf, n);
     return n;
 }
 
@@ -220,16 +224,7 @@ i64 utoa128(u128 v, u8* buf) {
         n += 1;
         v = q;
     }
-    // Digits were produced least-significant first; reverse in place.
-    i64 lo = 0;
-    i64 hi = n - 1;
-    while (lo < hi) {
-        u8 t = buf[lo];
-        buf[lo] = buf[hi];
-        buf[hi] = t;
-        lo += 1;
-        hi -= 1;
-    }
+    __fmt_reverse(buf, n);
     return n;
 }
 
@@ -643,13 +638,7 @@ struct FmtExactBuf {
 /// decimal point position to `*out_point`.
 void __fmt_binary_decimal(u64 f, i64 e, u8* out, i64* out_len, i64* out_point) {
     i64 n = utoa(f, out);
-    i64 i = 0;
-    while (i < n / 2) {
-        u8 t = out[i];
-        out[i] = out[n - i - 1];
-        out[n - i - 1] = t;
-        i += 1;
-    }
+    __fmt_reverse(out, n);
 
     i64 exp10 = 0;
     i64 count = 0;
@@ -661,7 +650,7 @@ void __fmt_binary_decimal(u64 f, i64 e, u8* out, i64* out_len, i64* out_point) {
     } else {
         count = e;
     }
-    i = 0;
+    i64 i = 0;
     while (i < count) {
         i64 carry = 0;
         i64 j = 0;
@@ -679,13 +668,7 @@ void __fmt_binary_decimal(u64 f, i64 e, u8* out, i64* out_len, i64* out_point) {
         i += 1;
     }
 
-    i = 0;
-    while (i < n / 2) {
-        u8 t = out[i];
-        out[i] = out[n - i - 1];
-        out[n - i - 1] = t;
-        i += 1;
-    }
+    __fmt_reverse(out, n);
     *out_len = n;
     *out_point = n + exp10;
 }
@@ -720,6 +703,46 @@ bool __fmt_candidate_inside(u8* candidate, i64 clen, i64 point,
     i64 uc = __fmt_decimal_cmp(candidate, clen, point, upper, ulen, upoint);
     if (inclusive) { return lc >= 0 && uc <= 0; }
     return lc > 0 && uc < 0;
+}
+
+/// Copies `n` digit bytes and returns `n`.
+private i64 __fmt_put(u8* out, u8* digits, i64 n) {
+    for (i64 i = 0; i < n; i += 1) {
+        out[i] = digits[i];
+    }
+    return n;
+}
+
+/// Writes `n` zeros and returns how many were written.
+private i64 __fmt_zeros(u8* out, i64 n) {
+    for (i64 i = 0; i < n; i += 1) {
+        out[i] = (u8)48; // '0'
+    }
+    return n > 0 ? n : 0;
+}
+
+/// The exact decimal value's rounding interval.
+private struct FmtInterval {
+    u8* lower;
+    i64 llen;
+    i64 lpoint;
+    u8* upper;
+    i64 ulen;
+    i64 upoint;
+    bool inclusive;
+}
+
+/// Copies `candidate` to `digits` when it lies inside `bounds`. `point` is
+/// its decimal point position.
+private bool __fmt_take_inside(u8* candidate, i64 clen, i64 point, FmtInterval* bounds,
+                               u8* digits, i64* out_len) {
+    if (!__fmt_candidate_inside(candidate, clen, point, bounds.lower, bounds.llen, bounds.lpoint,
+                                bounds.upper, bounds.ulen, bounds.upoint, bounds.inclusive)) {
+        return false;
+    }
+    __fmt_put(digits, candidate, clen);
+    *out_len = clen;
+    return true;
 }
 
 /// Find the shortest decimal in the exact IEEE-754 rounding interval. For each
@@ -761,7 +784,14 @@ void __fmt_exact_shortest(u64 mbits, u8* digits, i64* out_len, i64* out_k) {
     __fmt_binary_decimal(lower_f, lower_e, lower, &llen, &lpoint);
     __fmt_binary_decimal(upper_f, upper_e, upper, &ulen, &upoint);
 
-    bool inclusive = (f & (u64)1) == (u64)0;
+    FmtInterval bounds;
+    bounds.lower = lower;
+    bounds.llen = llen;
+    bounds.lpoint = lpoint;
+    bounds.upper = upper;
+    bounds.ulen = ulen;
+    bounds.upoint = upoint;
+    bounds.inclusive = (f & (u64)1) == (u64)0;
     u8 candidate[24];
     u8 floor_digits[24];
     u8 ceil_digits[24];
@@ -789,11 +819,7 @@ void __fmt_exact_shortest(u64 mbits, u8* digits, i64* out_len, i64* out_k) {
         i64 clen = utoa(rounded, candidate);
         i64 k = point - precision;
         i64 candidate_point = point + clen - precision;
-        if (__fmt_candidate_inside(candidate, clen, candidate_point, lower, llen, lpoint,
-                                   upper, ulen, upoint, inclusive)) {
-            i = 0;
-            while (i < clen) { digits[i] = candidate[i]; i += 1; }
-            *out_len = clen;
+        if (__fmt_take_inside(candidate, clen, candidate_point, &bounds, digits, out_len)) {
             *out_k = k;
             return;
         }
@@ -801,21 +827,13 @@ void __fmt_exact_shortest(u64 mbits, u8* digits, i64* out_len, i64* out_k) {
         // The closest grid point can miss an open interval endpoint. Check
         // both neighbors before increasing precision.
         i64 floor_point = point + flen - precision;
-        if (__fmt_candidate_inside(floor_digits, flen, floor_point, lower, llen, lpoint,
-                                  upper, ulen, upoint, inclusive)) {
-            i = 0;
-            while (i < flen) { digits[i] = floor_digits[i]; i += 1; }
-            *out_len = flen;
+        if (__fmt_take_inside(floor_digits, flen, floor_point, &bounds, digits, out_len)) {
             *out_k = k;
             return;
         }
         i64 ceil_len = utoa(floor_value + (u64)1, ceil_digits);
         i64 ceil_point = point + ceil_len - precision;
-        if (__fmt_candidate_inside(ceil_digits, ceil_len, ceil_point, lower, llen, lpoint,
-                                   upper, ulen, upoint, inclusive)) {
-            i = 0;
-            while (i < ceil_len) { digits[i] = ceil_digits[i]; i += 1; }
-            *out_len = ceil_len;
+        if (__fmt_take_inside(ceil_digits, ceil_len, ceil_point, &bounds, digits, out_len)) {
             *out_k = k;
             return;
         }
@@ -897,58 +915,25 @@ i64 ftoa(f64 v, u8* buf) {
 
     if (kexp >= 0) {
         // digits followed by kexp zeros: an integer value.
-        i64 i = 0;
-        while (i < dlen) {
-            buf[n] = digits[i];
-            n += 1;
-            i += 1;
-        }
-        i = 0;
-        while (i < kexp) {
-            buf[n] = (u8)48;
-            n += 1;
-            i += 1;
-        }
-        return n;
+        n += __fmt_put(&buf[n], digits, dlen);
+        return n + __fmt_zeros(&buf[n], kexp);
     }
 
     i64 point = dlen + kexp; // decimal point position within the digit string
     if (point > 0) {
         // dddd.dddd
-        i64 i = 0;
-        while (i < point) {
-            buf[n] = digits[i];
-            n += 1;
-            i += 1;
-        }
+        n += __fmt_put(&buf[n], digits, point);
         buf[n] = (u8)46; // '.'
         n += 1;
-        while (i < dlen) {
-            buf[n] = digits[i];
-            n += 1;
-            i += 1;
-        }
-        return n;
+        return n + __fmt_put(&buf[n], &digits[point], dlen - point);
     }
 
     // 0.000dddd
     buf[n] = (u8)48;     // '0'
     buf[n + 1] = (u8)46; // '.'
     n += 2;
-    i64 zeros = 0 - point;
-    i64 i = 0;
-    while (i < zeros) {
-        buf[n] = (u8)48;
-        n += 1;
-        i += 1;
-    }
-    i = 0;
-    while (i < dlen) {
-        buf[n] = digits[i];
-        n += 1;
-        i += 1;
-    }
-    return n;
+    n += __fmt_zeros(&buf[n], 0 - point);
+    return n + __fmt_put(&buf[n], digits, dlen);
 }
 
 // ---------------------------------------------------------------------------
