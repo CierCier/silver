@@ -11,6 +11,7 @@ use crate::diagnostics::{Diagnostic, Severity, messages as msg};
 use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
+use crate::parser::visit::{Visit, walk_expression};
 use crate::semantic::{
     analyzer::Analyzer,
     comptime_cast_hook::fold_comptime_casts,
@@ -255,51 +256,40 @@ pub fn analyze(
     unit
 }
 
+/// Records the checked type of every expression written in one file.
+struct ExpressionTypes {
+    file: u32,
+    types: FxHashMap<(usize, usize), Type>,
+}
+
+impl<'a> Visit<'a> for ExpressionTypes {
+    fn expression(&mut self, expression: &'a ast::Expression) {
+        if expression.span.file == self.file
+            && let Some(ty) = expression.ty.get()
+        {
+            let key = (expression.span.start, expression.span.end);
+            let ty = Type::from_ast(&ty);
+            // A macro expansion checks a copy; the source node comes first.
+            if expression.span.expansion == 0 {
+                self.types.insert(key, ty);
+            } else {
+                self.types.entry(key).or_insert(ty);
+            }
+        }
+        walk_expression(self, expression);
+    }
+}
+
 impl Facts {
     fn collect(program: &ast::Program, checker: &TypeChecker, file: u32) -> Self {
-        fn visit(expression: &ast::Expression, file: u32, types: &mut FxHashMap<(usize, usize), Type>) {
-            if expression.span.file == file
-                && let Some(ty) = expression.ty.get()
-            {
-                let key = (expression.span.start, expression.span.end);
-                let ty = Type::from_ast(&ty);
-                // A macro expansion checks a copy; the source node comes first.
-                if expression.span.expansion == 0 {
-                    types.insert(key, ty);
-                } else {
-                    types.entry(key).or_insert(ty);
-                }
-            }
-            expression.for_each_child(&mut |child| visit(child, file, types));
-        }
-        let mut expression_types = FxHashMap::default();
-        let mut visit_root = |expression: &ast::Expression| {
-            visit(expression, file, &mut expression_types);
-        };
+        let mut visitor = ExpressionTypes { file, types: FxHashMap::default() };
         for item in program.items.iter().filter(|item| item.span.file == file) {
-            match &item.kind {
-                ast::ItemKind::Function(function) => {
-                    function.body.for_each_expression(&mut visit_root);
-                }
-                ast::ItemKind::GlobalVariable(variable) => {
-                    variable.initializer.iter().for_each(&mut visit_root);
-                }
-                ast::ItemKind::Impl(implementation) => {
-                    for member in &implementation.items {
-                        match member {
-                            ast::ImplItemKind::Function(function) => {
-                                function.body.for_each_expression(&mut visit_root);
-                            }
-                            ast::ImplItemKind::Cast(cast) => {
-                                cast.body.for_each_expression(&mut visit_root);
-                            }
-                            ast::ImplItemKind::AssociatedType(_) => {}
-                        }
-                    }
-                }
-                _ => {}
+            // A macro's body is checked where it expands.
+            if !matches!(item.kind, ast::ItemKind::Macro(_)) {
+                visitor.item(item);
             }
         }
+        let expression_types = visitor.types;
         let callees = checker
             .resolved_callables()
             .iter()
@@ -687,7 +677,7 @@ impl Frontend {
                 .map(|error| {
                     let note = error
                         .launched_at
-                        .map(|_| msg::note_task_launched_here().to_string());
+                        .map(|_| msg::NOTE_TASK_LAUNCHED_HERE.to_string());
                     Diagnostic::error(error.span, error.message).with_note(error.launched_at, note)
                 })
                 .collect(),

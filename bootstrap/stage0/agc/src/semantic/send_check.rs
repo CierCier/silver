@@ -116,7 +116,7 @@ fn structural_send_inner(
                 .to_string(),
         ),
         Type::Reference { .. } => {
-            Err(crate::diagnostics::messages::launch_reference_needs_reference_parameter()
+            Err(crate::diagnostics::messages::LAUNCH_REFERENCE_NEEDS_REFERENCE_PARAMETER
                 .to_string())
         }
         Type::Slice { .. } => {

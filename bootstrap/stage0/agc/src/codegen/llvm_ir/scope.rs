@@ -5,6 +5,7 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use inkwell::AddressSpace;
+use inkwell::basic_block::BasicBlock;
 use inkwell::debug_info::{AsDIScope, DIFlags, DIFlagsConstants, DIType};
 use inkwell::module::Linkage;
 use inkwell::types::{AnyType, BasicType};
@@ -21,7 +22,7 @@ use inkwell::targets::TargetData;
 
 /// Builder position and debug location saved while another body is emitted.
 pub(crate) struct ParkedBuilder<'ctx> {
-    block: Option<inkwell::basic_block::BasicBlock<'ctx>>,
+    block: Option<BasicBlock<'ctx>>,
     location: llvm_sys::prelude::LLVMMetadataRef,
 }
 
@@ -120,21 +121,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .ok()?
                     .as_type()
             }
-            ast::TypeKind::Pointer(p) => {
-                let inner = self.debug_type_for(&p.inner).unwrap_or_else(|| {
-                    self.debug
-                        .as_mut()
-                        .map(|d| d.byte_type())
-                        .expect("debug present")
-                });
-                self.debug
-                    .as_ref()?
-                    .dibuilder
-                    .create_pointer_type("ptr", inner, 64, 64, AddressSpace::default())
-                    .as_type()
-            }
-            ast::TypeKind::Reference(p) => {
-                let inner = self.debug_type_for(&p.inner).unwrap_or_else(|| {
+            ast::TypeKind::Pointer(ast::PointerType { inner, .. })
+            | ast::TypeKind::Reference(ast::ReferenceType { inner, .. }) => {
+                let inner = self.debug_type_for(inner).unwrap_or_else(|| {
                     self.debug
                         .as_mut()
                         .map(|d| d.byte_type())
@@ -333,6 +322,62 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
         }
         Ok(())
+    }
+
+    /// True when control cannot fall out of the insertion block.
+    pub(crate) fn block_terminated(&self) -> bool {
+        self.builder
+            .get_insert_block()
+            .and_then(|bb| bb.get_terminator())
+            .is_some()
+    }
+
+    /// Branches to `target` where control falls through, and reports whether it
+    /// had already left.
+    pub(crate) fn branch_if_open(&self, target: BasicBlock<'ctx>) -> CodegenResult<bool> {
+        let terminated = self.block_terminated();
+        if !terminated {
+            self.builder.build_unconditional_branch(target)?;
+        }
+        Ok(terminated)
+    }
+
+    /// Adds a local to the innermost scope, with no drop flags yet.
+    pub(crate) fn declare_local(
+        &mut self,
+        name: &str,
+        ptr: PointerValue<'ctx>,
+        ty: ast::Type,
+        is_mutable: bool,
+        is_volatile: bool,
+    ) {
+        if let Some(scope) = self.variables.last_mut() {
+            scope.insert(
+                name.to_string(),
+                VarInfo {
+                    ptr,
+                    ty,
+                    is_mutable,
+                    is_volatile,
+                    drop_flag: None,
+                    field_flags: Vec::new(),
+                },
+            );
+        }
+    }
+
+    fn innermost_variable(&mut self, name: &str) -> Option<&mut VarInfo<'ctx>> {
+        self.variables.last_mut()?.get_mut(name)
+    }
+
+    /// Runs `action` at scope exit, guarded by `flag`.
+    fn defer_guarded(&mut self, action: DeferAction<'ctx>, flag: PointerValue<'ctx>) {
+        if let Some(scope) = self.defers.last_mut() {
+            scope.push(DeferredEntry {
+                action,
+                flag: Some(flag),
+            });
+        }
     }
 
     pub(crate) fn push_scope(&mut self) {
@@ -589,15 +634,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ptr
     }
 
-    pub(crate) fn register_function_signature(
-        &mut self,
-        llvm_name: &str,
-        sig: FunctionSig,
-    ) {
+    pub(crate) fn register_function_signature(&mut self, llvm_name: &str, sig: FunctionSig) {
         let symbol_key = format!("codegen::fn::{llvm_name}");
-        let symbol_id =
-            self.symbol_table
-                .intern(symbol_key);
+        let symbol_id = self.symbol_table.intern(symbol_key);
         self.function_name_to_symbol
             .insert(llvm_name.to_string(), symbol_id);
         self.function_sigs.insert(symbol_id, sig);
@@ -732,16 +771,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return None;
         }
         let named_key = Self::named_type_key(&named);
-        if let Some(fields) = self.struct_fields.get(&named_key) {
-            return Some((base, fields.clone()));
-        }
-        if let Some(fields) = self.struct_fields.get(&monomorph) {
-            return Some((base, fields.clone()));
-        }
-        if let Some(fields) = self.struct_fields.get(&base) {
-            return Some((base, fields.clone()));
-        }
-        None
+        let fields = [&named_key, &monomorph, &base]
+            .into_iter()
+            .find_map(|key| self.struct_fields.get(key))?
+            .clone();
+        Some((base, fields))
     }
 
     /// Emit a tag-switched drop of the active payload for an enum without its
@@ -1086,28 +1120,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !has_drop_payload {
             return Ok(());
         }
+        let flag = self.create_live_drop_flag(name, "no active function for enum cascade flag")?;
+        self.defer_guarded(DeferAction::EnumPayloadDrop(ty.clone(), var_ptr), flag);
+        Ok(())
+    }
+
+    /// The `{name}.drop` flag of a local that starts out live.
+    fn create_live_drop_flag(
+        &mut self,
+        name: &str,
+        no_function: &str,
+    ) -> CodegenResult<PointerValue<'ctx>> {
         let function = self
             .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for enum cascade flag"))?;
-        let flag_alloca = self.create_entry_alloca(
+            .ok_or_else(|| CodegenError::new(no_function))?;
+        let flag = self.create_entry_alloca(
             function,
             &format!("{name}.drop"),
             self.context.bool_type().as_basic_type_enum(),
         )?;
         self.builder
-            .build_store(flag_alloca, self.context.bool_type().const_int(1, false))?;
-        if let Some(scope) = self.variables.last_mut()
-            && let Some(var) = scope.get_mut(name)
-        {
-            var.drop_flag = Some(flag_alloca);
+            .build_store(flag, self.context.bool_type().const_int(1, false))?;
+        if let Some(var) = self.innermost_variable(name) {
+            var.drop_flag = Some(flag);
         }
-        if let Some(scope) = self.defers.last_mut() {
-            scope.push(DeferredEntry {
-                action: DeferAction::EnumPayloadDrop(ty.clone(), var_ptr),
-                flag: Some(flag_alloca),
-            });
-        }
-        Ok(())
+        Ok(flag)
     }
 
     /// Register a deferred destructor and its runtime flag.
@@ -1122,54 +1159,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let drop_fn_name = self.get_drop_function_name(ty)?;
         if let Some(drop_fn_name) = drop_fn_name {
-            let function = self.current_fn.ok_or_else(|| {
-                CodegenError::new("no active function for destructor".to_string())
-            })?;
-            let flag_alloca = self.create_entry_alloca(
-                function,
-                &format!("{name}.drop"),
-                self.context.bool_type().as_basic_type_enum(),
-            )?;
-            self.builder
-                .build_store(flag_alloca, self.context.bool_type().const_int(1, false))?;
-            if let Some(scope) = self.variables.last_mut()
-                && let Some(var) = scope.get_mut(name)
-            {
-                var.drop_flag = Some(flag_alloca);
-            }
-
-            let field_flags = self.register_field_drops(ty, var_ptr, flag_alloca)?;
-            if let Some(scope) = self.variables.last_mut()
-                && let Some(var) = scope.get_mut(name)
-            {
+            let flag = self.create_live_drop_flag(name, "no active function for destructor")?;
+            let field_flags = self.register_field_drops(ty, var_ptr)?;
+            if let Some(var) = self.innermost_variable(name) {
                 var.field_flags = field_flags;
             }
-
-            if let Some(scope) = self.defers.last_mut() {
-                scope.push(DeferredEntry {
-                    action: DeferAction::DropCall(drop_fn_name, var_ptr),
-                    flag: Some(flag_alloca),
-                });
-            }
+            self.defer_guarded(DeferAction::DropCall(drop_fn_name, var_ptr), flag);
         } else {
             // Struct without its own Drop impl: register field drop cascade if any fields have Drop.
-            let function = self.current_fn.ok_or_else(|| {
-                CodegenError::new("no active function for destructor".to_string())
-            })?;
-            let dummy_flag = self.create_entry_alloca(
+            let function = self
+                .current_fn
+                .ok_or_else(|| CodegenError::new("no active function for destructor"))?;
+            // Nothing reads this guard, but the emitted IR has it.
+            self.create_entry_alloca(
                 function,
                 &format!("{name}.field_guard"),
                 self.context.bool_type().as_basic_type_enum(),
             )?;
-            let field_flags = self.register_field_drops(ty, var_ptr, dummy_flag)?;
-            if !field_flags.is_empty() {
-                if let Some(scope) = self.variables.last_mut()
-                    && let Some(var) = scope.get_mut(name)
-                {
-                    var.field_flags = field_flags;
-                }
-            } else {
+            let field_flags = self.register_field_drops(ty, var_ptr)?;
+            if field_flags.is_empty() {
                 return self.register_enum_payload_cascade(ty, var_ptr, name);
+            }
+            if let Some(var) = self.innermost_variable(name) {
+                var.field_flags = field_flags;
             }
         }
         Ok(())
@@ -1198,19 +1210,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         ty: &ast::Type,
         struct_ptr: PointerValue<'ctx>,
-        _parent_flag: PointerValue<'ctx>,
     ) -> CodegenResult<Vec<(String, PointerValue<'ctx>)>> {
         if !self.type_needs_drop_glue(ty, &mut Vec::new())? {
             return Ok(Vec::new());
         }
+        let mut collected = Vec::new();
         if let ast::TypeKind::Tuple(types) = ty.kind.as_ref() {
             let mut field_llvm_types = Vec::with_capacity(types.len());
             for t in types {
                 field_llvm_types.push(self.lower_basic_type(t)?);
             }
             let tuple_struct_ty = self.context.struct_type(&field_llvm_types, false);
-
-            let mut collected: Vec<(String, PointerValue<'ctx>)> = Vec::new();
             for (field_index, field_ty) in types.iter().enumerate().rev() {
                 let field_name = field_index.to_string();
                 let field_ptr = self.builder.build_struct_gep(
@@ -1219,36 +1229,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     field_index as u32,
                     &field_name,
                 )?;
-
-                if !Self::is_pointer_or_reference(field_ty) {
-                    let nested = self.register_field_drops(field_ty, field_ptr, _parent_flag)?;
-                    for (nested_path, nested_flag) in nested {
-                        let full_path = format!("{field_name}.{nested_path}");
-                        collected.push((full_path, nested_flag));
-                    }
-
-                    if let Some(drop_fn) = self.get_drop_function_name(field_ty)? {
-                        let function = self.current_fn.ok_or_else(|| {
-                            CodegenError::new("no active function for tuple field drop flag")
-                        })?;
-                        let field_flag = self.create_entry_alloca(
-                            function,
-                            &format!("field.{field_name}.drop"),
-                            self.context.bool_type().as_basic_type_enum(),
-                        )?;
-                        self.builder.build_store(
-                            field_flag,
-                            self.context.bool_type().const_int(0, false),
-                        )?;
-                        if let Some(scope) = self.defers.last_mut() {
-                            scope.push(DeferredEntry {
-                                action: DeferAction::DropCall(drop_fn, field_ptr),
-                                flag: Some(field_flag),
-                            });
-                        }
-                        collected.push((field_name, field_flag));
-                    }
-                }
+                self.register_field_drop(&field_name, field_ty, field_ptr, &mut collected)?;
             }
             return Ok(collected);
         }
@@ -1256,7 +1237,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let ast::TypeKind::Array(array) = ty.kind.as_ref() {
             let array_llvm_ty = self.lower_basic_type(ty)?;
             let zero = self.context.i64_type().const_zero();
-            let mut collected: Vec<(String, PointerValue<'ctx>)> = Vec::new();
             for i in (0..array.size).rev() {
                 let field_name = i.to_string();
                 let idx_val = self.context.i64_type().const_int(i as u64, false);
@@ -1268,37 +1248,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &field_name,
                     )
                 }?;
-
-                if !Self::is_pointer_or_reference(&array.element_type) {
-                    let nested =
-                        self.register_field_drops(&array.element_type, field_ptr, _parent_flag)?;
-                    for (nested_path, nested_flag) in nested {
-                        let full_path = format!("{field_name}.{nested_path}");
-                        collected.push((full_path, nested_flag));
-                    }
-
-                    if let Some(drop_fn) = self.get_drop_function_name(&array.element_type)? {
-                        let function = self.current_fn.ok_or_else(|| {
-                            CodegenError::new("no active function for array elem drop flag")
-                        })?;
-                        let field_flag = self.create_entry_alloca(
-                            function,
-                            &format!("field.{field_name}.drop"),
-                            self.context.bool_type().as_basic_type_enum(),
-                        )?;
-                        self.builder.build_store(
-                            field_flag,
-                            self.context.bool_type().const_int(0, false),
-                        )?;
-                        if let Some(scope) = self.defers.last_mut() {
-                            scope.push(DeferredEntry {
-                                action: DeferAction::DropCall(drop_fn, field_ptr),
-                                flag: Some(field_flag),
-                            });
-                        }
-                        collected.push((field_name, field_flag));
-                    }
-                }
+                let element = &array.element_type;
+                self.register_field_drop(&field_name, element, field_ptr, &mut collected)?;
             }
             return Ok(collected);
         }
@@ -1321,23 +1272,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(Vec::new());
         }
         let _ = self.ensure_named_struct_type(&named)?;
-        let named_key = Self::named_type_key(&named);
         // Clone fields and the struct type to avoid borrowing self while
         // recursively calling self.register_field_drops / get_drop_function_name.
-        let fields: Vec<(String, ast::Type)> = match self.struct_fields.get(&named_key) {
-            Some(f) => f.clone(),
-            None => return Ok(Vec::new()),
+        let Some(fields) = self.struct_fields.get(&named_key).cloned() else {
+            return Ok(Vec::new());
         };
-        let struct_ty = match self.struct_types.get(&named_key) {
-            Some(ty) => *ty,
-            None => return Ok(Vec::new()),
+        let Some(struct_ty) = self.struct_types.get(&named_key).copied() else {
+            return Ok(Vec::new());
         };
         // Iterate in reverse so that declaration-order drops fire at runtime
-        // (defers are LIFO, so last-registered fires first). Each Drop-typed
-        // field gets its own flag, initialized FALSE: a field only holds a
-        // live value once it has been assigned (definite-init tracking —
-        // uninitialized fields must not be dropped).
-        let mut collected: Vec<(String, PointerValue<'ctx>)> = Vec::new();
+        // (defers are LIFO, so last-registered fires first).
         for (field_index, (field_name, field_ty)) in fields.iter().enumerate().rev() {
             let field_ptr = self.builder.build_struct_gep(
                 struct_ty,
@@ -1345,39 +1289,45 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 field_index as u32,
                 field_name,
             )?;
-            // Only cascade drops into value-type fields — pointers/references are non-owning.
-            if !Self::is_pointer_or_reference(field_ty) {
-                // Recursively register drops for nested fields first
-                // (so the parent field's drop fires after its children).
-                let nested = self.register_field_drops(field_ty, field_ptr, _parent_flag)?;
-                for (nested_path, nested_flag) in nested {
-                    let full_path = format!("{field_name}.{nested_path}");
-                    collected.push((full_path, nested_flag));
-                }
-
-                // Register this field's own drop if it implements Drop.
-                if let Some(drop_fn) = self.get_drop_function_name(field_ty)? {
-                    let function = self.current_fn.ok_or_else(|| {
-                        CodegenError::new("no active function for field drop flag")
-                    })?;
-                    let field_flag = self.create_entry_alloca(
-                        function,
-                        &format!("field.{field_name}.drop"),
-                        self.context.bool_type().as_basic_type_enum(),
-                    )?;
-                    self.builder
-                        .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
-                    if let Some(scope) = self.defers.last_mut() {
-                        scope.push(DeferredEntry {
-                            action: DeferAction::DropCall(drop_fn, field_ptr),
-                            flag: Some(field_flag),
-                        });
-                    }
-                    collected.push((field_name.clone(), field_flag));
-                }
-            }
+            self.register_field_drop(field_name, field_ty, field_ptr, &mut collected)?;
         }
         Ok(collected)
+    }
+
+    /// Registers the drops of one field, nested ones first so that they fire
+    /// after it, and adds their flags to `collected` by path. A flag starts
+    /// FALSE: a field only holds a live value once it has been assigned
+    /// (definite-init tracking — uninitialized fields must not be dropped).
+    fn register_field_drop(
+        &mut self,
+        field_name: &str,
+        field_ty: &ast::Type,
+        field_ptr: PointerValue<'ctx>,
+        collected: &mut Vec<(String, PointerValue<'ctx>)>,
+    ) -> CodegenResult<()> {
+        // Only value-type fields own anything.
+        if Self::is_pointer_or_reference(field_ty) {
+            return Ok(());
+        }
+        for (nested_path, nested_flag) in self.register_field_drops(field_ty, field_ptr)? {
+            collected.push((format!("{field_name}.{nested_path}"), nested_flag));
+        }
+        let Some(drop_fn) = self.get_drop_function_name(field_ty)? else {
+            return Ok(());
+        };
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("no active function for field drop flag"))?;
+        let flag = self.create_entry_alloca(
+            function,
+            &format!("field.{field_name}.drop"),
+            self.context.bool_type().as_basic_type_enum(),
+        )?;
+        self.builder
+            .build_store(flag, self.context.bool_type().const_int(0, false))?;
+        self.defer_guarded(DeferAction::DropCall(drop_fn, field_ptr), flag);
+        collected.push((field_name.to_string(), flag));
+        Ok(())
     }
 
     pub(crate) fn extract_named_type(ty: &ast::Type) -> Option<&ast::NamedType> {

@@ -8,8 +8,176 @@ use inkwell::values::{BasicValue, BasicValueEnum};
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
+use crate::lexer::Span;
 use crate::parser::ast;
+use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
 use crate::types::Type;
+
+/// Applies a generic mapping to the types in a cloned body.
+struct SubstituteTypes<'a>(&'a HashMap<String, ast::Type>);
+
+impl VisitMut for SubstituteTypes<'_> {
+    fn ty(&mut self, ty: &mut ast::Type) {
+        *ty = LlvmIrGenerator::substitute_generic_type(ty, self.0);
+    }
+
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        let mapping = self.0;
+        // Enum constructors are parsed as field access on a bare identifier
+        // (`Result.Ok(value)`), not as a `TypeName`. Rewrite that identifier
+        // when a generic impl maps its enum owner to a concrete monomorph.
+        if let ast::ExpressionKind::Identifier(identifier) = expr.kind.as_ref()
+            && let Some(concrete_ty) = mapping.get(&identifier.name)
+        {
+            *expr.kind = ast::ExpressionKind::TypeName(concrete_ty.clone());
+            return;
+        }
+        match expr.kind.as_mut() {
+            ast::ExpressionKind::TypeName(ty) => {
+                // A whole-enum rewrite (e.g. base `Optional` -> concrete
+                // `Optional__i32` in a monomorphized impl body) replaces the
+                // entire type; otherwise substitute generics normally.
+                if let ast::TypeKind::Named(named) = ty.kind.as_ref()
+                    && named.path.len() == 1
+                    && named.generics.is_none()
+                    && let Some(concrete_ty) = mapping.get(&named.path[0].name)
+                    && let ast::TypeKind::Named(concrete_named) = concrete_ty.kind.as_ref()
+                    && concrete_named.path.last().map(|id| id.name.as_str())
+                        != Some(named.path[0].name.as_str())
+                {
+                    *ty = concrete_ty.clone();
+                } else {
+                    self.ty(ty);
+                }
+            }
+            ast::ExpressionKind::EnumVariant { path, fields, .. } => {
+                if path.len() == 1
+                    && let Some(concrete_ty) = mapping.get(&path[0].name)
+                    && let ast::TypeKind::Named(named) = concrete_ty.kind.as_ref()
+                    && let Some(owner) = named.path.last()
+                {
+                    path[0].name = owner.name.clone();
+                }
+                for field in fields {
+                    self.expression(field);
+                }
+            }
+            // The arms below leave parts of a node unsubstituted: index and
+            // slice bounds, lambda parameter types, `for in` types, asm
+            // operands and macro statements.
+            ast::ExpressionKind::Index { object, .. }
+            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
+            ast::ExpressionKind::Lambda { body, .. } => self.block(body),
+            ast::ExpressionKind::ForIn { iterable, body, .. } => {
+                self.expression(iterable);
+                self.block(body);
+            }
+            ast::ExpressionKind::Asm { .. } => {}
+            ast::ExpressionKind::MacroCall { args, .. } => {
+                for arg in args {
+                    if let ast::MacroArg::Expression(value) = arg {
+                        self.expression(value);
+                    }
+                }
+            }
+            _ => walk_expression_mut(self, expr),
+        }
+    }
+}
+
+/// After substituting generic types in a cloned body, rewrites the remaining
+/// TypeName-style generic function calls (e.g. `alloc<i32>(4)`) to identifier
+/// calls (e.g. `alloc__i32_i64(4)`), matching the monomorphized functions
+/// already declared.
+struct RewriteCallSites<'a, 'ctx>(&'a LlvmIrGenerator<'ctx>);
+
+impl VisitMut for RewriteCallSites<'_, '_> {
+    // Only these expression kinds are searched for calls.
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        match expr.kind.as_mut() {
+            ast::ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
+                self.0.rewrite_generic_callee(function, arguments.len());
+                for arg in arguments {
+                    self.expression(arg);
+                }
+            }
+            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
+            ast::ExpressionKind::Index { object, .. }
+            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
+            ast::ExpressionKind::Block(_)
+            | ast::ExpressionKind::If { .. }
+            | ast::ExpressionKind::While { .. }
+            | ast::ExpressionKind::Binary { .. }
+            | ast::ExpressionKind::Unary { .. }
+            | ast::ExpressionKind::Postfix { .. }
+            | ast::ExpressionKind::FieldAccess { .. } => walk_expression_mut(self, expr),
+            _ => {}
+        }
+    }
+}
+
+/// Collects the free-function calls with concrete generic type args as
+/// (name, args, value arity).
+struct ConcreteGenericCalls<'a>(&'a mut Vec<(String, Vec<ast::Type>, usize)>);
+
+impl<'ast> Visit<'ast> for ConcreteGenericCalls<'_> {
+    // Only these expression kinds are searched for calls.
+    fn expression(&mut self, expr: &'ast ast::Expression) {
+        match expr.kind.as_ref() {
+            ast::ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
+                if let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
+                    && let ast::TypeKind::Named(named) = ty.kind.as_ref()
+                    && named.path.len() == 1
+                    && let Some(generics) = &named.generics
+                    && !generics.is_empty()
+                {
+                    let name = named.path[0].name.clone();
+                    self.0.push((name, generics.to_vec(), arguments.len()));
+                }
+                for arg in arguments {
+                    self.expression(arg);
+                }
+            }
+            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
+            ast::ExpressionKind::Index { object, .. }
+            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
+            ast::ExpressionKind::ForIn { iterable, body, .. } => {
+                self.expression(iterable);
+                self.block(body);
+            }
+            ast::ExpressionKind::Initializer { items } => {
+                for item in items {
+                    match item {
+                        ast::InitializerItem::Positional(value)
+                        | ast::InitializerItem::Field { value, .. }
+                        | ast::InitializerItem::Index { value, .. } => self.expression(value),
+                    }
+                }
+            }
+            ast::ExpressionKind::Block(_)
+            | ast::ExpressionKind::If { .. }
+            | ast::ExpressionKind::While { .. }
+            | ast::ExpressionKind::Binary { .. }
+            | ast::ExpressionKind::Unary { .. }
+            | ast::ExpressionKind::Postfix { .. }
+            | ast::ExpressionKind::Move(_)
+            | ast::ExpressionKind::Comptime(_)
+            | ast::ExpressionKind::MethodCall { .. }
+            | ast::ExpressionKind::FieldAccess { .. }
+            | ast::ExpressionKind::Array(_)
+            | ast::ExpressionKind::Tuple(_)
+            | ast::ExpressionKind::Ternary { .. }
+            | ast::ExpressionKind::UnwrapOr { .. } => walk_expression(self, expr),
+            _ => {}
+        }
+    }
+}
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn substitute_generic_type(
@@ -146,7 +314,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or(ast::PrimitiveType::I32);
             let llvm_ty = self.lower_basic_type(&ast::Type {
                 kind: Box::new(ast::TypeKind::Primitive(backing)),
-                span: crate::lexer::Span::default(),
+                span: Span::default(),
             })?;
             struct_ty.set_body(&[llvm_ty], false);
             return Ok(struct_ty);
@@ -237,16 +405,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::PrimitiveType::I128 | ast::PrimitiveType::U128 => self.context.i128_type(),
             _ => return None,
         };
-        let width = match backing {
-            ast::PrimitiveType::I8 | ast::PrimitiveType::U8 => 8,
-            ast::PrimitiveType::I16 | ast::PrimitiveType::U16 => 16,
-            ast::PrimitiveType::I32 | ast::PrimitiveType::U32 => 32,
-            ast::PrimitiveType::I64 | ast::PrimitiveType::U64 => 64,
-            ast::PrimitiveType::I128 | ast::PrimitiveType::U128 => 128,
-            _ => return None,
-        };
         let raw = *value as u128;
-        let words = if width <= 64 {
+        let words = if int_ty.get_bit_width() <= 64 {
             vec![raw as u64]
         } else {
             vec![raw as u64, (raw >> 64) as u64]
@@ -415,24 +575,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// lazily before registration).
     pub(crate) fn overloaded_method_candidates(&self, owner: &str, method: &str) -> Vec<String> {
         let key = (owner.to_string(), method.to_string());
-        let Some(signatures) = self.method_overload_signatures.get(&key) else {
-            return vec![Self::mangle_method_name(owner, method)];
-        };
-        if signatures.is_empty() {
-            return vec![Self::mangle_method_name(owner, method)];
+        match self.method_overload_signatures.get(&key) {
+            Some(signatures) if !signatures.is_empty() => signatures
+                .iter()
+                .map(|sig| self.overloaded_method_symbol_name(owner, method, sig))
+                .collect(),
+            _ => vec![Self::mangle_method_name(owner, method)],
         }
-        signatures
-            .iter()
-            .map(|sig| {
-                crate::mangling::method_symbol(
-                    owner,
-                    method,
-                    &sig.params,
-                    sig.return_type.as_deref(),
-                    sig.is_variadic,
-                )
-            })
-            .collect()
     }
 
     /// The return type of the overload a free-function call resolves to,
@@ -554,32 +703,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_argument_type(expression)?;
-                if matches!(inner_ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
-                    return Some(inner_ty);
-                }
-                Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Reference(ast::ReferenceType {
-                        inner: Box::new(inner_ty),
-                        is_mutable: *is_mutable,
-                        lifetime: None,
-                    })),
-                    span: expr.span,
-                })
+                Some(reference_to(inner_ty, *is_mutable, expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => {
-                let prim = match lit {
-                    ast::Literal::Integer(_) => ast::PrimitiveType::I32,
-                    ast::Literal::Float(_) => ast::PrimitiveType::F64,
-                    ast::Literal::Complex(_, _) => ast::PrimitiveType::C64,
-                    ast::Literal::String(_) => ast::PrimitiveType::Str,
-                    ast::Literal::Char(_) => ast::PrimitiveType::Char,
-                    ast::Literal::Bool(_) => ast::PrimitiveType::Bool,
-                };
-                Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Primitive(prim)),
-                    span: expr.span,
-                })
-            }
+            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
             ast::ExpressionKind::Match { expression, arms } => {
                 let scrutinee_ty = self.resolve_argument_type(expression);
                 let mut result = None;
@@ -671,10 +797,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                         _ => None,
                     },
-                    ast::TypeKind::Primitive(ast::PrimitiveType::Str) => Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::U8)),
-                        span: expr.span,
-                    }),
+                    ast::TypeKind::Primitive(ast::PrimitiveType::Str) => {
+                        Some(primitive_type(ast::PrimitiveType::U8, expr.span))
+                    }
                     ast::TypeKind::Slice(slice) => Some((*slice.element_type).clone()),
                     ast::TypeKind::Named(named) => {
                         if let Some(args) = &named.generics
@@ -700,51 +825,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Slice { object, .. } => {
                 let obj_ty = self.resolve_argument_type(object)?;
                 match obj_ty.kind.as_ref() {
-                    ast::TypeKind::Array(array) => Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                            element_type: array.element_type.clone(),
-                        }))),
-                        span: object.span,
-                    }),
-                    ast::TypeKind::Primitive(ast::PrimitiveType::Str) => Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                            element_type: Box::new(ast::Type {
-                                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::U8)),
-                                span: object.span,
-                            }),
-                        }))),
-                        span: object.span,
-                    }),
+                    ast::TypeKind::Array(array) => {
+                        Some(slice_of((*array.element_type).clone(), object.span))
+                    }
+                    ast::TypeKind::Primitive(ast::PrimitiveType::Str) => {
+                        let byte = primitive_type(ast::PrimitiveType::U8, object.span);
+                        Some(slice_of(byte, object.span))
+                    }
                     ast::TypeKind::Slice(_) => Some(obj_ty),
                     _ => None,
                 }
             }
             ast::ExpressionKind::Binary { left, operator, .. } => {
-                if matches!(
-                    operator,
-                    ast::BinaryOperator::Equal
-                        | ast::BinaryOperator::NotEqual
-                        | ast::BinaryOperator::Less
-                        | ast::BinaryOperator::Greater
-                        | ast::BinaryOperator::LessEqual
-                        | ast::BinaryOperator::GreaterEqual
-                        | ast::BinaryOperator::LogicalAnd
-                        | ast::BinaryOperator::LogicalOr
-                ) {
-                    Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
-                        span: expr.span,
-                    })
+                if yields_bool(operator) {
+                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_argument_type(left));
                     numeric_binary_result(expr, left, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
-                    span: expr.span,
-                }),
+                ast::UnaryOperator::Not => {
+                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
+                }
                 ast::UnaryOperator::Dereference => {
                     // `*p` — the pointee type, not the pointer itself.
                     let pointee = self.resolve_argument_type(operand)?;
@@ -914,249 +1017,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    pub(crate) fn substitute_expression_types(
-        expr: &mut ast::Expression,
-        mapping: &HashMap<String, ast::Type>,
-    ) {
-        // Enum constructors are parsed as field access on a bare identifier
-        // (`Result.Ok(value)`), not as a `TypeName`. Rewrite that identifier
-        // when a generic impl maps its enum owner to a concrete monomorph.
-        if let ast::ExpressionKind::Identifier(identifier) = expr.kind.as_ref()
-            && let Some(concrete_ty) = mapping.get(&identifier.name)
-            && matches!(concrete_ty.kind.as_ref(), ast::TypeKind::Named(_))
-        {
-            *expr.kind = ast::ExpressionKind::TypeName(concrete_ty.clone());
-            return;
-        }
-
-        match expr.kind.as_mut() {
-            ast::ExpressionKind::Cast {
-                expression,
-                target_type,
-            } => {
-                Self::substitute_expression_types(expression, mapping);
-                **target_type = Self::substitute_generic_type(target_type, mapping);
-            }
-            ast::ExpressionKind::TypeName(ty) => {
-                // A whole-enum rewrite (e.g. base `Optional` -> concrete
-                // `Optional__i32` in a monomorphized impl body) replaces the
-                // entire type; otherwise substitute generics normally.
-                if let ast::TypeKind::Named(named) = ty.kind.as_ref()
-                    && named.path.len() == 1
-                    && named.generics.is_none()
-                    && let Some(concrete_ty) = mapping.get(&named.path[0].name)
-                    && let ast::TypeKind::Named(concrete_named) = concrete_ty.kind.as_ref()
-                    && concrete_named.path.last().map(|id| id.name.as_str())
-                        != Some(named.path[0].name.as_str())
-                {
-                    *ty = concrete_ty.clone();
-                } else {
-                    *ty = Self::substitute_generic_type(ty, mapping);
-                }
-            }
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                Self::substitute_expression_types(function, mapping);
-                for arg in arguments {
-                    Self::substitute_expression_types(arg, mapping);
-                }
-            }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                arguments,
-                ..
-            } => {
-                Self::substitute_expression_types(receiver, mapping);
-                for arg in arguments {
-                    Self::substitute_expression_types(arg, mapping);
-                }
-            }
-            ast::ExpressionKind::Binary { left, right, .. } => {
-                Self::substitute_expression_types(left, mapping);
-                Self::substitute_expression_types(right, mapping);
-            }
-            ast::ExpressionKind::Unary { operand, .. }
-            | ast::ExpressionKind::Postfix { operand, .. }
-            | ast::ExpressionKind::Move(operand)
-            | ast::ExpressionKind::Comptime(operand)
-            | ast::ExpressionKind::Launch(operand)
-            | ast::ExpressionKind::Wait(operand)
-            | ast::ExpressionKind::Reference {
-                expression: operand,
-                ..
-            } => Self::substitute_expression_types(operand, mapping),
-            ast::ExpressionKind::FieldAccess { object, .. }
-            | ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => {
-                Self::substitute_expression_types(object, mapping)
-            }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                Self::substitute_expression_types(condition, mapping);
-                Self::substitute_expression_types(then_expr, mapping);
-                Self::substitute_expression_types(else_expr, mapping);
-            }
-            ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                Self::substitute_expression_types(value, mapping);
-                Self::substitute_expression_types(fallback, mapping);
-            }
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                Self::substitute_expression_types(condition, mapping);
-                Self::substitute_block_types(then_branch, mapping);
-                if let Some(else_branch) = else_branch {
-                    Self::substitute_block_types(else_branch, mapping);
-                }
-            }
-            ast::ExpressionKind::While { condition, body } => {
-                Self::substitute_expression_types(condition, mapping);
-                Self::substitute_block_types(body, mapping);
-            }
-            ast::ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
-                if let Some(annotation) = &mut init.type_annotation {
-                    *annotation = Self::substitute_generic_type(annotation, mapping);
-                }
-                if let Some(init_expr) = &mut init.initializer {
-                    Self::substitute_expression_types(init_expr, mapping);
-                }
-                Self::substitute_expression_types(condition, mapping);
-                Self::substitute_expression_types(increment, mapping);
-                Self::substitute_block_types(body, mapping);
-            }
-            ast::ExpressionKind::Match { expression, arms } => {
-                Self::substitute_expression_types(expression, mapping);
-                for arm in arms {
-                    if let Some(guard) = &mut arm.guard {
-                        Self::substitute_expression_types(guard, mapping);
-                    }
-                    Self::substitute_expression_types(&mut arm.body, mapping);
-                }
-            }
-            ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => {
-                Self::substitute_block_types(block, mapping)
-            }
-            ast::ExpressionKind::Tuple(items) | ast::ExpressionKind::Array(items) => {
-                for item in items {
-                    Self::substitute_expression_types(item, mapping);
-                }
-            }
-            ast::ExpressionKind::StructLiteral { fields, .. } => {
-                for field in fields {
-                    Self::substitute_expression_types(&mut field.value, mapping);
-                }
-            }
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(expr) => {
-                            Self::substitute_expression_types(expr, mapping)
-                        }
-                        ast::InitializerItem::Index { index, value } => {
-                            Self::substitute_expression_types(index, mapping);
-                            Self::substitute_expression_types(value, mapping);
-                        }
-                        ast::InitializerItem::Field { value, .. } => {
-                            Self::substitute_expression_types(value, mapping)
-                        }
-                    }
-                }
-            }
-            ast::ExpressionKind::Asm { .. } => {}
-            ast::ExpressionKind::MacroCall { args, .. } => {
-                for arg in args {
-                    if let ast::MacroArg::Expression(expr) = arg {
-                        Self::substitute_expression_types(expr, mapping);
-                    }
-                }
-            }
-            ast::ExpressionKind::ForIn { iterable, body, .. } => {
-                Self::substitute_expression_types(iterable, mapping);
-                Self::substitute_block_types(body, mapping);
-            }
-            ast::ExpressionKind::Identifier(ident) => {
-                let name = ident.name.clone();
-                if let Some(concrete_ty) = mapping.get(&name) {
-                    *expr.kind = ast::ExpressionKind::TypeName(concrete_ty.clone());
-                }
-            }
-            ast::ExpressionKind::EnumVariant { path, fields, .. } => {
-                if path.len() == 1
-                    && let Some(concrete_ty) = mapping.get(&path[0].name)
-                    && let ast::TypeKind::Named(named) = concrete_ty.kind.as_ref()
-                    && let Some(owner) = named.path.last()
-                {
-                    path[0].name = owner.name.clone();
-                }
-                for field in fields {
-                    Self::substitute_expression_types(field, mapping);
-                }
-            }
-            ast::ExpressionKind::Literal(_) => {}
-        }
-    }
-
     pub(crate) fn substitute_block_types(
         block: &mut ast::Block,
         mapping: &HashMap<String, ast::Type>,
     ) {
-        for statement in &mut block.statements {
-            match &mut statement.kind {
-                ast::StatementKind::Block(block) => Self::substitute_block_types(block, mapping),
-                ast::StatementKind::Let(let_stmt) => {
-                    if let Some(annotation) = &mut let_stmt.type_annotation {
-                        *annotation = Self::substitute_generic_type(annotation, mapping);
-                    }
-                    if let Some(init) = &mut let_stmt.initializer {
-                        Self::substitute_expression_types(init, mapping);
-                    }
-                }
-                ast::StatementKind::Expression(expr)
-                | ast::StatementKind::Return(Some(expr))
-                | ast::StatementKind::Break(Some(expr)) => {
-                    Self::substitute_expression_types(expr, mapping)
-                }
-                ast::StatementKind::Return(None)
-                | ast::StatementKind::Break(None)
-                | ast::StatementKind::Continue => {}
-                ast::StatementKind::Defer(inner) => {
-                    match &mut inner.kind {
-                        ast::StatementKind::Block(block) => {
-                            Self::substitute_block_types(block, mapping)
-                        }
-                        ast::StatementKind::Let(let_stmt) => {
-                            if let Some(annotation) = &mut let_stmt.type_annotation {
-                                *annotation = Self::substitute_generic_type(annotation, mapping);
-                            }
-                            if let Some(init) = &mut let_stmt.initializer {
-                                Self::substitute_expression_types(init, mapping);
-                            }
-                        }
-                        ast::StatementKind::Expression(expr)
-                        | ast::StatementKind::Return(Some(expr))
-                        | ast::StatementKind::Break(Some(expr)) => {
-                            Self::substitute_expression_types(expr, mapping)
-                        }
-                        ast::StatementKind::Return(None)
-                        | ast::StatementKind::Break(None)
-                        | ast::StatementKind::Continue => {}
-                        ast::StatementKind::Defer(_) => {} // nested defer (no further nesting to chase)
-                    }
-                }
-            }
-        }
+        SubstituteTypes(mapping).block(block);
     }
 
     /// After substituting generic types in a cloned body, rewrite any remaining
@@ -1164,135 +1029,55 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// calls (e.g. `alloc__i32_i64(4)`). Uses the LLVM module to look up whether
     /// a monomorphized function with the expected mangled name was already declared.
     pub(crate) fn rewrite_call_sites_in_block(&self, block: &mut ast::Block) {
-        for stmt in &mut block.statements {
-            match &mut stmt.kind {
-                ast::StatementKind::Block(inner) => {
-                    self.rewrite_call_sites_in_block(inner);
-                }
-                ast::StatementKind::Let(let_stmt) => {
-                    if let Some(init) = &mut let_stmt.initializer {
-                        self.rewrite_call_sites_in_expression(init);
-                    }
-                }
-                ast::StatementKind::Expression(expr)
-                | ast::StatementKind::Return(Some(expr))
-                | ast::StatementKind::Break(Some(expr)) => {
-                    self.rewrite_call_sites_in_expression(expr);
-                }
-                ast::StatementKind::Return(None)
-                | ast::StatementKind::Break(None)
-                | ast::StatementKind::Continue => {}
-                ast::StatementKind::Defer(inner) => match &mut inner.kind {
-                    ast::StatementKind::Block(inner_block) => {
-                        self.rewrite_call_sites_in_block(inner_block);
-                    }
-                    ast::StatementKind::Let(let_stmt) => {
-                        if let Some(init) = &mut let_stmt.initializer {
-                            self.rewrite_call_sites_in_expression(init);
-                        }
-                    }
-                    ast::StatementKind::Expression(expr)
-                    | ast::StatementKind::Return(Some(expr))
-                    | ast::StatementKind::Break(Some(expr)) => {
-                        self.rewrite_call_sites_in_expression(expr);
-                    }
-                    _ => {}
-                },
-            }
-        }
+        RewriteCallSites(self).block(block);
     }
 
-    pub(crate) fn rewrite_call_sites_in_expression(&self, expr: &mut ast::Expression) {
-        match expr.kind.as_mut() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                // Check if this is a TypeName call that should be rewritten.
-                if let ast::ExpressionKind::TypeName(ty) = function.kind.as_mut()
-                    && let ast::TypeKind::Named(named) = ty.kind.as_mut()
-                    && let Some(generics) = &named.generics
-                    && !generics.is_empty()
-                    && generics.iter().all(|g| !self.type_has_type_param(g))
-                {
-                    // All concrete args -> this is a generic function call.
-                    // Monomorphized instances are declared in Pass 1a under
-                    // `{name}__{K}_{args}__{P}_{params}__{hash}`; match the
-                    // registered instance with the same type-arg count and
-                    // list and the same value arity (P = arguments.len()).
-                    let fn_name = named
-                        .path
-                        .iter()
-                        .map(|id| id.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(".");
-                    let rhs_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
-                    let arg_keys = rhs_args
-                        .iter()
-                        .map(|ty| crate::mangling::sanitize_type_key(&ty.canonical_key()))
-                        .collect::<Vec<_>>();
-                    let base_prefix =
-                        format!("{fn_name}__{}_{}__", arg_keys.len(), arg_keys.join("_"));
-                    // The params part is `{P}_{param1}_{param2}__{hash}`: after
-                    // the value-arity count comes a single underscore, then the
-                    // sanitized param types.
-                    let param_prefix = format!("{base_prefix}{}_", arguments.len());
-                    let found = self
-                        .function_name_to_symbol
-                        .keys()
-                        .filter(|name| name.starts_with(&param_prefix))
-                        .min_by_key(|name| name.len())
-                        .cloned();
-                    if let Some(mangled) = found {
-                        **function = ast::Expression {
-                            kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
-                                name: mangled,
-                                span: function.span,
-                            })),
-                            span: function.span,
-                            ty: Default::default(),
-                        };
-                    }
-                }
-                for arg in arguments {
-                    self.rewrite_call_sites_in_expression(arg);
-                }
+    /// Points a `name<T..>(..)` callee at its declared monomorphized instance.
+    fn rewrite_generic_callee(&self, function: &mut ast::Expression, arity: usize) {
+        // Check if this is a TypeName call that should be rewritten.
+        if let ast::ExpressionKind::TypeName(ty) = function.kind.as_mut()
+            && let ast::TypeKind::Named(named) = ty.kind.as_mut()
+            && let Some(generics) = &named.generics
+            && !generics.is_empty()
+            && generics.iter().all(|g| !self.type_has_type_param(g))
+        {
+            // All concrete args -> this is a generic function call.
+            // Monomorphized instances are declared in Pass 1a under
+            // `{name}__{K}_{args}__{P}_{params}__{hash}`; match the
+            // registered instance with the same type-arg count and
+            // list and the same value arity (P = arity).
+            let fn_name = named
+                .path
+                .iter()
+                .map(|id| id.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".");
+            let rhs_args: Vec<Type> = generics.iter().map(Type::from_ast).collect();
+            let arg_keys = rhs_args
+                .iter()
+                .map(|ty| crate::mangling::sanitize_type_key(&ty.canonical_key()))
+                .collect::<Vec<_>>();
+            let base_prefix = format!("{fn_name}__{}_{}__", arg_keys.len(), arg_keys.join("_"));
+            // The params part is `{P}_{param1}_{param2}__{hash}`: after
+            // the value-arity count comes a single underscore, then the
+            // sanitized param types.
+            let param_prefix = format!("{base_prefix}{}_", arity);
+            let found = self
+                .function_name_to_symbol
+                .keys()
+                .filter(|name| name.starts_with(&param_prefix))
+                .min_by_key(|name| name.len())
+                .cloned();
+            if let Some(mangled) = found {
+                *function = ast::Expression {
+                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
+                        name: mangled,
+                        span: function.span,
+                    })),
+                    span: function.span,
+                    ty: Default::default(),
+                };
             }
-            ast::ExpressionKind::Block(block) => {
-                self.rewrite_call_sites_in_block(block);
-            }
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.rewrite_call_sites_in_expression(condition);
-                self.rewrite_call_sites_in_block(then_branch);
-                if let Some(branch) = else_branch {
-                    self.rewrite_call_sites_in_block(branch);
-                }
-            }
-            ast::ExpressionKind::While { condition, body } => {
-                self.rewrite_call_sites_in_expression(condition);
-                self.rewrite_call_sites_in_block(body);
-            }
-            ast::ExpressionKind::Binary { left, right, .. } => {
-                self.rewrite_call_sites_in_expression(left);
-                self.rewrite_call_sites_in_expression(right);
-            }
-            ast::ExpressionKind::Unary { operand, .. }
-            | ast::ExpressionKind::Postfix { operand, .. } => {
-                self.rewrite_call_sites_in_expression(operand);
-            }
-            ast::ExpressionKind::Cast { expression, .. } => {
-                self.rewrite_call_sites_in_expression(expression);
-            }
-            ast::ExpressionKind::FieldAccess { object, .. }
-            | ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => {
-                self.rewrite_call_sites_in_expression(object);
-            }
-            _ => {}
         }
     }
 
@@ -1307,7 +1092,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         // Worklist of (template name, concrete type args, value arity).
         let mut pending: Vec<(String, Vec<ast::Type>, usize)> = Vec::new();
-        Self::collect_concrete_generic_calls(outer_body, &mut pending);
+        ConcreteGenericCalls(&mut pending).block(outer_body);
         let mut declared: FxHashSet<String> = FxHashSet::default();
         let mut bodies: Vec<(ast::FunctionItem, String)> = Vec::new();
         let mut i = 0;
@@ -1364,35 +1149,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 *ret = Self::substitute_generic_type(ret, &mapping);
             }
             Self::substitute_block_types(&mut func.body, &mapping);
-            Self::collect_concrete_generic_calls(&func.body, &mut pending);
-            let has_variadic_param = func.parameters.iter().any(|p| p.is_variadic);
-            let sig_params = func
-                .parameters
-                .iter()
-                .map(|p| {
-                    if p.is_variadic {
-                        ast::Type {
-                            kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                                element_type: Box::new(p.param_type.clone()),
-                            }))),
-                            span: p.param_type.span,
-                        }
-                    } else {
-                        p.param_type.clone()
-                    }
-                })
-                .collect::<Vec<_>>();
+            ConcreteGenericCalls(&mut pending).block(&func.body);
             // Declare (signature + symbol table) before any body emission.
-            self.register_function_signature(
-                &instance,
-                FunctionSig {
-                    params: sig_params.clone(),
-                    return_type: func.return_type.clone(),
-                    is_variadic: func.is_variadic,
-                    is_slice_variadic: has_variadic_param,
-                    linkage: None,
-                },
+            let signature = Self::declared_signature(
+                &func.parameters,
+                func.return_type.as_ref(),
+                func.is_variadic,
             );
+            let sig_params = signature.params.clone();
+            self.register_function_signature(&instance, signature);
             self.register_source_function_symbol(&fn_name, &instance);
             let fn_ty = self.lower_function_type(
                 &sig_params,
@@ -1448,132 +1213,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // TypeName form, which codegen resolves through the legacy mangling.
         self.rewrite_call_sites_in_block(outer_body);
         Ok(())
-    }
-
-    /// Collect every free-function call with concrete generic type args
-    /// reachable from `block` into `out` (name, args, value arity).
-    fn collect_concrete_generic_calls(
-        block: &ast::Block,
-        out: &mut Vec<(String, Vec<ast::Type>, usize)>,
-    ) {
-        fn walk_expr(expr: &ast::Expression, out: &mut Vec<(String, Vec<ast::Type>, usize)>) {
-            match expr.kind.as_ref() {
-                ast::ExpressionKind::Call {
-                    function,
-                    arguments,
-                } => {
-                    if let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
-                        && let ast::TypeKind::Named(named) = ty.kind.as_ref()
-                        && named.path.len() == 1
-                        && let Some(generics) = &named.generics
-                        && !generics.is_empty()
-                    {
-                        out.push((
-                            named.path[0].name.clone(),
-                            generics.to_vec(),
-                            arguments.len(),
-                        ));
-                    }
-                    for arg in arguments {
-                        walk_expr(arg, out);
-                    }
-                }
-                ast::ExpressionKind::Block(b) => walk_block(b, out),
-                ast::ExpressionKind::If {
-                    condition,
-                    then_branch,
-                    else_branch,
-                } => {
-                    walk_expr(condition, out);
-                    walk_block(then_branch, out);
-                    if let Some(b) = else_branch {
-                        walk_block(b, out);
-                    }
-                }
-                ast::ExpressionKind::While { condition, body } => {
-                    walk_expr(condition, out);
-                    walk_block(body, out);
-                }
-                ast::ExpressionKind::Binary { left, right, .. } => {
-                    walk_expr(left, out);
-                    walk_expr(right, out);
-                }
-                ast::ExpressionKind::Unary { operand, .. }
-                | ast::ExpressionKind::Postfix { operand, .. }
-                | ast::ExpressionKind::Cast {
-                    expression: operand,
-                    ..
-                }
-                | ast::ExpressionKind::Move(operand)
-                | ast::ExpressionKind::Comptime(operand) => walk_expr(operand, out),
-                ast::ExpressionKind::MethodCall {
-                    receiver,
-                    arguments,
-                    ..
-                } => {
-                    walk_expr(receiver, out);
-                    for arg in arguments {
-                        walk_expr(arg, out);
-                    }
-                }
-                ast::ExpressionKind::FieldAccess { object, .. }
-                | ast::ExpressionKind::Index { object, .. }
-                | ast::ExpressionKind::Slice { object, .. } => walk_expr(object, out),
-                ast::ExpressionKind::ForIn { iterable, body, .. } => {
-                    walk_expr(iterable, out);
-                    walk_block(body, out);
-                }
-                ast::ExpressionKind::Array(items) | ast::ExpressionKind::Tuple(items) => {
-                    for item in items {
-                        walk_expr(item, out);
-                    }
-                }
-                ast::ExpressionKind::Initializer { items } => {
-                    for item in items {
-                        match item {
-                            ast::InitializerItem::Positional(expr) => walk_expr(expr, out),
-                            ast::InitializerItem::Field { value, .. } => walk_expr(value, out),
-                            ast::InitializerItem::Index { value, .. } => walk_expr(value, out),
-                        }
-                    }
-                }
-                ast::ExpressionKind::Ternary {
-                    condition,
-                    then_expr,
-                    else_expr,
-                } => {
-                    walk_expr(condition, out);
-                    walk_expr(then_expr, out);
-                    walk_expr(else_expr, out);
-                }
-                ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                    walk_expr(value, out);
-                    walk_expr(fallback, out);
-                }
-                _ => {}
-            }
-        }
-        fn walk_statement(stmt: &ast::Statement, out: &mut Vec<(String, Vec<ast::Type>, usize)>) {
-            match &stmt.kind {
-                ast::StatementKind::Block(b) => walk_block(b, out),
-                ast::StatementKind::Let(let_stmt) => {
-                    if let Some(init) = &let_stmt.initializer {
-                        walk_expr(init, out);
-                    }
-                }
-                ast::StatementKind::Expression(expr)
-                | ast::StatementKind::Return(Some(expr))
-                | ast::StatementKind::Break(Some(expr)) => walk_expr(expr, out),
-                ast::StatementKind::Defer(inner) => walk_statement(inner, out),
-                _ => {}
-            }
-        }
-        fn walk_block(block: &ast::Block, out: &mut Vec<(String, Vec<ast::Type>, usize)>) {
-            for stmt in &block.statements {
-                walk_statement(stmt, out);
-            }
-        }
-        walk_block(block, out);
     }
 
     /// Check if an AST type contains any unresolved type parameter (which would
@@ -1999,34 +1638,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // signature, silently skipping argument conversion, drop-flag
                 // clearing, user casts, and ABI coercion. Native targets
                 // tolerate int-width mismatches; wasm validation rejects them.
-                let has_variadic_param = func.parameters.iter().any(|p| p.is_variadic);
-                self.register_function_signature(
-                    &mangled_name,
-                    FunctionSig {
-                        params: func
-                            .parameters
-                            .iter()
-                            .map(|param| {
-                                if param.is_variadic {
-                                    ast::Type {
-                                        kind: Box::new(ast::TypeKind::Slice(Box::new(
-                                            ast::SliceType {
-                                                element_type: Box::new(param.param_type.clone()),
-                                            },
-                                        ))),
-                                        span: param.param_type.span,
-                                    }
-                                } else {
-                                    param.param_type.clone()
-                                }
-                            })
-                            .collect(),
-                        return_type: func.return_type.clone(),
-                        is_variadic: func.is_variadic,
-                        is_slice_variadic: has_variadic_param,
-                        linkage: None,
-                    },
+                let signature = Self::declared_signature(
+                    &func.parameters,
+                    func.return_type.as_ref(),
+                    func.is_variadic,
                 );
+                self.register_function_signature(&mangled_name, signature);
                 let function = self.module.add_function(&mangled_name, fn_ty, None);
                 self.apply_function_linkage(function, &func.visibility, &func.attributes);
                 if self.sanitize.address
@@ -2035,16 +1652,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.no_sanitize_fns.insert(mangled_name.clone());
                 }
 
-                let expects_ref = func
-                    .parameters
-                    .first()
-                    .map(|param| {
-                        matches!(
-                            param.param_type.kind.as_ref(),
-                            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                        )
-                    })
-                    .unwrap_or(false);
+                let expects_ref = takes_receiver_by_ref(&func.parameters);
                 self.method_receivers
                     .insert((owner.clone(), method_name.to_string()), expects_ref);
 
@@ -2245,32 +1853,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expression,
             } => {
                 let inner_ty = self.resolve_receiver_type(expression)?;
-                if matches!(inner_ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
-                    return Some(inner_ty);
-                }
-                Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Reference(ast::ReferenceType {
-                        inner: Box::new(inner_ty),
-                        is_mutable: *is_mutable,
-                        lifetime: None,
-                    })),
-                    span: expr.span,
-                })
+                Some(reference_to(inner_ty, *is_mutable, expr.span))
             }
-            ast::ExpressionKind::Literal(lit) => {
-                let prim = match lit {
-                    ast::Literal::Integer(_) => ast::PrimitiveType::I32,
-                    ast::Literal::Float(_) => ast::PrimitiveType::F64,
-                    ast::Literal::Complex(_, _) => ast::PrimitiveType::C64,
-                    ast::Literal::String(_) => ast::PrimitiveType::Str,
-                    ast::Literal::Char(_) => ast::PrimitiveType::Char,
-                    ast::Literal::Bool(_) => ast::PrimitiveType::Bool,
-                };
-                Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Primitive(prim)),
-                    span: expr.span,
-                })
-            }
+            ast::ExpressionKind::Literal(lit) => Some(literal_type(lit, expr.span)),
             ast::ExpressionKind::Call { function, .. } => {
                 if let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref()
                     && let Some(sig) = self.signature_for_name(&ident.name)
@@ -2311,20 +1896,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let result = linked
                     .or_else(|| self.resolve_receiver_type(call))
-                    .unwrap_or(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Void)),
-                        span: expr.span,
-                    });
-                Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                        path: vec![ast::Identifier {
-                            name: "Task".to_string(),
-                            span: expr.span,
-                        }],
-                        generics: Some(vec![result]),
-                    })),
-                    span: expr.span,
-                })
+                    .unwrap_or_else(|| primitive_type(ast::PrimitiveType::Void, expr.span));
+                Some(named_type("Task", Some(vec![result]), expr.span))
             }
             ast::ExpressionKind::MethodCall {
                 receiver,
@@ -2332,85 +1905,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 arguments,
             } => self.method_call_return_type(receiver, method, arguments),
             ast::ExpressionKind::Binary { left, operator, .. } => {
-                if matches!(
-                    operator,
-                    ast::BinaryOperator::Equal
-                        | ast::BinaryOperator::NotEqual
-                        | ast::BinaryOperator::Less
-                        | ast::BinaryOperator::Greater
-                        | ast::BinaryOperator::LessEqual
-                        | ast::BinaryOperator::GreaterEqual
-                        | ast::BinaryOperator::LogicalAnd
-                        | ast::BinaryOperator::LogicalOr
-                ) {
-                    Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
-                        span: expr.span,
-                    })
+                if yields_bool(operator) {
+                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
                 } else {
                     let left_ty = peel_primitive_reference(self.resolve_receiver_type(left));
                     numeric_binary_result(expr, left, left_ty)
                 }
             }
             ast::ExpressionKind::Unary { operand, operator } => match operator {
-                ast::UnaryOperator::Not => Some(ast::Type {
-                    kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
-                    span: expr.span,
-                }),
+                ast::UnaryOperator::Not => {
+                    Some(primitive_type(ast::PrimitiveType::Bool, expr.span))
+                }
                 _ => self.resolve_receiver_type(operand),
             },
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
                 if let Some(val_ty) = self.resolve_receiver_type(value) {
                     match val_ty.kind.as_ref() {
-                        ast::TypeKind::Optional(inner) => Some((**inner).clone()),
-                        ast::TypeKind::Named(named) => {
-                            let name = named.path.last().map(|s| s.name.as_str());
-                            if name == Some("Optional")
-                                || name == Some("Result")
-                                || name == Some("SysResult")
-                            {
-                                if let Some(gens) = &named.generics {
-                                    gens.first().cloned()
-                                } else {
-                                    self.resolve_receiver_type(fallback)
-                                }
-                            } else {
-                                self.resolve_receiver_type(fallback)
-                            }
+                        ast::TypeKind::Optional(inner) => return Some((**inner).clone()),
+                        ast::TypeKind::Named(named)
+                            if let Some("Optional" | "Result" | "SysResult") =
+                                named.path.last().map(|s| s.name.as_str())
+                                && let Some(args) = &named.generics =>
+                        {
+                            return args.first().cloned();
                         }
-                        ast::TypeKind::Pointer(_) => Some(val_ty.clone()),
-                        _ => self.resolve_receiver_type(fallback),
+                        ast::TypeKind::Pointer(_) => return Some(val_ty.clone()),
+                        _ => {}
                     }
-                } else {
-                    self.resolve_receiver_type(fallback)
                 }
+                self.resolve_receiver_type(fallback)
             }
-            ast::ExpressionKind::MacroCall { name, .. } => {
-                if name.name == "json" {
-                    Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Str)),
-                        span: expr.span,
-                    })
-                } else if name.name == "format" {
-                    Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                            path: vec![ast::Identifier {
-                                name: "String".to_string(),
-                                span: expr.span,
-                            }],
-                            generics: None,
-                        })),
-                        span: expr.span,
-                    })
-                } else if name.name == "hash" || name.name == "align" {
-                    Some(ast::Type {
-                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I64)),
-                        span: expr.span,
-                    })
-                } else {
-                    None
-                }
-            }
+            ast::ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
+                "json" => Some(primitive_type(ast::PrimitiveType::Str, expr.span)),
+                "format" => Some(named_type("String", None, expr.span)),
+                "hash" | "align" => Some(primitive_type(ast::PrimitiveType::I64, expr.span)),
+                _ => None,
+            },
             _ => None,
         }
     }
@@ -2502,9 +2032,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or(false)
     }
 
-    /// Pass-1 collection for impl methods.
-    ///
-    /// Registers receiver mode and declares mangled LLVM function signatures so
     pub(crate) fn is_drop_trait_impl(item: &ast::ImplItem) -> bool {
         item.trait_ref.as_ref().is_some_and(|trait_ref| {
             trait_ref.path.last().map(|id| id.name.as_str()) == Some("Drop")
@@ -2517,6 +2044,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })
     }
 
+    /// Pass-1 collection for impl methods.
+    ///
+    /// Registers receiver mode and declares mangled LLVM function signatures so
     /// method calls can resolve before bodies are emitted.
     pub(crate) fn collect_impl_method_signatures(
         &mut self,
@@ -2547,16 +2077,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         continue;
                     }
 
-                    let expects_ref = func
-                        .parameters
-                        .first()
-                        .map(|param| {
-                            matches!(
-                                param.param_type.kind.as_ref(),
-                                ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                            )
-                        })
-                        .unwrap_or(false);
+                    let expects_ref = takes_receiver_by_ref(&func.parameters);
                     self.method_receivers
                         .entry((owner.clone(), func.name.name.clone()))
                         .or_insert(expects_ref);
@@ -2570,56 +2091,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     );
                     let effective_visibility =
                         Self::method_effective_visibility(impl_visibility, &func.visibility);
-                    let has_variadic_param = func.parameters.iter().any(|p| p.is_variadic);
-                    let sig_params = func
-                        .parameters
-                        .iter()
-                        .map(|param| {
-                            if param.is_variadic {
-                                ast::Type {
-                                    kind: Box::new(ast::TypeKind::Slice(Box::new(
-                                        ast::SliceType {
-                                            element_type: Box::new(param.param_type.clone()),
-                                        },
-                                    ))),
-                                    span: param.param_type.span,
-                                }
-                            } else {
-                                param.param_type.clone()
-                            }
-                        })
-                        .collect::<Vec<_>>();
-                    self.register_function_signature(
-                        &mangled_name,
-                        FunctionSig {
-                            params: sig_params.clone(),
-                            return_type: func.return_type.clone(),
-                            is_variadic: func.is_variadic,
-                            is_slice_variadic: has_variadic_param,
-                            linkage: None,
-                        },
+                    let signature = Self::declared_signature(
+                        &func.parameters,
+                        func.return_type.as_ref(),
+                        func.is_variadic,
                     );
-
-                    if self.module.get_function(&mangled_name).is_none() {
-                        let fn_ty = self.lower_function_type(
-                            &sig_params,
-                            func.return_type.as_ref(),
-                            func.is_variadic,
-                            None,
-                        )?;
-                        let function = self.module.add_function(&mangled_name, fn_ty, None);
-                        self.apply_function_linkage(
-                            function,
-                            &effective_visibility,
-                            &func.attributes,
-                        );
-                    } else if let Some(function) = self.module.get_function(&mangled_name) {
-                        self.apply_function_linkage(
-                            function,
-                            &effective_visibility,
-                            &func.attributes,
-                        );
-                    }
+                    self.declare_method(
+                        &mangled_name,
+                        signature,
+                        &effective_visibility,
+                        &func.attributes,
+                    )?;
                 }
                 ast::ImplItemKind::Cast(cast) => {
                     if self.has_generic_placeholder_signature(
@@ -2640,36 +2122,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         impl_visibility,
                         &ast::Visibility::Private,
                     );
-                    self.register_function_signature(
-                        &mangled_name,
-                        FunctionSig {
-                            params: cast
-                                .parameters
-                                .iter()
-                                .map(|param| param.param_type.clone())
-                                .collect(),
-                            return_type: Some(cast.target_type.clone()),
-                            is_variadic: false,
-                            is_slice_variadic: false,
-                            linkage: None,
-                        },
-                    );
-                    if self.module.get_function(&mangled_name).is_none() {
-                        let fn_ty = self.lower_function_type(
-                            &cast
-                                .parameters
-                                .iter()
-                                .map(|param| param.param_type.clone())
-                                .collect::<Vec<_>>(),
-                            Some(&cast.target_type),
-                            false,
-                            None,
-                        )?;
-                        let function = self.module.add_function(&mangled_name, fn_ty, None);
-                        self.apply_function_linkage(function, &effective_visibility, &[]);
-                    } else if let Some(function) = self.module.get_function(&mangled_name) {
-                        self.apply_function_linkage(function, &effective_visibility, &[]);
-                    }
+                    let signature = FunctionSig {
+                        params: cast
+                            .parameters
+                            .iter()
+                            .map(|param| param.param_type.clone())
+                            .collect(),
+                        return_type: Some(cast.target_type.clone()),
+                        is_variadic: false,
+                        is_slice_variadic: false,
+                        linkage: None,
+                    };
+                    self.declare_method(&mangled_name, signature, &effective_visibility, &[])?;
                 }
                 _ => {}
             }
@@ -2677,6 +2141,115 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         Ok(())
     }
+
+    /// Records a method's signature and declares it unless the module has it,
+    /// then gives it the impl's linkage.
+    fn declare_method(
+        &mut self,
+        symbol: &str,
+        signature: FunctionSig,
+        visibility: &ast::Visibility,
+        attributes: &[ast::Attribute],
+    ) -> CodegenResult<()> {
+        self.register_function_signature(symbol, signature.clone());
+        let function = match self.module.get_function(symbol) {
+            Some(function) => function,
+            None => {
+                let fn_ty = self.lower_function_type(
+                    &signature.params,
+                    signature.return_type.as_ref(),
+                    signature.is_variadic,
+                    None,
+                )?;
+                self.module.add_function(symbol, fn_ty, None)
+            }
+        };
+        self.apply_function_linkage(function, visibility, attributes);
+        Ok(())
+    }
+}
+
+fn takes_receiver_by_ref(parameters: &[ast::Parameter]) -> bool {
+    parameters.first().is_some_and(|param| {
+        matches!(
+            param.param_type.kind.as_ref(),
+            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+        )
+    })
+}
+
+fn type_of(kind: ast::TypeKind, span: Span) -> ast::Type {
+    ast::Type {
+        kind: Box::new(kind),
+        span,
+    }
+}
+
+fn primitive_type(primitive: ast::PrimitiveType, span: Span) -> ast::Type {
+    type_of(ast::TypeKind::Primitive(primitive), span)
+}
+
+fn named_type(name: &str, generics: Option<Vec<ast::Type>>, span: Span) -> ast::Type {
+    let name = ast::Identifier {
+        name: name.to_string(),
+        span,
+    };
+    let path = vec![name];
+    type_of(
+        ast::TypeKind::Named(ast::NamedType { path, generics }),
+        span,
+    )
+}
+
+fn slice_of(element: ast::Type, span: Span) -> ast::Type {
+    let element_type = Box::new(element);
+    type_of(
+        ast::TypeKind::Slice(Box::new(ast::SliceType { element_type })),
+        span,
+    )
+}
+
+/// The type of `&inner`; referencing a reference adds no level.
+fn reference_to(inner: ast::Type, is_mutable: bool, span: Span) -> ast::Type {
+    if matches!(inner.kind.as_ref(), ast::TypeKind::Reference(_)) {
+        return inner;
+    }
+    type_of(
+        ast::TypeKind::Reference(ast::ReferenceType {
+            inner: Box::new(inner),
+            is_mutable,
+            lifetime: None,
+        }),
+        span,
+    )
+}
+
+fn literal_type(literal: &ast::Literal, span: Span) -> ast::Type {
+    let primitive = match literal {
+        ast::Literal::Integer(_) => ast::PrimitiveType::I32,
+        ast::Literal::Float(_) => ast::PrimitiveType::F64,
+        ast::Literal::Complex(_, _) => ast::PrimitiveType::C64,
+        ast::Literal::String(_) => ast::PrimitiveType::Str,
+        ast::Literal::Char(_) => ast::PrimitiveType::Char,
+        ast::Literal::Bool(_) => ast::PrimitiveType::Bool,
+    };
+    primitive_type(primitive, span)
+}
+
+/// True for the comparison and logical operators.
+fn yields_bool(operator: &ast::BinaryOperator) -> bool {
+    use ast::BinaryOperator as Op;
+    matches!(
+        operator,
+        Op::Equal
+            | Op::NotEqual
+            | Op::Less
+            | Op::Greater
+            | Op::LessEqual
+            | Op::GreaterEqual
+            | Op::LogicalAnd
+            | Op::LogicalOr
+    )
 }
 
 /// An operator reads a reference to a number, `char` or `bool` as its value,

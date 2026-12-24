@@ -104,51 +104,38 @@ impl ModuleLoader {
     }
 
     pub fn record_computed_cache_key(&self, source_path: &Path, key: CacheKey) {
-        let canonical = std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        self.computed_keys.lock().insert(canonical, key);
+        self.computed_keys.lock().insert(canonical_or_self(source_path), key);
     }
 
     pub fn lookup_computed_cache_key(&self, source_path: &Path) -> Option<CacheKey> {
-        let canonical = std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        self.computed_keys.lock().get(&canonical).cloned()
+        self.computed_keys.lock().get(&canonical_or_self(source_path)).cloned()
     }
 
-    pub fn compute_cache_key(&self, source_path: &Path, module_path: &str) -> Option<CacheKey> {
-        self.compute_cache_key_with_deps(source_path, module_path, &[])
-    }
-
-    pub fn compute_cache_key_with_deps(
-        &self,
-        source_path: &Path,
-        _module_path: &str,
-        deps: &[(String, String)],
-    ) -> Option<CacheKey> {
-        let canonical = std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
+    /// The object cache key of `source_path`, with the keys of its dependencies.
+    pub fn compute_cache_key(&self, source_path: &Path, deps: &[(String, String)]) -> Option<CacheKey> {
+        let canonical = canonical_or_self(source_path);
         let mut builder = CacheKeyBuilder::new(&canonical.display().to_string());
         if builder.add_file(&canonical).is_err() {
             return None;
         }
         // Without a binary identity, objects from another compiler build at the
         // same commit would look current, so such a compiler does not cache.
-        builder.add_compiler_version(crate::cache_store::compiler_identity()?);
-        builder.add_target(&self.effective_target());
-        builder.add_opt_level(self.opt_level.as_deref());
+        builder.add_field("compiler_version", crate::cache_store::compiler_identity()?);
+        builder.add_field("target", &self.effective_target());
+        builder.add_field("opt_level", self.opt_level.as_deref().unwrap_or("0"));
         builder.add_flags(&self.cfg_flags);
         builder.add_str("emit_mode");
         builder.add_str(&self.emit_mode);
         builder.add_bool("tree_shake", self.tree_shake);
         builder.add_bool("test_harness", self.test_harness);
-        if self.debug_info {
-            builder.add_str("debug_info");
-        }
-        if self.leak_check {
-            builder.add_str("leak_check");
-        }
-        if self.sanitize_address {
-            builder.add_str("sanitize_address");
-        }
-        if self.sanitize_leak {
-            builder.add_str("sanitize_leak");
+        let modes = [
+            (self.debug_info, "debug_info"),
+            (self.leak_check, "leak_check"),
+            (self.sanitize_address, "sanitize_address"),
+            (self.sanitize_leak, "sanitize_leak"),
+        ];
+        for (_, mode) in modes.iter().filter(|(on, _)| *on) {
+            builder.add_str(mode);
         }
         if !deps.is_empty() {
             builder.add_dependencies(deps);
@@ -156,7 +143,7 @@ impl ModuleLoader {
         Some(builder.finish())
     }
 
-    pub fn get_cached_module(&self, source_path: &Path, module_path: &str) -> Option<CachedModule> {
+    pub fn get_cached_module(&self, source_path: &Path) -> Option<CachedModule> {
         if self.no_cache {
             return None;
         }
@@ -164,7 +151,7 @@ impl ModuleLoader {
         if let Some(key) = self.lookup_computed_cache_key(source_path) {
             return store.get(&key);
         }
-        let key = self.compute_cache_key(source_path, module_path)?;
+        let key = self.compute_cache_key(source_path, &[])?;
         store.get(&key)
     }
 
@@ -205,32 +192,23 @@ impl ModuleLoader {
         if let Some(entry) = cache.get(module_path) {
             return entry.clone();
         }
-        let artifact_path = if let Some(path) = self.find_module_path(module_path) {
-            Some(path)
-        } else {
-            let idents: Vec<crate::parser::ast::Identifier> = module_path
+        let artifact_path = self.find_module_path(module_path).or_else(|| {
+            let idents: Vec<ast::Identifier> = module_path
                 .split('.')
-                .map(|name| crate::parser::ast::Identifier {
+                .map(|name| ast::Identifier {
                     name: name.to_string(),
                     span: crate::lexer::Span::default(),
                 })
                 .collect();
-            if let Some(resolved) = self.find_source_import(&idents, None) {
-                if let Some(cached) = self.get_cached_module(&resolved.source_path, module_path) {
-                    Some(cached.agm_path)
-                } else if resolved.kind == ResolvedSourceImportKind::Module {
-                    Some(resolved.source_path)
-                } else {
-                    None
-                }
-            } else {
-                None
+            let resolved = self.find_source_import(&idents, None)?;
+            match self.get_cached_module(&resolved.source_path) {
+                Some(cached) => Some(cached.agm_path),
+                None => (resolved.kind == ResolvedSourceImportKind::Module).then_some(resolved.source_path),
             }
-        };
+        });
         let artifact_path = artifact_path.ok_or_else(|| format!("module `{module_path}` not found"))?;
         let result = ModuleArtifact::from_path(&artifact_path);
-        let cached = result.clone();
-        cache.insert(module_path.to_string(), cached);
+        cache.insert(module_path.to_string(), result.clone());
         result
     }
 
@@ -312,142 +290,85 @@ impl ModuleLoader {
         }
 
         let module_path = segments.join(".");
+        let found = |source_path, kind| ResolvedSourceImport {
+            module_path: module_path.clone(),
+            source_path,
+            kind,
+        };
+        let from_import = |import: &PackageImport| found(import.source_path.clone(), import.kind);
+        let in_root = |root: &Path| resolve_source_in_root(root, &segments).map(|(path, kind)| found(path, kind));
 
-        // Priority 1: relative_path (relative to the currently compiled file)
-        if let Some(base) = base_dir
-            && let Some((source_path, kind)) = resolve_source_in_root(base, &segments)
-        {
-            return Some(ResolvedSourceImport {
-                module_path: module_path.clone(),
-                source_path,
-                kind,
-            });
-        }
-
-        // Priority 2: cwd (current working directory of the process)
-        if let Some(cwd) = &self.cwd
-            && let Some((source_path, kind)) = resolve_source_in_root(cwd, &segments)
-        {
-            return Some(ResolvedSourceImport {
-                module_path: module_path.clone(),
-                source_path,
-                kind,
-            });
+        // Priority 1: relative to the currently compiled file. Priority 2: the
+        // working directory of the process.
+        if let Some(import) = base_dir.and_then(in_root).or_else(|| self.cwd.as_deref().and_then(in_root)) {
+            return Some(import);
         }
 
         // Package aliases are scoped to the package containing the importing
         // source, so nested packages can reuse a dependency name safely.
-        if let Some(import) = self
-            .package_imports
-            .iter()
-            .filter(|import| {
-                import.module_path == module_path
-                    && base_dir.is_some_and(|base| base.starts_with(&import.owner_root))
-            })
+        let aliases = || self.package_imports.iter().filter(|import| import.module_path == module_path);
+        if let Some(import) = aliases()
+            .filter(|import| base_dir.is_some_and(|base| base.starts_with(&import.owner_root)))
             .max_by_key(|import| import.owner_root.components().count())
         {
-            return Some(ResolvedSourceImport {
-                module_path: module_path.clone(),
-                source_path: import.source_path.clone(),
-                kind: import.kind,
-            });
+            return Some(from_import(import));
         }
 
-        // Priority 3+: include dirs then sysroot dirs as appended by build_module_loader.
-        for root in &self.search_dirs {
-            // Skip roots already checked as base_dir or cwd.
-            if base_dir.is_some_and(|base| base == root) {
-                continue;
-            }
-            if self.cwd.as_ref().is_some_and(|cwd| cwd == root) {
-                continue;
-            }
-
-            if let Some((source_path, kind)) = resolve_source_in_root(root, &segments) {
-                return Some(ResolvedSourceImport {
-                    module_path: module_path.clone(),
-                    source_path,
-                    kind,
-                });
-            }
+        // Priority 3+: include dirs then sysroot dirs as appended by
+        // build_module_loader, skipping those already checked above.
+        if let Some(import) = self
+            .search_dirs
+            .iter()
+            .filter(|root| base_dir != Some(root.as_path()) && self.cwd.as_ref() != Some(*root))
+            .find_map(|root| in_root(root))
+        {
+            return Some(import);
         }
 
         // Module dependency closure resolution has no importing source path.
         // Use a deterministic fallback for aliases that are unambiguous in
         // the resolved graph.
-        let mut imports = self
-            .package_imports
-            .iter()
-            .filter(|import| import.module_path == module_path);
-        if let Some(import) = imports.next()
-            && imports.all(|candidate| {
-                candidate.source_path == import.source_path && candidate.kind == import.kind
-            })
-        {
-            return Some(ResolvedSourceImport {
-                module_path,
-                source_path: import.source_path.clone(),
-                kind: import.kind,
-            });
-        }
-
-        None
+        let mut imports = aliases();
+        let import = imports.next()?;
+        imports
+            .all(|other| other.source_path == import.source_path && other.kind == import.kind)
+            .then(|| from_import(import))
     }
 }
 
+fn canonical_or_self(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// `agsm` next to this executable, in the working directory's build output,
+/// or on `PATH`.
 fn find_agsm_binary() -> Option<PathBuf> {
-    if let Ok(current_exe) = std::env::current_exe() {
-        if let Some(parent) = current_exe.parent() {
-            let candidate = parent.join("agsm");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    if let Ok(cwd) = std::env::current_dir() {
-        let debug_candidate = cwd.join("target").join("debug").join("agsm");
-        if debug_candidate.is_file() {
-            return Some(debug_candidate);
-        }
-        let release_candidate = cwd.join("target").join("release").join("agsm");
-        if release_candidate.is_file() {
-            return Some(release_candidate);
-        }
-    }
-
-    if let Ok(path_var) = std::env::var("PATH") {
-        for dir in std::env::split_paths(&path_var) {
-            let candidate = dir.join("agsm");
-            if candidate.is_file() {
-                return Some(candidate);
-            }
-        }
-    }
-
-    None
+    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let built = std::env::current_dir()
+        .ok()
+        .into_iter()
+        .flat_map(|cwd| ["debug", "release"].map(|profile| cwd.join("target").join(profile)));
+    let path = std::env::var_os("PATH");
+    beside
+        .into_iter()
+        .chain(built)
+        .chain(path.iter().flat_map(std::env::split_paths))
+        .map(|dir| dir.join("agsm"))
+        .find(|candidate| candidate.is_file())
 }
 
 fn ensure_submodule_built(submodule_config: &Path, output_path: &Path) -> Result<PathBuf, String> {
     // agsm decides staleness from timestamps and may rebuild the module, so
     // a manifest cannot prove such a build current.
     crate::build_record::mark_unreplayable();
-    let needs_rebuild = if !output_path.is_file() {
-        true
-    } else {
-        match (
-            std::fs::metadata(submodule_config),
-            std::fs::metadata(output_path),
-        ) {
-            (Ok(cfg_meta), Ok(out_meta)) => match (cfg_meta.modified(), out_meta.modified()) {
-                (Ok(cfg_time), Ok(out_time)) => cfg_time > out_time,
-                _ => false,
-            },
+    let modified = |path: &Path| std::fs::metadata(path).map(|meta| meta.modified());
+    let stale = !output_path.is_file()
+        || match (modified(submodule_config), modified(output_path)) {
+            (Ok(Ok(config)), Ok(Ok(output))) => config > output,
+            (Ok(_), Ok(_)) => false,
             _ => true,
-        }
-    };
-
-    if !needs_rebuild {
+        };
+    if !stale {
         return Ok(output_path.to_path_buf());
     }
 
@@ -487,22 +408,18 @@ fn resolve_source_in_root(
         joined.push(segment);
     }
 
-    // Prefer source file (.ag)
-    let source_path = joined.with_extension("ag");
-    if crate::build_record::is_file(&source_path) {
-        return Some((source_path, ResolvedSourceImportKind::File));
-    }
-
-    // Fallback to module interface file (.agm)
-    let binary_path = joined.with_extension("agm");
-    if crate::build_record::is_file(&binary_path) {
-        return Some((binary_path, ResolvedSourceImportKind::Module));
+    // Prefer the source file, then the module interface file.
+    for (extension, kind) in [("ag", ResolvedSourceImportKind::File), ("agm", ResolvedSourceImportKind::Module)] {
+        let path = joined.with_extension(extension);
+        if crate::build_record::is_file(&path) {
+            return Some((path, kind));
+        }
     }
 
     // On-demand build from submodule configuration (.submodule.toml)
     let submodule_config = joined.with_extension("submodule.toml");
     if crate::build_record::is_file(&submodule_config) {
-        match ensure_submodule_built(&submodule_config, &binary_path) {
+        match ensure_submodule_built(&submodule_config, &joined.with_extension("agm")) {
             Ok(compiled) => return Some((compiled, ResolvedSourceImportKind::Module)),
             Err(err) => {
                 eprintln!("agc: {err}");

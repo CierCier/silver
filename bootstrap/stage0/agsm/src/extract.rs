@@ -35,6 +35,23 @@ impl fmt::Display for ExtractError {
 
 impl std::error::Error for ExtractError {}
 
+fn unsupported(message: String) -> ExtractError {
+    ExtractError::Unsupported(message)
+}
+
+/// The directories that compiler flags add to the include path, in order.
+fn include_dirs(flags: &str) -> Vec<PathBuf> {
+    let mut flags = flags.split_whitespace();
+    let mut dirs = Vec::new();
+    while let Some(flag) = flags.next() {
+        dirs.extend(match flag {
+            "-isystem" | "-I" => flags.next(),
+            _ => flag.strip_prefix("-I"),
+        });
+    }
+    dirs.into_iter().map(PathBuf::from).collect()
+}
+
 static CLANG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn build_artifact(
@@ -64,40 +81,14 @@ pub fn build_artifact(
         "-I".to_string(),
         base_dir.display().to_string(),
     ];
-    arguments.extend(
-        config
-            .include_paths
-            .iter()
-            .map(|path| format!("-I{}", config.resolve_path(base_dir, path).display())),
-    );
-    arguments.extend(config.defines.iter().map(|define| format!("-D{define}")));
-    if let Some(target) = target {
-        arguments.push(format!("--target={target}"));
+    arguments.extend(config_flags(config, base_dir, target));
+    let mut system_dirs = include_dirs(&std::env::var("NIX_CFLAGS_COMPILE").unwrap_or_default());
+    for paths in ["C_INCLUDE_PATH", "CPATH"].into_iter().filter_map(|name| std::env::var(name).ok()) {
+        system_dirs.extend(std::env::split_paths(&paths));
     }
-    if let Ok(nix_cflags) = std::env::var("NIX_CFLAGS_COMPILE") {
-        let mut iter = nix_cflags.split_whitespace().peekable();
-        while let Some(flag) = iter.next() {
-            if flag == "-isystem" || flag == "-I" {
-                if let Some(path) = iter.next() {
-                    arguments.push("-I".to_string());
-                    arguments.push(path.to_string());
-                }
-            } else if let Some(path) = flag.strip_prefix("-I") {
-                arguments.push(format!("-I{path}"));
-            }
-        }
-    }
-    for env_var in ["C_INCLUDE_PATH", "CPATH"] {
-        if let Ok(paths) = std::env::var(env_var) {
-            for path in std::env::split_paths(&paths) {
-                arguments.push("-I".to_string());
-                arguments.push(path.display().to_string());
-            }
-        }
-    }
-    for sys_inc in query_compiler_include_paths() {
-        arguments.push("-I".to_string());
-        arguments.push(sys_inc.display().to_string());
+    system_dirs.extend(query_compiler_include_paths());
+    for dir in system_dirs {
+        arguments.extend(["-I".to_string(), dir.display().to_string()]);
     }
     parser
         .arguments(&arguments)
@@ -128,6 +119,12 @@ pub fn build_artifact(
     let mut stubs = Vec::new();
     let mut stub_names = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    // Returns nothing for an export that is already there.
+    let mut add = |export: ModuleExport| {
+        if seen.insert(format!("{:?}:{}:{}", export.kind, export.name, export.signature)) {
+            exports.push(export);
+        }
+    };
     for entity in translation_unit.get_entity().get_children() {
         if !is_external_declaration(&entity) || !is_target_entity(&entity, config) {
             continue;
@@ -152,14 +149,10 @@ pub fn build_artifact(
         else {
             continue;
         };
-        for extra in extra_exports {
-            if let Some(filtered) = apply_filtering_and_strip(extra, config) {
-                let extra_key = format!("{:?}:{}:{}", filtered.kind, filtered.name, filtered.signature);
-                if seen.insert(extra_key) {
-                    exports.push(filtered);
-                }
-            }
-        }
+        extra_exports
+            .into_iter()
+            .filter_map(|extra| apply_filtering_and_strip(extra, config))
+            .for_each(&mut add);
         if let Some(filtered) = apply_filtering_and_strip(export, config) {
             // A prototype and its later definition are separate cursors; emit one stub per name.
             if let Some(stub) = stub
@@ -167,19 +160,11 @@ pub fn build_artifact(
             {
                 stubs.push(stub);
             }
-            let key = format!("{:?}:{}:{}", filtered.kind, filtered.name, filtered.signature);
-            if seen.insert(key) {
-                exports.push(filtered);
-            }
+            add(filtered);
         }
     }
-    for name in &config.opaque_types {
-        if is_name_allowed(name, config) {
-            let stripped = apply_prefix_strip(name, config);
-            if seen.insert(format!("{:?}:{}:struct{{}}", ExportKind::Struct, stripped)) {
-                exports.push(export_opaque_record(&stripped));
-            }
-        }
+    for name in config.opaque_types.iter().filter(|name| is_name_allowed(name, config)) {
+        add(export_opaque_record(&apply_prefix_strip(name, config)));
     }
 
     let mut has_static_library = false;
@@ -187,28 +172,17 @@ pub fn build_artifact(
         let stub_c_path = base_dir.join(format!(".agsm-{}-stubs.c", std::process::id()));
         let mut c_source = includes.clone();
         for stub in &stubs {
-            let param_list = stub
-                .params
-                .iter()
-                .map(|(ty, name)| format!("{ty} {name}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let arg_list = stub
-                .params
-                .iter()
-                .map(|(_, name)| name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let return_prefix = if stub.returns_void { "" } else { "return " };
+            let list = |items: Vec<String>| items.join(", ");
+            let params = list(stub.params.iter().map(|(ty, name)| format!("{ty} {name}")).collect());
+            let args = list(stub.params.iter().map(|(_, name)| name.clone()).collect());
             // `(name)(...)` calls the function even when a function-like macro shares its name.
             c_source.push_str(&format!(
-                "\n{} {}({}) {{\n    {}({})({});\n}}\n",
+                "\n{} {}({}) {{\n    {}({})({args});\n}}\n",
                 stub.return_type_c,
                 stub.stub_name,
-                if param_list.is_empty() { "void" } else { &param_list },
-                return_prefix,
+                if params.is_empty() { "void" } else { &params },
+                if stub.returns_void { "" } else { "return " },
                 stub.name,
-                arg_list,
             ));
         }
         std::fs::write(&stub_c_path, &c_source)
@@ -232,15 +206,7 @@ pub fn build_artifact(
             .arg(&obj_path)
             .arg("-I")
             .arg(base_dir);
-        for inc in &config.include_paths {
-            cmd.arg(format!("-I{}", config.resolve_path(base_dir, inc).display()));
-        }
-        for def in &config.defines {
-            cmd.arg(format!("-D{def}"));
-        }
-        if let Some(target) = target {
-            cmd.arg(format!("--target={target}"));
-        }
+        cmd.args(config_flags(config, base_dir, target));
 
         let output = cmd.output().map_err(|err| {
             ExtractError::Unsupported(format!("failed to run {compiler_name} for stubs: {err}"))
@@ -282,6 +248,15 @@ pub fn build_artifact(
     })
 }
 
+/// The include paths, defines and target of `config` as compiler arguments.
+fn config_flags(config: &ResolvedConfig, base_dir: &Path, target: Option<&str>) -> Vec<String> {
+    let include = |path: &PathBuf| format!("-I{}", config.resolve_path(base_dir, path).display());
+    let mut flags: Vec<String> = config.include_paths.iter().map(include).collect();
+    flags.extend(config.defines.iter().map(|define| format!("-D{define}")));
+    flags.extend(target.map(|target| format!("--target={target}")));
+    flags
+}
+
 fn export_entity(
     entity: &Entity<'_>,
     name: &str,
@@ -292,57 +267,28 @@ fn export_entity(
 ) -> Result<Option<ModuleExport>, ExtractError> {
     match entity.get_kind() {
         EntityKind::FunctionDecl => export_function(entity, name, stub),
-        EntityKind::StructDecl => {
+        kind @ (EntityKind::StructDecl | EntityKind::UnionDecl) => {
             let Some(record_type) = entity.get_type() else {
                 return Ok(None);
             };
             if record_type.get_sizeof().is_err() {
-                if export_opaque_types {
-                    Ok(Some(export_opaque_record(name)))
-                } else {
-                    Ok(None)
-                }
+                Ok(export_opaque_types.then(|| export_opaque_record(name)))
             } else if export_types {
-                export_record(entity, name, false, extra_exports).map(Some)
+                export_record(entity, name, kind == EntityKind::UnionDecl, extra_exports).map(Some)
             } else {
                 Ok(None)
             }
         }
-        EntityKind::UnionDecl => {
-            let Some(record_type) = entity.get_type() else {
-                return Ok(None);
-            };
-            if record_type.get_sizeof().is_err() {
-                if export_opaque_types {
-                    Ok(Some(export_opaque_record(name)))
-                } else {
-                    Ok(None)
-                }
-            } else if export_types {
-                export_record(entity, name, true, extra_exports).map(Some)
-            } else {
-                Ok(None)
-            }
-        }
-        EntityKind::EnumDecl => {
-            if export_types {
-                export_enum(entity, name).map(Some)
-            } else {
-                Ok(None)
-            }
-        }
+        EntityKind::EnumDecl if export_types => export_enum(entity, name).map(Some),
         EntityKind::TypedefDecl => {
             if export_types {
                 export_typedef(entity, name, export_opaque_types, extra_exports)
-            } else if export_opaque_types {
-                Ok(Some(export_opaque_record(name)))
             } else {
-                Ok(None)
+                Ok(export_opaque_types.then(|| export_opaque_record(name)))
             }
         }
         EntityKind::VarDecl => export_var(entity, name),
         EntityKind::MacroDefinition => export_macro(entity, name),
-        EntityKind::InclusionDirective => Ok(None),
         _ => Ok(None),
     }
 }
@@ -353,40 +299,22 @@ fn export_typedef(
     export_opaque_types: bool,
     extra_exports: &mut Vec<ModuleExport>,
 ) -> Result<Option<ModuleExport>, ExtractError> {
+    let opaque = || export_opaque_types.then(|| export_opaque_record(name));
     let Some(underlying_type) = entity.get_typedef_underlying_type() else {
-        if export_opaque_types {
-            return Ok(Some(export_opaque_record(name)));
-        }
-        return Ok(None);
+        return Ok(opaque());
     };
 
-    let decl_opt = underlying_type
-        .get_declaration()
-        .or_else(|| underlying_type.get_canonical_type().get_declaration());
-
-    if let Some(decl) = decl_opt {
-        let is_unnamed_decl = decl.get_name().as_deref().unwrap_or("").is_empty()
-            || decl.get_name().as_deref().unwrap_or("").starts_with('(')
-            || decl.is_anonymous()
-            || decl.get_name().as_deref() == Some(name);
-
-        if is_unnamed_decl {
-            match decl.get_kind() {
-                EntityKind::StructDecl => {
-                    if decl.get_type().and_then(|t| t.get_sizeof().ok()).is_some() {
-                        return export_record(&decl, name, false, extra_exports).map(Some);
-                    }
-                }
-                EntityKind::UnionDecl => {
-                    if decl.get_type().and_then(|t| t.get_sizeof().ok()).is_some() {
-                        return export_record(&decl, name, true, extra_exports).map(Some);
-                    }
-                }
-                EntityKind::EnumDecl => {
-                    return export_enum(&decl, name).map(Some);
-                }
-                _ => {}
+    // `typedef struct { ... } Name;` exports the declaration under the alias.
+    if let Some(decl) = declaration_of(underlying_type)
+        && (is_unnamed(&decl) || decl.get_name().as_deref() == Some(name))
+    {
+        let sized = decl.get_type().and_then(|t| t.get_sizeof().ok()).is_some();
+        match decl.get_kind() {
+            kind @ (EntityKind::StructDecl | EntityKind::UnionDecl) if sized => {
+                return export_record(&decl, name, kind == EntityKind::UnionDecl, extra_exports).map(Some);
             }
+            EntityKind::EnumDecl => return export_enum(&decl, name).map(Some),
+            _ => {}
         }
     }
 
@@ -401,8 +329,7 @@ fn export_typedef(
                 ..ModuleExport::new(ExportKind::TypeAlias, name, signature)
             }))
         }
-        Err(_) if export_opaque_types => Ok(Some(export_opaque_record(name))),
-        Err(_) => Ok(None),
+        Err(_) => Ok(opaque()),
     }
 }
 
@@ -434,11 +361,8 @@ fn export_macro(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>,
         return Ok(None);
     };
     let tokens = range.tokenize();
-    if tokens.len() < 2 {
-        return Ok(None);
-    }
-    let body_tokens = &tokens[1..];
-    let Some((inferred_type, const_val)) = parse_macro_constant_tokens(body_tokens) else {
+    // The first token is the macro's name.
+    let Some((inferred_type, const_val)) = tokens.get(1..).and_then(parse_macro_constant_tokens) else {
         return Ok(None);
     };
 
@@ -476,47 +400,36 @@ fn export_function(
 
     let function_type = entity
         .get_type()
-        .ok_or_else(|| ExtractError::Unsupported(format!("function `{name}` has no type")))?;
+        .ok_or_else(|| unsupported(format!("function `{name}` has no type")))?;
     let arguments = entity.get_arguments().unwrap_or_default();
     let parameters = arguments
         .iter()
         .map(|parameter| {
             parameter
                 .get_type()
-                .ok_or_else(|| {
-                    ExtractError::Unsupported(format!("parameter in `{name}` has no type"))
-                })
+                .ok_or_else(|| unsupported(format!("parameter in `{name}` has no type")))
                 .and_then(canonical_type)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let return_type = function_type
         .get_result_type()
-        .ok_or_else(|| ExtractError::Unsupported(format!("function `{name}` has no result type")))
+        .ok_or_else(|| unsupported(format!("function `{name}` has no result type")))
         .and_then(canonical_type)?;
 
     let link_name = if is_inline_or_static {
         let stub_name = format!("__silver_stub_{name}");
         let result_type = function_type.get_result_type();
-        let ret_c = result_type
-            .map(|t| t.get_display_name())
-            .unwrap_or_else(|| "void".to_string());
-        let returns_void = result_type
-            .is_none_or(|t| t.get_canonical_type().get_kind() == TypeKind::Void);
-        let mut param_tuples = Vec::new();
-        for (i, arg) in arguments.iter().enumerate() {
-            let p_type = arg
-                .get_type()
-                .map(|t| t.get_display_name())
-                .unwrap_or_else(|| "void*".to_string());
-            let p_name = format!("__arg_{i}");
-            param_tuples.push((p_type, p_name));
-        }
+        let spelled = |ty: Option<Type<'_>>, missing: &str| ty.map_or_else(|| missing.to_string(), |t| t.get_display_name());
         *stub = Some(CStub {
             name: name.to_string(),
             stub_name: stub_name.clone(),
-            return_type_c: ret_c,
-            returns_void,
-            params: param_tuples,
+            return_type_c: spelled(result_type, "void"),
+            returns_void: result_type.is_none_or(|t| t.get_canonical_type().get_kind() == TypeKind::Void),
+            params: arguments
+                .iter()
+                .enumerate()
+                .map(|(i, arg)| (spelled(arg.get_type(), "void*"), format!("__arg_{i}")))
+                .collect(),
         });
         stub_name
     } else {
@@ -541,6 +454,31 @@ fn export_opaque_record(name: &str) -> ModuleExport {
     }
 }
 
+fn declaration_of(ty: Type<'_>) -> Option<Entity<'_>> {
+    ty.get_declaration().or_else(|| ty.get_canonical_type().get_declaration())
+}
+
+/// libclang spells an unnamed declaration as empty or `(unnamed ...)`.
+fn is_unnamed_name(name: Option<&str>) -> bool {
+    name.is_none_or(|name| name.is_empty() || name.starts_with('('))
+}
+
+fn is_unnamed(decl: &Entity<'_>) -> bool {
+    is_unnamed_name(decl.get_name().as_deref()) || decl.is_anonymous()
+}
+
+fn is_record(decl: &Entity<'_>) -> bool {
+    matches!(decl.get_kind(), EntityKind::StructDecl | EntityKind::UnionDecl)
+}
+
+fn module_field(name: String, type_key: String) -> ModuleField {
+    ModuleField {
+        name,
+        type_key,
+        tags: Default::default(),
+    }
+}
+
 fn collect_record_fields(
     entity: &Entity<'_>,
     parent_name: &str,
@@ -551,88 +489,48 @@ fn collect_record_fields(
     for child in entity.get_children() {
         match child.get_kind() {
             EntityKind::FieldDecl => {
-                let field_name_opt = child.get_name();
                 let Some(field_type) = child.get_type() else {
                     continue;
                 };
+                let decl = declaration_of(field_type);
 
-                let decl_opt = field_type
-                    .get_declaration()
-                    .or_else(|| field_type.get_canonical_type().get_declaration());
-
-                let is_anon = field_name_opt.as_deref().unwrap_or("").is_empty()
-                    || field_name_opt.as_deref().unwrap_or("").starts_with('(')
-                    || child.is_anonymous();
-
-                if is_anon {
-                    if let Some(decl) = decl_opt {
-                        if matches!(decl.get_kind(), EntityKind::StructDecl | EntityKind::UnionDecl) {
-                            let sub_fields = collect_record_fields(&decl, parent_name, extra_exports)?;
-                            fields.extend(sub_fields);
-                            continue;
-                        }
-                    }
+                // The members of an anonymous record belong to its parent.
+                if is_unnamed(&child)
+                    && let Some(decl) = decl.filter(is_record)
+                {
+                    fields.extend(collect_record_fields(&decl, parent_name, extra_exports)?);
+                    continue;
                 }
 
-                let field_name = field_name_opt.unwrap_or_else(|| format!("_anon_{}", fields.len()));
-
-                let is_unnamed_decl = decl_opt.as_ref().is_some_and(|d| {
-                    d.get_name().as_deref().unwrap_or("").is_empty()
-                        || d.get_name().as_deref().unwrap_or("").starts_with('(')
-                        || d.is_anonymous()
-                });
-
-                let type_key = if let Some(decl) = decl_opt
-                    && is_unnamed_decl
-                    && matches!(decl.get_kind(), EntityKind::StructDecl | EntityKind::UnionDecl)
-                {
-                    let anon_record_name = format!("{parent_name}_{field_name}");
+                let field_name = child.get_name().unwrap_or_else(|| format!("_anon_{}", fields.len()));
+                let type_key = if let Some(decl) = decl.filter(|d| is_record(d) && is_unnamed(d)) {
+                    let record_name = format!("{parent_name}_{field_name}");
                     let is_union = decl.get_kind() == EntityKind::UnionDecl;
-                    let sub_export = export_record(&decl, &anon_record_name, is_union, extra_exports)?;
-                    extra_exports.push(sub_export);
-                    anon_record_name
+                    let export = export_record(&decl, &record_name, is_union, extra_exports)?;
+                    extra_exports.push(export);
+                    record_name
                 } else {
                     canonical_type(field_type)?
                 };
 
-                fields.push(ModuleField {
-                    name: field_name,
-                    type_key,
-                    tags: Default::default(),
-                });
+                fields.push(module_field(field_name, type_key));
             }
-            EntityKind::UnionDecl | EntityKind::StructDecl => {
-                let name_opt = child.get_name();
-                let is_anon = name_opt.as_deref().unwrap_or("").is_empty()
-                    || name_opt.as_deref().unwrap_or("").starts_with('(')
-                    || child.is_anonymous();
-                if is_anon {
-                    let sub_fields = collect_record_fields(&child, parent_name, extra_exports)?;
-                    fields.extend(sub_fields);
-                }
+            EntityKind::UnionDecl | EntityKind::StructDecl if is_unnamed(&child) => {
+                fields.extend(collect_record_fields(&child, parent_name, extra_exports)?);
             }
             _ => {}
         }
     }
 
-    if fields.is_empty() {
-        if let Some(record_type) = entity.get_type()
-            && let Some(entity_fields) = record_type.get_fields()
-        {
-            for field in entity_fields {
-                let field_name_opt = field.get_name();
-                let Some(field_type) = field.get_type() else {
-                    continue;
-                };
-                let field_name =
-                    field_name_opt.unwrap_or_else(|| format!("_anon_{}", fields.len()));
-                let type_key = canonical_type(field_type)?;
-                fields.push(ModuleField {
-                    name: field_name,
-                    type_key,
-                    tags: Default::default(),
-                });
-            }
+    if fields.is_empty()
+        && let Some(entity_fields) = entity.get_type().and_then(|record| record.get_fields())
+    {
+        for field in entity_fields {
+            let Some(field_type) = field.get_type() else {
+                continue;
+            };
+            let field_name = field.get_name().unwrap_or_else(|| format!("_anon_{}", fields.len()));
+            fields.push(module_field(field_name, canonical_type(field_type)?));
         }
     }
 
@@ -710,134 +608,96 @@ fn export_enum(entity: &Entity<'_>, name: &str) -> Result<ModuleExport, ExtractE
 
 fn canonical_type(type_: Type<'_>) -> Result<String, ExtractError> {
     let type_ = type_.get_canonical_type();
-    let key = match type_.get_kind() {
-        TypeKind::Void => "void".to_string(),
-        TypeKind::Bool => "bool".to_string(),
-        TypeKind::CharS | TypeKind::SChar => "i8".to_string(),
-        TypeKind::CharU | TypeKind::UChar => "u8".to_string(),
-        TypeKind::Short => "i16".to_string(),
-        TypeKind::UShort => "u16".to_string(),
-        TypeKind::Int => "i32".to_string(),
-        TypeKind::UInt => "u32".to_string(),
+    let primitive = match type_.get_kind() {
+        TypeKind::Void => "void",
+        TypeKind::Bool => "bool",
+        TypeKind::CharS | TypeKind::SChar => "i8",
+        TypeKind::CharU | TypeKind::UChar => "u8",
+        TypeKind::Short => "i16",
+        TypeKind::UShort => "u16",
+        TypeKind::Int => "i32",
+        TypeKind::UInt => "u32",
         TypeKind::Long => integer_key(type_, true, 4),
         TypeKind::ULong => integer_key(type_, false, 4),
-        TypeKind::LongLong => "i64".to_string(),
-        TypeKind::ULongLong => "u64".to_string(),
-        TypeKind::Int128 => "i128".to_string(),
-        TypeKind::UInt128 => "u128".to_string(),
-        TypeKind::Float => "f32".to_string(),
-        TypeKind::Double => "f64".to_string(),
-        TypeKind::LongDouble => "f80".to_string(),
-        TypeKind::Pointer => {
-            let pointee = type_
-                .get_pointee_type()
-                .ok_or_else(|| ExtractError::Unsupported("pointer without pointee".to_string()))?;
-            let is_const = pointee.is_const_qualified();
-            let pointee_key = canonical_type(pointee)?;
-            if is_const {
-                format!("*const {pointee_key}")
-            } else {
-                format!("*mut {pointee_key}")
-            }
-        }
+        TypeKind::LongLong => "i64",
+        TypeKind::ULongLong => "u64",
+        TypeKind::Int128 => "i128",
+        TypeKind::UInt128 => "u128",
+        TypeKind::Float => "f32",
+        TypeKind::Double => "f64",
+        TypeKind::LongDouble => "f80",
+        _ => return compound_type(type_),
+    };
+    Ok(primitive.to_string())
+}
+
+fn compound_type(type_: Type<'_>) -> Result<String, ExtractError> {
+    let missing = |what: &str| unsupported(what.to_string());
+    let pointer_to = |target: Type<'_>| {
+        let mutability = if target.is_const_qualified() { "const" } else { "mut" };
+        Ok(format!("*{mutability} {}", canonical_type(target)?))
+    };
+    let element = |what: &str| type_.get_element_type().ok_or_else(|| missing(what));
+    match type_.get_kind() {
+        TypeKind::Pointer => pointer_to(type_.get_pointee_type().ok_or_else(|| missing("pointer without pointee"))?),
         TypeKind::Record | TypeKind::Enum => type_
             .get_declaration()
             .and_then(|declaration| declaration.get_name())
-            .ok_or_else(|| {
-                ExtractError::Unsupported(format!("unnamed type `{}`", type_.get_display_name()))
-            })?,
+            .ok_or_else(|| unsupported(format!("unnamed type `{}`", type_.get_display_name()))),
         TypeKind::ConstantArray => {
-            let element = type_
-                .get_element_type()
-                .ok_or_else(|| ExtractError::Unsupported("array without element".to_string()))?;
-            let size = type_
-                .get_size()
-                .ok_or_else(|| ExtractError::Unsupported("array without size".to_string()))?;
-            format!("Array<{}, {}>", canonical_type(element)?, size)
+            let element = element("array without element")?;
+            let size = type_.get_size().ok_or_else(|| missing("array without size"))?;
+            Ok(format!("Array<{}, {size}>", canonical_type(element)?))
         }
-        TypeKind::IncompleteArray => {
-            let element = type_
-                .get_element_type()
-                .ok_or_else(|| ExtractError::Unsupported("incomplete array without element".to_string()))?;
-            let is_const = element.is_const_qualified();
-            let element_key = canonical_type(element)?;
-            if is_const {
-                format!("*const {element_key}")
-            } else {
-                format!("*mut {element_key}")
-            }
-        }
+        TypeKind::IncompleteArray => pointer_to(element("incomplete array without element")?),
         TypeKind::FunctionPrototype => {
             let args = type_
                 .get_argument_types()
-                .ok_or_else(|| {
-                    ExtractError::Unsupported("function type without arguments".to_string())
-                })?
+                .ok_or_else(|| missing("function type without arguments"))?
                 .into_iter()
                 .map(canonical_type)
                 .collect::<Result<Vec<_>, _>>()?;
-            let result = type_.get_result_type().ok_or_else(|| {
-                ExtractError::Unsupported("function type without result".to_string())
-            })?;
-            format!("fn({}) -> {}", args.join(","), canonical_type(result)?)
+            let result = type_.get_result_type().ok_or_else(|| missing("function type without result"))?;
+            Ok(format!("fn({}) -> {}", args.join(","), canonical_type(result)?))
         }
         TypeKind::Typedef => canonical_type(
             type_
                 .get_declaration()
                 .and_then(|declaration| declaration.get_typedef_underlying_type())
-                .ok_or_else(|| {
-                    ExtractError::Unsupported(format!("typedef `{}`", type_.get_display_name()))
-                })?,
-        )?,
-        kind => {
-            return Err(ExtractError::Unsupported(format!(
-                "type `{}` ({kind:?})",
-                type_.get_display_name()
-            )));
-        }
-    };
-    Ok(key)
-}
-
-fn integer_key(type_: Type<'_>, signed: bool, fallback_bytes: usize) -> String {
-    let bytes = type_.get_sizeof().unwrap_or(fallback_bytes);
-    match (signed, bytes) {
-        (true, 1) => "i8".to_string(),
-        (true, 2) => "i16".to_string(),
-        (true, 4) => "i32".to_string(),
-        (true, 8) => "i64".to_string(),
-        (false, 1) => "u8".to_string(),
-        (false, 2) => "u16".to_string(),
-        (false, 4) => "u32".to_string(),
-        (false, 8) => "u64".to_string(),
-        (true, _) => "i128".to_string(),
-        (false, _) => "u128".to_string(),
+                .ok_or_else(|| unsupported(format!("typedef `{}`", type_.get_display_name())))?,
+        ),
+        kind => Err(unsupported(format!("type `{}` ({kind:?})", type_.get_display_name()))),
     }
 }
 
+fn integer_key(type_: Type<'_>, signed: bool, fallback_bytes: usize) -> &'static str {
+    let keys = match type_.get_sizeof().unwrap_or(fallback_bytes) {
+        1 => ["u8", "i8"],
+        2 => ["u16", "i16"],
+        4 => ["u32", "i32"],
+        8 => ["u64", "i64"],
+        _ => ["u128", "i128"],
+    };
+    keys[usize::from(signed)]
+}
+
 fn is_external_declaration(entity: &Entity<'_>) -> bool {
-    if matches!(
+    let is_declaration_only = matches!(
         entity.get_kind(),
         EntityKind::StructDecl
             | EntityKind::UnionDecl
             | EntityKind::EnumDecl
             | EntityKind::TypedefDecl
             | EntityKind::MacroDefinition
-    ) {
-        return true;
-    }
-    if entity.get_kind() == EntityKind::FunctionDecl
-        && (entity.is_inline_function() || entity.is_definition())
-    {
-        return true;
-    }
-    entity.get_linkage().is_some_and(|linkage| {
-        matches!(
-            linkage,
-            clang::Linkage::External | clang::Linkage::UniqueExternal
-        )
-    })
+    );
+    let has_body = entity.get_kind() == EntityKind::FunctionDecl
+        && (entity.is_inline_function() || entity.is_definition());
+    let linkage = entity.get_linkage();
+    is_declaration_only
+        || has_body
+        || matches!(linkage, Some(clang::Linkage::External | clang::Linkage::UniqueExternal))
 }
+
 fn standard_name(standard: CStandard) -> &'static str {
     match standard {
         CStandard::C99 => "c99",
@@ -846,12 +706,6 @@ fn standard_name(standard: CStandard) -> &'static str {
 }
 
 pub fn matches_glob(pattern: &str, text: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if !pattern.contains('*') && !pattern.contains('?') {
-        return pattern == text;
-    }
     let p_chars: Vec<char> = pattern.chars().collect();
     let t_chars: Vec<char> = text.chars().collect();
     let mut p = 0;
@@ -902,29 +756,13 @@ fn apply_filtering_and_strip(
 }
 
 fn is_name_allowed(name: &str, config: &ResolvedConfig) -> bool {
-    if config.deny.iter().any(|pattern| matches_glob(pattern, name)) {
-        return false;
-    }
-    if !config.allow.is_empty()
-        && !config
-            .allow
-            .iter()
-            .any(|pattern| matches_glob(pattern, name))
-    {
-        return false;
-    }
-    true
+    let listed = |patterns: &[String]| patterns.iter().any(|pattern| matches_glob(pattern, name));
+    !listed(&config.deny) && (config.allow.is_empty() || listed(&config.allow))
 }
 
 fn apply_prefix_strip(name: &str, config: &ResolvedConfig) -> String {
-    for prefix in &config.prefix_strip {
-        if let Some(stripped) = name.strip_prefix(prefix) {
-            if !stripped.is_empty() {
-                return stripped.to_string();
-            }
-        }
-    }
-    name.to_string()
+    let mut stripped = config.prefix_strip.iter().filter_map(|prefix| name.strip_prefix(prefix));
+    stripped.find(|rest| !rest.is_empty()).unwrap_or(name).to_string()
 }
 
 fn resolve_header(config: &ResolvedConfig, base_dir: &Path, header: &Path) -> PathBuf {
@@ -971,18 +809,11 @@ fn is_target_entity(entity: &Entity<'_>, config: &ResolvedConfig) -> bool {
     let path = file.get_path();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
-    for inc in &config.includes {
+    let is_included = config.includes.iter().any(|inc| {
         let inc_name = inc.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !inc_name.is_empty() && (file_name == inc_name || path.ends_with(inc)) {
-            return true;
-        }
-    }
-
-    if !entity.is_in_system_header() {
-        return true;
-    }
-
-    false
+        !inc_name.is_empty() && (file_name == inc_name || path.ends_with(inc))
+    });
+    is_included || !entity.is_in_system_header()
 }
 
 fn parse_macro_constant_tokens(tokens: &[clang::token::Token<'_>]) -> Option<(String, String)> {
@@ -1027,39 +858,33 @@ fn parse_single_constant_literal(spelling: &str) -> Option<(String, String)> {
         return None;
     }
 
-    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        return Some(("str".to_string(), s.to_string()));
-    }
-
-    if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
-        return Some(("char".to_string(), s.to_string()));
-    }
-
-    if s == "true" || s == "false" {
-        return Some(("bool".to_string(), s.to_string()));
+    let quoted = |quote: char| s.starts_with(quote) && s.ends_with(quote) && s.len() >= 2;
+    let kind = if quoted('"') {
+        Some("str")
+    } else if quoted('\'') {
+        Some("char")
+    } else {
+        (s == "true" || s == "false").then_some("bool")
+    };
+    if let Some(kind) = kind {
+        return Some((kind.to_string(), s.to_string()));
     }
 
     let is_float = (s.contains('.') || s.contains('e') || s.contains('E'))
         && !s.starts_with("0x")
         && !s.starts_with("0X");
-    if is_float || (s.ends_with('f') || s.ends_with('F')) {
-        let is_f32 = s.ends_with('f') || s.ends_with('F');
-        let clean = s.trim_end_matches(|c| c == 'f' || c == 'F');
+    let is_f32 = s.ends_with(['f', 'F']);
+    if is_float || is_f32 {
+        let clean = s.trim_end_matches(['f', 'F']);
         if clean.parse::<f64>().is_ok() {
-            return Some((
-                if is_f32 {
-                    "f32".to_string()
-                } else {
-                    "f64".to_string()
-                },
-                clean.to_string(),
-            ));
+            let ty = if is_f32 { "f32" } else { "f64" };
+            return Some((ty.to_string(), clean.to_string()));
         }
     }
 
-    let (digits, is_unsigned, is_long, is_long_long) = parse_int_suffixes(s);
+    let (digits, is_unsigned, is_long) = parse_int_suffixes(s);
     if let Some(val) = parse_int_digits(&digits) {
-        let ty = if is_long_long || is_long {
+        let ty = if is_long {
             if is_unsigned { "u64" } else { "i64" }
         } else if is_unsigned {
             "u32"
@@ -1074,33 +899,12 @@ fn parse_single_constant_literal(spelling: &str) -> Option<(String, String)> {
     None
 }
 
-fn parse_int_suffixes(s: &str) -> (String, bool, bool, bool) {
+/// The literal without its `u`/`l` suffixes, and whether each was present.
+fn parse_int_suffixes(s: &str) -> (String, bool, bool) {
     let mut lower = s.to_lowercase();
-    let mut is_unsigned = false;
-    let mut is_long_long = false;
-    let mut is_long = false;
-
-    while lower.ends_with('u') || lower.ends_with('l') {
-        if lower.ends_with("ull") || lower.ends_with("llu") {
-            is_unsigned = true;
-            is_long_long = true;
-            lower.truncate(lower.len() - 3);
-        } else if lower.ends_with("ll") {
-            is_long_long = true;
-            lower.truncate(lower.len() - 2);
-        } else if lower.ends_with("ul") || lower.ends_with("lu") {
-            is_unsigned = true;
-            is_long = true;
-            lower.truncate(lower.len() - 2);
-        } else if lower.ends_with('u') {
-            is_unsigned = true;
-            lower.pop();
-        } else if lower.ends_with('l') {
-            is_long = true;
-            lower.pop();
-        }
-    }
-    (lower, is_unsigned, is_long, is_long_long)
+    let digits = lower.trim_end_matches(['u', 'l']).len();
+    let suffix = lower.split_off(digits);
+    (lower, suffix.contains('u'), suffix.contains('l'))
 }
 
 fn parse_int_digits(s: &str) -> Option<i128> {
@@ -1119,237 +923,89 @@ fn parse_int_digits(s: &str) -> Option<i128> {
 fn eval_simple_c_int_expr(expr: &str) -> Option<i128> {
     let tokens = tokenize_simple_expr(expr)?;
     let mut pos = 0;
-    let val = parse_or_expr(&tokens, &mut pos)?;
-    if pos == tokens.len() {
-        Some(val)
-    } else {
-        None
-    }
+    let val = parse_binary_expr(&tokens, &mut pos, 0)?;
+    (pos == tokens.len()).then_some(val)
 }
 
 #[derive(Debug, PartialEq, Eq)]
 enum ExprTok {
     Num(i128),
-    Op(String),
+    Op(&'static str),
     LParen,
     RParen,
 }
 
+/// Binary operators, loosest binding first.
+const PRECEDENCE: [&[&str]; 6] = [&["|"], &["^"], &["&"], &["<<", ">>"], &["+", "-"], &["*", "/", "%"]];
+
 fn tokenize_simple_expr(s: &str) -> Option<Vec<ExprTok>> {
     let mut tokens = Vec::new();
-    let chars: Vec<char> = s.chars().collect();
-    let mut i = 0;
-    while i < chars.len() {
-        let c = chars[i];
-        if c.is_whitespace() {
-            i += 1;
-            continue;
-        }
-        if c == '(' {
-            tokens.push(ExprTok::LParen);
-            i += 1;
-            continue;
-        }
-        if c == ')' {
-            tokens.push(ExprTok::RParen);
-            i += 1;
-            continue;
-        }
-        if c == '<' && i + 1 < chars.len() && chars[i + 1] == '<' {
-            tokens.push(ExprTok::Op("<<".to_string()));
-            i += 2;
-            continue;
-        }
-        if c == '>' && i + 1 < chars.len() && chars[i + 1] == '>' {
-            tokens.push(ExprTok::Op(">>".to_string()));
-            i += 2;
-            continue;
-        }
-        if matches!(c, '+' | '-' | '*' | '/' | '%' | '|' | '&' | '^' | '~') {
-            tokens.push(ExprTok::Op(c.to_string()));
-            i += 1;
-            continue;
-        }
-        if c.is_ascii_digit()
-            || (c == '0'
-                && i + 1 < chars.len()
-                && (chars[i + 1] == 'x' || chars[i + 1] == 'X'))
-        {
-            let start = i;
-            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
-                i += 1;
-            }
-            let word: String = chars[start..i].iter().collect();
-            let (digits, _, _, _) = parse_int_suffixes(&word);
-            let val = parse_int_digits(&digits)?;
-            tokens.push(ExprTok::Num(val));
-            continue;
-        }
-        return None;
+    let mut rest = s.trim_start();
+    while let Some(c) = rest.chars().next() {
+        let operator = ["<<", ">>", "+", "-", "*", "/", "%", "|", "&", "^", "~"]
+            .into_iter()
+            .find(|op| rest.starts_with(op));
+        let len = if let Some(op) = operator {
+            tokens.push(ExprTok::Op(op));
+            op.len()
+        } else if c == '(' || c == ')' {
+            tokens.push(if c == '(' { ExprTok::LParen } else { ExprTok::RParen });
+            1
+        } else if c.is_ascii_digit() {
+            let len = rest.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(rest.len());
+            tokens.push(ExprTok::Num(parse_int_digits(&parse_int_suffixes(&rest[..len]).0)?));
+            len
+        } else {
+            return None;
+        };
+        rest = rest[len..].trim_start();
     }
     Some(tokens)
 }
 
-fn parse_or_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_xor_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "|" {
-                *pos += 1;
-                let right = parse_xor_expr(tokens, pos)?;
-                left |= right;
-                continue;
-            }
-        }
-        break;
-    }
-    Some(left)
-}
-
-fn parse_xor_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_and_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "^" {
-                *pos += 1;
-                let right = parse_and_expr(tokens, pos)?;
-                left ^= right;
-                continue;
-            }
-        }
-        break;
-    }
-    Some(left)
-}
-
-fn parse_and_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_shift_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "&" {
-                *pos += 1;
-                let right = parse_shift_expr(tokens, pos)?;
-                left &= right;
-                continue;
-            }
-        }
-        break;
-    }
-    Some(left)
-}
-
-fn parse_shift_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_add_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "<<" {
-                *pos += 1;
-                let right = parse_add_expr(tokens, pos)?;
-                left = left.checked_shl(right as u32)?;
-                continue;
-            }
-            if op == ">>" {
-                *pos += 1;
-                let right = parse_add_expr(tokens, pos)?;
-                left = left.checked_shr(right as u32)?;
-                continue;
-            }
-        }
-        break;
-    }
-    Some(left)
-}
-
-fn parse_add_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_mul_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "+" {
-                *pos += 1;
-                let right = parse_mul_expr(tokens, pos)?;
-                left = left.checked_add(right)?;
-                continue;
-            }
-            if op == "-" {
-                *pos += 1;
-                let right = parse_mul_expr(tokens, pos)?;
-                left = left.checked_sub(right)?;
-                continue;
-            }
-        }
-        break;
-    }
-    Some(left)
-}
-
-fn parse_mul_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    let mut left = parse_unary_expr(tokens, pos)?;
-    while *pos < tokens.len() {
-        if let ExprTok::Op(ref op) = tokens[*pos] {
-            if op == "*" {
-                *pos += 1;
-                let right = parse_unary_expr(tokens, pos)?;
-                left = left.checked_mul(right)?;
-                continue;
-            }
-            if op == "/" {
-                *pos += 1;
-                let right = parse_unary_expr(tokens, pos)?;
-                if right == 0 {
-                    return None;
-                }
-                left = left.checked_div(right)?;
-                continue;
-            }
-            if op == "%" {
-                *pos += 1;
-                let right = parse_unary_expr(tokens, pos)?;
-                if right == 0 {
-                    return None;
-                }
-                left = left.checked_rem(right)?;
-                continue;
-            }
-        }
-        break;
+fn parse_binary_expr(tokens: &[ExprTok], pos: &mut usize, level: usize) -> Option<i128> {
+    let Some(operators) = PRECEDENCE.get(level) else {
+        return parse_unary_expr(tokens, pos);
+    };
+    let mut left = parse_binary_expr(tokens, pos, level + 1)?;
+    while let Some(&ExprTok::Op(op)) = tokens.get(*pos)
+        && operators.contains(&op)
+    {
+        *pos += 1;
+        let right = parse_binary_expr(tokens, pos, level + 1)?;
+        left = match op {
+            "|" => left | right,
+            "^" => left ^ right,
+            "&" => left & right,
+            "<<" => left.checked_shl(right as u32)?,
+            ">>" => left.checked_shr(right as u32)?,
+            "+" => left.checked_add(right)?,
+            "-" => left.checked_sub(right)?,
+            "*" => left.checked_mul(right)?,
+            "/" => left.checked_div(right)?,
+            _ => left.checked_rem(right)?,
+        };
     }
     Some(left)
 }
 
 fn parse_unary_expr(tokens: &[ExprTok], pos: &mut usize) -> Option<i128> {
-    if *pos >= tokens.len() {
-        return None;
-    }
-    if let ExprTok::Op(ref op) = tokens[*pos] {
-        if op == "+" {
-            *pos += 1;
-            return parse_unary_expr(tokens, pos);
+    let token = tokens.get(*pos)?;
+    *pos += 1;
+    match token {
+        ExprTok::Op("+") => parse_unary_expr(tokens, pos),
+        ExprTok::Op("-") => parse_unary_expr(tokens, pos)?.checked_neg(),
+        ExprTok::Op("~") => Some(!parse_unary_expr(tokens, pos)?),
+        ExprTok::LParen => {
+            let val = parse_binary_expr(tokens, pos, 0)?;
+            (tokens.get(*pos) == Some(&ExprTok::RParen)).then(|| {
+                *pos += 1;
+                val
+            })
         }
-        if op == "-" {
-            *pos += 1;
-            let val = parse_unary_expr(tokens, pos)?;
-            return val.checked_neg();
-        }
-        if op == "~" {
-            *pos += 1;
-            let val = parse_unary_expr(tokens, pos)?;
-            return Some(!val);
-        }
+        ExprTok::Num(n) => Some(*n),
+        _ => None,
     }
-    if tokens[*pos] == ExprTok::LParen {
-        *pos += 1;
-        let val = parse_or_expr(tokens, pos)?;
-        if *pos < tokens.len() && tokens[*pos] == ExprTok::RParen {
-            *pos += 1;
-            return Some(val);
-        }
-        return None;
-    }
-    if let ExprTok::Num(n) = tokens[*pos] {
-        *pos += 1;
-        return Some(n);
-    }
-    None
 }
 
 /// `$CC`, else the platform's C compiler: Windows has no `cc`, and LLVM
@@ -1367,21 +1023,15 @@ fn query_compiler_include_paths() -> Vec<PathBuf> {
         return Vec::new();
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let listed = stderr
+        .lines()
+        .skip_while(|line| !line.contains("#include <...> search starts here:"))
+        .skip(1)
+        .take_while(|line| !line.contains("End of search list."));
     let mut paths = Vec::new();
-    let mut collecting = false;
-    for line in stderr.lines() {
-        if line.contains("#include <...> search starts here:") {
-            collecting = true;
-            continue;
-        }
-        if line.contains("End of search list.") {
-            break;
-        }
-        if collecting {
-            let path = PathBuf::from(line.trim());
-            if path.is_dir() && !paths.contains(&path) {
-                paths.push(path);
-            }
+    for path in listed.map(|line| PathBuf::from(line.trim())) {
+        if path.is_dir() && !paths.contains(&path) {
+            paths.push(path);
         }
     }
     paths
@@ -1449,6 +1099,12 @@ static inline void repro_free(void* p) { (void)p; }
         assert_eq!(function_link_name(&artifact, "repro_hidden"), None);
         assert_eq!(function_link_name(&artifact, "repro_log_complex"), None);
         assert_eq!(function_link_name(&artifact, "repro_denied_complex"), None);
+    }
+
+    #[test]
+    fn include_flags_keep_their_order() {
+        let dirs = include_dirs("-I /first -O2 -I/second -isystem /third -frandom-seed=1 -I/fourth");
+        assert_eq!(dirs, ["/first", "/second", "/third", "/fourth"].map(PathBuf::from));
     }
 
     #[test]

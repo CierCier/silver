@@ -131,43 +131,15 @@ pub fn render(span: Span, message: &str, severity: Severity) -> String {
         ),
     };
 
-    let header = match severity {
-        Severity::Error => {
-            if line > 0 {
-                format!(
-                    "{}: {}: {}",
-                    "error".red().bold(),
-                    format!("{path}:{line}:{col}").bold(),
-                    message.bold()
-                )
-            } else {
-                format!("{}: {}", "error".red().bold(), message.bold())
-            }
-        }
-        Severity::Warning => {
-            if line > 0 {
-                format!(
-                    "{}: {}: {}",
-                    "warn".yellow().bold(),
-                    format!("{path}:{line}:{col}").bold(),
-                    message.bold()
-                )
-            } else {
-                format!("{}: {}", "warn".yellow().bold(), message.bold())
-            }
-        }
-        Severity::Note => {
-            if line > 0 {
-                format!(
-                    "{}: {}: {}",
-                    "note".cyan().bold(),
-                    format!("{path}:{line}:{col}").bold(),
-                    message
-                )
-            } else {
-                format!("{}: {}", "note".cyan().bold(), message)
-            }
-        }
+    let (label, message) = match severity {
+        Severity::Error => ("error".red().bold().to_string(), message.bold().to_string()),
+        Severity::Warning => ("warn".yellow().bold().to_string(), message.bold().to_string()),
+        Severity::Note => ("note".cyan().bold().to_string(), message.to_string()),
+    };
+    let header = if line > 0 {
+        format!("{label}: {}: {message}", format!("{path}:{line}:{col}").bold())
+    } else {
+        format!("{label}: {message}")
     };
 
     // No source text (synthetic span or unregistered file): header only.
@@ -185,24 +157,22 @@ pub fn render(span: Span, message: &str, severity: Severity) -> String {
     let mut char_count = 0usize;
     for (char_idx, ch) in line_text.chars().enumerate() {
         char_count += 1;
-        let is_in_span = char_idx >= col_idx && char_idx < col_idx + span_chars;
-        let is_before_span = char_idx < col_idx;
-
-        if ch == '\t' {
+        // A tab is drawn, and underlined, as four columns.
+        let width = if ch == '\t' {
             rendered_line.push_str("    ");
-            if is_before_span {
-                underline.push_str("    ");
-            } else if is_in_span {
-                underline.push_str("^^^^");
-            }
+            4
         } else {
             rendered_line.push(ch);
-            if is_before_span {
-                underline.push(' ');
-            } else if is_in_span {
-                underline.push('^');
-            }
-        }
+            1
+        };
+        let mark = if char_idx < col_idx {
+            ' '
+        } else if char_idx < col_idx + span_chars {
+            '^'
+        } else {
+            continue;
+        };
+        underline.extend(std::iter::repeat_n(mark, width));
     }
 
     // If span started past the line end, point at the end of the line.

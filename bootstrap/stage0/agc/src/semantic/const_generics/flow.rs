@@ -11,20 +11,7 @@ fn root(e: &Expression) -> Option<&str> {
 }
 /// The operator an assignment applies to its target, `Assign` for `=`.
 pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
-    Some(match op {
-        B::Assign => B::Assign,
-        B::AddAssign => B::Add,
-        B::SubtractAssign => B::Subtract,
-        B::MultiplyAssign => B::Multiply,
-        B::DivideAssign => B::Divide,
-        B::ModuloAssign => B::Modulo,
-        B::BitwiseAndAssign => B::BitwiseAnd,
-        B::BitwiseOrAssign => B::BitwiseOr,
-        B::BitwiseXorAssign => B::BitwiseXor,
-        B::LeftShiftAssign => B::LeftShift,
-        B::RightShiftAssign => B::RightShift,
-        _ => return None,
-    })
+    if *op == B::Assign { Some(B::Assign) } else { op.compound_base() }
 }
 /// The root local a node may write: an assignment, increment, mutable
 /// borrow or method receiver.
@@ -90,6 +77,21 @@ type Saved = Vec<(
     bool,
 )>;
 
+/// Makes `map` hold `entry` under `name`, or nothing.
+fn put<V>(map: &mut Map<String, V>, name: &str, entry: Option<V>) {
+    match entry {
+        Some(entry) => map.insert(name.to_owned(), entry),
+        None => map.remove(name),
+    };
+}
+fn mark(set: &mut Set<String>, name: &str, present: bool) {
+    if present {
+        set.insert(name.to_owned());
+    } else {
+        set.remove(name);
+    }
+}
+
 impl Env {
     fn save<'a>(&self, names: impl IntoIterator<Item = &'a Identifier>) -> Saved {
         names
@@ -109,31 +111,11 @@ impl Env {
     }
     fn restore(&mut self, saved: Saved) {
         for (n, local, value, constant, declaration, escaped) in saved.into_iter().rev() {
-            if let Some(span) = declaration {
-                self.declarations.insert(n.clone(), span);
-            } else {
-                self.declarations.remove(&n);
-            }
-            if escaped {
-                self.escaped.insert(n.clone());
-            } else {
-                self.escaped.remove(&n);
-            }
-            if let Some(t) = local {
-                self.locals.insert(n.clone(), t);
-            } else {
-                self.locals.remove(&n);
-            }
-            if let Some(v) = value {
-                self.values.insert(n.clone(), v);
-            } else {
-                self.values.remove(&n);
-            }
-            if constant {
-                self.constants.insert(n);
-            } else {
-                self.constants.remove(&n);
-            }
+            put(&mut self.declarations, &n, declaration);
+            put(&mut self.locals, &n, local);
+            put(&mut self.values, &n, value);
+            mark(&mut self.escaped, &n, escaped);
+            mark(&mut self.constants, &n, constant);
         }
     }
     /// Bind a local, hiding every fact about an outer entity of that name.
@@ -143,11 +125,7 @@ impl Env {
         self.declarations.insert(n.clone(), id.span);
         self.escaped.remove(n);
         self.constants.remove(n);
-        if let Some(v) = value {
-            self.values.insert(n.clone(), v);
-        } else {
-            self.values.remove(n);
-        }
+        put(&mut self.values, n, value);
     }
     /// Drop facts about locals that other code may write, and about every
     /// local reachable through an escaped address.

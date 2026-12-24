@@ -50,6 +50,11 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
     let mut struct_defs: HashMap<String, ast::StructItem> = HashMap::default();
     let mut fn_signatures: HashMap<String, Vec<ast::Type>> = HashMap::default();
 
+    let mut declare = |name: &Identifier, parameters: &[ast::Parameter]| {
+        let params = parameters.iter().map(|p| p.param_type.clone()).collect();
+        fn_signatures.insert(name.name.clone(), params);
+    };
+
     for item in &program.items {
         match &item.kind {
             ItemKind::Macro(def) => {
@@ -58,15 +63,11 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
             ItemKind::Struct(s) => {
                 struct_defs.insert(s.name.name.clone(), s.clone());
             }
-            ItemKind::Function(func) => {
-                let params = func.parameters.iter().map(|p| p.param_type.clone()).collect();
-                fn_signatures.insert(func.name.name.clone(), params);
-            }
+            ItemKind::Function(func) => declare(&func.name, &func.parameters),
             ItemKind::Impl(impl_item) => {
                 for member in &impl_item.items {
                     if let ast::ImplItemKind::Function(func) = member {
-                        let params = func.parameters.iter().map(|p| p.param_type.clone()).collect();
-                        fn_signatures.insert(func.name.name.clone(), params);
+                        declare(&func.name, &func.parameters);
                     }
                 }
             }
@@ -552,16 +553,13 @@ fn try_convert_if_to_ternary(stmt: &Statement) -> Option<Expression> {
             else_branch: Some(else_branch),
         } = expr.kind.as_ref()
         {
-            let then_ret = match &then_branch.statements.last()?.kind {
-                StatementKind::Return(Some(r)) => r.clone(),
-                StatementKind::Expression(e) => e.clone(),
-                _ => return None,
+            let value = |block: &Block| match &block.statements.last()?.kind {
+                StatementKind::Return(Some(r)) => Some(r.clone()),
+                StatementKind::Expression(e) => Some(e.clone()),
+                _ => None,
             };
-            let else_ret = match &else_branch.statements.last()?.kind {
-                StatementKind::Return(Some(r)) => r.clone(),
-                StatementKind::Expression(e) => e.clone(),
-                _ => return None,
-            };
+            let then_ret = value(then_branch)?;
+            let else_ret = value(else_branch)?;
             return Some(Expression {
                 kind: Box::new(ExpressionKind::Ternary {
                     condition: condition.clone(),
@@ -582,14 +580,14 @@ fn collect_local_bindings_in_block(
     hygiene_map: &mut HashMap<String, String>,
     macro_id: usize,
 ) {
+    let rename = |map: &mut HashMap<String, String>, name: &str| {
+        map.insert(name.to_string(), format!("{name}_m{macro_id}"));
+    };
     for stmt in &block.statements {
         match &stmt.kind {
             StatementKind::Let(let_stmt) => {
                 if let PatternKind::Identifier(id) = &let_stmt.pattern.kind {
-                    hygiene_map.insert(
-                        id.name.clone(),
-                        format!("{}_m{}", id.name, macro_id),
-                    );
+                    rename(hygiene_map, &id.name);
                 }
             }
             StatementKind::Block(inner) => {
@@ -597,10 +595,7 @@ fn collect_local_bindings_in_block(
             }
             StatementKind::Expression(expr) => {
                 if let ExpressionKind::ForIn { binding, body, .. } = expr.kind.as_ref() {
-                    hygiene_map.insert(
-                        binding.name.clone(),
-                        format!("{}_m{}", binding.name, macro_id),
-                    );
+                    rename(hygiene_map, &binding.name);
                     collect_local_bindings_in_block(body, hygiene_map, macro_id);
                 }
             }
@@ -774,17 +769,7 @@ fn expr_to_const_val(expr: &Expression) -> Option<ConstVal> {
         ExpressionKind::Unary {
             operator: UnaryOperator::Minus,
             operand,
-        } => {
-            let inner = expr_to_const_val(operand)?;
-            match inner {
-                ConstVal::Magnitude(0) => Some(ConstVal::Magnitude(0)),
-                ConstVal::Magnitude(m) => Some(ConstVal::Negative(m)),
-                ConstVal::Negative(m) => Some(ConstVal::Magnitude(m)),
-                ConstVal::Float(f) => Some(ConstVal::Float(-f)),
-                ConstVal::Complex(re, im) => Some(ConstVal::Complex(-re, -im)),
-                _ => None,
-            }
-        }
+        } => eval_unary_op(&UnaryOperator::Minus, &expr_to_const_val(operand)?),
         _ => None,
     }
 }
@@ -804,35 +789,16 @@ fn try_eval_const_block(block: &Block, env: &HashMap<String, ConstVal>) -> Optio
                 }
             }
             StatementKind::Expression(expr) => {
-                if let ExpressionKind::Binary { left, operator: BinaryOperator::Assign, right } = expr.kind.as_ref() {
-                    if let ExpressionKind::Identifier(id) = left.kind.as_ref() {
-                        let val = try_eval_const_expr(right, &local_env)?;
-                        local_env.insert(id.name.clone(), val);
-                    } else {
+                if let ExpressionKind::Binary { left, operator, right } = expr.kind.as_ref() {
+                    let ExpressionKind::Identifier(id) = left.kind.as_ref() else {
                         return None;
-                    }
-                } else if let ExpressionKind::Binary { left, operator, right } = expr.kind.as_ref() {
-                    let bin_op = match operator {
-                        BinaryOperator::AddAssign => BinaryOperator::Add,
-                        BinaryOperator::SubtractAssign => BinaryOperator::Subtract,
-                        BinaryOperator::MultiplyAssign => BinaryOperator::Multiply,
-                        BinaryOperator::DivideAssign => BinaryOperator::Divide,
-                        BinaryOperator::ModuloAssign => BinaryOperator::Modulo,
-                        BinaryOperator::BitwiseAndAssign => BinaryOperator::BitwiseAnd,
-                        BinaryOperator::BitwiseOrAssign => BinaryOperator::BitwiseOr,
-                        BinaryOperator::BitwiseXorAssign => BinaryOperator::BitwiseXor,
-                        BinaryOperator::LeftShiftAssign => BinaryOperator::LeftShift,
-                        BinaryOperator::RightShiftAssign => BinaryOperator::RightShift,
-                        _ => return None,
                     };
-                    if let ExpressionKind::Identifier(id) = left.kind.as_ref() {
-                        let cur = local_env.get(&id.name)?.clone();
-                        let rhs = try_eval_const_expr(right, &local_env)?;
-                        let new_val = eval_binary_op(&cur, &bin_op, &rhs)?;
-                        local_env.insert(id.name.clone(), new_val);
-                    } else {
-                        return None;
+                    let mut value = try_eval_const_expr(right, &local_env)?;
+                    if *operator != BinaryOperator::Assign {
+                        let current = local_env.get(&id.name)?;
+                        value = eval_binary_op(current, &operator.compound_base()?, &value)?;
                     }
+                    local_env.insert(id.name.clone(), value);
                 } else if let ExpressionKind::If { condition, then_branch, else_branch } = expr.kind.as_ref() {
                     let cond_val = try_eval_const_expr(condition, &local_env)?;
                     if let ConstVal::Bool(b) = cond_val {
@@ -931,26 +897,27 @@ pub(super) fn eval_binary_op(left: &ConstVal, op: &BinaryOperator, right: &Const
         (ConstVal::Bool(l), ConstVal::Bool(r)) => match op {
             BinaryOperator::LogicalAnd => Some(ConstVal::Bool(*l && *r)),
             BinaryOperator::LogicalOr => Some(ConstVal::Bool(*l || *r)),
-            BinaryOperator::Equal => Some(ConstVal::Bool(l == r)),
-            BinaryOperator::NotEqual => Some(ConstVal::Bool(l != r)),
-            _ => None,
+            _ => eval_equality(l == r, op),
         },
         (ConstVal::String(l), ConstVal::String(r)) => match op {
             BinaryOperator::Add => Some(ConstVal::String(format!("{l}{r}"))),
-            BinaryOperator::Equal => Some(ConstVal::Bool(l == r)),
-            BinaryOperator::NotEqual => Some(ConstVal::Bool(l != r)),
-            _ => None,
+            _ => eval_equality(l == r, op),
         },
-        (ConstVal::Char(l), ConstVal::Char(r)) => match op {
-            BinaryOperator::Equal => Some(ConstVal::Bool(l == r)),
-            BinaryOperator::NotEqual => Some(ConstVal::Bool(l != r)),
-            _ => None,
-        },
+        (ConstVal::Char(l), ConstVal::Char(r)) => eval_equality(l == r, op),
         (l, r) => {
             let (l_neg, l_val) = const_val_as_int(l)?;
             let (r_neg, r_val) = const_val_as_int(r)?;
             eval_int_binary_op(l_neg, l_val, op, r_neg, r_val)
         }
+    }
+}
+
+/// `==` and `!=` of two values that are `equal` or not.
+fn eval_equality(equal: bool, op: &BinaryOperator) -> Option<ConstVal> {
+    match op {
+        BinaryOperator::Equal => Some(ConstVal::Bool(equal)),
+        BinaryOperator::NotEqual => Some(ConstVal::Bool(!equal)),
+        _ => None,
     }
 }
 
@@ -969,133 +936,54 @@ fn eval_int_binary_op(
     r_neg: bool,
     r: u128,
 ) -> Option<ConstVal> {
+    let bits = |op: fn(u128, u128) -> u128| {
+        Some(ConstVal::Magnitude(op(to_bits(l_neg, l), to_bits(r_neg, r))))
+    };
+    let shift = |op: fn(u128, u32) -> u128| {
+        Some(ConstVal::Magnitude(op(to_bits(l_neg, l), r as u32)))
+    };
+    let compare = |result: bool| Some(ConstVal::Bool(result));
     match op {
         BinaryOperator::Add => Some(add_int(l_neg, l, r_neg, r)),
-        BinaryOperator::Subtract => {
-            let (neg_r_neg, neg_r) = if r == 0 {
-                (false, 0)
-            } else {
-                (!r_neg, r)
-            };
-            Some(add_int(l_neg, l, neg_r_neg, neg_r))
+        BinaryOperator::Subtract => Some(add_int(l_neg, l, !r_neg && r != 0, r)),
+        BinaryOperator::Multiply => Some(signed_int(l_neg != r_neg, l.wrapping_mul(r))),
+        BinaryOperator::Divide => Some(signed_int(l_neg != r_neg, l.checked_div(r)?)),
+        BinaryOperator::Modulo => Some(signed_int(l_neg, l.checked_rem(r)?)),
+        BinaryOperator::BitwiseAnd => bits(|a, b| a & b),
+        BinaryOperator::BitwiseOr => bits(|a, b| a | b),
+        BinaryOperator::BitwiseXor => bits(|a, b| a ^ b),
+        BinaryOperator::LeftShift => shift(u128::wrapping_shl),
+        BinaryOperator::RightShift => shift(u128::wrapping_shr),
+        BinaryOperator::Equal | BinaryOperator::NotEqual => {
+            eval_equality(int_equal(l_neg, l, r_neg, r), op)
         }
-        BinaryOperator::Multiply => {
-            if l == 0 || r == 0 {
-                return Some(ConstVal::Magnitude(0));
-            }
-            let mag = l.wrapping_mul(r);
-            if mag == 0 {
-                Some(ConstVal::Magnitude(0))
-            } else if l_neg == r_neg {
-                Some(ConstVal::Magnitude(mag))
-            } else {
-                Some(ConstVal::Negative(mag))
-            }
-        }
-        BinaryOperator::Divide => {
-            if r == 0 {
-                return None;
-            }
-            let mag = l / r;
-            if mag == 0 {
-                Some(ConstVal::Magnitude(0))
-            } else if l_neg == r_neg {
-                Some(ConstVal::Magnitude(mag))
-            } else {
-                Some(ConstVal::Negative(mag))
-            }
-        }
-        BinaryOperator::Modulo => {
-            if r == 0 {
-                return None;
-            }
-            let mag = l % r;
-            if mag == 0 {
-                Some(ConstVal::Magnitude(0))
-            } else if l_neg {
-                Some(ConstVal::Negative(mag))
-            } else {
-                Some(ConstVal::Magnitude(mag))
-            }
-        }
-        BinaryOperator::BitwiseAnd => {
-            let lb = to_bits(l_neg, l);
-            let rb = to_bits(r_neg, r);
-            Some(ConstVal::Magnitude(lb & rb))
-        }
-        BinaryOperator::BitwiseOr => {
-            let lb = to_bits(l_neg, l);
-            let rb = to_bits(r_neg, r);
-            Some(ConstVal::Magnitude(lb | rb))
-        }
-        BinaryOperator::BitwiseXor => {
-            let lb = to_bits(l_neg, l);
-            let rb = to_bits(r_neg, r);
-            Some(ConstVal::Magnitude(lb ^ rb))
-        }
-        BinaryOperator::LeftShift => {
-            let lb = to_bits(l_neg, l);
-            Some(ConstVal::Magnitude(lb.wrapping_shl(r as u32)))
-        }
-        BinaryOperator::RightShift => {
-            let lb = to_bits(l_neg, l);
-            Some(ConstVal::Magnitude(lb.wrapping_shr(r as u32)))
-        }
-        BinaryOperator::Equal => {
-            if l == 0 && r == 0 {
-                Some(ConstVal::Bool(true))
-            } else {
-                Some(ConstVal::Bool(l_neg == r_neg && l == r))
-            }
-        }
-        BinaryOperator::NotEqual => {
-            if l == 0 && r == 0 {
-                Some(ConstVal::Bool(false))
-            } else {
-                Some(ConstVal::Bool(l_neg != r_neg || l != r))
-            }
-        }
-        BinaryOperator::Less => {
-            Some(ConstVal::Bool(int_less(l_neg, l, r_neg, r)))
-        }
+        BinaryOperator::Less => compare(int_less(l_neg, l, r_neg, r)),
         BinaryOperator::LessEqual => {
-            Some(ConstVal::Bool(int_less(l_neg, l, r_neg, r) || int_equal(l_neg, l, r_neg, r)))
+            compare(int_less(l_neg, l, r_neg, r) || int_equal(l_neg, l, r_neg, r))
         }
         BinaryOperator::Greater => {
-            Some(ConstVal::Bool(!int_less(l_neg, l, r_neg, r) && !int_equal(l_neg, l, r_neg, r)))
+            compare(!int_less(l_neg, l, r_neg, r) && !int_equal(l_neg, l, r_neg, r))
         }
-        BinaryOperator::GreaterEqual => {
-            Some(ConstVal::Bool(!int_less(l_neg, l, r_neg, r)))
-        }
+        BinaryOperator::GreaterEqual => compare(!int_less(l_neg, l, r_neg, r)),
         _ => None,
+    }
+}
+
+/// `magnitude` with a sign; zero has none.
+fn signed_int(negative: bool, magnitude: u128) -> ConstVal {
+    if negative && magnitude != 0 {
+        ConstVal::Negative(magnitude)
+    } else {
+        ConstVal::Magnitude(magnitude)
     }
 }
 
 fn add_int(l_neg: bool, l: u128, r_neg: bool, r: u128) -> ConstVal {
     match (l_neg, r_neg) {
         (false, false) => ConstVal::Magnitude(l.wrapping_add(r)),
-        (true, true) => {
-            let sum = l.wrapping_add(r);
-            if sum == 0 {
-                ConstVal::Magnitude(0)
-            } else {
-                ConstVal::Negative(sum)
-            }
-        }
-        (false, true) => {
-            if l >= r {
-                ConstVal::Magnitude(l - r)
-            } else {
-                ConstVal::Negative(r - l)
-            }
-        }
-        (true, false) => {
-            if r >= l {
-                ConstVal::Magnitude(r - l)
-            } else {
-                ConstVal::Negative(l - r)
-            }
-        }
+        (true, true) => signed_int(true, l.wrapping_add(r)),
+        (false, true) => signed_int(l < r, l.abs_diff(r)),
+        (true, false) => signed_int(r < l, l.abs_diff(r)),
     }
 }
 
@@ -1210,75 +1098,47 @@ fn unify_type(
     generics: &[String],
     subst: &mut HashMap<String, ast::Type>,
 ) {
-    match (pattern.kind.as_ref(), concrete.kind.as_ref()) {
-        (ast::TypeKind::Named(pat_named), _) => {
-            if pat_named.path.len() == 1
-                && pat_named.generics.is_none()
-                && generics.contains(&pat_named.path[0].name)
-            {
-                subst.entry(pat_named.path[0].name.clone()).or_insert_with(|| concrete.clone());
-                return;
-            }
-            if let ast::TypeKind::Named(con_named) = concrete.kind.as_ref() {
-                if paths_match(&pat_named.path, &con_named.path) {
-                    if let (Some(pat_gen), Some(con_gen)) = (&pat_named.generics, &con_named.generics) {
-                        for (p, c) in pat_gen.iter().zip(con_gen.iter()) {
-                            unify_type(p, c, generics, subst);
-                        }
-                    }
-                }
-            } else if let ast::TypeKind::Generic(con_gen) = concrete.kind.as_ref() {
-                if pat_named.path.len() == 1 && pat_named.path[0].name == con_gen.name.name {
-                    if let Some(pat_gen) = &pat_named.generics {
-                        for (p, c) in pat_gen.iter().zip(con_gen.args.iter()) {
-                            unify_type(p, c, generics, subst);
-                        }
-                    }
-                }
-            }
-        }
-        (ast::TypeKind::Generic(pat_gen), _) => {
-            if pat_gen.args.is_empty() && generics.contains(&pat_gen.name.name) {
-                subst.entry(pat_gen.name.name.clone()).or_insert_with(|| concrete.clone());
-                return;
-            }
-            if let ast::TypeKind::Generic(con_gen) = concrete.kind.as_ref() {
-                if pat_gen.name.name == con_gen.name.name {
-                    for (p, c) in pat_gen.args.iter().zip(con_gen.args.iter()) {
-                        unify_type(p, c, generics, subst);
-                    }
-                }
-            } else if let ast::TypeKind::Named(con_named) = concrete.kind.as_ref() {
-                if con_named.path.len() == 1 && con_named.path[0].name == pat_gen.name.name {
-                    if let Some(con_gen_args) = &con_named.generics {
-                        for (p, c) in pat_gen.args.iter().zip(con_gen_args.iter()) {
-                            unify_type(p, c, generics, subst);
-                        }
-                    }
-                }
-            }
-        }
-        (ast::TypeKind::Slice(pat_slice), ast::TypeKind::Slice(con_slice)) => {
-            unify_type(&pat_slice.element_type, &con_slice.element_type, generics, subst);
-        }
-        (ast::TypeKind::Array(pat_arr), ast::TypeKind::Array(con_arr)) => {
-            unify_type(&pat_arr.element_type, &con_arr.element_type, generics, subst);
-        }
-        (ast::TypeKind::Pointer(pat_ptr), ast::TypeKind::Pointer(con_ptr)) => {
-            unify_type(&pat_ptr.inner, &con_ptr.inner, generics, subst);
-        }
-        (ast::TypeKind::Optional(pat_opt), ast::TypeKind::Optional(con_opt)) => {
-            unify_type(pat_opt, con_opt, generics, subst);
-        }
-        (ast::TypeKind::Reference(pat_ref), ast::TypeKind::Reference(con_ref)) => {
-            unify_type(&pat_ref.inner, &con_ref.inner, generics, subst);
-        }
-        (ast::TypeKind::Tuple(pat_tuple), ast::TypeKind::Tuple(con_tuple)) => {
-            for (p, c) in pat_tuple.iter().zip(con_tuple.iter()) {
+    if let Some((path, args)) = applied_type(pattern) {
+        if let ([name], None) = (path, args)
+            && generics.contains(&name.name)
+        {
+            subst.entry(name.name.clone()).or_insert_with(|| concrete.clone());
+        } else if let Some(args) = args
+            && let Some((concrete_path, Some(concrete_args))) = applied_type(concrete)
+            && paths_match(path, concrete_path)
+        {
+            for (p, c) in args.iter().zip(concrete_args) {
                 unify_type(p, c, generics, subst);
             }
         }
-        _ => {}
+        return;
+    }
+    let inner = match (pattern.kind.as_ref(), concrete.kind.as_ref()) {
+        (ast::TypeKind::Slice(p), ast::TypeKind::Slice(c)) => (&p.element_type, &c.element_type),
+        (ast::TypeKind::Array(p), ast::TypeKind::Array(c)) => (&p.element_type, &c.element_type),
+        (ast::TypeKind::Pointer(p), ast::TypeKind::Pointer(c)) => (&p.inner, &c.inner),
+        (ast::TypeKind::Optional(p), ast::TypeKind::Optional(c)) => (p, c),
+        (ast::TypeKind::Reference(p), ast::TypeKind::Reference(c)) => (&p.inner, &c.inner),
+        (ast::TypeKind::Tuple(p), ast::TypeKind::Tuple(c)) => {
+            for (p, c) in p.iter().zip(c) {
+                unify_type(p, c, generics, subst);
+            }
+            return;
+        }
+        _ => return,
+    };
+    unify_type(inner.0, inner.1, generics, subst);
+}
+
+/// The path and type arguments of a named or generic type.
+fn applied_type(ty: &ast::Type) -> Option<(&[ast::Identifier], Option<&[ast::Type]>)> {
+    match ty.kind.as_ref() {
+        ast::TypeKind::Named(named) => Some((&named.path, named.generics.as_deref())),
+        ast::TypeKind::Generic(generic) => Some((
+            std::slice::from_ref(&generic.name),
+            Some(generic.args.as_slice()).filter(|args| !args.is_empty()),
+        )),
+        _ => None,
     }
 }
 
@@ -1288,21 +1148,11 @@ fn infer_generic_param_type(
     args: &[Expression],
 ) -> Option<ast::Type> {
     for (i, p) in def.parameters.iter().enumerate() {
-        if type_uses_param(&p.param_type, param_name) {
-            if p.is_variadic {
-                if i < args.len() {
-                    return infer_type_from_expr(&args[i]);
-                }
-            } else if i < args.len() {
-                return infer_type_from_expr(&args[i]);
-            }
+        if i < args.len() && type_uses_param(&p.param_type, param_name) {
+            return infer_type_from_expr(&args[i]);
         }
     }
-    if let Some(first) = args.first() {
-        infer_type_from_expr(first)
-    } else {
-        None
-    }
+    args.first().and_then(infer_type_from_expr)
 }
 
 fn type_uses_param(ty: &ast::Type, name: &str) -> bool {
@@ -1326,29 +1176,18 @@ fn type_uses_param(ty: &ast::Type, name: &str) -> bool {
 
 fn infer_type_from_expr(expr: &Expression) -> Option<ast::Type> {
     match expr.kind.as_ref() {
-        ExpressionKind::Literal(lit) => match lit {
-            Literal::Integer(_) => Some(ast::Type {
-                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I32)),
-                span: expr.span,
-            }),
-            Literal::Float(_) => Some(ast::Type {
-                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::F64)),
-                span: expr.span,
-            }),
-            Literal::String(_) => Some(ast::Type {
-                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Str)),
-                span: expr.span,
-            }),
-            Literal::Char(_) => Some(ast::Type {
-                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Char)),
-                span: expr.span,
-            }),
-            Literal::Bool(_) => Some(ast::Type {
-                kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
-                span: expr.span,
-            }),
-            _ => None,
-        },
+        ExpressionKind::Literal(lit) => {
+            let primitive = match lit {
+                Literal::Integer(_) => ast::PrimitiveType::I32,
+                Literal::Float(_) => ast::PrimitiveType::F64,
+                Literal::String(_) => ast::PrimitiveType::Str,
+                Literal::Char(_) => ast::PrimitiveType::Char,
+                Literal::Bool(_) => ast::PrimitiveType::Bool,
+                Literal::Complex(..) => return None,
+            };
+            let kind = Box::new(ast::TypeKind::Primitive(primitive));
+            Some(ast::Type { kind, span: expr.span })
+        }
         ExpressionKind::TypeName(ty) => Some(ty.clone()),
         ExpressionKind::Cast { target_type, .. } => Some((**target_type).clone()),
         _ => None,

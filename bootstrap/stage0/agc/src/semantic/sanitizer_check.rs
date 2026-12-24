@@ -423,8 +423,8 @@ impl<'a> Checker<'a> {
     /// A read or write through `pointer`.
     fn access(&mut self, pointer: &Expression, span: Span) {
         if is_null(pointer) {
-            let note = msg::sanitizer_null_literal_note();
-            self.report(span, msg::sanitizer_null_literal(), span, note);
+            let note = msg::SANITIZER_NULL_LITERAL_NOTE;
+            self.report(span, msg::SANITIZER_NULL_LITERAL, span, note);
             return;
         }
         let Some(slot) = self.local(pointer) else { return };

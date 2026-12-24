@@ -1,6 +1,7 @@
 use inkwell::AddressSpace;
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
+use inkwell::builder::BuilderError;
 use inkwell::targets::TargetData;
 use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::{BasicType, BasicTypeEnum};
@@ -12,7 +13,48 @@ use crate::lexer::Span;
 use crate::parser::ast;
 use crate::semantic::typeck::{operator_method_name, unary_operator_method_name};
 
+/// Unwraps a builder call, naming the operation that failed.
+pub(super) fn built<'ctx>(
+    result: Result<impl BasicValue<'ctx>, BuilderError>,
+    what: &str,
+    span: Span,
+) -> CodegenResult<BasicValueEnum<'ctx>> {
+    result
+        .map(|v| v.as_basic_value_enum())
+        .map_err(|e| CodegenError::with_span(format!("{what}: {e}"), span))
+}
+
+fn unsupported_cast<'ctx>(
+    source: BasicTypeEnum<'ctx>,
+    target: BasicTypeEnum<'ctx>,
+    span: Span,
+) -> CodegenError {
+    CodegenError::with_span(
+        format!(
+            "unsupported cast from `{}` to `{}`",
+            source.print_to_string(),
+            target.print_to_string()
+        ),
+        span,
+    )
+}
+
 impl<'ctx> LlvmIrGenerator<'ctx> {
+    /// A two-field aggregate such as a slice's `{ data, len }`.
+    pub(super) fn build_pair(
+        &self,
+        ty: inkwell::types::StructType<'ctx>,
+        first: impl BasicValue<'ctx>,
+        second: impl BasicValue<'ctx>,
+        names: [&str; 2],
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let pair = self
+            .builder
+            .build_insert_value(ty.get_undef(), first, 0, names[0])?;
+        let pair = self.builder.build_insert_value(pair, second, 1, names[1])?;
+        Ok(pair.as_basic_value_enum())
+    }
+
     fn compound_alias(
         &mut self,
         name: &str,
@@ -178,59 +220,41 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 match operator {
                     ast::UnaryOperator::Plus => Ok(operand_val),
                     ast::UnaryOperator::Minus => match operand_val {
-                        BasicValueEnum::IntValue(int_value) => self
-                            .builder
-                            .build_int_neg(int_value, "ineg")
-                            .map(|v| v.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed integer negation: {e}"),
-                                    whole_expr.span,
-                                )
-                            }),
-                        BasicValueEnum::FloatValue(float_value) => self
-                            .builder
-                            .build_float_neg(float_value, "fneg")
-                            .map(|v| v.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed float negation: {e}"),
-                                    whole_expr.span,
-                                )
-                            }),
+                        BasicValueEnum::IntValue(value) => built(
+                            self.builder.build_int_neg(value, "ineg"),
+                            "failed integer negation",
+                            whole_expr.span,
+                        ),
+                        BasicValueEnum::FloatValue(value) => built(
+                            self.builder.build_float_neg(value, "fneg"),
+                            "failed float negation",
+                            whole_expr.span,
+                        ),
                         _ => Err(CodegenError::with_span(
                             "unary minus requires numeric operand",
                             whole_expr.span,
                         )),
                     },
                     ast::UnaryOperator::Not => {
-                        let bool_value = self.emit_as_bool(&operand_val, &operand.span)?;
-                        self.builder
-                            .build_not(bool_value, "lnot")
-                            .map(|v| v.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed logical not: {e}"),
-                                    whole_expr.span,
-                                )
-                            })
+                        let value = self.emit_as_bool(&operand_val, &operand.span)?;
+                        built(
+                            self.builder.build_not(value, "lnot"),
+                            "failed logical not",
+                            whole_expr.span,
+                        )
                     }
                     ast::UnaryOperator::BitwiseNot => {
-                        let BasicValueEnum::IntValue(int_value) = operand_val else {
+                        let BasicValueEnum::IntValue(value) = operand_val else {
                             return Err(CodegenError::with_span(
                                 "bitwise not requires integer operand",
                                 whole_expr.span,
                             ));
                         };
-                        self.builder
-                            .build_not(int_value, "bnot")
-                            .map(|v| v.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(
-                                    format!("failed bitwise not: {e}"),
-                                    whole_expr.span,
-                                )
-                            })
+                        built(
+                            self.builder.build_not(value, "bnot"),
+                            "failed bitwise not",
+                            whole_expr.span,
+                        )
                     }
                     _ => unreachable!("value-using unary arms are exhaustive above"),
                 }
@@ -379,28 +403,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
             ast::ExpressionKind::FieldAccess { object, .. } => {
-                if let Some(ty) = self.resolve_receiver_type(object) {
-                    match ty.kind.as_ref() {
-                        ast::TypeKind::Pointer(ptr) => {
-                            if !ptr.is_mutable {
-                                return Err(CodegenError::with_span(
-                                    "cannot write through immutable pointer",
-                                    object.span,
-                                ));
-                            }
-                            return Ok(());
-                        }
-                        ast::TypeKind::Reference(r) => {
-                            if !r.is_mutable {
-                                return Err(CodegenError::with_span(
-                                    "cannot write through immutable reference",
-                                    object.span,
-                                ));
-                            }
-                            return Ok(());
-                        }
-                        _ => {}
-                    }
+                if let Some(ty) = self.resolve_receiver_type(object)
+                    && matches!(
+                        ty.kind.as_ref(),
+                        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+                    )
+                {
+                    return check_indirect_write(&ty, object.span);
                 }
                 self.check_assignment_mutability(object)
             }
@@ -412,21 +421,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let ast::ExpressionKind::Identifier(ident) = operand.kind.as_ref()
                     && let Some(ty) = self.lookup_value_type(&ident.name)
                 {
-                    match ty.kind.as_ref() {
-                        ast::TypeKind::Pointer(ptr) if !ptr.is_mutable => {
-                            return Err(CodegenError::with_span(
-                                "cannot write through immutable pointer",
-                                ident.span,
-                            ));
-                        }
-                        ast::TypeKind::Reference(r) if !r.is_mutable => {
-                            return Err(CodegenError::with_span(
-                                "cannot write through immutable reference",
-                                ident.span,
-                            ));
-                        }
-                        _ => {}
-                    }
+                    check_indirect_write(&ty, ident.span)?;
                 }
                 Ok(())
             }
@@ -515,16 +510,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if let Some(state) = projected_state {
                     self.initialize_borrowed_place(target_ptr, &target_ty, state, left.span)?;
                 } else {
-                    match left.kind.as_ref() {
-                        ast::ExpressionKind::FieldAccess { .. }
-                        | ast::ExpressionKind::Index { .. } => {
-                            self.set_assigned_field_flags(left)?;
-                        }
-                        ast::ExpressionKind::Identifier(_) => {
-                            self.set_all_field_flags(left)?;
-                        }
-                        _ => {}
-                    }
+                    self.mark_assigned(left)?;
                 }
                 Ok(value)
             }
@@ -576,33 +562,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let updated = if lhs.get_type().is_struct_type() {
                     // Use trait method for struct types: a += b desugars to a = a + b
-                    if let Some(method_name) = operator_method_name(&bin_op) {
-                        let method_ident = ast::Identifier {
-                            name: method_name.to_string(),
-                            span: whole_expr.span,
-                        };
-                        let result = self.emit_method_call_with_values(
-                            left,
-                            &method_ident,
-                            std::slice::from_ref(right),
-                            false,
-                            &whole_expr.span,
-                            Some((target_place, lhs)),
-                        )?;
-                        if let Some(val) = result {
-                            val
-                        } else {
-                            return Err(CodegenError::with_span(
-                                "operator returned void",
-                                whole_expr.span,
-                            ));
-                        }
-                    } else {
+                    let Some(method_name) = operator_method_name(&bin_op) else {
                         return Err(CodegenError::with_span(
                             "operator not found for struct type",
                             whole_expr.span,
                         ));
-                    }
+                    };
+                    let method_ident = ast::Identifier {
+                        name: method_name.to_string(),
+                        span: whole_expr.span,
+                    };
+                    self.emit_method_call_with_values(
+                        left,
+                        &method_ident,
+                        std::slice::from_ref(right),
+                        false,
+                        &whole_expr.span,
+                        Some((target_place, lhs)),
+                    )?
+                    .ok_or_else(|| {
+                        CodegenError::with_span("operator returned void", whole_expr.span)
+                    })?
                 } else {
                     let rhs = self.emit_expression_value(right)?;
                     let is_unsigned = type_is_unsigned(&target_ty);
@@ -620,13 +600,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     self.builder.build_store(target_ptr, updated)?;
                 }
-                match left.kind.as_ref() {
-                    ast::ExpressionKind::FieldAccess { .. } | ast::ExpressionKind::Index { .. } => {
-                        self.set_assigned_field_flags(left)?;
-                    }
-                    ast::ExpressionKind::Identifier(_) => self.set_all_field_flags(left)?,
-                    _ => {}
-                }
+                self.mark_assigned(left)?;
                 Ok(updated)
             }
             _ => {
@@ -737,26 +711,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 // Mixed widths meet at the wider operand's type, which decides
                 // the signedness: `u8 a < i16 b` compares signed (#214).
-                let wider_operand =
-                    if !is_shift && lhs.get_type().is_int_type() && rhs.get_type().is_int_type() {
-                        let lhs_w = lhs.get_type().into_int_type().get_bit_width();
-                        let rhs_w = rhs.get_type().into_int_type().get_bit_width();
-                        match lhs_w.cmp(&rhs_w) {
-                            std::cmp::Ordering::Greater => Some(left),
-                            std::cmp::Ordering::Less => Some(right),
-                            std::cmp::Ordering::Equal => None,
-                        }
-                    } else {
-                        None
-                    };
+                let int_widths = match (lhs.get_type(), rhs.get_type()) {
+                    (BasicTypeEnum::IntType(l), BasicTypeEnum::IntType(r)) => {
+                        Some((l.get_bit_width(), r.get_bit_width()))
+                    }
+                    _ => None,
+                };
+                let wider_operand = match int_widths {
+                    Some((l, r)) if !is_shift && l > r => Some(left),
+                    Some((l, r)) if !is_shift && l < r => Some(right),
+                    _ => None,
+                };
                 if !is_ptr_arith && rhs.get_type() != lhs.get_type() {
-                    if lhs.get_type().is_int_type() && rhs.get_type().is_int_type() {
+                    if let Some((lhs_w, rhs_w)) = int_widths {
                         // Mixed-width integer comparison (e.g. `buf[i] ==
                         // 'x'`: u8 vs char, or an i32 vs an i64 literal):
                         // widen the narrower operand to the wider type so
                         // values are preserved instead of truncated.
-                        let lhs_w = lhs.get_type().into_int_type().get_bit_width();
-                        let rhs_w = rhs.get_type().into_int_type().get_bit_width();
                         if lhs_w < rhs_w {
                             let left_unsigned = self.expression_is_unsigned(left);
                             lhs = self
@@ -821,13 +792,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let int_val = value.into_int_value();
         if unsigned && int_val.get_type().get_bit_width() < 128 {
-            return self
-                .builder
-                .build_unsigned_int_to_float(int_val, float_ty.into_float_type(), "cast.u2f")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span)
-                });
+            return built(
+                self.builder.build_unsigned_int_to_float(
+                    int_val,
+                    float_ty.into_float_type(),
+                    "cast.u2f",
+                ),
+                "unsigned float cast failed",
+                *span,
+            );
         }
         self.cast_value_to_basic_type(value, float_ty, span)
     }
@@ -912,23 +885,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         // Both values must be pointers (str is ptr_type)
-        let lhs_ptr = match lhs {
-            BasicValueEnum::PointerValue(p) => p,
-            _ => {
-                return Err(CodegenError::with_span(
-                    "strcmp requires pointer operands",
-                    *span,
-                ));
-            }
-        };
-        let rhs_ptr = match rhs {
-            BasicValueEnum::PointerValue(p) => p,
-            _ => {
-                return Err(CodegenError::with_span(
-                    "strcmp requires pointer operands",
-                    *span,
-                ));
-            }
+        let (BasicValueEnum::PointerValue(lhs_ptr), BasicValueEnum::PointerValue(rhs_ptr)) =
+            (lhs, rhs)
+        else {
+            return Err(CodegenError::with_span(
+                "strcmp requires pointer operands",
+                *span,
+            ));
         };
 
         let function = self
@@ -1306,82 +1269,35 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             | ast::BinaryOperator::GreaterEqual => {
                 self.emit_compare_values(lhs, operator, rhs, whole_expr, is_unsigned)
             }
-            ast::BinaryOperator::LogicalAnd => {
+            ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr => {
                 let lhs_bool = self.emit_as_bool(lhs, &whole_expr.span)?;
                 let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
-                let value = self.builder.build_and(lhs_bool, rhs_bool, "land")?;
+                let value = if matches!(operator, ast::BinaryOperator::LogicalAnd) {
+                    self.builder.build_and(lhs_bool, rhs_bool, "land")?
+                } else {
+                    self.builder.build_or(lhs_bool, rhs_bool, "lor")?
+                };
                 Ok(value.as_basic_value_enum())
             }
-            ast::BinaryOperator::LogicalOr => {
-                let lhs_bool = self.emit_as_bool(lhs, &whole_expr.span)?;
-                let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
-                let value = self.builder.build_or(lhs_bool, rhs_bool, "lor")?;
-                Ok(value.as_basic_value_enum())
-            }
-            ast::BinaryOperator::BitwiseAnd => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
+            ast::BinaryOperator::BitwiseAnd
+            | ast::BinaryOperator::BitwiseOr
+            | ast::BinaryOperator::BitwiseXor
+            | ast::BinaryOperator::LeftShift
+            | ast::BinaryOperator::RightShift => {
+                let what = match operator {
+                    ast::BinaryOperator::BitwiseAnd => "bitwise and",
+                    ast::BinaryOperator::BitwiseOr => "bitwise or",
+                    ast::BinaryOperator::BitwiseXor => "bitwise xor",
+                    ast::BinaryOperator::LeftShift => "left shift",
+                    _ => "right shift",
+                };
+                if !lhs.is_int_value() || !rhs.is_int_value() {
                     return Err(CodegenError::with_span(
-                        "bitwise and requires integer operands",
+                        format!("{what} requires integer operands"),
                         whole_expr.span,
                     ));
-                };
-                self.builder
-                    .build_and(*lhs, *rhs, "band")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise and failed: {e}")))
-            }
-            ast::BinaryOperator::BitwiseOr => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "bitwise or requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_or(*lhs, *rhs, "bor")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise or failed: {e}")))
-            }
-            ast::BinaryOperator::BitwiseXor => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "bitwise xor requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_xor(*lhs, *rhs, "bxor")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise xor failed: {e}")))
-            }
-            ast::BinaryOperator::LeftShift => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "left shift requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_left_shift(*lhs, *rhs, "shl")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("left shift failed: {e}")))
-            }
-            ast::BinaryOperator::RightShift => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "right shift requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_right_shift(*lhs, *rhs, !is_unsigned, "shr")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("right shift failed: {e}")))
+                }
+                self.emit_arith_values(lhs, operator, rhs, whole_expr, is_unsigned)
             }
             _ => Err(CodegenError::with_span(
                 format!(
@@ -1403,37 +1319,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         match (lhs, rhs) {
             (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) => {
-                let pred = match operator {
-                    ast::BinaryOperator::Equal => IntPredicate::EQ,
-                    ast::BinaryOperator::NotEqual => IntPredicate::NE,
-                    ast::BinaryOperator::Less => {
-                        if is_unsigned {
-                            IntPredicate::ULT
-                        } else {
-                            IntPredicate::SLT
-                        }
-                    }
-                    ast::BinaryOperator::Greater => {
-                        if is_unsigned {
-                            IntPredicate::UGT
-                        } else {
-                            IntPredicate::SGT
-                        }
-                    }
-                    ast::BinaryOperator::LessEqual => {
-                        if is_unsigned {
-                            IntPredicate::ULE
-                        } else {
-                            IntPredicate::SLE
-                        }
-                    }
-                    ast::BinaryOperator::GreaterEqual => {
-                        if is_unsigned {
-                            IntPredicate::UGE
-                        } else {
-                            IntPredicate::SGE
-                        }
-                    }
+                use IntPredicate::{EQ, NE, SGE, SGT, SLE, SLT, UGE, UGT, ULE, ULT};
+                let (signed, unsigned) = match operator {
+                    ast::BinaryOperator::Equal => (EQ, EQ),
+                    ast::BinaryOperator::NotEqual => (NE, NE),
+                    ast::BinaryOperator::Less => (SLT, ULT),
+                    ast::BinaryOperator::Greater => (SGT, UGT),
+                    ast::BinaryOperator::LessEqual => (SLE, ULE),
+                    ast::BinaryOperator::GreaterEqual => (SGE, UGE),
                     _ => {
                         return Err(CodegenError::with_span(
                             "unsupported integer comparison",
@@ -1441,6 +1334,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         ));
                     }
                 };
+                let pred = if is_unsigned { unsigned } else { signed };
                 let value = self.builder.build_int_compare(pred, *lhs, *rhs, "icmp")?;
                 Ok(value.as_basic_value_enum())
             }
@@ -1625,14 +1519,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?
                 .unwrap()
                 .into_float_value();
-            return match target {
-                BasicTypeEnum::FloatType(ft) => self
-                    .builder
-                    .build_float_cast(wide, ft, "cast.f128.fcast")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::with_span(format!("float cast failed: {e}"), *span)),
-                _ => Ok(wide.as_basic_value_enum()),
-            };
+            return built(
+                self.builder
+                    .build_float_cast(wide, target.into_float_type(), "cast.f128.fcast"),
+                "float cast failed",
+                *span,
+            );
         }
         if matches!(value, BasicValueEnum::FloatValue(_)) && target_bits == Some(128) {
             // float -> i128/u128 via the std helper.
@@ -1668,66 +1560,61 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty))
                 if int_val.get_type().get_bit_width() == 1 =>
             {
-                self.builder
-                    .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.b2i")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("integer cast failed: {e}"), *span)
-                    })
+                built(
+                    self.builder
+                        .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.b2i"),
+                    "integer cast failed",
+                    *span,
+                )
             }
-            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty)) => self
-                .builder
-                .build_int_cast(int_val, int_ty, "cast.i2i")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| CodegenError::with_span(format!("integer cast failed: {e}"), *span)),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::IntType(int_ty)) => built(
+                self.builder.build_int_cast(int_val, int_ty, "cast.i2i"),
+                "integer cast failed",
+                *span,
+            ),
             (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty))
                 if int_val.get_type().get_bit_width() == 1 =>
             {
-                self.builder
-                    .build_unsigned_int_to_float(int_val, float_ty, "cast.b2f")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("int-to-float cast failed: {e}"), *span)
-                    })
+                built(
+                    self.builder
+                        .build_unsigned_int_to_float(int_val, float_ty, "cast.b2f"),
+                    "int-to-float cast failed",
+                    *span,
+                )
             }
-            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => self
-                .builder
-                .build_signed_int_to_float(int_val, float_ty, "cast.i2f")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("int-to-float cast failed: {e}"), *span)
-                }),
-            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty)) => self
-                .builder
-                .build_float_to_signed_int(float_val, int_ty, "cast.f2i")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("float-to-int cast failed: {e}"), *span)
-                }),
-            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::FloatType(float_ty)) => self
-                .builder
-                .build_float_cast(float_val, float_ty, "cast.f2f")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| CodegenError::with_span(format!("float cast failed: {e}"), *span)),
-            (BasicValueEnum::PointerValue(ptr_val), BasicTypeEnum::PointerType(ptr_ty)) => self
-                .builder
-                .build_pointer_cast(ptr_val, ptr_ty, "cast.p2p")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| CodegenError::with_span(format!("pointer cast failed: {e}"), *span)),
-            (BasicValueEnum::PointerValue(ptr_val), BasicTypeEnum::IntType(int_ty)) => self
-                .builder
-                .build_ptr_to_int(ptr_val, int_ty, "cast.p2i")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("pointer-to-int cast failed: {e}"), *span)
-                }),
-            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::PointerType(ptr_ty)) => self
-                .builder
-                .build_int_to_ptr(int_val, ptr_ty, "cast.i2p")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("int-to-pointer cast failed: {e}"), *span)
-                }),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => built(
+                self.builder
+                    .build_signed_int_to_float(int_val, float_ty, "cast.i2f"),
+                "int-to-float cast failed",
+                *span,
+            ),
+            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty)) => built(
+                self.builder
+                    .build_float_to_signed_int(float_val, int_ty, "cast.f2i"),
+                "float-to-int cast failed",
+                *span,
+            ),
+            (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::FloatType(float_ty)) => built(
+                self.builder
+                    .build_float_cast(float_val, float_ty, "cast.f2f"),
+                "float cast failed",
+                *span,
+            ),
+            (BasicValueEnum::PointerValue(ptr_val), BasicTypeEnum::PointerType(ptr_ty)) => built(
+                self.builder.build_pointer_cast(ptr_val, ptr_ty, "cast.p2p"),
+                "pointer cast failed",
+                *span,
+            ),
+            (BasicValueEnum::PointerValue(ptr_val), BasicTypeEnum::IntType(int_ty)) => built(
+                self.builder.build_ptr_to_int(ptr_val, int_ty, "cast.p2i"),
+                "pointer-to-int cast failed",
+                *span,
+            ),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::PointerType(ptr_ty)) => built(
+                self.builder.build_int_to_ptr(int_val, ptr_ty, "cast.i2p"),
+                "int-to-pointer cast failed",
+                *span,
+            ),
             (
                 BasicValueEnum::StructValue(struct_val),
                 BasicTypeEnum::StructType(target_struct_ty),
@@ -1757,68 +1644,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .into_struct_value();
                         }
                         Ok(result.as_basic_value_enum())
-                    } else if let Some(coerced) =
-                        self.try_coerce_to_slice(value, None, target_struct_ty, span)?
-                    {
-                        Ok(coerced)
-                    } else if let Some(coerced) =
-                        self.try_coerce_to_string(value, None, target_struct_ty, span)?
-                    {
-                        Ok(coerced)
                     } else {
-                        Err(CodegenError::with_span(
-                            format!(
-                                "unsupported cast from `{}` to `{}`",
-                                struct_val.get_type().print_to_string(),
-                                target.print_to_string()
-                            ),
-                            *span,
-                        ))
+                        self.coerce_to_aggregate(value, target_struct_ty, span)
                     }
                 }
             }
             (BasicValueEnum::StructValue(struct_val), BasicTypeEnum::PointerType(ptr_ty)) => {
-                let data_val = self.extract_field(struct_val, 0, "slice.to_ptr")?;
-                if data_val.is_pointer_value() {
-                    let ptr = data_val.into_pointer_value();
-                    if ptr.get_type() == ptr_ty {
-                        Ok(ptr.as_basic_value_enum())
-                    } else {
-                        self.builder
-                            .build_pointer_cast(ptr, ptr_ty, "cast.slice2p")
-                            .map(|v| v.as_basic_value_enum())
-                            .map_err(|e| {
-                                CodegenError::with_span(format!("pointer cast failed: {e}"), *span)
-                            })
-                    }
-                } else {
-                    Err(CodegenError::with_span(
-                        format!(
-                            "unsupported cast from `{}` to `{}`",
-                            struct_val.get_type().print_to_string(),
-                            target.print_to_string()
-                        ),
-                        *span,
-                    ))
+                let data = self.extract_field(struct_val, 0, "slice.to_ptr")?;
+                let BasicValueEnum::PointerValue(ptr) = data else {
+                    return Err(unsupported_cast(value.get_type(), target, *span));
+                };
+                if ptr.get_type() == ptr_ty {
+                    return Ok(ptr.as_basic_value_enum());
                 }
+                built(
+                    self.builder.build_pointer_cast(ptr, ptr_ty, "cast.slice2p"),
+                    "pointer cast failed",
+                    *span,
+                )
             }
-            (BasicValueEnum::PointerValue(ptr_val), BasicTypeEnum::StructType(struct_ty)) => {
-                if let Some(coerced) = self.try_coerce_to_slice(value, None, struct_ty, span)? {
-                    Ok(coerced)
-                } else if let Some(coerced) =
-                    self.try_coerce_to_string(value, None, struct_ty, span)?
-                {
-                    Ok(coerced)
-                } else {
-                    Err(CodegenError::with_span(
-                        format!(
-                            "unsupported cast from `{}` to `{}`",
-                            ptr_val.get_type().print_to_string(),
-                            target.print_to_string()
-                        ),
-                        *span,
-                    ))
-                }
+            (BasicValueEnum::PointerValue(_), BasicTypeEnum::StructType(struct_ty)) => {
+                self.coerce_to_aggregate(value, struct_ty, span)
             }
             (BasicValueEnum::ArrayValue(arr_val), BasicTypeEnum::ArrayType(target_arr_ty)) => {
                 let function = self
@@ -1849,15 +1695,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .build_load(target_arr_ty, target_alloca, "cast.arr.loaded")?;
                 Ok(loaded)
             }
-            (source, _) => Err(CodegenError::with_span(
-                format!(
-                    "unsupported cast from `{}` to `{}`",
-                    source.get_type().print_to_string(),
-                    target.print_to_string()
-                ),
-                *span,
-            )),
+            (source, _) => Err(unsupported_cast(source.get_type(), target, *span)),
         }
+    }
+
+    /// Casts a value to a slice or `String` struct, the only aggregates a
+    /// different type converts to.
+    fn coerce_to_aggregate(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        target: inkwell::types::StructType<'ctx>,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if let Some(coerced) = self.try_coerce_to_slice(value, None, target, span)? {
+            return Ok(coerced);
+        }
+        self.try_coerce_to_string(value, target, span)?
+            .ok_or_else(|| unsupported_cast(value.get_type(), target.into(), *span))
     }
 
     pub(crate) fn try_coerce_to_slice(
@@ -1881,16 +1735,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let ast::ExpressionKind::Literal(ast::Literal::String(s)) = expr.kind.as_ref() {
                 if let BasicValueEnum::PointerValue(ptr_val) = value {
                     let const_len = i64_ty.const_int(s.len() as u64, false);
-                    let mut result = target_struct_ty.get_undef();
-                    result = self
-                        .builder
-                        .build_insert_value(result, ptr_val, 0, "lit2slice.ptr")?
-                        .into_struct_value();
-                    result = self
-                        .builder
-                        .build_insert_value(result, const_len, 1, "lit2slice.len")?
-                        .into_struct_value();
-                    return Ok(Some(result.as_basic_value_enum()));
+                    let names = ["lit2slice.ptr", "lit2slice.len"];
+                    return self
+                        .build_pair(target_struct_ty, ptr_val, const_len, names)
+                        .map(Some);
                 }
             }
 
@@ -1963,16 +1811,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                     let cast_ptr = self.cast_value_to_basic_type(data_ptr, dst_fields[0], span)?;
                     let cast_len = self.cast_value_to_basic_type(len_val, dst_fields[1], span)?;
-                    let mut result = target_struct_ty.get_undef();
-                    result = self
-                        .builder
-                        .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")?
-                        .into_struct_value();
-                    result = self
-                        .builder
-                        .build_insert_value(result, cast_len, 1, "slice.res.len")?
-                        .into_struct_value();
-                    return Ok(Some(result.as_basic_value_enum()));
+                    let names = ["slice.res.ptr", "slice.res.len"];
+                    return self
+                        .build_pair(target_struct_ty, cast_ptr, cast_len, names)
+                        .map(Some);
                 }
 
                 // Check for Array
@@ -2001,16 +1843,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         dst_fields[0],
                         span,
                     )?;
-                    let mut result = target_struct_ty.get_undef();
-                    result = self
-                        .builder
-                        .build_insert_value(result, cast_ptr, 0, "slice.arr.ptr")?
-                        .into_struct_value();
-                    result = self
-                        .builder
-                        .build_insert_value(result, const_len, 1, "slice.arr.len")?
-                        .into_struct_value();
-                    return Ok(Some(result.as_basic_value_enum()));
+                    let names = ["slice.arr.ptr", "slice.arr.len"];
+                    return self
+                        .build_pair(target_struct_ty, cast_ptr, const_len, names)
+                        .map(Some);
                 }
             }
         }
@@ -2026,16 +1862,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let cast_ptr = self.cast_value_to_basic_type(elem_ptr, dst_fields[0], span)?;
                 let len_val = self.extract_field(struct_val, 1, "slice.cast.len")?;
                 let cast_len = self.cast_value_to_basic_type(len_val, dst_fields[1], span)?;
-                let mut result = target_struct_ty.get_undef();
-                result = self
-                    .builder
-                    .build_insert_value(result, cast_ptr, 0, "slice.res.ptr")?
-                    .into_struct_value();
-                result = self
-                    .builder
-                    .build_insert_value(result, cast_len, 1, "slice.res.len")?
-                    .into_struct_value();
-                return Ok(Some(result.as_basic_value_enum()));
+                let names = ["slice.res.ptr", "slice.res.len"];
+                return self
+                    .build_pair(target_struct_ty, cast_ptr, cast_len, names)
+                    .map(Some);
             }
         }
 
@@ -2054,14 +1884,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .basic()
                 .ok_or_else(|| CodegenError::with_span("strlen returned void", *span))?
                 .into_int_value();
-            let undef = target_struct_ty.get_undef();
-            let s1 = self
-                .builder
-                .build_insert_value(undef, ptr_val, 0, "str2slice.ptr")?;
-            let s2 = self
-                .builder
-                .build_insert_value(s1, len_val, 1, "str2slice.len")?;
-            return Ok(Some(s2.as_basic_value_enum()));
+            let names = ["str2slice.ptr", "str2slice.len"];
+            return self
+                .build_pair(target_struct_ty, ptr_val, len_val, names)
+                .map(Some);
         }
 
         Ok(None)
@@ -2070,7 +1896,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn try_coerce_to_string(
         &mut self,
         value: BasicValueEnum<'ctx>,
-        _source_expr: Option<&ast::Expression>,
         target_struct_ty: inkwell::types::StructType<'ctx>,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
@@ -2146,9 +1971,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             {
                 return Ok(coerced);
             }
-            if let Some(coerced) =
-                self.try_coerce_to_string(value, source_expr, target_struct_ty, span)?
-            {
+            if let Some(coerced) = self.try_coerce_to_string(value, target_struct_ty, span)? {
                 return Ok(coerced);
             }
         }
@@ -2222,7 +2045,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         flag_ptr: PointerValue<'ctx>,
         drop_fn: &str,
         target_ptr: PointerValue<'ctx>,
-        span: &Span,
     ) -> CodegenResult<()> {
         let function = self
             .current_fn
@@ -2241,7 +2063,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         self.builder.build_unconditional_branch(after_bb)?;
         self.builder.position_at_end(after_bb);
-        let _ = span;
         Ok(())
     }
 
@@ -2387,7 +2208,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // field cascade, in scope-exit order.
                 if let Some(drop_fn) = self.get_drop_function_name(target_ty)? {
                     if let Some(flag_ptr) = self.assignment_guard_flag(left) {
-                        self.emit_guarded_drop(flag_ptr, &drop_fn, target_ptr, &left.span)?;
+                        self.emit_guarded_drop(flag_ptr, &drop_fn, target_ptr)?;
                     }
                 }
                 if let ast::ExpressionKind::Identifier(ident) = left.kind.as_ref()
@@ -2405,7 +2226,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         else {
                             continue;
                         };
-                        self.emit_guarded_drop(*flag, &field_drop, field_ptr, &left.span)?;
+                        self.emit_guarded_drop(*flag, &field_drop, field_ptr)?;
                     }
                 }
                 Ok(())
@@ -2434,25 +2255,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // scope-exit order.
                 matching.reverse();
                 for (fp, flag) in matching {
-                    let (rel, base_ty) = if *fp == path {
-                        (String::new(), target_ty.clone())
-                    } else {
-                        (fp[prefix.len()..].to_string(), target_ty.clone())
-                    };
-                    let field_ptr = if rel.is_empty() {
-                        target_ptr
-                    } else {
-                        self.resolve_field_path_ptr(target_ptr, &base_ty, &rel, &left.span)?
-                    };
-                    let field_ty = if rel.is_empty() {
-                        base_ty
-                    } else {
-                        self.field_type_at_path(&base_ty, &rel)?
+                    let (field_ptr, field_ty) = match fp.strip_prefix(&prefix) {
+                        Some(rel) if !rel.is_empty() => (
+                            self.resolve_field_path_ptr(target_ptr, target_ty, rel, &left.span)?,
+                            self.field_type_at_path(target_ty, rel)?,
+                        ),
+                        _ => (target_ptr, target_ty.clone()),
                     };
                     let Some(field_drop) = self.get_drop_function_name(&field_ty)? else {
                         continue;
                     };
-                    self.emit_guarded_drop(*flag, &field_drop, field_ptr, &left.span)?;
+                    self.emit_guarded_drop(*flag, &field_drop, field_ptr)?;
                 }
                 Ok(())
             }
@@ -2510,6 +2323,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ty = field_ty.clone();
         }
         Ok(ty)
+    }
+
+    /// Marks what an assignment to `left` stored as live.
+    fn mark_assigned(&mut self, left: &ast::Expression) -> CodegenResult<()> {
+        match left.kind.as_ref() {
+            ast::ExpressionKind::FieldAccess { .. } | ast::ExpressionKind::Index { .. } => {
+                self.set_assigned_field_flags(left)
+            }
+            ast::ExpressionKind::Identifier(_) => self.set_all_field_flags(left),
+            _ => Ok(()),
+        }
     }
 
     /// Set a per-field drop flag (marks a field as holding a live value).
@@ -2578,15 +2402,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         is_unsigned: bool,
         span: &Span,
     ) -> CodegenResult<inkwell::values::IntValue<'ctx>> {
-        if is_unsigned {
+        let widened = if is_unsigned {
             self.builder
                 .build_int_z_extend_or_bit_cast(value, target, "cmp.zext")
-                .map_err(|e| CodegenError::with_span(format!("zero-extend failed: {e}"), *span))
         } else {
             self.builder
                 .build_int_s_extend_or_bit_cast(value, target, "cmp.sext")
-                .map_err(|e| CodegenError::with_span(format!("sign-extend failed: {e}"), *span))
-        }
+        };
+        widened.map_err(|e| {
+            let extend = if is_unsigned { "zero" } else { "sign" };
+            CodegenError::with_span(format!("{extend}-extend failed: {e}"), *span)
+        })
     }
 
     /// Zero-extend (or bit-cast) an integer value to a wider type; used for
@@ -2603,12 +2429,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let src_width = int_val.get_type().get_bit_width();
                 let dst_width = int_ty.get_bit_width();
                 if dst_width > src_width {
-                    self.builder
-                        .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.u2i")
-                        .map(|v| v.as_basic_value_enum())
-                        .map_err(|e| {
-                            CodegenError::with_span(format!("unsigned int cast failed: {e}"), *span)
-                        })
+                    built(
+                        self.builder
+                            .build_int_z_extend_or_bit_cast(int_val, int_ty, "cast.u2i"),
+                        "unsigned int cast failed",
+                        *span,
+                    )
                 } else {
                     self.cast_value_to_basic_type(value, target, span)
                 }
@@ -2631,29 +2457,30 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )?
                     .unwrap()
                     .into_float_value();
-                self.builder
-                    .build_float_cast(wide, float_ty, "cast.u128f.fcast")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::with_span(format!("float cast failed: {e}"), *span))
+                built(
+                    self.builder
+                        .build_float_cast(wide, float_ty, "cast.u128f.fcast"),
+                    "float cast failed",
+                    *span,
+                )
             }
             // u32/u64 -> float: x86 has no direct unsigned conversion, so the
             // signed helper (cvtsi2sd) would flip values >= 2^63 negative.
-            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => self
-                .builder
-                .build_unsigned_int_to_float(int_val, float_ty, "cast.u2f")
-                .map(|v| v.as_basic_value_enum())
-                .map_err(|e| {
-                    CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span)
-                }),
+            (BasicValueEnum::IntValue(int_val), BasicTypeEnum::FloatType(float_ty)) => built(
+                self.builder
+                    .build_unsigned_int_to_float(int_val, float_ty, "cast.u2f"),
+                "unsigned float cast failed",
+                *span,
+            ),
             (BasicValueEnum::FloatValue(float_val), BasicTypeEnum::IntType(int_ty))
                 if int_ty.get_bit_width() < 128 =>
             {
-                self.builder
-                    .build_float_to_unsigned_int(float_val, int_ty, "cast.f2u")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| {
-                        CodegenError::with_span(format!("unsigned float cast failed: {e}"), *span)
-                    })
+                built(
+                    self.builder
+                        .build_float_to_unsigned_int(float_val, int_ty, "cast.f2u"),
+                    "unsigned float cast failed",
+                    *span,
+                )
             }
             // float -> u128: the signed helper saturates at i128::MAX; the
             // unsigned variant covers the upper half of the u128 range.
@@ -2683,6 +2510,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             _ => self.cast_value_to_basic_type(value, target, span),
         }
     }
+}
+
+/// Rejects a write through an immutable pointer or reference.
+fn check_indirect_write(ty: &ast::Type, span: Span) -> CodegenResult<()> {
+    let message = match ty.kind.as_ref() {
+        ast::TypeKind::Pointer(ptr) if !ptr.is_mutable => "cannot write through immutable pointer",
+        ast::TypeKind::Reference(r) if !r.is_mutable => "cannot write through immutable reference",
+        _ => return Ok(()),
+    };
+    Err(CodegenError::with_span(message, span))
 }
 
 /// True when the type is an unsigned integer primitive.

@@ -57,12 +57,24 @@ fn identifier(name: &str, span: Span) -> ast::Identifier {
     }
 }
 
+fn expression(kind: ast::ExpressionKind, span: Span) -> ast::Expression {
+    ast::Expression { kind: Box::new(kind), span, ty: Default::default() }
+}
+
+/// A generated node that carries the type the checker would give it (#179).
+fn typed(kind: ast::ExpressionKind, span: Span, ty: &Type) -> ast::Expression {
+    let node = expression(kind, span);
+    node.ty.set(ty.to_ast());
+    node
+}
+
 fn variable(name: &str, span: Span) -> ast::Expression {
-    ast::Expression {
-        kind: Box::new(ast::ExpressionKind::Identifier(identifier(name, span))),
-        span,
-        ty: Default::default(),
-    }
+    expression(ast::ExpressionKind::Identifier(identifier(name, span)), span)
+}
+
+fn dereference(operand: ast::Expression, span: Span, ty: &Type) -> ast::Expression {
+    let operator = ast::UnaryOperator::Dereference;
+    typed(ast::ExpressionKind::Unary { operator, operand: Box::new(operand) }, span, ty)
 }
 
 fn item(kind: ast::ItemKind, span: Span) -> ast::Item {
@@ -139,62 +151,36 @@ impl TypeChecker {
             self.demand_capture(expression, CaptureMode::Shared);
             return;
         }
-        match expression.kind.as_ref() {
-            ast::ExpressionKind::Match { arms, .. } => {
-                for arm in arms {
-                    self.consume_capture(&arm.body);
-                }
-                return;
-            }
-            ast::ExpressionKind::Block(block) => {
-                if let Some(ast::Statement {
-                    kind: ast::StatementKind::Expression(value),
-                    ..
-                }) = block.statements.last()
-                {
-                    self.consume_capture(value);
-                }
-                return;
-            }
-            ast::ExpressionKind::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            } => {
-                self.consume_capture(then_expr);
-                self.consume_capture(else_expr);
-                return;
-            }
-            ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                self.consume_capture(value);
-                self.consume_capture(fallback);
-                return;
-            }
+        // A value built from other expressions consumes those instead.
+        let parts: Vec<&ast::Expression> = match expression.kind.as_ref() {
+            ast::ExpressionKind::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
+            ast::ExpressionKind::Block(block) => match block.statements.last() {
+                Some(ast::Statement { kind: ast::StatementKind::Expression(value), .. }) => vec![value],
+                _ => Vec::new(),
+            },
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => vec![then_expr, else_expr],
+            ast::ExpressionKind::UnwrapOr { value, fallback } => vec![value, fallback],
             ast::ExpressionKind::Array(items)
             | ast::ExpressionKind::Tuple(items)
-            | ast::ExpressionKind::EnumVariant { fields: items, .. } => {
-                for item in items {
-                    self.consume_capture(item);
-                }
-                return;
-            }
-            ast::ExpressionKind::StructLiteral { fields, .. } => {
-                for field in fields {
-                    self.consume_capture(&field.value);
-                }
-                return;
-            }
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
+            | ast::ExpressionKind::EnumVariant { fields: items, .. } => items.iter().collect(),
+            ast::ExpressionKind::StructLiteral { fields, .. } => fields.iter().map(|field| &field.value).collect(),
+            ast::ExpressionKind::Initializer { items } => items
+                .iter()
+                .map(|item| {
                     let (ast::InitializerItem::Positional(value)
                     | ast::InitializerItem::Field { value, .. }
                     | ast::InitializerItem::Index { value, .. }) = item;
-                    self.consume_capture(value);
-                }
-                return;
-            }
-            _ => {}
+                    value
+                })
+                .collect(),
+            _ => return self.consume_place(expression),
+        };
+        for part in parts {
+            self.consume_capture(part);
         }
+    }
+
+    fn consume_place(&mut self, expression: &ast::Expression) {
         self.demand_capture(expression, CaptureMode::Owned);
         if matches!(expression.kind.as_ref(), ast::ExpressionKind::Move(_)) {
             return;
@@ -250,13 +236,7 @@ impl TypeChecker {
         let (scope, ty) = if let Some(binding) = self.lambdas.binding_origins.get(&binding_key) {
             binding.clone()
         } else {
-            let Some(binding) = self
-                .scopes
-                .iter()
-                .enumerate()
-                .rev()
-                .find_map(|(index, scope)| scope.get(&name.name).map(|(ty, _)| (index, ty.clone())))
-            else {
+            let Some(binding) = self.binding_scope(&name.name) else {
                 return;
             };
             self.lambdas.binding_origins.insert(binding_key, binding.clone());
@@ -283,6 +263,15 @@ impl TypeChecker {
         }
     }
 
+    /// The innermost scope that binds `name`, and the type it gives it.
+    fn binding_scope(&self, name: &str) -> Option<(usize, Type)> {
+        self.scopes
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(index, scope)| scope.get(name).map(|(ty, _)| (index, ty.clone())))
+    }
+
     pub(super) fn observe_lambda_access(&mut self, expression: &ast::Expression) {
         if self.lambdas.frames.is_empty() {
             return;
@@ -291,21 +280,12 @@ impl TypeChecker {
         match expression.kind.as_ref() {
             E::Identifier(name) => {
                 self.demand_capture(expression, CaptureMode::Shared);
+                let scope = self.binding_scope(&name.name).map(|(index, _)| index);
                 for frame in &mut self.lambdas.frames {
                     if frame.captures.contains_key(&name.name)
-                        && self
-                            .scopes
-                            .iter()
-                            .enumerate()
-                            .rev()
-                            .find_map(|(index, scope)| {
-                                scope.contains_key(&name.name).then_some(index)
-                            })
-                            .is_some_and(|index| index < frame.scope_start)
+                        && scope.is_some_and(|index| index < frame.scope_start)
                     {
-                        frame
-                            .occurrences
-                            .insert(key(expression.span), name.name.clone());
+                        frame.occurrences.insert(key(expression.span), name.name.clone());
                     }
                 }
             }
@@ -314,22 +294,7 @@ impl TypeChecker {
                 is_mutable: true,
                 expression: value,
             } => self.demand_capture(value, CaptureMode::Mutable),
-            E::Binary { left, operator, .. }
-                if matches!(
-                    operator,
-                    ast::BinaryOperator::Assign
-                        | ast::BinaryOperator::AddAssign
-                        | ast::BinaryOperator::SubtractAssign
-                        | ast::BinaryOperator::MultiplyAssign
-                        | ast::BinaryOperator::DivideAssign
-                        | ast::BinaryOperator::ModuloAssign
-                        | ast::BinaryOperator::BitwiseAndAssign
-                        | ast::BinaryOperator::BitwiseOrAssign
-                        | ast::BinaryOperator::BitwiseXorAssign
-                        | ast::BinaryOperator::LeftShiftAssign
-                        | ast::BinaryOperator::RightShiftAssign
-                ) =>
-            {
+            E::Binary { left, operator, .. } if operator.is_assignment() => {
                 self.demand_capture(left, CaptureMode::Mutable)
             }
             E::Unary {
@@ -359,7 +324,7 @@ impl TypeChecker {
         span: Span,
     ) -> Type {
         if !self.current_type_params.is_empty() {
-            self.error(msg::lambda_in_generic_scope(), span);
+            self.error(msg::LAMBDA_IN_GENERIC_SCOPE, span);
             return Type::Unknown;
         }
         if let Some(replacement) = self.lambdas.replacements.get(&key(span)) {
@@ -517,25 +482,12 @@ impl TypeChecker {
         if span.expansion != 0 {
             name = format!("{name}_m{}", span.expansion);
         }
-        while self.functions.contains_key(&name) || self.known_types.contains_key(&name) {
+        while self.functions.contains_key(&name) || self.known_types.contains(&name) {
             name.push('_');
         }
         let mut lowered_body = body.clone();
         visit::expressions_in_block(&mut lowered_body, &mut |expression| {
-            if matches!(
-                expression.kind.as_ref(),
-                ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
-            ) && let Some(replacement) = self.lambdas.replacements.get(&key(expression.span))
-            {
-                // Keep the checked lambda's type, as `lower_lambdas` does.
-                let checked = expression.ty.get();
-                *expression = replacement.clone();
-                if !expression.ty.is_set()
-                    && let Some(ty) = checked
-                {
-                    expression.ty.set(ty);
-                }
-            }
+            replace_checked(&self.lambdas.replacements, expression);
         });
         if Self::is_void_like(&return_type) {
             normalize_void_returns(&mut lowered_body);
@@ -545,21 +497,9 @@ impl TypeChecker {
         {
             let mut initializer = variable(&source, span);
             if let Some(is_mutable) = through_reference {
-                initializer.ty.set(
-                    Type::Reference {
-                        is_mutable,
-                        inner: Box::new(value.clone()),
-                    }
-                    .to_ast(),
-                );
-                initializer = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Unary {
-                        operator: ast::UnaryOperator::Dereference,
-                        operand: Box::new(initializer),
-                    }),
-                    span,
-                    ty: Default::default(),
-                };
+                let reference = Type::Reference { is_mutable, inner: Box::new(value.clone()) };
+                initializer.ty.set(reference.to_ast());
+                initializer = dereference(initializer, span, &value);
             }
             initializer.ty.set(value.to_ast());
             lowered_body.statements.insert(
@@ -606,7 +546,7 @@ impl TypeChecker {
         if matches!(expected, Some(Type::Function { .. }))
             && !self.lambdas.callable_arguments.contains(&key(span))
         {
-            self.error(msg::capturing_lambda_not_function_pointer(), span);
+            self.error(msg::CAPTURING_LAMBDA_NOT_FUNCTION_POINTER, span);
             return Type::Unknown;
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
@@ -660,51 +600,29 @@ impl TypeChecker {
             // environment variable is typed once its type is known below.
             let source = variable(&capture_name, capture.span);
             source.ty.set(capture.ty.to_ast());
-            let value = ast::Expression {
-                span: capture.span,
-                kind: if owned {
-                    Box::new(ast::ExpressionKind::Move(Box::new(source)))
-                } else if by_value {
-                    source.kind
-                } else {
-                    Box::new(ast::ExpressionKind::Reference {
-                        is_mutable: capture.mode == CaptureMode::Mutable,
-                        expression: Box::new(source),
-                    })
-                },
-                ty: Default::default(),
+            let value_kind = if owned {
+                ast::ExpressionKind::Move(Box::new(source))
+            } else if by_value {
+                *source.kind
+            } else {
+                ast::ExpressionKind::Reference {
+                    is_mutable: capture.mode == CaptureMode::Mutable,
+                    expression: Box::new(source),
+                }
             };
-            value.ty.set(ty.to_ast());
             initializers.push(ast::FieldInit {
                 name: identifier(&capture_name, capture.span),
-                value,
+                value: typed(value_kind, capture.span, &ty),
             });
-            let access = ast::Expression {
-                span: capture.span,
-                kind: Box::new(ast::ExpressionKind::FieldAccess {
-                    object: Box::new(variable(&environment_name, span)),
-                    field: identifier(&capture_name, capture.span),
-                }),
-                ty: Default::default(),
+            let field = ast::ExpressionKind::FieldAccess {
+                object: Box::new(variable(&environment_name, span)),
+                field: identifier(&capture_name, capture.span),
             };
-            access.ty.set(ty.to_ast());
-            replacements.insert(
-                capture_name,
-                if by_value {
-                    access
-                } else {
-                    let dereference = ast::Expression {
-                        span: capture.span,
-                        kind: Box::new(ast::ExpressionKind::Unary {
-                            operator: ast::UnaryOperator::Dereference,
-                            operand: Box::new(access),
-                        }),
-                        ty: Default::default(),
-                    };
-                    dereference.ty.set(capture.ty.to_ast());
-                    dereference
-                },
-            );
+            let mut access = typed(field, capture.span, &ty);
+            if !by_value {
+                access = dereference(access, capture.span, &capture.ty);
+            }
+            replacements.insert(capture_name, access);
         }
         visit::expressions_in_block(&mut lowered_body, &mut |expression| {
             if matches!(expression.kind.as_ref(), ast::ExpressionKind::Identifier(_))
@@ -776,9 +694,7 @@ impl TypeChecker {
             generics: None,
             fields,
         };
-        let type_symbol = self.lambdas.symbols.intern(format!("type::{name}"));
-        self.known_types.insert(name.clone(), type_symbol);
-        self.known_type_ids.insert(type_symbol);
+        self.known_types.insert(name.clone());
         self.struct_defs.insert(
             name.clone(),
             StructDef {
@@ -838,17 +754,11 @@ impl TypeChecker {
         self.lambdas
             .items
             .push(item(ast::ItemKind::Impl(implementation), span));
-        self.lambdas.replacements.insert(
-            key(span),
-            ast::Expression {
-                span,
-                kind: Box::new(ast::ExpressionKind::StructLiteral {
-                    path: vec![identifier(&name, span)],
-                    fields: initializers,
-                }),
-                ty: Default::default(),
-            },
-        );
+        let closure = ast::ExpressionKind::StructLiteral {
+            path: vec![identifier(&name, span)],
+            fields: initializers,
+        };
+        self.lambdas.replacements.insert(key(span), expression(closure, span));
         closure_type
     }
 
@@ -946,15 +856,12 @@ impl TypeChecker {
         {
             return None;
         }
-        let call = ast::Expression {
-            span,
-            kind: Box::new(ast::ExpressionKind::MethodCall {
-                receiver: Box::new(function.clone()),
-                method: identifier("__call", span),
-                arguments: arguments.to_vec(),
-            }),
-            ty: Default::default(),
+        let method_call = ast::ExpressionKind::MethodCall {
+            receiver: Box::new(function.clone()),
+            method: identifier("__call", span),
+            arguments: arguments.to_vec(),
         };
+        let call = expression(method_call, span);
         let result = self.check_expr(&call, None);
         self.lambdas.replacements.insert(key(span), call);
         Some(result)
@@ -970,25 +877,33 @@ impl TypeChecker {
         while changed {
             changed = false;
             visit::expressions_in_program(program, &mut |expression| {
-                if matches!(
-                    expression.kind.as_ref(),
-                    ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
-                ) && let Some(replacement) = self.lambdas.replacements.get(&key(expression.span))
-                {
-                    // The replacement stands for the checked lambda or call,
-                    // so it keeps that expression's resolved type (#179).
-                    let checked = expression.ty.get();
-                    *expression = replacement.clone();
-                    if !expression.ty.is_set()
-                        && let Some(ty) = checked
-                    {
-                        expression.ty.set(ty);
-                    }
-                    changed = true;
-                }
+                changed |= replace_checked(&self.lambdas.replacements, expression);
             });
         }
     }
+}
+
+/// Puts the generated code in place of a checked lambda or lambda call.
+fn replace_checked(replacements: &HashMap<ExprKey, ast::Expression>, expression: &mut ast::Expression) -> bool {
+    if !matches!(
+        expression.kind.as_ref(),
+        ast::ExpressionKind::Lambda { .. } | ast::ExpressionKind::Call { .. }
+    ) {
+        return false;
+    }
+    let Some(replacement) = replacements.get(&key(expression.span)) else {
+        return false;
+    };
+    // The replacement stands for the checked lambda or call, so it keeps that
+    // expression's resolved type (#179).
+    let checked = expression.ty.get();
+    *expression = replacement.clone();
+    if !expression.ty.is_set()
+        && let Some(ty) = checked
+    {
+        expression.ty.set(ty);
+    }
+    true
 }
 
 fn normalize_void_returns(body: &mut ast::Block) {

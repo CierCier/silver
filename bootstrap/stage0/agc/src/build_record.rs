@@ -21,7 +21,7 @@ use crate::cache_store::Sha256;
 pub type Digest = [u8; 32];
 
 /// What a build observed at one path.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InputFact {
     Missing,
     Directory,

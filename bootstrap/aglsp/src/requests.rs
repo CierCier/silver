@@ -1,7 +1,7 @@
 //! Answers requests from a snapshot. Runs on a worker thread.
 
 use lsp_types::{Position, Range, TextDocumentPositionParams, Url};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -142,11 +142,6 @@ struct WithRange {
 }
 
 #[derive(Deserialize)]
-struct WithItem {
-    item: hierarchy::Item,
-}
-
-#[derive(Deserialize)]
 struct Moved {
     files: Vec<MovedFile>,
 }
@@ -164,6 +159,15 @@ struct Registration {
     id: String,
     #[expect(dead_code, reason = "read to check that it is there")]
     method: String,
+}
+
+/// The item a hierarchy request starts from.
+fn item(params: Value) -> Result<hierarchy::Item, Failure> {
+    #[derive(Deserialize)]
+    struct WithItem {
+        item: hierarchy::Item,
+    }
+    parse::<WithItem>(params).map(|params| params.item)
 }
 
 /// The file and the byte offset a request points at.
@@ -192,6 +196,11 @@ fn locations(found: Vec<lsp_types::Location>) -> Value {
         [only] => json!(only),
         _ => json!(found),
     }
+}
+
+/// A list about a document, empty for a file the server does not know.
+fn list(found: Option<impl Serialize>) -> Value {
+    found.map_or_else(|| json!([]), |found| json!(found))
 }
 
 fn list_or_null(found: Vec<Value>) -> Value {
@@ -325,15 +334,13 @@ fn value(
             let query = params["query"].as_str().ok_or(Failure::InvalidParams)?;
             json!(features::workspace_symbols(snapshot, query, cancel)?)
         }
-        "textDocument/foldingRange" => match document(params)? {
-            Some(file) => json!(features::folding_ranges(client, &file)),
-            None => json!([]),
-        },
+        "textDocument/foldingRange" => {
+            list(document(params)?.map(|file| features::folding_ranges(client, &file)))
+        }
         "textDocument/selectionRange" => selection(snapshot, params)?,
-        "textDocument/inlayHint" => match ranged(params)? {
-            Some((file, span)) => json!(features::inlay_hints(&Resolver::new(snapshot, file), span)),
-            None => json!([]),
-        },
+        "textDocument/inlayHint" => list(
+            ranged(params)?.map(|(file, span)| features::inlay_hints(&Resolver::new(snapshot, file), span)),
+        ),
         "textDocument/semanticTokens/full"
         | "textDocument/semanticTokens/full/delta"
         | "textDocument/semanticTokens/range" => {
@@ -360,66 +367,47 @@ fn value(
                 Value::Null => Vec::new(),
                 diagnostics => parse(diagnostics.clone())?,
             };
-            match ranged(params)? {
-                Some((file, span)) => {
-                    let resolver = Resolver::new(snapshot, file);
-                    json!(actions::code_actions(&resolver, client, span, only.as_deref(), &diagnostics))
-                }
-                None => json!([]),
-            }
+            list(ranged(params)?.map(|(file, span)| {
+                let resolver = Resolver::new(snapshot, file);
+                actions::code_actions(&resolver, client, span, only.as_deref(), &diagnostics)
+            }))
         }
-        "textDocument/codeLens" => match document(params)? {
-            Some(file) => json!(features::code_lenses(snapshot, &file)),
-            None => json!([]),
-        },
+        "textDocument/codeLens" => {
+            list(document(params)?.map(|file| features::code_lenses(snapshot, &file)))
+        }
         "codeLens/resolve" => features::resolve_lens(snapshot, params, cancel)?,
-        "textDocument/documentLink" => match document(params)? {
-            Some(file) => json!(features::document_links(snapshot, client, &file)),
-            None => json!([]),
-        },
+        "textDocument/documentLink" => {
+            list(document(params)?.map(|file| features::document_links(snapshot, client, &file)))
+        }
         "textDocument/formatting" => {
             let options = options(&params)?;
-            match document(params)? {
-                Some(file) => json!(format::document_edits(&file.text, &options)),
-                None => json!([]),
-            }
+            list(document(params)?.map(|file| format::document_edits(&file.text, &options)))
         }
         "textDocument/willSaveWaitUntil" => {
             if !params["reason"].as_u64().is_some_and(|reason| (1..=3).contains(&reason)) {
                 return Err(Failure::InvalidParams);
             }
-            match document(params)? {
-                Some(file) => json!(format::document_edits(&file.text, &format::Options::default())),
-                None => json!([]),
-            }
+            let options = format::Options::default();
+            list(document(params)?.map(|file| format::document_edits(&file.text, &options)))
         }
         "textDocument/rangeFormatting" => {
             let options = options(&params)?;
-            match ranged(params)? {
-                Some((file, span)) => json!(format::range_edits(&file.text, &options, vec![span])),
-                None => json!([]),
-            }
+            list(ranged(params)?.map(|(file, span)| format::range_edits(&file.text, &options, vec![span])))
         }
         "textDocument/rangesFormatting" => {
             let options = options(&params)?;
             let ranges: Vec<Range> = parse(params["ranges"].clone())?;
-            match document(params)? {
-                Some(file) => {
-                    let ranges = ranges
-                        .into_iter()
-                        .map(|range| span(&file, range))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    json!(format::range_edits(&file.text, &options, ranges))
-                }
-                None => json!([]),
-            }
+            let file = document(params)?;
+            let edits = file.map(|file| {
+                let ranges = ranges.into_iter().map(|range| span(&file, range));
+                let ranges = ranges.collect::<Result<Vec<_>, _>>()?;
+                Ok::<_, Failure>(format::range_edits(&file.text, &options, ranges))
+            });
+            list(edits.transpose()?)
         }
         "textDocument/onTypeFormatting" => {
             let options = options(&params)?;
-            match at(snapshot, params)? {
-                Some((file, offset)) => json!(format::on_type_edits(&file.text, &options, offset)),
-                None => json!([]),
-            }
+            list(at(snapshot, params)?.map(|(file, offset)| format::on_type_edits(&file.text, &options, offset)))
         }
         "textDocument/prepareCallHierarchy" => resolved(snapshot, params, |resolver, offset| {
             Ok(list_or_null(hierarchy::prepare_calls(resolver, offset)))
@@ -427,18 +415,10 @@ fn value(
         "textDocument/prepareTypeHierarchy" => resolved(snapshot, params, |resolver, offset| {
             Ok(list_or_null(hierarchy::prepare_types(resolver, offset)))
         })?,
-        "callHierarchy/incomingCalls" => {
-            json!(hierarchy::incoming(snapshot, &parse::<WithItem>(params)?.item, cancel)?)
-        }
-        "callHierarchy/outgoingCalls" => {
-            json!(hierarchy::outgoing(snapshot, &parse::<WithItem>(params)?.item)?)
-        }
-        "typeHierarchy/supertypes" => {
-            json!(hierarchy::supertypes(snapshot, &parse::<WithItem>(params)?.item, cancel)?)
-        }
-        "typeHierarchy/subtypes" => {
-            json!(hierarchy::subtypes(snapshot, &parse::<WithItem>(params)?.item, cancel)?)
-        }
+        "callHierarchy/incomingCalls" => json!(hierarchy::incoming(snapshot, &item(params)?, cancel)?),
+        "callHierarchy/outgoingCalls" => json!(hierarchy::outgoing(snapshot, &item(params)?)?),
+        "typeHierarchy/supertypes" => json!(hierarchy::supertypes(snapshot, &item(params)?, cancel)?),
+        "typeHierarchy/subtypes" => json!(hierarchy::subtypes(snapshot, &item(params)?, cancel)?),
         "workspace/willRenameFiles" => {
             let moves: Vec<(Url, Url)> = parse::<Moved>(params)?
                 .files

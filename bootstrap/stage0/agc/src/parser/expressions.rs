@@ -556,7 +556,7 @@ impl<'t> Parser<'t> {
         // Past `)` and `=>`.
         self.pos = close + 2;
         let body = if self.at(&Token::LeftBrace) {
-            self.block(msg::lambda_body_unterminated())?
+            self.block(msg::LAMBDA_BODY_UNTERMINATED)?
         } else {
             let value = self.expression()?;
             let span = value.span;
@@ -603,7 +603,7 @@ impl<'t> Parser<'t> {
             _ => None,
         });
         let Some(name) = name else {
-            return self.error_at(start, msg::lambda_parameter_name_expected());
+            return self.error_at(start, msg::LAMBDA_PARAMETER_NAME_EXPECTED);
         };
         let type_annotation = if end - 1 == type_start {
             None
@@ -612,7 +612,7 @@ impl<'t> Parser<'t> {
                 Some(ty) => Some(ty),
                 None => {
                     let span = self.tokens[type_start].span.extend_to(&name.span);
-                    return self.error_at(span, msg::lambda_parameter_invalid_type());
+                    return self.error_at(span, msg::LAMBDA_PARAMETER_INVALID_TYPE);
                 }
             }
         };

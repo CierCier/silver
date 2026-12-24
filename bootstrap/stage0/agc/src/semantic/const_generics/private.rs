@@ -8,6 +8,7 @@
 
 use super::Set;
 use crate::parser::ast::*;
+use crate::parser::visit::{Visit, walk_block, walk_expression, walk_local, walk_type};
 
 pub(super) fn private_use<'a>(item: &Item, private: &'a Set<String>) -> Option<&'a str> {
     if private.is_empty() {
@@ -64,82 +65,6 @@ impl<'a> Scan<'a> {
         }
     }
 
-    fn item(&mut self, item: &Item) {
-        match &item.kind {
-            ItemKind::Function(f) => self.scoped(|s| {
-                s.generics(&f.generics);
-                s.function(&f.parameters, f.return_type.as_ref(), Some(&f.body));
-            }),
-            ItemKind::Struct(d) => self.scoped(|s| {
-                s.generics(&d.generics);
-                d.fields.iter().for_each(|f| s.ty(&f.field_type));
-            }),
-            ItemKind::Enum(d) => self.scoped(|s| {
-                s.generics(&d.generics);
-                for variant in &d.variants {
-                    match &variant.data {
-                        EnumVariantData::Unit => {}
-                        EnumVariantData::Tuple(types) => types.iter().for_each(|t| s.ty(t)),
-                        EnumVariantData::Struct(fields) => {
-                            fields.iter().for_each(|f| s.ty(&f.field_type))
-                        }
-                    }
-                }
-            }),
-            ItemKind::Impl(d) => self.scoped(|s| {
-                s.generics(&d.generics);
-                s.ty(&d.self_type);
-                if let Some(t) = &d.trait_ref {
-                    s.trait_ref(t);
-                }
-                for member in &d.items {
-                    match member {
-                        ImplItemKind::Function(f) => s.scoped(|s| {
-                            s.generics(&f.generics);
-                            f.body_bounds.iter().for_each(|p| s.predicate(p));
-                            s.function(&f.parameters, f.return_type.as_ref(), Some(&f.body));
-                        }),
-                        ImplItemKind::AssociatedType(a) => s.ty(&a.type_def),
-                        ImplItemKind::Cast(c) => s.scoped(|s| {
-                            s.ty(&c.target_type);
-                            s.function(&c.parameters, None, Some(&c.body));
-                        }),
-                    }
-                }
-            }),
-            ItemKind::Trait(d) => self.scoped(|s| {
-                s.generics(&d.generics);
-                d.super_traits.iter().for_each(|b| s.trait_ref(&b.trait_ref));
-                for member in &d.items {
-                    match member {
-                        TraitItemKind::Function(f) => s.scoped(|s| {
-                            s.generics(&f.generics);
-                            s.function(&f.parameters, f.return_type.as_ref(), f.default_body.as_ref());
-                        }),
-                        TraitItemKind::AssociatedType(a) => {
-                            a.bounds.iter().for_each(|b| s.trait_ref(&b.trait_ref));
-                            if let Some(t) = &a.default {
-                                s.ty(t);
-                            }
-                        }
-                        TraitItemKind::AssociatedFunctionValue(v) => {
-                            v.fn_type.parameters.iter().for_each(|t| s.ty(t));
-                            s.ty(&v.fn_type.return_type);
-                        }
-                    }
-                }
-            }),
-            ItemKind::GlobalVariable(g) => {
-                self.ty(&g.var_type);
-                if let Some(e) = &g.initializer {
-                    self.expr(e);
-                }
-            }
-            ItemKind::TypeAlias(a) => self.ty(&a.type_def),
-            _ => {}
-        }
-    }
-
     /// Binds every parameter name before the bounds, which may name any of them.
     fn generics(&mut self, generics: &Option<Generics>) {
         let Some(g) = generics else { return };
@@ -182,7 +107,7 @@ impl<'a> Scan<'a> {
         t.assoc_bindings.iter().for_each(|(_, a)| self.ty(a));
     }
 
-    fn function(&mut self, parameters: &[Parameter], ret: Option<&Type>, body: Option<&Block>) {
+    fn signature(&mut self, parameters: &[Parameter], ret: Option<&Type>, body: Option<&Block>) {
         for p in parameters {
             self.ty(&p.param_type);
             self.bind(Val, &p.name.name);
@@ -193,36 +118,6 @@ impl<'a> Scan<'a> {
         if let Some(b) = body {
             self.block(b);
         }
-    }
-
-    fn block(&mut self, block: &Block) {
-        self.scoped(|s| block.statements.iter().for_each(|st| s.stmt(st)));
-    }
-
-    fn stmt(&mut self, stmt: &Statement) {
-        match &stmt.kind {
-            StatementKind::Block(b) => self.block(b),
-            StatementKind::Expression(e) => self.expr(e),
-            StatementKind::Let(l) => self.binding(l),
-            StatementKind::Return(e) | StatementKind::Break(e) => {
-                if let Some(e) = e {
-                    self.expr(e);
-                }
-            }
-            StatementKind::Continue => {}
-            StatementKind::Defer(s) => self.stmt(s),
-        }
-    }
-
-    /// The initializer runs before the names it binds exist.
-    fn binding(&mut self, l: &LetStatement) {
-        if let Some(t) = &l.type_annotation {
-            self.ty(t);
-        }
-        if let Some(e) = &l.initializer {
-            self.expr(e);
-        }
-        self.pattern(&l.pattern);
     }
 
     fn pattern(&mut self, pattern: &Pattern) {
@@ -245,22 +140,28 @@ impl<'a> Scan<'a> {
                 }
             }
             PatternKind::Range { start, end, .. } => {
-                self.expr(start);
-                self.expr(end);
+                self.expression(start);
+                self.expression(end);
             }
             PatternKind::Literal(_) | PatternKind::Wildcard => {}
         }
     }
+}
 
-    fn expr(&mut self, e: &Expression) {
+impl<'ast> Visit<'ast> for Scan<'_> {
+    fn block(&mut self, block: &'ast Block) {
+        self.scoped(|s| walk_block(s, block));
+    }
+
+    /// The initializer runs before the names it binds exist.
+    fn local(&mut self, l: &'ast LetStatement) {
+        walk_local(self, l);
+        self.pattern(&l.pattern);
+    }
+
+    fn expression(&mut self, e: &'ast Expression) {
         match e.kind.as_ref() {
             ExpressionKind::Identifier(id) => self.uses(Val, &id.name),
-            ExpressionKind::TypeName(t) => self.ty(t),
-            ExpressionKind::Cast { expression, target_type } => {
-                self.expr(expression);
-                self.ty(target_type);
-            }
-            ExpressionKind::Block(b) => self.block(b),
             ExpressionKind::Lambda { parameters, body } => self.scoped(|s| {
                 for p in parameters {
                     if let Some(t) = &p.type_annotation {
@@ -270,25 +171,9 @@ impl<'a> Scan<'a> {
                 }
                 s.block(body);
             }),
-            ExpressionKind::If { condition, then_branch, else_branch } => {
-                self.expr(condition);
-                self.block(then_branch);
-                if let Some(b) = else_branch {
-                    self.block(b);
-                }
-            }
-            ExpressionKind::While { condition, body } => {
-                self.expr(condition);
-                self.block(body);
-            }
-            ExpressionKind::For { init, condition, increment, body } => self.scoped(|s| {
-                s.binding(init);
-                s.expr(condition);
-                s.expr(increment);
-                s.block(body);
-            }),
+            ExpressionKind::For { .. } => self.scoped(|s| walk_expression(s, e)),
             ExpressionKind::ForIn { binding, iterable, body, item_type, iterator_type, .. } => {
-                self.expr(iterable);
+                self.expression(iterable);
                 for t in [item_type, iterator_type].into_iter().flatten() {
                     self.ty(t);
                 }
@@ -298,31 +183,27 @@ impl<'a> Scan<'a> {
                 });
             }
             ExpressionKind::Match { expression, arms } => {
-                self.expr(expression);
+                self.expression(expression);
                 for arm in arms {
                     self.scoped(|s| {
                         s.pattern(&arm.pattern);
                         if let Some(g) = &arm.guard {
-                            s.expr(g);
+                            s.expression(g);
                         }
-                        s.expr(&arm.body);
+                        s.expression(&arm.body);
                     });
                 }
             }
-            ExpressionKind::StructLiteral { path, fields } => {
+            ExpressionKind::StructLiteral { path, .. } | ExpressionKind::EnumVariant { path, .. } => {
                 self.uses_path(path);
-                fields.iter().for_each(|f| self.expr(&f.value));
-            }
-            ExpressionKind::EnumVariant { path, fields, .. } => {
-                self.uses_path(path);
-                fields.iter().for_each(|f| self.expr(f));
+                walk_expression(self, e);
             }
             ExpressionKind::MacroCall { args, .. } => {
                 for arg in args {
                     match arg {
-                        MacroArg::Expression(e) => self.expr(e),
+                        MacroArg::Expression(e) => self.expression(e),
                         MacroArg::Type(t) => self.ty(t),
-                        MacroArg::Statement(s) => self.stmt(s),
+                        MacroArg::Statement(s) => self.statement(s),
                         MacroArg::Item(i) => self.item(i),
                         MacroArg::Identifier(id) => self.uses(Val, &id.name),
                         MacroArg::Pattern(p) => self.scoped(|s| s.pattern(p)),
@@ -330,32 +211,93 @@ impl<'a> Scan<'a> {
                     }
                 }
             }
-            _ => e.for_each_child(&mut |child| self.expr(child)),
+            _ => walk_expression(self, e),
         }
     }
 
-    fn ty(&mut self, t: &Type) {
+    fn ty(&mut self, t: &'ast Type) {
         match t.kind.as_ref() {
-            TypeKind::Value(e) => self.expr(e),
-            TypeKind::Named(n) => {
-                self.uses_path(&n.path);
-                n.generics.iter().flatten().for_each(|a| self.ty(a));
+            TypeKind::Value(e) => self.expression(e),
+            TypeKind::Named(n) => self.uses_path(&n.path),
+            TypeKind::Generic(g) => self.uses(Ty, &g.name.name),
+            _ => {}
+        }
+        walk_type(self, t);
+    }
+
+    fn item(&mut self, item: &'ast Item) {
+        match &item.kind {
+            ItemKind::Function(f) => self.scoped(|s| {
+                s.generics(&f.generics);
+                s.signature(&f.parameters, f.return_type.as_ref(), Some(&f.body));
+            }),
+            ItemKind::Struct(d) => self.scoped(|s| {
+                s.generics(&d.generics);
+                d.fields.iter().for_each(|f| s.ty(&f.field_type));
+            }),
+            ItemKind::Enum(d) => self.scoped(|s| {
+                s.generics(&d.generics);
+                for variant in &d.variants {
+                    match &variant.data {
+                        EnumVariantData::Unit => {}
+                        EnumVariantData::Tuple(types) => types.iter().for_each(|t| s.ty(t)),
+                        EnumVariantData::Struct(fields) => {
+                            fields.iter().for_each(|f| s.ty(&f.field_type))
+                        }
+                    }
+                }
+            }),
+            ItemKind::Impl(d) => self.scoped(|s| {
+                s.generics(&d.generics);
+                s.ty(&d.self_type);
+                if let Some(t) = &d.trait_ref {
+                    s.trait_ref(t);
+                }
+                for member in &d.items {
+                    match member {
+                        ImplItemKind::Function(f) => s.scoped(|s| {
+                            s.generics(&f.generics);
+                            f.body_bounds.iter().for_each(|p| s.predicate(p));
+                            s.signature(&f.parameters, f.return_type.as_ref(), Some(&f.body));
+                        }),
+                        ImplItemKind::AssociatedType(a) => s.ty(&a.type_def),
+                        ImplItemKind::Cast(c) => s.scoped(|s| {
+                            s.ty(&c.target_type);
+                            s.signature(&c.parameters, None, Some(&c.body));
+                        }),
+                    }
+                }
+            }),
+            ItemKind::Trait(d) => self.scoped(|s| {
+                s.generics(&d.generics);
+                d.super_traits.iter().for_each(|b| s.trait_ref(&b.trait_ref));
+                for member in &d.items {
+                    match member {
+                        TraitItemKind::Function(f) => s.scoped(|s| {
+                            s.generics(&f.generics);
+                            s.signature(&f.parameters, f.return_type.as_ref(), f.default_body.as_ref());
+                        }),
+                        TraitItemKind::AssociatedType(a) => {
+                            a.bounds.iter().for_each(|b| s.trait_ref(&b.trait_ref));
+                            if let Some(t) = &a.default {
+                                s.ty(t);
+                            }
+                        }
+                        TraitItemKind::AssociatedFunctionValue(v) => {
+                            v.fn_type.parameters.iter().for_each(|t| s.ty(t));
+                            s.ty(&v.fn_type.return_type);
+                        }
+                    }
+                }
+            }),
+            ItemKind::GlobalVariable(g) => {
+                self.ty(&g.var_type);
+                if let Some(e) = &g.initializer {
+                    self.expression(e);
+                }
             }
-            TypeKind::Generic(g) => {
-                self.uses(Ty, &g.name.name);
-                g.args.iter().for_each(|a| self.ty(a));
-            }
-            TypeKind::Pointer(p) => self.ty(&p.inner),
-            TypeKind::Reference(r) => self.ty(&r.inner),
-            TypeKind::Optional(o) => self.ty(o),
-            TypeKind::Slice(s) => self.ty(&s.element_type),
-            TypeKind::Array(a) => self.ty(&a.element_type),
-            TypeKind::Tuple(items) => items.iter().for_each(|i| self.ty(i)),
-            TypeKind::Function(f) => {
-                f.parameters.iter().for_each(|p| self.ty(p));
-                self.ty(&f.return_type);
-            }
-            TypeKind::Primitive(_) => {}
+            ItemKind::TypeAlias(a) => self.ty(&a.type_def),
+            _ => {}
         }
     }
 }

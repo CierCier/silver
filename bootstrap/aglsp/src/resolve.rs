@@ -25,6 +25,11 @@ impl Target {
     pub fn decl(&self) -> &Decl {
         &self.file.index.decls[self.decl]
     }
+
+    /// Every declaration of `file`.
+    pub fn all_in(file: &Arc<SourceFile>) -> impl Iterator<Item = Target> + use<'_> {
+        (0..file.index.decls.len()).map(|decl| Target { file: file.clone(), decl })
+    }
 }
 
 impl PartialEq for Target {
@@ -96,9 +101,7 @@ impl<'a> Resolver<'a> {
             Role::Type => self.top_level(text, DeclKind::is_type),
             Role::Macro => self.top_level(text, |kind| kind == DeclKind::Macro),
             Role::Member { receiver, call } => self.callee(*call, text).unwrap_or_else(|| {
-                let ty = self.analysis().types.get(receiver);
-                let mut members =
-                    ty.map(|ty| self.members(&member_owner(ty), text)).unwrap_or_default();
+                let mut members = self.members_of(*receiver, text);
                 // A field and a method can share a name.
                 let is_wanted = |target: &Target| {
                     (target.decl().kind == DeclKind::Method) == call.is_some()
@@ -117,10 +120,7 @@ impl<'a> Resolver<'a> {
                     .or_else(|| self.analysis().types.get(literal).map(member_owner));
                 owner.map(|owner| self.members(&owner, text)).unwrap_or_default()
             }
-            Role::Variant { scrutinee } => self.analysis().types
-                .get(scrutinee)
-                .map(|ty| self.members(&member_owner(ty), text))
-                .unwrap_or_default(),
+            Role::Variant { scrutinee } => self.members_of(*scrutinee, text),
             Role::Module(_) => Vec::new(),
             Role::Imported { import } => {
                 let import = &self.file.index.imports[*import];
@@ -140,6 +140,12 @@ impl<'a> Resolver<'a> {
                 found
             }
         }
+    }
+
+    /// Members named `name` of the type of the expression at `value`.
+    fn members_of(&self, value: Bytes, name: &str) -> Vec<Target> {
+        let ty = self.analysis().types.get(&value);
+        ty.map(|ty| self.members(&member_owner(ty), name)).unwrap_or_default()
     }
 
     /// `text`, a description of `target`, with the type arguments that the
@@ -276,7 +282,7 @@ impl<'a> Resolver<'a> {
         let traits = self.traits_of(owner);
         self.visible()
             .iter()
-            .flat_map(|file| (0..file.index.decls.len()).map(|decl| Target { file: file.clone(), decl }))
+            .flat_map(Target::all_in)
             .filter(|target| {
                 let decl = target.decl();
                 decl.name == name
@@ -287,17 +293,11 @@ impl<'a> Resolver<'a> {
     }
 
     pub fn all_members(&self, owner: &str) -> impl Iterator<Item = Target> {
-        self.visible().iter().flat_map(move |file| {
-            file.index
-                .decls
-                .iter()
-                .enumerate()
-                .filter(move |(_, decl)| {
-                    !owner.is_empty()
-                        && decl.container.as_deref() == Some(owner)
-                        && (!decl.is_private || file.path == self.file.path)
-                })
-                .map(|(decl, _)| Target { file: file.clone(), decl })
+        self.visible().iter().flat_map(Target::all_in).filter(move |target| {
+            let decl = target.decl();
+            !owner.is_empty()
+                && decl.container.as_deref() == Some(owner)
+                && (!decl.is_private || target.file.path == self.file.path)
         })
     }
 
@@ -481,12 +481,12 @@ pub fn family(snapshot: &Snapshot, resolver: &Resolver, targets: Vec<Target>) ->
     let mut family = targets;
     let files = snapshot.workspace_files().into_iter().filter_map(|path| snapshot.file(&path));
     for file in files.chain(resolver.visible().iter().cloned()) {
-        for (decl, candidate) in file.index.decls.iter().enumerate() {
+        for target in Target::all_in(&file) {
+            let candidate = target.decl();
             let related = candidate.name == name
                 && candidate.kind == DeclKind::Method
                 && (candidate.trait_name.as_ref() == Some(&trait_name)
                     || candidate.container.as_ref() == Some(&trait_name));
-            let target = Target { file: file.clone(), decl };
             if related && !family.contains(&target) {
                 family.push(target);
             }

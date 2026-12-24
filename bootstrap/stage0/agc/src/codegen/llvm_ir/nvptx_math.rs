@@ -9,13 +9,14 @@
 use inkwell::FloatPredicate;
 use inkwell::IntPredicate;
 use inkwell::attributes::{Attribute, AttributeLoc};
+use inkwell::basic_block::BasicBlock;
 use inkwell::builder::Builder;
 use inkwell::context::Context;
 use inkwell::module::{Linkage, Module};
-use inkwell::types::FunctionType;
+use inkwell::types::{FloatType, FunctionType};
 use inkwell::values::{
     AsValueRef, BasicMetadataValueEnum, BasicValue, BasicValueEnum, FloatValue, FunctionValue,
-    IntValue,
+    IntValue, StructValue,
 };
 use llvm_sys::core::LLVMReplaceAllUsesWith;
 use rustc_hash::FxHashMap as HashMap;
@@ -32,128 +33,92 @@ enum MathSig {
     F64ToI64,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-enum DeviceMathFn {
-    Fmod,
-    Fmodf,
-    Remainder,
-    Remainderf,
-    // Rounding to i64
-    Lrintf,
-    Lroundf,
-    Lrint,
-    Lround,
-    // f32 exponentials, logarithms, power
-    Exp2f,
-    Expf,
-    Expm1f,
-    Logf,
-    Log2f,
-    Log10f,
-    Log1pf,
-    Powf,
-    // f64 exponentials, logarithms, power
-    Exp2,
-    Exp,
-    Expm1,
-    Log,
-    Log2,
-    Log10,
-    Log1p,
-    Pow,
-    // f32 hyperbolic & inverse hyperbolic
-    Tanhf,
-    Sinhf,
-    Coshf,
-    Asinhf,
-    Acoshf,
-    Atanhf,
-    // f64 hyperbolic & inverse hyperbolic
-    Tanh,
-    Sinh,
-    Cosh,
-    Asinh,
-    Acosh,
-    Atanh,
-    // f32 & f64 power / norm
-    Cbrtf,
-    Hypotf,
-    Cbrt,
-    Hypot,
-    // f32 & f64 inverse trigonometry
-    Atanf,
-    Atan2f,
-    Asinf,
-    Acosf,
-    Atan,
-    Atan2,
-    Asin,
-    Acos,
-    // f32 full-range trigonometry (Cody-Waite + exact 192-bit Payne-Hanek)
-    Sinf,
-    Cosf,
-    Tanf,
-    // f64 full-range trigonometry (4-part Cody-Waite + exact 256-bit Payne-Hanek)
-    Sin,
-    Cos,
-    Tan,
-}
+/// Emits one device definition; the result replaces the `libm` symbol of the same row.
+type EmitFn = for<'a, 'nv, 'm> fn(&'a mut Emitter<'nv, 'm>) -> CodegenResult<FunctionValue<'nv>>;
 
-const DEVICE_MATH_TABLE: &[(&str, MathSig, DeviceMathFn)] = &[
-    ("fmod", MathSig::F64Binary, DeviceMathFn::Fmod),
-    ("fmodf", MathSig::F32Binary, DeviceMathFn::Fmodf),
-    ("remainder", MathSig::F64Binary, DeviceMathFn::Remainder),
-    ("remainderf", MathSig::F32Binary, DeviceMathFn::Remainderf),
-    ("lrintf", MathSig::F32ToI64, DeviceMathFn::Lrintf),
-    ("lroundf", MathSig::F32ToI64, DeviceMathFn::Lroundf),
-    ("lrint", MathSig::F64ToI64, DeviceMathFn::Lrint),
-    ("lround", MathSig::F64ToI64, DeviceMathFn::Lround),
-    ("exp2f", MathSig::F32Unary, DeviceMathFn::Exp2f),
-    ("expf", MathSig::F32Unary, DeviceMathFn::Expf),
-    ("expm1f", MathSig::F32Unary, DeviceMathFn::Expm1f),
-    ("logf", MathSig::F32Unary, DeviceMathFn::Logf),
-    ("log2f", MathSig::F32Unary, DeviceMathFn::Log2f),
-    ("log10f", MathSig::F32Unary, DeviceMathFn::Log10f),
-    ("log1pf", MathSig::F32Unary, DeviceMathFn::Log1pf),
-    ("powf", MathSig::F32Binary, DeviceMathFn::Powf),
-    ("exp2", MathSig::F64Unary, DeviceMathFn::Exp2),
-    ("exp", MathSig::F64Unary, DeviceMathFn::Exp),
-    ("expm1", MathSig::F64Unary, DeviceMathFn::Expm1),
-    ("log", MathSig::F64Unary, DeviceMathFn::Log),
-    ("log2", MathSig::F64Unary, DeviceMathFn::Log2),
-    ("log10", MathSig::F64Unary, DeviceMathFn::Log10),
-    ("log1p", MathSig::F64Unary, DeviceMathFn::Log1p),
-    ("pow", MathSig::F64Binary, DeviceMathFn::Pow),
-    ("tanhf", MathSig::F32Unary, DeviceMathFn::Tanhf),
-    ("sinhf", MathSig::F32Unary, DeviceMathFn::Sinhf),
-    ("coshf", MathSig::F32Unary, DeviceMathFn::Coshf),
-    ("asinhf", MathSig::F32Unary, DeviceMathFn::Asinhf),
-    ("acoshf", MathSig::F32Unary, DeviceMathFn::Acoshf),
-    ("atanhf", MathSig::F32Unary, DeviceMathFn::Atanhf),
-    ("tanh", MathSig::F64Unary, DeviceMathFn::Tanh),
-    ("sinh", MathSig::F64Unary, DeviceMathFn::Sinh),
-    ("cosh", MathSig::F64Unary, DeviceMathFn::Cosh),
-    ("asinh", MathSig::F64Unary, DeviceMathFn::Asinh),
-    ("acosh", MathSig::F64Unary, DeviceMathFn::Acosh),
-    ("atanh", MathSig::F64Unary, DeviceMathFn::Atanh),
-    ("cbrtf", MathSig::F32Unary, DeviceMathFn::Cbrtf),
-    ("hypotf", MathSig::F32Binary, DeviceMathFn::Hypotf),
-    ("cbrt", MathSig::F64Unary, DeviceMathFn::Cbrt),
-    ("hypot", MathSig::F64Binary, DeviceMathFn::Hypot),
-    ("atanf", MathSig::F32Unary, DeviceMathFn::Atanf),
-    ("atan2f", MathSig::F32Binary, DeviceMathFn::Atan2f),
-    ("asinf", MathSig::F32Unary, DeviceMathFn::Asinf),
-    ("acosf", MathSig::F32Unary, DeviceMathFn::Acosf),
-    ("atan", MathSig::F64Unary, DeviceMathFn::Atan),
-    ("atan2", MathSig::F64Binary, DeviceMathFn::Atan2),
-    ("asin", MathSig::F64Unary, DeviceMathFn::Asin),
-    ("acos", MathSig::F64Unary, DeviceMathFn::Acos),
-    ("sinf", MathSig::F32Unary, DeviceMathFn::Sinf),
-    ("cosf", MathSig::F32Unary, DeviceMathFn::Cosf),
-    ("tanf", MathSig::F32Unary, DeviceMathFn::Tanf),
-    ("sin", MathSig::F64Unary, DeviceMathFn::Sin),
-    ("cos", MathSig::F64Unary, DeviceMathFn::Cos),
-    ("tan", MathSig::F64Unary, DeviceMathFn::Tan),
+const DEVICE_MATH_TABLE: &[(&str, MathSig, EmitFn)] = &[
+    ("fmod", MathSig::F64Binary, |e| {
+        e.emit_remainder("fmod", MathSig::F64Binary, false)
+    }),
+    ("fmodf", MathSig::F32Binary, |e| {
+        e.emit_remainder("fmodf", MathSig::F32Binary, false)
+    }),
+    ("remainder", MathSig::F64Binary, |e| {
+        e.emit_remainder("remainder", MathSig::F64Binary, true)
+    }),
+    ("remainderf", MathSig::F32Binary, |e| {
+        e.emit_remainder("remainderf", MathSig::F32Binary, true)
+    }),
+    ("lrintf", MathSig::F32ToI64, |e| {
+        e.emit_to_i64(MathSig::F32ToI64, "lrintf", "rint")
+    }),
+    ("lroundf", MathSig::F32ToI64, |e| {
+        e.emit_to_i64(MathSig::F32ToI64, "lroundf", "round")
+    }),
+    ("lrint", MathSig::F64ToI64, |e| {
+        e.emit_to_i64(MathSig::F64ToI64, "lrint", "rint")
+    }),
+    ("lround", MathSig::F64ToI64, |e| {
+        e.emit_to_i64(MathSig::F64ToI64, "lround", "round")
+    }),
+    ("exp2f", MathSig::F32Unary, |e| e.emit_exp2(Width::F32)),
+    ("expf", MathSig::F32Unary, |e| e.emit_exp(Width::F32)),
+    ("expm1f", MathSig::F32Unary, |e| e.emit_expm1(Width::F32)),
+    ("logf", MathSig::F32Unary, |e| {
+        e.emit_log_family(Width::F32, LogBase::E)
+    }),
+    ("log2f", MathSig::F32Unary, |e| {
+        e.emit_log_family(Width::F32, LogBase::Two)
+    }),
+    ("log10f", MathSig::F32Unary, |e| {
+        e.emit_log_family(Width::F32, LogBase::Ten)
+    }),
+    ("log1pf", MathSig::F32Unary, |e| e.emit_log1p(Width::F32)),
+    ("powf", MathSig::F32Binary, |e| e.emit_powf()),
+    ("exp2", MathSig::F64Unary, |e| e.emit_exp2(Width::F64)),
+    ("exp", MathSig::F64Unary, |e| e.emit_exp(Width::F64)),
+    ("expm1", MathSig::F64Unary, |e| e.emit_expm1(Width::F64)),
+    ("log", MathSig::F64Unary, |e| {
+        e.emit_log_family(Width::F64, LogBase::E)
+    }),
+    ("log2", MathSig::F64Unary, |e| {
+        e.emit_log_family(Width::F64, LogBase::Two)
+    }),
+    ("log10", MathSig::F64Unary, |e| {
+        e.emit_log_family(Width::F64, LogBase::Ten)
+    }),
+    ("log1p", MathSig::F64Unary, |e| e.emit_log1p(Width::F64)),
+    ("pow", MathSig::F64Binary, |e| e.emit_pow()),
+    ("tanhf", MathSig::F32Unary, |e| e.emit_tanh(Width::F32)),
+    ("sinhf", MathSig::F32Unary, |e| e.emit_sinh(Width::F32)),
+    ("coshf", MathSig::F32Unary, |e| e.emit_cosh(Width::F32)),
+    ("asinhf", MathSig::F32Unary, |e| e.emit_asinh(Width::F32)),
+    ("acoshf", MathSig::F32Unary, |e| e.emit_acosh(Width::F32)),
+    ("atanhf", MathSig::F32Unary, |e| e.emit_atanh(Width::F32)),
+    ("tanh", MathSig::F64Unary, |e| e.emit_tanh(Width::F64)),
+    ("sinh", MathSig::F64Unary, |e| e.emit_sinh(Width::F64)),
+    ("cosh", MathSig::F64Unary, |e| e.emit_cosh(Width::F64)),
+    ("asinh", MathSig::F64Unary, |e| e.emit_asinh(Width::F64)),
+    ("acosh", MathSig::F64Unary, |e| e.emit_acosh(Width::F64)),
+    ("atanh", MathSig::F64Unary, |e| e.emit_atanh(Width::F64)),
+    ("cbrtf", MathSig::F32Unary, |e| e.emit_cbrtf()),
+    ("hypotf", MathSig::F32Binary, |e| e.emit_hypot(Width::F32)),
+    ("cbrt", MathSig::F64Unary, |e| e.emit_cbrt()),
+    ("hypot", MathSig::F64Binary, |e| e.emit_hypot(Width::F64)),
+    ("atanf", MathSig::F32Unary, |e| e.emit_atan(Width::F32)),
+    ("atan2f", MathSig::F32Binary, |e| e.emit_atan2(Width::F32)),
+    ("asinf", MathSig::F32Unary, |e| e.emit_asin(Width::F32)),
+    ("acosf", MathSig::F32Unary, |e| e.emit_acos(Width::F32)),
+    ("atan", MathSig::F64Unary, |e| e.emit_atan(Width::F64)),
+    ("atan2", MathSig::F64Binary, |e| e.emit_atan2(Width::F64)),
+    ("asin", MathSig::F64Unary, |e| e.emit_asin(Width::F64)),
+    ("acos", MathSig::F64Unary, |e| e.emit_acos(Width::F64)),
+    ("sinf", MathSig::F32Unary, |e| e.emit_sincosf(false)),
+    ("cosf", MathSig::F32Unary, |e| e.emit_sincosf(true)),
+    ("tanf", MathSig::F32Unary, |e| e.emit_tanf()),
+    ("sin", MathSig::F64Unary, |e| e.emit_sincos(false)),
+    ("cos", MathSig::F64Unary, |e| e.emit_sincos(true)),
+    ("tan", MathSig::F64Unary, |e| e.emit_tan()),
 ];
 
 /// Replaces every surviving external `libm` declaration in `nv_mod` that has a
@@ -163,7 +128,7 @@ pub(super) fn rewrite_device_math_calls<'nv>(
     nv_mod: &Module<'nv>,
 ) -> CodegenResult<()> {
     let mut emitter = Emitter::new(ctx, nv_mod);
-    for &(sym, sig, kind) in DEVICE_MATH_TABLE {
+    for &(sym, sig, _) in DEVICE_MATH_TABLE {
         let Some(old_fn) = nv_mod.get_function(sym) else {
             continue;
         };
@@ -175,7 +140,7 @@ pub(super) fn rewrite_device_math_calls<'nv>(
         if old_ty.is_var_arg() || old_ty != expected_ty {
             continue;
         }
-        let impl_fn = emitter.get_or_emit(kind)?;
+        let impl_fn = emitter.get_or_emit(sym)?;
         unsafe {
             LLVMReplaceAllUsesWith(old_fn.as_value_ref(), impl_fn.as_value_ref());
             old_fn.delete();
@@ -198,14 +163,66 @@ fn sig_fn_type<'nv>(ctx: &'nv Context, sig: MathSig) -> FunctionType<'nv> {
     }
 }
 
+/// The same constant as f32 bits and as f64 bits.
+type Bits = (u32, u64);
+
+const PI: Bits = (0x40490fdb, 0x400921fb54442d18);
+/// `PI` rounded minus the exact value, subtracted back for the last bits.
+const PI_LO_NEG: Bits = (0xb3bbbd2e, 0x3ca1a62633145c07);
+const FRAC_PI_2: Bits = (0x3fc90fdb, 0x3ff921fb54442d18);
+const FRAC_PI_2_LO: Bits = (0xb33bbd2e, 0x3c91a62633145c07);
+const FRAC_PI_4: Bits = (0x3f490fdb, 0x3fe921fb54442d18);
+const LN_2: Bits = (0x3f317218, 0x3fe62e42fefa39ef);
+/// The smallest value whose `e^x` overflows.
+const EXP_OVERFLOW: Bits = (0x42b17218, 0x40862e42fefa39f0);
+const MIN_NORMAL: Bits = (0x00800000, 0x0010000000000000);
+
+#[derive(Clone, Copy)]
+enum Width {
+    F32,
+    F64,
+}
+
+impl Width {
+    fn pick<T>(self, single: T, double: T) -> T {
+        match self {
+            Width::F32 => single,
+            Width::F64 => double,
+        }
+    }
+
+    /// The `libm` spelling of `base`: `tanh` is `tanhf` in single precision.
+    fn name(self, base: &str) -> String {
+        format!("__agk_math_{base}{}", self.pick("f", ""))
+    }
+
+    fn unary<'nv>(self, ctx: &'nv Context) -> FunctionType<'nv> {
+        sig_fn_type(ctx, self.pick(MathSig::F32Unary, MathSig::F64Unary))
+    }
+
+    fn binary<'nv>(self, ctx: &'nv Context) -> FunctionType<'nv> {
+        sig_fn_type(ctx, self.pick(MathSig::F32Binary, MathSig::F64Binary))
+    }
+}
+
+fn param(f: FunctionValue<'_>, index: u32) -> FloatValue<'_> {
+    f.get_nth_param(index).unwrap().into_float_value()
+}
+
+/// The single-precision layout puts the range check after the blocks it guards;
+/// block order shows up in the emitted PTX.
+fn last_in_single(w: Width, block: BasicBlock<'_>, last: BasicBlock<'_>) {
+    if let Width::F32 = w {
+        // Both blocks belong to the function being built, so the move succeeds.
+        let _ = block.move_after(last);
+    }
+}
+
 struct Emitter<'nv, 'm> {
     ctx: &'nv Context,
     module: &'m Module<'nv>,
-    cache: HashMap<DeviceMathFn, FunctionValue<'nv>>,
-    trig_reduce_f32: Option<FunctionValue<'nv>>,
-    trig_reduce_f64: Option<FunctionValue<'nv>>,
-    asin_small_f32: Option<FunctionValue<'nv>>,
-    asin_small_f64: Option<FunctionValue<'nv>>,
+    /// Definitions emitted so far, keyed by `libm` symbol or internal helper name.
+    cache: HashMap<&'static str, FunctionValue<'nv>>,
 }
 
 impl<'nv, 'm> Emitter<'nv, 'm> {
@@ -214,10 +231,6 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
             ctx,
             module,
             cache: HashMap::default(),
-            trig_reduce_f32: None,
-            trig_reduce_f64: None,
-            asin_small_f32: None,
-            asin_small_f64: None,
         }
     }
 
@@ -272,72 +285,40 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         }
     }
 
-    fn get_or_emit(&mut self, kind: DeviceMathFn) -> CodegenResult<FunctionValue<'nv>> {
-        if let Some(&f) = self.cache.get(&kind) {
+    fn get_or_emit(&mut self, sym: &'static str) -> CodegenResult<FunctionValue<'nv>> {
+        let &(_, _, emit) = DEVICE_MATH_TABLE
+            .iter()
+            .find(|row| row.0 == sym)
+            .ok_or_else(|| CodegenError::new(format!("no device math definition for {sym}")))?;
+        self.cached(sym, emit)
+    }
+
+    fn cached(
+        &mut self,
+        key: &'static str,
+        emit: impl FnOnce(&mut Self) -> CodegenResult<FunctionValue<'nv>>,
+    ) -> CodegenResult<FunctionValue<'nv>> {
+        if let Some(&f) = self.cache.get(key) {
             return Ok(f);
         }
-        let f = match kind {
-            DeviceMathFn::Fmod => self.emit_remainder("fmod", MathSig::F64Binary, false)?,
-            DeviceMathFn::Fmodf => self.emit_remainder("fmodf", MathSig::F32Binary, false)?,
-            DeviceMathFn::Remainder => {
-                self.emit_remainder("remainder", MathSig::F64Binary, true)?
-            }
-            DeviceMathFn::Remainderf => {
-                self.emit_remainder("remainderf", MathSig::F32Binary, true)?
-            }
-            DeviceMathFn::Lrintf => self.emit_to_i64_f32("lrintf", "llvm.rint.f32")?,
-            DeviceMathFn::Lroundf => self.emit_to_i64_f32("lroundf", "llvm.round.f32")?,
-            DeviceMathFn::Lrint => self.emit_to_i64_f64("lrint", "llvm.rint.f64")?,
-            DeviceMathFn::Lround => self.emit_to_i64_f64("lround", "llvm.round.f64")?,
-            DeviceMathFn::Exp2f => self.emit_exp2f()?,
-            DeviceMathFn::Expf => self.emit_expf()?,
-            DeviceMathFn::Expm1f => self.emit_expm1f()?,
-            DeviceMathFn::Logf => self.emit_log_family_f32(LogBase::E)?,
-            DeviceMathFn::Log2f => self.emit_log_family_f32(LogBase::Two)?,
-            DeviceMathFn::Log10f => self.emit_log_family_f32(LogBase::Ten)?,
-            DeviceMathFn::Log1pf => self.emit_log1pf()?,
-            DeviceMathFn::Powf => self.emit_powf()?,
-            DeviceMathFn::Exp2 => self.emit_exp2()?,
-            DeviceMathFn::Exp => self.emit_exp()?,
-            DeviceMathFn::Expm1 => self.emit_expm1()?,
-            DeviceMathFn::Log => self.emit_log_family_f64(LogBase::E)?,
-            DeviceMathFn::Log2 => self.emit_log_family_f64(LogBase::Two)?,
-            DeviceMathFn::Log10 => self.emit_log_family_f64(LogBase::Ten)?,
-            DeviceMathFn::Log1p => self.emit_log1p()?,
-            DeviceMathFn::Pow => self.emit_pow()?,
-            DeviceMathFn::Tanhf => self.emit_tanhf()?,
-            DeviceMathFn::Sinhf => self.emit_sinhf()?,
-            DeviceMathFn::Coshf => self.emit_coshf()?,
-            DeviceMathFn::Asinhf => self.emit_asinhf()?,
-            DeviceMathFn::Acoshf => self.emit_acoshf()?,
-            DeviceMathFn::Atanhf => self.emit_atanhf()?,
-            DeviceMathFn::Tanh => self.emit_tanh()?,
-            DeviceMathFn::Sinh => self.emit_sinh()?,
-            DeviceMathFn::Cosh => self.emit_cosh()?,
-            DeviceMathFn::Asinh => self.emit_asinh()?,
-            DeviceMathFn::Acosh => self.emit_acosh()?,
-            DeviceMathFn::Atanh => self.emit_atanh()?,
-            DeviceMathFn::Cbrtf => self.emit_cbrtf()?,
-            DeviceMathFn::Hypotf => self.emit_hypotf()?,
-            DeviceMathFn::Cbrt => self.emit_cbrt()?,
-            DeviceMathFn::Hypot => self.emit_hypot()?,
-            DeviceMathFn::Atanf => self.emit_atanf()?,
-            DeviceMathFn::Atan2f => self.emit_atan2f()?,
-            DeviceMathFn::Asinf => self.emit_asinf()?,
-            DeviceMathFn::Acosf => self.emit_acosf()?,
-            DeviceMathFn::Atan => self.emit_atan()?,
-            DeviceMathFn::Atan2 => self.emit_atan2()?,
-            DeviceMathFn::Asin => self.emit_asin()?,
-            DeviceMathFn::Acos => self.emit_acos()?,
-            DeviceMathFn::Sinf => self.emit_sincosf(false)?,
-            DeviceMathFn::Cosf => self.emit_sincosf(true)?,
-            DeviceMathFn::Tanf => self.emit_tanf()?,
-            DeviceMathFn::Sin => self.emit_sincos(false)?,
-            DeviceMathFn::Cos => self.emit_sincos(true)?,
-            DeviceMathFn::Tan => self.emit_tan()?,
-        };
-        self.cache.insert(kind, f);
+        let f = emit(self)?;
+        self.cache.insert(key, f);
         Ok(f)
+    }
+
+    /// Adds an internal function with an `entry` block followed by `blocks`,
+    /// and a builder positioned at `entry`.
+    fn begin<const N: usize>(
+        &self,
+        name: &str,
+        ty: FunctionType<'nv>,
+        blocks: [&str; N],
+    ) -> (FunctionValue<'nv>, Ir<'nv, 'm>, [BasicBlock<'nv>; N]) {
+        let f = self.add_internal_fn(name, ty);
+        let ir = self.ir();
+        ir.pos(self.ctx.append_basic_block(f, "entry"));
+        let blocks = blocks.map(|name| self.ctx.append_basic_block(f, name));
+        (f, ir, blocks)
     }
 
     // Binary long division avoids forming x/y, which may overflow or lose
@@ -358,14 +339,14 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let divide = self.ctx.append_basic_block(f, "divide");
         let finish = self.ctx.append_basic_block(f, "finish");
         ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let y = f.get_nth_param(1).unwrap().into_float_value();
+        let x = param(f, 0);
+        let y = param(f, 1);
         let ty = x.get_type();
         let one = ty.const_float(1.0);
         let (ax, ay, sign) = if sig == MathSig::F32Binary {
-            (ir.fabs_f32(x)?, ir.fabs_f32(y)?, ir.copysign_f32(one, x)?)
+            (ir.fabs(x)?, ir.fabs(y)?, ir.copysign(one, x)?)
         } else {
-            (ir.fabs_f64(x)?, ir.fabs_f64(y)?, ir.copysign_f64(one, x)?)
+            (ir.fabs(x)?, ir.fabs(y)?, ir.copysign(one, x)?)
         };
         let finite = ir.fcmp(OLT, ax, ty.const_float(f64::INFINITY))?;
         let nonzero = ir.fcmp(OGT, ay, ty.const_zero())?;
@@ -411,31 +392,16 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // Rounding to i64
     // -------------------------------------------------------------------------
 
-    fn emit_to_i64_f32(&self, tag: &str, intr: &str) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn(
-            &format!("__agk_math_{tag}"),
-            sig_fn_type(self.ctx, MathSig::F32ToI64),
-        );
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let rounded = ir.call_f32_1(intr, x)?;
-        let out = ir.fptosi_i64(rounded)?;
-        ir.ret(out)?;
-        Ok(f)
-    }
-
-    fn emit_to_i64_f64(&self, tag: &str, intr: &str) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn(
-            &format!("__agk_math_{tag}"),
-            sig_fn_type(self.ctx, MathSig::F64ToI64),
-        );
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let rounded = ir.call_f64_1(intr, x)?;
-        let out = ir.fptosi_i64(rounded)?;
-        ir.ret(out)?;
+    fn emit_to_i64(
+        &self,
+        sig: MathSig,
+        tag: &str,
+        intr: &str,
+    ) -> CodegenResult<FunctionValue<'nv>> {
+        let ty = sig_fn_type(self.ctx, sig);
+        let (f, ir, []) = self.begin(&format!("__agk_math_{tag}"), ty, []);
+        let rounded = ir.intrinsic(intr, &[param(f, 0)])?;
+        ir.ret(ir.fptosi_i64(rounded)?)?;
         Ok(f)
     }
 
@@ -443,254 +409,58 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // f32 exponentials: exp2f, expf, expm1f
     // -------------------------------------------------------------------------
 
-    fn emit_exp2f(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_exp2f", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let in_hi = ir.fcmp(FloatPredicate::OLT, x, ir.f32(128.0))?;
-        let in_lo = ir.fcmp(FloatPredicate::OGT, x, ir.f32(-150.0))?;
-        let in_range = ir.and(in_hi, in_lo)?;
-        ir.br_cond(in_range, bb_norm, bb_spec)?;
-
-        ir.pos(bb_spec);
-        let is_nan = ir.is_nan(x)?;
-        let nan_val = ir.fadd(x, x)?;
-        let is_ov = ir.fcmp(FloatPredicate::OGE, x, ir.f32(128.0))?;
-        let ov_or_zero = ir.sel_f(is_ov, ir.f32_bits(0x7f800000), ir.f32(0.0))?;
-        let spec_res = ir.sel_f(is_nan, nan_val, ov_or_zero)?;
-        ir.ret(spec_res)?;
-
-        ir.pos(bb_norm);
-        let k = ir.rint_f32(x)?;
-        let r = ir.fsub(x, k)?;
-        let ki = ir.fptosi_i32(k)?;
-        let p = emit_exp2_poly_f32(&ir, r)?;
-        let res = ir.ldexp_f32(p, ki)?;
-        ir.ret(res)?;
-        Ok(f)
-    }
-
-    fn emit_expf(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_expf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        // 0x42b17218 = 88.72283935546875 (smallest f32 where e^x > FLT_MAX).
-        let hi_lim = ir.f32_bits(0x42b17218);
-        let lo_lim = ir.f32(-104.0);
-        let in_hi = ir.fcmp(FloatPredicate::OLT, x, hi_lim)?;
-        let in_lo = ir.fcmp(FloatPredicate::OGT, x, lo_lim)?;
-        let in_range = ir.and(in_hi, in_lo)?;
-        ir.br_cond(in_range, bb_norm, bb_spec)?;
-
-        ir.pos(bb_spec);
-        let is_nan = ir.is_nan(x)?;
-        let nan_val = ir.fadd(x, x)?;
-        let is_ov = ir.fcmp(FloatPredicate::OGE, x, hi_lim)?;
-        let ov_or_zero = ir.sel_f(is_ov, ir.f32_bits(0x7f800000), ir.f32(0.0))?;
-        let spec_res = ir.sel_f(is_nan, nan_val, ov_or_zero)?;
-        ir.ret(spec_res)?;
-
-        ir.pos(bb_norm);
-        let k = ir.rint_f32(ir.fmul(x, ir.f32_bits(0x3fb8aa3b))?)?;
-        let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f32(nk, ir.f32_bits(0x3f317218), x)?;
-        let r = ir.fma_f32(nk, ir.f32_bits(0xb102e308), r1)?;
-        let ki = ir.fptosi_i32(k)?;
-        let q = emit_expm1_poly_f32(&ir, r)?;
-        let p = ir.fadd(ir.f32(1.0), q)?;
-        let res = ir.ldexp_f32(p, ki)?;
-        ir.ret(res)?;
-        Ok(f)
-    }
-
-    fn emit_expm1f(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn(
-            "__agk_math_expm1f",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_gen = self.ctx.append_basic_block(f, "gen");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let hi_lim = ir.f32_bits(0x42b17218);
-        let lo_lim = ir.f32(-18.0);
-        let in_hi = ir.fcmp(FloatPredicate::OLT, x, hi_lim)?;
-        let in_lo = ir.fcmp(FloatPredicate::OGT, x, lo_lim)?;
-        let in_range = ir.and(in_hi, in_lo)?;
-        let bb_check_small = self.ctx.append_basic_block(f, "check_small");
-        ir.br_cond(in_range, bb_check_small, bb_spec)?;
-
-        ir.pos(bb_spec);
-        let is_nan = ir.is_nan(x)?;
-        let nan_val = ir.fadd(x, x)?;
-        let is_ov = ir.fcmp(FloatPredicate::OGE, x, hi_lim)?;
-        let ov_or_m1 = ir.sel_f(is_ov, ir.f32_bits(0x7f800000), ir.f32(-1.0))?;
-        ir.ret(ir.sel_f(is_nan, nan_val, ov_or_m1)?)?;
-
-        ir.pos(bb_check_small);
-        let ax = ir.fabs_f32(x)?;
-        let is_small = ir.fcmp(FloatPredicate::OLE, ax, ir.f32(0.34657359))?;
-        ir.br_cond(is_small, bb_small, bb_gen)?;
-
-        ir.pos(bb_small);
-        // Preserves -0.0 and avoids cancellation near 0.
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f32(0.0))?;
-        let q = emit_expm1_poly_f32(&ir, x)?;
-        ir.ret(ir.sel_f(is_zero, x, q)?)?;
-
-        ir.pos(bb_gen);
-        let k = ir.rint_f32(ir.fmul(x, ir.f32_bits(0x3fb8aa3b))?)?;
-        let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f32(nk, ir.f32_bits(0x3f317218), x)?;
-        let r = ir.fma_f32(nk, ir.f32_bits(0xb102e308), r1)?;
-        let ki = ir.fptosi_i32(k)?;
-        let q = emit_expm1_poly_f32(&ir, r)?;
-        // For ki >= 25, 2^k - 1 rounds to 2^k in f32; for -25 <= ki <= 24,
-        // t = 2^ki and (t - 1.0) are exact, so fma(q, t, t - 1.0) is <= 1 ULP.
-        let is_big = ir.icmp(IntPredicate::SGE, ki, ir.i32(25))?;
-        let big_res = ir.ldexp_f32(ir.fadd(ir.f32(1.0), q)?, ki)?;
-        let t = ir.ldexp_f32(ir.f32(1.0), ki)?;
-        let t_m1 = ir.fsub(t, ir.f32(1.0))?;
-        let mid_res = ir.fma_f32(q, t, t_m1)?;
-        ir.ret(ir.sel_f(is_big, big_res, mid_res)?)?;
-        Ok(f)
-    }
-
     // -------------------------------------------------------------------------
     // f32 logarithms: logf, log2f, log10f, log1pf
     // -------------------------------------------------------------------------
 
-    fn emit_log_family_f32(&self, base: LogBase) -> CodegenResult<FunctionValue<'nv>> {
-        let name = match base {
-            LogBase::E => "__agk_math_logf",
-            LogBase::Two => "__agk_math_log2f",
-            LogBase::Ten => "__agk_math_log10f",
-        };
-        let f = self.add_internal_fn(name, sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let gt_zero = ir.fcmp(FloatPredicate::OGT, x, ir.f32(0.0))?;
-        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.f32_bits(0x7f800000))?;
-        let finite_pos = ir.and(gt_zero, lt_inf)?;
-        ir.br_cond(finite_pos, bb_norm, bb_spec)?;
+    fn emit_log_family(&self, w: Width, base: LogBase) -> CodegenResult<FunctionValue<'nv>> {
+        let name = w.name(match base {
+            LogBase::E => "log",
+            LogBase::Two => "log2",
+            LogBase::Ten => "log10",
+        });
+        let (f, ir, [bb_spec, bb_norm]) = self.begin(&name, w.unary(self.ctx), ["spec", "norm"]);
+        let x = param(f, 0);
+        let gt_zero = ir.fcmp(FloatPredicate::OGT, x, ir.lit(w, 0.0))?;
+        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.inf(w))?;
+        ir.br_cond(ir.and(gt_zero, lt_inf)?, bb_norm, bb_spec)?;
 
         ir.pos(bb_spec);
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f32(0.0))?;
-        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.f32_bits(0x7f800000))?;
+        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.lit(w, 0.0))?;
+        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.inf(w))?;
         let is_nan = ir.is_nan(x)?;
-        let qnan = ir.f32_bits(0x7fc00000);
-        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, qnan)?;
+        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.qnan(w))?;
         let r1 = ir.sel_f(is_pinf, x, r0)?;
-        let r2 = ir.sel_f(is_zero, ir.f32_bits(0xff800000), r1)?;
-        ir.ret(r2)?;
+        ir.ret(ir.sel_f(is_zero, ir.neg_inf(w), r1)?)?;
 
         ir.pos(bb_norm);
-        let (e_f, mh, ml) = emit_log_decomp_f32(&ir, x)?;
+        let (e_f, mh, ml) = emit_log_decomp(&ir, w, x)?;
+        // The `hi` constants have their low bits zeroed, so `e_f * hi` is exact.
         let res = match base {
             LogBase::E => {
-                // LN2 = 0x3f317200 + 0x35bfbe8e (bottom 8 bits of HI zeroed -> e_f * HI exact).
-                let lo = ir.fma_f32(e_f, ir.f32_bits(0x35bfbe8e), ir.fadd(mh, ml)?)?;
-                ir.fma_f32(e_f, ir.f32_bits(0x3f317200), lo)?
+                let ln2_hi = ir.bits(w, (0x3f317200, 0x3fe62e42fefa3800));
+                let ln2_lo = ir.bits(w, (0x35bfbe8e, 0x3d2ef35793c76730));
+                let lo = ir.fma(e_f, ln2_lo, ir.fadd(mh, ml)?)?;
+                ir.fma(e_f, ln2_hi, lo)?
             }
             LogBase::Two => {
-                let (lhi, llo) = emit_log2_combine_f32(&ir, e_f, mh, ml)?;
+                let (lhi, llo) = emit_log2_combine(&ir, w, e_f, mh, ml)?;
                 ir.fadd(lhi, llo)?
             }
             LogBase::Ten => {
                 // LOG10(m) = (mh + ml) * (LOG10E_HI + LOG10E_LO)
-                let qhi = ir.fmul(mh, ir.f32_bits(0x3ede5bd9))?;
-                let qerr = ir.fma_f32(mh, ir.f32_bits(0x3ede5bd9), ir.fneg(qhi)?)?;
-                let qlo = ir.fadd(
-                    qerr,
-                    ir.fma_f32(
-                        mh,
-                        ir.f32_bits(0xb22d91af),
-                        ir.fmul(ml, ir.f32_bits(0x3ede5bd9))?,
-                    )?,
-                )?;
-                // LOG10(2) = 0x3e9a2000 + 0x369a84fc (bottom 8 bits of HI zeroed).
-                let e_hi = ir.fmul(e_f, ir.f32_bits(0x3e9a2000))?;
-                let e_lo = ir.fmul(e_f, ir.f32_bits(0x369a84fc))?;
-                let (shi, slo) = two_sum_f32(&ir, e_hi, qhi)?;
+                let log10e_hi = ir.bits(w, (0x3ede5bd9, 0x3fdbcb7b1526e50e));
+                let log10e_lo = ir.bits(w, (0xb22d91af, 0x3c695355baaafad3));
+                let qhi = ir.fmul(mh, log10e_hi)?;
+                let qerr = ir.fma(mh, log10e_hi, ir.fneg(qhi)?)?;
+                let qlo = ir.fadd(qerr, ir.fma(mh, log10e_lo, ir.fmul(ml, log10e_hi)?)?)?;
+                let e_hi = ir.fmul(e_f, ir.bits(w, (0x3e9a2000, 0x3fd34413509f7800)))?;
+                let e_lo = ir.fmul(e_f, ir.bits(w, (0x369a84fc, 0x3d1fef311f12b358)))?;
+                let (shi, slo) = two_sum(&ir, e_hi, qhi)?;
                 ir.fadd(shi, ir.fadd(slo, ir.fadd(e_lo, qlo)?)?)?
             }
         };
         ir.ret(res)?;
-        Ok(f)
-    }
-
-    fn emit_log1pf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let logf_fn = self.get_or_emit(DeviceMathFn::Logf)?;
-        let f = self.add_internal_fn(
-            "__agk_math_log1pf",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_gen = self.ctx.append_basic_block(f, "gen");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let gt_m1 = ir.fcmp(FloatPredicate::OGT, x, ir.f32(-1.0))?;
-        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.f32_bits(0x7f800000))?;
-        let ok = ir.and(gt_m1, lt_inf)?;
-        let bb_chk = self.ctx.append_basic_block(f, "chk");
-        ir.br_cond(ok, bb_chk, bb_spec)?;
-
-        ir.pos(bb_spec);
-        let is_m1 = ir.fcmp(FloatPredicate::OEQ, x, ir.f32(-1.0))?;
-        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.f32_bits(0x7f800000))?;
-        let is_nan = ir.is_nan(x)?;
-        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.f32_bits(0x7fc00000))?;
-        let r1 = ir.sel_f(is_pinf, x, r0)?;
-        let r2 = ir.sel_f(is_m1, ir.f32_bits(0xff800000), r1)?;
-        ir.ret(r2)?;
-
-        ir.pos(bb_chk);
-        let ge_lo = ir.fcmp(FloatPredicate::OGE, x, ir.f32(-0.29289323))?;
-        let le_hi = ir.fcmp(FloatPredicate::OLE, x, ir.f32(0.41421342))?;
-        ir.br_cond(ir.and(ge_lo, le_hi)?, bb_small, bb_gen)?;
-
-        ir.pos(bb_small);
-        // Preserves -0.0 when x == -0.0.
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f32(0.0))?;
-        let (mh, ml) = emit_ln1p_hilo(&ir, x)?;
-        let sum = ir.fadd(mh, ml)?;
-        ir.ret(ir.sel_f(is_zero, x, sum)?)?;
-
-        ir.pos(bb_gen);
-        let u = ir.fadd(ir.f32(1.0), x)?;
-        let lu = ir.call_fn_f(logf_fn, &[u.into()])?;
-        // Compensate rounding lost in `u = 1.0 + x` via TwoSum.
-        let is_big = ir.fcmp(FloatPredicate::OGE, x, ir.f32(16777216.0))?;
-        let ge_one = ir.fcmp(FloatPredicate::OGE, x, ir.f32(1.0))?;
-        let c_hi = ir.fadd(ir.fsub(x, u)?, ir.f32(1.0))?;
-        let c_lo = ir.fadd(ir.fsub(ir.f32(1.0), u)?, x)?;
-        let c = ir.sel_f(ge_one, c_hi, c_lo)?;
-        let corr = ir.fdiv(c, u)?;
-        let adj = ir.fadd(lu, corr)?;
-        ir.ret(ir.sel_f(is_big, lu, adj)?)?;
         Ok(f)
     }
 
@@ -699,17 +469,13 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // -------------------------------------------------------------------------
 
     fn emit_powf(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_powf", sig_fn_type(self.ctx, MathSig::F32Binary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_not_trivial = self.ctx.append_basic_block(f, "not_trivial");
-        let bb_non_nan = self.ctx.append_basic_block(f, "non_nan");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_core = self.ctx.append_basic_block(f, "core");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let y = f.get_nth_param(1).unwrap().into_float_value();
+        let (f, ir, [bb_not_trivial, bb_non_nan, bb_spec, bb_core]) = self.begin(
+            "__agk_math_powf",
+            sig_fn_type(self.ctx, MathSig::F32Binary),
+            ["not_trivial", "non_nan", "spec", "core"],
+        );
+        let x = param(f, 0);
+        let y = param(f, 1);
         let one = ir.f32(1.0);
         let zero = ir.f32(0.0);
         let inf = ir.f32_bits(0x7f800000);
@@ -731,8 +497,8 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fadd(x, y)?)?;
 
         ir.pos(bb_non_nan);
-        let ax = ir.fabs_f32(x)?;
-        let ay = ir.fabs_f32(y)?;
+        let ax = ir.fabs(x)?;
+        let ay = ir.fabs(y)?;
         let x_is_zero = ir.fcmp(FloatPredicate::OEQ, ax, zero)?;
         let x_is_inf = ir.fcmp(FloatPredicate::OEQ, ax, inf)?;
         let y_is_inf = ir.fcmp(FloatPredicate::OEQ, ay, inf)?;
@@ -743,15 +509,15 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.pos(bb_spec);
         let y_lt_zero = ir.fcmp(FloatPredicate::OLT, y, zero)?;
         let y_finite = ir.fcmp(FloatPredicate::OLT, ay, inf)?;
-        let y_trunc = ir.trunc_f32(y)?;
+        let y_trunc = ir.trunc(y)?;
         let y_is_int = ir.and(y_finite, ir.fcmp(FloatPredicate::OEQ, y_trunc, y)?)?;
         let y_half = ir.fmul(y, ir.f32(0.5))?;
-        let y_half_t2 = ir.fmul(ir.trunc_f32(y_half)?, ir.f32(2.0))?;
+        let y_half_t2 = ir.fmul(ir.trunc(y_half)?, ir.f32(2.0))?;
         let y_is_odd = ir.and(y_is_int, ir.fcmp(FloatPredicate::ONE, y_half_t2, y)?)?;
 
         // x == +-0
-        let z_neg_y = ir.sel_f(y_is_odd, ir.copysign_f32(inf, x)?, inf)?;
-        let z_pos_y = ir.sel_f(y_is_odd, ir.copysign_f32(zero, x)?, zero)?;
+        let z_neg_y = ir.sel_f(y_is_odd, ir.copysign(inf, x)?, inf)?;
+        let z_pos_y = ir.sel_f(y_is_odd, ir.copysign(zero, x)?, zero)?;
         let res_x_zero = ir.sel_f(y_lt_zero, z_neg_y, z_pos_y)?;
 
         // y == +-Inf
@@ -779,7 +545,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         // Core finite non-zero x, finite non-zero y.
         ir.pos(bb_core);
         let x_neg = ir.fcmp(FloatPredicate::OLT, x, zero)?;
-        let y_trunc_c = ir.trunc_f32(y)?;
+        let y_trunc_c = ir.trunc(y)?;
         let y_int_c = ir.fcmp(FloatPredicate::OEQ, y_trunc_c, y)?;
         let bad_neg = ir.and(x_neg, ir.not(y_int_c)?)?;
         let bb_bad = self.ctx.append_basic_block(f, "bad_neg");
@@ -793,15 +559,15 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let y_half_c = ir.fmul(y, ir.f32(0.5))?;
         let y_odd_c = ir.fcmp(
             FloatPredicate::ONE,
-            ir.fmul(ir.trunc_f32(y_half_c)?, ir.f32(2.0))?,
+            ir.fmul(ir.trunc(y_half_c)?, ir.f32(2.0))?,
             y,
         )?;
         let neg_result = ir.and(x_neg, y_odd_c)?;
 
         // Double-float log2(|x|) = (lhi, llo) accurate to ~44 bits.
-        let (e_f, mh, ml) = emit_log_decomp_f32(&ir, ax)?;
-        let (lhi0, llo0) = emit_log2_combine_f32(&ir, e_f, mh, ml)?;
-        let (lhi, llo) = fast_two_sum_f32(&ir, lhi0, llo0)?;
+        let (e_f, mh, ml) = emit_log_decomp(&ir, Width::F32, ax)?;
+        let (lhi0, llo0) = emit_log2_combine(&ir, Width::F32, e_f, mh, ml)?;
+        let (lhi, llo) = fast_two_sum(&ir, lhi0, llo0)?;
 
         // Double-float product p = y * (lhi + llo).
         let p_hi = ir.fmul(y, lhi)?;
@@ -817,12 +583,12 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(signed_ov)?;
 
         ir.pos(bb_exp);
-        let p_lo = ir.fma_f32(y, llo, ir.fma_f32(y, lhi, ir.fneg(p_hi)?)?)?;
-        let k = ir.rint_f32(p_hi)?;
+        let p_lo = ir.fma(y, llo, ir.fma(y, lhi, ir.fneg(p_hi)?)?)?;
+        let k = ir.rint(p_hi)?;
         let r = ir.fadd(ir.fsub(p_hi, k)?, p_lo)?;
         let ki = ir.fptosi_i32(k)?;
-        let poly = emit_exp2_poly_f32(&ir, r)?;
-        let mag = ir.ldexp_f32(poly, ki)?;
+        let poly = emit_exp2_poly(&ir, Width::F32, r)?;
+        let mag = ir.ldexp(poly, ki)?;
         let signed = ir.sel_f(neg_result, ir.fneg(mag)?, mag)?;
         ir.ret(signed)?;
         Ok(f)
@@ -832,116 +598,126 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // f64 exponentials: exp2, exp, expm1
     // -------------------------------------------------------------------------
 
-    fn emit_exp2(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_exp2", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let in_hi = ir.fcmp(FloatPredicate::OLT, x, ir.f64(1024.0))?;
-        let in_lo = ir.fcmp(FloatPredicate::OGT, x, ir.f64(-1075.0))?;
+    fn emit_exp2(&self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let (f, ir, [bb_norm, bb_spec]) =
+            self.begin(&w.name("exp2"), w.unary(self.ctx), ["norm", "spec"]);
+        let x = param(f, 0);
+        let overflow = ir.lit(w, w.pick(128.0, 1024.0));
+        let in_hi = ir.fcmp(FloatPredicate::OLT, x, overflow)?;
+        let in_lo = ir.fcmp(FloatPredicate::OGT, x, ir.lit(w, w.pick(-150.0, -1075.0)))?;
         ir.br_cond(ir.and(in_hi, in_lo)?, bb_norm, bb_spec)?;
 
         ir.pos(bb_spec);
         let is_nan = ir.is_nan(x)?;
-        let is_ov = ir.fcmp(FloatPredicate::OGE, x, ir.f64(1024.0))?;
-        let ov_or_zero = ir.sel_f(is_ov, ir.f64_bits(0x7ff0000000000000), ir.f64(0.0))?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ov_or_zero)?)?;
+        // Single precision adds before the range check, double after: PTX shows it.
+        let early = match w {
+            Width::F32 => Some(ir.fadd(x, x)?),
+            Width::F64 => None,
+        };
+        let is_ov = ir.fcmp(FloatPredicate::OGE, x, overflow)?;
+        let ov_or_zero = ir.sel_f(is_ov, ir.inf(w), ir.lit(w, 0.0))?;
+        let nan_val = match early {
+            Some(sum) => sum,
+            None => ir.fadd(x, x)?,
+        };
+        ir.ret(ir.sel_f(is_nan, nan_val, ov_or_zero)?)?;
 
         ir.pos(bb_norm);
-        let k = ir.rint_f64(x)?;
+        let k = ir.rint(x)?;
         let r = ir.fsub(x, k)?;
         let ki = ir.fptosi_i32(k)?;
-        let p = emit_exp2_poly_f64(&ir, r)?;
-        ir.ret(ir.ldexp_f64(p, ki)?)?;
+        let p = emit_exp2_poly(&ir, w, r)?;
+        ir.ret(ir.ldexp(p, ki)?)?;
         Ok(f)
     }
 
-    fn emit_exp(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_exp", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        // 0x40862e42fefa39f0 is the smallest f64 where e^x overflows DBL_MAX.
-        let hi_lim = ir.f64_bits(0x40862e42fefa39f0);
-        let lo_lim = ir.f64(-746.0);
+    fn emit_exp(&self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let (f, ir, [bb_norm, bb_spec]) =
+            self.begin(&w.name("exp"), w.unary(self.ctx), ["norm", "spec"]);
+        let x = param(f, 0);
+        let hi_lim = ir.bits(w, EXP_OVERFLOW);
+        let lo_lim = ir.lit(w, w.pick(-104.0, -746.0));
         let in_hi = ir.fcmp(FloatPredicate::OLT, x, hi_lim)?;
         let in_lo = ir.fcmp(FloatPredicate::OGT, x, lo_lim)?;
         ir.br_cond(ir.and(in_hi, in_lo)?, bb_norm, bb_spec)?;
 
         ir.pos(bb_spec);
         let is_nan = ir.is_nan(x)?;
+        // Single precision adds before the range check, double after: PTX shows it.
+        let early = match w {
+            Width::F32 => Some(ir.fadd(x, x)?),
+            Width::F64 => None,
+        };
         let is_ov = ir.fcmp(FloatPredicate::OGE, x, hi_lim)?;
-        let ov_or_zero = ir.sel_f(is_ov, ir.f64_bits(0x7ff0000000000000), ir.f64(0.0))?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ov_or_zero)?)?;
+        let ov_or_zero = ir.sel_f(is_ov, ir.inf(w), ir.lit(w, 0.0))?;
+        let nan_val = match early {
+            Some(sum) => sum,
+            None => ir.fadd(x, x)?,
+        };
+        ir.ret(ir.sel_f(is_nan, nan_val, ov_or_zero)?)?;
 
         ir.pos(bb_norm);
-        let k = ir.rint_f64(ir.fmul(x, ir.f64_bits(0x3ff71547652b82fe))?)?;
-        let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f64(nk, ir.f64_bits(0x3fe62e42fefa39ef), x)?;
-        let r = ir.fma_f64(nk, ir.f64_bits(0x3c7abc9e3b39803f), r1)?;
-        let ki = ir.fptosi_i32(k)?;
-        let q = emit_expm1_poly_f64(&ir, r)?;
-        let p = ir.fadd(ir.f64(1.0), q)?;
-        ir.ret(ir.ldexp_f64(p, ki)?)?;
+        let (r, ki) = emit_reduce_ln2(&ir, w, x)?;
+        let q = emit_expm1_poly(&ir, w, r)?;
+        let p = ir.fadd(ir.lit(w, 1.0), q)?;
+        ir.ret(ir.ldexp(p, ki)?)?;
         Ok(f)
     }
 
-    fn emit_expm1(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_expm1", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_chk = self.ctx.append_basic_block(f, "chk");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_gen = self.ctx.append_basic_block(f, "gen");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let hi_lim = ir.f64_bits(0x40862e42fefa39f0);
-        let lo_lim = ir.f64(-38.0);
+    fn emit_expm1(&self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let (f, ir, [bb_spec, bb_chk, bb_small, bb_gen]) = self.begin(
+            &w.name("expm1"),
+            w.unary(self.ctx),
+            ["spec", "chk", "small", "gen"],
+        );
+        last_in_single(w, bb_chk, bb_gen);
+        let x = param(f, 0);
+        let hi_lim = ir.bits(w, EXP_OVERFLOW);
+        let lo_lim = ir.lit(w, w.pick(-18.0, -38.0));
         let in_hi = ir.fcmp(FloatPredicate::OLT, x, hi_lim)?;
         let in_lo = ir.fcmp(FloatPredicate::OGT, x, lo_lim)?;
         ir.br_cond(ir.and(in_hi, in_lo)?, bb_chk, bb_spec)?;
 
         ir.pos(bb_spec);
         let is_nan = ir.is_nan(x)?;
+        // Single precision adds before the range check, double after: PTX shows it.
+        let early = match w {
+            Width::F32 => Some(ir.fadd(x, x)?),
+            Width::F64 => None,
+        };
         let is_ov = ir.fcmp(FloatPredicate::OGE, x, hi_lim)?;
-        let ov_or_m1 = ir.sel_f(is_ov, ir.f64_bits(0x7ff0000000000000), ir.f64(-1.0))?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ov_or_m1)?)?;
+        let ov_or_m1 = ir.sel_f(is_ov, ir.inf(w), ir.lit(w, -1.0))?;
+        let nan_val = match early {
+            Some(sum) => sum,
+            None => ir.fadd(x, x)?,
+        };
+        ir.ret(ir.sel_f(is_nan, nan_val, ov_or_m1)?)?;
 
         ir.pos(bb_chk);
-        let ax = ir.fabs_f64(x)?;
+        let ax = ir.fabs(x)?;
+        let small_lim = ir.lit(w, w.pick(0.34657359_f32 as f64, 0.34657359027997264));
         ir.br_cond(
-            ir.fcmp(FloatPredicate::OLE, ax, ir.f64(0.34657359027997264))?,
+            ir.fcmp(FloatPredicate::OLE, ax, small_lim)?,
             bb_small,
             bb_gen,
         )?;
 
         ir.pos(bb_small);
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f64(0.0))?;
-        let q = emit_expm1_poly_f64(&ir, x)?;
+        // Preserves -0.0 and avoids cancellation near 0.
+        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.lit(w, 0.0))?;
+        let q = emit_expm1_poly(&ir, w, x)?;
         ir.ret(ir.sel_f(is_zero, x, q)?)?;
 
         ir.pos(bb_gen);
-        let k = ir.rint_f64(ir.fmul(x, ir.f64_bits(0x3ff71547652b82fe))?)?;
-        let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f64(nk, ir.f64_bits(0x3fe62e42fefa39ef), x)?;
-        let r = ir.fma_f64(nk, ir.f64_bits(0x3c7abc9e3b39803f), r1)?;
-        let ki = ir.fptosi_i32(k)?;
-        let q = emit_expm1_poly_f64(&ir, r)?;
-        let is_big = ir.icmp(IntPredicate::SGE, ki, ir.i32(54))?;
-        let big_res = ir.ldexp_f64(ir.fadd(ir.f64(1.0), q)?, ki)?;
-        let t = ir.ldexp_f64(ir.f64(1.0), ki)?;
-        let t_m1 = ir.fsub(t, ir.f64(1.0))?;
-        let mid_res = ir.fma_f64(q, t, t_m1)?;
+        let (r, ki) = emit_reduce_ln2(&ir, w, x)?;
+        let q = emit_expm1_poly(&ir, w, r)?;
+        // Once 2^ki - 1 rounds to 2^ki, the subtraction is dropped. Below that,
+        // t = 2^ki and (t - 1.0) are exact, so fma(q, t, t - 1.0) is <= 1 ULP.
+        let is_big = ir.icmp(IntPredicate::SGE, ki, ir.i32(w.pick(25, 54)))?;
+        let big_res = ir.ldexp(ir.fadd(ir.lit(w, 1.0), q)?, ki)?;
+        let t = ir.ldexp(ir.lit(w, 1.0), ki)?;
+        let t_m1 = ir.fsub(t, ir.lit(w, 1.0))?;
+        let mid_res = ir.fma(q, t, t_m1)?;
         ir.ret(ir.sel_f(is_big, big_res, mid_res)?)?;
         Ok(f)
     }
@@ -950,108 +726,51 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // f64 logarithms: log, log2, log10, log1p
     // -------------------------------------------------------------------------
 
-    fn emit_log_family_f64(&self, base: LogBase) -> CodegenResult<FunctionValue<'nv>> {
-        let name = match base {
-            LogBase::E => "__agk_math_log",
-            LogBase::Two => "__agk_math_log2",
-            LogBase::Ten => "__agk_math_log10",
-        };
-        let f = self.add_internal_fn(name, sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let gt_zero = ir.fcmp(FloatPredicate::OGT, x, ir.f64(0.0))?;
-        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.f64_bits(0x7ff0000000000000))?;
-        ir.br_cond(ir.and(gt_zero, lt_inf)?, bb_norm, bb_spec)?;
-
-        ir.pos(bb_spec);
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f64(0.0))?;
-        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.f64_bits(0x7ff0000000000000))?;
-        let is_nan = ir.is_nan(x)?;
-        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.f64_bits(0x7ff8000000000000))?;
-        let r1 = ir.sel_f(is_pinf, x, r0)?;
-        let r2 = ir.sel_f(is_zero, ir.f64_bits(0xfff0000000000000), r1)?;
-        ir.ret(r2)?;
-
-        ir.pos(bb_norm);
-        let (e_f, mh, ml) = emit_log_decomp_f64(&ir, x)?;
-        let res = match base {
-            LogBase::E => {
-                // LN2 = 0x3fe62e42fefa3800 + 0x3d2ef35793c76730 (bottom 11 bits zero -> exact * e_f).
-                let lo = ir.fma_f64(e_f, ir.f64_bits(0x3d2ef35793c76730), ir.fadd(mh, ml)?)?;
-                ir.fma_f64(e_f, ir.f64_bits(0x3fe62e42fefa3800), lo)?
-            }
-            LogBase::Two => {
-                let (lhi, llo) = emit_log2_combine_f64(&ir, e_f, mh, ml)?;
-                ir.fadd(lhi, llo)?
-            }
-            LogBase::Ten => {
-                let qhi = ir.fmul(mh, ir.f64_bits(0x3fdbcb7b1526e50e))?;
-                let qerr = ir.fma_f64(mh, ir.f64_bits(0x3fdbcb7b1526e50e), ir.fneg(qhi)?)?;
-                let qlo = ir.fadd(
-                    qerr,
-                    ir.fma_f64(
-                        mh,
-                        ir.f64_bits(0x3c695355baaafad3),
-                        ir.fmul(ml, ir.f64_bits(0x3fdbcb7b1526e50e))?,
-                    )?,
-                )?;
-                let e_hi = ir.fmul(e_f, ir.f64_bits(0x3fd34413509f7800))?;
-                let e_lo = ir.fmul(e_f, ir.f64_bits(0x3d1fef311f12b358))?;
-                let (shi, slo) = two_sum_f64(&ir, e_hi, qhi)?;
-                ir.fadd(shi, ir.fadd(slo, ir.fadd(e_lo, qlo)?)?)?
-            }
-        };
-        ir.ret(res)?;
-        Ok(f)
-    }
-
-    fn emit_log1p(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let log_fn = self.get_or_emit(DeviceMathFn::Log)?;
-        let f = self.add_internal_fn("__agk_math_log1p", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_chk = self.ctx.append_basic_block(f, "chk");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_gen = self.ctx.append_basic_block(f, "gen");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let gt_m1 = ir.fcmp(FloatPredicate::OGT, x, ir.f64(-1.0))?;
-        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.f64_bits(0x7ff0000000000000))?;
+    fn emit_log1p(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let log = self.get_or_emit(w.pick("logf", "log"))?;
+        let (f, ir, [bb_spec, bb_chk, bb_small, bb_gen]) = self.begin(
+            &w.name("log1p"),
+            w.unary(self.ctx),
+            ["spec", "chk", "small", "gen"],
+        );
+        last_in_single(w, bb_chk, bb_gen);
+        let x = param(f, 0);
+        let gt_m1 = ir.fcmp(FloatPredicate::OGT, x, ir.lit(w, -1.0))?;
+        let lt_inf = ir.fcmp(FloatPredicate::OLT, x, ir.inf(w))?;
         ir.br_cond(ir.and(gt_m1, lt_inf)?, bb_chk, bb_spec)?;
 
         ir.pos(bb_spec);
-        let is_m1 = ir.fcmp(FloatPredicate::OEQ, x, ir.f64(-1.0))?;
-        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.f64_bits(0x7ff0000000000000))?;
+        let is_m1 = ir.fcmp(FloatPredicate::OEQ, x, ir.lit(w, -1.0))?;
+        let is_pinf = ir.fcmp(FloatPredicate::OEQ, x, ir.inf(w))?;
         let is_nan = ir.is_nan(x)?;
-        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.f64_bits(0x7ff8000000000000))?;
+        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.qnan(w))?;
         let r1 = ir.sel_f(is_pinf, x, r0)?;
-        let r2 = ir.sel_f(is_m1, ir.f64_bits(0xfff0000000000000), r1)?;
-        ir.ret(r2)?;
+        ir.ret(ir.sel_f(is_m1, ir.neg_inf(w), r1)?)?;
 
         ir.pos(bb_chk);
-        let ge_lo = ir.fcmp(FloatPredicate::OGE, x, ir.f64(-0.2928932188134525))?;
-        let le_hi = ir.fcmp(FloatPredicate::OLE, x, ir.f64(0.414213562373095))?;
+        let lo = ir.lit(w, w.pick(-0.29289323_f32 as f64, -0.2928932188134525));
+        let hi = ir.lit(w, w.pick(0.41421342_f32 as f64, 0.414213562373095));
+        let ge_lo = ir.fcmp(FloatPredicate::OGE, x, lo)?;
+        let le_hi = ir.fcmp(FloatPredicate::OLE, x, hi)?;
         ir.br_cond(ir.and(ge_lo, le_hi)?, bb_small, bb_gen)?;
 
         ir.pos(bb_small);
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.f64(0.0))?;
+        // Preserves -0.0 when x == -0.0.
+        let is_zero = ir.fcmp(FloatPredicate::OEQ, x, ir.lit(w, 0.0))?;
         let (mh, ml) = emit_ln1p_hilo(&ir, x)?;
-        ir.ret(ir.sel_f(is_zero, x, ir.fadd(mh, ml)?)?)?;
+        let sum = ir.fadd(mh, ml)?;
+        ir.ret(ir.sel_f(is_zero, x, sum)?)?;
 
         ir.pos(bb_gen);
-        let u = ir.fadd(ir.f64(1.0), x)?;
-        let lu = ir.call_fn_f(log_fn, &[u.into()])?;
-        let is_big = ir.fcmp(FloatPredicate::OGE, x, ir.f64(9007199254740992.0))?;
-        let ge_one = ir.fcmp(FloatPredicate::OGE, x, ir.f64(1.0))?;
-        let c_hi = ir.fadd(ir.fsub(x, u)?, ir.f64(1.0))?;
-        let c_lo = ir.fadd(ir.fsub(ir.f64(1.0), u)?, x)?;
+        let one = ir.lit(w, 1.0);
+        let u = ir.fadd(one, x)?;
+        let lu = ir.call_fn_f(log, &[u.into()])?;
+        // Compensate rounding lost in `u = 1.0 + x` via TwoSum.
+        let exact = ir.lit(w, w.pick(16777216.0, 9007199254740992.0));
+        let is_big = ir.fcmp(FloatPredicate::OGE, x, exact)?;
+        let ge_one = ir.fcmp(FloatPredicate::OGE, x, one)?;
+        let c_hi = ir.fadd(ir.fsub(x, u)?, one)?;
+        let c_lo = ir.fadd(ir.fsub(one, u)?, x)?;
         let c = ir.sel_f(ge_one, c_hi, c_lo)?;
         let adj = ir.fadd(lu, ir.fdiv(c, u)?)?;
         ir.ret(ir.sel_f(is_big, lu, adj)?)?;
@@ -1063,17 +782,13 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // -------------------------------------------------------------------------
 
     fn emit_pow(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_pow", sig_fn_type(self.ctx, MathSig::F64Binary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_not_trivial = self.ctx.append_basic_block(f, "not_trivial");
-        let bb_non_nan = self.ctx.append_basic_block(f, "non_nan");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_core = self.ctx.append_basic_block(f, "core");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let y = f.get_nth_param(1).unwrap().into_float_value();
+        let (f, ir, [bb_not_trivial, bb_non_nan, bb_spec, bb_core]) = self.begin(
+            "__agk_math_pow",
+            sig_fn_type(self.ctx, MathSig::F64Binary),
+            ["not_trivial", "non_nan", "spec", "core"],
+        );
+        let x = param(f, 0);
+        let y = param(f, 1);
         let one = ir.f64(1.0);
         let zero = ir.f64(0.0);
         let inf = ir.f64_bits(0x7ff0000000000000);
@@ -1094,8 +809,8 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fadd(x, y)?)?;
 
         ir.pos(bb_non_nan);
-        let ax = ir.fabs_f64(x)?;
-        let ay = ir.fabs_f64(y)?;
+        let ax = ir.fabs(x)?;
+        let ay = ir.fabs(y)?;
         let x_is_zero = ir.fcmp(FloatPredicate::OEQ, ax, zero)?;
         let x_is_inf = ir.fcmp(FloatPredicate::OEQ, ax, inf)?;
         let y_is_inf = ir.fcmp(FloatPredicate::OEQ, ay, inf)?;
@@ -1108,19 +823,19 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.pos(bb_spec);
         let y_lt_zero = ir.fcmp(FloatPredicate::OLT, y, zero)?;
         let y_finite = ir.fcmp(FloatPredicate::OLT, ay, inf)?;
-        let y_is_int = ir.and(y_finite, ir.fcmp(FloatPredicate::OEQ, ir.trunc_f64(y)?, y)?)?;
+        let y_is_int = ir.and(y_finite, ir.fcmp(FloatPredicate::OEQ, ir.trunc(y)?, y)?)?;
         let y_half = ir.fmul(y, ir.f64(0.5))?;
         let y_is_odd = ir.and(
             y_is_int,
             ir.fcmp(
                 FloatPredicate::ONE,
-                ir.fmul(ir.trunc_f64(y_half)?, ir.f64(2.0))?,
+                ir.fmul(ir.trunc(y_half)?, ir.f64(2.0))?,
                 y,
             )?,
         )?;
 
-        let z_neg_y = ir.sel_f(y_is_odd, ir.copysign_f64(inf, x)?, inf)?;
-        let z_pos_y = ir.sel_f(y_is_odd, ir.copysign_f64(zero, x)?, zero)?;
+        let z_neg_y = ir.sel_f(y_is_odd, ir.copysign(inf, x)?, inf)?;
+        let z_pos_y = ir.sel_f(y_is_odd, ir.copysign(zero, x)?, zero)?;
         let res_x_zero = ir.sel_f(y_lt_zero, z_neg_y, z_pos_y)?;
 
         let ax_eq_1 = ir.fcmp(FloatPredicate::OEQ, ax, one)?;
@@ -1143,7 +858,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         ir.pos(bb_core);
         let x_neg = ir.fcmp(FloatPredicate::OLT, x, zero)?;
-        let y_int_c = ir.fcmp(FloatPredicate::OEQ, ir.trunc_f64(y)?, y)?;
+        let y_int_c = ir.fcmp(FloatPredicate::OEQ, ir.trunc(y)?, y)?;
         let bad_neg = ir.and(x_neg, ir.not(y_int_c)?)?;
         let bb_bad = self.ctx.append_basic_block(f, "bad_neg");
         let bb_calc = self.ctx.append_basic_block(f, "calc");
@@ -1156,14 +871,14 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let y_half_c = ir.fmul(y, ir.f64(0.5))?;
         let y_odd_c = ir.fcmp(
             FloatPredicate::ONE,
-            ir.fmul(ir.trunc_f64(y_half_c)?, ir.f64(2.0))?,
+            ir.fmul(ir.trunc(y_half_c)?, ir.f64(2.0))?,
             y,
         )?;
         let neg_result = ir.and(x_neg, y_odd_c)?;
 
-        let (e_f, mh, ml) = emit_log_decomp_f64(&ir, ax)?;
-        let (lhi0, llo0) = emit_log2_combine_f64(&ir, e_f, mh, ml)?;
-        let (lhi, llo) = fast_two_sum_f64(&ir, lhi0, llo0)?;
+        let (e_f, mh, ml) = emit_log_decomp(&ir, Width::F64, ax)?;
+        let (lhi0, llo0) = emit_log2_combine(&ir, Width::F64, e_f, mh, ml)?;
+        let (lhi, llo) = fast_two_sum(&ir, lhi0, llo0)?;
 
         let p_hi = ir.fmul(y, lhi)?;
         let bb_ov = self.ctx.append_basic_block(f, "ov");
@@ -1177,12 +892,12 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.sel_f(neg_result, ir.fneg(mag_ov)?, mag_ov)?)?;
 
         ir.pos(bb_exp);
-        let p_lo = ir.fma_f64(y, llo, ir.fma_f64(y, lhi, ir.fneg(p_hi)?)?)?;
-        let k = ir.rint_f64(p_hi)?;
+        let p_lo = ir.fma(y, llo, ir.fma(y, lhi, ir.fneg(p_hi)?)?)?;
+        let k = ir.rint(p_hi)?;
         let r = ir.fadd(ir.fsub(p_hi, k)?, p_lo)?;
         let ki = ir.fptosi_i32(k)?;
-        let poly = emit_exp2_poly_f64(&ir, r)?;
-        let mag = ir.ldexp_f64(poly, ki)?;
+        let poly = emit_exp2_poly(&ir, Width::F64, r)?;
+        let mag = ir.ldexp(poly, ki)?;
         ir.ret(ir.sel_f(neg_result, ir.fneg(mag)?, mag)?)?;
         Ok(f)
     }
@@ -1191,479 +906,177 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // Hyperbolic & inverse hyperbolic (f32 and f64)
     // -------------------------------------------------------------------------
 
-    fn emit_tanhf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let expm1f = self.get_or_emit(DeviceMathFn::Expm1f)?;
-        let f = self.add_internal_fn("__agk_math_tanhf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_sat = self.ctx.append_basic_block(f, "sat");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
+    fn emit_tanh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let expm1 = self.get_or_emit(w.pick("expm1f", "expm1"))?;
+        let (f, ir, [bb_small, bb_sat]) =
+            self.begin(&w.name("tanh"), w.unary(self.ctx), ["small", "sat"]);
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let saturated = ir.lit(w, w.pick(9.1_f32 as f64, 20.0));
         ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f32(9.1))?,
+            ir.fcmp(FloatPredicate::OLT, ax, saturated)?,
             bb_small,
             bb_sat,
         )?;
 
         ir.pos(bb_sat);
         let is_nan = ir.is_nan(x)?;
-        let sat = ir.copysign_f32(ir.f32(1.0), x)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, sat)?)?;
+        ir.ret_quiet_nan_or(w, is_nan, x, || ir.copysign(ir.lit(w, 1.0), x))?;
 
         ir.pos(bb_small);
-        let t = ir.call_fn_f(expm1f, &[ir.fmul(ir.f32(2.0), ax)?.into()])?;
-        let mag = ir.fdiv(t, ir.fadd(t, ir.f32(2.0))?)?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
+        let two = ir.lit(w, 2.0);
+        let t = ir.call_fn_f(expm1, &[ir.fmul(two, ax)?.into()])?;
+        let mag = ir.fdiv(t, ir.fadd(t, two)?)?;
+        ir.ret(ir.copysign(mag, x)?)?;
         Ok(f)
     }
 
-    fn emit_sinhf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let expm1f = self.get_or_emit(DeviceMathFn::Expm1f)?;
-        let expf = self.get_or_emit(DeviceMathFn::Expf)?;
-        let f = self.add_internal_fn("__agk_math_sinhf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f32(88.0))?,
-            bb_mid,
-            bb_big,
-        )?;
-
-        ir.pos(bb_mid);
-        let t = ir.call_fn_f(expm1f, &[ax.into()])?;
-        let mag = ir.fmul(
-            ir.f32(0.5),
-            ir.fadd(t, ir.fdiv(t, ir.fadd(t, ir.f32(1.0))?)?)?,
-        )?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
-
-        ir.pos(bb_big);
-        let is_nan = ir.is_nan(x)?;
-        let h = ir.call_fn_f(expf, &[ir.fmul(ax, ir.f32(0.5))?.into()])?;
-        let mag = ir.fmul(ir.fmul(ir.f32(0.5), h)?, h)?;
-        let signed = ir.copysign_f32(mag, x)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, signed)?)?;
-        Ok(f)
-    }
-
-    fn emit_coshf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let expf = self.get_or_emit(DeviceMathFn::Expf)?;
-        let f = self.add_internal_fn("__agk_math_coshf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f32(88.0))?,
-            bb_mid,
-            bb_big,
-        )?;
-
-        ir.pos(bb_mid);
-        let e = ir.call_fn_f(expf, &[ax.into()])?;
-        let res = ir.fmul(ir.f32(0.5), ir.fadd(e, ir.fdiv(ir.f32(1.0), e)?)?)?;
-        ir.ret(res)?;
-
-        ir.pos(bb_big);
-        let is_nan = ir.is_nan(x)?;
-        let h = ir.call_fn_f(expf, &[ir.fmul(ax, ir.f32(0.5))?.into()])?;
-        let mag = ir.fmul(ir.fmul(ir.f32(0.5), h)?, h)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, mag)?)?;
-        Ok(f)
-    }
-
-    fn emit_asinhf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let logf = self.get_or_emit(DeviceMathFn::Logf)?;
-        let log1pf = self.get_or_emit(DeviceMathFn::Log1pf)?;
-        let f = self.add_internal_fn(
-            "__agk_math_asinhf",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-        let bb_chk_mid = self.ctx.append_basic_block(f, "chk_mid");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        let is_big = ir.fcmp(FloatPredicate::UGE, ax, ir.f32(8192.0))?;
-        ir.br_cond(is_big, bb_big, bb_chk_mid)?;
-
-        ir.pos(bb_big);
-        let is_nan = ir.is_nan(x)?;
-        let is_inf = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32_bits(0x7f800000))?;
-        let lx = ir.call_fn_f(logf, &[ax.into()])?;
-        let mag = ir.fadd(lx, ir.f32_bits(0x3f317218))?;
-        let r0 = ir.sel_f(is_inf, ax, mag)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign_f32(r0, x)?)?)?;
-
-        ir.pos(bb_chk_mid);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, ax, ir.f32(2.0))?,
-            bb_mid,
-            bb_small,
-        )?;
-
-        ir.pos(bb_mid);
-        let s = ir.sqrt_f32(ir.fma_f32(ax, ax, ir.f32(1.0))?)?;
-        let arg = ir.fadd(
-            ir.fmul(ir.f32(2.0), ax)?,
-            ir.fdiv(ir.f32(1.0), ir.fadd(s, ax)?)?,
-        )?;
-        let mag = ir.call_fn_f(logf, &[arg.into()])?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
-
-        ir.pos(bb_small);
-        let x2 = ir.fmul(ax, ax)?;
-        let denom = ir.fadd(ir.f32(1.0), ir.sqrt_f32(ir.fadd(ir.f32(1.0), x2)?)?)?;
-        let arg = ir.fadd(ax, ir.fdiv(x2, denom)?)?;
-        let mag = ir.call_fn_f(log1pf, &[arg.into()])?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
-        Ok(f)
-    }
-
-    fn emit_acoshf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let logf = self.get_or_emit(DeviceMathFn::Logf)?;
-        let log1pf = self.get_or_emit(DeviceMathFn::Log1pf)?;
-        let f = self.add_internal_fn(
-            "__agk_math_acoshf",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-        let bb_chk_mid = self.ctx.append_basic_block(f, "chk_mid");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let lt_one = ir.fcmp(FloatPredicate::ULT, x, ir.f32(1.0))?;
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        ir.br_cond(lt_one, bb_bad, bb_ok)?;
-
-        ir.pos(bb_bad);
-        let is_nan = ir.is_nan(x)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.f32_bits(0x7fc00000))?)?;
-
-        ir.pos(bb_ok);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGE, x, ir.f32(8192.0))?,
-            bb_big,
-            bb_chk_mid,
-        )?;
-
-        ir.pos(bb_big);
-        let is_inf = ir.fcmp(FloatPredicate::OEQ, x, ir.f32_bits(0x7f800000))?;
-        let lx = ir.call_fn_f(logf, &[x.into()])?;
-        ir.ret(ir.sel_f(is_inf, x, ir.fadd(lx, ir.f32_bits(0x3f317218))?)?)?;
-
-        ir.pos(bb_chk_mid);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, x, ir.f32(2.0))?,
-            bb_mid,
-            bb_small,
-        )?;
-
-        ir.pos(bb_mid);
-        let s = ir.sqrt_f32(ir.fma_f32(x, x, ir.f32(-1.0))?)?;
-        let arg = ir.fsub(
-            ir.fmul(ir.f32(2.0), x)?,
-            ir.fdiv(ir.f32(1.0), ir.fadd(x, s)?)?,
-        )?;
-        ir.ret(ir.call_fn_f(logf, &[arg.into()])?)?;
-
-        ir.pos(bb_small);
-        let t = ir.fsub(x, ir.f32(1.0))?;
-        let s = ir.sqrt_f32(ir.fma_f32(t, t, ir.fmul(ir.f32(2.0), t)?)?)?;
-        ir.ret(ir.call_fn_f(log1pf, &[ir.fadd(t, s)?.into()])?)?;
-        Ok(f)
-    }
-
-    fn emit_atanhf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let log1pf = self.get_or_emit(DeviceMathFn::Log1pf)?;
-        let f = self.add_internal_fn(
-            "__agk_math_atanhf",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f32(1.0))?,
-            bb_ok,
-            bb_spec,
-        )?;
-
-        ir.pos(bb_spec);
-        let is_one = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32(1.0))?;
-        let is_nan = ir.is_nan(x)?;
-        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.f32_bits(0x7fc00000))?;
-        let r1 = ir.sel_f(is_one, ir.copysign_f32(ir.f32_bits(0x7f800000), x)?, r0)?;
-        ir.ret(r1)?;
-
-        ir.pos(bb_ok);
-        let arg = ir.fdiv(ir.fmul(ir.f32(2.0), ax)?, ir.fsub(ir.f32(1.0), ax)?)?;
-        let mag = ir.fmul(ir.f32(0.5), ir.call_fn_f(log1pf, &[arg.into()])?)?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
-        Ok(f)
-    }
-
-    fn emit_tanh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let expm1 = self.get_or_emit(DeviceMathFn::Expm1)?;
-        let f = self.add_internal_fn("__agk_math_tanh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-        let bb_sat = self.ctx.append_basic_block(f, "sat");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f64(20.0))?,
-            bb_small,
-            bb_sat,
-        )?;
-
-        ir.pos(bb_sat);
-        let is_nan = ir.is_nan(x)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign_f64(ir.f64(1.0), x)?)?)?;
-
-        ir.pos(bb_small);
-        let t = ir.call_fn_f(expm1, &[ir.fmul(ir.f64(2.0), ax)?.into()])?;
-        let mag = ir.fdiv(t, ir.fadd(t, ir.f64(2.0))?)?;
-        ir.ret(ir.copysign_f64(mag, x)?)?;
-        Ok(f)
-    }
-
-    fn emit_sinh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let expm1 = self.get_or_emit(DeviceMathFn::Expm1)?;
-        let exp = self.get_or_emit(DeviceMathFn::Exp)?;
-        let f = self.add_internal_fn("__agk_math_sinh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f64(709.0))?,
-            bb_mid,
-            bb_big,
-        )?;
+    fn emit_sinh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let expm1 = self.get_or_emit(w.pick("expm1f", "expm1"))?;
+        let exp = self.get_or_emit(w.pick("expf", "exp"))?;
+        let (f, ir, [bb_mid, bb_big]) =
+            self.begin(&w.name("sinh"), w.unary(self.ctx), ["mid", "big"]);
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let big = ir.lit(w, w.pick(88.0, 709.0));
+        ir.br_cond(ir.fcmp(FloatPredicate::OLT, ax, big)?, bb_mid, bb_big)?;
 
         ir.pos(bb_mid);
         let t = ir.call_fn_f(expm1, &[ax.into()])?;
-        let mag = ir.fmul(
-            ir.f64(0.5),
-            ir.fadd(t, ir.fdiv(t, ir.fadd(t, ir.f64(1.0))?)?)?,
-        )?;
-        ir.ret(ir.copysign_f64(mag, x)?)?;
+        let ratio = ir.fdiv(t, ir.fadd(t, ir.lit(w, 1.0))?)?;
+        let mag = ir.fmul(ir.lit(w, 0.5), ir.fadd(t, ratio)?)?;
+        ir.ret(ir.copysign(mag, x)?)?;
 
         ir.pos(bb_big);
         let is_nan = ir.is_nan(x)?;
-        let h = ir.call_fn_f(exp, &[ir.fmul(ax, ir.f64(0.5))?.into()])?;
-        let mag = ir.fmul(ir.fmul(ir.f64(0.5), h)?, h)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign_f64(mag, x)?)?)?;
+        let mag = emit_half_exp_squared(&ir, w, exp, ax)?;
+        ir.ret_quiet_nan_or(w, is_nan, x, || ir.copysign(mag, x))?;
         Ok(f)
     }
 
-    fn emit_cosh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let exp = self.get_or_emit(DeviceMathFn::Exp)?;
-        let f = self.add_internal_fn("__agk_math_cosh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f64(709.0))?,
-            bb_mid,
-            bb_big,
-        )?;
+    fn emit_cosh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let exp = self.get_or_emit(w.pick("expf", "exp"))?;
+        let (f, ir, [bb_mid, bb_big]) =
+            self.begin(&w.name("cosh"), w.unary(self.ctx), ["mid", "big"]);
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let big = ir.lit(w, w.pick(88.0, 709.0));
+        ir.br_cond(ir.fcmp(FloatPredicate::OLT, ax, big)?, bb_mid, bb_big)?;
 
         ir.pos(bb_mid);
         let e = ir.call_fn_f(exp, &[ax.into()])?;
-        ir.ret(ir.fmul(ir.f64(0.5), ir.fadd(e, ir.fdiv(ir.f64(1.0), e)?)?)?)?;
+        let sum = ir.fadd(e, ir.fdiv(ir.lit(w, 1.0), e)?)?;
+        ir.ret(ir.fmul(ir.lit(w, 0.5), sum)?)?;
 
         ir.pos(bb_big);
         let is_nan = ir.is_nan(x)?;
-        let h = ir.call_fn_f(exp, &[ir.fmul(ax, ir.f64(0.5))?.into()])?;
-        let mag = ir.fmul(ir.fmul(ir.f64(0.5), h)?, h)?;
+        let mag = emit_half_exp_squared(&ir, w, exp, ax)?;
         ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, mag)?)?;
         Ok(f)
     }
 
-    fn emit_asinh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let log = self.get_or_emit(DeviceMathFn::Log)?;
-        let log1p = self.get_or_emit(DeviceMathFn::Log1p)?;
-        let f = self.add_internal_fn("__agk_math_asinh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-        let bb_chk_mid = self.ctx.append_basic_block(f, "chk_mid");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::UGE, ax, ir.f64(268435456.0))?,
-            bb_big,
-            bb_chk_mid,
-        )?;
+    fn emit_asinh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let log = self.get_or_emit(w.pick("logf", "log"))?;
+        let log1p = self.get_or_emit(w.pick("log1pf", "log1p"))?;
+        let (f, ir, [bb_big, bb_chk_mid, bb_mid, bb_small]) = self.begin(
+            &w.name("asinh"),
+            w.unary(self.ctx),
+            ["big", "chk_mid", "mid", "small"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        // Beyond this `x*x + 1` rounds to `x*x`, so asinh(x) = ln(2x).
+        let huge = ir.lit(w, w.pick(8192.0, 268435456.0));
+        ir.br_cond(ir.fcmp(FloatPredicate::UGE, ax, huge)?, bb_big, bb_chk_mid)?;
 
         ir.pos(bb_big);
         let is_nan = ir.is_nan(x)?;
-        let is_inf = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64_bits(0x7ff0000000000000))?;
+        let is_inf = ir.fcmp(FloatPredicate::OEQ, ax, ir.inf(w))?;
         let lx = ir.call_fn_f(log, &[ax.into()])?;
-        let r0 = ir.sel_f(is_inf, ax, ir.fadd(lx, ir.f64_bits(0x3fe62e42fefa39ef))?)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign_f64(r0, x)?)?)?;
+        let r0 = ir.sel_f(is_inf, ax, ir.fadd(lx, ir.bits(w, LN_2))?)?;
+        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign(r0, x)?)?)?;
 
         ir.pos(bb_chk_mid);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, ax, ir.f64(2.0))?,
-            bb_mid,
-            bb_small,
-        )?;
+        let two = ir.lit(w, 2.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::OGT, ax, two)?, bb_mid, bb_small)?;
 
         ir.pos(bb_mid);
-        let s = ir.sqrt_f64(ir.fma_f64(ax, ax, ir.f64(1.0))?)?;
-        let arg = ir.fadd(
-            ir.fmul(ir.f64(2.0), ax)?,
-            ir.fdiv(ir.f64(1.0), ir.fadd(s, ax)?)?,
-        )?;
-        ir.ret(ir.copysign_f64(ir.call_fn_f(log, &[arg.into()])?, x)?)?;
+        let one = ir.lit(w, 1.0);
+        let s = ir.sqrt(ir.fma(ax, ax, one)?)?;
+        let arg = ir.fadd(ir.fmul(two, ax)?, ir.fdiv(one, ir.fadd(s, ax)?)?)?;
+        let mag = ir.call_fn_f(log, &[arg.into()])?;
+        ir.ret(ir.copysign(mag, x)?)?;
 
         ir.pos(bb_small);
         let x2 = ir.fmul(ax, ax)?;
-        let denom = ir.fadd(ir.f64(1.0), ir.sqrt_f64(ir.fadd(ir.f64(1.0), x2)?)?)?;
+        let denom = ir.fadd(one, ir.sqrt(ir.fadd(one, x2)?)?)?;
         let arg = ir.fadd(ax, ir.fdiv(x2, denom)?)?;
-        ir.ret(ir.copysign_f64(ir.call_fn_f(log1p, &[arg.into()])?, x)?)?;
+        let mag = ir.call_fn_f(log1p, &[arg.into()])?;
+        ir.ret(ir.copysign(mag, x)?)?;
         Ok(f)
     }
 
-    fn emit_acosh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let log = self.get_or_emit(DeviceMathFn::Log)?;
-        let log1p = self.get_or_emit(DeviceMathFn::Log1p)?;
-        let f = self.add_internal_fn("__agk_math_acosh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        let bb_big = self.ctx.append_basic_block(f, "big");
-        let bb_chk_mid = self.ctx.append_basic_block(f, "chk_mid");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-        let bb_small = self.ctx.append_basic_block(f, "small");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        ir.br_cond(ir.fcmp(FloatPredicate::ULT, x, ir.f64(1.0))?, bb_bad, bb_ok)?;
+    fn emit_acosh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let log = self.get_or_emit(w.pick("logf", "log"))?;
+        let log1p = self.get_or_emit(w.pick("log1pf", "log1p"))?;
+        let (f, ir, [bb_bad, bb_ok, bb_big, bb_chk_mid, bb_mid, bb_small]) = self.begin(
+            &w.name("acosh"),
+            w.unary(self.ctx),
+            ["bad", "ok", "big", "chk_mid", "mid", "small"],
+        );
+        last_in_single(w, bb_ok, bb_small);
+        let x = param(f, 0);
+        let one = ir.lit(w, 1.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::ULT, x, one)?, bb_bad, bb_ok)?;
 
         ir.pos(bb_bad);
-        ir.ret(ir.sel_f(
-            ir.is_nan(x)?,
-            ir.fadd(x, x)?,
-            ir.f64_bits(0x7ff8000000000000),
-        )?)?;
+        let is_nan = ir.is_nan(x)?;
+        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.qnan(w))?)?;
 
         ir.pos(bb_ok);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGE, x, ir.f64(268435456.0))?,
-            bb_big,
-            bb_chk_mid,
-        )?;
+        let huge = ir.lit(w, w.pick(8192.0, 268435456.0));
+        ir.br_cond(ir.fcmp(FloatPredicate::OGE, x, huge)?, bb_big, bb_chk_mid)?;
 
         ir.pos(bb_big);
-        let is_inf = ir.fcmp(FloatPredicate::OEQ, x, ir.f64_bits(0x7ff0000000000000))?;
+        let is_inf = ir.fcmp(FloatPredicate::OEQ, x, ir.inf(w))?;
         let lx = ir.call_fn_f(log, &[x.into()])?;
-        ir.ret(ir.sel_f(is_inf, x, ir.fadd(lx, ir.f64_bits(0x3fe62e42fefa39ef))?)?)?;
+        ir.ret(ir.sel_f(is_inf, x, ir.fadd(lx, ir.bits(w, LN_2))?)?)?;
 
         ir.pos(bb_chk_mid);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, x, ir.f64(2.0))?,
-            bb_mid,
-            bb_small,
-        )?;
+        let two = ir.lit(w, 2.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::OGT, x, two)?, bb_mid, bb_small)?;
 
         ir.pos(bb_mid);
-        let s = ir.sqrt_f64(ir.fma_f64(x, x, ir.f64(-1.0))?)?;
-        let arg = ir.fsub(
-            ir.fmul(ir.f64(2.0), x)?,
-            ir.fdiv(ir.f64(1.0), ir.fadd(x, s)?)?,
-        )?;
+        let s = ir.sqrt(ir.fma(x, x, ir.lit(w, -1.0))?)?;
+        let arg = ir.fsub(ir.fmul(two, x)?, ir.fdiv(one, ir.fadd(x, s)?)?)?;
         ir.ret(ir.call_fn_f(log, &[arg.into()])?)?;
 
         ir.pos(bb_small);
-        let t = ir.fsub(x, ir.f64(1.0))?;
-        let s = ir.sqrt_f64(ir.fma_f64(t, t, ir.fmul(ir.f64(2.0), t)?)?)?;
+        let t = ir.fsub(x, one)?;
+        let s = ir.sqrt(ir.fma(t, t, ir.fmul(two, t)?)?)?;
         ir.ret(ir.call_fn_f(log1p, &[ir.fadd(t, s)?.into()])?)?;
         Ok(f)
     }
 
-    fn emit_atanh(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let log1p = self.get_or_emit(DeviceMathFn::Log1p)?;
-        let f = self.add_internal_fn("__agk_math_atanh", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, ax, ir.f64(1.0))?,
-            bb_ok,
-            bb_spec,
-        )?;
+    fn emit_atanh(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let log1p = self.get_or_emit(w.pick("log1pf", "log1p"))?;
+        let (f, ir, [bb_spec, bb_ok]) =
+            self.begin(&w.name("atanh"), w.unary(self.ctx), ["spec", "ok"]);
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let one = ir.lit(w, 1.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::OLT, ax, one)?, bb_ok, bb_spec)?;
 
         ir.pos(bb_spec);
-        let is_one = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64(1.0))?;
-        let r0 = ir.sel_f(
-            ir.is_nan(x)?,
-            ir.fadd(x, x)?,
-            ir.f64_bits(0x7ff8000000000000),
-        )?;
-        ir.ret(ir.sel_f(
-            is_one,
-            ir.copysign_f64(ir.f64_bits(0x7ff0000000000000), x)?,
-            r0,
-        )?)?;
+        let is_one = ir.fcmp(FloatPredicate::OEQ, ax, one)?;
+        let is_nan = ir.is_nan(x)?;
+        let r0 = ir.sel_f(is_nan, ir.fadd(x, x)?, ir.qnan(w))?;
+        ir.ret(ir.sel_f(is_one, ir.copysign(ir.inf(w), x)?, r0)?)?;
 
         ir.pos(bb_ok);
-        let arg = ir.fdiv(ir.fmul(ir.f64(2.0), ax)?, ir.fsub(ir.f64(1.0), ax)?)?;
-        let mag = ir.fmul(ir.f64(0.5), ir.call_fn_f(log1p, &[arg.into()])?)?;
-        ir.ret(ir.copysign_f64(mag, x)?)?;
+        let arg = ir.fdiv(ir.fmul(ir.lit(w, 2.0), ax)?, ir.fsub(one, ax)?)?;
+        let mag = ir.fmul(ir.lit(w, 0.5), ir.call_fn_f(log1p, &[arg.into()])?)?;
+        ir.ret(ir.copysign(mag, x)?)?;
         Ok(f)
     }
 
@@ -1672,15 +1085,13 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // -------------------------------------------------------------------------
 
     fn emit_cbrtf(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_cbrtf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
+        let (f, ir, [bb_spec, bb_norm]) = self.begin(
+            "__agk_math_cbrtf",
+            sig_fn_type(self.ctx, MathSig::F32Unary),
+            ["spec", "norm"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         let gt_zero = ir.fcmp(FloatPredicate::OGT, ax, ir.f32(0.0))?;
         let lt_inf = ir.fcmp(FloatPredicate::OLT, ax, ir.f32_bits(0x7f800000))?;
         ir.br_cond(ir.and(gt_zero, lt_inf)?, bb_norm, bb_spec)?;
@@ -1695,49 +1106,47 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let is_sub = ir.fcmp(FloatPredicate::OLT, ax, ir.f32_bits(0x00800000))?;
         let ax_n = ir.sel_f(is_sub, ir.fmul(ax, ir.f32_bits(0x4b800000))?, ax)?;
         let sub_q = ir.sel_i(is_sub, ir.i32(-8), ir.i32(0))?;
-        let ix = ir.f32_to_i32(ax_n)?;
+        let ix = ir.to_bits(ax_n)?;
         let e = ir.sub(ir.lshr(ix, ir.i32(23))?, ir.i32(127))?;
         // Shift into non-negative range before unsigned div by 3: e + 150 >= 0.
         let e_pos = ir.add(e, ir.i32(150))?;
         let q0 = ir.sub(ir.udiv(e_pos, ir.i32(3))?, ir.i32(50))?;
         let neg_3q0 = ir.mul(q0, ir.i32(-3))?;
-        let m = ir.ldexp_f32(ax_n, neg_3q0)?;
+        let m = ir.ldexp(ax_n, neg_3q0)?;
 
         // Initial ~5-bit guess for m in [1, 8): bit-hack `im / 3 + 0x2a517d47`.
-        let im = ir.f32_to_i32(m)?;
+        let im = ir.to_bits(m)?;
         let iy = ir.add(ir.udiv(im, ir.i32(3))?, ir.i32(0x2a517d47u32 as i32))?;
-        let mut y = ir.i32_to_f32(iy)?;
+        let mut y = ir.from_bits(iy)?;
 
         // 2 Halley iterations (5 -> 15 -> 45 bits), then one FMA-compensated
         // Newton residual step `y - (y^3 - m) / (3 * y^2)` for <= 1 ULP.
         let two = ir.f32(2.0);
         for _ in 0..2 {
             let y3 = ir.fmul(ir.fmul(y, y)?, y)?;
-            let num = ir.fma_f32(two, m, y3)?;
-            let den = ir.fma_f32(two, y3, m)?;
+            let num = ir.fma(two, m, y3)?;
+            let den = ir.fma(two, y3, m)?;
             y = ir.fmul(y, ir.fdiv(num, den)?)?;
         }
         let y2 = ir.fmul(y, y)?;
-        let y2_lo = ir.fma_f32(y, y, ir.fneg(y2)?)?;
-        let r_hi = ir.fma_f32(y, y2, ir.fneg(m)?)?;
-        let res_err = ir.fma_f32(y, y2_lo, r_hi)?;
+        let y2_lo = ir.fma(y, y, ir.fneg(y2)?)?;
+        let r_hi = ir.fma(y, y2, ir.fneg(m)?)?;
+        let res_err = ir.fma(y, y2_lo, r_hi)?;
         y = ir.fsub(y, ir.fdiv(res_err, ir.fmul(ir.f32(3.0), y2)?)?)?;
         let q = ir.add(q0, sub_q)?;
-        let res = ir.copysign_f32(ir.ldexp_f32(y, q)?, x)?;
+        let res = ir.copysign(ir.ldexp(y, q)?, x)?;
         ir.ret(res)?;
         Ok(f)
     }
 
     fn emit_cbrt(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_cbrt", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
+        let (f, ir, [bb_spec, bb_norm]) = self.begin(
+            "__agk_math_cbrt",
+            sig_fn_type(self.ctx, MathSig::F64Unary),
+            ["spec", "norm"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         let gt_zero = ir.fcmp(FloatPredicate::OGT, ax, ir.f64(0.0))?;
         let lt_inf = ir.fcmp(FloatPredicate::OLT, ax, ir.f64_bits(0x7ff0000000000000))?;
         ir.br_cond(ir.and(gt_zero, lt_inf)?, bb_norm, bb_spec)?;
@@ -1750,54 +1159,45 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let is_sub = ir.fcmp(FloatPredicate::OLT, ax, ir.f64_bits(0x0010000000000000))?;
         let ax_n = ir.sel_f(is_sub, ir.fmul(ax, ir.f64_bits(0x4350000000000000))?, ax)?;
         let sub_q = ir.sel_i(is_sub, ir.i32(-18), ir.i32(0))?;
-        let ix = ir.f64_to_i64(ax_n)?;
+        let ix = ir.to_bits(ax_n)?;
         let e64 = ir.sub(ir.lshr(ix, ir.i64(52))?, ir.i64(1023))?;
         let e = ir.trunc_i32(e64)?;
         // Shift into non-negative range before unsigned div by 3: e + 1080 >= 0.
         let e_pos = ir.add(e, ir.i32(1080))?;
         let q0 = ir.sub(ir.udiv(e_pos, ir.i32(3))?, ir.i32(360))?;
-        let m = ir.ldexp_f64(ax_n, ir.mul(q0, ir.i32(-3))?)?;
+        let m = ir.ldexp(ax_n, ir.mul(q0, ir.i32(-3))?)?;
 
         // Initial ~5-bit guess from top 32 bits of `m`.
-        let m_hi = ir.trunc_i32(ir.lshr(ir.f64_to_i64(m)?, ir.i64(32))?)?;
+        let m_hi = ir.trunc_i32(ir.lshr(ir.to_bits(m)?, ir.i64(32))?)?;
         let y_hi = ir.add(ir.udiv(m_hi, ir.i32(3))?, ir.i32(0x2a9f7893u32 as i32))?;
-        let mut y = ir.i64_to_f64(ir.shl(ir.zext_i64(y_hi)?, ir.i64(32))?)?;
+        let mut y = ir.from_bits(ir.shl(ir.zext_i64(y_hi)?, ir.i64(32))?)?;
 
         // 3 Halley iterations (5 -> 15 -> 45 -> 135 bits), then one FMA-compensated
         // Newton residual step `y - (y^3 - m) / (3 * y^2)` for <= 1 ULP.
         let two = ir.f64(2.0);
         for _ in 0..3 {
             let y3 = ir.fmul(ir.fmul(y, y)?, y)?;
-            let num = ir.fma_f64(two, m, y3)?;
-            let den = ir.fma_f64(two, y3, m)?;
+            let num = ir.fma(two, m, y3)?;
+            let den = ir.fma(two, y3, m)?;
             y = ir.fmul(y, ir.fdiv(num, den)?)?;
         }
         let y2 = ir.fmul(y, y)?;
-        let y2_lo = ir.fma_f64(y, y, ir.fneg(y2)?)?;
-        let r_hi = ir.fma_f64(y, y2, ir.fneg(m)?)?;
-        let res_err = ir.fma_f64(y, y2_lo, r_hi)?;
+        let y2_lo = ir.fma(y, y, ir.fneg(y2)?)?;
+        let r_hi = ir.fma(y, y2, ir.fneg(m)?)?;
+        let res_err = ir.fma(y, y2_lo, r_hi)?;
         y = ir.fsub(y, ir.fdiv(res_err, ir.fmul(ir.f64(3.0), y2)?)?)?;
         let q = ir.add(q0, sub_q)?;
-        ir.ret(ir.copysign_f64(ir.ldexp_f64(y, q)?, x)?)?;
+        ir.ret(ir.copysign(ir.ldexp(y, q)?, x)?)?;
         Ok(f)
     }
 
-    fn emit_hypotf(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn(
-            "__agk_math_hypotf",
-            sig_fn_type(self.ctx, MathSig::F32Binary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let y = f.get_nth_param(1).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        let ay = ir.fabs_f32(y)?;
-        let inf = ir.f32_bits(0x7f800000);
+    fn emit_hypot(&self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let (f, ir, [bb_spec, bb_norm]) =
+            self.begin(&w.name("hypot"), w.binary(self.ctx), ["spec", "norm"]);
+        let (x, y) = (param(f, 0), param(f, 1));
+        let ax = ir.fabs(x)?;
+        let ay = ir.fabs(y)?;
+        let inf = ir.inf(w);
         let x_inf = ir.fcmp(FloatPredicate::OEQ, ax, inf)?;
         let y_inf = ir.fcmp(FloatPredicate::OEQ, ay, inf)?;
         let any_inf = ir.or(x_inf, y_inf)?;
@@ -1812,76 +1212,30 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let a_ge_b = ir.fcmp(FloatPredicate::OGE, ax, ay)?;
         let a = ir.sel_f(a_ge_b, ax, ay)?;
         let b = ir.sel_f(a_ge_b, ay, ax)?;
-        let is_zero = ir.fcmp(FloatPredicate::OEQ, a, ir.f32(0.0))?;
+        let is_zero = ir.fcmp(FloatPredicate::OEQ, a, ir.lit(w, 0.0))?;
         let bb_z = self.ctx.append_basic_block(f, "zero");
         let bb_calc = self.ctx.append_basic_block(f, "calc");
         ir.br_cond(is_zero, bb_z, bb_calc)?;
 
         ir.pos(bb_z);
-        ir.ret(ir.f32(0.0))?;
+        ir.ret(ir.lit(w, 0.0))?;
 
         ir.pos(bb_calc);
-        // Scale both operands by `2^-e_a` (with subnormals clamped to -126) so
-        // `a_s * a_s` neither overflows nor underflows.
-        let is_sub = ir.fcmp(FloatPredicate::OLT, a, ir.f32_bits(0x00800000))?;
-        let raw_exp = ir.sub(ir.lshr(ir.f32_to_i32(a)?, ir.i32(23))?, ir.i32(127))?;
-        let e = ir.sel_i(is_sub, ir.i32(-126), raw_exp)?;
+        // Scale both operands by `2^-e_a` (with subnormals clamped to the smallest
+        // normal exponent) so `a_s * a_s` neither overflows nor underflows.
+        let is_sub = ir.fcmp(FloatPredicate::OLT, a, ir.bits(w, MIN_NORMAL))?;
+        let shifted = ir.lshr(ir.to_bits(a)?, ir.int(w, w.pick(23, 52)))?;
+        let raw = ir.sub(shifted, ir.int(w, w.pick(127, 1023)))?;
+        let raw_exp = match w {
+            Width::F32 => raw,
+            Width::F64 => ir.trunc_i32(raw)?,
+        };
+        let e = ir.sel_i(is_sub, ir.i32(w.pick(-126, -1022)), raw_exp)?;
         let neg_e = ir.sub(ir.i32(0), e)?;
-        let a_s = ir.ldexp_f32(a, neg_e)?;
-        let b_s = ir.ldexp_f32(b, neg_e)?;
-        let sum_sq = ir.fma_f32(a_s, a_s, ir.fmul(b_s, b_s)?)?;
-        let root = ir.sqrt_f32(sum_sq)?;
-        ir.ret(ir.ldexp_f32(root, e)?)?;
-        Ok(f)
-    }
-
-    fn emit_hypot(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn(
-            "__agk_math_hypot",
-            sig_fn_type(self.ctx, MathSig::F64Binary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let y = f.get_nth_param(1).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        let ay = ir.fabs_f64(y)?;
-        let inf = ir.f64_bits(0x7ff0000000000000);
-        let any_inf = ir.or(
-            ir.fcmp(FloatPredicate::OEQ, ax, inf)?,
-            ir.fcmp(FloatPredicate::OEQ, ay, inf)?,
-        )?;
-        let any_nan = ir.fcmp(FloatPredicate::UNO, ax, ay)?;
-        ir.br_cond(ir.or(any_inf, any_nan)?, bb_spec, bb_norm)?;
-
-        ir.pos(bb_spec);
-        ir.ret(ir.sel_f(any_inf, inf, ir.fadd(x, y)?)?)?;
-
-        ir.pos(bb_norm);
-        let a_ge_b = ir.fcmp(FloatPredicate::OGE, ax, ay)?;
-        let a = ir.sel_f(a_ge_b, ax, ay)?;
-        let b = ir.sel_f(a_ge_b, ay, ax)?;
-        let bb_z = self.ctx.append_basic_block(f, "zero");
-        let bb_calc = self.ctx.append_basic_block(f, "calc");
-        ir.br_cond(ir.fcmp(FloatPredicate::OEQ, a, ir.f64(0.0))?, bb_z, bb_calc)?;
-
-        ir.pos(bb_z);
-        ir.ret(ir.f64(0.0))?;
-
-        ir.pos(bb_calc);
-        let is_sub = ir.fcmp(FloatPredicate::OLT, a, ir.f64_bits(0x0010000000000000))?;
-        let raw_exp =
-            ir.trunc_i32(ir.sub(ir.lshr(ir.f64_to_i64(a)?, ir.i64(52))?, ir.i64(1023))?)?;
-        let e = ir.sel_i(is_sub, ir.i32(-1022), raw_exp)?;
-        let neg_e = ir.sub(ir.i32(0), e)?;
-        let a_s = ir.ldexp_f64(a, neg_e)?;
-        let b_s = ir.ldexp_f64(b, neg_e)?;
-        let root = ir.sqrt_f64(ir.fma_f64(a_s, a_s, ir.fmul(b_s, b_s)?)?)?;
-        ir.ret(ir.ldexp_f64(root, e)?)?;
+        let a_s = ir.ldexp(a, neg_e)?;
+        let b_s = ir.ldexp(b, neg_e)?;
+        let root = ir.sqrt(ir.fma(a_s, a_s, ir.fmul(b_s, b_s)?)?)?;
+        ir.ret(ir.ldexp(root, e)?)?;
         Ok(f)
     }
 
@@ -1889,64 +1243,114 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     // Inverse trigonometry: atanf, atan2f, asinf, acosf + f64 counterparts
     // -------------------------------------------------------------------------
 
-    fn emit_atanf(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_atanf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
+    /// The odd polynomial for `asin(x)` with `|x| <= 0.5`, shared by asin and acos.
+    fn get_or_emit_asin_small(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let key = w.pick("asin_small_f32", "asin_small_f64");
+        self.cached(key, |e| {
+            let (f, ir, []) = e.begin(&format!("__agk_math_{key}"), w.unary(e.ctx), []);
+            let x = param(f, 0);
+            let x2 = ir.fmul(x, x)?;
+            let p = match w {
+                Width::F32 => ir.horner_f32(
+                    x2,
+                    &[
+                        0x3d09ff6a, 0x3c8c7c8f, 0x3cfec6d1, 0x3d36addd, 0x3d999a18, 0x3e2aaaaa,
+                    ],
+                )?,
+                Width::F64 => ir.horner_f64(
+                    x2,
+                    &[
+                        0x3f9d72b2bc8155f8,
+                        0xbf8e6aaa8a0a04cc,
+                        0x3f91d189408314ee,
+                        0x3f765a9c4dfcf8b2,
+                        0x3f852420b04b37be,
+                        0x3f8782651caa6547,
+                        0x3f8c9cf07674736a,
+                        0x3f91c4d35cf95421,
+                        0x3f96e8bb1c8209a2,
+                        0x3f9f1c71c1db0623,
+                        0x3fa6db6db6e31f13,
+                        0x3fb3333333332eca,
+                        0x3fc5555555555556,
+                    ],
+                )?,
+            };
+            ir.ret(ir.fma(ir.fmul(x, x2)?, p, x)?)?;
+            Ok(f)
+        })
+    }
+
+    fn emit_atan(&self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let (f, ir, []) = self.begin(&w.name("atan"), w.unary(self.ctx), []);
+        let x = param(f, 0);
         let is_nan = ir.is_nan(x)?;
-        let ax = ir.fabs_f32(x)?;
+        let ax = ir.fabs(x)?;
 
-        let r2 = ir.fcmp(FloatPredicate::OGT, ax, ir.f32(2.41421356))?;
-        let r1 = ir.fcmp(FloatPredicate::OGT, ax, ir.f32(0.41421356))?;
+        let tan_3pi8 = ir.lit(w, w.pick(2.41421356_f32 as f64, 2.414213562373095));
+        let tan_pi8 = ir.lit(w, w.pick(0.41421356_f32 as f64, 0.41421356237309505));
+        let r2 = ir.fcmp(FloatPredicate::OGT, ax, tan_3pi8)?;
+        let r1 = ir.fcmp(FloatPredicate::OGT, ax, tan_pi8)?;
 
-        let z_r2 = ir.fdiv(ir.f32(-1.0), ax)?;
-        let z_r1 = ir.fdiv(ir.fsub(ax, ir.f32(1.0))?, ir.fadd(ax, ir.f32(1.0))?)?;
+        let one = ir.lit(w, 1.0);
+        let z_r2 = ir.fdiv(ir.lit(w, -1.0), ax)?;
+        let z_r1 = ir.fdiv(ir.fsub(ax, one)?, ir.fadd(ax, one)?)?;
         let z = ir.sel_f(r2, z_r2, ir.sel_f(r1, z_r1, ax)?)?;
 
+        let zero = ir.lit(w, 0.0);
         let base_hi = ir.sel_f(
             r2,
-            ir.f32_bits(0x3fc90fdb),
-            ir.sel_f(r1, ir.f32_bits(0x3f490fdb), ir.f32(0.0))?,
+            ir.bits(w, FRAC_PI_2),
+            ir.sel_f(r1, ir.bits(w, FRAC_PI_4), zero)?,
         )?;
         let base_lo = ir.sel_f(
             r2,
-            ir.f32_bits(0xb33bbd2e),
-            ir.sel_f(r1, ir.f32_bits(0xb2bbbd2e), ir.f32(0.0))?,
+            ir.bits(w, FRAC_PI_2_LO),
+            ir.sel_f(r1, ir.bits(w, (0xb2bbbd2e, 0x3c81a62633145c07)), zero)?,
         )?;
 
         let z2 = ir.fmul(z, z)?;
-        let p = ir.horner_f32(
-            z2,
-            &[
-                0x3d4ec592, 0xbdb0a224, 0x3de2bdd7, 0xbe12450c, 0x3e4cccbe, 0xbeaaaaab,
-            ],
-        )?;
-        let poly = ir.fma_f32(ir.fmul(z, z2)?, p, z)?;
+        let p = match w {
+            Width::F32 => ir.horner_f32(
+                z2,
+                &[
+                    0x3d4ec592, 0xbdb0a224, 0x3de2bdd7, 0xbe12450c, 0x3e4cccbe, 0xbeaaaaab,
+                ],
+            )?,
+            Width::F64 => ir.horner_f64(
+                z2,
+                &[
+                    0xbf8c81291cfc455f,
+                    0x3f9f5ef74d05428d,
+                    0xbfa503c4469943ac,
+                    0x3fa829ce3237ab26,
+                    0xbfaaebd1fa559894,
+                    0x3fae1d8e9bffe59d,
+                    0xbfb1110cee80b516,
+                    0x3fb3b13aea9e84b6,
+                    0xbfb745d173565149,
+                    0x3fbc71c71c6ddbfc,
+                    0xbfc24924924920ad,
+                    0x3fc9999999999997,
+                    0xbfd5555555555555,
+                ],
+            )?,
+        };
+        let poly = ir.fma(ir.fmul(z, z2)?, p, z)?;
         let mag = ir.fadd(base_hi, ir.fadd(poly, base_lo)?)?;
-        let signed = ir.copysign_f32(mag, x)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, signed)?)?;
+        ir.ret_quiet_nan_or(w, is_nan, x, || ir.copysign(mag, x))?;
         Ok(f)
     }
 
-    fn emit_atan2f(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let atanf = self.get_or_emit(DeviceMathFn::Atanf)?;
-        let f = self.add_internal_fn(
-            "__agk_math_atan2f",
-            sig_fn_type(self.ctx, MathSig::F32Binary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let y = f.get_nth_param(0).unwrap().into_float_value();
-        let x = f.get_nth_param(1).unwrap().into_float_value();
-        let zero = ir.f32(0.0);
-        let inf = ir.f32_bits(0x7f800000);
-        let ax = ir.fabs_f32(x)?;
-        let ay = ir.fabs_f32(y)?;
+    fn emit_atan2(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let atan = self.get_or_emit(w.pick("atanf", "atan"))?;
+        let (f, ir, [bb_spec, bb_norm]) =
+            self.begin(&w.name("atan2"), w.binary(self.ctx), ["spec", "norm"]);
+        let (y, x) = (param(f, 0), param(f, 1));
+        let zero = ir.lit(w, 0.0);
+        let inf = ir.inf(w);
+        let ax = ir.fabs(x)?;
+        let ay = ir.fabs(y)?;
         let any_nan = ir.fcmp(FloatPredicate::UNO, x, y)?;
         let x_zero = ir.fcmp(FloatPredicate::OEQ, ax, zero)?;
         let y_zero = ir.fcmp(FloatPredicate::OEQ, ay, zero)?;
@@ -1959,247 +1363,16 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.br_cond(is_spec, bb_spec, bb_norm)?;
 
         ir.pos(bb_spec);
-        let pi = ir.f32_bits(0x40490fdb);
-        let pi2 = ir.f32_bits(0x3fc90fdb);
-        let pi4 = ir.f32_bits(0x3f490fdb);
-        let pi34 = ir.f32_bits(0x4016cbe4);
-        let x_sign = ir.icmp(IntPredicate::SLT, ir.f32_to_i32(x)?, ir.i32(0))?;
-        let r_y_zero = ir.sel_f(x_sign, ir.copysign_f32(pi, y)?, y)?;
-        let r_x_zero = ir.copysign_f32(pi2, y)?;
-        let r_both_inf = ir.copysign_f32(ir.sel_f(x_sign, pi34, pi4)?, y)?;
-        let r_y_inf = ir.copysign_f32(pi2, y)?;
-        let r_x_inf = ir.copysign_f32(ir.sel_f(x_sign, pi, zero)?, y)?;
-
-        let s0 = ir.sel_f(y_inf, ir.sel_f(x_inf, r_both_inf, r_y_inf)?, r_x_inf)?;
-        let s1 = ir.sel_f(x_zero, r_x_zero, s0)?;
-        let s2 = ir.sel_f(y_zero, r_y_zero, s1)?;
-        ir.ret(ir.sel_f(any_nan, ir.fadd(x, y)?, s2)?)?;
-
-        ir.pos(bb_norm);
-        let a = ir.call_fn_f(atanf, &[ir.fdiv(ay, ax)?.into()])?;
-        let x_neg = ir.fcmp(FloatPredicate::OLT, x, zero)?;
-        let reflected = ir.fsub(
-            ir.f32_bits(0x40490fdb),
-            ir.fsub(a, ir.f32_bits(0xb3bbbd2e))?,
-        )?;
-        let mag = ir.sel_f(x_neg, reflected, a)?;
-        ir.ret(ir.copysign_f32(mag, y)?)?;
-        Ok(f)
-    }
-
-    fn get_or_emit_asin_small_f32(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        if let Some(f) = self.asin_small_f32 {
-            return Ok(f);
-        }
-        let f = self.add_internal_fn(
-            "__agk_math_asin_small_f32",
-            sig_fn_type(self.ctx, MathSig::F32Unary),
-        );
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let x2 = ir.fmul(x, x)?;
-        let p = ir.horner_f32(
-            x2,
-            &[
-                0x3d09ff6a, 0x3c8c7c8f, 0x3cfec6d1, 0x3d36addd, 0x3d999a18, 0x3e2aaaaa,
-            ],
-        )?;
-        let res = ir.fma_f32(ir.fmul(x, x2)?, p, x)?;
-        ir.ret(res)?;
-        self.asin_small_f32 = Some(f);
-        Ok(f)
-    }
-
-    fn emit_asinf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let small = self.get_or_emit_asin_small_f32()?;
-        let f = self.add_internal_fn("__agk_math_asinf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        let bb_lo = self.ctx.append_basic_block(f, "lo");
-        let bb_hi = self.ctx.append_basic_block(f, "hi");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLE, ax, ir.f32(1.0))?,
-            bb_ok,
-            bb_bad,
-        )?;
-
-        ir.pos(bb_bad);
-        ir.ret(ir.sel_f(ir.is_nan(x)?, ir.fadd(x, x)?, ir.f32_bits(0x7fc00000))?)?;
-
-        ir.pos(bb_ok);
-        ir.br_cond(ir.fcmp(FloatPredicate::OLE, ax, ir.f32(0.5))?, bb_lo, bb_hi)?;
-
-        ir.pos(bb_lo);
-        ir.ret(ir.call_fn_f(small, &[x.into()])?)?;
-
-        ir.pos(bb_hi);
-        let s = ir.sqrt_f32(ir.fmul(ir.f32(0.5), ir.fsub(ir.f32(1.0), ax)?)?)?;
-        let t = ir.fmul(ir.f32(2.0), ir.call_fn_f(small, &[s.into()])?)?;
-        let mag = ir.fsub(
-            ir.f32_bits(0x3fc90fdb),
-            ir.fsub(t, ir.f32_bits(0xb33bbd2e))?,
-        )?;
-        ir.ret(ir.copysign_f32(mag, x)?)?;
-        Ok(f)
-    }
-
-    fn emit_acosf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let small = self.get_or_emit_asin_small_f32()?;
-        let f = self.add_internal_fn("__agk_math_acosf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        let bb_pos = self.ctx.append_basic_block(f, "pos");
-        let bb_chk_neg = self.ctx.append_basic_block(f, "chk_neg");
-        let bb_neg = self.ctx.append_basic_block(f, "neg");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLE, ax, ir.f32(1.0))?,
-            bb_ok,
-            bb_bad,
-        )?;
-
-        ir.pos(bb_bad);
-        ir.ret(ir.sel_f(ir.is_nan(x)?, ir.fadd(x, x)?, ir.f32_bits(0x7fc00000))?)?;
-
-        ir.pos(bb_ok);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, x, ir.f32(0.5))?,
-            bb_pos,
-            bb_chk_neg,
-        )?;
-
-        ir.pos(bb_pos);
-        let s = ir.sqrt_f32(ir.fmul(ir.f32(0.5), ir.fsub(ir.f32(1.0), x)?)?)?;
-        ir.ret(ir.fmul(ir.f32(2.0), ir.call_fn_f(small, &[s.into()])?)?)?;
-
-        ir.pos(bb_chk_neg);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, x, ir.f32(-0.5))?,
-            bb_neg,
-            bb_mid,
-        )?;
-
-        ir.pos(bb_neg);
-        let s = ir.sqrt_f32(ir.fmul(ir.f32(0.5), ir.fadd(ir.f32(1.0), x)?)?)?;
-        let t = ir.fmul(ir.f32(2.0), ir.call_fn_f(small, &[s.into()])?)?;
-        ir.ret(ir.fsub(
-            ir.f32_bits(0x40490fdb),
-            ir.fsub(t, ir.f32_bits(0xb3bbbd2e))?,
-        )?)?;
-
-        ir.pos(bb_mid);
-        let t = ir.call_fn_f(small, &[x.into()])?;
-        ir.ret(ir.fsub(
-            ir.f32_bits(0x3fc90fdb),
-            ir.fsub(t, ir.f32_bits(0xb33bbd2e))?,
-        )?)?;
-        Ok(f)
-    }
-
-    fn emit_atan(&self) -> CodegenResult<FunctionValue<'nv>> {
-        let f = self.add_internal_fn("__agk_math_atan", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let is_nan = ir.is_nan(x)?;
-        let ax = ir.fabs_f64(x)?;
-
-        let r2 = ir.fcmp(FloatPredicate::OGT, ax, ir.f64(2.414213562373095))?;
-        let r1 = ir.fcmp(FloatPredicate::OGT, ax, ir.f64(0.41421356237309505))?;
-
-        let z_r2 = ir.fdiv(ir.f64(-1.0), ax)?;
-        let z_r1 = ir.fdiv(ir.fsub(ax, ir.f64(1.0))?, ir.fadd(ax, ir.f64(1.0))?)?;
-        let z = ir.sel_f(r2, z_r2, ir.sel_f(r1, z_r1, ax)?)?;
-
-        let base_hi = ir.sel_f(
-            r2,
-            ir.f64_bits(0x3ff921fb54442d18),
-            ir.sel_f(r1, ir.f64_bits(0x3fe921fb54442d18), ir.f64(0.0))?,
-        )?;
-        let base_lo = ir.sel_f(
-            r2,
-            ir.f64_bits(0x3c91a62633145c07),
-            ir.sel_f(r1, ir.f64_bits(0x3c81a62633145c07), ir.f64(0.0))?,
-        )?;
-
-        let z2 = ir.fmul(z, z)?;
-        let p = ir.horner_f64(
-            z2,
-            &[
-                0xbf8c81291cfc455f,
-                0x3f9f5ef74d05428d,
-                0xbfa503c4469943ac,
-                0x3fa829ce3237ab26,
-                0xbfaaebd1fa559894,
-                0x3fae1d8e9bffe59d,
-                0xbfb1110cee80b516,
-                0x3fb3b13aea9e84b6,
-                0xbfb745d173565149,
-                0x3fbc71c71c6ddbfc,
-                0xbfc24924924920ad,
-                0x3fc9999999999997,
-                0xbfd5555555555555,
-            ],
-        )?;
-        let poly = ir.fma_f64(ir.fmul(z, z2)?, p, z)?;
-        let mag = ir.fadd(base_hi, ir.fadd(poly, base_lo)?)?;
-        ir.ret(ir.sel_f(is_nan, ir.fadd(x, x)?, ir.copysign_f64(mag, x)?)?)?;
-        Ok(f)
-    }
-
-    fn emit_atan2(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let atan = self.get_or_emit(DeviceMathFn::Atan)?;
-        let f = self.add_internal_fn(
-            "__agk_math_atan2",
-            sig_fn_type(self.ctx, MathSig::F64Binary),
-        );
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_spec = self.ctx.append_basic_block(f, "spec");
-        let bb_norm = self.ctx.append_basic_block(f, "norm");
-
-        ir.pos(entry);
-        let y = f.get_nth_param(0).unwrap().into_float_value();
-        let x = f.get_nth_param(1).unwrap().into_float_value();
-        let zero = ir.f64(0.0);
-        let inf = ir.f64_bits(0x7ff0000000000000);
-        let ax = ir.fabs_f64(x)?;
-        let ay = ir.fabs_f64(y)?;
-        let any_nan = ir.fcmp(FloatPredicate::UNO, x, y)?;
-        let x_zero = ir.fcmp(FloatPredicate::OEQ, ax, zero)?;
-        let y_zero = ir.fcmp(FloatPredicate::OEQ, ay, zero)?;
-        let x_inf = ir.fcmp(FloatPredicate::OEQ, ax, inf)?;
-        let y_inf = ir.fcmp(FloatPredicate::OEQ, ay, inf)?;
-        let is_spec = ir.or(
-            ir.or(any_nan, ir.or(x_zero, y_zero)?)?,
-            ir.or(x_inf, y_inf)?,
-        )?;
-        ir.br_cond(is_spec, bb_spec, bb_norm)?;
-
-        ir.pos(bb_spec);
-        let pi = ir.f64_bits(0x400921fb54442d18);
-        let pi2 = ir.f64_bits(0x3ff921fb54442d18);
-        let pi4 = ir.f64_bits(0x3fe921fb54442d18);
-        let pi34 = ir.f64_bits(0x4002d97c7f3321d2);
-        let x_sign = ir.icmp(IntPredicate::SLT, ir.f64_to_i64(x)?, ir.i64(0))?;
-        let r_y_zero = ir.sel_f(x_sign, ir.copysign_f64(pi, y)?, y)?;
-        let r_x_zero = ir.copysign_f64(pi2, y)?;
-        let r_both_inf = ir.copysign_f64(ir.sel_f(x_sign, pi34, pi4)?, y)?;
-        let r_y_inf = ir.copysign_f64(pi2, y)?;
-        let r_x_inf = ir.copysign_f64(ir.sel_f(x_sign, pi, zero)?, y)?;
+        let pi = ir.bits(w, PI);
+        let pi2 = ir.bits(w, FRAC_PI_2);
+        let pi4 = ir.bits(w, FRAC_PI_4);
+        let pi34 = ir.bits(w, (0x4016cbe4, 0x4002d97c7f3321d2));
+        let x_sign = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.int(w, 0))?;
+        let r_y_zero = ir.sel_f(x_sign, ir.copysign(pi, y)?, y)?;
+        let r_x_zero = ir.copysign(pi2, y)?;
+        let r_both_inf = ir.copysign(ir.sel_f(x_sign, pi34, pi4)?, y)?;
+        let r_y_inf = ir.copysign(pi2, y)?;
+        let r_x_inf = ir.copysign(ir.sel_f(x_sign, pi, zero)?, y)?;
 
         let s0 = ir.sel_f(y_inf, ir.sel_f(x_inf, r_both_inf, r_y_inf)?, r_x_inf)?;
         let s1 = ir.sel_f(x_zero, r_x_zero, s0)?;
@@ -2209,154 +1382,78 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.pos(bb_norm);
         let a = ir.call_fn_f(atan, &[ir.fdiv(ay, ax)?.into()])?;
         let x_neg = ir.fcmp(FloatPredicate::OLT, x, zero)?;
-        let reflected = ir.fsub(
-            ir.f64_bits(0x400921fb54442d18),
-            ir.fsub(a, ir.f64_bits(0x3ca1a62633145c07))?,
-        )?;
+        let reflected = ir.fsub(pi, ir.fsub(a, ir.bits(w, PI_LO_NEG))?)?;
         let mag = ir.sel_f(x_neg, reflected, a)?;
-        ir.ret(ir.copysign_f64(mag, y)?)?;
+        ir.ret(ir.copysign(mag, y)?)?;
         Ok(f)
     }
 
-    fn get_or_emit_asin_small_f64(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        if let Some(f) = self.asin_small_f64 {
-            return Ok(f);
-        }
-        let f = self.add_internal_fn(
-            "__agk_math_asin_small_f64",
-            sig_fn_type(self.ctx, MathSig::F64Unary),
+    fn emit_asin(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let small = self.get_or_emit_asin_small(w)?;
+        let (f, ir, [bb_bad, bb_ok, bb_lo, bb_hi]) = self.begin(
+            &w.name("asin"),
+            w.unary(self.ctx),
+            ["bad", "ok", "lo", "hi"],
         );
-        let ir = self.ir();
-        ir.pos(self.ctx.append_basic_block(f, "entry"));
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let x2 = ir.fmul(x, x)?;
-        let p = ir.horner_f64(
-            x2,
-            &[
-                0x3f9d72b2bc8155f8,
-                0xbf8e6aaa8a0a04cc,
-                0x3f91d189408314ee,
-                0x3f765a9c4dfcf8b2,
-                0x3f852420b04b37be,
-                0x3f8782651caa6547,
-                0x3f8c9cf07674736a,
-                0x3f91c4d35cf95421,
-                0x3f96e8bb1c8209a2,
-                0x3f9f1c71c1db0623,
-                0x3fa6db6db6e31f13,
-                0x3fb3333333332eca,
-                0x3fc5555555555556,
-            ],
-        )?;
-        let res = ir.fma_f64(ir.fmul(x, x2)?, p, x)?;
-        ir.ret(res)?;
-        self.asin_small_f64 = Some(f);
-        Ok(f)
-    }
-
-    fn emit_asin(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let small = self.get_or_emit_asin_small_f64()?;
-        let f = self.add_internal_fn("__agk_math_asin", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        let bb_lo = self.ctx.append_basic_block(f, "lo");
-        let bb_hi = self.ctx.append_basic_block(f, "hi");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLE, ax, ir.f64(1.0))?,
-            bb_ok,
-            bb_bad,
-        )?;
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let one = ir.lit(w, 1.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::OLE, ax, one)?, bb_ok, bb_bad)?;
 
         ir.pos(bb_bad);
-        ir.ret(ir.sel_f(
-            ir.is_nan(x)?,
-            ir.fadd(x, x)?,
-            ir.f64_bits(0x7ff8000000000000),
-        )?)?;
+        ir.ret(ir.sel_f(ir.is_nan(x)?, ir.fadd(x, x)?, ir.qnan(w))?)?;
 
         ir.pos(bb_ok);
-        ir.br_cond(ir.fcmp(FloatPredicate::OLE, ax, ir.f64(0.5))?, bb_lo, bb_hi)?;
+        let half = ir.lit(w, 0.5);
+        ir.br_cond(ir.fcmp(FloatPredicate::OLE, ax, half)?, bb_lo, bb_hi)?;
 
         ir.pos(bb_lo);
         ir.ret(ir.call_fn_f(small, &[x.into()])?)?;
 
         ir.pos(bb_hi);
-        let s = ir.sqrt_f64(ir.fmul(ir.f64(0.5), ir.fsub(ir.f64(1.0), ax)?)?)?;
-        let t = ir.fmul(ir.f64(2.0), ir.call_fn_f(small, &[s.into()])?)?;
-        let mag = ir.fsub(
-            ir.f64_bits(0x3ff921fb54442d18),
-            ir.fsub(t, ir.f64_bits(0x3c91a62633145c07))?,
-        )?;
-        ir.ret(ir.copysign_f64(mag, x)?)?;
+        let s = ir.sqrt(ir.fmul(half, ir.fsub(one, ax)?)?)?;
+        let t = ir.fmul(ir.lit(w, 2.0), ir.call_fn_f(small, &[s.into()])?)?;
+        let mag = ir.fsub(ir.bits(w, FRAC_PI_2), ir.fsub(t, ir.bits(w, FRAC_PI_2_LO))?)?;
+        ir.ret(ir.copysign(mag, x)?)?;
         Ok(f)
     }
 
-    fn emit_acos(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let small = self.get_or_emit_asin_small_f64()?;
-        let f = self.add_internal_fn("__agk_math_acos", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-        let bb_pos = self.ctx.append_basic_block(f, "pos");
-        let bb_chk_neg = self.ctx.append_basic_block(f, "chk_neg");
-        let bb_neg = self.ctx.append_basic_block(f, "neg");
-        let bb_mid = self.ctx.append_basic_block(f, "mid");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLE, ax, ir.f64(1.0))?,
-            bb_ok,
-            bb_bad,
-        )?;
+    fn emit_acos(&mut self, w: Width) -> CodegenResult<FunctionValue<'nv>> {
+        let small = self.get_or_emit_asin_small(w)?;
+        let (f, ir, [bb_bad, bb_ok, bb_pos, bb_chk_neg, bb_neg, bb_mid]) = self.begin(
+            &w.name("acos"),
+            w.unary(self.ctx),
+            ["bad", "ok", "pos", "chk_neg", "neg", "mid"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
+        let one = ir.lit(w, 1.0);
+        ir.br_cond(ir.fcmp(FloatPredicate::OLE, ax, one)?, bb_ok, bb_bad)?;
 
         ir.pos(bb_bad);
-        ir.ret(ir.sel_f(
-            ir.is_nan(x)?,
-            ir.fadd(x, x)?,
-            ir.f64_bits(0x7ff8000000000000),
-        )?)?;
+        ir.ret(ir.sel_f(ir.is_nan(x)?, ir.fadd(x, x)?, ir.qnan(w))?)?;
 
         ir.pos(bb_ok);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OGT, x, ir.f64(0.5))?,
-            bb_pos,
-            bb_chk_neg,
-        )?;
+        let half = ir.lit(w, 0.5);
+        ir.br_cond(ir.fcmp(FloatPredicate::OGT, x, half)?, bb_pos, bb_chk_neg)?;
 
         ir.pos(bb_pos);
-        let s = ir.sqrt_f64(ir.fmul(ir.f64(0.5), ir.fsub(ir.f64(1.0), x)?)?)?;
-        ir.ret(ir.fmul(ir.f64(2.0), ir.call_fn_f(small, &[s.into()])?)?)?;
+        let two = ir.lit(w, 2.0);
+        let s = ir.sqrt(ir.fmul(half, ir.fsub(one, x)?)?)?;
+        ir.ret(ir.fmul(two, ir.call_fn_f(small, &[s.into()])?)?)?;
 
         ir.pos(bb_chk_neg);
-        ir.br_cond(
-            ir.fcmp(FloatPredicate::OLT, x, ir.f64(-0.5))?,
-            bb_neg,
-            bb_mid,
-        )?;
+        let neg_half = ir.lit(w, -0.5);
+        ir.br_cond(ir.fcmp(FloatPredicate::OLT, x, neg_half)?, bb_neg, bb_mid)?;
 
         ir.pos(bb_neg);
-        let s = ir.sqrt_f64(ir.fmul(ir.f64(0.5), ir.fadd(ir.f64(1.0), x)?)?)?;
-        let t = ir.fmul(ir.f64(2.0), ir.call_fn_f(small, &[s.into()])?)?;
-        ir.ret(ir.fsub(
-            ir.f64_bits(0x400921fb54442d18),
-            ir.fsub(t, ir.f64_bits(0x3ca1a62633145c07))?,
-        )?)?;
+        let s = ir.sqrt(ir.fmul(half, ir.fadd(one, x)?)?)?;
+        let t = ir.fmul(two, ir.call_fn_f(small, &[s.into()])?)?;
+        ir.ret(ir.fsub(ir.bits(w, PI), ir.fsub(t, ir.bits(w, PI_LO_NEG))?)?)?;
 
         ir.pos(bb_mid);
         let t = ir.call_fn_f(small, &[x.into()])?;
-        ir.ret(ir.fsub(
-            ir.f64_bits(0x3ff921fb54442d18),
-            ir.fsub(t, ir.f64_bits(0x3c91a62633145c07))?,
-        )?)?;
+        ir.ret(ir.fsub(ir.bits(w, FRAC_PI_2), ir.fsub(t, ir.bits(w, FRAC_PI_2_LO))?)?)?;
         Ok(f)
     }
 
@@ -2367,10 +1464,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     /// Emits `{ i32 quadrant, float reduced } __agk_math_trig_reduce_f32(float ax)`
     /// for finite `ax >= 0.0`. Fast 4-part FP32 Cody-Waite for `ax <= 8192.0`,
     /// exact branchless 192-bit Payne-Hanek for `ax > 8192.0` up to `FLT_MAX`.
-    fn get_or_emit_trig_reduce_f32(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        if let Some(f) = self.trig_reduce_f32 {
-            return Ok(f);
-        }
+    fn emit_trig_reduce_f32(&mut self) -> CodegenResult<FunctionValue<'nv>> {
         let ret_ty = self.ctx.struct_type(
             &[self.ctx.i32_type().into(), self.ctx.f32_type().into()],
             false,
@@ -2383,7 +1477,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let bb_ph = self.ctx.append_basic_block(f, "payne_hanek");
 
         ir.pos(entry);
-        let ax = f.get_nth_param(0).unwrap().into_float_value();
+        let ax = param(f, 0);
         ir.br_cond(
             ir.fcmp(FloatPredicate::OLE, ax, ir.f32(8192.0))?,
             bb_fast,
@@ -2392,12 +1486,12 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         // Fast path: 4-part exact FP32 Cody-Waite (11+11+11+24 = 57 bits of pi/2).
         ir.pos(bb_fast);
-        let k = ir.rint_f32(ir.fmul(ax, ir.f32_bits(0x3f22f983))?)?;
+        let k = ir.rint(ir.fmul(ax, ir.f32_bits(0x3f22f983))?)?;
         let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f32(nk, ir.f32_bits(0x3fc90000), ax)?;
-        let r2 = ir.fma_f32(nk, ir.f32_bits(0x39fda000), r1)?;
-        let r3 = ir.fma_f32(nk, ir.f32_bits(0x33a22000), r2)?;
-        let r = ir.fma_f32(nk, ir.f32_bits(0x2c34611a), r3)?;
+        let r1 = ir.fma(nk, ir.f32_bits(0x3fc90000), ax)?;
+        let r2 = ir.fma(nk, ir.f32_bits(0x39fda000), r1)?;
+        let r3 = ir.fma(nk, ir.f32_bits(0x33a22000), r2)?;
+        let r = ir.fma(nk, ir.f32_bits(0x2c34611a), r3)?;
         let q = ir.and(ir.fptosi_i32(k)?, ir.i32(3))?;
         let mut pack = ret_ty.get_undef();
         pack =
@@ -2412,7 +1506,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         // Slow path: exact 256-bit Payne-Hanek for ax in (8192.0, FLT_MAX].
         ir.pos(bb_ph);
-        let bits = ir.f32_to_i32(ax)?;
+        let bits = ir.to_bits(ax)?;
         let e = ir.sub(ir.lshr(bits, ir.i32(23))?, ir.i32(127))?;
         let m32 = ir.or(ir.and(bits, ir.i32(0x7fffff))?, ir.i32(0x800000))?;
         let j = ir.add(e, ir.i32(39))?;
@@ -2444,7 +1538,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let q_ph = ir.trunc_i32(q64)?;
         let s64 = ir.shl(prod, ir.i64(2))?;
         // PI/2 * 2^-64 = 8.515269926528379e-20
-        let r64 = ir.fmul(ir.sitofp_f64(s64)?, ir.f64_bits(0x3bf921fb54442d18))?;
+        let r64 = ir.fmul(ir.sitofp(Width::F64, s64)?, ir.f64_bits(0x3bf921fb54442d18))?;
         let r_ph = ir.fptrunc_f32(r64)?;
 
         let mut pack_ph = ret_ty.get_undef();
@@ -2458,26 +1552,23 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
                 .into_struct_value();
         ir.ret(pack_ph)?;
 
-        self.trig_reduce_f32 = Some(f);
         Ok(f)
     }
 
     fn emit_sincosf(&mut self, is_cos: bool) -> CodegenResult<FunctionValue<'nv>> {
-        let reduce = self.get_or_emit_trig_reduce_f32()?;
+        let reduce = self.cached("trig_reduce_f32", Self::emit_trig_reduce_f32)?;
         let name = if is_cos {
             "__agk_math_cosf"
         } else {
             "__agk_math_sinf"
         };
-        let f = self.add_internal_fn(name, sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
+        let (f, ir, [bb_bad, bb_ok]) = self.begin(
+            name,
+            sig_fn_type(self.ctx, MathSig::F32Unary),
+            ["bad", "ok"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         let finite = ir.fcmp(FloatPredicate::OLT, ax, ir.f32_bits(0x7f800000))?;
         ir.br_cond(finite, bb_ok, bb_bad)?;
 
@@ -2485,34 +1576,22 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fsub(x, x)?)?;
 
         ir.pos(bb_ok);
-        let reduced =
-            ir.b.build_call(reduce, &[ax.into()], "")
-                .map_err(ir_err)?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::new("trig_reduce returned void"))?
-                .into_struct_value();
-        let q0 =
-            ir.b.build_extract_value(reduced, 0, "q")
-                .map_err(ir_err)?
-                .into_int_value();
-        let r =
-            ir.b.build_extract_value(reduced, 1, "r")
-                .map_err(ir_err)?
-                .into_float_value();
+        let reduced = ir.call_reduce(reduce, ax)?;
+        let q0 = ir.field(reduced, 0, "q")?.into_int_value();
+        let r = ir.field(reduced, 1, "r")?.into_float_value();
         // cos(ax) = sin(ax + pi/2), i.e. quadrant + 1.
         let q = if is_cos { ir.add(q0, ir.i32(1))? } else { q0 };
         let r2 = ir.fmul(r, r)?;
-        let sin_p = ir.fma_f32(
+        let sin_p = ir.fma(
             ir.fmul(r, r2)?,
             ir.horner_f32(r2, &[0x3638ef1d, 0xb9500d01, 0x3c088889, 0xbe2aaaab])?,
             r,
         )?;
         let cos_tail = ir.horner_f32(r2, &[0xb493f27e, 0x37d00d01, 0xbab60b61, 0x3d2aaaab])?;
-        let cos_p = ir.fma_f32(
+        let cos_p = ir.fma(
             ir.fmul(r2, r2)?,
             cos_tail,
-            ir.fma_f32(ir.f32(-0.5), r2, ir.f32(1.0))?,
+            ir.fma(ir.f32(-0.5), r2, ir.f32(1.0))?,
         )?;
 
         let use_cos = ir.icmp(IntPredicate::NE, ir.and(q, ir.i32(1))?, ir.i32(0))?;
@@ -2523,7 +1602,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
             ir.ret(val1)?;
         } else {
             // Preserve sinf(-0.0) == -0.0 and odd symmetry sinf(-x) == -sinf(x).
-            let x_neg = ir.icmp(IntPredicate::SLT, ir.f32_to_i32(x)?, ir.i32(0))?;
+            let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i32(0))?;
             let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32(0.0))?;
             let val2 = ir.sel_f(x_neg, ir.fneg(val1)?, val1)?;
             ir.ret(ir.sel_f(is_zero, x, val2)?)?;
@@ -2532,16 +1611,14 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     }
 
     fn emit_tanf(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let reduce = self.get_or_emit_trig_reduce_f32()?;
-        let f = self.add_internal_fn("__agk_math_tanf", sig_fn_type(self.ctx, MathSig::F32Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f32(x)?;
+        let reduce = self.cached("trig_reduce_f32", Self::emit_trig_reduce_f32)?;
+        let (f, ir, [bb_bad, bb_ok]) = self.begin(
+            "__agk_math_tanf",
+            sig_fn_type(self.ctx, MathSig::F32Unary),
+            ["bad", "ok"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         ir.br_cond(
             ir.fcmp(FloatPredicate::OLT, ax, ir.f32_bits(0x7f800000))?,
             bb_ok,
@@ -2552,21 +1629,9 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fsub(x, x)?)?;
 
         ir.pos(bb_ok);
-        let reduced =
-            ir.b.build_call(reduce, &[ax.into()], "")
-                .map_err(ir_err)?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::new("trig_reduce returned void"))?
-                .into_struct_value();
-        let q =
-            ir.b.build_extract_value(reduced, 0, "q")
-                .map_err(ir_err)?
-                .into_int_value();
-        let r =
-            ir.b.build_extract_value(reduced, 1, "r")
-                .map_err(ir_err)?
-                .into_float_value();
+        let reduced = ir.call_reduce(reduce, ax)?;
+        let q = ir.field(reduced, 0, "q")?.into_int_value();
+        let r = ir.field(reduced, 1, "r")?.into_float_value();
         let r2 = ir.fmul(r, r)?;
         let tp = ir.horner_f32(
             r2,
@@ -2574,10 +1639,10 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
                 0x3b7bdd30, 0x3a9b5ccb, 0x3c233846, 0x3cb11eca, 0x3d5d294d, 0x3e088844, 0x3eaaaaab,
             ],
         )?;
-        let tan_r = ir.fma_f32(ir.fmul(r, r2)?, tp, r)?;
+        let tan_r = ir.fma(ir.fmul(r, r2)?, tp, r)?;
         let is_odd_q = ir.icmp(IntPredicate::NE, ir.and(q, ir.i32(1))?, ir.i32(0))?;
         let val0 = ir.sel_f(is_odd_q, ir.fdiv(ir.f32(-1.0), tan_r)?, tan_r)?;
-        let x_neg = ir.icmp(IntPredicate::SLT, ir.f32_to_i32(x)?, ir.i32(0))?;
+        let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i32(0))?;
         let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f32(0.0))?;
         let val1 = ir.sel_f(x_neg, ir.fneg(val0)?, val0)?;
         ir.ret(ir.sel_f(is_zero, x, val1)?)?;
@@ -2596,10 +1661,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     ///   the 53-bit significand by 256 aligned bits of `2/pi` to retain 190
     ///   fractional bits (> 125 accurate bits even under the 61-bit worst-case
     ///   Kahan/Ng cancellation for IEEE-754 `f64`).
-    fn get_or_emit_trig_reduce_f64(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        if let Some(f) = self.trig_reduce_f64 {
-            return Ok(f);
-        }
+    fn emit_trig_reduce_f64(&mut self) -> CodegenResult<FunctionValue<'nv>> {
         let ret_ty = self.ctx.struct_type(
             &[
                 self.ctx.i32_type().into(),
@@ -2616,7 +1678,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         let bb_ph = self.ctx.append_basic_block(f, "payne_hanek");
 
         ir.pos(entry);
-        let ax = f.get_nth_param(0).unwrap().into_float_value();
+        let ax = param(f, 0);
         ir.br_cond(
             ir.fcmp(FloatPredicate::OLE, ax, ir.f64(1048576.0))?,
             bb_fast,
@@ -2625,15 +1687,15 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         // Fast path: 4-part exact Cody-Waite (152 bits of pi/2) with compensated remainder.
         ir.pos(bb_fast);
-        let k = ir.rint_f64(ir.fmul(ax, ir.f64_bits(0x3fe45f306dc9c883))?)?;
+        let k = ir.rint(ir.fmul(ax, ir.f64_bits(0x3fe45f306dc9c883))?)?;
         let nk = ir.fneg(k)?;
-        let r1 = ir.fma_f64(nk, ir.f64_bits(0x3ff921fb54400000), ax)?;
+        let r1 = ir.fma(nk, ir.f64_bits(0x3ff921fb54400000), ax)?;
         let w2 = ir.fmul(nk, ir.f64_bits(0x3dd0b4611a600000))?;
-        let (r2, e2) = two_sum_f64(&ir, r1, w2)?;
+        let (r2, e2) = two_sum(&ir, r1, w2)?;
         let w3 = ir.fmul(nk, ir.f64_bits(0x3ba3198a2e000000))?;
-        let (r3, e3) = two_sum_f64(&ir, r2, w3)?;
-        let t4 = ir.fma_f64(nk, ir.f64_bits(0x397b839a252049c1), ir.fadd(e2, e3)?)?;
-        let (r_hi_fast, r_lo_fast) = two_sum_f64(&ir, r3, t4)?;
+        let (r3, e3) = two_sum(&ir, r2, w3)?;
+        let t4 = ir.fma(nk, ir.f64_bits(0x397b839a252049c1), ir.fadd(e2, e3)?)?;
+        let (r_hi_fast, r_lo_fast) = two_sum(&ir, r3, t4)?;
         let q_fast = ir.and(ir.fptosi_i32(k)?, ir.i32(3))?;
 
         let mut pack_fast = ret_ty.get_undef();
@@ -2689,7 +1751,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         table.set_constant(true);
         table.set_initializer(&i64_ty.const_array(&init_vals));
 
-        let bits = ir.f64_to_i64(ax)?;
+        let bits = ir.to_bits(ax)?;
         let e = ir.sub(ir.lshr(bits, ir.i64(52))?, ir.i64(1023))?;
         let m = ir.or(
             ir.and(bits, ir.i64(0x000fffffffffffff))?,
@@ -2780,17 +1842,17 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         )?;
         let exp_hi = ir.sub(ir.i32(-53), tot_lz)?;
         let exp_lo = ir.sub(ir.i32(-106), tot_lz)?;
-        let f_hi_pos = ir.ldexp_f64(ir.sitofp_f64(hi53)?, exp_hi)?;
-        let f_lo_pos = ir.ldexp_f64(ir.sitofp_f64(lo53)?, exp_lo)?;
+        let f_hi_pos = ir.ldexp(ir.sitofp(Width::F64, hi53)?, exp_hi)?;
+        let f_lo_pos = ir.ldexp(ir.sitofp(Width::F64, lo53)?, exp_lo)?;
         let f_hi = ir.sel_f(neg, ir.fneg(f_hi_pos)?, f_hi_pos)?;
         let f_lo = ir.sel_f(neg, ir.fneg(f_lo_pos)?, f_lo_pos)?;
 
         let pi2_hi = ir.f64_bits(0x3ff921fb54442d18);
         let pi2_lo = ir.f64_bits(0x3c91a62633145c07);
         let r_hi0 = ir.fmul(f_hi, pi2_hi)?;
-        let r_err = ir.fma_f64(f_hi, pi2_hi, ir.fneg(r_hi0)?)?;
-        let r_lo0 = ir.fma_f64(f_hi, pi2_lo, ir.fma_f64(f_lo, pi2_hi, r_err)?)?;
-        let (r_hi_ph, r_lo_ph) = fast_two_sum_f64(&ir, r_hi0, r_lo0)?;
+        let r_err = ir.fma(f_hi, pi2_hi, ir.fneg(r_hi0)?)?;
+        let r_lo0 = ir.fma(f_hi, pi2_lo, ir.fma(f_lo, pi2_hi, r_err)?)?;
+        let (r_hi_ph, r_lo_ph) = fast_two_sum(&ir, r_hi0, r_lo0)?;
 
         let mut pack_ph = ret_ty.get_undef();
         pack_ph =
@@ -2807,26 +1869,23 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
                 .into_struct_value();
         ir.ret(pack_ph)?;
 
-        self.trig_reduce_f64 = Some(f);
         Ok(f)
     }
 
     fn emit_sincos(&mut self, is_cos: bool) -> CodegenResult<FunctionValue<'nv>> {
-        let reduce = self.get_or_emit_trig_reduce_f64()?;
+        let reduce = self.cached("trig_reduce_f64", Self::emit_trig_reduce_f64)?;
         let name = if is_cos {
             "__agk_math_cos"
         } else {
             "__agk_math_sin"
         };
-        let f = self.add_internal_fn(name, sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
+        let (f, ir, [bb_bad, bb_ok]) = self.begin(
+            name,
+            sig_fn_type(self.ctx, MathSig::F64Unary),
+            ["bad", "ok"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         let finite = ir.fcmp(FloatPredicate::OLT, ax, ir.f64_bits(0x7ff0000000000000))?;
         ir.br_cond(finite, bb_ok, bb_bad)?;
 
@@ -2834,25 +1893,10 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fsub(x, x)?)?;
 
         ir.pos(bb_ok);
-        let reduced =
-            ir.b.build_call(reduce, &[ax.into()], "")
-                .map_err(ir_err)?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::new("trig_reduce_f64 returned void"))?
-                .into_struct_value();
-        let q0 =
-            ir.b.build_extract_value(reduced, 0, "q")
-                .map_err(ir_err)?
-                .into_int_value();
-        let r_hi =
-            ir.b.build_extract_value(reduced, 1, "r_hi")
-                .map_err(ir_err)?
-                .into_float_value();
-        let r_lo =
-            ir.b.build_extract_value(reduced, 2, "r_lo")
-                .map_err(ir_err)?
-                .into_float_value();
+        let reduced = ir.call_reduce(reduce, ax)?;
+        let q0 = ir.field(reduced, 0, "q")?.into_int_value();
+        let r_hi = ir.field(reduced, 1, "r_hi")?.into_float_value();
+        let r_lo = ir.field(reduced, 2, "r_lo")?.into_float_value();
         // cos(ax) = sin(ax + pi/2), i.e. quadrant + 1.
         let q = if is_cos { ir.add(q0, ir.i32(1))? } else { q0 };
         let (s_hi, s_lo) = emit_sin_kernel_dd_f64(&ir, r_hi, r_lo)?;
@@ -2868,7 +1912,7 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
             ir.ret(val1)?;
         } else {
             // Preserve sin(-0.0) == -0.0 and odd symmetry sin(-x) == -sin(x).
-            let x_neg = ir.icmp(IntPredicate::SLT, ir.f64_to_i64(x)?, ir.i64(0))?;
+            let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i64(0))?;
             let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64(0.0))?;
             let val2 = ir.sel_f(x_neg, ir.fneg(val1)?, val1)?;
             ir.ret(ir.sel_f(is_zero, x, val2)?)?;
@@ -2877,16 +1921,14 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
     }
 
     fn emit_tan(&mut self) -> CodegenResult<FunctionValue<'nv>> {
-        let reduce = self.get_or_emit_trig_reduce_f64()?;
-        let f = self.add_internal_fn("__agk_math_tan", sig_fn_type(self.ctx, MathSig::F64Unary));
-        let ir = self.ir();
-        let entry = self.ctx.append_basic_block(f, "entry");
-        let bb_bad = self.ctx.append_basic_block(f, "bad");
-        let bb_ok = self.ctx.append_basic_block(f, "ok");
-
-        ir.pos(entry);
-        let x = f.get_nth_param(0).unwrap().into_float_value();
-        let ax = ir.fabs_f64(x)?;
+        let reduce = self.cached("trig_reduce_f64", Self::emit_trig_reduce_f64)?;
+        let (f, ir, [bb_bad, bb_ok]) = self.begin(
+            "__agk_math_tan",
+            sig_fn_type(self.ctx, MathSig::F64Unary),
+            ["bad", "ok"],
+        );
+        let x = param(f, 0);
+        let ax = ir.fabs(x)?;
         ir.br_cond(
             ir.fcmp(FloatPredicate::OLT, ax, ir.f64_bits(0x7ff0000000000000))?,
             bb_ok,
@@ -2897,25 +1939,10 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
         ir.ret(ir.fsub(x, x)?)?;
 
         ir.pos(bb_ok);
-        let reduced =
-            ir.b.build_call(reduce, &[ax.into()], "")
-                .map_err(ir_err)?
-                .try_as_basic_value()
-                .basic()
-                .ok_or_else(|| CodegenError::new("trig_reduce_f64 returned void"))?
-                .into_struct_value();
-        let q =
-            ir.b.build_extract_value(reduced, 0, "q")
-                .map_err(ir_err)?
-                .into_int_value();
-        let r_hi =
-            ir.b.build_extract_value(reduced, 1, "r_hi")
-                .map_err(ir_err)?
-                .into_float_value();
-        let r_lo =
-            ir.b.build_extract_value(reduced, 2, "r_lo")
-                .map_err(ir_err)?
-                .into_float_value();
+        let reduced = ir.call_reduce(reduce, ax)?;
+        let q = ir.field(reduced, 0, "q")?.into_int_value();
+        let r_hi = ir.field(reduced, 1, "r_hi")?.into_float_value();
+        let r_lo = ir.field(reduced, 2, "r_lo")?.into_float_value();
 
         let (s_hi, s_lo) = emit_sin_kernel_dd_f64(&ir, r_hi, r_lo)?;
         let (c_hi, c_lo) = emit_cos_kernel_dd_f64(&ir, r_hi, r_lo)?;
@@ -2929,12 +1956,9 @@ impl<'nv, 'm> Emitter<'nv, 'm> {
 
         let quo = ir.fdiv(num_hi, den_hi)?;
         let nq = ir.fneg(quo)?;
-        let rem = ir.fadd(
-            ir.fma_f64(nq, den_hi, num_hi)?,
-            ir.fma_f64(nq, den_lo, num_lo)?,
-        )?;
+        let rem = ir.fadd(ir.fma(nq, den_hi, num_hi)?, ir.fma(nq, den_lo, num_lo)?)?;
         let val0 = ir.fadd(quo, ir.fdiv(rem, den_hi)?)?;
-        let x_neg = ir.icmp(IntPredicate::SLT, ir.f64_to_i64(x)?, ir.i64(0))?;
+        let x_neg = ir.icmp(IntPredicate::SLT, ir.to_bits(x)?, ir.i64(0))?;
         let is_zero = ir.fcmp(FloatPredicate::OEQ, ax, ir.f64(0.0))?;
         let val1 = ir.sel_f(x_neg, ir.fneg(val0)?, val0)?;
         ir.ret(ir.sel_f(is_zero, x, val1)?)?;
@@ -2953,88 +1977,110 @@ enum LogBase {
     Ten,
 }
 
-fn emit_exp2_poly_f32<'nv>(ir: &Ir<'nv, '_>, r: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-    // 2^r on [-0.5, 0.5], degree-7 Taylor (truncation error < 5.2e-9 < 0.05 ULP).
-    let p = ir.horner_f32(
-        r,
-        &[
-            0x377fe5fe, // (ln 2)^7 / 7!
-            0x39218489, // (ln 2)^6 / 6!
-            0x3aaec3ff, // (ln 2)^5 / 5!
-            0x3c1d955b, // (ln 2)^4 / 4!
-            0x3d635847, // (ln 2)^3 / 3!
-            0x3e75fdf0, // (ln 2)^2 / 2!
-            0x3f317218, // ln 2
-        ],
-    )?;
-    ir.fma_f32(r, p, ir.f32(1.0))
-}
-
-fn emit_expm1_poly_f32<'nv>(
+fn emit_exp2_poly<'nv>(
     ir: &Ir<'nv, '_>,
+    w: Width,
     r: FloatValue<'nv>,
 ) -> CodegenResult<FloatValue<'nv>> {
-    // e^r - 1 on [-ln(2)/2, ln(2)/2], degree-7 Taylor (error < 5.1e-9).
-    let p = ir.horner_f32(
-        r,
-        &[
-            0x39500d01, // 1/7!
-            0x3ab60b61, // 1/6!
-            0x3c088889, // 1/5!
-            0x3d2aaaab, // 1/4!
-            0x3e2aaaab, // 1/3!
-            0x3f000000, // 1/2!
-        ],
-    )?;
-    ir.fma_f32(ir.fmul(r, r)?, p, r)
+    // 2^r on [-0.5, 0.5], Taylor: degree 7 (error < 5.2e-9) or 13 (< 4.2e-18).
+    let p = match w {
+        Width::F32 => ir.horner_f32(
+            r,
+            &[
+                0x377fe5fe, // (ln 2)^7 / 7!
+                0x39218489, // (ln 2)^6 / 6!
+                0x3aaec3ff, // (ln 2)^5 / 5!
+                0x3c1d955b, // (ln 2)^4 / 4!
+                0x3d635847, // (ln 2)^3 / 3!
+                0x3e75fdf0, // (ln 2)^2 / 2!
+                0x3f317218, // ln 2
+            ],
+        )?,
+        Width::F64 => ir.horner_f64(
+            r,
+            &[
+                0x3d7816193166d0f9,
+                0x3dbc3bd650fc2986,
+                0x3dfe8cac7351bb25,
+                0x3e3e4cf5158b8eca,
+                0x3e7b5253d395e7c4,
+                0x3eb62c0223a5c824,
+                0x3eeffcbfc588b0c7,
+                0x3f2430912f86c787,
+                0x3f55d87fe78a6731,
+                0x3f83b2ab6fba4e77,
+                0x3fac6b08d704a0c0,
+                0x3fcebfbdff82c58f,
+                0x3fe62e42fefa39ef,
+            ],
+        )?,
+    };
+    ir.fma(r, p, ir.lit(w, 1.0))
 }
 
-fn emit_exp2_poly_f64<'nv>(ir: &Ir<'nv, '_>, r: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-    // 2^r on [-0.5, 0.5], degree-13 Taylor (truncation error < 4.2e-18 < 0.04 ULP).
-    let p = ir.horner_f64(
-        r,
-        &[
-            0x3d7816193166d0f9,
-            0x3dbc3bd650fc2986,
-            0x3dfe8cac7351bb25,
-            0x3e3e4cf5158b8eca,
-            0x3e7b5253d395e7c4,
-            0x3eb62c0223a5c824,
-            0x3eeffcbfc588b0c7,
-            0x3f2430912f86c787,
-            0x3f55d87fe78a6731,
-            0x3f83b2ab6fba4e77,
-            0x3fac6b08d704a0c0,
-            0x3fcebfbdff82c58f,
-            0x3fe62e42fefa39ef,
-        ],
-    )?;
-    ir.fma_f64(r, p, ir.f64(1.0))
-}
-
-fn emit_expm1_poly_f64<'nv>(
+fn emit_expm1_poly<'nv>(
     ir: &Ir<'nv, '_>,
+    w: Width,
     r: FloatValue<'nv>,
 ) -> CodegenResult<FloatValue<'nv>> {
-    // e^r - 1 on [-ln(2)/2, ln(2)/2], degree-13 Taylor (error < 3.9e-18).
-    let p = ir.horner_f64(
-        r,
-        &[
-            0x3de6124613a86d09,
-            0x3e21eed8eff8d898,
-            0x3e5ae64567f544e4,
-            0x3e927e4fb7789f5c,
-            0x3ec71de3a556c734,
-            0x3efa01a01a01a01a,
-            0x3f2a01a01a01a01a,
-            0x3f56c16c16c16c17,
-            0x3f81111111111111,
-            0x3fa5555555555555,
-            0x3fc5555555555555,
-            0x3fe0000000000000,
-        ],
-    )?;
-    ir.fma_f64(ir.fmul(r, r)?, p, r)
+    // e^r - 1 on [-ln(2)/2, ln(2)/2], Taylor: degree 7 (error < 5.1e-9) or 13 (< 3.9e-18).
+    let p = match w {
+        Width::F32 => ir.horner_f32(
+            r,
+            &[
+                0x39500d01, // 1/7!
+                0x3ab60b61, // 1/6!
+                0x3c088889, // 1/5!
+                0x3d2aaaab, // 1/4!
+                0x3e2aaaab, // 1/3!
+                0x3f000000, // 1/2!
+            ],
+        )?,
+        Width::F64 => ir.horner_f64(
+            r,
+            &[
+                0x3de6124613a86d09,
+                0x3e21eed8eff8d898,
+                0x3e5ae64567f544e4,
+                0x3e927e4fb7789f5c,
+                0x3ec71de3a556c734,
+                0x3efa01a01a01a01a,
+                0x3f2a01a01a01a01a,
+                0x3f56c16c16c16c17,
+                0x3f81111111111111,
+                0x3fa5555555555555,
+                0x3fc5555555555555,
+                0x3fe0000000000000,
+            ],
+        )?,
+    };
+    ir.fma(ir.fmul(r, r)?, p, r)
+}
+
+/// Splits `x` into `k*ln(2) + r` with `|r| <= ln(2)/2`, returning `(r, k)`.
+fn emit_reduce_ln2<'nv>(
+    ir: &Ir<'nv, '_>,
+    w: Width,
+    x: FloatValue<'nv>,
+) -> CodegenResult<(FloatValue<'nv>, IntValue<'nv>)> {
+    let log2e = ir.bits(w, (0x3fb8aa3b, 0x3ff71547652b82fe));
+    let k = ir.rint(ir.fmul(x, log2e)?)?;
+    let nk = ir.fneg(k)?;
+    let r1 = ir.fma(nk, ir.bits(w, (0x3f317218, 0x3fe62e42fefa39ef)), x)?;
+    let r = ir.fma(nk, ir.bits(w, (0xb102e308, 0x3c7abc9e3b39803f)), r1)?;
+    Ok((r, ir.fptosi_i32(k)?))
+}
+
+/// `exp(ax/2)^2 / 2`, which reaches the overflow threshold without overflowing early.
+fn emit_half_exp_squared<'nv>(
+    ir: &Ir<'nv, '_>,
+    w: Width,
+    exp: FunctionValue<'nv>,
+    ax: FloatValue<'nv>,
+) -> CodegenResult<FloatValue<'nv>> {
+    let half = ir.lit(w, 0.5);
+    let h = ir.call_fn_f(exp, &[ir.fmul(ax, half)?.into()])?;
+    ir.fmul(ir.fmul(half, h)?, h)
 }
 
 /// ln(1+f) = 2 atanh(f/(2+f)). Keep the division residual and the low
@@ -3045,29 +2091,15 @@ fn emit_ln1p_hilo<'nv>(
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
     let ty = f.get_type();
     let single = ty == ir.f32(0.0).get_type();
-    let fma = |a, b, c| {
-        if single {
-            ir.fma_f32(a, b, c)
-        } else {
-            ir.fma_f64(a, b, c)
-        }
-    };
-    let sum = |a, b| {
-        if single {
-            fast_two_sum_f32(ir, a, b)
-        } else {
-            fast_two_sum_f64(ir, a, b)
-        }
-    };
-    let (den, den_lo) = sum(ty.const_float(2.0), f)?;
+    let (den, den_lo) = fast_two_sum(ir, ty.const_float(2.0), f)?;
     // Double the numerator first so tiny log1p inputs don't round to zero.
     let num = ir.fadd(f, f)?;
     let q = ir.fdiv(num, den)?;
-    let residual = fma(ir.fneg(q)?, den, num)?;
-    let q_lo = ir.fdiv(fma(ir.fneg(q)?, den_lo, residual)?, den)?;
+    let residual = ir.fma(ir.fneg(q)?, den, num)?;
+    let q_lo = ir.fdiv(ir.fma(ir.fneg(q)?, den_lo, residual)?, den)?;
     let s = ir.fmul(q, ty.const_float(0.5))?;
     let z = ir.fmul(s, s)?;
-    let z_lo = fma(s, q_lo, fma(s, s, ir.fneg(z)?)?)?;
+    let z_lo = ir.fma(s, q_lo, ir.fma(s, s, ir.fneg(z)?)?)?;
 
     // z < 0.03. Each additional term gains about five bits. Compensate
     // the final Horner steps where rounding can still affect pow.
@@ -3083,88 +2115,58 @@ fn emit_ln1p_hilo<'nv>(
         };
         let hi = ty.const_float(c);
         if i > 2 {
-            p = fma(z, p, hi)?;
+            p = ir.fma(z, p, hi)?;
             continue;
         }
         let prod = ir.fmul(z, p)?;
-        let prod_err = fma(z, p, ir.fneg(prod)?)?;
-        let (next, err) = sum(hi, prod)?;
+        let prod_err = ir.fma(z, p, ir.fneg(prod)?)?;
+        let (next, err) = fast_two_sum(ir, hi, prod)?;
         let c_lo = ty.const_float((-c).mul_add(d, 1.0) / d);
-        let correction = fma(z_lo, p, ir.fadd(c_lo, prod_err)?)?;
-        low = fma(z, low, ir.fadd(correction, err)?)?;
+        let correction = ir.fma(z_lo, p, ir.fadd(c_lo, prod_err)?)?;
+        low = ir.fma(z, low, ir.fadd(correction, err)?)?;
         p = next;
     }
     let hi = ir.fmul(q, p)?;
-    let err = fma(q, p, ir.fneg(hi)?)?;
-    sum(hi, fma(q_lo, p, fma(q, low, err)?)?)
+    let err = ir.fma(q, p, ir.fneg(hi)?)?;
+    fast_two_sum(ir, hi, ir.fma(q_lo, p, ir.fma(q, low, err)?)?)
 }
 
-/// Decomposes finite `x > 0` into `(e_f, mh, ml)` where `x = 2^e * m`,
-/// `m in [sqrt(1/2), sqrt(2)]`, and `ln(m) ≈ mh + ml` (~46 bits).
-fn emit_log_decomp_f32<'nv>(
+fn emit_log_decomp<'nv>(
     ir: &Ir<'nv, '_>,
+    w: Width,
     x: FloatValue<'nv>,
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>, FloatValue<'nv>)> {
-    let is_sub = ir.fcmp(FloatPredicate::OLT, x, ir.f32_bits(0x00800000))?;
-    let x_n = ir.sel_f(is_sub, ir.fmul(x, ir.f32_bits(0x4b800000))?, x)?;
-    let e_bias = ir.sel_i(is_sub, ir.i32(-24), ir.i32(0))?;
-    let ix = ir.f32_to_i32(x_n)?;
-    let adj = ir.add(ix, ir.i32(0x004afb0d))?;
-    let e = ir.add(ir.sub(ir.lshr(adj, ir.i32(23))?, ir.i32(127))?, e_bias)?;
-    let m_bits = ir.add(ir.and(adj, ir.i32(0x007fffff))?, ir.i32(0x3f3504f3))?;
-    let m = ir.i32_to_f32(m_bits)?;
-    let f = ir.fsub(m, ir.f32(1.0))?;
+    let int = |single, double| ir.int(w, w.pick(single, double));
+    let is_sub = ir.fcmp(FloatPredicate::OLT, x, ir.bits(w, MIN_NORMAL))?;
+    let scale = ir.bits(w, (0x4b800000, 0x4350000000000000));
+    let x_n = ir.sel_f(is_sub, ir.fmul(x, scale)?, x)?;
+    let e_bias = ir.sel_i(is_sub, int(-24, -54), int(0, 0))?;
+    let ix = ir.to_bits(x_n)?;
+    // Offsetting by the bits of `2 - sqrt(2)` moves the exponent step to sqrt(1/2).
+    let adj = ir.add(ix, int(0x004afb0d, 0x00095f619980c433))?;
+    let shifted = ir.lshr(adj, int(23, 52))?;
+    let e = ir.add(ir.sub(shifted, int(127, 1023))?, e_bias)?;
+    let mantissa = ir.and(adj, int(0x007fffff, 0x000fffffffffffff))?;
+    let m_bits = ir.add(mantissa, int(0x3f3504f3, 0x3fe6a09e667f3bcd))?;
+    let m = ir.from_bits(m_bits)?;
+    let f = ir.fsub(m, ir.lit(w, 1.0))?;
     let (mh, ml) = emit_ln1p_hilo(ir, f)?;
-    Ok((ir.sitofp_f32(e)?, mh, ml))
+    Ok((ir.sitofp(w, e)?, mh, ml))
 }
 
-fn emit_log2_combine_f32<'nv>(
+fn emit_log2_combine<'nv>(
     ir: &Ir<'nv, '_>,
+    w: Width,
     e_f: FloatValue<'nv>,
     mh: FloatValue<'nv>,
     ml: FloatValue<'nv>,
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let log2e_hi = ir.f32_bits(0x3fb8aa3b);
-    let log2e_lo = ir.f32_bits(0x32a57060);
+    let log2e_hi = ir.bits(w, (0x3fb8aa3b, 0x3ff71547652b82fe));
+    let log2e_lo = ir.bits(w, (0x32a57060, 0x3c7777d0ffda0d24));
     let qhi = ir.fmul(mh, log2e_hi)?;
-    let qerr = ir.fma_f32(mh, log2e_hi, ir.fneg(qhi)?)?;
-    let qlo = ir.fadd(qerr, ir.fma_f32(mh, log2e_lo, ir.fmul(ml, log2e_hi)?)?)?;
-    let (shi, slo) = two_sum_f32(ir, e_f, qhi)?;
-    Ok((shi, ir.fadd(slo, qlo)?))
-}
-
-fn emit_log_decomp_f64<'nv>(
-    ir: &Ir<'nv, '_>,
-    x: FloatValue<'nv>,
-) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>, FloatValue<'nv>)> {
-    let is_sub = ir.fcmp(FloatPredicate::OLT, x, ir.f64_bits(0x0010000000000000))?;
-    let x_n = ir.sel_f(is_sub, ir.fmul(x, ir.f64_bits(0x4350000000000000))?, x)?;
-    let e_bias = ir.sel_i(is_sub, ir.i64(-54), ir.i64(0))?;
-    let ix = ir.f64_to_i64(x_n)?;
-    let adj = ir.add(ix, ir.i64(0x00095f619980c433))?;
-    let e = ir.add(ir.sub(ir.lshr(adj, ir.i64(52))?, ir.i64(1023))?, e_bias)?;
-    let m_bits = ir.add(
-        ir.and(adj, ir.i64(0x000fffffffffffff))?,
-        ir.i64(0x3fe6a09e667f3bcd),
-    )?;
-    let m = ir.i64_to_f64(m_bits)?;
-    let f = ir.fsub(m, ir.f64(1.0))?;
-    let (mh, ml) = emit_ln1p_hilo(ir, f)?;
-    Ok((ir.sitofp_f64(e)?, mh, ml))
-}
-
-fn emit_log2_combine_f64<'nv>(
-    ir: &Ir<'nv, '_>,
-    e_f: FloatValue<'nv>,
-    mh: FloatValue<'nv>,
-    ml: FloatValue<'nv>,
-) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let log2e_hi = ir.f64_bits(0x3ff71547652b82fe);
-    let log2e_lo = ir.f64_bits(0x3c7777d0ffda0d24);
-    let qhi = ir.fmul(mh, log2e_hi)?;
-    let qerr = ir.fma_f64(mh, log2e_hi, ir.fneg(qhi)?)?;
-    let qlo = ir.fadd(qerr, ir.fma_f64(mh, log2e_lo, ir.fmul(ml, log2e_hi)?)?)?;
-    let (shi, slo) = two_sum_f64(ir, e_f, qhi)?;
+    let qerr = ir.fma(mh, log2e_hi, ir.fneg(qhi)?)?;
+    let qlo = ir.fadd(qerr, ir.fma(mh, log2e_lo, ir.fmul(ml, log2e_hi)?)?)?;
+    let (shi, slo) = two_sum(ir, e_f, qhi)?;
     Ok((shi, ir.fadd(slo, qlo)?))
 }
 
@@ -3176,9 +2178,9 @@ fn emit_sin_kernel_dd_f64<'nv>(
     y: FloatValue<'nv>,
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
     let z = ir.fmul(x, x)?;
-    let z_lo = ir.fma_f64(x, x, ir.fneg(z)?)?;
+    let z_lo = ir.fma(x, x, ir.fneg(z)?)?;
     let v = ir.fmul(x, z)?;
-    let v_lo = ir.fadd(ir.fma_f64(x, z, ir.fneg(v)?)?, ir.fmul(x, z_lo)?)?;
+    let v_lo = ir.fadd(ir.fma(x, z, ir.fneg(v)?)?, ir.fmul(x, z_lo)?)?;
     // Degree-17 odd Taylor tail S2..S8 (truncation error < 1e-20 on [-pi/4, pi/4]).
     let st = ir.horner_f64(
         z,
@@ -3196,15 +2198,15 @@ fn emit_sin_kernel_dd_f64<'nv>(
     let s1_hi = ir.f64_bits(0xbfc5555555555555);
     let s1_lo = ir.f64_bits(0xbc65555555555555);
     let p1_hi = ir.fmul(v, s1_hi)?;
-    let p1_lo = ir.fma_f64(v, s1_hi, ir.fneg(p1_hi)?)?;
-    let t_poly = ir.fma_f64(
+    let p1_lo = ir.fma(v, s1_hi, ir.fneg(p1_hi)?)?;
+    let t_poly = ir.fma(
         ir.fmul(v, z)?,
         st,
-        ir.fma_f64(v, s1_lo, ir.fma_f64(v_lo, s1_hi, p1_lo)?)?,
+        ir.fma(v, s1_lo, ir.fma(v_lo, s1_hi, p1_lo)?)?,
     )?;
-    let t_all = ir.fadd(ir.fma_f64(ir.fmul(ir.f64(-0.5), z)?, y, t_poly)?, y)?;
-    let (u_hi, u_lo) = fast_two_sum_f64(ir, x, p1_hi)?;
-    fast_two_sum_f64(ir, u_hi, ir.fadd(u_lo, t_all)?)
+    let t_all = ir.fadd(ir.fma(ir.fmul(ir.f64(-0.5), z)?, y, t_poly)?, y)?;
+    let (u_hi, u_lo) = fast_two_sum(ir, x, p1_hi)?;
+    fast_two_sum(ir, u_hi, ir.fadd(u_lo, t_all)?)
 }
 
 /// Computes `cos(x + y)` as a normalized double-double `(c_hi, c_lo)` for
@@ -3215,14 +2217,14 @@ fn emit_cos_kernel_dd_f64<'nv>(
     y: FloatValue<'nv>,
 ) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
     let z = ir.fmul(x, x)?;
-    let z_lo = ir.fma_f64(x, x, ir.fneg(z)?)?;
+    let z_lo = ir.fma(x, x, ir.fneg(z)?)?;
     let hz = ir.fmul(ir.f64(0.5), z)?;
     let one = ir.f64(1.0);
     let w = ir.fsub(one, hz)?;
     let w_err = ir.fsub(ir.fsub(one, w)?, hz)?;
     let z2 = ir.fmul(z, z)?;
     let z2_lo = ir.fadd(
-        ir.fma_f64(z, z, ir.fneg(z2)?)?,
+        ir.fma(z, z, ir.fneg(z2)?)?,
         ir.fmul(ir.fmul(ir.f64(2.0), z)?, z_lo)?,
     )?;
     // Degree-16 even Taylor tail C2..C7 (truncation error < 2e-18 on [-pi/4, pi/4]).
@@ -3241,21 +2243,21 @@ fn emit_cos_kernel_dd_f64<'nv>(
     let c1_hi = ir.f64_bits(0x3fa5555555555555);
     let c1_lo = ir.f64_bits(0x3c45555555555555);
     let k1_hi = ir.fmul(z2, c1_hi)?;
-    let k1_lo = ir.fma_f64(z2, c1_hi, ir.fneg(k1_hi)?)?;
-    let t_poly = ir.fma_f64(
+    let k1_lo = ir.fma(z2, c1_hi, ir.fneg(k1_hi)?)?;
+    let t_poly = ir.fma(
         ir.fmul(z2, z)?,
         ct,
-        ir.fma_f64(z2, c1_lo, ir.fma_f64(z2_lo, c1_hi, k1_lo)?)?,
+        ir.fma(z2, c1_lo, ir.fma(z2_lo, c1_hi, k1_lo)?)?,
     )?;
     let t_small = ir.fadd(
-        ir.fma_f64(ir.f64(-0.5), z_lo, ir.fma_f64(ir.fneg(x)?, y, t_poly)?)?,
+        ir.fma(ir.f64(-0.5), z_lo, ir.fma(ir.fneg(x)?, y, t_poly)?)?,
         w_err,
     )?;
-    let (u_hi, u_lo) = fast_two_sum_f64(ir, w, k1_hi)?;
-    fast_two_sum_f64(ir, u_hi, ir.fadd(u_lo, t_small)?)
+    let (u_hi, u_lo) = fast_two_sum(ir, w, k1_hi)?;
+    fast_two_sum(ir, u_hi, ir.fadd(u_lo, t_small)?)
 }
 
-fn fast_two_sum_f32<'nv>(
+fn fast_two_sum<'nv>(
     ir: &Ir<'nv, '_>,
     a: FloatValue<'nv>,
     b: FloatValue<'nv>,
@@ -3265,28 +2267,7 @@ fn fast_two_sum_f32<'nv>(
     Ok((s, e))
 }
 
-fn two_sum_f32<'nv>(
-    ir: &Ir<'nv, '_>,
-    a: FloatValue<'nv>,
-    b: FloatValue<'nv>,
-) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let s = ir.fadd(a, b)?;
-    let v = ir.fsub(s, a)?;
-    let e = ir.fadd(ir.fsub(a, ir.fsub(s, v)?)?, ir.fsub(b, v)?)?;
-    Ok((s, e))
-}
-
-fn fast_two_sum_f64<'nv>(
-    ir: &Ir<'nv, '_>,
-    a: FloatValue<'nv>,
-    b: FloatValue<'nv>,
-) -> CodegenResult<(FloatValue<'nv>, FloatValue<'nv>)> {
-    let s = ir.fadd(a, b)?;
-    let e = ir.fadd(ir.fsub(a, s)?, b)?;
-    Ok((s, e))
-}
-
-fn two_sum_f64<'nv>(
+fn two_sum<'nv>(
     ir: &Ir<'nv, '_>,
     a: FloatValue<'nv>,
     b: FloatValue<'nv>,
@@ -3312,7 +2293,7 @@ struct Ir<'nv, 'm> {
 }
 
 impl<'nv, 'm> Ir<'nv, 'm> {
-    fn pos(&self, bb: inkwell::basic_block::BasicBlock<'nv>) {
+    fn pos(&self, bb: BasicBlock<'nv>) {
         self.b.position_at_end(bb);
     }
 
@@ -3346,6 +2327,37 @@ impl<'nv, 'm> Ir<'nv, 'm> {
                 .into_float_value();
         }
         self.ctx.f64_type().const_float(f64::from_bits(bits))
+    }
+
+    fn lit(&self, w: Width, v: f64) -> FloatValue<'nv> {
+        w.pick(self.f32(v as f32), self.f64(v))
+    }
+
+    fn bits(&self, w: Width, (single, double): Bits) -> FloatValue<'nv> {
+        match w {
+            Width::F32 => self.f32_bits(single),
+            Width::F64 => self.f64_bits(double),
+        }
+    }
+
+    fn inf(&self, w: Width) -> FloatValue<'nv> {
+        self.bits(w, (0x7f800000, 0x7ff0000000000000))
+    }
+
+    fn neg_inf(&self, w: Width) -> FloatValue<'nv> {
+        self.bits(w, (0xff800000, 0xfff0000000000000))
+    }
+
+    fn qnan(&self, w: Width) -> FloatValue<'nv> {
+        self.bits(w, (0x7fc00000, 0x7ff8000000000000))
+    }
+
+    /// An integer as wide as the float it describes.
+    fn int(&self, w: Width, v: i64) -> IntValue<'nv> {
+        match w {
+            Width::F32 => self.i32(v as i32),
+            Width::F64 => self.i64(v),
+        }
     }
 
     fn i32(&self, v: i32) -> IntValue<'nv> {
@@ -3464,11 +2476,30 @@ impl<'nv, 'm> Ir<'nv, 'm> {
             .into_int_value())
     }
 
+    /// Returns `x + x` (quieting it) if `is_nan`, else `other`. Single precision
+    /// computes `other` first and double computes the sum first: PTX shows it.
+    fn ret_quiet_nan_or(
+        &self,
+        w: Width,
+        is_nan: IntValue<'nv>,
+        x: FloatValue<'nv>,
+        other: impl FnOnce() -> CodegenResult<FloatValue<'nv>>,
+    ) -> CodegenResult<()> {
+        let (sum, other) = match w {
+            Width::F32 => {
+                let other = other()?;
+                (self.fadd(x, x)?, other)
+            }
+            Width::F64 => (self.fadd(x, x)?, other()?),
+        };
+        self.ret(self.sel_f(is_nan, sum, other)?)
+    }
+
     fn br_cond(
         &self,
         cond: IntValue<'nv>,
-        t: inkwell::basic_block::BasicBlock<'nv>,
-        f: inkwell::basic_block::BasicBlock<'nv>,
+        t: BasicBlock<'nv>,
+        f: BasicBlock<'nv>,
     ) -> CodegenResult<()> {
         self.b
             .build_conditional_branch(cond, t, f)
@@ -3481,48 +2512,33 @@ impl<'nv, 'm> Ir<'nv, 'm> {
         Ok(())
     }
 
-    fn f32_to_i32(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
+    fn to_bits(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
+        let ty = match v.get_type() == self.ctx.f32_type() {
+            true => self.ctx.i32_type(),
+            false => self.ctx.i64_type(),
+        };
         Ok(self
             .b
-            .build_bit_cast(v, self.ctx.i32_type(), "")
+            .build_bit_cast(v, ty, "")
             .map_err(ir_err)?
             .into_int_value())
     }
 
-    fn i32_to_f32(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+    fn from_bits(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        let ty = match v.get_type() == self.ctx.i32_type() {
+            true => self.ctx.f32_type(),
+            false => self.ctx.f64_type(),
+        };
         Ok(self
             .b
-            .build_bit_cast(v, self.ctx.f32_type(), "")
+            .build_bit_cast(v, ty, "")
             .map_err(ir_err)?
             .into_float_value())
     }
 
-    fn f64_to_i64(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
-        Ok(self
-            .b
-            .build_bit_cast(v, self.ctx.i64_type(), "")
-            .map_err(ir_err)?
-            .into_int_value())
-    }
-
-    fn i64_to_f64(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        Ok(self
-            .b
-            .build_bit_cast(v, self.ctx.f64_type(), "")
-            .map_err(ir_err)?
-            .into_float_value())
-    }
-
-    fn sitofp_f32(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.b
-            .build_signed_int_to_float(v, self.ctx.f32_type(), "")
-            .map_err(ir_err)
-    }
-
-    fn sitofp_f64(&self, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.b
-            .build_signed_int_to_float(v, self.ctx.f64_type(), "")
-            .map_err(ir_err)
+    fn sitofp(&self, w: Width, v: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        let ty = w.pick(self.ctx.f32_type(), self.ctx.f64_type());
+        self.b.build_signed_int_to_float(v, ty, "").map_err(ir_err)
     }
 
     fn fptosi_i32(&self, v: FloatValue<'nv>) -> CodegenResult<IntValue<'nv>> {
@@ -3567,6 +2583,29 @@ impl<'nv, 'm> Ir<'nv, 'm> {
             .map_err(ir_err)
     }
 
+    fn call_reduce(
+        &self,
+        reduce: FunctionValue<'nv>,
+        ax: FloatValue<'nv>,
+    ) -> CodegenResult<StructValue<'nv>> {
+        self.b
+            .build_call(reduce, &[ax.into()], "")
+            .map_err(ir_err)?
+            .try_as_basic_value()
+            .basic()
+            .map(BasicValueEnum::into_struct_value)
+            .ok_or_else(|| CodegenError::new("trig reduction returned void"))
+    }
+
+    fn field(
+        &self,
+        of: StructValue<'nv>,
+        index: u32,
+        name: &str,
+    ) -> CodegenResult<BasicValueEnum<'nv>> {
+        self.b.build_extract_value(of, index, name).map_err(ir_err)
+    }
+
     fn declare_intr(&self, name: &str, ty: FunctionType<'nv>) -> FunctionValue<'nv> {
         self.module
             .get_function(name)
@@ -3587,120 +2626,65 @@ impl<'nv, 'm> Ir<'nv, 'm> {
             .ok_or_else(|| CodegenError::new("nvptx math helper returned void"))
     }
 
-    fn call_f32_1(&self, name: &str, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        let f32_ty = self.ctx.f32_type();
-        let f = self.declare_intr(name, f32_ty.fn_type(&[f32_ty.into()], false));
-        self.call_fn_f(f, &[a.into()])
+    fn suffix(&self, ty: FloatType<'nv>) -> &'static str {
+        if ty == self.ctx.f32_type() {
+            "f32"
+        } else {
+            "f64"
+        }
     }
 
-    fn call_f64_1(&self, name: &str, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        let f64_ty = self.ctx.f64_type();
-        let f = self.declare_intr(name, f64_ty.fn_type(&[f64_ty.into()], false));
-        self.call_fn_f(f, &[a.into()])
+    /// Calls `llvm.<name>.<type>`, typed after the arguments.
+    fn intrinsic(&self, name: &str, args: &[FloatValue<'nv>]) -> CodegenResult<FloatValue<'nv>> {
+        let ty = args[0].get_type();
+        let params = vec![ty.into(); args.len()];
+        let f = self.declare_intr(
+            &format!("llvm.{name}.{}", self.suffix(ty)),
+            ty.fn_type(&params, false),
+        );
+        let args: Vec<BasicMetadataValueEnum<'nv>> = args.iter().map(|&a| a.into()).collect();
+        self.call_fn_f(f, &args)
     }
 
-    fn fabs_f32(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f32_1("llvm.fabs.f32", a)
+    fn fabs(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        self.intrinsic("fabs", &[a])
     }
 
-    fn fabs_f64(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f64_1("llvm.fabs.f64", a)
+    fn sqrt(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        self.intrinsic("sqrt", &[a])
     }
 
-    fn sqrt_f32(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f32_1("llvm.sqrt.f32", a)
+    fn rint(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        self.intrinsic("rint", &[a])
     }
 
-    fn sqrt_f64(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f64_1("llvm.sqrt.f64", a)
+    fn trunc(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        self.intrinsic("trunc", &[a])
     }
 
-    fn rint_f32(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f32_1("llvm.rint.f32", a)
-    }
-
-    fn rint_f64(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f64_1("llvm.rint.f64", a)
-    }
-
-    fn trunc_f32(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f32_1("llvm.trunc.f32", a)
-    }
-
-    fn trunc_f64(&self, a: FloatValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        self.call_f64_1("llvm.trunc.f64", a)
-    }
-
-    fn copysign_f32(
+    fn copysign(
         &self,
         mag: FloatValue<'nv>,
         sign: FloatValue<'nv>,
     ) -> CodegenResult<FloatValue<'nv>> {
-        let f32_ty = self.ctx.f32_type();
-        let f = self.declare_intr(
-            "llvm.copysign.f32",
-            f32_ty.fn_type(&[f32_ty.into(), f32_ty.into()], false),
-        );
-        self.call_fn_f(f, &[mag.into(), sign.into()])
+        self.intrinsic("copysign", &[mag, sign])
     }
 
-    fn copysign_f64(
-        &self,
-        mag: FloatValue<'nv>,
-        sign: FloatValue<'nv>,
-    ) -> CodegenResult<FloatValue<'nv>> {
-        let f64_ty = self.ctx.f64_type();
-        let f = self.declare_intr(
-            "llvm.copysign.f64",
-            f64_ty.fn_type(&[f64_ty.into(), f64_ty.into()], false),
-        );
-        self.call_fn_f(f, &[mag.into(), sign.into()])
-    }
-
-    fn fma_f32(
+    fn fma(
         &self,
         a: FloatValue<'nv>,
         b: FloatValue<'nv>,
         c: FloatValue<'nv>,
     ) -> CodegenResult<FloatValue<'nv>> {
-        let f32_ty = self.ctx.f32_type();
-        let f = self.declare_intr(
-            "llvm.fma.f32",
-            f32_ty.fn_type(&[f32_ty.into(), f32_ty.into(), f32_ty.into()], false),
-        );
-        self.call_fn_f(f, &[a.into(), b.into(), c.into()])
+        self.intrinsic("fma", &[a, b, c])
     }
 
-    fn fma_f64(
-        &self,
-        a: FloatValue<'nv>,
-        b: FloatValue<'nv>,
-        c: FloatValue<'nv>,
-    ) -> CodegenResult<FloatValue<'nv>> {
-        let f64_ty = self.ctx.f64_type();
-        let f = self.declare_intr(
-            "llvm.fma.f64",
-            f64_ty.fn_type(&[f64_ty.into(), f64_ty.into(), f64_ty.into()], false),
-        );
-        self.call_fn_f(f, &[a.into(), b.into(), c.into()])
-    }
-
-    fn ldexp_f32(&self, x: FloatValue<'nv>, exp: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        let f32_ty = self.ctx.f32_type();
+    fn ldexp(&self, x: FloatValue<'nv>, exp: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
+        let ty = x.get_type();
         let i32_ty = self.ctx.i32_type();
         let f = self.declare_intr(
-            "llvm.ldexp.f32.i32",
-            f32_ty.fn_type(&[f32_ty.into(), i32_ty.into()], false),
-        );
-        self.call_fn_f(f, &[x.into(), exp.into()])
-    }
-
-    fn ldexp_f64(&self, x: FloatValue<'nv>, exp: IntValue<'nv>) -> CodegenResult<FloatValue<'nv>> {
-        let f64_ty = self.ctx.f64_type();
-        let i32_ty = self.ctx.i32_type();
-        let f = self.declare_intr(
-            "llvm.ldexp.f64.i32",
-            f64_ty.fn_type(&[f64_ty.into(), i32_ty.into()], false),
+            &format!("llvm.ldexp.{}.i32", self.suffix(ty)),
+            ty.fn_type(&[ty.into(), i32_ty.into()], false),
         );
         self.call_fn_f(f, &[x.into(), exp.into()])
     }
@@ -3745,7 +2729,7 @@ impl<'nv, 'm> Ir<'nv, 'm> {
     fn horner_f32(&self, x: FloatValue<'nv>, coeffs: &[u32]) -> CodegenResult<FloatValue<'nv>> {
         let mut acc = self.f32_bits(coeffs[0]);
         for &c in &coeffs[1..] {
-            acc = self.fma_f32(acc, x, self.f32_bits(c))?;
+            acc = self.fma(acc, x, self.f32_bits(c))?;
         }
         Ok(acc)
     }
@@ -3753,7 +2737,7 @@ impl<'nv, 'm> Ir<'nv, 'm> {
     fn horner_f64(&self, x: FloatValue<'nv>, coeffs: &[u64]) -> CodegenResult<FloatValue<'nv>> {
         let mut acc = self.f64_bits(coeffs[0]);
         for &c in &coeffs[1..] {
-            acc = self.fma_f64(acc, x, self.f64_bits(c))?;
+            acc = self.fma(acc, x, self.f64_bits(c))?;
         }
         Ok(acc)
     }

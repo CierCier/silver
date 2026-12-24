@@ -64,7 +64,7 @@ pub fn candidates(resolver: &Resolver, accepts: impl Fn(&Decl) -> bool) -> Vec<C
 /// Adds `import module;` after the last import, or at the top.
 fn insertion(file: &SourceFile, module: &str) -> TextEdit {
     let text = &file.text;
-    let newline = if text.content.contains("\r\n") { "\r\n" } else { "\n" };
+    let newline = text.newline();
     match file.index.imports.last() {
         Some(last) => TextEdit::new(
             text.range((last.span.1, last.span.1)),

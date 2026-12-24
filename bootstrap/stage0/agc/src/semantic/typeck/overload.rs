@@ -477,7 +477,7 @@ impl TypeChecker {
                 )
                 .is_some()
             {
-                self.error(msg::cannot_write_through_shared(), span);
+                self.error(msg::CANNOT_WRITE_THROUGH_SHARED, span);
                 return Type::Unknown;
             }
         }
@@ -581,10 +581,10 @@ impl TypeChecker {
             let param = self.substitute_self_type(&candidate.params[offset + index], receiver_ty);
             // A parameter typed by a callable-bound type parameter
             // (`F f` with `F{Out(Item)}`) expects its bound's signature (#217).
-            let bound_signature = match &param {
-                Type::Named { path, generics }
-                    if path.len() == 1 && generics.is_empty() && candidate.type_params.contains(&path[0]) =>
-                {
+            let is_type_param =
+                param.bare_name().is_some_and(|name| candidate.type_params.iter().any(|p| p == name));
+            let bound_signature = is_type_param
+                .then(|| {
                     candidate
                         .bounds
                         .iter()
@@ -592,9 +592,8 @@ impl TypeChecker {
                         .flat_map(|predicate| predicate.bounds.iter())
                         .find_map(|bound| crate::traits::callable_bound_signature(&bound.trait_ref))
                         .map(Type::from_ast)
-                }
-                _ => None,
-            };
+                })
+                .flatten();
             let from_bound = bound_signature.is_some();
             let param = bound_signature.unwrap_or(param);
             let Type::Function { params, return_type } = param.substitute(&mapping) else {

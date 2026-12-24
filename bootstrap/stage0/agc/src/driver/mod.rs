@@ -40,11 +40,7 @@ fn read_input_source(input: &Path) -> String {
     match crate::build_record::read_to_string(input) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!(
-                "agc: {}: failed to read {}: {e}",
-                "error".red().bold(),
-                input.display()
-            );
+            report(format_args!("failed to read {}: {e}", input.display()));
             let looks_like_command = input.extension().is_none()
                 && input.components().count() == 1
                 && !input.exists();
@@ -56,6 +52,14 @@ fn read_input_source(input: &Path) -> String {
             }
             std::process::exit(2);
         }
+    }
+}
+
+/// The build cache that the plan names.
+fn open_cache(plan: &CompilePlan) -> std::io::Result<CacheStore> {
+    match &plan.cli.cache_dir {
+        Some(dir) => CacheStore::with_dir(dir.clone()),
+        None => CacheStore::new(),
     }
 }
 
@@ -74,11 +78,7 @@ fn build_module_loader(plan: &CompilePlan) -> ModuleLoader {
     loader.test_harness = plan.cli.test_harness;
 
     if !plan.cli.no_cache {
-        let cache_store = match &plan.cli.cache_dir {
-            Some(dir) => crate::cache_store::CacheStore::with_dir(dir.clone()),
-            None => crate::cache_store::CacheStore::new(),
-        };
-        match cache_store {
+        match open_cache(plan) {
             Ok(store) => {
                 loader.add_search_dir(store.agm_dir());
                 loader.cache_store = Some(std::sync::Arc::new(store));
@@ -174,15 +174,25 @@ fn exe_object_extension(target: Option<&str>) -> &'static str {
     }
 }
 
+/// Reports an error that has no source location.
+fn report(error: impl std::fmt::Display) {
+    eprintln!("agc: {}: {error}", "error".red().bold());
+}
+
+/// Reports an error at `span`.
+fn report_at(span: lexer::Span, message: &str) {
+    eprintln!("{}", diagnostics::render(span, message, diagnostics::Severity::Error));
+}
+
 /// Reports `error` and ends the process.
 fn fail(error: impl std::fmt::Display) -> ! {
-    eprintln!("agc: {}: {error}", "error".red().bold());
+    report(error);
     std::process::exit(2);
 }
 
 fn fail_codegen(error: &codegen::CodegenError) -> ! {
     let Some(span) = error.span else { fail(&error.message) };
-    eprintln!("{}", diagnostics::render(span, &error.message, diagnostics::Severity::Error));
+    report_at(span, &error.message);
     std::process::exit(2);
 }
 
@@ -198,26 +208,25 @@ fn root_cache_key(
     graph: &DependencyGraph,
     unit: &frontend::Frontend,
     input: &Path,
-    stem: &str,
 ) -> Option<CacheKey> {
     let roots: Vec<PathBuf> = plan.inputs.iter().map(|input| canonical(input)).collect();
     let in_graph: Vec<PathBuf> = graph.source_paths.values().map(|path| canonical(path)).collect();
     let mut dependencies: Vec<(String, String)> = Vec::new();
     for (name, path) in &graph.source_paths {
         if !roots.contains(&canonical(path)) {
-            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, name));
+            let key = loader.lookup_computed_cache_key(path).or_else(|| loader.compute_cache_key(path, &[]));
             dependencies.extend(key.map(|key| (name.clone(), key.hash_hex)));
         }
     }
     for path in unit.source_files.iter().map(|path| canonical(path)).filter(|path| !in_graph.contains(path)) {
         let name = format!("source:{}", path.display());
-        let key = loader.compute_cache_key(&path, &name);
+        let key = loader.compute_cache_key(&path, &[]);
         dependencies.extend(key.map(|key| (name, key.hash_hex)));
     }
     dependencies.extend(
         unit.imported_modules.iter().map(|module| (module.module_path.clone(), module_artifact_content_hash(module))),
     );
-    loader.compute_cache_key_with_deps(input, stem, &dependencies)
+    loader.compute_cache_key(input, &dependencies)
 }
 
 /// An executable's root unit may be split into several objects.
@@ -325,8 +334,7 @@ pub fn run(cli: Cli) {
         EmitKind::Tokens => dump(&plan, |source| {
             let tokens = lexer::lex(source).unwrap_or_else(|errors| {
                 for error in errors {
-                    let message = format!("{:?}", error.kind);
-                    eprintln!("{}", diagnostics::render(error.span, &message, diagnostics::Severity::Error));
+                    report_at(error.span, &format!("{:?}", error.kind));
                 }
                 fail("the input has lexer errors")
             });
@@ -425,11 +433,7 @@ fn dump(plan: &CompilePlan, print: impl Fn(&str)) {
 /// `--clean`, `--cache-info` and `--cache-prune`. A cache that cannot be
 /// managed does not stop a build.
 fn manage_cache(plan: &CompilePlan) {
-    let store = match &plan.cli.cache_dir {
-        Some(dir) => CacheStore::with_dir(dir.clone()),
-        None => CacheStore::new(),
-    };
-    let store = match store {
+    let store = match open_cache(plan) {
         Ok(store) => store,
         Err(error) => return eprintln!("agc: warning: failed to open the build cache ({error})"),
     };
@@ -479,7 +483,7 @@ struct LinkInputs {
 impl LinkInputs {
     fn add(&mut self, unit: &frontend::Frontend, loader: &ModuleLoader, plan: &CompilePlan) {
         let libs = collect_program_link_libraries(&unit.program).unwrap_or_else(|error| {
-            eprintln!("{}", diagnostics::render(error.span, &error.message, diagnostics::Severity::Error));
+            report_at(error.span, &error.message);
             std::process::exit(2)
         });
         extend_unique_libs(&mut self.native_libs, &unit.link_libs);
@@ -796,7 +800,7 @@ fn compile_input(
             };
             let elements = crate::build_graph::CodegenElements::from_program(&unit.program);
             let store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache);
-            let key = store.and_then(|_| root_cache_key(plan, loader, graph, &unit, input, stem));
+            let key = store.and_then(|_| root_cache_key(plan, loader, graph, &unit, input));
             let cached = store.zip(key.as_ref()).and_then(|(store, key)| {
                 write_root_objects(&object, &cached_root_objects(store, key, is_exe)?)
             });
@@ -840,7 +844,7 @@ fn run_output(plan: &CompilePlan) -> ! {
         std::process::exit(code)
     };
     let mut command = target::run_command(&plan.output, plan.target()).unwrap_or_else(|error| {
-        eprintln!("agc: {}: {error}", "error".red().bold());
+        report(error);
         finish(1)
     });
     command.args(&plan.cli.run_args);
@@ -859,7 +863,7 @@ fn run_output(plan: &CompilePlan) -> ! {
     match status {
         Ok(status) => finish(status.code().unwrap_or(1)),
         Err(error) => {
-            eprintln!("agc: {}: failed to execute {}: {error}", "error".red().bold(), plan.output.display());
+            report(format_args!("failed to execute {}: {error}", plan.output.display()));
             finish(1)
         }
     }

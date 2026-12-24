@@ -551,7 +551,7 @@ impl<'t> Parser<'t> {
             }
         }
         if predicates.is_empty() {
-            return self.error_at(self.tokens[start].span, msg::where_clause_requires_predicate());
+            return self.error_at(self.tokens[start].span, msg::WHERE_CLAUSE_REQUIRES_PREDICATE);
         }
         let clause = ast::WhereClause {
             predicates,

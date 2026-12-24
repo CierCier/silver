@@ -26,6 +26,11 @@ impl Text {
         Self { content, line_starts }
     }
 
+    /// The line ending the file uses.
+    pub fn newline(&self) -> &'static str {
+        if self.content.contains("\r\n") { "\r\n" } else { "\n" }
+    }
+
     pub fn position(&self, offset: usize) -> Position {
         let mut offset = offset.min(self.content.len());
         while !self.content.is_char_boundary(offset) {

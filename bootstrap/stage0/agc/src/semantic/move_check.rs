@@ -5,6 +5,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
+use crate::parser::visit::{VisitMut, walk_type_mut};
 use crate::semantic::move_path::InitState;
 use crate::semantic::place::{Place, Projection};
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
@@ -51,7 +52,7 @@ pub struct VarState {
 impl VarState {
     /// Marks a local declared without a value: empty until it is written.
     fn mark_unassigned(&mut self, span: Span) {
-        self.mark_moved(span, msg::note_declared_without_value());
+        self.mark_moved(span, msg::NOTE_DECLARED_WITHOUT_VALUE);
         self.unassigned = true;
     }
 
@@ -88,6 +89,15 @@ impl VarState {
             }),
             ..VarState::default()
         };
+    }
+
+    /// Moves out `place`: the whole variable, or the part it names.
+    fn empty(&mut self, place: &Place, span: Span, reason: &'static str) {
+        if place.projections.is_empty() {
+            self.mark_moved(span, reason);
+        } else {
+            self.mark_place_moved(place, span, reason);
+        }
     }
 
     fn mark_place_moved(&mut self, place: &Place, span: Span, reason: &'static str) {
@@ -361,84 +371,28 @@ impl Facts {
     fn add_item(&mut self, item: &ast::Item) {
         match &item.kind {
             ast::ItemKind::Struct(strct) => {
-                let fields = strct
-                    .fields
-                    .iter()
-                    .map(|f| (f.name.name.clone(), f.field_type.clone()))
-                    .collect();
-                let generic_params = strct
-                    .generics
-                    .as_ref()
-                    .map(|generics| {
-                        generics
-                            .params
-                            .iter()
-                            .filter_map(|param| match param {
-                                ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.struct_fields.insert(
-                    strct.name.name.clone(),
-                    StructInfo {
-                        generic_params,
-                        fields,
-                    },
-                );
+                let fields = strct.fields.iter().map(|f| (f.name.name.clone(), f.field_type.clone())).collect();
+                self.add_fields(&strct.name.name, type_parameters(strct.generics.as_ref()), fields);
             }
             ast::ItemKind::Enum(enumeration) => {
-                self.opaque_owners.insert(enumeration.name.name.clone());
-                self.enum_variants.insert(
-                    enumeration.name.name.clone(),
-                    enumeration.variants.iter().map(|v| v.name.name.clone()).collect(),
-                );
+                let name = &enumeration.name.name;
+                self.opaque_owners.insert(name.clone());
+                self.enum_variants
+                    .insert(name.clone(), enumeration.variants.iter().map(|v| v.name.name.clone()).collect());
+                let mut fields = Vec::new();
                 for variant in &enumeration.variants {
-                    if let ast::EnumVariantData::Tuple(types) = &variant.data {
-                        self.variant_payloads.insert(
-                            (enumeration.name.name.clone(), variant.name.name.clone()),
-                            types.clone(),
-                        );
+                    match &variant.data {
+                        ast::EnumVariantData::Unit => {}
+                        ast::EnumVariantData::Tuple(types) => {
+                            self.variant_payloads.insert((name.clone(), variant.name.name.clone()), types.clone());
+                            fields.extend(types.iter().enumerate().map(|(i, ty)| (i.to_string(), ty.clone())));
+                        }
+                        ast::EnumVariantData::Struct(named) => {
+                            fields.extend(named.iter().map(|f| (f.name.name.clone(), f.field_type.clone())));
+                        }
                     }
                 }
-                let fields = enumeration
-                    .variants
-                    .iter()
-                    .flat_map(|variant| match &variant.data {
-                        ast::EnumVariantData::Unit => Vec::new(),
-                        ast::EnumVariantData::Tuple(types) => types
-                            .iter()
-                            .enumerate()
-                            .map(|(i, ty)| (i.to_string(), ty.clone()))
-                            .collect(),
-                        ast::EnumVariantData::Struct(fields) => fields
-                            .iter()
-                            .map(|field| (field.name.name.clone(), field.field_type.clone()))
-                            .collect(),
-                    })
-                    .collect();
-                let generic_params = enumeration
-                    .generics
-                    .as_ref()
-                    .map(|generics| {
-                        generics
-                            .params
-                            .iter()
-                            .filter_map(|param| match param {
-                                ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-                            })
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                self.struct_fields.insert(
-                    enumeration.name.name.clone(),
-                    StructInfo {
-                        generic_params,
-                        fields,
-                    },
-                );
+                self.add_fields(name, type_parameters(enumeration.generics.as_ref()), fields);
             }
             ast::ItemKind::Impl(imp) => {
                 let owner = Self::owner_key(&imp.self_type);
@@ -488,115 +442,75 @@ impl Facts {
         }
     }
 
+    fn add_fields(&mut self, name: &str, generic_params: Vec<String>, fields: Vec<(String, ast::Type)>) {
+        self.struct_fields.insert(name.to_string(), StructInfo { generic_params, fields });
+    }
+
     fn add_module(&mut self, module: &ModuleArtifact) {
+        let parse = |key: &str| crate::module_artifact::ast_type_from_canonical_key(key).ok();
+        let base_name = |owner: &str| owner.split('<').next().unwrap_or(owner).to_string();
         for export in &module.exports {
             match export.kind {
                 ExportKind::Struct => {
                     let fields = export
                         .fields
                         .iter()
-                        .filter_map(|field| {
-                            crate::module_artifact::ast_type_from_canonical_key(&field.type_key)
-                                .ok()
-                                .map(|ty| (field.name.clone(), ty))
-                        })
+                        .filter_map(|field| parse(&field.type_key).map(|ty| (field.name.clone(), ty)))
                         .collect();
-                    self.struct_fields.insert(
-                        export.name.clone(),
-                        StructInfo {
-                            generic_params: export.type_params.clone(),
-                            fields,
-                        },
-                    );
+                    self.add_fields(&export.name, export.type_params.clone(), fields);
                 }
                 ExportKind::Enum => {
                     self.opaque_owners.insert(export.name.clone());
-                    self.enum_variants.insert(
-                        export.name.clone(),
-                        export.enum_variants.iter().map(|v| v.name.clone()).collect(),
-                    );
+                    self.enum_variants
+                        .insert(export.name.clone(), export.enum_variants.iter().map(|v| v.name.clone()).collect());
+                    let mut fields = Vec::new();
                     for variant in &export.enum_variants {
-                        let payloads: Option<Vec<ast::Type>> = variant
-                            .payload_types
-                            .iter()
-                            .map(|key| {
-                                crate::module_artifact::ast_type_from_canonical_key(key).ok()
-                            })
-                            .collect();
-                        if let Some(payloads) = payloads
-                            && !payloads.is_empty()
-                        {
-                            self.variant_payloads
-                                .insert((export.name.clone(), variant.name.clone()), payloads);
+                        let payloads: Option<Vec<ast::Type>> =
+                            variant.payload_types.iter().map(|key| parse(key)).collect();
+                        if let Some(payloads) = payloads.filter(|payloads| !payloads.is_empty()) {
+                            self.variant_payloads.insert((export.name.clone(), variant.name.clone()), payloads);
                         }
-                    }
-                    let fields = export
-                        .enum_variants
-                        .iter()
-                        .flat_map(|variant| {
+                        fields.extend(
                             variant
                                 .payload_types
                                 .iter()
                                 .enumerate()
-                                .filter_map(|(i, key)| {
-                                    crate::module_artifact::ast_type_from_canonical_key(key)
-                                        .ok()
-                                        .map(|ty| (i.to_string(), ty))
-                                })
-                                .chain(variant.payload_fields.iter().filter_map(|field| {
-                                    crate::module_artifact::ast_type_from_canonical_key(
-                                        &field.type_key,
-                                    )
-                                    .ok()
-                                    .map(|ty| (field.name.clone(), ty))
-                                }))
-                                .collect::<Vec<_>>()
-                        })
-                        .collect();
-                    self.struct_fields.insert(
-                        export.name.clone(),
-                        StructInfo {
-                            generic_params: export.type_params.clone(),
-                            fields,
-                        },
-                    );
+                                .filter_map(|(i, key)| parse(key).map(|ty| (i.to_string(), ty))),
+                        );
+                        fields.extend(
+                            variant
+                                .payload_fields
+                                .iter()
+                                .filter_map(|field| parse(&field.type_key).map(|ty| (field.name.clone(), ty))),
+                        );
+                    }
+                    self.add_fields(&export.name, export.type_params.clone(), fields);
                 }
                 ExportKind::Function => {
-                    if export.impl_trait.as_deref() == Some("Drop") {
-                        if let Some(owner) = export.name.split_once("::").map(|(owner, _)| owner) {
-                            self.drop_owners
-                                .insert(owner.split('<').next().unwrap_or(owner).to_string());
-                        }
+                    let method = export.name.split_once("::");
+                    if export.impl_trait.as_deref() == Some("Drop")
+                        && let Some((owner, _)) = method
+                    {
+                        self.drop_owners.insert(base_name(owner));
                     }
                     let Ok(ty) = crate::types::Type::from_canonical_key(&export.signature) else {
                         continue;
                     };
-                    let ast::TypeKind::Function(function) = ty.to_ast().kind.as_ref().clone()
-                    else {
+                    let ast::TypeKind::Function(function) = ty.to_ast().kind.as_ref().clone() else {
                         continue;
                     };
-                    if let Some((owner, method)) = export.name.split_once("::") {
-                        if function
-                            .parameters
-                            .first()
-                            .is_some_and(|receiver| !Self::is_view_type(receiver))
-                        {
+                    if let Some((owner, method)) = method {
+                        let owner = base_name(owner);
+                        if function.parameters.first().is_some_and(|receiver| !Self::is_view_type(receiver)) {
                             self.value_receivers
-                                .entry((
-                                    owner.split('<').next().unwrap_or(owner).to_string(),
-                                    method.to_string(),
-                                ))
+                                .entry((owner.clone(), method.to_string()))
                                 .or_default()
                                 .push((function.parameters.len() - 1, export.is_variadic));
                         }
                         for (i, param) in function.parameters.iter().enumerate().skip(1) {
                             if !Self::is_view_type(param) {
                                 self.value_args.insert((method.to_string(), i - 1));
-                                self.value_method_args.insert((
-                                    owner.split('<').next().unwrap_or(owner).to_string(),
-                                    method.to_string(),
-                                    i - 1,
-                                ));
+                                self.value_method_args.insert((owner.clone(), method.to_string(), i - 1));
                             }
                         }
                     } else {
@@ -658,6 +572,18 @@ impl Facts {
             _ => self.drop_owners.contains(&Facts::owner_key(ty)),
         }
     }
+}
+
+/// The names of the type parameters among `generics`.
+fn type_parameters(generics: Option<&ast::Generics>) -> Vec<String> {
+    let params = generics.map(|generics| generics.params.as_slice()).unwrap_or_default();
+    params
+        .iter()
+        .filter_map(|param| match param {
+            ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+            ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
+        })
+        .collect()
 }
 
 pub(super) fn is_noreturn_call(expr: &ast::Expression) -> bool {
@@ -726,6 +652,27 @@ fn expression_terminates(expr: &ast::Expression, locals: &FxHashMap<String, ast:
         // Loops may exit through their condition, so post-loop code is
         // reachable even when the body returns.
         _ => never_returns(expr, locals),
+    }
+}
+
+/// Replaces a struct's type parameters in one of its field types. Slice,
+/// function and applied generic types are left as written.
+struct Substitute<'a>(&'a FxHashMap<String, ast::Type>);
+
+impl VisitMut for Substitute<'_> {
+    fn ty(&mut self, ty: &mut ast::Type) {
+        let parameter = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) if named.path.len() == 1 && named.generics.iter().all(Vec::is_empty) => {
+                Some(&named.path[0].name)
+            }
+            ast::TypeKind::Generic(generic) if generic.args.is_empty() => Some(&generic.name.name),
+            ast::TypeKind::Generic(_) | ast::TypeKind::Slice(_) | ast::TypeKind::Function(_) => return,
+            _ => None,
+        };
+        match parameter.and_then(|name| self.0.get(name)) {
+            Some(argument) => *ty = argument.clone(),
+            None => walk_type_mut(self, ty),
+        }
     }
 }
 
@@ -1197,15 +1144,7 @@ impl MoveChecker {
             self.record_transfer(value);
         }
         if let Some(var) = state.get_mut(&root) {
-            if path.is_empty() {
-                var.mark_moved(value.span, msg::note_value_moved_here());
-            } else {
-                var.mark_place_moved(
-                    &place_from_root_and_path(&root, &path),
-                    value.span,
-                    msg::note_value_moved_here(),
-                );
-            }
+            var.empty(&place_from_root_and_path(&root, &path), value.span, msg::NOTE_VALUE_MOVED_HERE);
         }
     }
 
@@ -1388,15 +1327,7 @@ impl MoveChecker {
                 return;
             }
             if let Some(var) = state.get_mut(&root) {
-                if path.is_empty() {
-                    var.mark_moved(argument.span, reason);
-                } else {
-                    var.mark_place_moved(
-                        &place_from_root_and_path(&root, &path),
-                        argument.span,
-                        reason,
-                    );
-                }
+                var.empty(&place_from_root_and_path(&root, &path), argument.span, reason);
             }
         } else {
             self.check_expr(argument, state, scopes, var_types);
@@ -1634,14 +1565,8 @@ impl MoveChecker {
                 step,
             } => {
                 self.check_place_operands(object, state, scopes, var_types);
-                if let Some(s) = start {
-                    self.check_expr(s, state, scopes, var_types);
-                }
-                if let Some(e) = end {
-                    self.check_expr(e, state, scopes, var_types);
-                }
-                if let Some(st) = step {
-                    self.check_expr(st, state, scopes, var_types);
+                for bound in [start, end, step].into_iter().flatten() {
+                    self.check_expr(bound, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::Unary {
@@ -1810,52 +1735,7 @@ impl MoveChecker {
 
     fn substitute_type(ty: &ast::Type, substitutions: &FxHashMap<String, ast::Type>) -> ast::Type {
         let mut ty = ty.clone();
-        ty.kind = Box::new(match ty.kind.as_ref() {
-            ast::TypeKind::Generic(generic) if generic.args.is_empty() => {
-                return substitutions.get(&generic.name.name).cloned().unwrap_or(ty);
-            }
-            ast::TypeKind::Named(named) => {
-                if named.path.len() == 1
-                    && named.generics.as_ref().is_none_or(Vec::is_empty)
-                    && let Some(substituted) = substitutions.get(&named.path[0].name)
-                {
-                    return substituted.clone();
-                }
-                let mut named = named.clone();
-                named.generics = named.generics.map(|args| {
-                    args.iter()
-                        .map(|arg| Self::substitute_type(arg, substitutions))
-                        .collect()
-                });
-                ast::TypeKind::Named(named)
-            }
-            ast::TypeKind::Pointer(pointer) => {
-                let mut pointer = pointer.clone();
-                pointer.inner = Box::new(Self::substitute_type(&pointer.inner, substitutions));
-                ast::TypeKind::Pointer(pointer)
-            }
-            ast::TypeKind::Reference(reference) => {
-                let mut reference = reference.clone();
-                reference.inner = Box::new(Self::substitute_type(&reference.inner, substitutions));
-                ast::TypeKind::Reference(reference)
-            }
-            ast::TypeKind::Array(array) => {
-                let mut array = array.as_ref().clone();
-                array.element_type =
-                    Box::new(Self::substitute_type(&array.element_type, substitutions));
-                ast::TypeKind::Array(Box::new(array))
-            }
-            ast::TypeKind::Optional(inner) => {
-                ast::TypeKind::Optional(Box::new(Self::substitute_type(inner, substitutions)))
-            }
-            ast::TypeKind::Tuple(types) => ast::TypeKind::Tuple(
-                types
-                    .iter()
-                    .map(|inner| Self::substitute_type(inner, substitutions))
-                    .collect(),
-            ),
-            other => other.clone(),
-        });
+        Substitute(substitutions).ty(&mut ty);
         ty
     }
 
@@ -2343,27 +2223,7 @@ impl MoveChecker {
                 self.check_block(block, state, scopes, var_types);
             }
             ast::StatementKind::Let(let_stmt) => {
-                if let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
-                    && let Some(ty) = &let_stmt.type_annotation
-                {
-                    self.record_owner(name, ty, let_stmt.initializer.is_some());
-                }
-                if let Some(init) = &let_stmt.initializer {
-                    self.transfer_value(init, state, scopes, var_types);
-                }
-                self.declare_pattern(
-                    &let_stmt.pattern,
-                    let_stmt.type_annotation.as_ref(),
-                    state,
-                    scopes,
-                    var_types,
-                );
-                if let_stmt.initializer.is_none()
-                    && let ast::PatternKind::Identifier(name) = &let_stmt.pattern.kind
-                    && let Some(var) = state.get_mut(&name.name)
-                {
-                    var.mark_unassigned(name.span);
-                }
+                self.check_let(let_stmt, state, scopes, var_types);
             }
             ast::StatementKind::Expression(expr) => {
                 self.check_expr(expr, state, scopes, var_types);
@@ -2388,6 +2248,34 @@ impl MoveChecker {
                 // checked there, against the state that exit carries.
                 self.defers.push((scopes.len(), (**inner).clone()));
             }
+        }
+    }
+
+    fn check_let(
+        &mut self,
+        binding: &ast::LetStatement,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        let name = match &binding.pattern.kind {
+            ast::PatternKind::Identifier(name) => Some(name),
+            _ => None,
+        };
+        if let Some(name) = name
+            && let Some(ty) = &binding.type_annotation
+        {
+            self.record_owner(name, ty, binding.initializer.is_some());
+        }
+        if let Some(init) = &binding.initializer {
+            self.transfer_value(init, state, scopes, var_types);
+        }
+        self.declare_pattern(&binding.pattern, binding.type_annotation.as_ref(), state, scopes, var_types);
+        if binding.initializer.is_none()
+            && let Some(name) = name
+            && let Some(var) = state.get_mut(&name.name)
+        {
+            var.mark_unassigned(name.span);
         }
     }
 
@@ -2420,7 +2308,7 @@ impl MoveChecker {
             ast::ExpressionKind::Identifier(ident) => {
                 self.check_expr(expr, state, scopes, var_types);
                 if let Some(var) = state.get_mut(&ident.name) {
-                    var.mark_moved(expr.span, msg::note_value_moved_by_return());
+                    var.mark_moved(expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
                 }
             }
             _ => {
@@ -2440,7 +2328,7 @@ impl MoveChecker {
                         var.mark_place_moved(
                             &place_from_root_and_path(&root_name, &path),
                             expr.span,
-                            msg::note_value_moved_by_return(),
+                            msg::NOTE_VALUE_MOVED_BY_RETURN,
                         );
                     }
                 } else {
@@ -2596,7 +2484,7 @@ impl MoveChecker {
                         Some(var) => var.mark_place_moved(
                             &place,
                             inner.span,
-                            msg::note_value_explicitly_moved(),
+                            msg::NOTE_VALUE_EXPLICITLY_MOVED,
                         ),
                         None => self.check_expr(inner, state, scopes, var_types),
                     }
@@ -2624,7 +2512,7 @@ impl MoveChecker {
                         }
                     }
                     if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_moved(inner.span, msg::note_value_explicitly_moved());
+                        var.mark_moved(inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
                     }
                 } else {
                     if self.reject_partial_move_from_drop_ancestor(
@@ -2635,7 +2523,7 @@ impl MoveChecker {
                     let place = place_from_root_and_path(&root_name, &path);
                     self.require(&place, inner.span, state, var_types);
                     if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_place_moved(&place, inner.span, msg::note_value_explicitly_moved());
+                        var.mark_place_moved(&place, inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
                     }
                 }
             }
@@ -2649,7 +2537,7 @@ impl MoveChecker {
                 if is_consuming {
                     self.move_value_argument(
                         receiver,
-                        msg::note_value_consumed_by_method(),
+                        msg::NOTE_VALUE_CONSUMED_BY_METHOD,
                         state,
                         scopes,
                         var_types,
@@ -2662,17 +2550,8 @@ impl MoveChecker {
                 }
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i + 1, arg, state);
-                    if self.method_has_value_argument(receiver, &method.name, i, var_types) {
-                        self.move_value_argument(
-                            arg,
-                            msg::note_value_moved_into_param(),
-                            state,
-                            scopes,
-                            var_types,
-                        );
-                    } else {
-                        self.check_expr(arg, state, scopes, var_types);
-                    }
+                    let by_value = self.method_has_value_argument(receiver, &method.name, i, var_types);
+                    self.check_argument(arg, by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
                 // A computed index such as `slot(t)` in `items[slot(t)]`
@@ -2696,17 +2575,9 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    if self.is_value_call_argument(function, fn_name.as_deref(), i, var_types) {
-                        self.move_value_argument(
-                            arg,
-                            msg::note_value_moved_into_param(),
-                            state,
-                            scopes,
-                            var_types,
-                        );
-                    } else {
-                        self.check_expr(arg, state, scopes, var_types);
-                    }
+                    let by_value =
+                        self.is_value_call_argument(function, fn_name.as_deref(), i, var_types);
+                    self.check_argument(arg, by_value, state, scopes, var_types);
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
                 self.check_expr(function, state, scopes, var_types);
@@ -2738,12 +2609,8 @@ impl MoveChecker {
                                 let place = place_from_root_and_path(&root_name, &path);
                                 self.require(&place, arg.span, state, var_types);
                                 if let Some(var) = state.get_mut(&root_name) {
-                                    let reason = msg::note_value_moved_into_launch();
-                                    if path.is_empty() {
-                                        var.mark_moved(arg.span, reason);
-                                    } else {
-                                        var.mark_place_moved(&place, arg.span, reason);
-                                    }
+                                    let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
+                                    var.empty(&place, arg.span, reason);
                                 }
                             } else {
                                 self.check_expr(arg, state, scopes, var_types);
@@ -2763,7 +2630,7 @@ impl MoveChecker {
                     ast::ExpressionKind::Identifier(ident) => {
                         self.require(&Place::new(&ident.name), ident.span, state, var_types);
                         if let Some(var) = state.get_mut(&ident.name) {
-                            var.mark_moved(inner.span, msg::note_task_handle_consumed());
+                            var.mark_moved(inner.span, msg::NOTE_TASK_HANDLE_CONSUMED);
                         }
                     }
                     _ => self.check_expr(inner, state, scopes, var_types),
@@ -2796,14 +2663,8 @@ impl MoveChecker {
                 step,
             } => {
                 self.check_expr(object, state, scopes, var_types);
-                if let Some(s) = start {
-                    self.check_expr(s, state, scopes, var_types);
-                }
-                if let Some(e) = end {
-                    self.check_expr(e, state, scopes, var_types);
-                }
-                if let Some(st) = step {
-                    self.check_expr(st, state, scopes, var_types);
+                for bound in [start, end, step].into_iter().flatten() {
+                    self.check_expr(bound, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::Reference { expression, is_mutable } => {
@@ -2948,27 +2809,7 @@ impl MoveChecker {
                 // with the loop and restores what the header shadowed.
                 scopes.push(Vec::new());
                 // The header is a `let`, and codegen emits it as one.
-                if let ast::PatternKind::Identifier(name) = &init.pattern.kind
-                    && let Some(ty) = &init.type_annotation
-                {
-                    self.record_owner(name, ty, init.initializer.is_some());
-                }
-                if let Some(init_expr) = &init.initializer {
-                    self.transfer_value(init_expr, state, scopes, var_types);
-                }
-                self.declare_pattern(
-                    &init.pattern,
-                    init.type_annotation.as_ref(),
-                    state,
-                    scopes,
-                    var_types,
-                );
-                if init.initializer.is_none()
-                    && let ast::PatternKind::Identifier(name) = &init.pattern.kind
-                    && let Some(var) = state.get_mut(&name.name)
-                {
-                    var.mark_unassigned(name.span);
-                }
+                self.check_let(init, state, scopes, var_types);
                 self.check_loop(
                     Some(condition),
                     body,
@@ -3028,8 +2869,9 @@ impl MoveChecker {
                     if caught {
                         break;
                     }
+                    let has_move = Self::pattern_has_move(&arm.pattern);
                     caught = arm.guard.is_none() && !Self::pattern_is_refutable(&arm.pattern);
-                    if arm.guard.is_some() && Self::pattern_has_move(&arm.pattern) {
+                    if arm.guard.is_some() && has_move {
                         self.error(
                             "cannot move out of payload in a match arm with a guard".to_string(),
                             arm.pattern.span,
@@ -3051,7 +2893,7 @@ impl MoveChecker {
                     // evaluated once, above, so its call or index operands are
                     // not walked again.
                     if guarded
-                        && Self::pattern_has_move(&arm.pattern)
+                        && has_move
                         && let Some(owner) = plain_prefix(expression)
                     {
                         self.check_expr(owner, &mut arm_state, &mut scopes.clone(), var_types);
@@ -3067,31 +2909,18 @@ impl MoveChecker {
                     // recorded.
                     let indexed = place_from_expr(expression)
                         .filter(|place| place.projections.iter().any(Projection::is_element));
-                    if Self::pattern_has_move(&arm.pattern)
-                        && !container_move
-                        && let Some(place) = indexed
-                    {
-                        // An element place is index-insensitive, like `move v[i]`.
-                        if let Some(var) = arm_state.get_mut(&place.local) {
-                            var.mark_place_moved(
-                                &place,
-                                expression.span,
-                                msg::note_value_moved_here(),
-                            );
-                        }
-                    } else if Self::pattern_has_move(&arm.pattern)
-                        && !container_move
-                        && let Some((root, path)) = expr_root_and_path(expression)
-                        && let Some(var) = arm_state.get_mut(&root)
-                    {
-                        if path.is_empty() {
-                            var.mark_moved(expression.span, msg::note_value_moved_here());
-                        } else {
-                            var.mark_place_moved(
-                                &place_from_root_and_path(&root, &path),
-                                expression.span,
-                                msg::note_value_moved_here(),
-                            );
+                    if has_move && !container_move {
+                        if let Some(place) = indexed {
+                            // An element place is index-insensitive, like `move v[i]`.
+                            if let Some(var) = arm_state.get_mut(&place.local) {
+                                let note = msg::NOTE_VALUE_MOVED_HERE;
+                                var.mark_place_moved(&place, expression.span, note);
+                            }
+                        } else if let Some((root, path)) = expr_root_and_path(expression)
+                            && let Some(var) = arm_state.get_mut(&root)
+                        {
+                            let place = place_from_root_and_path(&root, &path);
+                            var.empty(&place, expression.span, msg::NOTE_VALUE_MOVED_HERE);
                         }
                     }
                     // A `move` binding owns its payload within the arm.
@@ -3104,25 +2933,10 @@ impl MoveChecker {
                         self.declare(binding, Some(ty), &mut arm_state, &mut arm_scopes, var_types);
                     }
                     if let ast::PatternKind::Identifier(binding) = &arm.pattern.kind {
-                        let name = binding.name.clone();
-                        let old_state = arm_state.remove(&name);
-                        let old_type = var_types.remove(&name);
-                        let old_owner = self.owner_bindings.remove(&name);
-                        let old_borrowed = self.borrowed_payloads.remove(&name);
-                        if let Some(ty) = scrutinee.as_ref() {
-                            var_types.insert(name.clone(), ty.clone());
-                            if self.facts.is_tracked(ty) {
-                                self.borrowed_payloads.insert(name.clone());
-                            }
-                        }
-                        arm_scopes.last_mut().expect("arm scope is pushed").push((
-                            name,
-                            old_state,
-                            old_type,
-                            old_owner,
-                            None,
-                            old_borrowed,
-                        ));
+                        let ty = scrutinee.as_ref();
+                        let borrowed = ty.is_some_and(|ty| self.facts.is_tracked(ty));
+                        let name = &binding.name;
+                        self.shadow_in_arm(name, ty, borrowed, &mut arm_state, &mut arm_scopes, var_types);
                     }
                     // A borrowed payload binding owns nothing, but it still
                     // hides an outer local of its name until the arm ends,
@@ -3132,22 +2946,9 @@ impl MoveChecker {
                         if owned.iter().any(|(o, _)| o.name == binding.name) {
                             continue;
                         }
-                        let name = binding.name.clone();
-                        let old_state = arm_state.remove(&name);
-                        let old_type = var_types.remove(&name);
-                        let old_owner = self.owner_bindings.remove(&name);
-                        if let Some((_, ty)) = typed.iter().find(|(t, _)| t.name == name) {
-                            var_types.insert(name.clone(), ty.clone());
-                        }
-                        let old_borrowed = !self.borrowed_payloads.insert(name.clone());
-                        arm_scopes.last_mut().expect("arm scope is pushed").push((
-                            name,
-                            old_state,
-                            old_type,
-                            old_owner,
-                            None,
-                            old_borrowed,
-                        ));
+                        let name = &binding.name;
+                        let ty = typed.iter().find(|(t, _)| t.name == *name).map(|(_, ty)| ty);
+                        self.shadow_in_arm(name, ty, true, &mut arm_state, &mut arm_scopes, var_types);
                     }
                     // The arm's result is consumed even when the match is a
                     // statement: codegen moves it out, as it does a block's
@@ -3188,10 +2989,8 @@ impl MoveChecker {
             ast::ExpressionKind::Initializer { items } => {
                 for item in items {
                     match item {
-                        ast::InitializerItem::Positional(expr) => {
-                            self.transfer_value(expr, state, scopes, var_types);
-                        }
-                        ast::InitializerItem::Field { value, .. } => {
+                        ast::InitializerItem::Positional(value)
+                        | ast::InitializerItem::Field { value, .. } => {
                             self.transfer_value(value, state, scopes, var_types);
                         }
                         ast::InitializerItem::Index { index, value } => {
@@ -3211,14 +3010,10 @@ impl MoveChecker {
                     self.transfer_value(&field.value, state, scopes, var_types);
                 }
             }
-            ast::ExpressionKind::EnumVariant { fields, .. } => {
-                for field in fields {
-                    self.check_expr(field, state, scopes, var_types);
-                }
-            }
-            ast::ExpressionKind::Asm { inputs, .. } => {
-                for input in inputs {
-                    self.check_expr(input, state, scopes, var_types);
+            ast::ExpressionKind::EnumVariant { fields: values, .. }
+            | ast::ExpressionKind::Asm { inputs: values, .. } => {
+                for value in values {
+                    self.check_expr(value, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::MacroCall { args, .. } => {
@@ -3230,6 +3025,55 @@ impl MoveChecker {
             }
             ast::ExpressionKind::Literal(_) | ast::ExpressionKind::TypeName(_) => {}
         }
+    }
+
+    /// Checks a call argument, moving it when the parameter takes it by value.
+    fn check_argument(
+        &mut self,
+        arg: &ast::Expression,
+        by_value: bool,
+        state: &mut State,
+        scopes: &mut Vec<Vec<ScopeEntry>>,
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        if by_value {
+            let note = msg::NOTE_VALUE_MOVED_INTO_PARAM;
+            self.move_value_argument(arg, note, state, scopes, var_types);
+        } else {
+            self.check_expr(arg, state, scopes, var_types);
+        }
+    }
+
+    /// Hides any outer local of `name` behind a match arm's binding of type
+    /// `ty`, which owns nothing, until the arm's scope is popped. `borrowed`
+    /// marks a value the scrutinee keeps owning.
+    fn shadow_in_arm(
+        &mut self,
+        name: &str,
+        ty: Option<&ast::Type>,
+        borrowed: bool,
+        state: &mut State,
+        scopes: &mut [Vec<ScopeEntry>],
+        var_types: &mut FxHashMap<String, ast::Type>,
+    ) {
+        let old_state = state.remove(name);
+        let old_type = var_types.remove(name);
+        let old_owner = self.owner_bindings.remove(name);
+        let old_borrowed = self.borrowed_payloads.remove(name);
+        if let Some(ty) = ty {
+            var_types.insert(name.to_string(), ty.clone());
+        }
+        if borrowed {
+            self.borrowed_payloads.insert(name.to_string());
+        }
+        scopes.last_mut().expect("arm scope is pushed").push((
+            name.to_string(),
+            old_state,
+            old_type,
+            old_owner,
+            None,
+            old_borrowed,
+        ));
     }
 
     /// Updates `locked_bindings` for one arm of a match on `locked`, the type

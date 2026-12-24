@@ -84,9 +84,6 @@ pub fn is_inlined_source_module(source_path: &Path) -> bool {
     // match the "std/" checks below, silently flipping every std import into
     // an .agm signature lookup (whose exports lack transitive symbols).
     let p_str = source_path.to_str().unwrap_or("").replace('\\', "/");
-    if !p_str.contains("std/") {
-        return false;
-    }
     // NOTE: this list must stay free of modules that carry `impl Trait`
     // blocks consumed by compile-time dispatch (notably `impl Display`,
     // used by the @print family's comptime expansion). Cached modules reach
@@ -97,13 +94,9 @@ pub fn is_inlined_source_module(source_path: &Path) -> bool {
     // this list when they gained Display impls, and std/ops.ag when trait
     // default methods began choosing impls by its `Compare` and `Numeric`
     // impls for primitives).
-    let is_cacheable_std = p_str.ends_with("std/math.ag")
-        || p_str.ends_with("std/math_int.ag")
-        || p_str.ends_with("std/cpu.ag")
-        || p_str.ends_with("std/hash.ag")
-        || p_str.ends_with("std/bytes.ag")
-        || p_str.ends_with("std/cffi.ag");
-    !is_cacheable_std
+    const CACHEABLE_STD: [&str; 6] =
+        ["std/math.ag", "std/math_int.ag", "std/cpu.ag", "std/hash.ag", "std/bytes.ag", "std/cffi.ag"];
+    p_str.contains("std/") && !CACHEABLE_STD.iter().any(|module| p_str.ends_with(module))
 }
 
 #[derive(Debug, Clone)]
@@ -328,7 +321,7 @@ impl DependencyGraph {
             .map(|dependency| {
                 let key = module_keys.get(dependency).cloned().or_else(|| {
                     let path = self.source_paths.get(dependency)?;
-                    loader.compute_cache_key(path, dependency)
+                    loader.compute_cache_key(path, &[])
                 });
                 let key = key.ok_or_else(|| msg::cache_dependency_key_failed(dependency, &node.module_path))?;
                 Ok((dependency.to_string(), key.hash_hex))
@@ -797,7 +790,7 @@ pub fn build_dependencies(
             for node in layer {
                 let key = graph.cache_dependency_hashes(loader, node, &module_keys).and_then(|hashes| {
                     loader
-                        .compute_cache_key_with_deps(&node.source_path, &node.module_path, &hashes)
+                        .compute_cache_key(&node.source_path, &hashes)
                         .ok_or_else(|| format!("failed to compute cache key for {}", node.source_path.display()))
                 });
                 let key = match key {

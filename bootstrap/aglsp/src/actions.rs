@@ -90,10 +90,6 @@ fn indentation(text: &str, offset: usize) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
-fn newline(text: &str) -> &'static str {
-    if text.contains("\r\n") { "\r\n" } else { "\n" }
-}
-
 /// Replaces the misspelled name by the one the checker suggests.
 fn did_you_mean(file: &SourceFile, problem: &Problem) -> Fix {
     let (message, suggestion) = problem.message.split_once(", did you mean '")?;
@@ -115,7 +111,7 @@ fn missing_arms(resolver: &Resolver, problem: &Problem) -> Fix {
     let content = &file.text.content;
     let span = problem.location.span;
     let close = span.1.checked_sub(1).filter(|_| file.text.slice(span).ends_with('}'))?;
-    let (newline, outer) = (newline(content), indentation(content, close));
+    let (newline, outer) = (file.text.newline(), indentation(content, close));
     let mut arms = String::new();
     for variant in missing.split(", ").map(|name| name.trim_matches('\'')) {
         let members = resolver.members(owner, variant);
@@ -193,7 +189,7 @@ fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
     };
     let content = &file.text.content;
     let close = block.1.checked_sub(1).filter(|_| file.text.slice(block).ends_with('}'))?;
-    let (newline, outer) = (newline(content), indentation(content, close));
+    let (newline, outer) = (file.text.newline(), indentation(content, close));
     let stubs: String = required
         .iter()
         .filter(|target| is_missing(target))
@@ -280,8 +276,7 @@ pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> 
     let line = content[..statement.0].rfind('\n').map_or(0, |newline| newline + 1);
     let before = &content[line..statement.0];
     let separator = if before.trim().is_empty() {
-        let newline = if content.contains("\r\n") { "\r\n" } else { "\n" };
-        format!("{newline}{before}")
+        format!("{}{before}", file.text.newline())
     } else {
         " ".to_string()
     };
@@ -299,7 +294,7 @@ pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> 
 pub fn selection_ranges(file: &SourceFile, offset: usize) -> Vec<Range> {
     let mut spans: Vec<Bytes> = file.text.word_at(offset).into_iter().collect();
     spans.extend(file.index.nodes.iter().map(|(span, _)| *span));
-    spans.extend(file.index.decls.iter().filter(|decl| decl.scope.is_none()).map(|decl| decl.span));
+    spans.extend(file.index.outer().map(|decl| decl.span));
     spans.push((0, file.text.content.len()));
     spans.retain(|span| span.0 <= offset && offset <= span.1);
     spans.sort_by_key(|span| (span.1 - span.0, span.0));

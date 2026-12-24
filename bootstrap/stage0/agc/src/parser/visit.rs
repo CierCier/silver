@@ -345,7 +345,7 @@ pub fn walk_generics(v: &mut (impl VisitMut + ?Sized), generics: Option<&mut Gen
             GenericParam::Lifetime(_) => {}
         }
     }
-    for clause in &mut generics.where_clause {
+    if let Some(clause) = &mut generics.where_clause {
         clause.predicates.iter_mut().for_each(|predicate| walk_predicate(v, predicate));
     }
 }

@@ -5,22 +5,12 @@ use super::*;
 
 const BOOL: Type = Type::Primitive(ast::PrimitiveType::Bool);
 
-/// The operator a compound assignment applies, `+` for `+=`.
-fn compound_base(operator: &ast::BinaryOperator) -> ast::BinaryOperator {
-    use ast::BinaryOperator as Op;
-    match operator {
-        Op::AddAssign => Op::Add,
-        Op::SubtractAssign => Op::Subtract,
-        Op::MultiplyAssign => Op::Multiply,
-        Op::DivideAssign => Op::Divide,
-        Op::ModuloAssign => Op::Modulo,
-        Op::BitwiseAndAssign => Op::BitwiseAnd,
-        Op::BitwiseOrAssign => Op::BitwiseOr,
-        Op::BitwiseXorAssign => Op::BitwiseXor,
-        Op::LeftShiftAssign => Op::LeftShift,
-        Op::RightShiftAssign => Op::RightShift,
-        _ => unreachable!("not a compound assignment"),
-    }
+/// `char` against `u8` or `u16`, which compare without a cast.
+fn is_char_byte_pair(left: &Type, right: &Type) -> bool {
+    use ast::PrimitiveType as P;
+    let is_char = |ty: &Type| matches!(ty, Type::Primitive(P::Char));
+    let fits = |ty: &Type| matches!(ty, Type::Primitive(P::Char | P::U8 | P::U16));
+    is_char(left) && fits(right) || is_char(right) && fits(left)
 }
 
 impl TypeChecker {
@@ -81,7 +71,7 @@ impl TypeChecker {
         }
         // `+` has no overload.
         if let Some(method) = unary_operator_method_name(operator)
-            && !self.is_primitive_type(&ty)
+            && !self.enum_backing_type(&ty).is_some()
             && let Some(overloaded) =
                 self.resolve_method_overload_types(&ty, method, &[], None, MethodCallStyle::Instance, None, span)
         {
@@ -99,7 +89,7 @@ impl TypeChecker {
     pub(super) fn check_postfix(&mut self, operator: &ast::UnaryOperator, operand: &ast::Expression, span: Span) -> Type {
         let ty = self.check_expr(operand, None);
         if !matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
-            self.error(msg::invalid_postfix_operator(), span);
+            self.error(msg::INVALID_POSTFIX_OPERATOR, span);
             return Type::Unknown;
         }
         if !self.is_incdec_type(&ty) {
@@ -225,12 +215,12 @@ impl TypeChecker {
         if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
             return left_ty;
         }
-        if !self.is_primitive_type(&left_ty)
+        if !self.enum_backing_type(&left_ty).is_some()
             && let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr)
         {
             return ty;
         }
-        if self.is_primitive_type(&left_ty) || self.is_primitive_type(&right_ty) {
+        if self.enum_backing_type(&left_ty).is_some() || self.enum_backing_type(&right_ty).is_some() {
             self.error(msg::bitwise_operator_requires_integers(&left_ty, &right_ty), expr.span);
         }
         Type::Unknown
@@ -243,7 +233,6 @@ impl TypeChecker {
         operator: &ast::BinaryOperator,
         right: &ast::Expression,
     ) -> Type {
-        use ast::PrimitiveType as P;
         let (left_ty, right_ty) = self.check_binary_operands(left, right, None);
         if left_ty == Type::Unknown || right_ty == Type::Unknown {
             return BOOL;
@@ -260,11 +249,7 @@ impl TypeChecker {
         };
         // char vs byte (u8/u16): both widen losslessly, so `buf[i] == 'x'`
         // needs no cast.
-        let char_ty = Type::Primitive(P::Char);
-        let is_byte = |ty: &Type| matches!(ty, Type::Primitive(P::U8 | P::U16));
-        if (left_ty == char_ty && (right_ty == char_ty || is_byte(&right_ty)))
-            || (right_ty == char_ty && is_byte(&left_ty))
-        {
+        if is_char_byte_pair(&left_ty, &right_ty) {
             return BOOL;
         }
         if self.is_numeric_type(&left_ty) && self.is_numeric_type(&right_ty) {
@@ -281,12 +266,7 @@ impl TypeChecker {
         }
         // Matching generic type params: the comparison is checked at
         // monomorphization time via the recorded implicit guard.
-        if left_ty == right_ty
-            && let Type::Named { path, generics } = &left_ty
-            && path.len() == 1
-            && generics.is_empty()
-            && !self.known_types.contains_key(&path[0])
-        {
+        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains(name)) {
             self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span);
             return BOOL;
         }
@@ -360,8 +340,10 @@ impl TypeChecker {
         let target = self.numeric_type(&operand).is_some().then_some(&operand);
         let right_ty = self.check_expr(right, target);
         self.check_target_mutable(left);
-        let base = compound_base(operator);
-        if self.is_primitive_type(&left_ty) {
+        let Some(base) = operator.compound_base() else {
+            unreachable!("not a compound assignment");
+        };
+        if self.enum_backing_type(&left_ty).is_some() {
             if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
                 self.error(
                     msg::assignment_type_mismatch(&left_ty, &right_ty)
@@ -520,7 +502,6 @@ impl TypeChecker {
         let ty = self.check_expr(place, None);
         match place.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
-                self.mark_moved(&ident.name);
                 if self.is_static_var(&ident.name) {
                     self.error(format!("cannot move out of static variable '{}'", ident.name), expr.span);
                 }
@@ -529,7 +510,7 @@ impl TypeChecker {
             ast::ExpressionKind::FieldAccess { .. }
             | ast::ExpressionKind::Index { .. }
             | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. } => {}
-            _ => self.error(msg::move_operand_place(), place.span),
+            _ => self.error(msg::MOVE_OPERAND_PLACE, place.span),
         }
         ty
     }
@@ -566,22 +547,12 @@ impl TypeChecker {
             )
         };
         match operator {
-            ast::BinaryOperator::Add => {
-                if is_ptr(left) && self.is_integer_type(right) {
-                    Some(left.clone())
-                } else if is_ptr(right) && self.is_integer_type(left) {
-                    Some(right.clone())
-                } else {
-                    None
-                }
+            ast::BinaryOperator::Add | ast::BinaryOperator::Subtract
+                if is_ptr(left) && self.is_integer_type(right) =>
+            {
+                Some(left.clone())
             }
-            ast::BinaryOperator::Subtract => {
-                if is_ptr(left) && self.is_integer_type(right) {
-                    Some(left.clone())
-                } else {
-                    None
-                }
-            }
+            ast::BinaryOperator::Add if is_ptr(right) && self.is_integer_type(left) => Some(right.clone()),
             _ => None,
         }
     }
@@ -671,33 +642,15 @@ impl TypeChecker {
     ) -> (Type, Type) {
         let left_literal = Self::is_context_typed_literal(left);
         let right_literal = Self::is_context_typed_literal(right);
-        if right_literal && !left_literal {
-            let left_ty = self.check_expr(left, expected);
-            let operand = self.deref_primitive_operand(left_ty.clone());
-            let hint = if self.numeric_type(&operand).is_some()
-                && Self::literal_can_adopt(right, &operand)
-            {
-                Some(&operand)
-            } else {
-                expected
-            };
-            let right_ty = self.check_expr(right, hint);
-            return (left_ty, right_ty);
+        if left_literal == right_literal {
+            return (self.check_expr(left, expected), self.check_expr(right, expected));
         }
-        if left_literal && !right_literal {
-            let right_ty = self.check_expr(right, expected);
-            let operand = self.deref_primitive_operand(right_ty.clone());
-            let hint = if self.numeric_type(&operand).is_some()
-                && Self::literal_can_adopt(left, &operand)
-            {
-                Some(&operand)
-            } else {
-                expected
-            };
-            let left_ty = self.check_expr(left, hint);
-            return (left_ty, right_ty);
-        }
-        (self.check_expr(left, expected), self.check_expr(right, expected))
+        let (typed, literal) = if right_literal { (left, right) } else { (right, left) };
+        let typed_ty = self.check_expr(typed, expected);
+        let operand = self.deref_primitive_operand(typed_ty.clone());
+        let adopts = self.numeric_type(&operand).is_some() && Self::literal_can_adopt(literal, &operand);
+        let literal_ty = self.check_expr(literal, if adopts { Some(&operand) } else { expected });
+        if right_literal { (typed_ty, literal_ty) } else { (literal_ty, typed_ty) }
     }
 
     /// True when `ty` is a non-enum type whose `__eq(&self, str) -> bool`
@@ -748,7 +701,7 @@ impl TypeChecker {
         operator: &ast::BinaryOperator,
         expr: &ast::Expression,
     ) -> Option<Type> {
-        if self.is_primitive_type(left) {
+        if self.enum_backing_type(left).is_some() {
             return None;
         }
         // A `shared T` is a Mutex<T>: its value is reached only by locking it.
@@ -759,16 +712,7 @@ impl TypeChecker {
         }
 
         let name = operator_method_name(operator)?;
-
-        let result = self.resolve_method_overload_types(
-            left,
-            name,
-            std::slice::from_ref(right),
-            None,
-            MethodCallStyle::Instance,
-            None,
-            expr.span,
-        );
+        let result = self.operator_overload_probe(left, right, operator, expr.span);
         if result.is_none() {
             if self.defer_operator_if_generic(left, right, operator, expr.span) {
                 // Recorded as an implicit guard; enforced at instantiation.
@@ -786,15 +730,8 @@ impl TypeChecker {
     /// parameter of the item being checked.
     pub(super) fn is_current_type_param(&self, ty: &Type) -> bool {
         match ty {
-            Type::Named { path, generics } => {
-                path.len() == 1
-                    && generics.is_empty()
-                    && self.current_type_params.contains(&path[0])
-            }
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                self.is_current_type_param(inner)
-            }
-            _ => false,
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.is_current_type_param(inner),
+            _ => ty.bare_name().is_some_and(|name| self.current_type_params.contains(name)),
         }
     }
 
@@ -803,16 +740,10 @@ impl TypeChecker {
     /// guards on generic functions.
     pub(super) fn is_bare_type_param(&self, ty: &Type) -> bool {
         match ty {
-            Type::Named { path, generics } => {
-                path.len() == 1
-                    && generics.is_empty()
-                    && (self.current_type_params.contains(&path[0])
-                        || !self.known_types.contains_key(&path[0]))
-            }
-            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => {
-                self.is_bare_type_param(inner)
-            }
-            _ => false,
+            Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.is_bare_type_param(inner),
+            _ => ty.bare_name().is_some_and(|name| {
+                self.current_type_params.contains(name) || !self.known_types.contains(name)
+            }),
         }
     }
 
@@ -912,7 +843,6 @@ impl TypeChecker {
         span: Span,
     ) -> Option<Type> {
         use ast::BinaryOperator::*;
-        let bool_ty = Type::Primitive(ast::PrimitiveType::Bool);
         match op {
             Add | Subtract | Multiply | Divide | Modulo => {
                 if let Some(ptr_ty) = self.pointer_arith_result(left, right, op) {
@@ -924,27 +854,18 @@ impl TypeChecker {
                 self.operator_overload_probe(left, right, op, span)
             }
             Equal | NotEqual | Less | Greater | LessEqual | GreaterEqual => {
-                let char_ty = Type::Primitive(ast::PrimitiveType::Char);
-                let is_byte = |ty: &Type| {
-                    matches!(
-                        ty,
-                        Type::Primitive(ast::PrimitiveType::U8 | ast::PrimitiveType::U16)
-                    )
-                };
-                if (left == &char_ty && (right == &char_ty || is_byte(right)))
-                    || (right == &char_ty && is_byte(left))
-                {
-                    return Some(bool_ty);
+                if is_char_byte_pair(left, right) {
+                    return Some(BOOL);
                 }
                 if self.is_numeric_type(left) && self.is_numeric_type(right) {
-                    return self.common_numeric_type(left, right).map(|_| bool_ty);
+                    return self.common_numeric_type(left, right).map(|_| BOOL);
                 }
                 if left == right && matches!(left, Type::Pointer { .. } | Type::Reference { .. }) {
-                    return Some(bool_ty);
+                    return Some(BOOL);
                 }
                 // str equality/inequality lowers to strcmp.
                 if matches!(op, Equal | NotEqual) && is_string(left) && is_string(right) {
-                    return Some(bool_ty);
+                    return Some(BOOL);
                 }
                 self.operator_overload_probe(left, right, op, span)
             }
@@ -971,7 +892,7 @@ impl TypeChecker {
         op: &ast::BinaryOperator,
         span: Span,
     ) -> Option<Type> {
-        if self.is_primitive_type(left) {
+        if self.enum_backing_type(left).is_some() {
             return None;
         }
         let name = operator_method_name(op)?;

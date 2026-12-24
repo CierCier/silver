@@ -24,9 +24,9 @@ pub fn handle_typeck(
         Type::Primitive(ty)
     };
     Some(match name {
-        "file" => no_args(ast::PrimitiveType::Str, messages::file_expects_zero()),
-        "line" => no_args(ast::PrimitiveType::U32, messages::line_expects_zero()),
-        "column" => no_args(ast::PrimitiveType::U32, messages::column_expects_zero()),
+        "file" => no_args(ast::PrimitiveType::Str, messages::FILE_EXPECTS_ZERO),
+        "line" => no_args(ast::PrimitiveType::U32, messages::LINE_EXPECTS_ZERO),
+        "column" => no_args(ast::PrimitiveType::U32, messages::COLUMN_EXPECTS_ZERO),
         "call_main" => no_args(ast::PrimitiveType::I32, "@call_main expects no arguments"),
         "kernel_module" => no_args(
             ast::PrimitiveType::Str,
@@ -61,7 +61,7 @@ pub fn handle_typeck(
         "dbg" => match args {
             [ast::MacroArg::Expression(value)] => checker.check_expr(value, None),
             _ => {
-                checker.error(messages::dbg_expects_one(), expr.span);
+                checker.error(messages::DBG_EXPECTS_ONE, expr.span);
                 Type::Unknown
             }
         },
@@ -131,7 +131,7 @@ pub fn handle_codegen<'ctx>(
         "dbg" => match args.first() {
             Some(ast::MacroArg::Expression(value)) => generator.emit_expression_value(value),
             _ => Err(CodegenError::with_span(
-                messages::dbg_expects_one(),
+                messages::DBG_EXPECTS_ONE,
                 expr.span,
             )),
         },

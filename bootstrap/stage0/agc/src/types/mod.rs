@@ -60,53 +60,45 @@ impl Type {
         }
     }
 
+    /// The name of a type written as one identifier without arguments, as a
+    /// type parameter is.
+    pub fn bare_name(&self) -> Option<&str> {
+        match self {
+            Type::Named { path, generics } if generics.is_empty() && path.len() == 1 => Some(&path[0]),
+            _ => None,
+        }
+    }
+
     /// True when the type mentions 80-bit floats (`f80`/`c80`) anywhere,
     /// including nested positions (`Vec<f80>`, `f80*`, `f80` return types).
     /// Used by the WebAssembly target gate: wasm has no 80-bit float type.
     pub fn contains_extended_float(&self) -> bool {
-        match self {
-            Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80) => true,
-            Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => false,
-            Type::Named { generics, .. } => generics.iter().any(Self::contains_extended_float),
-            Type::Reference { inner, .. }
-            | Type::Pointer { inner, .. }
-            | Type::Slice { element: inner }
-            | Type::Task(inner)
-            | Type::Optional { inner }
-            | Type::Array {
-                element: inner, ..
-            } => inner.contains_extended_float(),
-            Type::Tuple(items) => items.iter().any(Self::contains_extended_float),
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                params.iter().any(Self::contains_extended_float)
-                    || return_type.contains_extended_float()
-            }
-        }
+        self.any(&|ty| matches!(ty, Type::Primitive(ast::PrimitiveType::F80 | ast::PrimitiveType::C80)))
     }
 
     /// True when any part of the type is still unknown.
     pub fn contains_unknown(&self) -> bool {
-        match self {
-            Type::Unknown => true,
-            Type::Primitive(_) | Type::Unit | Type::Never => false,
-            Type::Named { generics, .. } => generics.iter().any(Self::contains_unknown),
-            Type::Reference { inner, .. }
-            | Type::Pointer { inner, .. }
-            | Type::Slice { element: inner }
-            | Type::Task(inner)
-            | Type::Optional { inner }
-            | Type::Array {
-                element: inner, ..
-            } => inner.contains_unknown(),
-            Type::Tuple(items) => items.iter().any(Self::contains_unknown),
-            Type::Function {
-                params,
-                return_type,
-            } => params.iter().any(Self::contains_unknown) || return_type.contains_unknown(),
-        }
+        self.any(&|ty| *ty == Type::Unknown)
+    }
+
+    /// Whether `matches` holds for this type or any part of it.
+    pub fn any(&self, matches: &impl Fn(&Type) -> bool) -> bool {
+        matches(self)
+            || match self {
+                Type::Named { generics: items, .. } | Type::Tuple(items) => {
+                    items.iter().any(|item| item.any(matches))
+                }
+                Type::Reference { inner, .. }
+                | Type::Pointer { inner, .. }
+                | Type::Slice { element: inner }
+                | Type::Task(inner)
+                | Type::Optional { inner }
+                | Type::Array { element: inner, .. } => inner.any(matches),
+                Type::Function { params, return_type } => {
+                    params.iter().any(|param| param.any(matches)) || return_type.any(matches)
+                }
+                Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => false,
+            }
     }
 }
 
@@ -117,6 +109,11 @@ pub struct TypeLayout {
 }
 
 impl TypeLayout {
+    const UNKNOWN: Self = Self {
+        size: None,
+        align: None,
+    };
+
     pub fn known(size: usize, align: usize) -> Self {
         Self {
             size: Some(size),
@@ -175,10 +172,7 @@ impl TypeContext {
                 .named_layouts
                 .get(&path.join("::"))
                 .copied()
-                .unwrap_or(TypeLayout {
-                    size: None,
-                    align: None,
-                }),
+                .unwrap_or(TypeLayout::UNKNOWN),
             Type::Reference { .. } => {
                 TypeLayout::known(2 * self.pointer_size, self.pointer_align)
             }
@@ -214,11 +208,8 @@ impl TypeContext {
                     }
                 }
             }
-            Type::Tuple(items) => tuple_layout(self, items),
-            Type::Unknown => TypeLayout {
-                size: None,
-                align: None,
-            },
+            Type::Tuple(items) => struct_layout(self, items, &StructAttributes::default()),
+            Type::Unknown => TypeLayout::UNKNOWN,
         }
     }
 }
@@ -226,99 +217,52 @@ impl TypeContext {
 pub fn parse_struct_attributes(
     attributes: &[ast::Attribute],
 ) -> Result<StructAttributes, StructAttrError> {
-    let mut out = StructAttributes {
-        safe: false,
-        packed: false,
-        repr_c: false,
-        align: None,
-    };
+    let mut out = StructAttributes::default();
 
     for attr in attributes {
+        let fail = |message: &str| {
+            Err(StructAttrError {
+                message: message.to_string(),
+                span: attr.span,
+            })
+        };
         match attr.name.name.as_str() {
-            "safe" => {
-                if !attr.args.is_empty() {
-                    return Err(StructAttrError {
-                        message: "safe takes no arguments".to_string(),
-                        span: attr.span,
-                    });
-                }
-                out.safe = true;
-            }
-            "packed" => {
-                if !attr.args.is_empty() {
-                    return Err(StructAttrError {
-                        message: "packed takes no arguments".to_string(),
-                        span: attr.span,
-                    });
-                }
-                out.packed = true;
-            }
-            "repr" => {
-                if attr.args.len() != 1 {
-                    return Err(StructAttrError {
-                        message: "repr expects one argument".to_string(),
-                        span: attr.span,
-                    });
-                }
-                match &attr.args[0] {
-                    ast::AttributeArg::Identifier(ident) if ident.name == "C" => {
-                        out.repr_c = true;
-                    }
-                    _ => {
-                        return Err(StructAttrError {
-                            message: "repr only supports C".to_string(),
-                            span: attr.span,
-                        });
-                    }
-                }
-            }
+            "safe" if !attr.args.is_empty() => return fail("safe takes no arguments"),
+            "safe" => out.safe = true,
+            "packed" if !attr.args.is_empty() => return fail("packed takes no arguments"),
+            "packed" => out.packed = true,
+            "repr" => match attr.args.as_slice() {
+                [ast::AttributeArg::Identifier(ident)] if ident.name == "C" => out.repr_c = true,
+                [_] => return fail("repr only supports C"),
+                _ => return fail("repr expects one argument"),
+            },
             "align" => {
-                if attr.args.len() != 1 {
-                    return Err(StructAttrError {
-                        message: "align expects one integer argument".to_string(),
-                        span: attr.span,
-                    });
-                }
-                let ast::AttributeArg::Literal(ast::Literal::Integer(value)) = &attr.args[0] else {
-                    return Err(StructAttrError {
-                        message: "align expects an integer literal".to_string(),
-                        span: attr.span,
-                    });
+                let [argument] = attr.args.as_slice() else {
+                    return fail("align expects one integer argument");
+                };
+                let ast::AttributeArg::Literal(ast::Literal::Integer(value)) = argument else {
+                    return fail("align expects an integer literal");
                 };
                 if *value <= 0 {
-                    return Err(StructAttrError {
-                        message: "align must be greater than zero".to_string(),
-                        span: attr.span,
-                    });
+                    return fail("align must be greater than zero");
                 }
-                let align = usize::try_from(*value).map_err(|_| StructAttrError {
-                    message: "align value is too large".to_string(),
-                    span: attr.span,
-                })?;
+                let Ok(align) = usize::try_from(*value) else {
+                    return fail("align value is too large");
+                };
                 if !align.is_power_of_two() {
-                    return Err(StructAttrError {
-                        message: "align must be a power of two".to_string(),
-                        span: attr.span,
-                    });
+                    return fail("align must be a power of two");
                 }
                 out.align = Some(align);
             }
             "serialize" | "serialise" => {
-                crate::semantic::serialize::check_serialize_attribute(attr).map_err(|msg| StructAttrError {
-                    message: msg,
-                    span: attr.span,
-                })?;
+                if let Err(message) = crate::semantic::serialize::check_serialize_attribute(attr) {
+                    return fail(&message);
+                }
             }
-            "link" => {}
             // cfg survives gating on items whose predicate matched; it has no
             // layout meaning here.
-            "cfg" => {}
-            _ => {
-                return Err(StructAttrError {
-                    message: format!("unknown struct attribute '{}'", attr.name.name),
-                    span: attr.span,
-                });
-            }
+            "link" | "cfg" => {}
+            name => return fail(&format!("unknown struct attribute '{name}'")),
         }
     }
 
@@ -371,10 +315,7 @@ pub fn struct_layout(ctx: &TypeContext, fields: &[Type], attrs: &StructAttribute
     for field in fields {
         let layout = ctx.layout_of(field);
         let Some(align) = layout.align else {
-            return TypeLayout {
-                size: None,
-                align: None,
-            };
+            return TypeLayout::UNKNOWN;
         };
         let Some(size) = layout.size else {
             return TypeLayout {
@@ -610,23 +551,16 @@ impl Type {
     }
 
     pub fn canonical_key(&self) -> String {
+        let list = |items: &[Type]| items.iter().map(Type::canonical_key).collect::<Vec<_>>().join(",");
         match self {
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            } => {
-                if *is_mutable {
-                    if *is_volatile {
-                        format!("*mut volatile {}", inner.canonical_key())
-                    } else {
-                        format!("*mut {}", inner.canonical_key())
-                    }
-                } else if *is_volatile {
-                    format!("*const volatile {}", inner.canonical_key())
-                } else {
-                    format!("*{}", inner.canonical_key())
-                }
+            Type::Pointer { is_mutable, is_volatile, inner } => {
+                let mutability = match (is_mutable, is_volatile) {
+                    (true, _) => "mut ",
+                    (false, true) => "const ",
+                    (false, false) => "",
+                };
+                let volatility = if *is_volatile { "volatile " } else { "" };
+                format!("*{mutability}{volatility}{}", inner.canonical_key())
             }
             Type::Reference { is_mutable, inner } => {
                 let mutability = if *is_mutable { "mut " } else { "" };
@@ -635,42 +569,15 @@ impl Type {
             Type::Unit => "unit".to_string(),
             Type::Never => "never".to_string(),
             Type::Primitive(p) => format!("{:?}", p).to_lowercase(),
-            Type::Named { path, generics } => {
-                if generics.is_empty() {
-                    path.join("::")
-                } else {
-                    let args = generics
-                        .iter()
-                        .map(|inner| inner.canonical_key())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("{}<{}>", path.join("::"), args)
-                }
-            }
-            Type::Array { element, size } => {
-                format!("Array<{}, {}>", element.canonical_key(), size)
-            }
+            Type::Named { path, generics } if generics.is_empty() => path.join("::"),
+            Type::Named { path, generics } => format!("{}<{}>", path.join("::"), list(generics)),
+            Type::Array { element, size } => format!("Array<{}, {}>", element.canonical_key(), size),
             Type::Slice { element } => format!("Slice<{}>", element.canonical_key()),
             Type::Task(inner) => format!("Task<{}>", inner.canonical_key()),
             Type::Optional { inner } => format!("optional<{}>", inner.canonical_key()),
-            Type::Tuple(items) => {
-                let args = items
-                    .iter()
-                    .map(|inner| inner.canonical_key())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("({})", args)
-            }
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                let args = params
-                    .iter()
-                    .map(|inner| inner.canonical_key())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("fn({args}) -> {}", return_type.canonical_key())
+            Type::Tuple(items) => format!("({})", list(items)),
+            Type::Function { params, return_type } => {
+                format!("fn({}) -> {}", list(params), return_type.canonical_key())
             }
             Type::Unknown => "unknown".to_string(),
         }
@@ -680,60 +587,27 @@ impl Type {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |items: &[Type]| items.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
         match self {
             Type::Unit => write!(f, "void"),
             Type::Never => write!(f, "!"),
             Type::Primitive(p) => write!(f, "{}", format!("{:?}", p).to_lowercase()),
-            Type::Named { path, generics } => {
-                let name = path.join("::");
-                if generics.is_empty() {
-                    write!(f, "{}", name)
-                } else {
-                    let args: Vec<String> = generics.iter().map(|g| g.to_string()).collect();
-                    write!(f, "{}<{}>", name, args.join(", "))
-                }
-            }
-            Type::Reference { is_mutable, inner } => {
-                if *is_mutable {
-                    write!(f, "&mut {}", inner)
-                } else {
-                    write!(f, "&{}", inner)
-                }
-            }
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            } => {
-                if matches!(inner.as_ref(), Type::Unit) {
-                    write!(f, "void*")
-                } else if *is_mutable {
-                    if *is_volatile {
-                        write!(f, "volatile {}*", inner)
-                    } else {
-                        write!(f, "{}*", inner)
-                    }
-                } else if *is_volatile {
-                    write!(f, "const volatile {}*", inner)
-                } else {
-                    write!(f, "const {}*", inner)
-                }
+            Type::Named { path, generics } if generics.is_empty() => write!(f, "{}", path.join("::")),
+            Type::Named { path, generics } => write!(f, "{}<{}>", path.join("::"), list(generics)),
+            Type::Reference { is_mutable: true, inner } => write!(f, "&mut {inner}"),
+            Type::Reference { is_mutable: false, inner } => write!(f, "&{inner}"),
+            Type::Pointer { inner, .. } if matches!(inner.as_ref(), Type::Unit) => write!(f, "void*"),
+            Type::Pointer { is_mutable, is_volatile, inner } => {
+                let constness = if *is_mutable { "" } else { "const " };
+                let volatility = if *is_volatile { "volatile " } else { "" };
+                write!(f, "{constness}{volatility}{inner}*")
             }
             Type::Slice { element } => write!(f, "Slice<{}>", element),
             Type::Task(inner) => write!(f, "Task<{}>", inner),
             Type::Array { element, size } => write!(f, "Array<{}, {}>", element, size),
             Type::Optional { inner } => write!(f, "Optional<{}>", inner),
-            Type::Tuple(items) => {
-                let args: Vec<String> = items.iter().map(|t| t.to_string()).collect();
-                write!(f, "[{}]", args.join(", "))
-            }
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                let args: Vec<String> = params.iter().map(|p| p.to_string()).collect();
-                write!(f, "{}({})", return_type, args.join(", "))
-            }
+            Type::Tuple(items) => write!(f, "[{}]", list(items)),
+            Type::Function { params, return_type } => write!(f, "{}({})", return_type, list(params)),
             Type::Unknown => write!(f, "unknown"),
         }
     }
@@ -1029,45 +903,16 @@ pub(crate) fn parse_primitive_name(name: &str) -> Option<ast::PrimitiveType> {
 }
 
 pub fn is_numeric(ty: &Type) -> bool {
-    matches!(
-        ty,
-        Type::Primitive(
-            ast::PrimitiveType::I8
-                | ast::PrimitiveType::I16
-                | ast::PrimitiveType::I32
-                | ast::PrimitiveType::I64
-                | ast::PrimitiveType::I128
-                | ast::PrimitiveType::U8
-                | ast::PrimitiveType::U16
-                | ast::PrimitiveType::U32
-                | ast::PrimitiveType::U64
-                | ast::PrimitiveType::U128
-                | ast::PrimitiveType::F32
-                | ast::PrimitiveType::F64
-                | ast::PrimitiveType::F80
-                | ast::PrimitiveType::C32
-                | ast::PrimitiveType::C64
-                | ast::PrimitiveType::C80
-                | ast::PrimitiveType::Char
-        )
-    )
+    use ast::PrimitiveType as P;
+    matches!(ty, Type::Primitive(P::F32 | P::F64 | P::F80 | P::C32 | P::C64 | P::C80)) || is_integer(ty)
 }
 
 pub fn is_integer(ty: &Type) -> bool {
+    use ast::PrimitiveType as P;
     matches!(
         ty,
         Type::Primitive(
-            ast::PrimitiveType::I8
-                | ast::PrimitiveType::I16
-                | ast::PrimitiveType::I32
-                | ast::PrimitiveType::I64
-                | ast::PrimitiveType::I128
-                | ast::PrimitiveType::U8
-                | ast::PrimitiveType::U16
-                | ast::PrimitiveType::U32
-                | ast::PrimitiveType::U64
-                | ast::PrimitiveType::U128
-                | ast::PrimitiveType::Char
+            P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128 | P::Char
         )
     )
 }
@@ -1086,28 +931,30 @@ pub fn is_void(ty: &Type) -> bool {
 
 /// The smallest integer type that holds every discriminant of an enum.
 pub fn choose_enum_backing_type(min_value: i128, max_value: i128) -> ast::PrimitiveType {
+    use ast::PrimitiveType as P;
+    let fits = |min: i128, max: i128| min_value >= min && max_value <= max;
     if min_value < 0 {
-        if min_value >= i8::MIN as i128 && max_value <= i8::MAX as i128 {
-            ast::PrimitiveType::I8
-        } else if min_value >= i16::MIN as i128 && max_value <= i16::MAX as i128 {
-            ast::PrimitiveType::I16
-        } else if min_value >= i32::MIN as i128 && max_value <= i32::MAX as i128 {
-            ast::PrimitiveType::I32
-        } else if min_value >= i64::MIN as i128 && max_value <= i64::MAX as i128 {
-            ast::PrimitiveType::I64
+        if fits(i8::MIN.into(), i8::MAX.into()) {
+            P::I8
+        } else if fits(i16::MIN.into(), i16::MAX.into()) {
+            P::I16
+        } else if fits(i32::MIN.into(), i32::MAX.into()) {
+            P::I32
+        } else if fits(i64::MIN.into(), i64::MAX.into()) {
+            P::I64
         } else {
-            ast::PrimitiveType::I128
+            P::I128
         }
-    } else if max_value <= u8::MAX as i128 {
-        ast::PrimitiveType::U8
-    } else if max_value <= u16::MAX as i128 {
-        ast::PrimitiveType::U16
-    } else if max_value <= u32::MAX as i128 {
-        ast::PrimitiveType::U32
-    } else if max_value <= u64::MAX as i128 {
-        ast::PrimitiveType::U64
+    } else if max_value <= u8::MAX.into() {
+        P::U8
+    } else if max_value <= u16::MAX.into() {
+        P::U16
+    } else if max_value <= u32::MAX.into() {
+        P::U32
+    } else if max_value <= u64::MAX.into() {
+        P::U64
     } else {
-        ast::PrimitiveType::U128
+        P::U128
     }
 }
 
@@ -1131,32 +978,6 @@ fn primitive_layout(primitive: &ast::PrimitiveType, pointer_size: usize) -> Type
     }
 }
 
-fn tuple_layout(ctx: &TypeContext, items: &[Type]) -> TypeLayout {
-    let mut offset = 0usize;
-    let mut max_align = 1usize;
-
-    for item in items {
-        let layout = ctx.layout_of(item);
-        let Some(align) = layout.align else {
-            return TypeLayout {
-                size: None,
-                align: None,
-            };
-        };
-        let Some(size) = layout.size else {
-            return TypeLayout {
-                size: None,
-                align: Some(align),
-            };
-        };
-        max_align = max_align.max(align);
-        offset = align_to(offset, align);
-        offset = offset.saturating_add(size);
-    }
-
-    let total = align_to(offset, max_align);
-    TypeLayout::known(total, max_align)
-}
 
 #[cfg(test)]
 mod reference_layout_tests {

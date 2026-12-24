@@ -13,6 +13,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, source_file};
 use crate::module_artifact::{ExportKind, ModuleAbi, ModuleArtifact, function_signature};
 use crate::parser::ast::{self, BinaryOperator, ExpressionKind, StatementKind, UnaryOperator};
+use crate::parser::visit::{Visit, walk_block, walk_expression, walk_local, walk_statement};
 use crate::semantic::LAMBDA_TYPE_PREFIX;
 use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable};
 use crate::types::{Type, parse_canonical_function_signature};
@@ -214,79 +215,55 @@ fn derived<'a>(
     }
 }
 
-impl<'a> Program<'a> {
-    fn block(&self, block: &'a ast::Block, scope: Span, scan: &mut Scan<'a>) {
+/// The walk over one body, within the innermost written block `scope`.
+struct Finder<'p, 'a> {
+    program: &'p Program<'a>,
+    scan: Scan<'a>,
+    scope: Span,
+}
+
+impl<'a> Visit<'a> for Finder<'_, 'a> {
+    fn block(&mut self, block: &'a ast::Block) {
+        let outer = self.scope;
         // Blocks that lowering invented have no `{` to point at.
-        let scope = if self.text.as_bytes().get(block.span.start) == Some(&b'{') {
-            Span {
+        if self.program.text.as_bytes().get(block.span.start) == Some(&b'{') {
+            self.scope = Span {
                 end: block.span.start + 1,
                 end_line: block.span.start_line,
                 end_col: block.span.start_col + 1,
                 ..block.span
-            }
-        } else {
-            scope
-        };
-        for statement in &block.statements {
-            self.statement(statement, scope, scan);
+            };
         }
+        walk_block(self, block);
+        self.scope = outer;
     }
 
-    fn statement(&self, statement: &'a ast::Statement, scope: Span, scan: &mut Scan<'a>) {
-        match &statement.kind {
-            StatementKind::Block(block) => self.block(block, scope, scan),
-            StatementKind::Let(binding) => self.binding(binding, scope, scan),
-            StatementKind::Return(Some(value)) => {
-                scan.returns.push(value);
-                self.expression(value, scope, scan);
-            }
-            StatementKind::Defer(inner) => self.statement(inner, scope, scan),
-            _ => statement.for_each_expression(&mut |value| self.expression(value, scope, scan)),
+    fn statement(&mut self, statement: &'a ast::Statement) {
+        if let StatementKind::Return(Some(value)) = &statement.kind {
+            self.scan.returns.push(value);
         }
+        walk_statement(self, statement);
     }
 
-    fn binding(&self, binding: &'a ast::LetStatement, scope: Span, scan: &mut Scan<'a>) {
+    fn local(&mut self, binding: &'a ast::LetStatement) {
         let name = match &binding.pattern.kind {
             ast::PatternKind::Identifier(name) | ast::PatternKind::Move(name) => Some(&name.name),
             _ => None,
         };
-        scan.locals.extend(name.map(String::as_str));
+        self.scan.locals.extend(name.map(String::as_str));
         if let Some(value) = &binding.initializer {
-            scan.assignments.extend(name.map(|name| (name.as_str(), value)));
-            self.expression(value, scope, scan);
+            self.scan.assignments.extend(name.map(|name| (name.as_str(), value)));
         }
+        walk_local(self, binding);
     }
 
-    fn expression(&self, expression: &'a ast::Expression, scope: Span, scan: &mut Scan<'a>) {
+    fn expression(&mut self, expression: &'a ast::Expression) {
+        let scope = self.scope;
+        let scan = &mut self.scan;
         let mut site = |message: String, uses: &'a ast::Expression| {
             scan.sites.push(Site { span: expression.span, scope, message, uses });
         };
         match expression.kind.as_ref() {
-            ExpressionKind::Block(block) | ExpressionKind::Lambda { body: block, .. } => {
-                return self.block(block, scope, scan);
-            }
-            ExpressionKind::If { condition, then_branch, else_branch } => {
-                self.expression(condition, scope, scan);
-                self.block(then_branch, scope, scan);
-                if let Some(else_branch) = else_branch {
-                    self.block(else_branch, scope, scan);
-                }
-                return;
-            }
-            ExpressionKind::While { condition, body } => {
-                self.expression(condition, scope, scan);
-                return self.block(body, scope, scan);
-            }
-            ExpressionKind::ForIn { iterable, body, .. } => {
-                self.expression(iterable, scope, scan);
-                return self.block(body, scope, scan);
-            }
-            ExpressionKind::For { init, condition, increment, body } => {
-                self.binding(init, scope, scan);
-                self.expression(condition, scope, scan);
-                self.expression(increment, scope, scan);
-                return self.block(body, scope, scan);
-            }
             ExpressionKind::Unary { operator: UnaryOperator::Dereference, operand } => {
                 if let Some(ty) = pointer_type(operand).filter(|_| !is_live_place(operand)) {
                     site(msg::unsafe_deref(&ty), operand);
@@ -341,22 +318,24 @@ impl<'a> Program<'a> {
                     site(message, operand);
                 }
             }
-            ExpressionKind::Asm { .. } => site(msg::unsafe_asm().to_string(), expression),
+            ExpressionKind::Asm { .. } => site(msg::UNSAFE_ASM.to_string(), expression),
             ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
                 builtin @ ("memcpy" | "memmove" | "memset") => {
                     site(msg::unsafe_memory_builtin(builtin), expression);
                 }
-                "drop_in_place" => site(msg::unsafe_drop_in_place().to_string(), expression),
+                "drop_in_place" => site(msg::UNSAFE_DROP_IN_PLACE.to_string(), expression),
                 _ => {}
             },
             ExpressionKind::Call { function, arguments } => {
-                self.call(expression, function, arguments, scope, scan);
+                self.program.call(expression, function, arguments, scope, &mut self.scan);
             }
             _ => {}
         }
-        expression.for_each_child(&mut |child| self.expression(child, scope, scan));
+        walk_expression(self, expression);
     }
+}
 
+impl<'a> Program<'a> {
     fn call(
         &self,
         call: &'a ast::Expression,
@@ -482,10 +461,12 @@ pub fn analyze(
         .map(|body| {
             let mut scan = Scan::default();
             scan.locals.extend(body.parameters.iter().map(|p| p.name.name.as_str()));
-            if let Some(block) = body.block {
-                program.block(block, block.span, &mut scan);
-            }
-            scan
+            let Some(block) = body.block else {
+                return scan;
+            };
+            let mut finder = Finder { program: &program, scan, scope: block.span };
+            finder.block(block);
+            finder.scan
         })
         .collect();
 

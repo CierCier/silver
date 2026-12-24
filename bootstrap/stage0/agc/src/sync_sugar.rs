@@ -315,14 +315,14 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
                 }))
             }
             _ => Err(SugarError {
-                message: msg::lock_expected_as().to_string(),
+                message: msg::LOCK_EXPECTED_AS.to_string(),
                 span: tokens[cursor].span,
             }),
         };
     }
     if !single {
         return Err(SugarError {
-            message: msg::lock_needs_name().to_string(),
+            message: msg::LOCK_NEEDS_NAME.to_string(),
             span: tokens[place_start].span,
         });
     }
@@ -433,7 +433,7 @@ fn desugar_locks(
         let pointer_at = head.alias.unwrap_or(head.open);
         let pointer_span = synthesized(tokens[pointer_at].span, Role::Pointer);
         let close = matching_brace(tokens, head.open).ok_or_else(|| SugarError {
-            message: msg::lock_never_closed().to_string(),
+            message: msg::LOCK_NEVER_CLOSED.to_string(),
             span: tokens[head.open].span,
         })?;
         let body = &tokens[head.open + 1..close];
