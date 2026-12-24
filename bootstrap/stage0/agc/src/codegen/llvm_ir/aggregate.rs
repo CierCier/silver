@@ -23,9 +23,9 @@ use inkwell::values::{AggregateValue, AsValueRef, BasicValue, BasicValueEnum, Po
 use llvm_sys::LLVMAtomicOrdering;
 use llvm_sys::LLVMOpcode;
 use llvm_sys::core::{
-    LLVMGetAggregateElement, LLVMGetAlignment, LLVMGetIndices, LLVMGetInstructionOpcode,
-    LLVMGetInstructionParent, LLVMGetNextInstruction, LLVMGetNumIndices, LLVMGetOperand,
-    LLVMGetAllocatedType, LLVMGetCalledValue, LLVMGetOrdering, LLVMGetValueName2, LLVMGetVolatile,
+    LLVMGetAggregateElement, LLVMGetAlignment, LLVMGetAllocatedType, LLVMGetCalledValue,
+    LLVMGetIndices, LLVMGetInstructionOpcode, LLVMGetInstructionParent, LLVMGetNextInstruction,
+    LLVMGetNumIndices, LLVMGetOperand, LLVMGetOrdering, LLVMGetValueName2, LLVMGetVolatile,
     LLVMIsAAllocaInst, LLVMIsAConstant, LLVMIsAFunction, LLVMIsAInsertValueInst, LLVMIsALoadInst,
     LLVMIsNull, LLVMIsPoison, LLVMIsUndef, LLVMTypeOf,
 };
@@ -64,7 +64,9 @@ pub(crate) fn scalar_fields(ty: BasicTypeEnum<'_>, max_fields: usize) -> Option<
         && fields.iter().all(|field| {
             matches!(
                 field,
-                BasicTypeEnum::IntType(_) | BasicTypeEnum::FloatType(_) | BasicTypeEnum::PointerType(_)
+                BasicTypeEnum::IntType(_)
+                    | BasicTypeEnum::FloatType(_)
+                    | BasicTypeEnum::PointerType(_)
             )
         });
     scalar.then_some(struct_ty)
@@ -132,7 +134,8 @@ unsafe fn leaves_place_unchanged(write: LLVMValueRef, size: u64, target_data: &T
             LLVMOpcode::LLVMStore => {
                 let target = LLVMGetOperand(write, 1);
                 !LLVMIsAAllocaInst(target).is_null()
-                    && LLVMABISizeOfType(target_data.as_mut_ptr(), LLVMGetAllocatedType(target)) < size
+                    && LLVMABISizeOfType(target_data.as_mut_ptr(), LLVMGetAllocatedType(target))
+                        < size
             }
             _ => false,
         }
@@ -161,7 +164,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             {
                 return None;
             }
-            let place = (PointerValue::new(LLVMGetOperand(value, 0)), LLVMGetAlignment(value));
+            let place = (
+                PointerValue::new(LLVMGetOperand(value, 0)),
+                LLVMGetAlignment(value),
+            );
             if self.stable_places.contains(&place.0) {
                 return Some(place);
             }
@@ -194,13 +200,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let field_ty = struct_ty
                     .get_field_type_at_index(index)
                     .ok_or(BuilderError::ExtractOutOfRange)?;
-                Ok((field_ty, self.builder.build_struct_gep(struct_ty, ptr, index, name)?))
+                Ok((
+                    field_ty,
+                    self.builder.build_struct_gep(struct_ty, ptr, index, name)?,
+                ))
             }
             BasicTypeEnum::ArrayType(array_ty) => {
                 let i32_ty = self.context.i32_type();
-                let indices = [i32_ty.const_zero(), i32_ty.const_int(u64::from(index), false)];
+                let indices = [
+                    i32_ty.const_zero(),
+                    i32_ty.const_int(u64::from(index), false),
+                ];
                 // SAFETY: callers pass an index below the array length.
-                let element = unsafe { self.builder.build_in_bounds_gep(array_ty, ptr, &indices, name)? };
+                let element = unsafe {
+                    self.builder
+                        .build_in_bounds_gep(array_ty, ptr, &indices, name)?
+                };
                 Ok((array_ty.get_element_type(), element))
             }
             _ => Err(BuilderError::ExtractOutOfRange),
@@ -291,7 +306,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(struct_ty) = scalar_struct(ty) {
             for index in 0..struct_ty.count_fields() {
                 let field = self.extract_field(value.into_struct_value(), index, "field")?;
-                let field_ptr = self.builder.build_struct_gep(struct_ty, ptr, index, "field.ptr")?;
+                let field_ptr =
+                    self.builder
+                        .build_struct_gep(struct_ty, ptr, index, "field.ptr")?;
                 self.store_value(field_ptr, field)?;
             }
             return Ok(());
@@ -301,11 +318,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let target_data = self.target_data();
         let align = target_data.get_abi_alignment(&ty);
-        let size = self.context.i64_type().const_int(target_data.get_abi_size(&ty), false);
+        let size = self
+            .context
+            .i64_type()
+            .const_int(target_data.get_abi_size(&ty), false);
         // SAFETY: `raw` is a live value of the module being built.
         if unsafe { !LLVMIsAConstant(raw).is_null() } {
             if unsafe { LLVMIsNull(raw) != 0 } {
-                return self.builder.build_memset(ptr, align, self.context.i8_type().const_zero(), size).map(|_| ());
+                return self
+                    .builder
+                    .build_memset(ptr, align, self.context.i8_type().const_zero(), size)
+                    .map(|_| ());
             }
             let global = self.module.add_global(ty, None, "aggregate.constant");
             global.set_initializer(&value);
@@ -313,13 +336,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             global.set_linkage(Linkage::Private);
             global.set_unnamed_addr(true);
             global.set_alignment(align);
-            return self.builder.build_memcpy(ptr, align, global.as_pointer_value(), align, size).map(|_| ());
+            return self
+                .builder
+                .build_memcpy(ptr, align, global.as_pointer_value(), align, size)
+                .map(|_| ());
         }
         if let Some((source, source_align)) = self.unchanged_place(raw) {
             // Places of one type are equal or disjoint, so `memcpy` is
             // exact; a self-assignment copies nothing.
             if source != ptr {
-                self.builder.build_memcpy(ptr, align, source, source_align.max(1), size)?;
+                self.builder
+                    .build_memcpy(ptr, align, source, source_align.max(1), size)?;
             }
             return Ok(());
         }
@@ -328,7 +355,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             BasicTypeEnum::ArrayType(array_ty) => array_ty.len(),
             _ => 0,
         };
-        let fields: Option<Vec<LLVMValueRef>> = (0..count).map(|index| folded_field(raw, index)).collect();
+        let fields: Option<Vec<LLVMValueRef>> =
+            (0..count).map(|index| folded_field(raw, index)).collect();
         match fields {
             // SAFETY: `raw` is a live value of the module being built.
             Some(fields) if unsafe { !LLVMIsAInsertValueInst(raw).is_null() } => {
@@ -370,8 +398,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Operand::Memory { ptr, .. } => {
                 let target_data = self.target_data();
                 let align = target_data.get_abi_alignment(&ty);
-                let size = self.context.i64_type().const_int(target_data.get_abi_size(&ty), false);
-                self.builder.build_memcpy(dest, align, ptr, align, size).map(|_| ())
+                let size = self
+                    .context
+                    .i64_type()
+                    .const_int(target_data.get_abi_size(&ty), false);
+                self.builder
+                    .build_memcpy(dest, align, ptr, align, size)
+                    .map(|_| ())
             }
         }
     }

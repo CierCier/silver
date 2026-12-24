@@ -330,19 +330,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 }
 
+pub(crate) mod aggregate;
 pub(crate) mod call;
 pub(crate) mod entry;
 pub(crate) mod expr;
-pub(crate) mod aggregate;
-pub(crate) mod partition;
+pub(crate) mod function_abi;
 pub(crate) mod generate;
 pub(crate) mod json;
+pub(crate) mod matching;
 pub(crate) mod nvptx;
 pub(crate) mod operators;
-pub(crate) mod scope;
 pub(crate) mod owner_state;
+pub(crate) mod partition;
 pub(crate) mod reference;
-pub(crate) mod function_abi;
+pub(crate) mod scope;
 pub(crate) mod stmt;
 pub(crate) mod symbols;
 pub(crate) mod tasks;

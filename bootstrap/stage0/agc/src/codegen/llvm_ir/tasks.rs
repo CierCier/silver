@@ -53,11 +53,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // thread runtime to reach. Fail fast with a target-specific message
         // instead of the generic missing-`__silver_launch` error.
         if crate::codegen::abi::target_is_wasm(Some(
-            self.module
-                .get_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or(""),
+            self.module.get_triple().as_str().to_str().unwrap_or(""),
         )) {
             return Err(CodegenError::with_span(
                 "`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded",
@@ -188,10 +184,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let align_val = self.context.i64_type().const_int(16, false);
         let raw_pack = self
             .builder
-            .build_call(alloc_fn, &[size_val.into(), align_val.into()], "pack.alloc")
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: pack allocation failed: {e}"), expr.span)
-            })?
+            .build_call(alloc_fn, &[size_val.into(), align_val.into()], "pack.alloc")?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| {
@@ -203,10 +196,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 raw_pack.into_pointer_value(),
                 self.context.ptr_type(AddressSpace::default()),
                 "pack.ptr",
-            )
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: pack bitcast failed: {e}"), expr.span)
-            })?
+            )?
             .into_pointer_value();
 
         // Marshal the arguments into the pack, moving them into the task
@@ -217,15 +207,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let value = self.emit_expression_value(argument)?;
             let casted =
                 self.cast_value_to_ast_type(value, &signature.params[index], &argument.span)?;
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "pack.arg")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("launch: pack arg GEP failed: {e}"), expr.span)
-                })?;
-            self.store_value(slot, casted).map_err(|e| {
-                CodegenError::with_span(format!("launch: store arg failed: {e}"), expr.span)
-            })?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "pack.arg",
+            )?;
+            self.store_value(slot, casted)?;
             if !matches!(
                 signature.params[index].kind.as_ref(),
                 ast::TypeKind::Reference(_)
@@ -264,68 +252,55 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 pack_ptr,
                 self.context.ptr_type(AddressSpace::default()),
                 "pack.u8",
-            )
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: pack u8 bitcast failed: {e}"), expr.span)
-            })?
+            )?
             .into_pointer_value();
         let rec = self
             .builder
-            .build_call(launch_fn, &[trampoline, pack_u8.into()], "task.rec")
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: {launch_symbol} failed: {e}"), expr.span)
-            })?
+            .build_call(launch_fn, &[trampoline, pack_u8.into()], "task.rec")?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| {
                 CodegenError::with_span(format!("launch: {launch_symbol} returned void"), expr.span)
             })?;
         let rec = rec.into_int_value();
-        let is_null = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                rec,
-                self.context.i64_type().const_zero(),
-                "task.spawn.failed",
-            )
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: null check failed: {e}"), expr.span)
-            })?;
+        let is_null = self.builder.build_int_compare(
+            IntPredicate::EQ,
+            rec,
+            self.context.i64_type().const_zero(),
+            "task.spawn.failed",
+        )?;
         let parent = self.current_fn.ok_or_else(|| {
             CodegenError::with_span("launch: no enclosing function for cleanup", expr.span)
         })?;
-        let failed_bb = self.context.append_basic_block(parent, "task.spawn.cleanup");
+        let failed_bb = self
+            .context
+            .append_basic_block(parent, "task.spawn.cleanup");
         let ready_bb = self.context.append_basic_block(parent, "task.spawn.ready");
         self.builder
-            .build_conditional_branch(is_null, failed_bb, ready_bb)
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: cleanup branch failed: {e}"), expr.span)
-            })?;
+            .build_conditional_branch(is_null, failed_bb, ready_bb)?;
 
         self.builder.position_at_end(failed_bb);
         for (index, param_ty) in signature.params.iter().enumerate() {
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "task.failed.arg")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("launch: cleanup arg GEP failed: {e}"), expr.span)
-                })?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "task.failed.arg",
+            )?;
             self.emit_drop_glue_at_pointer(param_ty, slot)?;
         }
-        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
-            CodegenError::with_span("launch failure cleanup requires `mem_free_raw_impl`", expr.span)
-        })?;
-        self.builder
-            .build_call(free_fn, &[pack_u8.into()], "task.failed.pack.free")
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: cleanup pack free failed: {e}"), expr.span)
+        let free_fn = self
+            .module
+            .get_function("mem_free_raw_impl")
+            .ok_or_else(|| {
+                CodegenError::with_span(
+                    "launch failure cleanup requires `mem_free_raw_impl`",
+                    expr.span,
+                )
             })?;
         self.builder
-            .build_unconditional_branch(ready_bb)
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: cleanup merge failed: {e}"), expr.span)
-            })?;
+            .build_call(free_fn, &[pack_u8.into()], "task.failed.pack.free")?;
+        self.builder.build_unconditional_branch(ready_bb)?;
         self.builder.position_at_end(ready_bb);
         Ok(rec.into())
     }
@@ -357,19 +332,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // slot, so the drop glue must never see this handle again.
         self.consume_waited_handle(inner)?;
         let zero = self.context.i64_type().const_zero();
-        let is_null = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")
-            .map_err(|e| {
-                CodegenError::with_span(format!("wait: null check failed: {e}"), expr.span)
-            })?;
+        let is_null =
+            self.builder
+                .build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")?;
 
         let null_bb = self.context.append_basic_block(parent, "wait.null");
         let join_bb = self.context.append_basic_block(parent, "wait.join");
         let after_bb = self.context.append_basic_block(parent, "wait.after");
         self.builder
-            .build_conditional_branch(is_null, null_bb, join_bb)
-            .map_err(|e| CodegenError::with_span(format!("wait: branch failed: {e}"), expr.span))?;
+            .build_conditional_branch(is_null, null_bb, join_bb)?;
 
         // Null task (spawn failure): there is no result to return, so abort.
         let result_ty_owned = result_ty.clone();
@@ -383,12 +354,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expr.span,
                 )
             })?;
-        self.builder
-            .build_call(not_started, &[], "")
-            .map_err(|e| CodegenError::with_span(format!("wait: abort call failed: {e}"), expr.span))?;
-        self.builder
-            .build_unreachable()
-            .map_err(|e| CodegenError::with_span(format!("wait: unreachable failed: {e}"), expr.span))?;
+        self.builder.build_call(not_started, &[], "")?;
+        self.builder.build_unreachable()?;
 
         // Live task: __silver_wait_done(task) -> u8* pack, read the result,
         // then free the pack.
@@ -410,10 +377,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.position_at_end(join_bb);
         let pack_u8 = self
             .builder
-            .build_call(wait_done, &[handle_int.into()], "task.pack")
-            .map_err(|e| {
-                CodegenError::with_span(format!("wait: __silver_wait_done failed: {e}"), expr.span)
-            })?
+            .build_call(wait_done, &[handle_int.into()], "task.pack")?
             .try_as_basic_value()
             .basic()
             .ok_or_else(|| {
@@ -432,36 +396,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     pack_u8,
                     self.context.ptr_type(AddressSpace::default()),
                     "task.result.pack",
-                )
-                .map_err(|e| {
-                    CodegenError::with_span(format!("wait: pack bitcast failed: {e}"), expr.span)
-                })?
+                )?
                 .into_pointer_value();
             let slot = self
                 .builder
-                .build_struct_gep(result_struct, pack_ptr, 0, "task.result")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("wait: result GEP failed: {e}"), expr.span)
-                })?;
+                .build_struct_gep(result_struct, pack_ptr, 0, "task.result")?;
             let loaded_ty = self.lower_basic_type(&result_ty_owned)?;
-            let loaded = self
-                .load_value(loaded_ty, slot, "wait.result")
-                .map_err(|e| {
-                    CodegenError::with_span(format!("wait: result load failed: {e}"), expr.span)
-                })?;
+            let loaded = self.load_value(loaded_ty, slot, "wait.result")?;
             Some(loaded)
         };
         self.builder
-            .build_call(free_fn, &[pack_u8.into()], "pack.free")
-            .map_err(|e| {
-                CodegenError::with_span(format!("wait: pack free failed: {e}"), expr.span)
-            })?;
-        self.builder
-            .build_unconditional_branch(after_bb)
-            .map_err(|e| CodegenError::with_span(format!("wait: branch failed: {e}"), expr.span))?;
+            .build_call(free_fn, &[pack_u8.into()], "pack.free")?;
+        self.builder.build_unconditional_branch(after_bb)?;
 
         self.builder.position_at_end(after_bb);
-        Ok(join_value.unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()))
+        Ok(
+            join_value
+                .unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()),
+        )
     }
 
     /// Emit the per-launch-site trampoline `void __silver_launch_tramp_N(i64 p)`.
@@ -498,45 +450,46 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let pack_arg = tramp.get_nth_param(0).ok_or_else(|| {
             CodegenError::with_span("launch: trampoline missing pack parameter", *span)
         })?;
-        let pack_ptr = self
-            .builder
-            .build_int_to_ptr(
-                pack_arg.into_int_value(),
-                self.context.ptr_type(AddressSpace::default()),
-                "pack.ptr",
-            )
-            .map_err(|e| {
-                CodegenError::with_span(format!("launch: trampoline inttoptr failed: {e}"), *span)
-            })?;
+        let pack_ptr = self.builder.build_int_to_ptr(
+            pack_arg.into_int_value(),
+            self.context.ptr_type(AddressSpace::default()),
+            "pack.ptr",
+        )?;
 
         let mut args = Vec::with_capacity(signature.params.len());
         for (index, param_ty) in signature.params.iter().enumerate() {
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "arg.ptr")
-                .map_err(|e| {
-                    CodegenError::with_span(
-                        format!("launch: trampoline arg GEP failed: {e}"),
-                        *span,
-                    )
-                })?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "arg.ptr",
+            )?;
             let arg_ty = self.lower_basic_type(param_ty)?;
-            args.push(Operand::Memory { ptr: slot, ty: arg_ty });
+            args.push(Operand::Memory {
+                ptr: slot,
+                ty: arg_ty,
+            });
         }
 
-        let result = if let Some(linkage) = signature.linkage.as_ref().filter(|l| !Self::internal_abi(Some(l))) {
+        let result = if let Some(linkage) = signature
+            .linkage
+            .as_ref()
+            .filter(|l| !Self::internal_abi(Some(l)))
+        {
             // A foreign callee gets C-ABI arguments and, for a large struct
             // result, the hidden `sret` slot that `build_foreign_call` adds.
             let mut values = Vec::with_capacity(args.len());
             for (arg, param_ty) in args.into_iter().zip(&signature.params) {
-                let value = self.operand_value(arg, "arg").map_err(|e| {
-                    CodegenError::with_span(format!("launch: trampoline arg load failed: {e}"), *span)
-                })?;
-                values.push(BasicMetadataValueEnum::from(
-                    self.coerce_value_to_abi(value, param_ty, linkage, AbiSlot::Argument)?,
-                ));
+                let value = self.operand_value(arg, "arg")?;
+                values.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
+                    value,
+                    param_ty,
+                    linkage,
+                    AbiSlot::Argument,
+                )?));
             }
-            self.build_foreign_call(callee, Some(signature), values, "task.call")?.1
+            self.build_foreign_call(callee, Some(signature), values, "task.call")?
+                .1
         } else {
             self.build_internal_call(
                 Callee::Direct(callee),
@@ -553,20 +506,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })?;
             let slot = self
                 .builder
-                .build_struct_gep(pack_struct, pack_ptr, 0, "result.ptr")
-                .map_err(|e| {
-                    CodegenError::with_span(
-                        format!("launch: trampoline result GEP failed: {e}"),
-                        *span,
-                    )
-                })?;
-            self.store_value(slot, result).map_err(|e| {
-                CodegenError::with_span(format!("launch: store result failed: {e}"), *span)
-            })?;
+                .build_struct_gep(pack_struct, pack_ptr, 0, "result.ptr")?;
+            self.store_value(slot, result)?;
         }
-        self.builder.build_return(None).map_err(|e| {
-            CodegenError::with_span(format!("launch: trampoline return failed: {e}"), *span)
-        })?;
+        self.builder.build_return(None)?;
 
         // Restore the parent function and its builder position.
         self.current_fn = saved_fn;
@@ -602,10 +545,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let (slot, _) = self.resolve_lvalue_ptr(operand)?;
         self.builder
-            .build_store(slot, self.context.i64_type().const_zero())
-            .map_err(|e| {
-                CodegenError::with_span(format!("wait: handle reset failed: {e}"), operand.span)
-            })?;
+            .build_store(slot, self.context.i64_type().const_zero())?;
         self.clear_drop_flag_of(operand)
     }
 
@@ -637,19 +577,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     result_ty.span,
                 )
             })?;
-        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
-            CodegenError::with_span(
-                "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
-                result_ty.span,
-            )
-        })?;
+        let free_fn = self
+            .module
+            .get_function("mem_free_raw_impl")
+            .ok_or_else(|| {
+                CodegenError::with_span(
+                    "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
+                    result_ty.span,
+                )
+            })?;
         let glue_error =
             |e: inkwell::builder::BuilderError| CodegenError::new(format!("task drop glue: {e}"));
 
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let function = self.module.add_function(
             &name,
-            self.context.void_type().fn_type(&[pointer_ty.into()], false),
+            self.context
+                .void_type()
+                .fn_type(&[pointer_ty.into()], false),
             Some(Linkage::Internal),
         );
         // The glue is emitted while another function body is open: park that
@@ -659,7 +604,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let saved_nested = std::mem::replace(&mut self.debug_nested, true);
 
         let entry = self.context.append_basic_block(function, "entry");
-        let joined_bb = self.context.append_basic_block(function, "task.drop.joined");
+        let joined_bb = self
+            .context
+            .append_basic_block(function, "task.drop.joined");
         let done_bb = self.context.append_basic_block(function, "task.drop.done");
         self.builder.position_at_end(entry);
         let slot = function

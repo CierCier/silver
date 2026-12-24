@@ -17,9 +17,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         expr: &ast::Expression,
     ) -> Result<String, String> {
-        let ty = self.require_expr_type(expr).map_err(|e| {
-            format!("cannot determine placeholder argument type: {e:?}")
-        })?;
+        let ty = self
+            .require_expr_type(expr)
+            .map_err(|e| format!("cannot determine placeholder argument type: {e:?}"))?;
         Self::type_to_write_method(&ty.kind)
     }
 
@@ -109,7 +109,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         match ty.kind.as_ref() {
             ast::TypeKind::Value(_) => Err(CodegenError::with_span(
-                crate::diagnostics::messages::const_generics::TYPE, ty.span,
+                crate::diagnostics::messages::const_generics::TYPE,
+                ty.span,
             )),
             ast::TypeKind::Primitive(primitive) => {
                 let basic = match primitive {
@@ -233,9 +234,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let struct_ty = self.ensure_named_struct_type(named)?;
                 Ok(struct_ty.as_basic_type_enum())
             }
-            ast::TypeKind::Reference(_reference) => {
-                Ok(self.reference_type().as_basic_type_enum())
-            }
+            ast::TypeKind::Reference(_reference) => Ok(self.reference_type().as_basic_type_enum()),
             ast::TypeKind::Pointer(_pointer) => {
                 // Note: we do NOT recursively lower the inner type here.
                 // LLVM pointers work with opaque pointee types, and skipping
@@ -284,7 +283,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let inner_ty = self.lower_basic_type(inner)?;
                 Ok(self
                     .context
-                    .struct_type(&[self.context.i8_type().as_basic_type_enum(), inner_ty], false)
+                    .struct_type(
+                        &[self.context.i8_type().as_basic_type_enum(), inner_ty],
+                        false,
+                    )
                     .as_basic_type_enum())
             }
             ast::TypeKind::Tuple(items) => {
@@ -298,7 +300,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .as_basic_type_enum())
             }
             ast::TypeKind::Function(function) => {
-                if Self::function_has_reference_abi(&function.parameters, Some(&function.return_type)) {
+                if Self::function_has_reference_abi(
+                    &function.parameters,
+                    Some(&function.return_type),
+                ) {
                     return Ok(self.callable_type().as_basic_type_enum());
                 }
                 if !Self::is_void_primitive(&function.return_type) {
@@ -327,7 +332,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         slot: AbiSlot,
     ) -> CodegenResult<Option<(StructType<'ctx>, StructPass<'ctx>)>> {
         if Self::is_void_primitive(ty)
-            || matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Function(_))
+            || matches!(
+                ty.kind.as_ref(),
+                ast::TypeKind::Reference(_) | ast::TypeKind::Function(_)
+            )
         {
             return Ok(None);
         }
@@ -360,19 +368,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         return_type: Option<&ast::Type>,
     ) -> CodegenResult<Vec<(u32, Attribute)>> {
         let target_data = self.target_data();
-        let type_attribute = |context: &'ctx inkwell::context::Context, name: &str, ty: StructType<'ctx>| {
-            context.create_type_attribute(Attribute::get_named_enum_kind_id(name), ty.as_any_type_enum())
-        };
+        let type_attribute =
+            |context: &'ctx inkwell::context::Context, name: &str, ty: StructType<'ctx>| {
+                context.create_type_attribute(
+                    Attribute::get_named_enum_kind_id(name),
+                    ty.as_any_type_enum(),
+                )
+            };
         let enum_attribute = |context: &'ctx inkwell::context::Context, name: &str, value: u64| {
             context.create_enum_attribute(Attribute::get_named_enum_kind_id(name), value)
         };
         let mut attributes = Vec::new();
         let mut offset = 0;
         if let Some(ret) = return_type
-            && let Some((struct_ty, StructPass::Indirect)) = self.c_struct_pass(ret, AbiSlot::Result)?
+            && let Some((struct_ty, StructPass::Indirect)) =
+                self.c_struct_pass(ret, AbiSlot::Result)?
         {
             attributes.push((0, type_attribute(self.context, "sret", struct_ty)));
-            attributes.push((0, enum_attribute(self.context, "align", target_data.get_abi_alignment(&struct_ty).into())));
+            attributes.push((
+                0,
+                enum_attribute(
+                    self.context,
+                    "align",
+                    target_data.get_abi_alignment(&struct_ty).into(),
+                ),
+            ));
             offset = 1;
         }
         for (index, param) in params.iter().enumerate() {
@@ -383,7 +403,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     let align = target_data.get_abi_alignment(&struct_ty).into();
                     attributes.push((index, enum_attribute(self.context, "align", align)));
                 }
-                Some((_, StructPass::Direct { stack_align: Some(align), .. })) => {
+                Some((
+                    _,
+                    StructPass::Direct {
+                        stack_align: Some(align),
+                        ..
+                    },
+                )) => {
                     attributes.push((index, enum_attribute(self.context, "alignstack", align)));
                 }
                 _ => {}
@@ -394,8 +420,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a struct of type `ty` crosses a C call at `slot` as a pointer
     /// to a copy (`byval` or indirect) rather than as a register value.
-    fn c_struct_passes_by_reference(&mut self, ty: &ast::Type, slot: AbiSlot) -> CodegenResult<bool> {
-        Ok(matches!(self.c_struct_pass(ty, slot)?, Some((_, StructPass::ByVal | StructPass::Indirect))))
+    fn c_struct_passes_by_reference(
+        &mut self,
+        ty: &ast::Type,
+        slot: AbiSlot,
+    ) -> CodegenResult<bool> {
+        Ok(matches!(
+            self.c_struct_pass(ty, slot)?,
+            Some((_, StructPass::ByVal | StructPass::Indirect))
+        ))
     }
 
     /// Reinterprets the bytes of `value` as `to` through a stack slot large
@@ -410,16 +443,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let function = self.insertion_function()?;
         let from = value.get_type();
         let target_data = self.target_data();
-        let slot_ty = if target_data.get_abi_size(&to) > target_data.get_abi_size(&from) { to } else { from };
+        let slot_ty = if target_data.get_abi_size(&to) > target_data.get_abi_size(&from) {
+            to
+        } else {
+            from
+        };
         let slot = self.create_entry_alloca(function, "abi.slot", slot_ty)?;
-        let align = target_data.get_abi_alignment(&from).max(target_data.get_abi_alignment(&to));
+        let align = target_data
+            .get_abi_alignment(&from)
+            .max(target_data.get_abi_alignment(&to));
         slot.as_instruction()
             .expect("alloca instruction")
             .set_alignment(align)
             .map_err(|e| CodegenError::new(messages::c_abi_conversion_failed(e)))?;
-        let error = |e: inkwell::builder::BuilderError| CodegenError::new(messages::c_abi_conversion_failed(e));
+        let error = |e: inkwell::builder::BuilderError| {
+            CodegenError::new(messages::c_abi_conversion_failed(e))
+        };
         self.builder.build_store(slot, value).map_err(error)?;
-        self.builder.build_load(to, slot, "abi.value").map_err(error)
+        self.builder
+            .build_load(to, slot, "abi.value")
+            .map_err(error)
     }
 
     /// The LLVM type that carries a value of `ty` across a call of `linkage`
@@ -441,9 +484,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         if matches!(linkage, ast::ExternLinkage::C)
-            && matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_) | ast::TypeKind::Function(_))
+            && matches!(
+                ty.kind.as_ref(),
+                ast::TypeKind::Reference(_) | ast::TypeKind::Function(_)
+            )
         {
-            return Ok(self.context.ptr_type(AddressSpace::default()).as_basic_type_enum());
+            return Ok(self
+                .context
+                .ptr_type(AddressSpace::default())
+                .as_basic_type_enum());
         }
         let lowered = self.lower_basic_type(ty)?;
         if !matches!(linkage, ast::ExternLinkage::C) {
@@ -480,12 +529,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         if matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
             self.require_initialized_c_reference(value, ty.span)?;
-            return self.reference_data(value, ty.span).map(|v| v.as_basic_value_enum());
+            return self
+                .reference_data(value, ty.span)
+                .map(|v| v.as_basic_value_enum());
         }
         if let ast::TypeKind::Function(function) = ty.kind.as_ref()
             && Self::function_has_reference_abi(&function.parameters, Some(&function.return_type))
         {
-            return self.callable_entry(value, true).map(|v| v.as_basic_value_enum());
+            return self
+                .callable_entry(value, true)
+                .map(|v| v.as_basic_value_enum());
         }
 
         let abi_ty = self.lower_abi_type(ty, linkage, slot)?;
@@ -502,13 +555,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             } else {
                 self.builder
                     .build_int_z_extend_or_bit_cast(value, abi_ty, "abi.enum.zext")
-            }
-            .map_err(|e| CodegenError::new(format!("failed to promote C enum argument: {e}")))?;
+            }?;
             return Ok(promoted.as_basic_value_enum());
         }
 
         if self.c_struct_passes_by_reference(ty, slot)? {
-            let copy = self.create_entry_alloca(self.insertion_function()?, "abi.copy", value.get_type())?;
+            let copy =
+                self.create_entry_alloca(self.insertion_function()?, "abi.copy", value.get_type())?;
             self.builder
                 .build_store(copy, value)
                 .map_err(|e| CodegenError::new(messages::c_abi_conversion_failed(e)))?;
@@ -533,7 +586,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)) {
             let BasicValueEnum::PointerValue(data) = value else {
                 return Err(CodegenError::with_span(
-                    crate::diagnostics::messages::reference_carrier_expected(), ty.span,
+                    crate::diagnostics::messages::reference_carrier_expected(),
+                    ty.span,
                 ));
             };
             return self.build_reference(data, self.initialized_reference_state());
@@ -542,7 +596,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let ast::TypeKind::Function(function) = ty.kind.as_ref()
             && Self::function_has_reference_abi(&function.parameters, Some(&function.return_type))
         {
-            return self.build_callable(self.context.ptr_type(AddressSpace::default()).const_null(), value.into_pointer_value());
+            return self.build_callable(
+                self.context.ptr_type(AddressSpace::default()).const_null(),
+                value.into_pointer_value(),
+            );
         }
         if native_ty == value.get_type() {
             return Ok(value);
@@ -554,8 +611,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             let narrowed = self
                 .builder
-                .build_int_truncate(value, native_ty, "abi.enum.trunc")
-                .map_err(|e| CodegenError::new(format!("failed to narrow C enum return: {e}")))?;
+                .build_int_truncate(value, native_ty, "abi.enum.trunc")?;
             return Ok(narrowed.as_basic_value_enum());
         }
 
@@ -615,18 +671,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .add_function("llvm.memcpy.p0.p0.i64", fn_type, None)
             });
 
-        self.builder
-            .build_call(
-                memcpy_fn,
-                &[
-                    dest.into(),
-                    src.into(),
-                    self.context.i64_type().const_int(size, false).into(),
-                    self.context.bool_type().const_int(0, false).into(), // isVolatile = false
-                ],
-                "memcpy",
-            )
-            .map_err(|e| CodegenError::new(format!("failed to emit memcpy: {e}")))?;
+        self.builder.build_call(
+            memcpy_fn,
+            &[
+                dest.into(),
+                src.into(),
+                self.context.i64_type().const_int(size, false).into(),
+                self.context.bool_type().const_int(0, false).into(), // isVolatile = false
+            ],
+            "memcpy",
+        )?;
 
         Ok(())
     }
@@ -659,21 +713,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .add_function("llvm.memset.p0.i64", fn_type, None)
             });
 
-        self.builder
-            .build_call(
-                memset_fn,
-                &[
-                    dest.into(),
-                    self.context.i8_type().const_zero().into(),
-                    self.context.i64_type().const_int(size, false).into(),
-                    self.context
-                        .bool_type()
-                        .const_int(u64::from(is_volatile), false)
-                        .into(),
-                ],
-                "memset",
-            )
-            .map_err(|e| CodegenError::new(format!("failed to emit memset: {e}")))?;
+        self.builder.build_call(
+            memset_fn,
+            &[
+                dest.into(),
+                self.context.i8_type().const_zero().into(),
+                self.context.i64_type().const_int(size, false).into(),
+                self.context
+                    .bool_type()
+                    .const_int(u64::from(is_volatile), false)
+                    .into(),
+            ],
+            "memset",
+        )?;
 
         Ok(())
     }
@@ -725,12 +777,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             llvm_params.push(self.context.ptr_type(AddressSpace::default()).into());
         }
         for param in params {
-            llvm_params.push(self.lower_abi_type(param, &linkage, AbiSlot::Argument)?.into());
+            llvm_params.push(
+                self.lower_abi_type(param, &linkage, AbiSlot::Argument)?
+                    .into(),
+            );
         }
         match return_type {
-            Some(ret) if !sret && !Self::is_void_primitive(ret) => {
-                Ok(self.lower_abi_type(ret, &linkage, AbiSlot::Result)?.fn_type(&llvm_params, is_variadic))
-            }
+            Some(ret) if !sret && !Self::is_void_primitive(ret) => Ok(self
+                .lower_abi_type(ret, &linkage, AbiSlot::Result)?
+                .fn_type(&llvm_params, is_variadic)),
             _ => Ok(self.context.void_type().fn_type(&llvm_params, is_variadic)),
         }
     }

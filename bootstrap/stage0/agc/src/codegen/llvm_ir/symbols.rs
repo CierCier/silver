@@ -96,6 +96,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// What the declared type parameters of `base` stand for in `named`; empty
+    /// for a type that is not an instance of a generic one.
+    pub(crate) fn type_arguments(
+        &self,
+        base: &str,
+        named: &ast::NamedType,
+    ) -> HashMap<String, ast::Type> {
+        match (self.struct_generics.get(base), &named.generics) {
+            (Some(params), Some(args)) if params.len() == args.len() => {
+                params.iter().cloned().zip(args.iter().cloned()).collect()
+            }
+            _ => HashMap::default(),
+        }
+    }
+
     pub(crate) fn ensure_named_struct_type(
         &mut self,
         named: &ast::NamedType,
@@ -428,14 +443,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// it must be the overload the call itself emits.
     fn overloaded_call_return_type(&mut self, expr: &ast::Expression) -> Option<Option<ast::Type>> {
         match expr.kind.as_ref() {
-            ast::ExpressionKind::Call { function, arguments } => {
+            ast::ExpressionKind::Call {
+                function,
+                arguments,
+            } => {
                 let ast::ExpressionKind::Identifier(ident) = function.kind.as_ref() else {
                     return None;
                 };
-                if self.source_function_symbols.get(&ident.name).is_none_or(|set| set.len() < 2) {
+                if self
+                    .source_function_symbols
+                    .get(&ident.name)
+                    .is_none_or(|set| set.len() < 2)
+                {
                     return None;
                 }
-                let symbol = self.resolve_free_function_symbol(&ident.name, arguments).ok()?;
+                let symbol = self
+                    .resolve_free_function_symbol(&ident.name, arguments)
+                    .ok()?;
                 self.signature_for_name(&symbol).map(|sig| sig.return_type)
             }
             _ => None,
@@ -458,7 +482,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let owners = self.receiver_owner_candidates(receiver);
         let imported_overloads: usize = owners
             .iter()
-            .filter_map(|owner| self.source_function_symbols.get(&format!("{owner}::{}", method.name)))
+            .filter_map(|owner| {
+                self.source_function_symbols
+                    .get(&format!("{owner}::{}", method.name))
+            })
             .map(Vec::len)
             .sum();
         if self.overloaded_method_names.contains(&method.name) || imported_overloads > 1 {
@@ -498,7 +525,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
         }
-        self.signature_for_name(&method.name).and_then(|sig| sig.return_type)
+        self.signature_for_name(&method.name)
+            .and_then(|sig| sig.return_type)
     }
 
     /// Pure (side-effect-free) type of an argument expression, used to match
@@ -581,9 +609,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 None
             }
-            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
-                self.method_call_return_type(receiver, method, arguments)
-            }
+            ast::ExpressionKind::MethodCall {
+                receiver,
+                method,
+                arguments,
+            } => self.method_call_return_type(receiver, method, arguments),
             ast::ExpressionKind::FieldAccess { object, field } => {
                 let mut obj_ty = self.resolve_argument_type(object)?;
                 loop {
@@ -602,7 +632,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 for candidate in Self::owner_name_candidates_from_type(&obj_ty) {
                     if let Some(fields) = self.struct_fields.get(&candidate) {
-                        if let Some((_, field_ty)) = fields.iter().find(|(name, _)| *name == field.name) {
+                        if let Some((_, field_ty)) =
+                            fields.iter().find(|(name, _)| *name == field.name)
+                        {
                             return Some(field_ty.clone());
                         }
                     }
@@ -634,7 +666,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::TypeKind::Array(array) => Some((*array.element_type).clone()),
                     ast::TypeKind::Tuple(elements) => match index.kind.as_ref() {
                         ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
-                            usize::try_from(*value).ok().and_then(|i| elements.get(i).cloned())
+                            usize::try_from(*value)
+                                .ok()
+                                .and_then(|i| elements.get(i).cloned())
                         }
                         _ => None,
                     },
@@ -687,12 +721,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
             ast::ExpressionKind::Binary { left, operator, .. } => {
-                if matches!(operator,
-                    ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
-                    | ast::BinaryOperator::Less | ast::BinaryOperator::Greater
-                    | ast::BinaryOperator::LessEqual | ast::BinaryOperator::GreaterEqual
-                    | ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr)
-                {
+                if matches!(
+                    operator,
+                    ast::BinaryOperator::Equal
+                        | ast::BinaryOperator::NotEqual
+                        | ast::BinaryOperator::Less
+                        | ast::BinaryOperator::Greater
+                        | ast::BinaryOperator::LessEqual
+                        | ast::BinaryOperator::GreaterEqual
+                        | ast::BinaryOperator::LogicalAnd
+                        | ast::BinaryOperator::LogicalOr
+                ) {
                     Some(ast::Type {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
@@ -779,15 +818,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 else {
                     return;
                 };
-                let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-                    self.struct_generics.get(&enum_name)
-                    && let Some(args) = &named.generics
-                    && params.len() == args.len()
-                {
-                    params.iter().cloned().zip(args.iter().cloned()).collect()
-                } else {
-                    HashMap::default()
-                };
+                let substitutions = self.type_arguments(&enum_name, &named);
                 let payload_types: Vec<ast::Type> = payload_types
                     .iter()
                     .map(|ty| {
@@ -832,7 +863,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
         match ty.kind.as_ref() {
-            ast::TypeKind::Array(_) => Some(crate::mangling::array_owner(&Type::from_ast(ty).canonical_key())),
+            ast::TypeKind::Array(_) => Some(crate::mangling::array_owner(
+                &Type::from_ast(ty).canonical_key(),
+            )),
             ast::TypeKind::Named(named) => Some(Self::monomorph_owner_name_from_named(named)),
             ast::TypeKind::Reference(reference) => Self::owner_name_from_type(&reference.inner),
             ast::TypeKind::Pointer(pointer) => Self::owner_name_from_type(&pointer.inner),
@@ -1013,7 +1046,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     Self::substitute_expression_types(&mut arm.body, mapping);
                 }
             }
-            ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => Self::substitute_block_types(block, mapping),
+            ast::ExpressionKind::Block(block) | ast::ExpressionKind::Lambda { body: block, .. } => {
+                Self::substitute_block_types(block, mapping)
+            }
             ast::ExpressionKind::Tuple(items) | ast::ExpressionKind::Array(items) => {
                 for item in items {
                     Self::substitute_expression_types(item, mapping);
@@ -1711,7 +1746,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// of the enum `enum_name`: its monomorphized instance when it has one. A
     /// generic base layout lowers type parameters to placeholders, so its
     /// payload offset can differ from the instance's.
-    pub(crate) fn concrete_enum_name(&mut self, enum_name: &str, scrutinee: &ast::Expression) -> String {
+    pub(crate) fn concrete_enum_name(
+        &mut self,
+        enum_name: &str,
+        scrutinee: &ast::Expression,
+    ) -> String {
         if let Some(ty) = self.resolve_receiver_type(scrutinee)
             && let Some(named) = Self::extract_named_type_owned(&ty)
             && named.path.len() == 1
@@ -2107,15 +2146,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         match ty.kind.as_ref() {
             ast::TypeKind::Primitive(
                 prim @ (ast::PrimitiveType::I8
-                    | ast::PrimitiveType::I16
-                    | ast::PrimitiveType::I32
-                    | ast::PrimitiveType::I64
-                    | ast::PrimitiveType::I128
-                    | ast::PrimitiveType::U8
-                    | ast::PrimitiveType::U16
-                    | ast::PrimitiveType::U32
-                    | ast::PrimitiveType::U64
-                    | ast::PrimitiveType::U128),
+                | ast::PrimitiveType::I16
+                | ast::PrimitiveType::I32
+                | ast::PrimitiveType::I64
+                | ast::PrimitiveType::I128
+                | ast::PrimitiveType::U8
+                | ast::PrimitiveType::U16
+                | ast::PrimitiveType::U32
+                | ast::PrimitiveType::U64
+                | ast::PrimitiveType::U128),
             ) => Some(ast::Type {
                 kind: Box::new(ast::TypeKind::Primitive(prim.clone())),
                 span: ty.span,
@@ -2275,10 +2314,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     },
                     _ => None,
                 };
-                let result = linked.or_else(|| self.resolve_receiver_type(call)).unwrap_or(ast::Type {
-                    kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Void)),
-                    span: expr.span,
-                });
+                let result = linked
+                    .or_else(|| self.resolve_receiver_type(call))
+                    .unwrap_or(ast::Type {
+                        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Void)),
+                        span: expr.span,
+                    });
                 Some(ast::Type {
                     kind: Box::new(ast::TypeKind::Named(ast::NamedType {
                         path: vec![ast::Identifier {
@@ -2290,16 +2331,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     span: expr.span,
                 })
             }
-            ast::ExpressionKind::MethodCall { receiver, method, arguments } => {
-                self.method_call_return_type(receiver, method, arguments)
-            }
+            ast::ExpressionKind::MethodCall {
+                receiver,
+                method,
+                arguments,
+            } => self.method_call_return_type(receiver, method, arguments),
             ast::ExpressionKind::Binary { left, operator, .. } => {
-                if matches!(operator,
-                    ast::BinaryOperator::Equal | ast::BinaryOperator::NotEqual
-                    | ast::BinaryOperator::Less | ast::BinaryOperator::Greater
-                    | ast::BinaryOperator::LessEqual | ast::BinaryOperator::GreaterEqual
-                    | ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr)
-                {
+                if matches!(
+                    operator,
+                    ast::BinaryOperator::Equal
+                        | ast::BinaryOperator::NotEqual
+                        | ast::BinaryOperator::Less
+                        | ast::BinaryOperator::Greater
+                        | ast::BinaryOperator::LessEqual
+                        | ast::BinaryOperator::GreaterEqual
+                        | ast::BinaryOperator::LogicalAnd
+                        | ast::BinaryOperator::LogicalOr
+                ) {
                     Some(ast::Type {
                         kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::Bool)),
                         span: expr.span,
@@ -2534,9 +2582,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .map(|param| {
                             if param.is_variadic {
                                 ast::Type {
-                                    kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                                        element_type: Box::new(param.param_type.clone()),
-                                    }))),
+                                    kind: Box::new(ast::TypeKind::Slice(Box::new(
+                                        ast::SliceType {
+                                            element_type: Box::new(param.param_type.clone()),
+                                        },
+                                    ))),
                                     span: param.param_type.span,
                                 }
                             } else {
@@ -2565,9 +2615,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             None,
                         )?;
                         let function = self.module.add_function(&mangled_name, fn_ty, None);
-                        self.apply_function_linkage(function, &effective_visibility, &func.attributes);
+                        self.apply_function_linkage(
+                            function,
+                            &effective_visibility,
+                            &func.attributes,
+                        );
                     } else if let Some(function) = self.module.get_function(&mangled_name) {
-                        self.apply_function_linkage(function, &effective_visibility, &func.attributes);
+                        self.apply_function_linkage(
+                            function,
+                            &effective_visibility,
+                            &func.attributes,
+                        );
                     }
                 }
                 ast::ImplItemKind::Cast(cast) => {
@@ -2636,7 +2694,10 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
     let ty = ty?;
     if let ast::TypeKind::Reference(reference) = ty.kind.as_ref()
         && let ast::TypeKind::Primitive(primitive) = reference.inner.kind.as_ref()
-        && !matches!(primitive, ast::PrimitiveType::Str | ast::PrimitiveType::Void)
+        && !matches!(
+            primitive,
+            ast::PrimitiveType::Str | ast::PrimitiveType::Void
+        )
     {
         return Some((*reference.inner).clone());
     }
@@ -2665,7 +2726,16 @@ fn numeric_binary_result(
         matches!(
             ty.kind.as_ref(),
             ast::TypeKind::Primitive(
-                P::I8 | P::I16 | P::I32 | P::I64 | P::I128 | P::U8 | P::U16 | P::U32 | P::U64 | P::U128
+                P::I8
+                    | P::I16
+                    | P::I32
+                    | P::I64
+                    | P::I128
+                    | P::U8
+                    | P::U16
+                    | P::U32
+                    | P::U64
+                    | P::U128
             )
         )
     };

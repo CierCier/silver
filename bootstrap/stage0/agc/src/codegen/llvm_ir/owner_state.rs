@@ -587,8 +587,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let value = if self.lvalue_is_volatile(expression) {
             self.emit_volatile_load(value_type, place.ptr, "indexed.owner.value")?
         } else {
-            self.load_value(value_type, place.ptr, "indexed.owner.value")
-                .map_err(|e| CodegenError::with_span(e.to_string(), expression.span))?
+            self.load_value(value_type, place.ptr, "indexed.owner.value")?
         };
         let Some(state) = place.state else {
             return Ok(Some(value));
@@ -601,7 +600,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "indexed.owner.state",
             self.context.ptr_type(AddressSpace::default()).into(),
         )?;
-        self.builder.build_store(slot, state).map_err(builder_error)?;
+        self.builder
+            .build_store(slot, state)
+            .map_err(builder_error)?;
         self.indexed_owner_states
             .insert((expression.span.into(), function), (slot, place.ty));
         Ok(Some(value))
@@ -625,7 +626,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let state = self
             .builder
-            .build_load(self.context.ptr_type(AddressSpace::default()), slot, "indexed.owner.state")
+            .build_load(
+                self.context.ptr_type(AddressSpace::default()),
+                slot,
+                "indexed.owner.state",
+            )
             .map_err(builder_error)?
             .into_pointer_value();
         self.move_borrowed_place(slot, &ty, state, expression.span)?;
