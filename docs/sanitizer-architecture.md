@@ -57,7 +57,7 @@ File: `resolve_sanitizers` in
   `cc` and the host `libasan`. A triple is Linux only when its OS component
   (the third component, or the second in `arch-linux-abi` form) is exactly
   `linux`; a vendor such as `x86_64-linuxish-none` does not match
-  (`target_os_is_linux`). `agc build
+  (`is_linux` in `driver/target.rs`). `agc build
   --emit` resolves and validates the same configuration before it emits.
 - The driver strips user `--cfg` assignments to the reserved `sanitize.address`
   and `sanitize.leak` keys before it pushes the resolved ones, so `@cfg(sanitize.*)`

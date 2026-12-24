@@ -7,6 +7,11 @@ struct Point {
     i32 y;
 }
 
+// The index names `T`, so each instance reads its own element.
+i64 element_at_size<T>(i64* p) {
+    return p[@size(T) - 1];
+}
+
 i32 main() {
     STDOUT.write_str("=== Memory Tests ===\n\n");
     
@@ -37,6 +42,10 @@ i32 main() {
     assert_true(array_correct, "array allocation allows indexed access");
     
     free(int_array);
+
+    i64[8] sized = { 0, 1, 2, 3, 4, 5, 6, 7 };
+    assert_eq_i64(element_at_size<i32>(&sized[0]), 3, "an index can use the size of a type parameter");
+    assert_eq_i64(element_at_size<i64>(&sized[0]), 7, "each instance uses its own size");
     
     // Test: Struct allocation
     STDOUT.write_str("\n--- Struct Allocation ---\n");
