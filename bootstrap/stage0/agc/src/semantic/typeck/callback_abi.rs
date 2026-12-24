@@ -160,7 +160,7 @@ impl TypeChecker {
                         let ty = Self::expand_imported_type_aliases(ty, &self.callback_abi.aliases);
                         if self.c_boundary_has_unsupported_callback(&ty) {
                             self.errors.push(TypeError {
-                                message: msg::c_callback_unsupported().to_string(),
+                                message: msg::C_CALLBACK_UNSUPPORTED.to_string(),
                                 span: Span::default(),
                             });
                         }
@@ -192,7 +192,7 @@ impl TypeChecker {
                         .any(|ty| self.c_boundary_has_unsupported_callback(ty))
                 {
                     self.errors.push(TypeError {
-                        message: msg::c_callback_unsupported().to_string(),
+                        message: msg::C_CALLBACK_UNSUPPORTED.to_string(),
                         span: Span::default(),
                     });
                 }
@@ -235,7 +235,7 @@ impl TypeChecker {
                 .iter()
                 .any(|ty| self.c_boundary_has_unsupported_callback(ty))
         {
-            self.error(msg::c_callback_unsupported(), function.name.span);
+            self.error(msg::C_CALLBACK_UNSUPPORTED, function.name.span);
         }
     }
 
@@ -246,13 +246,13 @@ impl TypeChecker {
         let ty = self.type_from_ast(&variable.var_type);
         let ty = Self::expand_imported_type_aliases(ty, &self.callback_abi.aliases);
         if self.c_boundary_has_unsupported_callback(&ty) {
-            self.error(msg::c_callback_unsupported(), variable.name.span);
+            self.error(msg::C_CALLBACK_UNSUPPORTED, variable.name.span);
         }
     }
 
     pub(super) fn check_c_function_value(&mut self, name: &str, span: Span) {
         if self.callback_abi.unsafe_values.contains(name) {
-            self.error(msg::c_function_value_unsupported(), span);
+            self.error(msg::C_FUNCTION_VALUE_UNSUPPORTED, span);
         }
     }
 }

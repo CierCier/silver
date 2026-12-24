@@ -231,7 +231,7 @@ impl TypeChecker {
                 [ident] => msg::type_not_callable(&ident.name).into(),
                 _ => "cannot call a namespaced type path; calls must use a single function name".into(),
             },
-            _ => msg::type_expression_not_callable().into(),
+            _ => msg::TYPE_EXPRESSION_NOT_CALLABLE.into(),
         };
         self.reject_call(arguments, problem, expr.span)
     }

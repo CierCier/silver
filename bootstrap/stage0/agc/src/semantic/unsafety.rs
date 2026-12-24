@@ -318,12 +318,12 @@ impl<'a> Visit<'a> for Finder<'_, 'a> {
                     site(message, operand);
                 }
             }
-            ExpressionKind::Asm { .. } => site(msg::unsafe_asm().to_string(), expression),
+            ExpressionKind::Asm { .. } => site(msg::UNSAFE_ASM.to_string(), expression),
             ExpressionKind::MacroCall { name, .. } => match name.name.as_str() {
                 builtin @ ("memcpy" | "memmove" | "memset") => {
                     site(msg::unsafe_memory_builtin(builtin), expression);
                 }
-                "drop_in_place" => site(msg::unsafe_drop_in_place().to_string(), expression),
+                "drop_in_place" => site(msg::UNSAFE_DROP_IN_PLACE.to_string(), expression),
                 _ => {}
             },
             ExpressionKind::Call { function, arguments } => {

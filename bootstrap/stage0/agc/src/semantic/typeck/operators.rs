@@ -89,7 +89,7 @@ impl TypeChecker {
     pub(super) fn check_postfix(&mut self, operator: &ast::UnaryOperator, operand: &ast::Expression, span: Span) -> Type {
         let ty = self.check_expr(operand, None);
         if !matches!(operator, ast::UnaryOperator::Increment | ast::UnaryOperator::Decrement) {
-            self.error(msg::invalid_postfix_operator(), span);
+            self.error(msg::INVALID_POSTFIX_OPERATOR, span);
             return Type::Unknown;
         }
         if !self.is_incdec_type(&ty) {
@@ -511,7 +511,7 @@ impl TypeChecker {
             ast::ExpressionKind::FieldAccess { .. }
             | ast::ExpressionKind::Index { .. }
             | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. } => {}
-            _ => self.error(msg::move_operand_place(), place.span),
+            _ => self.error(msg::MOVE_OPERAND_PLACE, place.span),
         }
         ty
     }

@@ -477,7 +477,7 @@ impl TypeChecker {
                 )
                 .is_some()
             {
-                self.error(msg::cannot_write_through_shared(), span);
+                self.error(msg::CANNOT_WRITE_THROUGH_SHARED, span);
                 return Type::Unknown;
             }
         }

@@ -188,7 +188,7 @@ impl TypeChecker {
                 _ => None,
             };
             if named != Some(enum_name) {
-                self.error(msg::enum_members_type_scoped(), object.span);
+                self.error(msg::ENUM_MEMBERS_TYPE_SCOPED, object.span);
                 return Type::Unknown;
             }
         }

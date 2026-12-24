@@ -50,7 +50,7 @@ impl TypeChecker {
                 && matches!(arm.pattern.kind, ast::PatternKind::Wildcard | ast::PatternKind::Identifier(_))
         });
         if string_pattern.is_some() && !catches_all {
-            self.error(msg::non_exhaustive_string_match(), expr.span);
+            self.error(msg::NON_EXHAUSTIVE_STRING_MATCH, expr.span);
         }
 
         let scrutinee = match &scrutinee_ty {

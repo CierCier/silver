@@ -216,7 +216,7 @@ impl<'ast> Visit<'ast> for Linter<'_> {
             if terminated && self.config.unreachable_code && !warned_unreachable {
                 if self.is_user_file(stmt.span.file) {
                     self.warnings.push(LintWarning {
-                        message: msg::unreachable_statement().to_string(),
+                        message: msg::UNREACHABLE_STATEMENT.to_string(),
                         span: stmt.span,
                     });
                 }

@@ -1217,19 +1217,19 @@ impl TypeChecker {
                     }
                     ("link_name", [Arg::Literal(Text(_))]) => return None,
                     ("link_name", [_]) => "#[link_name] requires a string literal".to_string(),
-                    ("link_name", _) => msg::link_name_expects_one().to_string(),
+                    ("link_name", _) => msg::LINK_NAME_EXPECTS_ONE.to_string(),
                     ("inline", []) => return None,
                     ("inline", [Arg::Identifier(id)]) if id.name == "always" => return None,
-                    ("inline", _) => msg::inline_only_always().to_string(),
+                    ("inline", _) => msg::INLINE_ONLY_ALWAYS.to_string(),
                     ("target_feature", [Arg::Literal(Text(name))]) => {
                         if crate::attributes::llvm_target_feature(name).is_some() {
                             return None;
                         }
                         msg::unknown_target_feature(name)
                     }
-                    ("target_feature", [_]) => msg::target_feature_string_literal().to_string(),
-                    ("target_feature", _) => msg::target_feature_exactly_one().to_string(),
-                    ("test", [_, ..]) => msg::test_takes_no_arguments().to_string(),
+                    ("target_feature", [_]) => msg::TARGET_FEATURE_STRING_LITERAL.to_string(),
+                    ("target_feature", _) => msg::TARGET_FEATURE_EXACTLY_ONE.to_string(),
+                    ("test", [_, ..]) => msg::TEST_TAKES_NO_ARGUMENTS.to_string(),
                     _ => return None,
                 };
                 Some(TypeError { message, span: attr.span })
@@ -1525,7 +1525,7 @@ impl TypeChecker {
             self.bind_let_pattern(let_stmt, declared);
         } else {
             let Some(init) = &let_stmt.initializer else {
-                self.error(msg::inferred_let_needs_initializer(), span);
+                self.error(msg::INFERRED_LET_NEEDS_INITIALIZER, span);
                 return;
             };
             let inferred = self.check_expr(init, None);
@@ -1533,7 +1533,7 @@ impl TypeChecker {
                 self.consume_capture(init);
             }
             if Self::is_void_like(&inferred) {
-                self.error(msg::void_func_cannot_return_value(), init.span);
+                self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, init.span);
                 return;
             }
             self.inferred_lets.insert(
@@ -1576,7 +1576,7 @@ impl TypeChecker {
             }
             ast::StatementKind::Return(value) => {
                 if self.defer_depth > 0 {
-                    self.error(msg::return_not_allowed_in_defer(), stmt.span);
+                    self.error(msg::RETURN_NOT_ALLOWED_IN_DEFER, stmt.span);
                 }
                 if !self.lambdas.frames.is_empty() {
                     let expected = self.current_return.clone();
@@ -1597,7 +1597,7 @@ impl TypeChecker {
                     Some(expr) => {
                         let found = self.check_expr(expr, Some(&expected));
                         if Self::is_void_like(&expected) {
-                            self.error(msg::void_func_cannot_return_value(), expr.span);
+                            self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, expr.span);
                         } else if !self.is_assignable(&expected, &found)
                             && !self.is_implicitly_castable(&found, &expected)
                         {
@@ -2402,7 +2402,7 @@ impl TypeChecker {
                 if Self::integer_layout(primitive).is_some()
                     || matches!(primitive, ast::PrimitiveType::Bool));
             if let Some(part) = Self::non_constant_part(program, init, integral) {
-                self.error(msg::global_initializer_not_constant(), part.span);
+                self.error(msg::GLOBAL_INITIALIZER_NOT_CONSTANT, part.span);
             }
             let init_type = self.check_expr(init, Some(&declared));
             if !self.is_assignable(&declared, &init_type)
@@ -3874,12 +3874,12 @@ impl TypeChecker {
     }
 
     pub(crate) fn size_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        let messages = [msg::size_exactly_one(), msg::size_expression()];
+        let messages = [msg::SIZE_EXACTLY_ONE, msg::SIZE_EXPRESSION];
         self.layout_typeck(expr, args, messages, ("size", "size of"), |layout| layout.size)
     }
 
     pub(crate) fn align_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        let messages = [msg::align_exactly_one(), msg::align_expression()];
+        let messages = [msg::ALIGN_EXACTLY_ONE, msg::ALIGN_EXPRESSION];
         self.layout_typeck(expr, args, messages, ("alignment", "alignment of"), |layout| layout.align)
     }
 
@@ -3922,11 +3922,11 @@ impl TypeChecker {
 
     pub(crate) fn hash_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
         if args.len() != 1 {
-            self.error(msg::hash_exactly_one(), expr.span);
+            self.error(msg::HASH_EXACTLY_ONE, expr.span);
             return Type::Unknown;
         }
         let Some(ast::MacroArg::Expression(inner_expr)) = args.first() else {
-            self.error(msg::hash_expression(), expr.span);
+            self.error(msg::HASH_EXPRESSION, expr.span);
             return Type::Unknown;
         };
         // Type-check the inner expression (emits errors if invalid, returns type)
@@ -3936,15 +3936,15 @@ impl TypeChecker {
     }
 
     pub(crate) fn memcpy_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        self.memory_typeck(expr, args, msg::memcpy_expects_three())
+        self.memory_typeck(expr, args, msg::MEMCPY_EXPECTS_THREE)
     }
 
     pub(crate) fn memset_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        self.memory_typeck(expr, args, msg::memset_expects_three())
+        self.memory_typeck(expr, args, msg::MEMSET_EXPECTS_THREE)
     }
 
     pub(crate) fn memmove_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        self.memory_typeck(expr, args, msg::memmove_expects_three())
+        self.memory_typeck(expr, args, msg::MEMMOVE_EXPECTS_THREE)
     }
 
     /// `@memcpy`, `@memset` and `@memmove` return the destination pointer (u8*).
@@ -3991,14 +3991,14 @@ impl TypeChecker {
 
     pub(crate) fn json_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
         if !(1..=2).contains(&args.len()) {
-            self.error(msg::json_arg_count(), expr.span);
+            self.error(msg::JSON_ARG_COUNT, expr.span);
             return Type::Unknown;
         }
 
         let value_expr = match &args[0] {
             ast::MacroArg::Expression(value) => value,
             _ => {
-                self.error(msg::json_expression(), expr.span);
+                self.error(msg::JSON_EXPRESSION, expr.span);
                 return Type::Unknown;
             }
         };
@@ -4016,10 +4016,10 @@ impl TypeChecker {
                 ast::MacroArg::Expression(prefix) => {
                     let prefix_ty = self.check_expr(prefix, None);
                     if prefix_ty != Type::Primitive(ast::PrimitiveType::Str) {
-                        self.error(msg::json_prefix_type(), prefix.span);
+                        self.error(msg::JSON_PREFIX_TYPE, prefix.span);
                     }
                 }
-                _ => self.error(msg::json_prefix_string(), expr.span),
+                _ => self.error(msg::JSON_PREFIX_STRING, expr.span),
             }
         }
 
@@ -4032,13 +4032,13 @@ impl TypeChecker {
         args: &[ast::MacroArg],
     ) -> Type {
         if args.len() != 2 {
-            self.error(msg::from_json_arg_count(), expr.span);
+            self.error(msg::FROM_JSON_ARG_COUNT, expr.span);
             return Type::Unknown;
         }
         let target = match &args[0] {
             ast::MacroArg::Expression(target) => target,
             _ => {
-                self.error(msg::from_json_target(), expr.span);
+                self.error(msg::FROM_JSON_TARGET, expr.span);
                 return Type::Unknown;
             }
         };
@@ -4059,18 +4059,18 @@ impl TypeChecker {
             _ => Type::Unknown,
         };
         if target_ty == Type::Unknown {
-            self.error(msg::from_json_named_target(), target.span);
+            self.error(msg::FROM_JSON_NAMED_TARGET, target.span);
             return Type::Unknown;
         }
         let input = match &args[1] {
             ast::MacroArg::Expression(input) => input,
             _ => {
-                self.error(msg::from_json_input(), expr.span);
+                self.error(msg::FROM_JSON_INPUT, expr.span);
                 return Type::Unknown;
             }
         };
         if self.check_expr(input, None) != Type::Primitive(ast::PrimitiveType::Str) {
-            self.error(msg::from_json_input_type(), input.span);
+            self.error(msg::FROM_JSON_INPUT_TYPE, input.span);
         }
         if !self.has_trait_impl("FromJson", &target_ty, &[], 0) {
             self.error(
@@ -5452,7 +5452,7 @@ impl TypeChecker {
         };
         let named = |item: &ast::InitializerItem| matches!(item, ast::InitializerItem::Field { .. });
         if struct_fields.is_some() && items.iter().any(named) && !items.iter().all(named) {
-            self.error(msg::mixed_struct_initializer(), span);
+            self.error(msg::MIXED_STRUCT_INITIALIZER, span);
         }
         let elements = match expected {
             Some(Type::Array { size, .. }) => Some(*size as i128),

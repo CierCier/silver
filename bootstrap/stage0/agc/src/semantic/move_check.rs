@@ -52,7 +52,7 @@ pub struct VarState {
 impl VarState {
     /// Marks a local declared without a value: empty until it is written.
     fn mark_unassigned(&mut self, span: Span) {
-        self.mark_moved(span, msg::note_declared_without_value());
+        self.mark_moved(span, msg::NOTE_DECLARED_WITHOUT_VALUE);
         self.unassigned = true;
     }
 
@@ -1144,7 +1144,7 @@ impl MoveChecker {
             self.record_transfer(value);
         }
         if let Some(var) = state.get_mut(&root) {
-            var.empty(&place_from_root_and_path(&root, &path), value.span, msg::note_value_moved_here());
+            var.empty(&place_from_root_and_path(&root, &path), value.span, msg::NOTE_VALUE_MOVED_HERE);
         }
     }
 
@@ -2308,7 +2308,7 @@ impl MoveChecker {
             ast::ExpressionKind::Identifier(ident) => {
                 self.check_expr(expr, state, scopes, var_types);
                 if let Some(var) = state.get_mut(&ident.name) {
-                    var.mark_moved(expr.span, msg::note_value_moved_by_return());
+                    var.mark_moved(expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
                 }
             }
             _ => {
@@ -2328,7 +2328,7 @@ impl MoveChecker {
                         var.mark_place_moved(
                             &place_from_root_and_path(&root_name, &path),
                             expr.span,
-                            msg::note_value_moved_by_return(),
+                            msg::NOTE_VALUE_MOVED_BY_RETURN,
                         );
                     }
                 } else {
@@ -2484,7 +2484,7 @@ impl MoveChecker {
                         Some(var) => var.mark_place_moved(
                             &place,
                             inner.span,
-                            msg::note_value_explicitly_moved(),
+                            msg::NOTE_VALUE_EXPLICITLY_MOVED,
                         ),
                         None => self.check_expr(inner, state, scopes, var_types),
                     }
@@ -2512,7 +2512,7 @@ impl MoveChecker {
                         }
                     }
                     if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_moved(inner.span, msg::note_value_explicitly_moved());
+                        var.mark_moved(inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
                     }
                 } else {
                     if self.reject_partial_move_from_drop_ancestor(
@@ -2523,7 +2523,7 @@ impl MoveChecker {
                     let place = place_from_root_and_path(&root_name, &path);
                     self.require(&place, inner.span, state, var_types);
                     if let Some(var) = state.get_mut(&root_name) {
-                        var.mark_place_moved(&place, inner.span, msg::note_value_explicitly_moved());
+                        var.mark_place_moved(&place, inner.span, msg::NOTE_VALUE_EXPLICITLY_MOVED);
                     }
                 }
             }
@@ -2537,7 +2537,7 @@ impl MoveChecker {
                 if is_consuming {
                     self.move_value_argument(
                         receiver,
-                        msg::note_value_consumed_by_method(),
+                        msg::NOTE_VALUE_CONSUMED_BY_METHOD,
                         state,
                         scopes,
                         var_types,
@@ -2553,7 +2553,7 @@ impl MoveChecker {
                     if self.method_has_value_argument(receiver, &method.name, i, var_types) {
                         self.move_value_argument(
                             arg,
-                            msg::note_value_moved_into_param(),
+                            msg::NOTE_VALUE_MOVED_INTO_PARAM,
                             state,
                             scopes,
                             var_types,
@@ -2587,7 +2587,7 @@ impl MoveChecker {
                     if self.is_value_call_argument(function, fn_name.as_deref(), i, var_types) {
                         self.move_value_argument(
                             arg,
-                            msg::note_value_moved_into_param(),
+                            msg::NOTE_VALUE_MOVED_INTO_PARAM,
                             state,
                             scopes,
                             var_types,
@@ -2626,7 +2626,7 @@ impl MoveChecker {
                                 let place = place_from_root_and_path(&root_name, &path);
                                 self.require(&place, arg.span, state, var_types);
                                 if let Some(var) = state.get_mut(&root_name) {
-                                    let reason = msg::note_value_moved_into_launch();
+                                    let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
                                     var.empty(&place, arg.span, reason);
                                 }
                             } else {
@@ -2647,7 +2647,7 @@ impl MoveChecker {
                     ast::ExpressionKind::Identifier(ident) => {
                         self.require(&Place::new(&ident.name), ident.span, state, var_types);
                         if let Some(var) = state.get_mut(&ident.name) {
-                            var.mark_moved(inner.span, msg::note_task_handle_consumed());
+                            var.mark_moved(inner.span, msg::NOTE_TASK_HANDLE_CONSUMED);
                         }
                     }
                     _ => self.check_expr(inner, state, scopes, var_types),
@@ -2934,7 +2934,7 @@ impl MoveChecker {
                             var.mark_place_moved(
                                 &place,
                                 expression.span,
-                                msg::note_value_moved_here(),
+                                msg::NOTE_VALUE_MOVED_HERE,
                             );
                         }
                     } else if Self::pattern_has_move(&arm.pattern)
@@ -2943,7 +2943,7 @@ impl MoveChecker {
                         && let Some(var) = arm_state.get_mut(&root)
                     {
                         let place = place_from_root_and_path(&root, &path);
-                        var.empty(&place, expression.span, msg::note_value_moved_here());
+                        var.empty(&place, expression.span, msg::NOTE_VALUE_MOVED_HERE);
                     }
                     // A `move` binding owns its payload within the arm.
                     arm_scopes.push(Vec::new());

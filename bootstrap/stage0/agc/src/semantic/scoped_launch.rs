@@ -410,7 +410,7 @@ fn check_borrowed_arguments(
                 is_mutable,
             } if is_place(expression) => {
                 if needs_mut && !is_mutable {
-                    msg::launch_mutable_argument_needs_mut().to_string()
+                    msg::LAUNCH_MUTABLE_ARGUMENT_NEEDS_MUT.to_string()
                 } else {
                     continue;
                 }
@@ -418,13 +418,13 @@ fn check_borrowed_arguments(
             ast::ExpressionKind::Identifier(name) => {
                 match facts.reference_at(&name.name, argument.span.start) {
                     Some(mutable) if needs_mut && !mutable => {
-                        msg::launch_mutable_argument_needs_mut().to_string()
+                        msg::LAUNCH_MUTABLE_ARGUMENT_NEEDS_MUT.to_string()
                     }
                     Some(_) => continue,
                     None => msg::launch_borrows_without_reference(&name.name),
                 }
             }
-            _ => msg::scoped_launch_argument_not_a_place().to_string(),
+            _ => msg::SCOPED_LAUNCH_ARGUMENT_NOT_A_PLACE.to_string(),
         };
         errors.push(ScopedLaunchError {
             message,

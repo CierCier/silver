@@ -677,7 +677,7 @@ impl Frontend {
                 .map(|error| {
                     let note = error
                         .launched_at
-                        .map(|_| msg::note_task_launched_here().to_string());
+                        .map(|_| msg::NOTE_TASK_LAUNCHED_HERE.to_string());
                     Diagnostic::error(error.span, error.message).with_note(error.launched_at, note)
                 })
                 .collect(),

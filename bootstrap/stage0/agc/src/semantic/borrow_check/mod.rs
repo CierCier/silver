@@ -701,8 +701,8 @@ impl<'a> Walker<'a> {
             let mut message = access.conflict(&place_name(expr), loan, pin);
             if let Some(pin) = pin {
                 let note = match pin {
-                    Pin::Lock => msg::note_locked_here(),
-                    Pin::Task => msg::note_task_borrow_here(),
+                    Pin::Lock => msg::NOTE_LOCKED_HERE,
+                    Pin::Task => msg::NOTE_TASK_BORROW_HERE,
                 };
                 if pin == Pin::Task && !matches!(access, Access::Drop | Access::Move) {
                     message.push_str(&msg::thread_share_help(&self.path(root.slot)));
@@ -734,9 +734,9 @@ impl<'a> Walker<'a> {
     /// Reports storing a view of `slot` where it outlives it.
     fn report_escape(&mut self, span: Span, slot: SlotId) {
         let message = if slot == CALLER {
-            msg::view_of_parameter_kept().to_string()
+            msg::VIEW_OF_PARAMETER_KEPT.to_string()
         } else if self.slot(slot).temporary {
-            msg::view_of_temporary_escapes().to_string()
+            msg::VIEW_OF_TEMPORARY_ESCAPES.to_string()
         } else {
             msg::view_escapes_local(&self.slot(slot).name)
         };
@@ -783,14 +783,14 @@ impl<'a> Walker<'a> {
         };
         let in_scope = self.locals.iter().any(|(_, slot)| *slot == dead);
         let message = if self.slot(dead).temporary {
-            msg::view_outlives_temporary().to_string()
+            msg::VIEW_OUTLIVES_TEMPORARY.to_string()
         } else if !in_scope && !self.index.holds_slice(ty) {
-            msg::reference_escapes_scope().to_string()
+            msg::REFERENCE_ESCAPES_SCOPE.to_string()
         } else {
             msg::view_outlives_owner(&self.slot(dead).name)
         };
         let loan = self.loans[loan as usize];
-        self.report_loan(span, message, loan, msg::note_borrowed_here().to_string());
+        self.report_loan(span, message, loan, msg::NOTE_BORROWED_HERE.to_string());
     }
 
     /// Reports destroying `slot` when its destructor may read a view whose
@@ -815,7 +815,7 @@ impl<'a> Walker<'a> {
     fn check_writable(&mut self, state: &mut State, expr: &'a ast::Expression, span: Span) {
         let place = self.place(state, expr);
         if place.readonly {
-            self.report(span, msg::cannot_write_through_shared().to_string());
+            self.report(span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
         } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
             self.report(span, msg::cannot_write_const_through_view(&name));
         }
@@ -865,7 +865,7 @@ impl<'a> Walker<'a> {
         if is_place(owner) && owns_storage(&*self.ty(owner)) {
             let place = self.place(state, owner);
             if place.readonly {
-                self.report(receiver.span, msg::cannot_write_through_shared().to_string());
+                self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
             } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
                 let message = if place.indirect {
                     msg::cannot_write_const_through_view(&name)
@@ -884,7 +884,7 @@ impl<'a> Walker<'a> {
         }
         for root in roots {
             if root.slot == READONLY {
-                return self.report(receiver.span, msg::cannot_write_through_shared().to_string());
+                return self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
             }
             if let Some(name) = self.const_name(root.slot) {
                 return self.report(receiver.span, msg::cannot_write_const_through_view(&name));
@@ -2012,7 +2012,7 @@ impl<'a> Walker<'a> {
                         _ => self.index.carries(&returns) && self.first_local(&roots).is_some(),
                     };
                     if escapes {
-                        self.report(value.span, msg::returned_reference_escapes().to_string());
+                        self.report(value.span, msg::RETURNED_REFERENCE_ESCAPES.to_string());
                     }
                 }
                 self.exit_scopes(state, 0);
@@ -2165,7 +2165,7 @@ impl<'a> Walker<'a> {
         }
         let mut place = self.place(state, target);
         if place.readonly {
-            self.report(target.span, msg::cannot_write_through_shared().to_string());
+            self.report(target.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
         } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
             let direct = !place.indirect && !place.external;
             let message =

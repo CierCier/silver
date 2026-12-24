@@ -90,25 +90,12 @@ pub fn lambda_reference_pattern_needs_copy(name: &str, ty: &impl std::fmt::Displ
     )
 }
 
-pub fn capturing_lambda_not_function_pointer() -> &'static str {
-    "a capturing lambda cannot be stored in a function pointer; use an inferred binding"
-}
-
-pub fn lambda_parameter_name_expected() -> &'static str {
-    "expected lambda parameter name"
-}
-
-pub fn lambda_parameter_invalid_type() -> &'static str {
-    "invalid lambda parameter type"
-}
-
-pub fn lambda_body_unterminated() -> &'static str {
-    "unterminated lambda body"
-}
-
-pub fn lambda_in_generic_scope() -> &'static str {
-    "lambdas in generic functions or impls are not supported yet"
-}
+pub const CAPTURING_LAMBDA_NOT_FUNCTION_POINTER: &str =
+    "a capturing lambda cannot be stored in a function pointer; use an inferred binding";
+pub const LAMBDA_PARAMETER_NAME_EXPECTED: &str = "expected lambda parameter name";
+pub const LAMBDA_PARAMETER_INVALID_TYPE: &str = "invalid lambda parameter type";
+pub const LAMBDA_BODY_UNTERMINATED: &str = "unterminated lambda body";
+pub const LAMBDA_IN_GENERIC_SCOPE: &str = "lambdas in generic functions or impls are not supported yet";
 
 pub fn clear_moved_value_drop_flag(error: impl std::fmt::Display) -> String {
     format!("clear moved value drop flag: {error}")
@@ -156,9 +143,8 @@ pub fn drop_needs_named_type(owner: &str) -> String {
     format!("Drop can only be implemented for a struct or enum, not '{owner}'")
 }
 
-pub fn inherent_drop_not_trait_impl() -> &'static str {
-    "inherent method 'drop' is not a Drop trait impl; consider 'impl Drop<T> for T' instead"
-}
+pub const INHERENT_DROP_NOT_TRAIT_IMPL: &str =
+    "inherent method 'drop' is not a Drop trait impl; consider 'impl Drop<T> for T' instead";
 
 pub fn duplicate_variable(name: &str) -> String {
     format!("duplicate variable '{name}'")
@@ -179,9 +165,7 @@ pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
-pub fn mixed_struct_initializer() -> &'static str {
-    "cannot mix positional/indexed items with named struct initializer"
-}
+pub const MIXED_STRUCT_INITIALIZER: &str = "cannot mix positional/indexed items with named struct initializer";
 
 pub fn too_many_initializer_entries(ty: &impl Display) -> String {
     format!("too many initializer entries for {ty}")
@@ -195,9 +179,7 @@ pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
     format!("array initializer index {index} is out of bounds for {count} elements")
 }
 
-pub fn global_initializer_not_constant() -> &'static str {
-    "global initializer must be a compile-time constant expression"
-}
+pub const GLOBAL_INITIALIZER_NOT_CONSTANT: &str = "global initializer must be a compile-time constant expression";
 
 pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
     format!("unknown method '{method}' on type {ty}{suggestion}")
@@ -227,13 +209,8 @@ pub fn return_type_mismatch_unit(expected: &impl Display) -> String {
     format!("return type mismatch: expected {expected}, found void")
 }
 
-pub fn void_func_cannot_return_value() -> &'static str {
-    "void function cannot return a value"
-}
-
-pub fn return_not_allowed_in_defer() -> &'static str {
-    "return statement is not allowed inside a defer block"
-}
+pub const VOID_FUNC_CANNOT_RETURN_VALUE: &str = "void function cannot return a value";
+pub const RETURN_NOT_ALLOWED_IN_DEFER: &str = "return statement is not allowed inside a defer block";
 
 pub fn loop_control_in_defer(keyword: &str) -> String {
     format!("{keyword} statement is not allowed inside a defer block")
@@ -257,9 +234,7 @@ pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) 
     }
 }
 
-pub fn non_exhaustive_string_match() -> &'static str {
-    "non-exhaustive match on string patterns: add a '_' arm"
-}
+pub const NON_EXHAUSTIVE_STRING_MATCH: &str = "non-exhaustive match on string patterns: add a '_' arm";
 
 pub fn string_pattern_needs_eq(ty: &impl Display) -> String {
     format!(
@@ -321,9 +296,7 @@ pub fn payload_must_be_moved(ty: &impl Display) -> String {
     format!("payload of type '{ty}' must be moved into the enum (it owns a resource)")
 }
 
-pub fn enum_members_type_scoped() -> &'static str {
-    "enum members must be accessed through the enum type name"
-}
+pub const ENUM_MEMBERS_TYPE_SCOPED: &str = "enum members must be accessed through the enum type name";
 
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
     format!(
@@ -332,9 +305,8 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
     )
 }
 
-pub fn inferred_let_needs_initializer() -> &'static str {
-    "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'"
-}
+pub const INFERRED_LET_NEEDS_INITIALIZER: &str =
+    "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'";
 
 // =========================================================================
 // Move & Escape Checker Messages
@@ -381,29 +353,12 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
     format!("use of possibly uninitialized value '{name}'")
 }
 
-pub fn note_declared_without_value() -> &'static str {
-    "declared here without a value"
-}
-
-pub fn note_value_explicitly_moved() -> &'static str {
-    "value explicitly moved here"
-}
-
-pub fn note_value_moved_by_return() -> &'static str {
-    "value moved by return"
-}
-
-pub fn note_value_consumed_by_method() -> &'static str {
-    "value consumed by by-value method call"
-}
-
-pub fn note_value_moved_into_param() -> &'static str {
-    "value moved into by-value parameter"
-}
-
-pub fn note_value_moved_into_launch() -> &'static str {
-    "value moved into thread launch"
-}
+pub const NOTE_DECLARED_WITHOUT_VALUE: &str = "declared here without a value";
+pub const NOTE_VALUE_EXPLICITLY_MOVED: &str = "value explicitly moved here";
+pub const NOTE_VALUE_MOVED_BY_RETURN: &str = "value moved by return";
+pub const NOTE_VALUE_CONSUMED_BY_METHOD: &str = "value consumed by by-value method call";
+pub const NOTE_VALUE_MOVED_INTO_PARAM: &str = "value moved into by-value parameter";
+pub const NOTE_VALUE_MOVED_INTO_LAUNCH: &str = "value moved into thread launch";
 
 pub fn scoped_launch_must_be_bound(name: &str) -> String {
     format!(
@@ -413,21 +368,14 @@ pub fn scoped_launch_must_be_bound(name: &str) -> String {
     )
 }
 
-pub fn lock_expected_as() -> &'static str {
-    "expected `lock <place> as <name> { ... }`"
-}
-
-pub fn lock_needs_name() -> &'static str {
-    "name the locked value: `lock <place> as <name> { ... }`"
-}
+pub const LOCK_EXPECTED_AS: &str = "expected `lock <place> as <name> { ... }`";
+pub const LOCK_NEEDS_NAME: &str = "name the locked value: `lock <place> as <name> { ... }`";
 
 pub fn lock_nesting_too_deep(limit: usize) -> String {
     format!("lock blocks are nested more than {limit} deep")
 }
 
-pub fn lock_never_closed() -> &'static str {
-    "this lock block is never closed"
-}
+pub const LOCK_NEVER_CLOSED: &str = "this lock block is never closed";
 
 pub fn lock_already_held(place: &str) -> String {
     format!("`{place}` is already locked by an enclosing lock block; locking it again would deadlock")
@@ -456,13 +404,10 @@ pub fn task_collection_misused(holder: &str, name: &str) -> String {
     )
 }
 
-pub fn scoped_launch_argument_not_a_place() -> &'static str {
-    "a borrowed launch argument must be `&place`, `&mut place`, or a reference variable"
-}
-
-pub fn launch_mutable_argument_needs_mut() -> &'static str {
-    "a launch argument for a `&mut` parameter must be `&mut place` or a `&mut` reference variable"
-}
+pub const SCOPED_LAUNCH_ARGUMENT_NOT_A_PLACE: &str =
+    "a borrowed launch argument must be `&place`, `&mut place`, or a reference variable";
+pub const LAUNCH_MUTABLE_ARGUMENT_NEEDS_MUT: &str =
+    "a launch argument for a `&mut` parameter must be `&mut place` or a `&mut` reference variable";
 
 pub fn launch_borrows_without_reference(name: &str) -> String {
     format!(
@@ -500,9 +445,7 @@ pub fn task_cannot_leave_scope(name: &str) -> String {
     format!("task borrows `{name}` and cannot leave the scope it was launched in")
 }
 
-pub fn note_task_launched_here() -> &'static str {
-    "task launched here"
-}
+pub const NOTE_TASK_LAUNCHED_HERE: &str = "task launched here";
 
 pub fn cannot_drop_task_borrowed(name: &str) -> String {
     format!("cannot drop '{name}' because it is borrowed by a launched task")
@@ -519,29 +462,17 @@ pub fn cannot_drop_locked_owner(name: &str) -> String {
     format!("cannot drop '{name}' inside a lock block on it: the lock guard points into it")
 }
 
-pub fn note_locked_here() -> &'static str {
-    "locked here"
-}
-
-pub fn note_task_borrow_here() -> &'static str {
-    "borrowed by a task launched here"
-}
-
-pub fn launch_reference_needs_reference_parameter() -> &'static str {
-    "a reference crosses a thread boundary only through a `&T` or `&mut T` parameter of the launched function"
-}
-
-pub fn note_task_handle_consumed() -> &'static str {
-    "task handle consumed by wait"
-}
+pub const NOTE_LOCKED_HERE: &str = "locked here";
+pub const NOTE_TASK_BORROW_HERE: &str = "borrowed by a task launched here";
+pub const LAUNCH_REFERENCE_NEEDS_REFERENCE_PARAMETER: &str =
+    "a reference crosses a thread boundary only through a `&T` or `&mut T` parameter of the launched function";
+pub const NOTE_TASK_HANDLE_CONSUMED: &str = "task handle consumed by wait";
 
 /// Generic "value moved here" note — canonical phrase for move site.
 /// Alias for `note_value_explicitly_moved` without the "explicitly" qualifier,
 /// used by polished diagnostics that show overlapping `Place` paths via
 /// `Place::is_prefix_of` / `Place::overlaps`.
-pub fn note_value_moved_here() -> &'static str {
-    "value moved here"
-}
+pub const NOTE_VALUE_MOVED_HERE: &str = "value moved here";
 
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
     // A `[a, b]` pattern binds the tuple payload to a hidden name.
@@ -589,13 +520,9 @@ pub fn note_previous_borrow_here(kind: &str) -> String {
     format!("previous {kind} borrow occurs here")
 }
 
-pub fn returned_reference_escapes() -> &'static str {
-    "returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)"
-}
-
-pub fn reference_escapes_scope() -> &'static str {
-    "reference to a block-local value escapes its scope"
-}
+pub const RETURNED_REFERENCE_ESCAPES: &str =
+    "returned reference does not outlive the function (it borrows a local value; return a reference to a global or a reference parameter instead)";
+pub const REFERENCE_ESCAPES_SCOPE: &str = "reference to a block-local value escapes its scope";
 
 // =========================================================================
 // Linter & Warning Messages
@@ -609,9 +536,7 @@ pub fn unused_parameter(name: &str) -> String {
     format!("unused parameter '{name}' (help: prefix with _ to ignore: '_{name}')")
 }
 
-pub fn unreachable_statement() -> &'static str {
-    "unreachable statement"
-}
+pub const UNREACHABLE_STATEMENT: &str = "unreachable statement";
 
 // =========================================================================
 // Builtin Macro Messages
@@ -634,9 +559,7 @@ pub fn macro_expected_format_args(name: &str, expected: usize, got: usize) -> St
     format!("`@{name}` expected {expected} format argument(s), got {got}")
 }
 
-pub fn invalid_postfix_operator() -> &'static str {
-    "invalid postfix operator"
-}
+pub const INVALID_POSTFIX_OPERATOR: &str = "invalid postfix operator";
 pub fn implicit_guard_missing(symbol: &str, left: &impl Display, right: &impl Display) -> String {
     format!(
         "generic call requires '{left} {symbol} {right}', but no overload exists for that operator"
@@ -662,57 +585,27 @@ pub fn implicit_method_guard_missing(
 pub fn invalid_cast(from: &impl Display, to: &impl Display) -> String {
     format!("invalid cast: {from} -> {to}")
 }
-pub fn move_operand_place() -> &'static str {
-    "move operand must be a place (identifier, field, index, or dereference)"
-}
+pub const MOVE_OPERAND_PLACE: &str = "move operand must be a place (identifier, field, index, or dereference)";
 pub fn unknown_task_method(method: &str) -> String {
     format!("Task has no method '{method}'; its only method is started()")
 }
 pub fn wait_requires_task(ty: &impl Display) -> String {
     format!("'wait' requires a Task, got {ty}")
 }
-pub fn type_expression_not_callable() -> &'static str {
-    "type expression is not callable"
-}
-pub fn size_exactly_one() -> &'static str {
-    "@size expects exactly one argument"
-}
-pub fn size_expression() -> &'static str {
-    "@size requires an expression argument"
-}
-pub fn align_exactly_one() -> &'static str {
-    "@align expects exactly one argument"
-}
-pub fn align_expression() -> &'static str {
-    "@align requires an expression argument"
-}
-pub fn hash_exactly_one() -> &'static str {
-    "@hash expects exactly one argument"
-}
-pub fn hash_expression() -> &'static str {
-    "@hash requires an expression argument"
-}
-pub fn json_expression() -> &'static str {
-    "@json requires an expression value"
-}
-pub fn json_prefix_type() -> &'static str {
-    "@json prefix must have type str"
-}
-pub fn json_prefix_string() -> &'static str {
-    "@json prefix must be a string expression"
-}
-pub fn from_json_target() -> &'static str {
-    "@from_json requires a target type"
-}
-pub fn from_json_named_target() -> &'static str {
-    "@from_json requires a named target type"
-}
-pub fn from_json_input() -> &'static str {
-    "@from_json requires an input expression"
-}
-pub fn from_json_input_type() -> &'static str {
-    "@from_json input must have type str"
-}
+pub const TYPE_EXPRESSION_NOT_CALLABLE: &str = "type expression is not callable";
+pub const SIZE_EXACTLY_ONE: &str = "@size expects exactly one argument";
+pub const SIZE_EXPRESSION: &str = "@size requires an expression argument";
+pub const ALIGN_EXACTLY_ONE: &str = "@align expects exactly one argument";
+pub const ALIGN_EXPRESSION: &str = "@align requires an expression argument";
+pub const HASH_EXACTLY_ONE: &str = "@hash expects exactly one argument";
+pub const HASH_EXPRESSION: &str = "@hash requires an expression argument";
+pub const JSON_EXPRESSION: &str = "@json requires an expression value";
+pub const JSON_PREFIX_TYPE: &str = "@json prefix must have type str";
+pub const JSON_PREFIX_STRING: &str = "@json prefix must be a string expression";
+pub const FROM_JSON_TARGET: &str = "@from_json requires a target type";
+pub const FROM_JSON_NAMED_TARGET: &str = "@from_json requires a named target type";
+pub const FROM_JSON_INPUT: &str = "@from_json requires an input expression";
+pub const FROM_JSON_INPUT_TYPE: &str = "@from_json input must have type str";
 pub fn duplicate_binding(name: &str) -> String {
     format!("duplicate binding for '{name}'")
 }
@@ -722,23 +615,15 @@ pub fn cannot_assign_const(name: &str) -> String {
 pub fn cannot_assign_const_field(name: &str) -> String {
     format!("cannot assign to field of const variable '{name}'")
 }
-pub fn target_feature_exactly_one() -> &'static str {
-    "#[target_feature] expects exactly one argument"
-}
-pub fn target_feature_string_literal() -> &'static str {
-    "#[target_feature] requires a string literal"
-}
+pub const TARGET_FEATURE_EXACTLY_ONE: &str = "#[target_feature] expects exactly one argument";
+pub const TARGET_FEATURE_STRING_LITERAL: &str = "#[target_feature] requires a string literal";
 pub fn unknown_target_feature(name: &str) -> String {
     format!(
         "unknown target feature '{name}': expected one of sse41, sse42, popcnt, fma, avx, avx2, avx512f"
     )
 }
-pub fn json_arg_count() -> &'static str {
-    "@json expects a value and optional string prefix"
-}
-pub fn from_json_arg_count() -> &'static str {
-    "@from_json expects a target type and input string"
-}
+pub const JSON_ARG_COUNT: &str = "@json expects a value and optional string prefix";
+pub const FROM_JSON_ARG_COUNT: &str = "@from_json expects a target type and input string";
 pub fn enum_discriminant_overflow(name: &str) -> String {
     format!("enum variant '{name}' overflows automatic discriminant resolution")
 }
@@ -764,41 +649,19 @@ pub fn format_string_must_be_literal() -> &'static str {
 // Attributes, Config & Parser Messages
 // =========================================================================
 
-pub fn cfg_requires_at_least_one_argument() -> &'static str {
-    "#[cfg] requires at least one argument"
-}
-
-pub fn where_clause_requires_predicate() -> &'static str {
-    "where clause requires at least one predicate"
-}
-
-pub fn inline_only_always() -> &'static str {
-    "#[inline] takes no argument or `always`"
-}
-
-pub fn link_name_expects_one() -> &'static str {
-    "#[link_name] expects exactly one argument"
-}
+pub const CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT: &str = "#[cfg] requires at least one argument";
+pub const WHERE_CLAUSE_REQUIRES_PREDICATE: &str = "where clause requires at least one predicate";
+pub const INLINE_ONLY_ALWAYS: &str = "#[inline] takes no argument or `always`";
+pub const LINK_NAME_EXPECTS_ONE: &str = "#[link_name] expects exactly one argument";
 
 pub fn assignment_type_mismatch(expected: &impl Display, found: &impl Display) -> String {
     format!("assignment type mismatch: {expected} = {found}")
 }
 
-pub fn memcpy_expects_three() -> &'static str {
-    "@memcpy expects exactly 3 arguments (dst, src, len)"
-}
-
-pub fn memset_expects_three() -> &'static str {
-    "@memset expects exactly 3 arguments (dst, value, len)"
-}
-
-pub fn memmove_expects_three() -> &'static str {
-    "@memmove expects exactly 3 arguments (dst, src, len)"
-}
-
-pub fn test_takes_no_arguments() -> &'static str {
-    "#[test] attribute takes no arguments"
-}
+pub const MEMCPY_EXPECTS_THREE: &str = "@memcpy expects exactly 3 arguments (dst, src, len)";
+pub const MEMSET_EXPECTS_THREE: &str = "@memset expects exactly 3 arguments (dst, value, len)";
+pub const MEMMOVE_EXPECTS_THREE: &str = "@memmove expects exactly 3 arguments (dst, src, len)";
+pub const TEST_TAKES_NO_ARGUMENTS: &str = "#[test] attribute takes no arguments";
 
 pub fn test_fn_must_take_no_parameters(name: &str) -> String {
     format!("test function `{name}` must take no parameters")
@@ -816,29 +679,14 @@ pub fn bitwise_assignment_requires_integers(left: &impl Display, right: &impl Di
     format!("bitwise assignment requires integer types, found {left} and {right}")
 }
 
-pub fn file_expects_zero() -> &'static str {
-    "@file() takes 0 arguments"
-}
-
-pub fn line_expects_zero() -> &'static str {
-    "@line() takes 0 arguments"
-}
-
-pub fn column_expects_zero() -> &'static str {
-    "@column() takes 0 arguments"
-}
-
-pub fn dbg_expects_one() -> &'static str {
-    "@dbg expects exactly 1 argument"
-}
-
-pub fn c_callback_unsupported() -> &'static str {
-    "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates"
-}
-
-pub fn c_function_value_unsupported() -> &'static str {
-    "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers"
-}
+pub const FILE_EXPECTS_ZERO: &str = "@file() takes 0 arguments";
+pub const LINE_EXPECTS_ZERO: &str = "@line() takes 0 arguments";
+pub const COLUMN_EXPECTS_ZERO: &str = "@column() takes 0 arguments";
+pub const DBG_EXPECTS_ONE: &str = "@dbg expects exactly 1 argument";
+pub const C_CALLBACK_UNSUPPORTED: &str =
+    "unsupported C callback signature: use ABI-compatible scalars (not bool, narrow/128-bit integers, or f80), or pointers to aggregates";
+pub const C_FUNCTION_VALUE_UNSUPPORTED: &str =
+    "cannot use this C function as a value: variadic, aggregate, enum, bool, narrow/128-bit integer, and f80 signatures require ABI-aware function pointers";
 pub fn owner_init_plan_error(detail: &str) -> String {
     format!("invalid owner initialization layout: {detail}")
 }
@@ -1066,33 +914,24 @@ pub fn view_escapes_local(name: &str) -> String {
     format!("a view of '{name}' is stored where it outlives it")
 }
 
-pub fn view_of_temporary_escapes() -> &'static str {
-    "a view of a temporary is stored where it outlives it"
-}
-
-pub fn view_of_parameter_kept() -> &'static str {
-    "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call"
-}
+pub const VIEW_OF_TEMPORARY_ESCAPES: &str = "a view of a temporary is stored where it outlives it";
+pub const VIEW_OF_PARAMETER_KEPT: &str =
+    "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call";
 
 pub fn view_outlives_owner(name: &str) -> String {
     format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
 }
 
-pub fn note_borrowed_here() -> &'static str {
-    "the view was taken here"
-}
+pub const NOTE_BORROWED_HERE: &str = "the view was taken here";
 
 pub fn destructor_reads_expired_view(name: &str) -> String {
     format!("this borrow ends before the destructor of '{name}', which may read it, runs")
 }
 
-pub fn view_outlives_temporary() -> &'static str {
-    "this view of a temporary is used after the block holding the temporary ended"
-}
-
-pub fn cannot_write_through_shared() -> &'static str {
-    "cannot write through a shared reference or a view of one; borrow it with `&mut` instead"
-}
+pub const VIEW_OUTLIVES_TEMPORARY: &str =
+    "this view of a temporary is used after the block holding the temporary ended";
+pub const CANNOT_WRITE_THROUGH_SHARED: &str =
+    "cannot write through a shared reference or a view of one; borrow it with `&mut` instead";
 
 pub fn cannot_write_const_through_view(name: &str) -> String {
     format!("cannot mutate const variable '{name}' through a mutable borrow or a view")
@@ -1138,13 +977,8 @@ pub fn unsafe_memory_builtin(name: &str) -> String {
     format!("unsafe operation: `@{name}` writes raw memory")
 }
 
-pub fn unsafe_drop_in_place() -> &'static str {
-    "unsafe operation: `@drop_in_place` drops values through a raw pointer"
-}
-
-pub fn unsafe_asm() -> &'static str {
-    "unsafe operation: inline `@asm`"
-}
+pub const UNSAFE_DROP_IN_PLACE: &str = "unsafe operation: `@drop_in_place` drops values through a raw pointer";
+pub const UNSAFE_ASM: &str = "unsafe operation: inline `@asm`";
 
 pub fn unsafe_extern_call(name: &str) -> String {
     format!("unsafe operation: calls C function `{name}`")
@@ -1172,13 +1006,9 @@ pub fn sanitizer_bounds_note(length: i64) -> String {
     )
 }
 
-pub fn sanitizer_null_literal() -> &'static str {
-    "sanitizer[null-deref]: dereferencing a literal null pointer"
-}
-
-pub fn sanitizer_null_literal_note() -> &'static str {
-    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`"
-}
+pub const SANITIZER_NULL_LITERAL: &str = "sanitizer[null-deref]: dereferencing a literal null pointer";
+pub const SANITIZER_NULL_LITERAL_NOTE: &str =
+    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`";
 
 pub fn sanitizer_null(name: &str) -> String {
     format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")

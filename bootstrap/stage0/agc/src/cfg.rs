@@ -195,7 +195,7 @@ pub(crate) fn eval_cfg_attrs(
     for attr in cfg_attrs {
         if attr.args.is_empty() {
             errors.push(CfgError {
-                message: crate::diagnostics::messages::cfg_requires_at_least_one_argument()
+                message: crate::diagnostics::messages::CFG_REQUIRES_AT_LEAST_ONE_ARGUMENT
                     .to_string(),
                 span: attr.span,
             });

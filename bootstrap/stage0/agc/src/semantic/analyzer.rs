@@ -203,7 +203,7 @@ impl Analyzer {
                     && !func.parameters.is_empty()
                 {
                     self.errors.push(SemanticError {
-                        message: msg::inherent_drop_not_trait_impl().to_string(),
+                        message: msg::INHERENT_DROP_NOT_TRAIT_IMPL.to_string(),
                         span: func.name.span,
                     });
                 }

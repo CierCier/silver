@@ -324,7 +324,7 @@ impl TypeChecker {
         span: Span,
     ) -> Type {
         if !self.current_type_params.is_empty() {
-            self.error(msg::lambda_in_generic_scope(), span);
+            self.error(msg::LAMBDA_IN_GENERIC_SCOPE, span);
             return Type::Unknown;
         }
         if let Some(replacement) = self.lambdas.replacements.get(&key(span)) {
@@ -546,7 +546,7 @@ impl TypeChecker {
         if matches!(expected, Some(Type::Function { .. }))
             && !self.lambdas.callable_arguments.contains(&key(span))
         {
-            self.error(msg::capturing_lambda_not_function_pointer(), span);
+            self.error(msg::CAPTURING_LAMBDA_NOT_FUNCTION_POINTER, span);
             return Type::Unknown;
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
