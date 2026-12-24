@@ -54,23 +54,8 @@ pub fn effective_import_path(
 ) -> (String, Vec<ast::Identifier>) {
     let requested = import_path_to_string(path);
     if !include_entry_import && requested == RUNTIME_ENTRY_MODULE {
-        return (
-            RUNTIME_ENTRY_API_MODULE.to_string(),
-            vec![
-                ast::Identifier {
-                    name: "std".to_string(),
-                    span: lexer::Span::default(),
-                },
-                ast::Identifier {
-                    name: "sys".to_string(),
-                    span: lexer::Span::default(),
-                },
-                ast::Identifier {
-                    name: "entry_api".to_string(),
-                    span: lexer::Span::default(),
-                },
-            ],
-        );
+        let api = synthesized_path(&["std", "sys", "entry_api"]);
+        return (RUNTIME_ENTRY_API_MODULE.to_string(), api);
     }
     (requested, path.to_vec())
 }
@@ -95,7 +80,6 @@ pub struct FileImportResolverHook<'a> {
     diagnostics: Vec<Diagnostic>,
 }
 
-// (ImportAliasPlan removed — import guards and aliases not supported)
 impl<'a> FileImportResolverHook<'a> {
     pub fn new(loader: &'a ModuleLoader) -> Self {
         Self {
@@ -113,15 +97,8 @@ impl<'a> FileImportResolverHook<'a> {
 
     pub fn with_cache(loader: &'a ModuleLoader, file_cache: &'a Mutex<FileItemCache>) -> Self {
         Self {
-            loader,
-            seen_modules: HashSet::default(),
-            seen_files: HashSet::default(),
-            module_imports: Vec::new(),
             file_cache: Some(file_cache),
-            include_entry_import: true,
-            pending_selections: Vec::new(),
-            recover: false,
-            diagnostics: Vec::new(),
+            ..Self::new(loader)
         }
     }
 
@@ -205,26 +182,16 @@ impl<'a> FileImportResolverHook<'a> {
         for module_path in post_auto_modules {
             let module_key = module_path.join(".");
             if !self.seen_modules.contains(&module_key) {
-                let mut extra_prog = ast::Program {
-                    items: vec![synthesized_import(module_path)],
-                    attributes: Vec::new(),
-                    comments: Vec::new(),
-                    span: lexer::Span::default(),
-                };
-                self.lower_program_recursive(&mut extra_prog, base_dir)?;
-                program.items.splice(0..0, extra_prog.items);
+                let import = synthesized_import(module_path);
+                let lowered = self.lower_synthesized_import(import, base_dir)?;
+                program.items.splice(0..0, lowered.items);
             }
         }
         self.close_transitive_deps(program, base_dir)?;
         // Record the importer's active cfg flags on each artifact so imported
         // generic templates fold `@cfg` before expanding module macros, and
         // bring the module's macros into the importing program before expansion.
-        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
-        crate::cfg::add_derived_cfgs(
-            &mut cfg_set,
-            self.loader.opt_level.as_deref(),
-            self.loader.target.as_deref(),
-        );
+        let cfg_set = self.cfg_set();
         let mut imported_macros = Vec::new();
         for (_, artifact) in &mut self.module_imports {
             artifact.active_cfg = cfg_set.clone();
@@ -308,34 +275,40 @@ impl<'a> FileImportResolverHook<'a> {
                 break;
             }
             for (base, dep_path) in missing {
-                let mut extra_prog = ast::Program {
-                    items: vec![ast::Item {
-                        kind: ast::ItemKind::Import(ast::ImportItem {
-                            path: dep_path
-                                .split('.')
-                                .map(|seg| ast::Identifier {
-                                    name: seg.to_string(),
-                                    span: lexer::Span::default(),
-                                })
-                                .collect(),
-                            selection: None,
-                        }),
-                        span: lexer::Span::default(),
-                        visibility: ast::Visibility::Private,
-                        attributes: Vec::new(),
-                    }],
-                    attributes: Vec::new(),
-                    comments: Vec::new(),
-                    span: lexer::Span::default(),
-                };
-                self.lower_program_recursive(&mut extra_prog, base.as_deref())?;
-                program.items.extend(extra_prog.items);
-                program
-                    .comments
-                    .extend(extra_prog.comments);
+                let import = synthesized_import(&dep_path.split('.').collect::<Vec<_>>());
+                let lowered = self.lower_synthesized_import(import, base.as_deref())?;
+                program.items.extend(lowered.items);
+                program.comments.extend(lowered.comments);
             }
         }
         Ok(())
+    }
+
+    /// Lowers an import that no source spells, giving what it pulls in.
+    fn lower_synthesized_import(
+        &mut self,
+        import: ast::Item,
+        base_dir: Option<&Path>,
+    ) -> Result<ast::Program, Vec<Diagnostic>> {
+        let mut program = ast::Program {
+            items: vec![import],
+            attributes: Vec::new(),
+            comments: Vec::new(),
+            span: lexer::Span::default(),
+        };
+        self.lower_program_recursive(&mut program, base_dir)?;
+        Ok(program)
+    }
+
+    /// The loader's cfg flags and those derived from its build settings.
+    fn cfg_set(&self) -> crate::cfg::CfgSet {
+        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
+        crate::cfg::add_derived_cfgs(
+            &mut cfg_set,
+            self.loader.opt_level.as_deref(),
+            self.loader.target.as_deref(),
+        );
+        cfg_set
     }
 
     fn lower_program_recursive(
@@ -346,19 +319,13 @@ impl<'a> FileImportResolverHook<'a> {
         // Conditional compilation at global scope runs BEFORE imports resolve:
         // `if (@cfg(os.windows)) { import ... }` dead branches (and their
         // imports) never reach the resolver, enabling per-platform files.
-        let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
-        crate::cfg::add_derived_cfgs(
-            &mut cfg_set,
-            self.loader.opt_level.as_deref(),
-            self.loader.target.as_deref(),
-        );
+        let cfg_set = self.cfg_set();
         let cfg_block_errors = crate::cfg::expand_cfg_blocks(program, &cfg_set);
         if !cfg_block_errors.is_empty() {
             return Err(cfg_diagnostics(cfg_block_errors));
         }
         let mut original_items = Vec::new();
         let mut lowered_program_attributes = std::mem::take(&mut program.attributes);
-        // (alias_plan removed)
 
         // Malformed #[cfg] on imports is reported here (imports vanish after
         // lowering, so the post-lowering gate would never see them).
@@ -462,12 +429,7 @@ impl<'a> FileImportResolverHook<'a> {
 
                     // Check file cache for pre-parsed program (mtime-based).
                     let cache_hit = self.file_cache.and_then(|cache| {
-                        let mtime = std::fs::metadata(&resolved.source_path)
-                            .and_then(|m| m.modified())
-                            .ok()
-                            .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                            .map(|d| d.as_nanos())
-                            .unwrap_or(0);
+                        let mtime = mtime_nanos(&resolved.source_path);
                         let guard = cache.lock();
                         guard.get(&resolved.source_path).and_then(|(cm, prog)| {
                             if *cm == mtime {
@@ -485,12 +447,7 @@ impl<'a> FileImportResolverHook<'a> {
                             self.skip_or_fail(errors)?;
                             // Populate cache.
                             if let Some(cache) = &self.file_cache {
-                                let mtime = std::fs::metadata(&resolved.source_path)
-                                    .and_then(|m| m.modified())
-                                    .ok()
-                                    .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
-                                    .map(|d| d.as_nanos())
-                                    .unwrap_or(0);
+                                let mtime = mtime_nanos(&resolved.source_path);
                                 cache
                                     .lock()
                                     .insert(resolved.source_path.clone(), (mtime, prog.clone()));
@@ -541,15 +498,30 @@ impl<'a> FileImportResolverHook<'a> {
     }
 }
 
+/// The segments of a module path that the source does not spell.
+fn synthesized_path(path: &[&str]) -> Vec<ast::Identifier> {
+    let segment = |name: &&str| ast::Identifier { name: name.to_string(), span: lexer::Span::default() };
+    path.iter().map(segment).collect()
+}
+
 /// An import of `path` that the source does not spell.
 fn synthesized_import(path: &[&str]) -> ast::Item {
-    let segment = |name: &&str| ast::Identifier { name: name.to_string(), span: lexer::Span::default() };
     ast::Item {
-        kind: ast::ItemKind::Import(ast::ImportItem { path: path.iter().map(segment).collect(), selection: None }),
+        kind: ast::ItemKind::Import(ast::ImportItem { path: synthesized_path(path), selection: None }),
         span: lexer::Span::default(),
         visibility: ast::Visibility::Private,
         attributes: Vec::new(),
     }
+}
+
+/// The modification time of `path` that keys `FileItemCache`, or 0.
+fn mtime_nanos(path: &Path) -> u128 {
+    std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(SystemTime::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
 }
 
 fn cfg_diagnostics(errors: Vec<crate::cfg::CfgError>) -> Vec<Diagnostic> {
@@ -603,9 +575,6 @@ fn parse_program_from_file(
     Ok((program, errors))
 }
 
-/// Convert an imported file path to its Silver module form, e.g.
-/// `/…/std/io/scanner.ag` -> `std.io.scanner`. Falls back to the last two
-/// path components for non-std files.
 /// Apply a selective import's aliases to a module ARTIFACT: for each
 /// `name as alias` selection, duplicate the matching export under the local
 /// name with `link_name` pinned to the real symbol — a pure compile-time
@@ -711,6 +680,9 @@ fn apply_all_pending_selections(
     }
 }
 
+/// Convert an imported file path to its Silver module form, e.g.
+/// `/…/std/io/scanner.ag` -> `std.io.scanner`. Falls back to the last two
+/// path components for non-std files.
 fn import_label(path: &Path) -> String {
     let s = path.display().to_string();
     let comps: Vec<&str> = s.split('/').collect();
