@@ -273,7 +273,6 @@ impl Span {
     pub fn is_synthetic(&self) -> bool {
         self.file == 0 || self.start_line == 0
     }
-
 }
 
 #[derive(Debug, Clone)]
@@ -304,34 +303,31 @@ pub fn lex_with_source(input: &str, file: u32) -> Result<Vec<LexToken>, Vec<LexE
 /// The tokens the source spells, with `shared` and `lock` still identifiers.
 /// Formatters and highlighters need these.
 pub fn lex_as_written(input: &str, file: u32) -> Result<Vec<LexToken>, Vec<LexErrorCompat>> {
-    match Lexer::with_source(input.to_string(), file).tokenize_with_spans() {
-        Ok(tokens) => Ok(tokens),
-        Err(error) => {
-            let byte_span = match error {
-                LexError::UnexpectedChar { span, .. }
-                | LexError::UnexpectedEof { span }
-                | LexError::InvalidNumber { span, .. }
-                | LexError::InvalidString { span, .. }
-                | LexError::InvalidChar { span, .. }
-                | LexError::InvalidSyntax { span, .. } => span,
-            };
-            let (start_line, start_col) = line_col_at(input, byte_span.0);
-            let (end_line, end_col) = line_col_at(input, byte_span.1);
-            Err(vec![LexErrorCompat {
-                kind: error.clone(),
-                span: Span {
-                    start: byte_span.0,
-                    end: byte_span.1,
-                    file,
-                    start_line,
-                    start_col,
-                    end_line,
-                    end_col,
-                    expansion: 0,
-                },
-            }])
-        }
-    }
+    Lexer::with_source(input.to_string(), file).tokenize_with_spans().map_err(|error| {
+        let byte_span = match error {
+            LexError::UnexpectedChar { span, .. }
+            | LexError::UnexpectedEof { span }
+            | LexError::InvalidNumber { span, .. }
+            | LexError::InvalidString { span, .. }
+            | LexError::InvalidChar { span, .. }
+            | LexError::InvalidSyntax { span, .. } => span,
+        };
+        let (start_line, start_col) = line_col_at(input, byte_span.0);
+        let (end_line, end_col) = line_col_at(input, byte_span.1);
+        vec![LexErrorCompat {
+            kind: error,
+            span: Span {
+                start: byte_span.0,
+                end: byte_span.1,
+                file,
+                start_line,
+                start_col,
+                end_line,
+                end_col,
+                expansion: 0,
+            },
+        }]
+    })
 }
 
 /// Compute 1-based (line, column) for a byte offset in `text`.
@@ -372,31 +368,21 @@ thread_local! {
 /// id 0 is reserved for synthetic/unregistered spans). Re-registering the
 /// same path returns the existing id.
 pub fn register_source(path: &str, text: &str) -> u32 {
-    SOURCE_REGISTRY.with(|registry| {
-        let mut files = registry.borrow_mut();
-        if let Some((idx, _)) = files.iter().enumerate().find(|(_, f)| f.path == path) {
-            return idx as u32 + 1;
-        }
-        files.push(SourceFile {
-            path: path.to_string(),
-            text: text.to_string(),
-        });
-        files.len() as u32
-    })
+    register_unless(path, text, |file| file.path == path)
 }
 
 /// Register a source fragment (such as a macro or generic template parsed
 /// from a module artifact). Deduplicates by both `path` and `text`, so
 /// separate fragments from the same file keep their own spans and text.
 pub fn register_source_fragment(path: &str, text: &str) -> u32 {
+    register_unless(path, text, |file| file.path == path && file.text == text)
+}
+
+fn register_unless(path: &str, text: &str, known: impl Fn(&SourceFile) -> bool) -> u32 {
     SOURCE_REGISTRY.with(|registry| {
         let mut files = registry.borrow_mut();
-        if let Some((idx, _)) = files
-            .iter()
-            .enumerate()
-            .find(|(_, f)| f.path == path && f.text == text)
-        {
-            return idx as u32 + 1;
+        if let Some(index) = files.iter().position(known) {
+            return index as u32 + 1;
         }
         files.push(SourceFile {
             path: path.to_string(),
@@ -424,10 +410,6 @@ pub struct Lexer {
 }
 
 impl Lexer {
-    pub fn new(input: String) -> Self {
-        Self::with_source(input, 0)
-    }
-
     pub fn with_source(input: String, file: u32) -> Self {
         Self {
             input,
@@ -438,401 +420,215 @@ impl Lexer {
         }
     }
 
-    pub fn tokenize(&mut self) -> Result<Vec<Token>, LexError> {
-        let mut tokens = Vec::new();
-
-        while !self.is_at_end() {
-            self.skip_whitespace();
-            if self.is_at_end() {
-                break;
-            }
-
-            if self.starts_comment() {
-                let (kind, text) = self.next_comment()?;
-                tokens.push(Token::Comment { kind, text });
-                continue;
-            }
-
-            let token = self.next_token()?;
-            tokens.push(token);
-        }
-
-        tokens.push(Token::Eof);
-        Ok(tokens)
-    }
-
     pub fn tokenize_with_spans(&mut self) -> Result<Vec<LexToken>, LexError> {
         let mut tokens = Vec::new();
-
-        while !self.is_at_end() {
+        loop {
             self.skip_whitespace();
-            if self.is_at_end() {
-                break;
-            }
-
-            if self.starts_comment() {
-                let start = self.position;
-                let start_line = self.line as u32;
-                let start_col = self.column as u32;
-                let (kind, text) = self.next_comment()?;
-                let end = self.position;
-                let end_line = self.line as u32;
-                let end_col = self.column as u32;
-                tokens.push(LexToken {
-                    kind: Token::Comment {
-                        kind,
-                        text: text.clone(),
-                    },
-                    span: Span {
-                        start,
-                        end,
-                        file: self.file,
-                        start_line,
-                        start_col,
-                        end_line,
-                        end_col,
-                        expansion: 0,
-                    },
-                    text,
-                });
-                continue;
-            }
-
             let start = self.position;
-            let start_line = self.line as u32;
-            let start_col = self.column as u32;
-            let token = self.next_token()?;
-            let end = self.position;
-            let end_line = self.line as u32;
-            let end_col = self.column as u32;
-            let text = self.input.get(start..end).unwrap_or("").to_string();
-
-            tokens.push(LexToken {
-                kind: token,
-                span: Span {
-                    start,
-                    end,
-                    file: self.file,
-                    start_line,
-                    start_col,
-                    end_line,
-                    end_col,
-                    expansion: 0,
-                },
-                text,
-            });
-        }
-
-        let end = self.position;
-        let eof_line = self.line as u32;
-        let eof_col = self.column as u32;
-        tokens.push(LexToken {
-            kind: Token::Eof,
-            span: Span {
-                start: end,
-                end,
+            let (start_line, start_col) = (self.line as u32, self.column as u32);
+            let (kind, text) = if self.is_at_end() {
+                (Token::Eof, Some(String::new()))
+            } else if self.starts_comment() {
+                let (kind, text) = self.next_comment()?;
+                (Token::Comment { kind, text: text.clone() }, Some(text))
+            } else {
+                (self.next_token()?, None)
+            };
+            // A comment's text is its content; any other token's is its source spelling.
+            let text = text.unwrap_or_else(|| self.input.get(start..self.position).unwrap_or("").to_string());
+            let done = kind == Token::Eof;
+            let span = Span {
+                start,
+                end: self.position,
                 file: self.file,
-                start_line: eof_line,
-                start_col: eof_col,
-                end_line: eof_line,
-                end_col: eof_col,
+                start_line,
+                start_col,
+                end_line: self.line as u32,
+                end_col: self.column as u32,
                 expansion: 0,
-            },
-            text: String::new(),
-        });
+            };
+            tokens.push(LexToken { kind, span, text });
+            if done {
+                return Ok(tokens);
+            }
+        }
+    }
 
-        Ok(tokens)
+    /// The first of `pairs` whose character comes next is consumed and chosen.
+    fn choose<const N: usize>(&mut self, pairs: [(char, Token); N], otherwise: Token) -> Token {
+        pairs
+            .into_iter()
+            .find(|(next, _)| self.match_char(*next))
+            .map_or(otherwise, |(_, token)| token)
     }
 
     fn next_token(&mut self) -> Result<Token, LexError> {
         let start_pos = self.position;
         let ch = self.advance();
 
-        match ch {
+        Ok(match ch {
             // Single character tokens
-            '(' => Ok(Token::LeftParen),
-            ')' => Ok(Token::RightParen),
-            '{' => Ok(Token::LeftBrace),
-            '}' => Ok(Token::RightBrace),
-            '[' => Ok(Token::LeftBracket),
-            ']' => Ok(Token::RightBracket),
-            ';' => Ok(Token::Semicolon),
-            ',' => Ok(Token::Comma),
-            '.' => {
-                if self.match_char('.') {
-                    if self.match_char('.') {
-                        Ok(Token::DotDotDot)
-                    } else {
-                        Ok(Token::DotDot)
-                    }
-                } else {
-                    Ok(Token::Dot)
-                }
-            }
-            '?' => Ok(Token::Question),
-            '@' => Ok(Token::At),
-            '#' => Ok(Token::Hash),
-            '~' => Ok(Token::BitwiseNot),
+            '(' => Token::LeftParen,
+            ')' => Token::RightParen,
+            '{' => Token::LeftBrace,
+            '}' => Token::RightBrace,
+            '[' => Token::LeftBracket,
+            ']' => Token::RightBracket,
+            ';' => Token::Semicolon,
+            ',' => Token::Comma,
+            '?' => Token::Question,
+            '@' => Token::At,
+            '#' => Token::Hash,
+            '~' => Token::BitwiseNot,
 
             // Operators that might be compound
-            '+' => {
-                if self.match_char('+') {
-                    Ok(Token::Increment)
-                } else if self.match_char('=') {
-                    Ok(Token::PlusAssign)
-                } else {
-                    Ok(Token::Plus)
-                }
+            '.' if self.match_char('.') => self.choose([('.', Token::DotDotDot)], Token::DotDot),
+            '.' => Token::Dot,
+            '+' => self.choose([('+', Token::Increment), ('=', Token::PlusAssign)], Token::Plus),
+            '-' => self.choose([('-', Token::Decrement), ('=', Token::MinusAssign)], Token::Minus),
+            '*' => self.choose([('=', Token::StarAssign)], Token::Star),
+            '/' => self.choose([('=', Token::SlashAssign)], Token::Slash),
+            '%' => self.choose([('=', Token::PercentAssign)], Token::Percent),
+            '=' => self.choose([('=', Token::Equal), ('>', Token::FatArrow)], Token::Assign),
+            '!' => self.choose([('=', Token::NotEqual)], Token::Not),
+            '<' | '>' if self.peek() == ch && self.peek_next() == Some('=') => {
+                self.advance();
+                self.advance();
+                if ch == '<' { Token::LeftShiftAssign } else { Token::RightShiftAssign }
             }
-            '-' => {
-                if self.match_char('-') {
-                    Ok(Token::Decrement)
-                } else if self.match_char('=') {
-                    Ok(Token::MinusAssign)
-                } else {
-                    Ok(Token::Minus)
-                }
-            }
-            '*' => {
-                if self.match_char('=') {
-                    Ok(Token::StarAssign)
-                } else {
-                    Ok(Token::Star)
-                }
-            }
-            '/' => {
-                if self.match_char('=') {
-                    Ok(Token::SlashAssign)
-                } else {
-                    Ok(Token::Slash)
-                }
-            }
-            '%' => {
-                if self.match_char('=') {
-                    Ok(Token::PercentAssign)
-                } else {
-                    Ok(Token::Percent)
-                }
-            }
-            '=' => {
-                if self.match_char('=') {
-                    Ok(Token::Equal)
-                } else if self.match_char('>') {
-                    Ok(Token::FatArrow)
-                } else {
-                    Ok(Token::Assign)
-                }
-            }
-            '!' => {
-                if self.match_char('=') {
-                    Ok(Token::NotEqual)
-                } else {
-                    Ok(Token::Not)
-                }
-            }
-            '<' => {
-                if !self.is_at_end() && self.peek() == '<' && self.peek_next() == Some('=') {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::LeftShiftAssign)
-                } else if self.match_char('=') {
-                    Ok(Token::LessEqual)
-                } else {
-                    Ok(Token::Less)
-                }
-            }
-            '>' => {
-                if !self.is_at_end() && self.peek() == '>' && self.peek_next() == Some('=') {
-                    self.advance();
-                    self.advance();
-                    Ok(Token::RightShiftAssign)
-                } else if self.match_char('=') {
-                    Ok(Token::GreaterEqual)
-                } else {
-                    Ok(Token::Greater)
-                }
-            }
-            '&' => {
-                if self.match_char('&') {
-                    Ok(Token::And)
-                } else if self.match_char('=') {
-                    Ok(Token::BitwiseAndAssign)
-                } else {
-                    Ok(Token::BitwiseAnd)
-                }
-            }
-            '|' => {
-                if self.match_char('|') {
-                    Ok(Token::Or)
-                } else if self.match_char('=') {
-                    Ok(Token::BitwiseOrAssign)
-                } else {
-                    Ok(Token::BitwiseOr)
-                }
-            }
-            '^' => {
-                if self.match_char('=') {
-                    Ok(Token::BitwiseXorAssign)
-                } else {
-                    Ok(Token::BitwiseXor)
-                }
-            }
-            ':' => {
-                if self.match_char(':') {
-                    Ok(Token::DoubleColon)
-                } else {
-                    Ok(Token::Colon)
-                }
-            }
+            '<' => self.choose([('=', Token::LessEqual)], Token::Less),
+            '>' => self.choose([('=', Token::GreaterEqual)], Token::Greater),
+            '&' => self.choose([('&', Token::And), ('=', Token::BitwiseAndAssign)], Token::BitwiseAnd),
+            '|' => self.choose([('|', Token::Or), ('=', Token::BitwiseOrAssign)], Token::BitwiseOr),
+            '^' => self.choose([('=', Token::BitwiseXorAssign)], Token::BitwiseXor),
+            ':' => self.choose([(':', Token::DoubleColon)], Token::Colon),
 
-            // String literals
-            '"' => self.string_literal(),
+            '"' => return self.string_literal(),
+            '\'' => return self.char_literal(),
+            '0'..='9' => return self.number_literal(ch),
+            'a'..='z' | 'A'..='Z' | '_' => return Ok(self.identifier_or_keyword(ch)),
 
-            // Character literals
-            '\'' => self.char_literal(),
+            _ => {
+                return Err(LexError::UnexpectedChar {
+                    found: ch,
+                    span: (start_pos, self.position),
+                });
+            }
+        })
+    }
 
-            // Numbers
-            '0'..='9' => self.number_literal(ch),
+    /// The character an escape spells in both string and char literals.
+    fn simple_escape(escaped: char) -> Option<char> {
+        match escaped {
+            'n' => Some('\n'),
+            't' => Some('\t'),
+            'r' => Some('\r'),
+            '0' => Some('\0'),
+            '\\' | '"' | '\'' => Some(escaped),
+            _ => None,
+        }
+    }
 
-            // Identifiers and keywords
-            'a'..='z' | 'A'..='Z' | '_' => self.identifier_or_keyword(ch),
-
-            _ => Err(LexError::UnexpectedChar {
-                found: ch,
-                span: (start_pos, self.position),
-            }),
+    fn string_error(&self, start: usize, message: impl Into<String>) -> LexError {
+        LexError::InvalidString {
+            span: (start, self.position),
+            message: message.into(),
         }
     }
 
     fn string_literal(&mut self) -> Result<Token, LexError> {
-        let start_pos = self.position - 1;
+        let start = self.position - 1;
         // Raw bytes: `\xNN` escapes must contribute exact bytes (C-like
         // semantics), so the literal is assembled byte-wise and validated as
         // UTF-8 at the end (Silver `str` is UTF-8 text).
         let mut bytes: Vec<u8> = Vec::new();
+        let push = |bytes: &mut Vec<u8>, ch: char| bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
 
         while !self.is_at_end() && self.peek() != '"' {
             let ch = self.advance_utf8_char();
-            if ch == '\\' {
-                // Handle escape sequences
-                if self.is_at_end() {
-                    return Err(LexError::InvalidString {
-                        span: (start_pos, self.position),
-                        message: "Unterminated string literal".to_string(),
-                    });
+            if ch != '\\' {
+                push(&mut bytes, ch);
+                continue;
+            }
+            if self.is_at_end() {
+                return Err(self.string_error(start, "Unterminated string literal"));
+            }
+            let escaped = self.advance();
+            match escaped {
+                'x' => {
+                    let (hi, lo) = (self.advance(), self.advance());
+                    let (Some(high), Some(low)) = (hi.to_digit(16), lo.to_digit(16)) else {
+                        return Err(self.string_error(start, format!("Invalid hex escape: \\x{hi}{lo}")));
+                    };
+                    bytes.push((high * 16 + low) as u8);
                 }
-                let escaped = self.advance();
-                match escaped {
-                    'n' => bytes.push(b'\n'),
-                    't' => bytes.push(b'\t'),
-                    'r' => bytes.push(b'\r'),
-                    '\\' => bytes.push(b'\\'),
-                    '"' => bytes.push(b'"'),
-                    '\'' => bytes.push(b'\''),
-                    '0' => bytes.push(0),
-                    'x' => {
-                        let (hi, lo) = (self.advance(), self.advance());
-                        let Some(byte) = Self::parse_hex_byte(hi, lo) else {
-                            return Err(LexError::InvalidString {
-                                span: (start_pos, self.position),
-                                message: format!("Invalid hex escape: \\x{hi}{lo}"),
-                            });
-                        };
-                        bytes.push(byte);
+                'u' => push(&mut bytes, self.unicode_escape(start)?),
+                _ => match Self::simple_escape(escaped) {
+                    Some(ch) => push(&mut bytes, ch),
+                    None => {
+                        return Err(self.string_error(start, format!("Invalid escape sequence: \\{escaped}")));
                     }
-                    'u' => {
-                        if !self.match_char('{') {
-                            return Err(LexError::InvalidString {
-                                span: (start_pos, self.position),
-                                message: "Expected `{` after \\u".to_string(),
-                            });
-                        }
-                        let mut codepoint: u32 = 0;
-                        let mut digits = 0u8;
-                        while !self.is_at_end() && self.peek() != '}' && digits < 6 {
-                            let Some(d) = Self::hex_digit(self.advance()) else {
-                                return Err(LexError::InvalidString {
-                                    span: (start_pos, self.position),
-                                    message: "Invalid hex digit in \\u escape".to_string(),
-                                });
-                            };
-                            codepoint = codepoint * 16 + d as u32;
-                            digits += 1;
-                        }
-                        if digits == 0 {
-                            return Err(LexError::InvalidString {
-                                span: (start_pos, self.position),
-                                message: "Empty \\u{} escape".to_string(),
-                            });
-                        }
-                        if self.is_at_end() || self.peek() != '}' {
-                            return Err(LexError::InvalidString {
-                                span: (start_pos, self.position),
-                                message: "Unclosed \\u{ escape".to_string(),
-                            });
-                        }
-                        self.advance(); // consume `}`
-                        let Some(ch) = char::from_u32(codepoint) else {
-                            return Err(LexError::InvalidString {
-                                span: (start_pos, self.position),
-                                message: format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}"),
-                            });
-                        };
-                        let mut buf = [0u8; 4];
-                        bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
-                    }
-                    _ => {
-                        return Err(LexError::InvalidString {
-                            span: (start_pos, self.position),
-                            message: format!("Invalid escape sequence: \\{}", escaped),
-                        });
-                    }
-                }
-            } else {
-                let mut buf = [0u8; 4];
-                bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                },
             }
         }
 
         if self.is_at_end() {
-            return Err(LexError::InvalidString {
-                span: (start_pos, self.position),
-                message: "Unterminated string literal".to_string(),
-            });
+            return Err(self.string_error(start, "Unterminated string literal"));
         }
 
         self.advance(); // consume closing quote
         let Ok(value) = String::from_utf8(bytes) else {
-            return Err(LexError::InvalidString {
-                span: (start_pos, self.position),
-                message: "string literal contains bytes that are not valid UTF-8; \
-                    use \\u{} escapes or literal characters for text"
-                    .to_string(),
-            });
+            return Err(self.string_error(
+                start,
+                "string literal contains bytes that are not valid UTF-8; \
+                    use \\u{} escapes or literal characters for text",
+            ));
         };
         Ok(Token::StringLiteral(value))
     }
 
+    /// The `{...}` part of a `\u{...}` escape.
+    fn unicode_escape(&mut self, start: usize) -> Result<char, LexError> {
+        if !self.match_char('{') {
+            return Err(self.string_error(start, "Expected `{` after \\u"));
+        }
+        let mut codepoint: u32 = 0;
+        let mut digits = 0u8;
+        while !self.is_at_end() && self.peek() != '}' && digits < 6 {
+            let Some(digit) = self.advance().to_digit(16) else {
+                return Err(self.string_error(start, "Invalid hex digit in \\u escape"));
+            };
+            codepoint = codepoint * 16 + digit;
+            digits += 1;
+        }
+        if digits == 0 {
+            return Err(self.string_error(start, "Empty \\u{} escape"));
+        }
+        if !self.match_char('}') {
+            return Err(self.string_error(start, "Unclosed \\u{ escape"));
+        }
+        char::from_u32(codepoint)
+            .ok_or_else(|| self.string_error(start, format!("Invalid Unicode scalar: \\u{{{codepoint:X}}}")))
+    }
+
     fn char_literal(&mut self) -> Result<Token, LexError> {
         let start_pos = self.position - 1;
+        let error = |lexer: &Self, message: String| LexError::InvalidChar {
+            span: (start_pos, lexer.position),
+            message,
+        };
+        let unterminated = |lexer: &Self| error(lexer, "Unterminated character literal".to_string());
 
         if self.is_at_end() {
-            return Err(LexError::InvalidChar {
-                span: (start_pos, self.position),
-                message: "Unterminated character literal".to_string(),
-            });
+            return Err(unterminated(self));
         }
 
         // A char literal holds one Unicode scalar value, which can span several
         // UTF-8 bytes (`'é'`, `'€'`), so read the body as a whole char.
         let ch = self.advance_utf8_char();
-        if ch != '\\'
-            && (ch.is_ascii_alphabetic() || ch == '_')
-            && (self.is_at_end() || self.peek() != '\'')
-        {
+        if (ch.is_ascii_alphabetic() || ch == '_') && (self.is_at_end() || self.peek() != '\'') {
             // Lifetime names are ASCII, matching the grammar lexer.
-            let mut name = String::new();
-            name.push(ch);
+            let mut name = String::from(ch);
             while !self.is_at_end() && (self.peek().is_ascii_alphanumeric() || self.peek() == '_') {
                 name.push(self.advance());
             }
@@ -840,200 +636,92 @@ impl Lexer {
         }
 
         let value = if ch == '\\' {
-            // Handle escape sequences
             if self.is_at_end() {
-                return Err(LexError::InvalidChar {
-                    span: (start_pos, self.position),
-                    message: "Unterminated character literal".to_string(),
-                });
+                return Err(unterminated(self));
             }
             let escaped = self.advance();
-            match escaped {
-                'n' => '\n',
-                't' => '\t',
-                'r' => '\r',
-                '\\' => '\\',
-                '"' => '"',
-                '\'' => '\'',
-                '0' => '\0',
-                _ => {
-                    return Err(LexError::InvalidChar {
-                        span: (start_pos, self.position),
-                        message: format!("Invalid escape sequence: \\{}", escaped),
-                    });
-                }
-            }
+            Self::simple_escape(escaped)
+                .ok_or_else(|| error(self, format!("Invalid escape sequence: \\{escaped}")))?
         } else {
             ch
         };
 
-        if self.is_at_end() || self.peek() != '\'' {
-            return Err(LexError::InvalidChar {
-                span: (start_pos, self.position),
-                message: "Unterminated character literal".to_string(),
-            });
+        if !self.match_char('\'') {
+            return Err(unterminated(self));
         }
-
-        self.advance(); // consume closing quote
         Ok(Token::CharLiteral(value))
+    }
+
+    /// Append the digits of `radix` that come next, skipping `_` separators.
+    fn digits(&mut self, radix: u32, out: &mut String) {
+        while !self.is_at_end() && (self.peek().is_digit(radix) || self.peek() == '_') {
+            let ch = self.advance();
+            if ch != '_' {
+                out.push(ch);
+            }
+        }
     }
 
     fn number_literal(&mut self, first_digit: char) -> Result<Token, LexError> {
         let start_pos = self.position - 1;
+        let error = |lexer: &Self, message: String| LexError::InvalidNumber {
+            span: (start_pos, lexer.position),
+            message,
+        };
 
-        // Check for hex literal (0x or 0X prefix), binary (0b or 0B), or octal (0o or 0O)
+        // Full u128 range: values above i128::MAX wrap to their bit pattern;
+        // the type checker reinterprets the literal against the target type.
         if first_digit == '0' && !self.is_at_end() {
-            let next_c = self.peek();
-            if next_c == 'x' || next_c == 'X' {
-                self.advance(); // consume 'x' or 'X'
-                let mut hex_str = String::new();
-                while !self.is_at_end() && (self.peek().is_ascii_hexdigit() || self.peek() == '_') {
-                    let ch = self.advance();
-                    if ch != '_' {
-                        hex_str.push(ch);
-                    }
+            let prefixed = match self.peek() {
+                'x' | 'X' => Some((16, "hex", 'x')),
+                'b' | 'B' => Some((2, "binary", 'b')),
+                'o' | 'O' => Some((8, "octal", 'o')),
+                _ => None,
+            };
+            if let Some((radix, name, prefix)) = prefixed {
+                self.advance();
+                let mut digits = String::new();
+                self.digits(radix, &mut digits);
+                if digits.is_empty() {
+                    let message = format!("Invalid {name} literal: expected {name} digits after 0{prefix}");
+                    return Err(error(self, message));
                 }
-                if hex_str.is_empty() {
-                    return Err(LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid hex literal: expected hex digits after 0x".to_string(),
-                    });
-                }
-                // Full u128 range: values above i128::MAX wrap to their bit
-                // pattern; the type checker reinterprets the literal against the
-                // target type (same convention as the decimal path).
-                let value = u128::from_str_radix(&hex_str, 16)
-                    .map_err(|_| LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid hex number".to_string(),
-                    })? as i128;
-                return Ok(Token::IntLiteral(value));
-            } else if next_c == 'b' || next_c == 'B' {
-                self.advance(); // consume 'b' or 'B'
-                let mut bin_str = String::new();
-                while !self.is_at_end() && (self.peek() == '0' || self.peek() == '1' || self.peek() == '_') {
-                    let ch = self.advance();
-                    if ch != '_' {
-                        bin_str.push(ch);
-                    }
-                }
-                if bin_str.is_empty() {
-                    return Err(LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid binary literal: expected binary digits after 0b".to_string(),
-                    });
-                }
-                let value = u128::from_str_radix(&bin_str, 2)
-                    .map_err(|_| LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid binary number".to_string(),
-                    })? as i128;
-                return Ok(Token::IntLiteral(value));
-            } else if next_c == 'o' || next_c == 'O' {
-                self.advance(); // consume 'o' or 'O'
-                let mut oct_str = String::new();
-                while !self.is_at_end() && (matches!(self.peek(), '0'..='7') || self.peek() == '_') {
-                    let ch = self.advance();
-                    if ch != '_' {
-                        oct_str.push(ch);
-                    }
-                }
-                if oct_str.is_empty() {
-                    return Err(LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid octal literal: expected octal digits after 0o".to_string(),
-                    });
-                }
-                let value = u128::from_str_radix(&oct_str, 8)
-                    .map_err(|_| LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid octal number".to_string(),
-                    })? as i128;
-                return Ok(Token::IntLiteral(value));
+                let value = u128::from_str_radix(&digits, radix)
+                    .map_err(|_| error(self, format!("Invalid {name} number")))?;
+                return Ok(Token::IntLiteral(value as i128));
             }
         }
 
-        let mut number_str = String::new();
-        number_str.push(first_digit);
-
-        // Collect digits and '_' separators
-        while !self.is_at_end() && (self.peek().is_ascii_digit() || self.peek() == '_') {
-            let ch = self.advance();
-            if ch != '_' {
-                number_str.push(ch);
-            }
+        let mut number = String::from(first_digit);
+        self.digits(10, &mut number);
+        let float = !self.is_at_end() && self.peek() == '.' && self.peek_next().is_some_and(|c| c.is_ascii_digit());
+        if float {
+            number.push(self.advance()); // consume '.'
+            self.digits(10, &mut number);
         }
+        let kind = if float { "floating point" } else { "integer" };
+        let invalid = |lexer: &Self| error(lexer, format!("Invalid {kind} number"));
 
-        // Check for decimal point
-        if !self.is_at_end()
-            && self.peek() == '.'
-            && self.peek_next().is_some_and(|c| c.is_ascii_digit())
-        {
-            number_str.push(self.advance()); // consume '.'
-            while !self.is_at_end() && (self.peek().is_ascii_digit() || self.peek() == '_') {
-                let ch = self.advance();
-                if ch != '_' {
-                    number_str.push(ch);
-                }
-            }
-
-            // Check for complex number suffix 'i'
-            if !self.is_at_end() && self.peek() == 'i' {
-                self.advance(); // consume 'i'
-                let imaginary = number_str
-                    .parse::<f64>()
-                    .map_err(|_| LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid floating point number".to_string(),
-                    })?;
-                return Ok(Token::ComplexLiteral(0.0, imaginary));
-            }
-
-            // Regular floating point number
-            let value = number_str
-                .parse::<f64>()
-                .map_err(|_| LexError::InvalidNumber {
-                    span: (start_pos, self.position),
-                    message: "Invalid floating point number".to_string(),
-                })?;
-            Ok(Token::FloatLiteral(value))
+        // Complex number suffix 'i'
+        if self.match_char('i') {
+            let imaginary = number.parse::<f64>().map_err(|_| invalid(self))?;
+            Ok(Token::ComplexLiteral(0.0, imaginary))
+        } else if float {
+            Ok(Token::FloatLiteral(number.parse().map_err(|_| invalid(self))?))
         } else {
-            // Check for complex number suffix 'i'
-            if !self.is_at_end() && self.peek() == 'i' {
-                self.advance(); // consume 'i'
-                let imaginary = number_str
-                    .parse::<f64>()
-                    .map_err(|_| LexError::InvalidNumber {
-                        span: (start_pos, self.position),
-                        message: "Invalid integer number".to_string(),
-                    })?;
-                return Ok(Token::ComplexLiteral(0.0, imaginary));
-            }
-
-            // Regular integer
-            // Full u128 range: values above i128::MAX wrap to their bit
-            // pattern; the type checker reinterprets the literal against the
-            // target type.
-            let value = number_str
-                .parse::<u128>()
-                .map_err(|_| LexError::InvalidNumber {
-                    span: (start_pos, self.position),
-                    message: "Invalid integer number".to_string(),
-                })? as i128;
-            Ok(Token::IntLiteral(value))
+            let value = number.parse::<u128>().map_err(|_| invalid(self))?;
+            Ok(Token::IntLiteral(value as i128))
         }
     }
 
-    fn identifier_or_keyword(&mut self, first_char: char) -> Result<Token, LexError> {
-        let mut identifier = String::new();
-        identifier.push(first_char);
+    fn identifier_or_keyword(&mut self, first_char: char) -> Token {
+        let mut identifier = String::from(first_char);
 
         while !self.is_at_end() && (self.peek().is_alphanumeric() || self.peek() == '_') {
             identifier.push(self.advance());
         }
 
-        // Check if it's a keyword
-        let token = match identifier.as_str() {
+        match identifier.as_str() {
             // Keywords
             "struct" => Token::Struct,
             "enum" => Token::Enum,
@@ -1104,9 +792,7 @@ impl Lexer {
 
             // Not a keyword, it's an identifier
             _ => Token::Identifier(identifier),
-        };
-
-        Ok(token)
+        }
     }
 
     /// True when the scanner is positioned at a comment start (`//` or `/*`).
@@ -1237,23 +923,6 @@ impl Lexer {
 
     fn is_at_end(&self) -> bool {
         self.position >= self.input.len()
-    }
-
-    /// Parse exactly two hex digits into a byte value.
-    fn parse_hex_byte(hi: char, lo: char) -> Option<u8> {
-        let hi = Self::hex_digit(hi)?;
-        let lo = Self::hex_digit(lo)?;
-        Some(hi * 16 + lo)
-    }
-
-    /// Map a single hex digit char to its value (0-15).
-    fn hex_digit(ch: char) -> Option<u8> {
-        match ch {
-            '0'..='9' => Some(ch as u8 - b'0'),
-            'a'..='f' => Some(ch as u8 - b'a' + 10),
-            'A'..='F' => Some(ch as u8 - b'A' + 10),
-            _ => None,
-        }
     }
 }
 
