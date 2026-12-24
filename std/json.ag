@@ -101,14 +101,15 @@ void json_pow10_init() {
 }
 
 /// A streaming JSON text builder with an in-memory buffer. It inserts commas
-/// automatically. Nesting is tracked to 32 levels; deeper output stays valid
-/// text but comma placement is no longer tracked. It does not check that
-/// begin/end calls balance.
+/// automatically. It does not check that begin/end calls balance.
 struct JsonWriter {
     BufWriter output;
-    u8 contexts[32]; // 1 = object, 2 = array
-    bool first[32];
+    /// 1 = object, 2 = array, for the outermost levels only.
+    u8 contexts[32];
+    /// Open objects and arrays.
     i64 depth;
+    /// Whether the innermost of them is still empty.
+    bool first;
     bool expecting_value;
 }
 
@@ -124,6 +125,7 @@ impl JsonWriter {
         writer.output.list_prev = (BufWriter*)0;
         writer.output.mode = IOMODE_BLOCK;
         writer.depth = 0;
+        writer.first = true;
         writer.expecting_value = false;
         return move writer;
     }
@@ -137,13 +139,29 @@ impl JsonWriter {
             self.expecting_value = false;
             return;
         }
-        i64 top = self.depth - 1;
-        if (self.contexts[top] == 2) {
-            if (!self.first[top]) {
-                self.output.write_u8((u8)44);
-            }
-            self.first[top] = false;
-        }
+        self.separate();
+    }
+
+    /// Internal: writes a comma unless this is the container's first entry.
+    private void separate(*self) {
+        if (!self.first) { self.output.write_u8((u8)44); }
+        self.first = false;
+    }
+
+    /// Internal: writes `bracket` and enters a container of kind `context`.
+    private void begin(*self, u8 bracket, u8 context) {
+        self.before_value();
+        self.output.write_u8(bracket);
+        if (self.depth < 32) { self.contexts[self.depth] = context; }
+        self.depth = self.depth + 1;
+        self.first = true;
+    }
+
+    /// Internal: writes `bracket` and leaves the current container.
+    private void end(*self, u8 bracket) {
+        if (self.depth > 0) { self.depth = self.depth - 1; }
+        self.output.write_u8(bracket);
+        self.first = false;
     }
 
     /// Internal: writes `value` with JSON string escapes, without quotes.
@@ -263,54 +281,24 @@ impl JsonWriter {
     }
 
     /// Writes `{` and enters an object.
-    void begin_object(*self) {
-        self.before_value();
-        self.output.write_u8((u8)123);
-        if (self.depth < 32) {
-            self.contexts[self.depth] = 1;
-            self.first[self.depth] = true;
-            self.depth = self.depth + 1;
-        }
-    }
+    void begin_object(*self) { self.begin((u8)123, (u8)1); }
 
     /// Writes `}` and leaves the current object.
-    void end_object(*self) {
-        if (self.depth > 0) {
-            self.depth = self.depth - 1;
-        }
-        self.output.write_u8((u8)125);
-    }
+    void end_object(*self) { self.end((u8)125); }
 
     /// Writes `[` and enters an array.
-    void begin_array(*self) {
-        self.before_value();
-        self.output.write_u8((u8)91);
-        if (self.depth < 32) {
-            self.contexts[self.depth] = 2;
-            self.first[self.depth] = true;
-            self.depth = self.depth + 1;
-        }
-    }
+    void begin_array(*self) { self.begin((u8)91, (u8)2); }
 
     /// Writes `]` and leaves the current array.
-    void end_array(*self) {
-        if (self.depth > 0) {
-            self.depth = self.depth - 1;
-        }
-        self.output.write_u8((u8)93);
-    }
+    void end_array(*self) { self.end((u8)93); }
 
     /// Writes an object key (`"name":`); the next write is its value. Ignored
-    /// outside an object.
+    /// outside an object, as far as the outermost 32 levels tell.
     void field(*self, str name) {
-        if (self.depth == 0 || self.contexts[self.depth - 1] != 1) {
+        if (self.depth == 0 || (self.depth <= 32 && self.contexts[self.depth - 1] != 1)) {
             return;
         }
-        i64 top = self.depth - 1;
-        if (!self.first[top]) {
-            self.output.write_u8((u8)44);
-        }
-        self.first[top] = false;
+        self.separate();
         self.output.write_u8((u8)34);
         self.write_escaped_body(name);
         self.output.write_str("\":");
@@ -486,48 +474,78 @@ impl JsonReader {
         return false;
     }
 
-    /// Reads a JSON integer into `*out`. Rejects leading zeros; a fraction or
-    /// exponent is left unread. Values beyond the i64 range wrap silently.
-    bool read_i64(*self, i64* out) {
+    /// Internal: the digits of an integer after its sign, at the cursor. Fails
+    /// on a leading zero and beyond u64::MAX.
+    private bool read_digits(*self, u64* out) {
         u8* bytes = (u8*)self.input;
-        self.skip_whitespace();
-        bool negative = false;
-        if (self.index < self.length && bytes[self.index] == (u8)45) {
-            negative = true;
-            self.index = self.index + 1;
-        }
-        i64 value = 0;
-        i64 digits = 0;
-        if (self.index < self.length && bytes[self.index] == (u8)48) {
-            digits = 1;
-            self.index = self.index + 1;
-            if (self.index < self.length && bytes[self.index] >= (u8)48 && bytes[self.index] <= (u8)57) {
+        i64 start = self.index;
+        u64 value = 0;
+        while (self.index < self.length) {
+            u8 ch = bytes[self.index];
+            if (ch < (u8)48 || ch > (u8)57) { break; }
+            u64 digit = (u64)(ch - (u8)48);
+            // 19 digits always fit in a u64.
+            if (self.index - start >= 19
+                && (value > 1844674407370955161 || (value == 1844674407370955161 && digit > 5))) {
                 self.failed = true;
                 return false;
             }
-        } else {
-            while (self.index < self.length) {
-                u8 ch = bytes[self.index];
-                if (ch < (u8)48 || ch > (u8)57) { break; }
-                value = value * 10 + (i64)(ch - (u8)48);
-                self.index = self.index + 1;
-                digits = digits + 1;
-            }
+            value = value * 10 + digit;
+            self.index = self.index + 1;
         }
-        if (digits == 0) {
+        i64 digits = self.index - start;
+        if (digits == 0 || (digits > 1 && bytes[start] == (u8)48)) {
             self.failed = true;
             return false;
         }
-        if (negative) { value = -value; }
         *out = value;
         return true;
     }
 
-    /// Reads an integer like `read_i64` and truncates it to i32 without a range
-    /// check.
+    /// Reads a JSON integer into `*out`. Fails on a leading zero and beyond the
+    /// i64 range; a fraction or exponent is left unread.
+    bool read_i64(*self, i64* out) {
+        u8* bytes = (u8*)self.input;
+        self.skip_whitespace();
+        bool negative = self.index < self.length && bytes[self.index] == (u8)45;
+        if (negative) { self.index = self.index + 1; }
+        u64 value = 0;
+        if (!self.read_digits(&value)) { return false; }
+        u64 limit = 9223372036854775807;
+        if (negative) { limit = limit + 1; }
+        if (value > limit) {
+            self.failed = true;
+            return false;
+        }
+        *out = negative ? (i64)(0 - value) : (i64)value;
+        return true;
+    }
+
+    /// Reads an integer like `read_i64` that has to fit in `bits` bits.
+    bool read_signed(*self, i64 bits, i64* out) {
+        if (!self.read_i64(out)) { return false; }
+        i64 limit = (i64)1 << (bits - 1);
+        if (*out < -limit || *out >= limit) {
+            self.failed = true;
+            return false;
+        }
+        return true;
+    }
+
+    /// Reads an integer like `read_u64` that has to fit in `bits` bits.
+    bool read_unsigned(*self, i64 bits, u64* out) {
+        if (!self.read_u64(out)) { return false; }
+        if (*out >= (u64)1 << (u64)bits) {
+            self.failed = true;
+            return false;
+        }
+        return true;
+    }
+
+    /// Reads an integer like `read_i64`; one beyond the i32 range fails.
     bool read_i32(*self, i32* out) {
         i64 value = 0;
-        if (!self.read_i64(&value)) { return false; }
+        if (!self.read_signed(32, &value)) { return false; }
         *out = (i32)value;
         return true;
     }
@@ -630,42 +648,37 @@ impl JsonReader {
         return true;
     }
 
-    /// Reads a non-negative JSON integer into `*out`. A leading `-` fails.
+    /// Reads a non-negative JSON integer into `*out`. A sign, a leading zero and
+    /// a value beyond the u64 range fail.
     bool read_u64(*self, u64* out) {
-        u8* bytes = (u8*)self.input;
         self.skip_whitespace();
-        if (self.index < self.length && bytes[self.index] == (u8)45) {
-            self.failed = true;
-            return false;
-        }
-        u64 value = 0;
-        i64 digits = 0;
-        if (self.index < self.length && bytes[self.index] == (u8)48) {
-            digits = 1;
-            self.index = self.index + 1;
-            if (self.index < self.length && bytes[self.index] >= (u8)48 && bytes[self.index] <= (u8)57) {
-                self.failed = true;
-                return false;
-            }
-        } else {
-            while (self.index < self.length) {
-                u8 ch = bytes[self.index];
-                if (ch < (u8)48 || ch > (u8)57) { break; }
-                value = value * 10 + (u64)(ch - (u8)48);
-                self.index = self.index + 1;
-                digits = digits + 1;
-            }
-        }
-        if (digits == 0) {
-            self.failed = true;
-            return false;
-        }
-        *out = value;
-        return true;
+        return self.read_digits(out);
     }
 
-    /// Reads a JSON number (sign, fraction, exponent) into `*out`.
+    /// Reads a JSON number (sign, fraction, exponent) into `*out`. One beyond
+    /// the f64 range fails.
     bool read_f64(*self, f64* out) {
+        if (!self.scan_number(out)) { return false; }
+        return self.check_finite(*out);
+    }
+
+    /// Reads a number like `read_f64`; one beyond the f32 range fails.
+    bool read_f32(*self, f32* out) {
+        f64 value = 0.0;
+        if (!self.scan_number(&value)) { return false; }
+        *out = (f32)value;
+        return self.check_finite((f64)*out);
+    }
+
+    /// Internal: fails when `value` is infinite or not a number.
+    private bool check_finite(*self, f64 value) {
+        if (value - value == 0.0) { return true; }
+        self.failed = true;
+        return false;
+    }
+
+    /// Internal: a JSON number, infinite when it is beyond the f64 range.
+    private bool scan_number(*self, f64* out) {
         u8* bytes = (u8*)self.input;
         self.skip_whitespace();
         json_pow10_init();
@@ -733,7 +746,8 @@ impl JsonReader {
             while (self.index < self.length) {
                 u8 ch = bytes[self.index];
                 if (ch < (u8)48 || ch > (u8)57) { break; }
-                exponent = exponent * 10 + (i64)(ch - (u8)48);
+                // Any larger exponent gives zero or infinity too.
+                if (exponent < 10000) { exponent = exponent * 10 + (i64)(ch - (u8)48); }
                 self.index = self.index + 1;
                 exponent_digits = exponent_digits + 1;
             }
@@ -741,22 +755,14 @@ impl JsonReader {
                 self.failed = true;
                 return false;
             }
-            // Exponent scale from the table (bit-identical to the old multiply
-            // chain); absurd magnitudes fall back to the loop, as before.
-            f64 scale = 1.0;
-            if (exponent < 324) {
-                if (exponent_negative) { scale = JSON_POW10_NEG[exponent]; }
-                else { scale = JSON_POW10_POS[exponent]; }
-            } else if (exponent_negative) {
-                scale = JSON_POW10_NEG[323];
-                i64 i = 323;
-                while (i < exponent) { scale = scale / 10.0; i = i + 1; }
-            } else {
-                scale = JSON_POW10_POS[323];
-                i64 i = 323;
-                while (i < exponent) { scale = scale * 10.0; i = i + 1; }
+            // Stepwise, so that `0.001e310` does not pass through infinity.
+            while (exponent > 308 && value != 0.0) {
+                value = value * (exponent_negative ? JSON_POW10_NEG[308] : JSON_POW10_POS[308]);
+                exponent = exponent - 308;
             }
-            value = value * scale;
+            if (value != 0.0) {
+                value = value * (exponent_negative ? JSON_POW10_NEG[exponent] : JSON_POW10_POS[exponent]);
+            }
         }
         if (negative) { value = -value; }
         *out = value;
@@ -999,7 +1005,7 @@ impl JsonReader {
             return self.literal("null");
         } else {
             f64 number = 0.0;
-            return self.read_f64(&number);
+            return self.scan_number(&number);
         }
     }
 
@@ -1056,7 +1062,7 @@ impl FromJson for i64 {
 impl FromJson for i32 {
     Result<i32, JsonError> from_json(JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(32, &v)) { return Err(json_error(input)); }
         return Ok((i32)v);
     }
 }
@@ -1079,7 +1085,7 @@ impl FromJson for String {
 impl FromJson for i8 {
     Result<i8, JsonError> from_json(JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(8, &v)) { return Err(json_error(input)); }
         return Ok((i8)v);
     }
 }
@@ -1087,7 +1093,7 @@ impl FromJson for i8 {
 impl FromJson for i16 {
     Result<i16, JsonError> from_json(JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(16, &v)) { return Err(json_error(input)); }
         return Ok((i16)v);
     }
 }
@@ -1095,7 +1101,7 @@ impl FromJson for i16 {
 impl FromJson for u8 {
     Result<u8, JsonError> from_json(JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(8, &v)) { return Err(json_error(input)); }
         return Ok((u8)v);
     }
 }
@@ -1103,7 +1109,7 @@ impl FromJson for u8 {
 impl FromJson for u16 {
     Result<u16, JsonError> from_json(JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(16, &v)) { return Err(json_error(input)); }
         return Ok((u16)v);
     }
 }
@@ -1111,7 +1117,7 @@ impl FromJson for u16 {
 impl FromJson for u32 {
     Result<u32, JsonError> from_json(JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(32, &v)) { return Err(json_error(input)); }
         return Ok((u32)v);
     }
 }
@@ -1142,9 +1148,9 @@ impl FromJson for u128 {
 
 impl FromJson for f32 {
     Result<f32, JsonError> from_json(JsonReader* input) {
-        f64 v = 0.0;
-        if (!input.read_f64(&v)) { return Err(json_error(input)); }
-        return Ok((f32)v);
+        f32 v = 0.0;
+        if (!input.read_f32(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
@@ -1166,7 +1172,7 @@ impl<T{JsonDecode}> FromJson for Optional<T> {
 impl JsonDecode for i8 {
     Result<i8, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(8, &v)) { return Err(json_error(input)); }
         return Ok((i8)v);
     }
 }
@@ -1174,7 +1180,7 @@ impl JsonDecode for i8 {
 impl JsonDecode for i16 {
     Result<i16, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(16, &v)) { return Err(json_error(input)); }
         return Ok((i16)v);
     }
 }
@@ -1182,7 +1188,7 @@ impl JsonDecode for i16 {
 impl JsonDecode for i32 {
     Result<i32, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        if (!input.read_signed(32, &v)) { return Err(json_error(input)); }
         return Ok((i32)v);
     }
 }
@@ -1214,7 +1220,7 @@ impl JsonDecode for u128 {
 impl JsonDecode for u8 {
     Result<u8, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(8, &v)) { return Err(json_error(input)); }
         return Ok((u8)v);
     }
 }
@@ -1222,7 +1228,7 @@ impl JsonDecode for u8 {
 impl JsonDecode for u16 {
     Result<u16, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(16, &v)) { return Err(json_error(input)); }
         return Ok((u16)v);
     }
 }
@@ -1230,7 +1236,7 @@ impl JsonDecode for u16 {
 impl JsonDecode for u32 {
     Result<u32, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        if (!input.read_unsigned(32, &v)) { return Err(json_error(input)); }
         return Ok((u32)v);
     }
 }
@@ -1245,9 +1251,9 @@ impl JsonDecode for u64 {
 
 impl JsonDecode for f32 {
     Result<f32, JsonError> json_decode(*self, JsonReader* input) {
-        f64 v = 0.0;
-        if (!input.read_f64(&v)) { return Err(json_error(input)); }
-        return Ok((f32)v);
+        f32 v = 0.0;
+        if (!input.read_f32(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 

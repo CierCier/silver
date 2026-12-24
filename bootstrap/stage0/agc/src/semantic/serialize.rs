@@ -333,19 +333,26 @@ impl Decoder<'_> {
     /// `value`, or `element` and `result` for a type with a `JsonDecode` impl.
     fn value(&mut self, ty: &ast::Type, target: &str, [value, element, result]: [&str; 3]) {
         let canonical = type_to_canonical_name(ty);
-        // (type read, zero, reader method, whether the target needs a cast)
+        // (type read, zero, call that reads it, whether the target needs a cast)
         let scalar = match canonical.as_str() {
-            "i8" | "i16" | "i32" | "i64" => Some(("i64", "0", "read_i64", true)),
-            "i128" => Some(("i128", "(i128)0", "read_i128", false)),
-            "u8" | "u16" | "u32" | "u64" => Some(("u64", "0", "read_u64", true)),
-            "u128" => Some(("u128", "(u128)0", "read_u128", false)),
-            "f32" | "f64" => Some(("f64", "0.0", "read_f64", true)),
-            "bool" => Some(("bool", "false", "read_bool", false)),
+            "i8" => Some(("i64", "0", "read_signed(8, ", true)),
+            "i16" => Some(("i64", "0", "read_signed(16, ", true)),
+            "i32" => Some(("i64", "0", "read_signed(32, ", true)),
+            "i64" => Some(("i64", "0", "read_i64(", false)),
+            "i128" => Some(("i128", "(i128)0", "read_i128(", false)),
+            "u8" => Some(("u64", "0", "read_unsigned(8, ", true)),
+            "u16" => Some(("u64", "0", "read_unsigned(16, ", true)),
+            "u32" => Some(("u64", "0", "read_unsigned(32, ", true)),
+            "u64" => Some(("u64", "0", "read_u64(", false)),
+            "u128" => Some(("u128", "(u128)0", "read_u128(", false)),
+            "f32" => Some(("f32", "0.0", "read_f32(", false)),
+            "f64" => Some(("f64", "0.0", "read_f64(", false)),
+            "bool" => Some(("bool", "false", "read_bool(", false)),
             _ => None,
         };
-        if let Some((read, zero, method, cast)) = scalar {
+        if let Some((read, zero, read_call, cast)) = scalar {
             self.line(16, &format!("{read} {value} = {zero};"));
-            self.guard(16, &format!("!input.{method}(&{value})"));
+            self.guard(16, &format!("!input.{read_call}&{value})"));
             let cast = if cast { format!("({canonical})") } else { String::new() };
             self.line(16, &format!("{target} = {cast}{value};"));
         } else if canonical == "str" || canonical == "String" {
