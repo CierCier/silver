@@ -1543,17 +1543,17 @@ control cleanup of local owned values.
 4. **Defer stack**: `defer` statements execute in **LIFO** order at scope exit,
    including before `return`.
 
-### 8.1 Implicit Copy vs Move and Place Granularity
+### 8.1 Copy, Move and Place Granularity
 
 `TypeProperties {is_copy, needs_drop}` is the single source of truth:
 
 - **Copy** (bitwise, `copy_from` — no invalidation): primitives (`bool`, `i8`/`i16`/`i32`/`i64`/`u8`…/`f32`/`f64`/`char`), raw pointers (`T*`), and structs/enums without a `Drop` implementation whose every field/variant payload is Copy. `T x = y` copies.
-- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. `T x = y` and `x = y` move; use `T x = move y` to be explicit. Write `{ .f = move y }` in a brace initializer: the word is required there, although the compiler does not check it yet. LSP shows implicit `move`/`copy` inlay hints before the source place.
+- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y`. Leaving the word out is an error in the [specification](docs/spec/ownership.md), but the compiler does not check it yet and moves. LSP shows implicit `move`/`copy` inlay hints before the source place.
 
 ```silver
 String a = String.from_str("hello");
-String b = a;          // implicit move — LSP shows `move` before `a`, `a` is uninitialized after
-String c = move b;     // explicit move — no inlay hint (already `move`)
+String b = move a;     // `a` is uninitialized after
+String c = b.clone();  // `b` stays live
 i64 x = 42;
 i64 y = x;             // copy — LSP shows `copy` before `x`, `x` stays live
 ```

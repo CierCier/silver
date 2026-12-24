@@ -20,6 +20,7 @@ Remove an entry in the change that settles or fixes it. The IDs are not reused.
 | `Q8` | Is `1..5` in a pattern inclusive? | The parser reads `..` as inclusive and `...` as exclusive, the reverse of what `for` does. The checker then rejects both. | Exclusive, the same as in `for`. |
 | `Q9` | How does Silver become memory safe? ([#137](https://github.com/CierCier/silver/issues/137)) | Borrow checks within one function, with the known gaps in [#110](https://github.com/CierCier/silver/issues/110). | See the issue. |
 | `Q10` | What does 1.0 promise? | Nothing is written down. | The model under "At 1.0" in [Changing Silver](changing-silver.md). |
+| `Q11` | Do `return x` and a by-value receiver, as in `x.unwrap()`, need `move`? | Neither does, and nor does `for a in x`. `std`, `tests` and `examples` have about 390 such returns and 310 such calls, not counting `x.drop()`. | No. A returned local ends there, so nothing can use it afterwards, and the method's `self` says that it takes the value. Requiring it would give `(move x).unwrap()`. |
 
 ## Deviations
 
@@ -206,14 +207,16 @@ library, but a variable cannot be called either.
 i32 Vec = 1;
 ```
 
-**`D20`** `own.brace-move`: a brace initializer takes an owned value without `move`.
+**`D20`** `own.move`: a bare value is moved without a word, where it should be an error.
+`own.move-hint` does not exist yet for the same reason. `std`, `tests` and
+`examples` have about 60 places to change, not counting `launch` arguments and
+the places in `Q11`.
 
 ```silver accepted
 import std.string;
-struct User { String name; }
-i32 main() {
-    String s = String.from_str("text");
-    User u = { .name = s };
-    return 0;
-}
+String a = String.from_str("text");
+String b = a;
 ```
+
+**`D21`** `own.clone`: there is no `Clone` trait. A few types, such as `String` and `Arc`,
+have a method called `clone`, and `Vec` has none.

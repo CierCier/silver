@@ -10,33 +10,34 @@ shared references, function pointers, and any struct, enum, tuple or array made
 only of types that copy, as long as it does not implement `Drop`. Using such a
 value copies its bytes and leaves the original usable.
 
-**`own.move`** Every other value moves. Passing it by value, returning it, assigning
-it or initializing with it hands it to a new owner, and the old place is empty.
-`move x` says so in the source and does the same. A brace initializer needs
-the word (`own.brace-move`).
+**`own.move`** Every other value has to be moved. `move x` hands the value to a new
+owner and leaves the place `x` empty. Nothing else moves a value that a place
+holds: storing or passing a bare `x` is an error (`D20` in
+[Open questions](open-questions.md)). Whether `return x` and a by-value receiver
+need the word is `Q11`. A value that no place holds, such as the result of a call,
+needs no `move`.
 
 ```silver error="use of moved value 'a'"
 import std.string;
 String a = String.from_str("text");
-String b = a;
+String b = move a;
 @println("{}", a);
 ```
 
-**`own.brace-move`** In a brace initializer, a variable, field or element with an owned
-value needs `move`: `{ .name = move s }`. Without it, it is an error. A new value,
-such as a call's result, does not need it. The compiler does not check this yet
-(`D20` in [Open questions](open-questions.md)).
+**`own.clone`** `Clone` is a trait, and `x.clone()` makes a second value, in the way the type
+defines. The compiler never adds the call: a program that duplicates such a value says so.
 
-```silver prints="text"
+```silver prints="text text"
 import std.string;
-struct User { String name; }
-i32 main() {
-    String s = String.from_str("text");
-    User u = { .name = move s };
-    @println("{}", u.name);
-    return 0;
-}
+String a = String.from_str("text");
+String b = a.clone();
+@println("{} {}", a, b);
 ```
+
+**`own.move-hint`** The error for a missing `move` suggests the fix. If the place is used
+again, later in its scope or in the next turn of a loop, it suggests `.clone()`.
+If not, it suggests `move`. If the place is used again and its type has no
+`clone`, it says so and suggests a borrow.
 
 **`own.path`** Using a place is an error if any path to it has emptied it. This
 covers branches, loops, `break`, `continue` and `defer`. Assigning a new value
@@ -47,7 +48,7 @@ import std.string;
 void eat(String s) { }
 i32 main() {
     String s = String.from_str("text");
-    for i in 0..2 { eat(s); }
+    for i in 0..2 { eat(move s); }
     return 0;
 }
 ```
