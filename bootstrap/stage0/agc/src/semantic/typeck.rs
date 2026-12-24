@@ -6739,8 +6739,8 @@ impl TypeChecker {
         for predicate in bounds {
             let bounded = predicate.bounded.substitute(mapping);
             // A declared type parameter is never a concrete type, even when a
-            // concrete type shares its name; its bounds are the reference
-            // checker's (stage1) to enforce, as before.
+            // concrete type shares its name; its bounds are not
+            // enforced here yet.
             if let Type::Named { path, generics } = &bounded
                 && path.len() == 1
                 && generics.is_empty()
@@ -9108,7 +9108,7 @@ impl TypeChecker {
 
     /// True when `@size`/`@align` may take the integer type `prim` from the
     /// context. Their value is not known while checking (a generic layout is
-    /// resolved later, and stage1 learns it only from LLVM), so only 64-bit
+    /// resolved later), so only 64-bit
     /// and wider types qualify: those hold every size and alignment. A
     /// narrower one needs an explicit cast, never a silent truncation (#214).
     fn layout_macro_adopts(prim: &ast::PrimitiveType) -> bool {
@@ -9146,7 +9146,7 @@ impl TypeChecker {
 
     /// Checks the bounds of `lo..hi`. A literal bound takes the other
     /// bound's type; two literals take their natural type (i32, then i64),
-    /// as in stage1, not the i128 literal default (#214).
+    /// not the i128 literal default (#214).
     fn check_range_bounds(
         &mut self,
         left: &ast::Expression,

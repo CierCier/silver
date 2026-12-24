@@ -18,18 +18,7 @@ cargo run -p agc -- check examples/control_flow.ag
 cargo run -p agc -- run examples/control_flow.ag
 ```
 
-Cargo builds Rust stage0 from `bootstrap/stage0/agc`, normally into `target/`.
-The Silver workspace is the root `silver.toml`; its driver and reusable library
-live in `bin/agc` and `libs/agc`. Build its driver through the package command:
-
-```bash
-cargo run -p agc -- build silver.toml --bin agc -o /tmp/agc-stage1
-```
-
-An executable produced by stage0 is not evidence that stage1 can compile itself.
-Verify stage1 command behavior with stage0 unavailable before making a
-self-hosting claim. The CI workflow builds both Silver tools and runs the
-stdlib suite through stage0 and native stage1.
+Cargo builds the compiler from `bootstrap/stage0/agc`, normally into `target/`.
 
 ## Make one coherent change
 
@@ -46,7 +35,7 @@ stdlib suite through stage0 and native stage1.
 Compiler phases have distinct responsibilities. Keep parsing/lowering separate
 from type checking, ownership, monomorphization, and codegen. Put shared compiler
 logic in the library and driver orchestration in the binary. Keep diagnostic
-messages in the relevant stage's catalog.
+messages in the catalog.
 
 ## Silver conventions
 
@@ -81,7 +70,7 @@ choices. Keep target layouts and ABI behavior grounded in the target interfaces.
 ## Verify behavior
 
 ```bash
-# Bootstrap tools and optional Rust FFI
+# Compiler, tools and optional Rust FFI
 cargo build --workspace
 
 # Focused stdlib tests while developing
@@ -90,21 +79,17 @@ python3 tests/run_tests.py --no-tui string vec collection_drop_glue
 # Complete stdlib suite before committing behavior changes
 python3 tests/run_tests.py --no-tui --jobs 4
 
-# Build Silver tools and run the same suite through native stage1
-target/debug/agc build silver.toml --bin agc --no-cache -o /tmp/agc-stage1
-target/debug/agc build silver.toml --bin aglsp --no-cache -o /tmp/aglsp-stage1
-python3 tests/run_tests.py --compiler /tmp/agc-stage1 --no-tui --jobs 4
+# Programs the compiler must reject, must trap, or must still accept
+python3 tests/run_safety_tests.py
 ```
 
-To run all of the above in one step, including the Rust tests and the language
-server suite, use `nix run .#check`. It builds in the working tree, runs every
+To run all of the above in one step, including the Rust tests, use `nix run .#check`. It builds in the working tree, runs every
 suite even after a failure, and exits non-zero if any step failed. Set
 `CHECK_JOBS` to change the stdlib suite's parallelism (default 4).
 
-Rebuild stage0 after Rust changes before building stage1. Keep the suite focused
-on stdlib APIs and capped at 124 runnable programs; extend the relevant module
-test instead of adding compiler-only fixtures. Compiler builds and stdlib use
-exercise language features. Report which compiler, target, flags, and execution
+Keep the stdlib suite focused on stdlib APIs and capped at 124 runnable programs;
+extend the relevant module test. A rule that rejects a program or traps gets a
+case in the [safety suite](tests/safety/README.md). Report which compiler, target, flags, and execution
 path were used. Record failures, skips, and checks that were not run.
 
 Tests must observe behavior and failure modes, not merely find source text or
@@ -116,8 +101,7 @@ comment, as supported by `get_expected_exit` in `tests/run_tests.py`.
 Platform skips belong in the corresponding harness sets with a reason.
 See [the test guide](tests/README.md).
 
-Leak checking is opt-in per stdlib fixture through the runner. Do not enable
-it for compiler builds.
+Leak checking is opt-in per stdlib fixture through the runner.
 
 For performance changes, measure before and after on the same workload and
 configuration. Comparative reports need at least 10 runs and the median, with

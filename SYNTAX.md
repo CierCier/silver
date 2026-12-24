@@ -1,9 +1,10 @@
 # Silver Language Syntax Specification
 
 This reference describes Silver syntax and behavior implemented by the compiler
-and standard library. Stage0 and stage1 do not support every feature equally.
-The notes below identify known limits, and the evidence index links the parser,
-stage1 source, standard-library modules, and representative fixtures.
+and standard library. The notes below identify known limits, and the evidence
+index links the compiler source, standard-library modules, and representative
+fixtures. A few safety rules are described here but not enforced yet; each has a
+case in [`tests/safety/known_failures.txt`](tests/safety/known_failures.txt).
 
 ---
 
@@ -23,22 +24,21 @@ stage1 source, standard-library modules, and representative fixtures.
 ### Evidence by area
 
 These links are representative evidence. Parser acceptance does not by itself
-prove type checking, code generation, or runtime behavior. Stage0 lives under
-`bootstrap/stage0`; stage1's Silver implementation lives under `libs/agc`.
+prove type checking, code generation, or runtime behavior.
 
 | Area | Implementation | Stdlib examples |
 |---|---|---|
-| Tokens and literals | [stage0 lexer](bootstrap/stage0/agc/src/lexer.rs), [stage1 lexer](libs/agc/src/frontend/lexer.ag) | [byte formatting](tests/format_bytes_test.ag) |
-| Types, expressions, and patterns | [stage0 parser](bootstrap/stage0/agc/src/parser/prt_parser.rs), [stage1 type checker](libs/agc/src/frontend/typecheck_expr.ag) | [slices](tests/slice_syntax_test.ag) |
-| Declarations and imports | [stage0 import loader](bootstrap/stage0/agc/src/parser/import_hook.rs) | [stdlib re-exports](tests/std_shim_test.ag) |
-| Functions, callbacks, and generics | [stage1 monomorphization](libs/agc/src/frontend/monomorph.ag) | [Result callbacks](tests/result_combinators_test.ag), [checked conversions](tests/checked_conversion_test.ag) |
-| Traits, operators, and casts | [operator traits](std/ops.ag), [stage1 lowering](libs/agc/src/frontend/lower_expr.ag) | [comparison](tests/compare_trait_test.ag), [sequences](tests/sequence_traits_test.ag) |
-| Control flow, matching, and defers | [stage1 statement codegen](libs/agc/src/backend/llvm/stmt.ag) | [iterators](tests/iterator_ergonomics_test.ag), [guards](tests/guard_test.ag) |
-| Macros, attributes, cfg, and static values | [stage1 cfg](libs/agc/src/frontend/cfg.ag), [stage0 parser](bootstrap/stage0/agc/src/parser/prt_parser.rs) | [JSON serialization](tests/json_test.ag), [formatting](tests/fmt_test.ag) |
-| Ownership and borrowing | [stage0 borrow checker](bootstrap/stage0/agc/src/semantic/borrow_check.rs), [stage1 move flow](libs/agc/src/frontend/move_flow.ag) | [container cleanup](tests/collection_drop_glue_test.ag), [Box](tests/box_test.ag), [owner transfers](tests/memory_stress.ag) |
-| Threads and channels | [stage1 Send check](libs/agc/src/frontend/send.ag), [borrowed launch](libs/agc/src/frontend/scoped_launch.ag), [`shared` and `lock`](libs/agc/src/frontend/sync_sugar.ag), [channels](std/channel.ag), [Arc](std/mem/arc.ag) | [borrowed launch](tests/scoped_launch_test.ag), [`shared` and `lock`](tests/shared_lock_test.ag), [channels](tests/channel_test.ag), [bounded channels](tests/channel_bounded_test.ag), [Arc](tests/arc_test.ag) |
+| Tokens and literals | [lexer](bootstrap/stage0/agc/src/lexer.rs) | [byte formatting](tests/format_bytes_test.ag) |
+| Types, expressions, and patterns | [parser](bootstrap/stage0/agc/src/parser/prt_parser.rs), [type checker](bootstrap/stage0/agc/src/semantic/typeck.rs) | [slices](tests/slice_syntax_test.ag) |
+| Declarations and imports | [import loader](bootstrap/stage0/agc/src/parser/import_hook.rs) | [stdlib re-exports](tests/std_shim_test.ag) |
+| Functions, callbacks, and generics | [monomorphization](bootstrap/stage0/agc/src/semantic/monomorph.rs) | [Result callbacks](tests/result_combinators_test.ag), [checked conversions](tests/checked_conversion_test.ag) |
+| Traits, operators, and casts | [operator traits](std/ops.ag), [operator codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/operators.rs) | [comparison](tests/compare_trait_test.ag), [sequences](tests/sequence_traits_test.ag) |
+| Control flow, matching, and defers | [statement codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/stmt.rs) | [iterators](tests/iterator_ergonomics_test.ag), [guards](tests/guard_test.ag) |
+| Macros, attributes, cfg, and static values | [cfg](bootstrap/stage0/agc/src/cfg.rs), [macro expansion](bootstrap/stage0/agc/src/semantic/macro_expand.rs) | [JSON serialization](tests/json_test.ag), [formatting](tests/fmt_test.ag) |
+| Ownership and borrowing | [borrow checker](bootstrap/stage0/agc/src/semantic/borrow_check.rs), [move checker](bootstrap/stage0/agc/src/semantic/move_check.rs) | [container cleanup](tests/collection_drop_glue_test.ag), [Box](tests/box_test.ag), [owner transfers](tests/memory_stress.ag) |
+| Threads and channels | [Send check](bootstrap/stage0/agc/src/semantic/send_check.rs), [borrowed launch](bootstrap/stage0/agc/src/semantic/scoped_launch.rs), [`shared` and `lock`](bootstrap/stage0/agc/src/sync_sugar.rs), [channels](std/channel.ag), [Arc](std/mem/arc.ag) | [borrowed launch](tests/scoped_launch_test.ag), [`shared` and `lock`](tests/shared_lock_test.ag), [channels](tests/channel_test.ag), [bounded channels](tests/channel_bounded_test.ag), [Arc](tests/arc_test.ag) |
 | Result and optional values | [Optional](std/optional.ag), [Result](std/result.ag), [syscall errors](std/sys/result.ag) | [structured errors](tests/structured_error_test.ag), [Result cleanup](tests/unwrap_or_err_drop_test.ag) |
-| Allocation, formatting, FFI, and assembly | [allocator](std/mem/alloc.ag), [display](std/display.ag), [stage1 codegen](libs/agc/src/backend/llvm/generator.ag) | [allocation](tests/allocation_bounds_test.ag), [display](tests/display_test.ag), [Rust FFI](tests/rust_ffi_test.ag), [syscalls](tests/syscall_wrapper_test.ag) |
+| Allocation, formatting, FFI, and assembly | [allocator](std/mem/alloc.ag), [display](std/display.ag), [codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/generate.rs) | [allocation](tests/allocation_bounds_test.ag), [display](tests/display_test.ag), [Rust FFI](tests/rust_ffi_test.ag), [syscalls](tests/syscall_wrapper_test.ag) |
 
 ---
 
@@ -335,12 +335,12 @@ Like the other lints, the warnings cover the file being built or checked
 (and the file open in the editor), not its imports. For `agc build` and
 `agc check`, `-Wno-unsafe` turns them off, `-Wunsafe` or `-Wall` turns them
 back on, and `-Werror` makes them errors. The language server always shows
-them. Stage1 infers unsafety; stage0 does not.
+them. The compiler does not emit these warnings yet.
 
 ### Arrays, tuples, and slices
 
-Both compilers accept fixed-size arrays with `[N]` after the variable name.
-Stage0 also accepts [array types and computed bounds](#const-generics-stage0).
+A fixed-size array takes `[N]` after the variable name. [Array types and
+computed bounds](#const-generics) are also accepted.
 Array literals use braces.
 
 ```silver
@@ -364,7 +364,7 @@ The standard library also exposes the named `Slice<T>` type in
 `value[2:]`. Slicing arrays, vectors, strings, and slices produces a borrowed
 slice view. A tuple whose elements all have one type slices like an array.
 
-Stage0 checks for an array impl first. Other method calls on arrays and
+The compiler checks for an array impl first. Other method calls on arrays and
 homogeneous tuples use a `Slice<T>` view, so `a.len()`, `a.iter()`, `a.as_slice()` and
 `for x in a` work, and the array stays unchanged. These need
 `import std.slice;`, which declares `Slice<T>`. Iterating it by value
@@ -411,11 +411,11 @@ HashMap<str, f64> scores;
 Optional<str> name;
 ```
 
-#### Const generics (stage0)
+#### Const generics
 
 A parameter declared as `const i64 N` binds a value of its declared type
 when the compiler specializes a declaration. Each generic slot takes a type or a value as
-specified by that parameter. Stage0 accepts a value when it can determine
+specified by that parameter. The compiler accepts a value when it can determine
 it at the point of use, including through local assignments and arithmetic.
 
 ```silver
@@ -442,9 +442,8 @@ identify distinct types. In function parameters, `&Array<f64>` and
 Repeat a named `N` to require equal lengths. A runtime slice length cannot
 bind a const parameter.
 
-See the [stage0 specification](docs/const-generics.md) for value identity,
-inference, supported expressions and current limitations. Stage1 and the
-Silver language server do not support const generic declarations.
+See the [specification](docs/const-generics.md) for value identity,
+inference, supported expressions and current limitations.
 
 ### Tuples
 
@@ -511,9 +510,7 @@ integers or bools with casts and arithmetic, bitwise, shift, comparison and
 logical operators. Constants may be declared in any order and wrap to their
 declared type. Each operation folds with the same widening and signedness as
 the same expression inside a function. Mutable globals, calls, and a cycle of
-constants are rejected. The self-hosted compiler folds `bool` and 8- to
-64-bit integer initializers; there, an `i128` or `u128` constant still needs a
-plain literal.
+constants are rejected.
 
 `mut i32 g_counter` is **not** valid — `mut` cannot start a type declaration (variables are mutable by default).
 
@@ -618,10 +615,9 @@ enum Shape {
 
 Discriminants accept signed decimal, hexadecimal, binary, and octal literals
 with digit separators. Automatic successors and literal overflow are diagnosed
-instead of wrapping. Native stage1 uses 16-bit tags for every enum; stage0 uses
-16-bit tags for payload enums and supports signed 128-bit discriminants for
-unit-only enums. The 16-bit range is `-32768..32767` if any variant is negative,
-otherwise `0..65535`. Values outside a stage's supported range are rejected.
+instead of wrapping. Payload enums use 16-bit tags; unit-only enums support
+signed 128-bit discriminants. The 16-bit range is `-32768..32767` if any variant is negative,
+otherwise `0..65535`. Values outside the supported range are rejected.
 Payload enums require unique discriminants. Unit-only enums may alias a value;
 aliases share identity and cannot be distinguished by matching or display.
 These limits do not establish a stable cross-stage or C enum ABI.
@@ -834,18 +830,17 @@ likewise skips resolution when rejected.
 
 ### Macro Definitions
 
-Stage1 currently expands positional user macros, including a final variadic
+The compiler expands positional user macros, including a final variadic
 parameter. A variadic binding supports `.len` and constant nonnegative integer
 indexing. Statement macros may also use `for item in values { ... }` to unroll
 their body once per argument in a final variadic binding; an empty binding
 produces no iterations. This is not general iteration or variadic splicing.
 Expression macros support a direct `return` expression or an `if`/`else` whose
 branches each return an expression; statement macros must not contain `return`.
-Nested calls are supported. Stage0 renames local bindings; stage1 does not
-provide full hygienic renaming. Macro arguments substitute at each use, so
+Nested calls are supported. Expansion renames local bindings. Macro arguments substitute at each use, so
 repeated parameters repeat evaluation and unused arguments do not run.
-Both compilers reject incorrect value-argument counts. See the
-[macro contract](docs/macros.md) for evaluation rules and stage limits.
+Incorrect value-argument counts are rejected. See the
+[macro contract](docs/macros.md) for evaluation rules and limits.
 Built-in compiler macros include `@print`, `@println`,
 `@eprint`, `@eprintln`, `@fprint`, `@sprint`, `@format`, `@size`, `@align`,
 `@hash`, `@json`, `@from_json`, `@memcpy`, `@memset`, and `@memmove`.
@@ -1004,9 +999,8 @@ literals are not supported.
 
 
 Numeric literal operands can take their type from context. For example,
-`value << 1` works with a `u64 value` in both stages. Use `(Type)expression`
-when an explicit numeric conversion is needed; broader coercion and diagnostic
-parity remains part of the stage1 checking work.
+`value << 1` works with a `u64 value`. Use `(Type)expression`
+when an explicit numeric conversion is needed.
 
 ### Unary & Postfix Expressions
 
@@ -1128,7 +1122,7 @@ Vector2 v = Vector2.new(1, 2);   // static method (no self param)
 
 ### Lambdas
 
-Both compilers support lambda expressions. Run the
+Lambda expressions are supported. Run the
 [lambda example](examples/lambdas.ag):
 
 ```bash
@@ -1584,16 +1578,14 @@ zoo.cage = String.from_str("c"); // reinit — `zoo.cage` is live again
 ```
 
 An element of a fixed-size array is an `Index` place. Moving `a[i]` out
-empties that element until it is reassigned. Stage1 tracks each constant
-index separately and treats a computed index as possibly any element. Stage0
-treats every index of one array as the same place, so it also rejects a later
-`a[j]`.
+empties that element until it is reassigned. The compiler treats every index of
+one array as the same place, so it also rejects a later `a[j]`.
 
 ```silver
 String a[2];
 a[0] = String.from_str("a");
 a[1] = String.from_str("b");
-String s = move a[0];          // `a[0]` is empty; `a[1]` is still live in stage1
+String s = move a[0];          // a later `a[1]` is rejected too
 a[0] = String.from_str("c");   // reinitialize before using `a[0]` or `a`
 ```
 
@@ -1918,10 +1910,6 @@ struct Inbox {
     RawMutex lock;
 }
 ```
-
-Stage1 judges a by-value argument by the declared type of the variable it
-starts with, so bind a computed value such as `state.clone()` to a local
-before launching it.
 
 ### Synchronization primitives
 

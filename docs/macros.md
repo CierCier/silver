@@ -25,8 +25,8 @@ does not exempt the resulting code from type, ownership, or borrow checks.
 
 Non-variadic macros require exactly the declared argument count. A variadic
 macro requires all fixed arguments and accepts zero or more trailing arguments.
-Both compilers reject extra and missing arguments at the call site. Stage0
-may constant-fold supported pure expressions; this does not change runtime
+The compiler rejects extra and missing arguments at the call site. It may
+constant-fold supported pure expressions; this does not change runtime
 side-effect counts.
 
 ## Variadics
@@ -40,28 +40,22 @@ Only the final parameter may be variadic, written `T... values`.
 | `for value in values { ... }` | Unroll the body in source argument order |
 
 An empty variadic loop emits no iterations. This is not runtime iteration or
-general argument splicing. Out-of-range indexing is unsupported; do not depend
-on a particular diagnostic across the compilers.
+general argument splicing. Out-of-range indexing is unsupported.
 
 ## Compiler limits
 
-Stage1 supports expression macros with a direct return expression, a final
-return after supported statements, or an `if`/`else` with returning branches.
+Expression macros support a direct return expression, a final return after supported statements, or an `if`/`else` with returning branches.
 Statement macros contain no `return`. Nested macro calls work, with an expansion
-depth limit of 64 in stage1 and 128 in stage0. Recursion is bounded compilation,
+depth limit of 128. Recursion is bounded compilation,
 not a runtime call mechanism.
 
-Stage0 renames local bindings during expansion. Stage1 does not implement full
-hygienic renaming; neither compiler promises definition-site name resolution.
-Free names resolve in the expanded context, and local shadowing is not a
-portable macro technique. Keep macro locals scoped and distinctive. Avoid
-depending on stage0's broader compile-time evaluator when targeting stage1.
+Expansion renames local bindings, but there is no definition-site name
+resolution: free names resolve in the expanded context.
 
-An importer can call the macros of a module it imports. Stage0 stores each
+An importer can call the macros of a module it imports. The compiler stores each
 macro's source in the module's `.agm` file, so this also works when only the
 `.agm` is available. That module's generic templates can call its own macros,
-but not macros from the modules it imports. Stage1 module files do not record
-macros yet.
+but not macros from the modules it imports.
 
 The stdlib exercises macros through formatting and JSON serialization.
 See `tests/format_bytes_test.ag`, `tests/fmt_test.ag`, and `tests/json_test.ag`.

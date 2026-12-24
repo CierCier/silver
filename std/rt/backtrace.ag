@@ -451,12 +451,6 @@ void bt_print_args(i64 fd, i64 callee_rbp, i64 fn_addr) {
             // Assemble the little-endian slot into an unsigned value.
             i64 fbreg = a.fbreg;
             i64 nbytes = a.size;
-            if (nbytes < 0) {
-                // Stage1 marks runtime-computed frame offsets in the size sign bit.
-                i64* offset_ptr = (i64*)fbreg;
-                fbreg = *offset_ptr;
-                nbytes = nbytes & (i64)0x7FFFFFFFFFFFFFFF;
-            }
             u8* slot = (u8*)(callee_rbp + fbreg);
             if (nbytes > 8) { nbytes = 8; }
             if (nbytes < 1) { nbytes = 1; }

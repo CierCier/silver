@@ -1,22 +1,17 @@
 # Sanitizers and static memory analysis
 
-Silver supports AddressSanitizer (`address`), LeakSanitizer (`leak`), and
-compile-time static memory-safety analysis through `-fsanitize`. Both the
-native stage1 compiler and the stage0 bootstrap compiler accept the same flags
-and manifest fields, and `aglsp` surfaces static findings, quick fixes, and
-on-demand sanitizer runs inside editors.
+Silver supports AddressSanitizer (`address`) and LeakSanitizer (`leak`) through
+`-fsanitize`. The [static analysis](#static-memory-safety-analysis) below ran in
+the archived stage1 compiler and is not ported to this compiler yet.
 
 ## Quick start
 
 ```bash
-# Build and run with AddressSanitizer, LeakSanitizer, and static checks
+# Build and run with AddressSanitizer and LeakSanitizer
 agc run -fsanitize=address path/to/file.ag
 
 # Build a standalone sanitized executable
 agc build -fsanitize=address path/to/file.ag -o app-asan
-
-# Run static memory-safety checks only (no linking or execution)
-agc check -fsanitize=address path/to/file.ag
 
 # Run AddressSanitizer without leak detection at exit
 agc run -fsanitize=address -fno-sanitize=leak path/to/file.ag
@@ -89,9 +84,9 @@ i64 read_frame_pointer() {
 
 ## Static memory-safety analysis
 
-When `-fsanitize` is active in stage1 (`agc check`, `agc build`, `agc run`),
-and unconditionally for open documents in `aglsp`, the frontend analyzes
-type-checked bodies in the entry file for statically provable memory bugs:
+Not implemented yet; `tests/safety/sanitize_static_findings.ag` pins it. When
+`-fsanitize` is active, the compiler will analyze type-checked bodies in the
+entry file for statically provable memory bugs:
 
 | Diagnostic | What it catches |
 | --- | --- |
@@ -150,48 +145,21 @@ review: Dangling heap pointer access: this memory was already released by `free(
 fix:    Own heap buffers through `Box<T>`, `Vec<T>`, or `Arc<T>` instead of keeping raw pointers across frees/reallocations, or clear `ptr = (T*)0;` after `free()`.
 ```
 
-- In stage1 `agc run -fsanitize=...`, the driver streams ordinary stderr as it
-  arrives and captures sanitizer reports so both AddressSanitizer and
-  LeakSanitizer findings are formatted cleanly without duplicating the raw
-  dump. Pass `-v` or set `SILVER_SANITIZER_RAW=1` to also print the raw
-  `libasan` output. Stage0 `agc run` does not format reports in the driver: it
-  prints raw LeakSanitizer output and formats AddressSanitizer reports through
-  the in-binary callback.
+- `agc run -fsanitize=...` prints raw LeakSanitizer output and formats
+  AddressSanitizer reports through the in-binary callback below.
 - In standalone binaries (`agc build -fsanitize=address ...`), `std/rt/sanitizer.ag`
   registers an allocation-free `__asan_set_error_report_callback` hook that
   prints the same Silver source-snippet review directly after the `libasan`
   report.
 
-## Editor and LSP integration (`aglsp`)
-
-`aglsp` integrates sanitizer analysis in three ways:
-
-1. **Live static diagnostics**: `sanitizer[bounds]`, `sanitizer[null-deref]`,
-   `sanitizer[use-after-free]`, `sanitizer[double-free]`, `sanitizer[stack-escape]`,
-   and `sanitizer[leak]` publish automatically with `relatedInformation` pointing
-   to allocation, free, or declaration sites.
-2. **Quick Fix code actions**:
-   - `sanitizer[leak]`: offers `Add defer free(<name>);`.
-   - `sanitizer[double-free]`: offers `Remove duplicate free(<name>)`.
-   - `sanitizer[null-deref]`: offers `Guard '<name>' against null`.
-3. **On-demand runtime ASAN command (`silver.runSanitizer`)**: editors can invoke
-   `workspace/executeCommand` with `command: "silver.runSanitizer"` and
-   `arguments: ["file:///path/to/file.ag"]`. `aglsp` runs `agc run -fsanitize=address`
-   (locating `agc` via `SILVER_AGC`, a sibling `agc` binary, or `PATH`), parses
-   any ASAN/LSan findings, publishes them as `silver-asan` diagnostics with
-   `relatedInformation`, and returns `{ ok, exitCode, findings, withheld, incomplete }`.
-   `withheld` counts findings for documents edited since the request or whose
-   editor text differs from the saved file; `incomplete` is true when the
-   report was cut off, in which case no locations are installed.
-
 ## Running the test suites with sanitizers
 
 ```bash
-# Run the safety suite (includes static, runtime ASAN/LSan, and flag-conflict cases)
-python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1
+# Run the safety suite (includes runtime ASAN/LSan and flag-conflict cases)
+python3 tests/run_safety_tests.py
 
 # Run selected stdlib tests under AddressSanitizer + LeakSanitizer
-python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1 --sanitize address vec string box hashmap collection_drop_glue thread scoped_launch
+python3 tests/run_tests.py --no-tui --jobs 4 --sanitize address vec string box hashmap collection_drop_glue thread scoped_launch
 ```
 
 ## Current limits
@@ -199,8 +167,7 @@ python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1 --saniti
 - Runtime `-fsanitize=address` and `-fsanitize=leak` builds need a Linux host
   building for its own Linux architecture and C ABI (e.g. `x86_64-unknown-linux-gnu`
   on an x86_64 glibc host); cross-arch and cross-ABI sanitizer builds (such as
-  `musl` on a `gnu` host) are rejected. `agc check -fsanitize=...` still runs
-  static checks on any target.
+  `musl` on a `gnu` host) are rejected.
 - Code that spawns threads via raw Linux `clone()` (`thread_spawn_raw`) bypasses
   `pthread_create` and is not tracked by `libasan`; use `launch`/`wait` or
   `std.thread` under ASAN.

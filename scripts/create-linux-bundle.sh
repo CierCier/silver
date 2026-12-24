@@ -12,18 +12,13 @@ echo "Building compiler and tools..."
 cd "$root_dir"
 cargo build --locked --release -p agc -p agsm
 
-# Cargo workspace root is the repo root, so target/ stays at the top level
-# even though the crates moved under bootstrap/.
 target_dir="$root_dir/target"
-"$target_dir/release/agc" build silver.toml --bin aglsp --no-cache -O2 \
-  -o "$target_dir/release/aglsp"
 
 echo "Preparing Linux bundle at $archive_path"
 rm -rf "$stage_dir"
 mkdir -p "$stage_dir/bin" "$stage_dir/include/silver/std" "$stage_dir/lib"
 
 cp "$target_dir/release/agc" "$stage_dir/bin/agc"
-cp "$target_dir/release/aglsp" "$stage_dir/bin/aglsp"
 cp "$target_dir/release/agsm" "$stage_dir/bin/agsm"
 # The build-shell RUNPATH names Nix store glibc and gcc paths that do not exist on
 # other machines. Drop it from the staged copies; target/ keeps its own.

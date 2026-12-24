@@ -1,12 +1,12 @@
 # Windows Port — Design & Gap Analysis
 
-Status: stage0 native Windows parity pass landed (see §7) · Author: porting survey, 2026-09-11
+Status: native Windows parity pass landed (see §7) · Author: porting survey, 2026-09-11
 
-Stage0 builds `x86_64-pc-windows-msvc` programs and runs most of the stdlib
+The compiler builds `x86_64-pc-windows-msvc` programs and runs most of the stdlib
 suite on Windows. CI job `windows-x86_64` on `windows-2025` builds the
-bootstrap workspace and runs that suite with stage0. Still Linux-only: raw
+Cargo workspace and runs that suite. Still Linux-only: raw
 syscall and `clone(2)` tests, epoll/eventfd/io_uring, DMA-BUF, termios and
-`/dev/ptmx` ptys, OpenSSL TLS over winsock, and the native stage1 driver.
+`/dev/ptmx` ptys, and OpenSSL TLS over winsock.
 Windows is not a supported release target; published archives are Linux
 x86_64 only.
 
@@ -435,7 +435,7 @@ container cleanup tests exercise ownership and code generation; see
 
 ### Landed (2026-11-22): native Windows parity pass
 
-Verified on a Windows 11 host (stage0, `x86_64-pc-windows-msvc`): the stdlib
+Verified on a Windows 11 host (`x86_64-pc-windows-msvc`): the stdlib
 suite is 106 passed, 0 failed, 12 skipped (from 81 / 11 / 26).
 
 **Compiler and driver**
@@ -497,10 +497,8 @@ suite is 106 passed, 0 failed, 12 skipped (from 81 / 11 / 26).
 
 **Still Linux-only** (skipped in `WINDOWS_SKIP`): raw syscall and `clone(2)`
 tests, epoll/eventfd/io_uring, DMA-BUF, termios and `/dev/ptmx` ptys (a
-ConPTY backend for `std.term.pty` is the next gap), OpenSSL TLS over
-winsock, and the native stage1 driver, which calls raw Linux syscalls in
-`bin/agc/src/native_backend.ag` and `libs/agc/src/frontend/module_loader.ag`
-and links ELF.
+ConPTY backend for `std.term.pty` is the next gap), and OpenSSL TLS over
+winsock.
 
 ## 8. Risks
 

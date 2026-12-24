@@ -17,8 +17,8 @@ Silver Compiler Installer
 
 Usage: install.sh [OPTIONS]
 
-Installs the Silver compiler (agc), native Silver Language Server (aglsp),
-Submodule Generator (agsm), and the standard & vendor include files.
+Installs the Silver compiler (agc), the submodule generator (agsm), and the
+standard and vendor include files.
 
 Options:
   --prefix <DIR>          Installation prefix (default: ~/.local/share/silver)
@@ -79,19 +79,13 @@ include_dir="$prefix/include"
 cd "$root_dir"
 echo "=== Building Silver Toolchain ($build_profile) ==="
 cargo build --locked "${cargo_flags[@]}" -p agc -p agsm
-native_flags=(-O2)
-if [[ "$build_profile" == "debug" ]]; then
-  native_flags=(-O0)
-fi
-"$root_dir/target/$build_profile/agc" build silver.toml --bin aglsp \
-  --no-cache "${native_flags[@]}" -o "$root_dir/target/$build_profile/aglsp"
 
 echo "=== Installing to $prefix ==="
 mkdir -p "$bin_dir"
 mkdir -p "$include_dir"
 
 # 1. Install binaries
-for bin_name in agc aglsp agsm; do
+for bin_name in agc agsm; do
   src_bin="$root_dir/target/$build_profile/$bin_name"
   dest_bin="$bin_dir/$bin_name"
   echo "  Installing binary: $dest_bin"
@@ -99,8 +93,8 @@ for bin_name in agc aglsp agsm; do
   chmod +x "$dest_bin"
   # A build inside the Nix dev shell embeds /nix/store paths in its RUNPATH. Strip
   # them when patchelf is available (it is in the dev shell; other builds have no
-  # such RUNPATH). aglsp is static and has no dynamic section.
-  if [[ "$bin_name" != "aglsp" ]] && command -v patchelf >/dev/null 2>&1; then
+  # such RUNPATH).
+  if command -v patchelf >/dev/null 2>&1; then
     patchelf --remove-rpath "$dest_bin"
   fi
 done
@@ -123,7 +117,7 @@ if [[ "$create_symlinks" == "true" ]]; then
   if [[ -d "$target_symlink_dir" || -n "$symlink_bin_dir" ]]; then
     mkdir -p "$target_symlink_dir"
     echo "=== Creating symlinks in $target_symlink_dir ==="
-    for bin_name in agc aglsp agsm; do
+    for bin_name in agc agsm; do
       if [[ -f "$bin_dir/$bin_name" ]]; then
         ln -sf "$bin_dir/$bin_name" "$target_symlink_dir/$bin_name"
         echo "  Symlinked: $target_symlink_dir/$bin_name -> $bin_dir/$bin_name"

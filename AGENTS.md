@@ -65,8 +65,8 @@ over the historical preferences summarized here.
   `pub`; the current visibility keyword is `private`. Do not copy Rust syntax.
 - Prefer existing stdlib functions, traits, shims, and generic implementations.
   Avoid redundant casts, magic numbers, duplicated dispatch, and wrapper chains.
-- Keep files cohesive and imports narrow. Put reusable compiler functionality
-  in `libs/agc`; keep `bin/agc` focused on driver responsibilities.
+- Keep files cohesive and imports narrow. Keep reusable compiler
+  functionality in library modules and out of the driver.
 - Keep parsing/lowering, symbol registration, type checking, ownership analysis,
   monomorphization, and code generation separate. Do not resolve types in parsing
   or imports in codegen. Use target layout/ABI interfaces rather than guesses.
@@ -85,70 +85,51 @@ over the historical preferences summarized here.
 - If a compiler limitation forces awkward stdlib code, identify the missing
   capability and propose the proper fix. Implement it when within the task's scope.
 
-## Which compiler checks what
+## One compiler
 
-Silver has two compilers: stage0 in Rust (`bootstrap/stage0/agc`) and stage1
-in Silver (`libs/agc`, `bin/agc`). Only stage1 is the strict checker.
+The Rust crate in `bootstrap/stage0/agc` is the definitive compiler. "Stage0" in
+paths and older notes means this compiler. Stage1, the compiler written in
+Silver, and the language server written in Silver are archived in
+`CierCier/silver-stage1` and `CierCier/silver-aglsp`; do not add to them.
 
-- **Stage1 is the reference checker.** A new safety or soundness rule (unsafe
-  boundaries, casts, exhaustiveness, definite initialization, traits,
-  Send/Sync, borrows and ownership) goes into `libs/agc/src/frontend/` only,
-  with a case in `tests/safety/`. The safety suite runs on stage1 only.
-- **Stage0 is a bootstrap compiler.** It must keep building `libs/agc`,
-  `bin/agc` and `std/`, so it parses every syntax form they use, but it need
-  not enforce new rules: a new keyword can parse in stage0 and be ignored
-  there. Its existing checks stay. Fix a stage0-only bug only when it breaks
-  bootstrapping or miscompiles.
-- **Targets without a stage1 backend.** Stage1 builds x86_64 and aarch64
-  Linux. wasm32-wasip1 and Windows still build with stage0, and their code is
-  checked by stage1's frontend: `agc check --target <triple> file.ag` accepts
-  any target, and `tests/run_tests.py --check-only --target <triple>` applies
-  it to the suite. CI does this for wasm32-wasip1.
-
-The stage1 bootstrap job in CI (stage0 builds stage1, stage1 builds stage2)
-is the gate that stage0 still parses everything stage1 and std use.
+- A new safety or soundness rule (unsafe boundaries, casts, exhaustiveness,
+  definite initialization, traits, Send/Sync, borrows and ownership) goes into
+  `bootstrap/stage0/agc/src/semantic/` with a case in `tests/safety/`.
+- `tests/safety/known_failures.txt` lists cases that stage1 handled and this
+  compiler does not yet. Port the rule and remove the case from the list. Do not
+  add a case to the list to get a change through.
+- `agc check --target <triple> file.ag` accepts any target.
 
 ## Builds and verification
 
-All commands below run from the repo root. Cargo builds Rust stage0 under
-`bootstrap/`; `silver.toml` defines the Silver workspace under `bin/` and `libs/`.
-The default Cargo output is `target/`. Use `nix develop` or the existing direnv
-shell for the LLVM 22 toolchain. Test tools belong in the dev shell, not runtime
-package dependencies.
+All commands below run from the repo root. The default Cargo output is `target/`.
+Use `nix develop` or the existing direnv shell for the LLVM 22 toolchain. Test
+tools belong in the dev shell, not runtime package dependencies.
 
 | Task | Command |
 | --- | --- |
-| Build stage0 | `cargo build -p agc` |
-| Build bootstrap tools and Rust FFI | `cargo build --workspace` |
+| Build the compiler | `cargo build -p agc` |
+| Build every tool and the Rust FFI | `cargo build --workspace` |
 | Check a file | `cargo run -p agc -- check path/to/file.ag` |
 | Run a file | `cargo run -p agc -- run path/to/file.ag` |
-| Build Silver driver | `cargo run -p agc -- build silver.toml --bin agc --no-cache -o /tmp/agc-stage1` |
-| Build language server | `target/debug/agc build silver.toml --bin aglsp --no-cache -o /tmp/aglsp-native` |
-| Language-server protocol suite | `python3 scripts/check_lsp.py --server /tmp/aglsp-native` (add `-k <name>` for one scenario, `--list` to enumerate) |
 | Stdlib suite | `python3 tests/run_tests.py --no-tui --jobs 4` |
 | Focused stdlib tests | `python3 tests/run_tests.py --no-tui string vec collection_drop_glue` |
-| Stdlib suite with native stage1 | `python3 tests/run_tests.py --no-tui --jobs 4 --compiler /tmp/agc-stage1` |
-| Safety suite (compile-fail, run-trap, compile-pass; stage1 only) | `python3 tests/run_safety_tests.py --compiler /tmp/agc-stage1` |
-| Check the wasm32 suite with stage1 | `python3 tests/run_tests.py --no-tui --compiler /tmp/agc-stage1 --target wasm32-wasip1 --check-only` |
-| Every suite (Rust tests, stdlib with stage0 and stage1, language server) | `nix run .#check` |
+| Safety suite (compile-fail, run-trap, compile-pass, run-pass) | `python3 tests/run_safety_tests.py` |
+| Every suite (Rust tests, stdlib, safety) | `nix run .#check` |
 
 - Test observable behavior, failure paths, output, and resource cleanup.
   Source-presence checks and a successful compile alone do not prove behavior.
 - Keep at most 124 runnable test programs, focused on standard-library behavior.
-  Extend the relevant stdlib fixture instead of adding compiler-only regression,
-  parity, or smoke suites. The stdlib and compiler builds exercise language features.
+  Extend the relevant stdlib fixture instead of adding smoke suites. Rules that
+  reject a program or trap belong in the safety suite.
 - Run focused checks while developing. Before committing compiler or stdlib
-  behavior changes, build the bootstrap workspace and Silver tools, then run the
-  complete stdlib suite with stage0 and native stage1.
-- Rebuild stage0 after Rust edits before building stage1. Identify the actual
-  compiler used in results.
+  behavior changes, build the Cargo workspace, then run the complete
+  stdlib and safety suites.
+- Rebuild the compiler after Rust edits. Identify the actual compiler used in
+  results.
 - Exercise package/workspace commands through `agc build`, not only isolated files.
-  Distinguish frontend parity, a stage0 bridge, a native smoke path, and genuine
-  stage1/stage2 execution. State which one a passing gate covers.
-- Check the current CI workflow and backend sources for stage1 status. Old plans,
-  cached executables, and test counts are not proof of current completion.
-- Do not enable `--leak-check` for stage builds. The integration harness opts
-  selected fixtures into leak checking separately.
+- Old plans, cached executables, and test counts are not proof of current completion.
+- The integration harness opts selected fixtures into `--leak-check`.
 - Performance work needs a representative before/after benchmark. Keep workload,
   build flags, concurrency, and execution model comparable. For comparative
   performance reports use at least 10 runs and the median, with latency percentiles

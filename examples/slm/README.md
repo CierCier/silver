@@ -10,8 +10,7 @@ Run it from the repository root:
 agc run examples/slm/main.ag -I .
 ```
 
-`#[kernel]` needs the stage0 compiler (`target/debug/agc` after
-`cargo build -p agc`). Without a CUDA GPU the program falls back to the CPU,
+Without a CUDA GPU the program falls back to the CPU,
 which is slower (about 50 ms per step on 12 threads against 7 ms on an RTX 4050), so
 lower `STEPS` in `main.ag` first. Add `-O2` to speed up the host side.
 

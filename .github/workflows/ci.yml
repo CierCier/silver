@@ -14,12 +14,10 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
-# The platform jobs run the stage0 (Rust) compiler. `linux-x86_64-stage1`
-# builds stage1 with stage0, runs the stdlib and safety suites with it, checks
-# the wasm32 suite with stage1's frontend, runs the language server suite
-# against stage1's aglsp, and has stage1 rebuild itself (stage2). Stage1 is
-# the only strict checker (#112): the safety suite runs on stage1 only. `nix run .#check` locally is still the full gate (Rust
-# tests and the cross-architecture suites under qemu).
+# Each platform job builds the compiler and runs the stdlib suite. The safety
+# suite runs on x86_64 Linux: the checks it pins do not depend on the target.
+# `nix run .#check` locally is still the full gate (Rust tests and the
+# cross-architecture suites under qemu).
 jobs:
   # Pull requests run only the jobs their diff can affect; pushes to main and
   # manual runs run everything. scripts/ci_changes.py maps paths to jobs, and
@@ -30,7 +28,6 @@ jobs:
     timeout-minutes: 5
     outputs:
       linux_x86_64: ${{ steps.filter.outputs.linux_x86_64 }}
-      linux_x86_64_stage1: ${{ steps.filter.outputs.linux_x86_64_stage1 }}
       linux_aarch64: ${{ steps.filter.outputs.linux_aarch64 }}
       windows_x86_64: ${{ steps.filter.outputs.windows_x86_64 }}
       wasi_wasm32: ${{ steps.filter.outputs.wasi_wasm32 }}
@@ -101,85 +98,11 @@ jobs:
       - name: Build bootstrap tools and Rust FFI
         run: cargo build --release --workspace
 
-      - name: Run stdlib suite with stage0
+      - name: Run stdlib suite
         run: python3 tests/run_tests.py --release --no-tui --jobs 4
 
-  linux-x86_64-stage1:
-    needs: changes
-    if: needs.changes.outputs.linux_x86_64_stage1 == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    env:
-      LLVM_SYS_221_PREFIX: /usr/lib/llvm-22
-    steps:
-      - uses: actions/checkout@v5
-
-      - name: Set stage paths
-        # The runner context is not available in job-level env.
-        run: |
-          echo "STAGE1=$RUNNER_TEMP/agc-stage1" >> "$GITHUB_ENV"
-          echo "STAGE2=$RUNNER_TEMP/agc-stage2" >> "$GITHUB_ENV"
-
-      - name: Install LLVM 22
-        run: |
-          set -euo pipefail
-          sudo install -d -m 0755 /etc/apt/keyrings
-          curl --fail --silent --show-error --location https://apt.llvm.org/llvm-snapshot.gpg.key \
-            | gpg --dearmor \
-            | sudo tee /etc/apt/keyrings/llvm.gpg > /dev/null
-          sudo chmod 0644 /etc/apt/keyrings/llvm.gpg
-          echo "deb [signed-by=/etc/apt/keyrings/llvm.gpg] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
-            | sudo tee /etc/apt/sources.list.d/llvm.list
-          sudo apt-get update
-          sudo apt-get install -y clang-22 lld-22 llvm-22-dev libpolly-22-dev libzstd-dev zlib1g-dev libssl-dev time
-          /usr/lib/llvm-22/bin/llvm-config --version
-
-      - name: Cache cargo
-        uses: actions/cache@v5
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: ${{ runner.os }}-llvm-22-cargo-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-llvm-22-cargo-
-
-      - name: Build stage0 and Rust FFI
-        run: cargo build --release --workspace
-
-      - name: Build stage1 with stage0
-        run: target/release/agc build silver.toml --bin agc --no-cache -o "$STAGE1"
-
-      - name: Run stdlib suite with stage1
-        run: python3 tests/run_tests.py --no-tui --jobs 4 --compiler "$STAGE1"
-
-      - name: Run safety suite with stage1
-        run: python3 tests/run_safety_tests.py --jobs 4 --compiler "$STAGE1"
-
-      - name: Check the wasm32 suite with stage1's checker
-        # Stage1 has no wasm backend; the wasi-wasm32 job builds and runs
-        # these with stage0, and stage1 holds them to its stricter rules.
-        run: python3 tests/run_tests.py --no-tui --jobs 4 --compiler "$STAGE1" --target wasm32-wasip1 --check-only
-
-      - name: Build language server with stage1
-        run: '"$STAGE1" build silver.toml --bin aglsp --no-cache -o "$RUNNER_TEMP/aglsp-stage1"'
-
-      - name: Run language server suite against stage1's aglsp
-        # SILVER_AGC lets the silver.runSanitizer scenario run instead of skipping.
-        run: SILVER_AGC="$STAGE1" python3 scripts/check_lsp.py --server "$RUNNER_TEMP/aglsp-stage1"
-
-      - name: Build stage2 with stage1
-        run: '"$STAGE1" build silver.toml --bin agc --no-cache -o "$STAGE2"'
-
-      - name: Smoke-test stage2
-        # A stage2 that builds and passes a cross-section of the suite shows
-        # stage1's own code generation is sound enough to self-host.
-        run: |
-          python3 tests/run_tests.py --no-tui --jobs 4 --compiler "$STAGE2" \
-            string_test vec_test optional_unwrap_abort_test process_test map_test result_combinators_test
-          python3 tests/run_safety_tests.py --jobs 4 --compiler "$STAGE2"
+      - name: Run safety suite
+        run: python3 tests/run_safety_tests.py --release --jobs 4
 
   linux-aarch64:
     needs: changes
@@ -220,7 +143,7 @@ jobs:
       - name: Build bootstrap tools and Rust FFI
         run: cargo build --release --workspace
 
-      - name: Run stdlib suite with stage0
+      - name: Run stdlib suite
         run: python3 tests/run_tests.py --release --no-tui --jobs 4
 
   windows-x86_64:
@@ -236,7 +159,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
 
-      # The LLVM installer has no llvm-config.exe or static libraries, so stage0
+      # The LLVM installer has no llvm-config.exe or static libraries, so agc
       # links LLVM-C.dll through scripts/llvm-config-shim (docs/windows-port.md
       # §2). The release tarball also carries the llvm-c and generated Config
       # headers that the installer omits; keep only what the build needs.
@@ -292,7 +215,7 @@ jobs:
       - name: Build bootstrap tools and Rust FFI
         run: cargo build --release --workspace
 
-      - name: Run stdlib suite with stage0
+      - name: Run stdlib suite
         run: python tests/run_tests.py --release --no-tui --jobs 4
 
   wasi-wasm32:
@@ -375,7 +298,6 @@ jobs:
     needs:
       - changes
       - linux-x86_64
-      - linux-x86_64-stage1
       - linux-aarch64
       - windows-x86_64
       - wasi-wasm32

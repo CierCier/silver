@@ -1,8 +1,7 @@
 # Editor tools
 
-Editor support for Silver. Every editor uses the same language server,
-`aglsp` (built from [`bin/aglsp`](../bin/aglsp)); these packages add syntax
-highlighting and start the server.
+Editor support for Silver. These packages add syntax highlighting and start
+the [language server](../docs/language-server.md), `aglsp`.
 
 | Directory | What it is |
 | --- | --- |
@@ -11,7 +10,7 @@ highlighting and start the server.
 | [`vscode/`](vscode) | VS Code extension: TextMate grammar, language config, and an `aglsp` client. |
 | [`check.sh`](check.sh) | Runs every check below. CI runs it in the `editor-tools` job. |
 
-Install the toolchain first, so `aglsp` is on `PATH`:
+Install the toolchain first:
 
 ```sh
 ./scripts/install.sh

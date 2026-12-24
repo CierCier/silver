@@ -1025,7 +1025,6 @@ fn canonical_linux_arch(triple: &str) -> Option<&'static str> {
 /// Index of the `linux` OS component in a `-`-separated triple, or `None` when
 /// the OS is not Linux. Accepts `arch-vendor-linux[-env]` and
 /// `arch-linux[-env]`; a `linux` vendor or environment does not count.
-/// Mirrors stage1 `sanitizer_triple_linux_start`.
 fn triple_linux_component(parts: &[&str]) -> Option<usize> {
     if parts.get(2) == Some(&"linux") {
         Some(2)
@@ -1078,7 +1077,7 @@ pub(crate) fn target_is_foreign_linux_host(triple: &str) -> bool {
 
 #[expect(
     clippy::too_many_arguments,
-    reason = "mirrors stage1 sanitizer_parse_arguments + sanitizer_validate_build"
+    reason = "each argument is one independent command-line or manifest input"
 )]
 fn resolve_sanitizers(
     manifest_sanitize: Option<&str>,
@@ -3936,7 +3935,7 @@ mod sanitizer_tests {
     }
 
     #[test]
-    fn conflicts_and_target_validation_match_stage1() {
+    fn conflicts_and_foreign_targets_are_rejected() {
         assert!(resolve_sanitizers(None, &ops(&[(true, "leak")]), &[], &[], false, true, None, false).is_err());
         assert!(resolve_sanitizers(None, &ops(&[(true, "address")]), &[], &[], true, false, None, false).is_err());
         // Check mode allows any target triple.

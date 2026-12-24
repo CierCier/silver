@@ -57,7 +57,7 @@
           check = {
             type = "app";
             program = "${check}/bin/silver-check";
-            meta.description = "Run every Silver test suite (Rust, stdlib stage0 and stage1, language server)";
+            meta.description = "Run every Silver test suite (Rust, stdlib, safety)";
           };
           default = {
             type = "app";
@@ -68,11 +68,6 @@
             type = "app";
             program = "${silver}/bin/agc";
             meta.description = "Silver compiler driver";
-          };
-          aglsp = {
-            type = "app";
-            program = "${silver}/bin/aglsp";
-            meta.description = "Silver Language Server Protocol daemon";
           };
           agsm = {
             type = "app";
