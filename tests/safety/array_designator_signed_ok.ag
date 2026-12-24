@@ -1,0 +1,6 @@
+// safety: run-pass
+// Checking and code generation accept the same constant as a designator.
+i32 main() {
+    i32 values[4] = { [+2] = 7, 8 };
+    return values[2] == 7 && values[3] == 8 && values[0] == 0 ? 0 : 1;
+}

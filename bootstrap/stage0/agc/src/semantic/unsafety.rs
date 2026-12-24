@@ -90,8 +90,8 @@ struct Program<'a> {
     resolved: &'a FxHashMap<CallSiteKey, ResolvedCallable>,
     /// Every free function, by the identity a call resolves to.
     functions: FxHashMap<CallableIdentity, usize>,
-    /// Imported unsafe-to-call functions by name and parameter count.
-    imported: FxHashMap<(&'a str, usize), UnsafeReason>,
+    /// Imported unsafe-to-call functions: the parameters of each overload.
+    imported: FxHashMap<&'a str, Vec<(Vec<Type>, UnsafeReason)>>,
     externs: FxHashSet<&'a str>,
     text: String,
 }
@@ -383,7 +383,8 @@ impl<'a> Program<'a> {
             .map(|&index| Callee::Local(index))
             .or_else(|| {
                 let name = name?;
-                let reason = self.imported.get(&(name, arguments.len()))?;
+                let parameters = &self.resolved.get(&site)?.parameters;
+                let (_, reason) = self.imported.get(name)?.iter().find(|(declared, _)| declared == parameters)?;
                 Some(Callee::Imported(name, *reason))
             });
         if let Some(callee) = callee {
@@ -417,7 +418,7 @@ pub fn analyze(
                 module.unsafe_to_call.iter().find(|(symbol, _)| Some(symbol) == link_name)
                 && let Ok((parameters, _)) = parse_canonical_function_signature(&export.signature)
             {
-                program.imported.insert((&export.name, parameters.len()), *reason);
+                program.imported.entry(export.name.as_str()).or_default().push((parameters, *reason));
             }
         }
     }

@@ -476,15 +476,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let (value, span) = match item {
                     ast::InitializerItem::Positional(value) => (value, value.span),
                     ast::InitializerItem::Index { index, value } => {
-                        let ast::ExpressionKind::Literal(ast::Literal::Integer(at)) =
-                            index.kind.as_ref()
-                        else {
+                        let Some(at) = crate::semantic::typeck::TypeChecker::literal_integer_value(index) else {
                             return Err(CodegenError::with_span(
                                 msg::array_designator_not_constant(),
                                 index.span,
                             ));
                         };
-                        next = *at;
+                        next = at;
                         (value, index.span)
                     }
                     ast::InitializerItem::Field { value, .. } => {

@@ -127,7 +127,7 @@ pub struct CallableIdentity {
     pub is_method: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ResolvedCallable {
     pub identity: CallableIdentity,
     pub returns_reference: bool,
@@ -135,6 +135,8 @@ pub struct ResolvedCallable {
     pub reference_parameters: Vec<usize>,
     /// The `&mut T` subset of `reference_parameters`.
     pub mutable_parameters: Vec<usize>,
+    /// As declared: this tells overloads apart that have no source here.
+    pub parameters: Vec<Type>,
 }
 
 /// An instance method call's source span and method name. A `for` loop's
@@ -5145,6 +5147,7 @@ impl TypeChecker {
                     .map(|(_, indices)| indices.clone())
                     .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
+                parameters: candidate.params.clone(),
             },
         );
         self.record_function_monomorph(candidate, mapping, span);
@@ -6082,6 +6085,7 @@ impl TypeChecker {
                     .map(|(_, indices)| indices.clone())
                     .unwrap_or_else(|| reference_parameter_indices(&candidate.params, false)),
                 mutable_parameters: reference_parameter_indices(&candidate.params, true),
+                parameters: candidate.params.clone(),
             },
         );
         if style == MethodCallStyle::Instance {
@@ -6521,7 +6525,7 @@ impl TypeChecker {
 
     /// Extract the effective integer value of a literal expression, honoring
     /// unary +/- (so `-128` yields -128, not 128).
-    fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
+    pub(crate) fn literal_integer_value(expr: &ast::Expression) -> Option<i128> {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(ast::Literal::Integer(n)) => Some(*n),
             ast::ExpressionKind::Unary {
