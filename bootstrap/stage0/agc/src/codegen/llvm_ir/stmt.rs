@@ -3,9 +3,11 @@ use inkwell::targets::TargetData;
 use inkwell::types::{AnyType, BasicTypeEnum};
 use inkwell::values::{BasicValueEnum, FunctionValue};
 
+use crate::codegen::llvm_ir::FnSourceInfo;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::entry::synthetic;
 use crate::codegen::llvm_ir::function_abi::PassMode;
-use crate::codegen::llvm_ir::{FnSourceInfo, VarInfo};
+use crate::codegen::llvm_ir::generate::passed_type;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -141,21 +143,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.current_return_type = return_type.cloned();
         self.push_scope();
 
-        let param_ast_types: Vec<ast::Type> = parameters
-            .iter()
-            .map(|param| {
-                if param.is_variadic {
-                    ast::Type {
-                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                            element_type: Box::new(param.param_type.clone()),
-                        }))),
-                        span: param.param_type.span,
-                    }
-                } else {
-                    param.param_type.clone()
-                }
-            })
-            .collect();
+        let param_ast_types: Vec<ast::Type> = parameters.iter().map(passed_type).collect();
         let param_types = param_ast_types
             .iter()
             .map(|ty| self.lower_basic_type(ty))
@@ -186,19 +174,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         {
             let alloca = self.create_entry_alloca(function, &param.name.name, param_type)?;
             self.store_operand(alloca, param_type, param_value)?;
-            if let Some(scope) = self.variables.last_mut() {
-                scope.insert(
-                    param.name.name.clone(),
-                    VarInfo {
-                        ptr: alloca,
-                        ty: param_ast_ty.clone(),
-                        is_mutable: param.is_mutable,
-                        is_volatile: false,
-                        drop_flag: None,
-                        field_flags: Vec::new(),
-                    },
-                );
-            }
+            let ty = param_ast_ty.clone();
+            self.declare_local(&param.name.name, alloca, ty, param.is_mutable, false);
             self.emit_debug_variable(
                 &param.name.name,
                 param_ast_ty,
@@ -259,21 +236,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // registered in the function scope but not in the body scope).
         // This must happen before the terminator check so that the block
         // created by emit_defers is properly terminated.
-        if !self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some()
-        {
+        if !self.block_terminated() {
             self.emit_defers(self.defers.len())?;
         }
 
-        let needs_terminator = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_none();
-        if needs_terminator {
+        if !self.block_terminated() {
             if return_type.is_some_and(|ret| !Self::is_void_primitive(ret)) {
                 return Err(CodegenError::with_span(
                     format!("function `{fn_name}` may exit without returning a value"),
@@ -316,27 +283,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(then_bb);
         self.generate_block(then_branch)?;
-        let then_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !then_terminated {
-            self.builder.build_unconditional_branch(cont_bb)?;
-        }
+        let then_terminated = self.branch_if_open(cont_bb)?;
 
         self.builder.position_at_end(else_bb);
         if let Some(else_block) = else_branch {
             self.generate_block(else_block)?;
         }
-        let else_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !else_terminated {
-            self.builder.build_unconditional_branch(cont_bb)?;
-        }
+        let else_terminated = self.branch_if_open(cont_bb)?;
         // When both branches are terminated (e.g., both contain `return`),
         // `cont_bb` is unreachable.  Insert an `unreachable` terminator so
         // the parent's terminator check sees a terminated block.
@@ -366,12 +319,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Runs the drops of the innermost scope where control falls through.
     fn end_temporary_scope(&mut self) -> CodegenResult<()> {
-        let terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if terminated {
+        if self.block_terminated() {
             Ok(())
         } else {
             self.emit_defers(1)
@@ -403,14 +351,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.position_at_end(body_bb);
         self.generate_block(body)?;
         self.loop_defers_base.pop();
-        let body_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !body_terminated {
-            self.builder.build_unconditional_branch(cond_bb)?;
-        }
+        self.branch_if_open(cond_bb)?;
         self.loop_stack.pop();
 
         self.builder.position_at_end(end_bb);
@@ -450,14 +391,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.position_at_end(body_bb);
         self.generate_block(body)?;
         self.loop_defers_base.pop();
-        let body_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !body_terminated {
-            self.builder.build_unconditional_branch(incr_bb)?;
-        }
+        self.branch_if_open(incr_bb)?;
 
         self.builder.position_at_end(incr_bb);
         self.push_scope();
@@ -467,14 +401,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|_| self.end_temporary_scope());
         self.pop_scope();
         increment_emitted?;
-        let incr_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !incr_terminated {
-            self.builder.build_unconditional_branch(cond_bb)?;
-        }
+        self.branch_if_open(cond_bb)?;
         self.loop_stack.pop();
 
         self.builder.position_at_end(end_bb);
@@ -533,19 +460,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let llvm_ty = start_val.get_type();
                 let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
                 self.builder.build_store(i_ptr, start_val)?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        binding.name.clone(),
-                        VarInfo {
-                            ptr: i_ptr,
-                            ty: ast_ty.clone(),
-                            is_mutable,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
+                self.declare_local(&binding.name, i_ptr, ast_ty.clone(), is_mutable, false);
                 self.emit_debug_variable(&binding.name, &ast_ty, span, i_ptr, None)?;
 
                 let cond_bb = self.context.append_basic_block(function, "forin.cond");
@@ -601,14 +516,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.generate_block(body)?;
                 self.loop_defers_base.pop();
 
-                let body_terminated = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|bb| bb.get_terminator())
-                    .is_some();
-                if !body_terminated {
-                    self.builder.build_unconditional_branch(incr_bb)?;
-                }
+                self.branch_if_open(incr_bb)?;
                 self.builder.position_at_end(incr_bb);
 
                 let i_val2_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
@@ -681,19 +589,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 let iter_ptr = self.create_entry_alloca(function, iter_name, iter_llvm_ty)?;
                 self.store_value(iter_ptr, iterator_val)?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        iter_name.to_string(),
-                        VarInfo {
-                            ptr: iter_ptr,
-                            ty: iter_ast_ty.clone(),
-                            is_mutable: true,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
+                self.declare_local(iter_name, iter_ptr, iter_ast_ty.clone(), true, false);
                 // The iterator owns the container's buffers; register its
                 // destructor so the loop-end scope exit frees them (no-op for
                 // iterator types without a Drop impl).
@@ -703,14 +599,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     name: "next".to_string(),
                     span: dummy_span,
                 };
-                let iter_expr = ast::Expression {
-                    kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
+                let iter_expr = synthetic(
+                    ast::ExpressionKind::Identifier(ast::Identifier {
                         name: iter_name.to_string(),
                         span: dummy_span,
-                    })),
-                    span: dummy_span,
-                    ty: Default::default(),
-                };
+                    }),
+                    dummy_span,
+                );
                 let next_val = self
                     .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?
                     .ok_or_else(|| CodegenError::new("next() must return Optional<T>"))?;
@@ -762,19 +657,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let var_ptr =
                     self.create_entry_alloca(function, &binding.name, thing_loaded.get_type())?;
                 self.store_value(var_ptr, thing_loaded)?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        binding.name.clone(),
-                        VarInfo {
-                            ptr: var_ptr,
-                            ty: ast_ty.clone(),
-                            is_mutable,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
+                self.declare_local(&binding.name, var_ptr, ast_ty.clone(), is_mutable, false);
                 self.emit_debug_variable(&binding.name, &debug_ty, &binding.span, var_ptr, None)?;
                 if !self.register_owner_state(binding, &ast_ty, var_ptr, true)? {
                     self.register_drop_flag(&binding.name, &ast_ty, var_ptr)?;
@@ -782,12 +665,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 self.generate_block(body)?;
 
-                let body_terminated = self
-                    .builder
-                    .get_insert_block()
-                    .and_then(|bb| bb.get_terminator())
-                    .is_some();
-                if !body_terminated {
+                if !self.block_terminated() {
                     self.emit_defers(1)?;
                     self.builder.build_unconditional_branch(advance_bb)?;
                 }
@@ -828,12 +706,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let iterable_val = self.emit_expression_value(iterable)?;
         if by_value {
             if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
-                {
-                    self.builder
-                        .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
-                }
-                self.clear_field_flags(&ident.name)?;
+                self.clear_binding_flags(&ident.name)?;
             }
         }
         let iterable_llvm_ty = iterable_val.get_type();
@@ -843,29 +716,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         );
         let iterable_ptr = self.create_entry_alloca(function, iterable_name, iterable_llvm_ty)?;
         self.store_value(iterable_ptr, iterable_val)?;
-        if let Some(scope) = self.variables.last_mut() {
-            scope.insert(
-                iterable_name.to_string(),
-                VarInfo {
-                    ptr: iterable_ptr,
-                    ty: iterable_ast_ty,
-                    is_mutable: true,
-                    is_volatile: false,
-                    drop_flag: None,
-                    field_flags: Vec::new(),
-                },
-            );
-        }
+        self.declare_local(iterable_name, iterable_ptr, iterable_ast_ty, true, false);
 
         let dummy_span = Span::default();
-        let iterable_expr = ast::Expression {
-            kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
+        let iterable_expr = synthetic(
+            ast::ExpressionKind::Identifier(ast::Identifier {
                 name: iterable_name.to_string(),
                 span: dummy_span,
-            })),
-            span: dummy_span,
-            ty: Default::default(),
-        };
+            }),
+            dummy_span,
+        );
         let iterator_val =
             self.emit_method_call_expression(&iterable_expr, into_iter_ident, &[], false, span)?;
 
@@ -966,19 +826,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 })?;
                         global.set_initializer(&const_val);
                     }
-                    if let Some(scope) = self.variables.last_mut() {
-                        scope.insert(
-                            identifier.name.clone(),
-                            VarInfo {
-                                ptr: global.as_pointer_value(),
-                                ty: inferred_ty,
-                                is_mutable: let_stmt.is_mutable,
-                                is_volatile: let_stmt.is_volatile,
-                                drop_flag: None,
-                                field_flags: Vec::new(),
-                            },
-                        );
-                    }
+                    self.declare_local(
+                        &identifier.name,
+                        global.as_pointer_value(),
+                        inferred_ty,
+                        let_stmt.is_mutable,
+                        let_stmt.is_volatile,
+                    );
                     return Ok(());
                 }
 
@@ -1061,22 +915,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.store_value(alloca, init_value)?;
         }
 
-        let init_identifier = identifier.name.clone();
-        let ty = inferred_ty;
-        let ty_for_drop = ty.clone();
-        if let Some(scope) = self.variables.last_mut() {
-            scope.insert(
-                identifier.name.clone(),
-                VarInfo {
-                    ptr: alloca,
-                    ty,
-                    is_mutable,
-                    is_volatile,
-                    drop_flag: None,
-                    field_flags: Vec::new(),
-                },
-            );
-        }
+        let ty_for_drop = inferred_ty;
+        let name = &identifier.name;
+        self.declare_local(name, alloca, ty_for_drop.clone(), is_mutable, is_volatile);
 
         self.emit_debug_variable(
             &identifier.name,
@@ -1097,7 +938,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(());
         }
         self.register_drop_flag(&identifier.name, &ty_for_drop, alloca)?;
-        if let Some(var) = self.lookup_variable(&init_identifier) {
+        if let Some(var) = self.lookup_variable(name) {
             if has_initializer {
                 for (_, flag) in var.field_flags {
                     self.builder

@@ -16,7 +16,6 @@ use inkwell::values::AsValueRef;
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
 use crate::codegen::abi;
-use crate::codegen::llvm_ir::VarInfo;
 use crate::codegen::llvm_ir::generate;
 use crate::codegen::llvm_ir::{CodegenInput, FunctionSig, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
@@ -1522,23 +1521,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(())
     }
 
-    /// A local the source cannot name, borrowing `ptr`: no drop flag.
-    fn bind_hidden(&mut self, name: &str, ptr: PointerValue<'ctx>, ty: ast::Type) {
-        if let Some(scope) = self.variables.last_mut() {
-            scope.insert(
-                name.to_string(),
-                VarInfo {
-                    ptr,
-                    ty,
-                    is_mutable: false,
-                    is_volatile: false,
-                    drop_flag: None,
-                    field_flags: Vec::new(),
-                },
-            );
-        }
-    }
-
     /// Clone `val_expr` for repeated field reads, spilling side-effecting
     /// expressions into a hidden temp so every field reads the same value.
     /// The temp is borrow-only (no drop flag), mirroring the fprint/sprint
@@ -1569,7 +1551,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let tmp = self.create_entry_alloca(function, &name, value.get_type())?;
         self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
-        self.bind_hidden(&name, tmp, ast_ty.clone());
+        self.declare_local(&name, tmp, ast_ty.clone(), false, false);
         self.register_owner_state(
             &ast::Identifier {
                 name: name.clone(),
@@ -1816,7 +1798,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.create_entry_alloca(fn_ctx, "fprint.writer", writer_val.get_type())?;
                 self.builder.build_store(writer_tmp, writer_val)?;
                 let ast_ty = self.require_expr_type(w)?;
-                self.bind_hidden("__fprint_writer", writer_tmp, ast_ty);
+                self.declare_local("__fprint_writer", writer_tmp, ast_ty, false, false);
                 (1, identifier_expression("__fprint_writer", expr.span))
             }
             "sprint" | "format" => {
@@ -1878,7 +1860,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.builder.build_store(slot, value)?;
                 }
 
-                self.bind_hidden("__sprint_writer", writer_tmp, buf_writer_type.clone());
+                let ty = buf_writer_type.clone();
+                self.declare_local("__sprint_writer", writer_tmp, ty, false, false);
                 self.register_owner_state(
                     &ast::Identifier {
                         name: "__sprint_writer".to_string(),

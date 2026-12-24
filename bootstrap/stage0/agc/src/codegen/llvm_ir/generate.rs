@@ -174,6 +174,19 @@ fn check_passes(what: &str, err: LLVMErrorRef) -> CodegenResult<()> {
     )))
 }
 
+/// The type a parameter is passed as: a typed variadic packs into a slice.
+pub(super) fn passed_type(param: &ast::Parameter) -> ast::Type {
+    if !param.is_variadic {
+        return param.param_type.clone();
+    }
+    ast::Type {
+        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
+            element_type: Box::new(param.param_type.clone()),
+        }))),
+        span: param.param_type.span,
+    }
+}
+
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Emits a private NUL-terminated string global for the backtrace table.
     fn emit_bt_string(&mut self, ordinal: usize, text: &str) -> inkwell::values::GlobalValue<'ctx> {
@@ -782,22 +795,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     fn function_item_signature(func: &ast::FunctionItem) -> FunctionSig {
-        let params = func
-            .parameters
-            .iter()
-            .map(|param| {
-                if param.is_variadic {
-                    ast::Type {
-                        kind: Box::new(ast::TypeKind::Slice(Box::new(ast::SliceType {
-                            element_type: Box::new(param.param_type.clone()),
-                        }))),
-                        span: param.param_type.span,
-                    }
-                } else {
-                    param.param_type.clone()
-                }
-            })
-            .collect();
+        let params = func.parameters.iter().map(passed_type).collect();
         FunctionSig {
             params,
             return_type: func.return_type.clone(),

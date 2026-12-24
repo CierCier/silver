@@ -12,7 +12,8 @@ use std::sync::Arc;
 
 use inkwell::AddressSpace;
 use inkwell::IntPredicate;
-use inkwell::attributes::{Attribute, AttributeLoc};
+use inkwell::attributes::AttributeLoc;
+use inkwell::basic_block::BasicBlock;
 use inkwell::module::Linkage;
 use inkwell::types::StructType;
 use inkwell::values::{FunctionValue, IntValue, PointerValue};
@@ -52,11 +53,29 @@ pub(crate) struct RuntimeOwner<'ctx> {
     data: PointerValue<'ctx>,
 }
 
-fn builder_error(error: inkwell::builder::BuilderError) -> CodegenError {
-    CodegenError::new(format!("owner state: {error}"))
+fn plan_message(error: impl std::fmt::Debug) -> String {
+    crate::diagnostics::messages::owner_init_plan_error(&format!("{error:?}"))
 }
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
+    /// Branches to `external` when `state` is the initialized capability of a
+    /// value without an owner tree, else to `tracked`.
+    fn branch_if_external(
+        &self,
+        state: PointerValue<'ctx>,
+        external: BasicBlock<'ctx>,
+        tracked: BasicBlock<'ctx>,
+        name: &str,
+    ) -> CodegenResult<()> {
+        let initialized = self.initialized_reference_state();
+        let is_external =
+            self.builder
+                .build_int_compare(IntPredicate::EQ, state, initialized, name)?;
+        self.builder
+            .build_conditional_branch(is_external, external, tracked)?;
+        Ok(())
+    }
+
     pub(crate) fn owner_node_for_storage(
         &self,
         data: PointerValue<'ctx>,
@@ -99,15 +118,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<PointerValue<'ctx>> {
         match &owner.nodes {
             OwnerNodes::Local(storage) if node == 0 => Ok(*storage),
-            OwnerNodes::Local(storage) => unsafe {
+            OwnerNodes::Local(storage) => Ok(unsafe {
                 self.builder.build_in_bounds_gep(
                     self.owner_node_type(),
                     *storage,
                     &[self.context.i64_type().const_int(node as u64, false)],
                     "owner.node",
                 )
-            }
-            .map_err(builder_error),
+            }?),
             OwnerNodes::Borrowed(nodes) => Ok(nodes[node]),
         }
     }
@@ -117,14 +135,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         owner: &RuntimeOwner<'ctx>,
         node: usize,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        self.builder
-            .build_struct_gep(
-                self.owner_node_type(),
-                self.owner_node_ptr(owner, node)?,
-                NODE_STATE,
-                "owner.state.ptr",
-            )
-            .map_err(builder_error)
+        Ok(self.builder.build_struct_gep(
+            self.owner_node_type(),
+            self.owner_node_ptr(owner, node)?,
+            NODE_STATE,
+            "owner.state.ptr",
+        )?)
     }
 
     /// Address of `child`'s value given its parent's value address.
@@ -202,17 +218,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let plan = self
             .ownership
             .owner_layout(function_id, id, ty, initialized)
-            .map_err(|e| {
-                CodegenError::with_span(
-                    crate::diagnostics::messages::owner_init_plan_error(&format!("{e:?}")),
-                    identifier.span,
-                )
-            })?;
-        plan.validate().map_err(|e| {
-            CodegenError::new(crate::diagnostics::messages::owner_init_plan_error(
-                &format!("{e:?}"),
-            ))
-        })?;
+            .map_err(|e| CodegenError::with_span(plan_message(e), identifier.span))?;
+        plan.validate()
+            .map_err(|e| CodegenError::new(plan_message(e)))?;
         let node_type = self.owner_node_type();
         let storage_type = node_type.array_type(plan.nodes.len() as u32);
         let function = self
@@ -331,18 +339,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ty,
                 false,
             )
-            .map_err(|e| {
-                CodegenError::with_span(
-                    crate::diagnostics::messages::owner_init_plan_error(&format!("{e:?}")),
-                    span,
-                )
-            })?;
-        plan.validate().map_err(|e| {
-            CodegenError::with_span(
-                crate::diagnostics::messages::owner_init_plan_error(&format!("{e:?}")),
-                span,
-            )
-        })?;
+            .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
+        plan.validate()
+            .map_err(|e| CodegenError::with_span(plan_message(e), span))?;
         let mut nodes = vec![state];
         for node in plan.nodes.iter().skip(1) {
             let parent = node.parent.expect("validated borrowed node");
@@ -384,30 +383,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let done = self
             .context
             .append_basic_block(function, "borrowed.drop.done");
-        let initialized = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                state,
-                self.initialized_reference_state(),
-                "borrowed.initialized",
-            )
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(initialized, foreign, tracked)
-            .map_err(builder_error)?;
+        self.branch_if_external(state, foreign, tracked, "borrowed.initialized")?;
         self.builder.position_at_end(foreign);
         self.emit_drop_glue_at_pointer(ty, data)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .map_err(builder_error)?;
+        self.builder.build_unconditional_branch(done)?;
         self.builder.position_at_end(tracked);
         let owner = self.borrowed_owner(data, ty, state, span)?;
         self.emit_owner_cleanup(&owner, 0)?;
         self.emit_owner_transition(state, false)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .map_err(builder_error)?;
+        self.builder.build_unconditional_branch(done)?;
         self.builder.position_at_end(done);
         Ok(())
     }
@@ -431,23 +415,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let done = self
             .context
             .append_basic_block(function, "borrowed.initialized");
-        let foreign = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                state,
-                self.initialized_reference_state(),
-                "borrowed.external",
-            )
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(foreign, done, tracked)
-            .map_err(builder_error)?;
+        self.branch_if_external(state, done, tracked, "borrowed.external")?;
         self.builder.position_at_end(tracked);
         self.emit_owner_transition(state, true)?;
-        self.builder
-            .build_unconditional_branch(done)
-            .map_err(builder_error)?;
+        self.builder.build_unconditional_branch(done)?;
         self.builder.position_at_end(done);
         Ok(())
     }
@@ -477,18 +448,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let tracked = self
             .context
             .append_basic_block(function, "borrowed.move.tracked");
-        let foreign = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                state,
-                self.initialized_reference_state(),
-                "borrowed.move.external",
-            )
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(foreign, invalid, tracked)
-            .map_err(builder_error)?;
+        self.branch_if_external(state, invalid, tracked, "borrowed.move.external")?;
         self.builder.position_at_end(invalid);
         // A thin foreign/container reference cannot leave its pointee partial.
         let trap = self.module.get_function("llvm.trap").unwrap_or_else(|| {
@@ -498,10 +458,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 None,
             )
         });
-        self.builder
-            .build_call(trap, &[], "")
-            .map_err(builder_error)?;
-        self.builder.build_unreachable().map_err(builder_error)?;
+        self.builder.build_call(trap, &[], "")?;
+        self.builder.build_unreachable()?;
         self.builder.position_at_end(tracked);
         self.emit_owner_transition(state, false)
     }
@@ -584,11 +542,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         let place = self.resolve_lvalue_place(expression)?;
         let value_type = self.lower_basic_type(&place.ty)?;
-        let value = if self.lvalue_is_volatile(expression) {
-            self.emit_volatile_load(value_type, place.ptr, "indexed.owner.value")?
-        } else {
-            self.load_value(value_type, place.ptr, "indexed.owner.value")?
-        };
+        let value = self.load_place(expression, value_type, place.ptr, "indexed.owner.value")?;
         let Some(state) = place.state else {
             return Ok(Some(value));
         };
@@ -600,9 +554,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "indexed.owner.state",
             self.context.ptr_type(AddressSpace::default()).into(),
         )?;
-        self.builder
-            .build_store(slot, state)
-            .map_err(builder_error)?;
+        self.builder.build_store(slot, state)?;
         self.indexed_owner_states
             .insert((expression.span.into(), function), (slot, place.ty));
         Ok(Some(value))
@@ -630,8 +582,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.context.ptr_type(AddressSpace::default()),
                 slot,
                 "indexed.owner.state",
-            )
-            .map_err(builder_error)?
+            )?
             .into_pointer_value();
         self.move_borrowed_place(slot, &ty, state, expression.span)?;
         Ok(true)
@@ -692,11 +643,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(false);
         }
         path.reverse();
-        let node = owner.plan.node_for_path(&path.join(".")).map_err(|e| {
-            CodegenError::new(crate::diagnostics::messages::owner_init_plan_error(
-                &format!("{e:?}"),
-            ))
-        })?;
+        let node = owner
+            .plan
+            .node_for_path(&path.join("."))
+            .map_err(|e| CodegenError::new(plan_message(e)))?;
         let Some(node) = node else {
             return Ok(false);
         };
@@ -776,11 +726,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(owner) = self.owner_states.get(&var.ptr).cloned() else {
             return Ok(false);
         };
-        let node = owner.plan.node_for_path(path).map_err(|e| {
-            CodegenError::new(crate::diagnostics::messages::owner_init_plan_error(
-                &format!("{e:?}"),
-            ))
-        })?;
+        let node = owner
+            .plan
+            .node_for_path(path)
+            .map_err(|e| CodegenError::new(plan_message(e)))?;
         let Some(node) = node else {
             return Ok(false);
         };
@@ -801,8 +750,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .i8_type()
             .const_int(if initialized { INIT } else { UNINIT }, false);
         self.builder
-            .build_call(helper, &[node.into(), state.into()], "")
-            .map_err(builder_error)?;
+            .build_call(helper, &[node.into(), state.into()], "")?;
         Ok(())
     }
 
@@ -817,13 +765,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(state);
         }
         let helper = self.owner_helper(PROJECT_HELPER)?;
-        let index = self
-            .builder
-            .build_int_s_extend_or_bit_cast(index, self.context.i64_type(), "owner.index")
-            .map_err(builder_error)?;
+        let index = self.builder.build_int_s_extend_or_bit_cast(
+            index,
+            self.context.i64_type(),
+            "owner.index",
+        )?;
         self.builder
-            .build_call(helper, &[state.into(), index.into()], "owner.child")
-            .map_err(builder_error)?
+            .build_call(helper, &[state.into(), index.into()], "owner.child")?
             .try_as_basic_value()
             .basic()
             .map(|value| value.into_pointer_value())
@@ -855,23 +803,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let state_ptr = self.owner_state_ptr(owner, node)?;
         let state = self
             .builder
-            .build_load(self.context.i8_type(), state_ptr, "owner.cleanup.state")
-            .map_err(builder_error)?
+            .build_load(self.context.i8_type(), state_ptr, "owner.cleanup.state")?
             .into_int_value();
         let run = self.context.append_basic_block(function, "owner.cleanup");
         let after = self.context.append_basic_block(function, "owner.after");
-        let present = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                state,
-                self.context.i8_type().const_zero(),
-                "owner.present",
-            )
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(present, run, after)
-            .map_err(builder_error)?;
+        let present = self.builder.build_int_compare(
+            IntPredicate::NE,
+            state,
+            self.context.i8_type().const_zero(),
+            "owner.present",
+        )?;
+        self.builder.build_conditional_branch(present, run, after)?;
         self.builder.position_at_end(run);
         if plan.child_count == 0 {
             self.emit_drop_glue_at_pointer(&plan.ty, value)?;
@@ -879,29 +821,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(drop_name) = self.get_drop_function_name(&plan.ty)? {
                 let own = self.context.append_basic_block(function, "owner.own.drop");
                 let cascade = self.context.append_basic_block(function, "owner.cascade");
-                let full = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::EQ,
-                        state,
-                        self.context.i8_type().const_int(INIT, false),
-                        "owner.full",
-                    )
-                    .map_err(builder_error)?;
-                self.builder
-                    .build_conditional_branch(full, own, cascade)
-                    .map_err(builder_error)?;
+                let full = self.builder.build_int_compare(
+                    IntPredicate::EQ,
+                    state,
+                    self.context.i8_type().const_int(INIT, false),
+                    "owner.full",
+                )?;
+                self.builder.build_conditional_branch(full, own, cascade)?;
                 self.builder.position_at_end(own);
                 let drop = self
                     .module
                     .get_function(&drop_name)
                     .ok_or_else(|| CodegenError::new("resolved destructor missing"))?;
                 self.builder
-                    .build_call(drop, &[value.into()], "owner.drop")
-                    .map_err(builder_error)?;
-                self.builder
-                    .build_unconditional_branch(cascade)
-                    .map_err(builder_error)?;
+                    .build_call(drop, &[value.into()], "owner.drop")?;
+                self.builder.build_unconditional_branch(cascade)?;
                 self.builder.position_at_end(cascade);
             }
             let children = plan.first_child..plan.first_child + plan.child_count as usize;
@@ -914,11 +848,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         self.builder
-            .build_store(state_ptr, self.context.i8_type().const_zero())
-            .map_err(builder_error)?;
-        self.builder
-            .build_unconditional_branch(after)
-            .map_err(builder_error)?;
+            .build_store(state_ptr, self.context.i8_type().const_zero())?;
+        self.builder.build_unconditional_branch(after)?;
         self.builder.position_at_end(after);
         Ok(())
     }
@@ -944,20 +875,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .module
             .add_function(name, fn_type, Some(Linkage::Internal));
         for attribute in ["nounwind", "nofree", "nosync"] {
-            let kind = Attribute::get_named_enum_kind_id(attribute);
-            function.add_attribute(
-                AttributeLoc::Function,
-                self.context.create_enum_attribute(kind, 0),
-            );
+            function.add_attribute(AttributeLoc::Function, self.enum_attribute(attribute));
         }
         if name == PROJECT_HELPER {
             // -O2's always-inline pass restores the inline projection; -O0
             // keeps one call per projection.
-            let kind = Attribute::get_named_enum_kind_id("alwaysinline");
-            function.add_attribute(
-                AttributeLoc::Function,
-                self.context.create_enum_attribute(kind, 0),
-            );
+            let inline = self.enum_attribute("alwaysinline");
+            function.add_attribute(AttributeLoc::Function, inline);
         }
         // The helper is emitted while another body is open: keep that body's
         // debug scope off these instructions.
@@ -984,13 +908,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let pointer = self
             .builder
-            .build_struct_gep(self.owner_node_type(), node, field, name)
-            .map_err(builder_error)?;
-        Ok(self
-            .builder
-            .build_load(ty, pointer, name)
-            .map_err(builder_error)?
-            .into_int_value())
+            .build_struct_gep(self.owner_node_type(), node, field, name)?;
+        Ok(self.builder.build_load(ty, pointer, name)?.into_int_value())
     }
 
     /// `node + offset` in nodes; `offset` is a signed i32 or i64.
@@ -1000,15 +919,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         offset: IntValue<'ctx>,
         name: &str,
     ) -> CodegenResult<PointerValue<'ctx>> {
-        let offset = self
-            .builder
-            .build_int_s_extend_or_bit_cast(offset, self.context.i64_type(), name)
-            .map_err(builder_error)?;
-        unsafe {
+        let offset =
             self.builder
-                .build_in_bounds_gep(self.owner_node_type(), node, &[offset], name)
-        }
-        .map_err(builder_error)
+                .build_int_s_extend_or_bit_cast(offset, self.context.i64_type(), name)?;
+        Ok(unsafe {
+            self.builder
+                .build_in_bounds_gep(self.owner_node_type(), node, &[offset], name)?
+        })
     }
 
     /// `set(node, state)`: stores `state` into `node` and every descendant.
@@ -1028,59 +945,42 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .into_int_value();
 
         self.builder.position_at_end(entry);
-        let state_ptr = self
-            .builder
-            .build_struct_gep(self.owner_node_type(), node, NODE_STATE, "state.ptr")
-            .map_err(builder_error)?;
-        self.builder
-            .build_store(state_ptr, state)
-            .map_err(builder_error)?;
+        let state_ptr =
+            self.builder
+                .build_struct_gep(self.owner_node_type(), node, NODE_STATE, "state.ptr")?;
+        self.builder.build_store(state_ptr, state)?;
         let count = self.load_node_field(node, NODE_CHILD_COUNT, "count")?;
-        let has_children = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                count,
-                i32_type.const_zero(),
-                "has.children",
-            )
-            .map_err(builder_error)?;
+        let has_children = self.builder.build_int_compare(
+            IntPredicate::NE,
+            count,
+            i32_type.const_zero(),
+            "has.children",
+        )?;
         self.builder
-            .build_conditional_branch(has_children, children, done)
-            .map_err(builder_error)?;
+            .build_conditional_branch(has_children, children, done)?;
 
         self.builder.position_at_end(children);
         let first = self.load_node_field(node, NODE_FIRST_CHILD, "first")?;
         let base = self.offset_node(node, first, "base")?;
-        self.builder
-            .build_unconditional_branch(child)
-            .map_err(builder_error)?;
+        self.builder.build_unconditional_branch(child)?;
 
         self.builder.position_at_end(child);
-        let index = self
-            .builder
-            .build_phi(i32_type, "index")
-            .map_err(builder_error)?;
+        let index = self.builder.build_phi(i32_type, "index")?;
         let index_value = index.as_basic_value().into_int_value();
         let target = self.offset_node(base, index_value, "target")?;
         self.builder
-            .build_call(function, &[target.into(), state.into()], "")
-            .map_err(builder_error)?;
+            .build_call(function, &[target.into(), state.into()], "")?;
         let next = self
             .builder
-            .build_int_add(index_value, i32_type.const_int(1, false), "next")
-            .map_err(builder_error)?;
+            .build_int_add(index_value, i32_type.const_int(1, false), "next")?;
         let more = self
             .builder
-            .build_int_compare(IntPredicate::ULT, next, count, "more")
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(more, child, done)
-            .map_err(builder_error)?;
+            .build_int_compare(IntPredicate::ULT, next, count, "more")?;
+        self.builder.build_conditional_branch(more, child, done)?;
         index.add_incoming(&[(&i32_type.const_zero(), children), (&next, child)]);
 
         self.builder.position_at_end(done);
-        self.builder.build_return(None).map_err(builder_error)?;
+        self.builder.build_return(None)?;
         Ok(())
     }
 
@@ -1114,101 +1014,63 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         self.builder.position_at_end(entry);
         self.builder
-            .build_call(set, &[node.into(), state.into()], "")
-            .map_err(builder_error)?;
-        self.builder
-            .build_unconditional_branch(ascend)
-            .map_err(builder_error)?;
+            .build_call(set, &[node.into(), state.into()], "")?;
+        self.builder.build_unconditional_branch(ascend)?;
 
         self.builder.position_at_end(ascend);
-        let current = self
-            .builder
-            .build_phi(pointer, "current")
-            .map_err(builder_error)?;
+        let current = self.builder.build_phi(pointer, "current")?;
         let current_value = current.as_basic_value().into_pointer_value();
         let parent_offset = self.load_node_field(current_value, NODE_PARENT, "parent.offset")?;
-        let has_parent = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                parent_offset,
-                i32_type.const_zero(),
-                "has.parent",
-            )
-            .map_err(builder_error)?;
+        let has_parent = self.builder.build_int_compare(
+            IntPredicate::NE,
+            parent_offset,
+            i32_type.const_zero(),
+            "has.parent",
+        )?;
         self.builder
-            .build_conditional_branch(has_parent, parent_block, done)
-            .map_err(builder_error)?;
+            .build_conditional_branch(has_parent, parent_block, done)?;
 
         self.builder.position_at_end(parent_block);
         let parent = self.offset_node(current_value, parent_offset, "parent")?;
         let count = self.load_node_field(parent, NODE_CHILD_COUNT, "count")?;
         let first = self.load_node_field(parent, NODE_FIRST_CHILD, "first")?;
         let base = self.offset_node(parent, first, "base")?;
-        self.builder
-            .build_unconditional_branch(scan)
-            .map_err(builder_error)?;
+        self.builder.build_unconditional_branch(scan)?;
 
         self.builder.position_at_end(scan);
-        let index = self
-            .builder
-            .build_phi(i32_type, "index")
-            .map_err(builder_error)?;
-        let all = self
-            .builder
-            .build_phi(bool_type, "all")
-            .map_err(builder_error)?;
-        let any = self
-            .builder
-            .build_phi(bool_type, "any")
-            .map_err(builder_error)?;
+        let index = self.builder.build_phi(i32_type, "index")?;
+        let all = self.builder.build_phi(bool_type, "all")?;
+        let any = self.builder.build_phi(bool_type, "any")?;
         let index_value = index.as_basic_value().into_int_value();
         let all_value = all.as_basic_value().into_int_value();
         let any_value = any.as_basic_value().into_int_value();
         let more = self
             .builder
-            .build_int_compare(IntPredicate::ULT, index_value, count, "more")
-            .map_err(builder_error)?;
+            .build_int_compare(IntPredicate::ULT, index_value, count, "more")?;
         self.builder
-            .build_conditional_branch(more, inspect, update)
-            .map_err(builder_error)?;
+            .build_conditional_branch(more, inspect, update)?;
 
         self.builder.position_at_end(inspect);
         let child = self.offset_node(base, index_value, "child")?;
         let child_state = self.load_node_field(child, NODE_STATE, "child.state")?;
-        let live = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                child_state,
-                i8_type.const_int(INIT, false),
-                "live",
-            )
-            .map_err(builder_error)?;
-        let present = self
-            .builder
-            .build_int_compare(
-                IntPredicate::NE,
-                child_state,
-                i8_type.const_zero(),
-                "present",
-            )
-            .map_err(builder_error)?;
-        let next_all = self
-            .builder
-            .build_and(all_value, live, "next.all")
-            .map_err(builder_error)?;
-        let next_any = self
-            .builder
-            .build_or(any_value, present, "next.any")
-            .map_err(builder_error)?;
-        let next_index = self
-            .builder
-            .build_int_add(index_value, i32_type.const_int(1, false), "next.index")
-            .map_err(builder_error)?;
-        self.builder
-            .build_unconditional_branch(scan)
-            .map_err(builder_error)?;
+        let live = self.builder.build_int_compare(
+            IntPredicate::EQ,
+            child_state,
+            i8_type.const_int(INIT, false),
+            "live",
+        )?;
+        let present = self.builder.build_int_compare(
+            IntPredicate::NE,
+            child_state,
+            i8_type.const_zero(),
+            "present",
+        )?;
+        let next_all = self.builder.build_and(all_value, live, "next.all")?;
+        let next_any = self.builder.build_or(any_value, present, "next.any")?;
+        let next_index =
+            self.builder
+                .build_int_add(index_value, i32_type.const_int(1, false), "next.index")?;
+        self.builder.build_unconditional_branch(scan)?;
         index.add_incoming(&[
             (&i32_type.const_zero(), parent_block),
             (&next_index, inspect),
@@ -1230,32 +1092,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 i8_type.const_int(PARTIAL, false),
                 i8_type.const_zero(),
                 "partial",
-            )
-            .map_err(builder_error)?
+            )?
             .into_int_value();
-        let summary = self
-            .builder
-            .build_select(
-                all_value,
-                i8_type.const_int(INIT, false),
-                partial,
-                "summary",
-            )
-            .map_err(builder_error)?;
-        let parent_state = self
-            .builder
-            .build_struct_gep(self.owner_node_type(), parent, NODE_STATE, "parent.state")
-            .map_err(builder_error)?;
-        self.builder
-            .build_store(parent_state, summary)
-            .map_err(builder_error)?;
-        self.builder
-            .build_unconditional_branch(ascend)
-            .map_err(builder_error)?;
+        let summary = self.builder.build_select(
+            all_value,
+            i8_type.const_int(INIT, false),
+            partial,
+            "summary",
+        )?;
+        let parent_state = self.builder.build_struct_gep(
+            self.owner_node_type(),
+            parent,
+            NODE_STATE,
+            "parent.state",
+        )?;
+        self.builder.build_store(parent_state, summary)?;
+        self.builder.build_unconditional_branch(ascend)?;
         current.add_incoming(&[(&node, entry), (&parent, update)]);
 
         self.builder.position_at_end(done);
-        self.builder.build_return(None).map_err(builder_error)?;
+        self.builder.build_return(None)?;
         Ok(())
     }
 
@@ -1275,29 +1131,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .into_int_value();
 
         self.builder.position_at_end(entry);
-        let initialized = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                state,
-                self.initialized_reference_state(),
-                "initialized",
-            )
-            .map_err(builder_error)?;
-        self.builder
-            .build_conditional_branch(initialized, external, tracked)
-            .map_err(builder_error)?;
+        self.branch_if_external(state, external, tracked, "initialized")?;
 
         self.builder.position_at_end(external);
-        self.builder
-            .build_return(Some(&state))
-            .map_err(builder_error)?;
+        self.builder.build_return(Some(&state))?;
 
         self.builder.position_at_end(tracked);
         let child = self.tracked_reference_child(state, index)?;
-        self.builder
-            .build_return(Some(&child))
-            .map_err(builder_error)?;
+        self.builder.build_return(Some(&child))?;
         Ok(())
     }
 

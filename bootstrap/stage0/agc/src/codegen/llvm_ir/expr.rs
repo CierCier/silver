@@ -993,7 +993,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Loads from the place `expr` names, keeping its volatility.
-    fn load_place(
+    pub(super) fn load_place(
         &mut self,
         expr: &ast::Expression,
         ty: BasicTypeEnum<'ctx>,
