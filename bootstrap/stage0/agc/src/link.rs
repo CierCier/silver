@@ -255,13 +255,13 @@ fn msvc_default_libs(static_crt: bool) -> &'static [&'static str] {
 /// the discovered MSVC/SDK dirs), in its order, for probing which library
 /// file a bare `#[link]` name resolves to.
 fn native_search_dirs_win(
-    plan: &CompilePlan,
     dependency_paths: &[PathBuf],
     msvc_dirs: &[PathBuf],
+    lib_dirs: &[PathBuf],
 ) -> Vec<PathBuf> {
     let mut dirs = msvc_dirs.to_vec();
     dirs.extend(dependency_library_dirs(dependency_paths));
-    dirs.extend(plan.cli.lib_dirs.iter().cloned());
+    dirs.extend(lib_dirs.iter().cloned());
     dirs
 }
 
@@ -606,7 +606,7 @@ pub(crate) fn link_exe_with_lld_link(
         link.arg(lib);
     }
     // `#[link(name = "foo")]` native deps resolve against the SDK/libpath as foo.lib.
-    let search_dirs = native_search_dirs_win(plan, dependency_paths, &msvc_dirs);
+    let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, &plan.cli.lib_dirs);
     for lib in native_libs {
         add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
     }
@@ -815,6 +815,7 @@ pub(crate) fn link_shared_module(
     output_path: &Path,
     dependency_paths: &[PathBuf],
     native_libs: &[String],
+    lib_dirs: &[PathBuf],
 ) -> Result<(), String> {
     let flavor = LinkFlavor::for_target(plan.target());
     if flavor == LinkFlavor::UnsupportedMinGW {
@@ -852,13 +853,13 @@ pub(crate) fn link_shared_module(
         for dir in dependency_library_dirs(dependency_paths) {
             link.arg(format!("/LIBPATH:{}", dir.display()));
         }
-        for dir in &plan.cli.lib_dirs {
+        for dir in lib_dirs {
             link.arg(format!("/LIBPATH:{}", dir.display()));
         }
         for lib in msvc_default_libs(plan.cli.static_link) {
             link.arg(lib);
         }
-        let search_dirs = native_search_dirs_win(plan, dependency_paths, &msvc_dirs);
+        let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, lib_dirs);
         for lib in native_libs {
             add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
         }
@@ -875,7 +876,7 @@ pub(crate) fn link_shared_module(
     for dep in dependency_paths {
         link.arg(dep);
     }
-    for dir in &plan.cli.lib_dirs {
+    for dir in lib_dirs {
         link.arg("-L").arg(dir);
     }
     for dir in dependency_library_dirs(dependency_paths) {

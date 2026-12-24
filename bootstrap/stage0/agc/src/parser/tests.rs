@@ -11,6 +11,19 @@ fn program(source: &str) -> ast::Program {
     parse(source).expect("probe should parse")
 }
 
+#[test]
+fn comparisons_and_shifts_do_not_end_an_initializer() {
+    for source in [
+        "i32 n = f(x > y, 7);",
+        "i32 n = f(x < y, 7), m = f(1, x >> 2);",
+        "i32 n = a << (b), m = a < b, k = a > b;",
+        "i32 n = g<i32, Vec<Vec<i64>>>(a >> 1, b), m = match (x) { 1 : a >> 1, _ : b };",
+    ] {
+        let source = format!("i32 main() {{ {source} }}");
+        assert!(parse(&source).is_ok(), "{source}: {:?}", parse(&source).err());
+    }
+}
+
 /// The type of a field spelled `source`.
 fn item_type(source: &str) -> String {
     let program = program(&format!("struct Probe {{ {source} field; }}"));

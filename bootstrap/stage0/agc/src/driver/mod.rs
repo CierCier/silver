@@ -779,7 +779,7 @@ fn compile_input(
         LlvmIrGenerator::emit_file(&input, &mut table, FileType::Object, &object)
             .unwrap_or_else(|error| fail_codegen(&error));
         if plan.cli.shared {
-            link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs)
+            link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs, &link.lib_dirs)
                 .unwrap_or_else(|error| fail(error));
             let _ = std::fs::remove_file(&object);
         }

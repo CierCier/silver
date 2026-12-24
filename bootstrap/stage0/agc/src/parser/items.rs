@@ -622,11 +622,10 @@ impl<'t> Parser<'t> {
                 }
                 let assign = self.here();
                 self.pos += 1;
-                let stop = self.top_level_comma().unwrap_or(self.end);
-                if stop == self.pos {
+                if self.eof() || self.at(&Token::Comma) {
                     return self.error_at(assign, "expected initializer expression");
                 }
-                let value = self.within(stop, Self::whole_expression)?;
+                let value = self.expression()?;
                 end = value.span.end;
                 initializer = Some(value);
             }
@@ -645,22 +644,6 @@ impl<'t> Parser<'t> {
                 return self.error_at(self.prev(), "expected declaration name after ','");
             }
         }
-    }
-
-    /// The comma between two declarators; `<` counts, for `f<a, b>()`.
-    fn top_level_comma(&self) -> Option<usize> {
-        let mut depth = 0usize;
-        (self.pos..self.end).find(|&index| {
-            match self.tokens[index].kind {
-                Token::LeftParen | Token::LeftBracket | Token::LeftBrace | Token::Less => depth += 1,
-                Token::RightParen | Token::RightBracket | Token::RightBrace | Token::Greater => {
-                    depth = depth.saturating_sub(1);
-                }
-                Token::Comma => return depth == 0,
-                _ => {}
-            }
-            false
-        })
     }
 
     fn global(&mut self) -> Result<ast::GlobalVariableItem, ParseError> {

@@ -485,13 +485,7 @@ impl<'t> Parser<'t> {
             args.extend(self.list(&Token::RightParen, |p| p.expression().map(ast::MacroArg::Expression))?);
             self.expect(&Token::RightParen, "expected ')' after macro arguments")?;
         }
-        // The call's span runs to the end of the token after it, when the
-        // surrounding construct has one.
-        let end = match self.peek() {
-            Some(Token::Semicolon) | None => name.span.end,
-            Some(_) => self.here().end,
-        };
-        Ok(expr(E::MacroCall { name, args }, start.with_end(end)))
+        Ok(expr(E::MacroCall { name, args }, start.with_end(self.prev().end)))
     }
 
     /// `match e { pattern [, guard]: body, ... }`.
