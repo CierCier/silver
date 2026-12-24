@@ -3,7 +3,9 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::attributes::validate_global_attributes;
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
-use crate::module_artifact::{ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key};
+use crate::module_artifact::{
+    ExportKind, ModuleArtifact, ModuleExport, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
+};
 use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
 use crate::semantic::monomorph::MonomorphRequest;
@@ -722,8 +724,8 @@ impl TypeChecker {
                 type_params: export.type_params.clone(),
                 bounds: Vec::new(),
                 source: std::sync::Arc::new(ast::FunctionItem {
-                    name: placeholder_name(export.name.clone()),
-                    generics: Self::export_type_params_to_generics(&export.type_params),
+                    name: synthetic_identifier(export.name.clone()),
+                    generics: synthetic_generics(&export.type_params),
                     is_variadic: export.is_variadic,
                     parameters: placeholder_parameters(&params),
                     return_type: placeholder_return(&return_type),
@@ -753,7 +755,7 @@ impl TypeChecker {
                 implicit_type_params: Vec::new(),
             }),
             source_method: std::sync::Arc::new(ast::ImplFunction {
-                name: placeholder_name(method_name.to_string()),
+                name: synthetic_identifier(method_name.to_string()),
                 generics: None,
                 is_variadic: export.is_variadic,
                 parameters: placeholder_parameters(&params),
@@ -859,28 +861,6 @@ impl TypeChecker {
                 type_params: export.type_params.clone(),
             },
         );
-    }
-
-    fn export_type_params_to_generics(type_params: &[String]) -> Option<ast::Generics> {
-        if type_params.is_empty() {
-            return None;
-        }
-        let params = type_params
-            .iter()
-            .map(|name| {
-                ast::GenericParam::Type(ast::TypeParam {
-                    name: placeholder_name(name.clone()),
-                    bounds: Vec::new(),
-                    default: None,
-                    span: Span::default(),
-                })
-            })
-            .collect::<Vec<_>>();
-        Some(ast::Generics {
-            params,
-            where_clause: None,
-            span: Span::default(),
-        })
     }
 
     fn collect_imported_functions(&mut self, table: &mut CompilerSymbolTable) {
@@ -5997,19 +5977,12 @@ mod rewrite;
 pub use rewrite::{populate_for_in_iterator_types, populate_inferred_let_types, rewrite_bare_constructors};
 
 /// The pieces of the signature-only items that stand for imported functions.
-fn placeholder_name(name: String) -> ast::Identifier {
-    ast::Identifier {
-        name,
-        span: Span::default(),
-    }
-}
-
 fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
     types
         .iter()
         .enumerate()
         .map(|(index, ty)| ast::Parameter {
-            name: placeholder_name(format!("p{index}")),
+            name: synthetic_identifier(format!("p{index}")),
             param_type: ty.to_ast(),
             is_mutable: false,
             is_variadic: false,

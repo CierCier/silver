@@ -5,10 +5,13 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::diagnostics::{self, Severity};
 use crate::lexer::Span;
-use crate::module_artifact::{ExportKind, ModuleArtifact, ast_type_from_canonical_key};
+use crate::module_artifact::{
+    ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
+};
 use crate::parser::ast;
 use crate::parser::visit::{
-    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_item, walk_local_mut,
+    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_item, walk_item_mut,
+    walk_local_mut,
     walk_statement_mut, walk_type, walk_type_mut,
 };
 use crate::types::Type;
@@ -192,18 +195,8 @@ pub fn append_monomorphs(
     let mut imported_generic_items = Vec::new();
     for module in imported_modules {
         for item in module.template_items() {
-            match &item.kind {
-                ast::ItemKind::Struct(s) if s.generics.is_some() => {
-                    generic_types
-                        .entry(s.name.name.clone())
-                        .or_insert(GenericTypeItem::Struct(s.clone()));
-                }
-                ast::ItemKind::Enum(e) if e.generics.is_some() => {
-                    generic_types
-                        .entry(e.name.name.clone())
-                        .or_insert(GenericTypeItem::Enum(e.clone()));
-                }
-                _ => {}
+            if let Some((name, template)) = GenericTypeItem::declared(&item.kind) {
+                generic_types.entry(name).or_insert(template);
             }
             imported_generic_items.push(item);
         }
@@ -393,28 +386,70 @@ enum GenericTypeItem {
     Enum(ast::EnumItem),
 }
 
-fn collect_generic_types(program: &ast::Program) -> HashMap<String, GenericTypeItem> {
-    let mut types = HashMap::default();
-    for item in &program.items {
-        match &item.kind {
-            ast::ItemKind::Struct(struct_item) => {
-                if struct_item.generics.is_some() {
-                    types.insert(
-                        struct_item.name.name.clone(),
-                        GenericTypeItem::Struct(struct_item.clone()),
-                    );
-                }
+impl GenericTypeItem {
+    /// The template a generic struct or enum declaration is, and its name.
+    fn declared(kind: &ast::ItemKind) -> Option<(String, Self)> {
+        match kind {
+            ast::ItemKind::Struct(item) if item.generics.is_some() => {
+                Some((item.name.name.clone(), Self::Struct(item.clone())))
             }
-            ast::ItemKind::Enum(enum_item) if enum_item.generics.is_some() => {
-                types.insert(
-                    enum_item.name.name.clone(),
-                    GenericTypeItem::Enum(enum_item.clone()),
-                );
+            ast::ItemKind::Enum(item) if item.generics.is_some() => {
+                Some((item.name.name.clone(), Self::Enum(item.clone())))
             }
-            _ => {}
+            _ => None,
         }
     }
-    types
+
+    fn generics(&self) -> Option<&ast::Generics> {
+        match self {
+            Self::Struct(item) => item.generics.as_ref(),
+            Self::Enum(item) => item.generics.as_ref(),
+        }
+    }
+
+    /// The concrete declaration `mangled`, with `mapping` applied to the
+    /// field and payload types.
+    fn instantiate(&self, mangled: &str, mapping: &HashMap<String, Type>) -> ast::Item {
+        let (kind, span) = match self {
+            Self::Struct(template) => {
+                let mut item = template.clone();
+                item.name.name = mangled.to_string();
+                item.generics = None;
+                (ast::ItemKind::Struct(item), template.name.span)
+            }
+            Self::Enum(template) => {
+                let mut item = template.clone();
+                item.name.name = mangled.to_string();
+                item.generics = None;
+                (ast::ItemKind::Enum(item), template.name.span)
+            }
+        };
+        let mut item = ast::Item {
+            kind,
+            span,
+            visibility: ast::Visibility::Private,
+            attributes: Vec::new(),
+        };
+        walk_item_mut(&mut SubstituteDeclared(mapping), &mut item);
+        item
+    }
+}
+
+/// Substitutes each declared type of an item once, as a whole.
+struct SubstituteDeclared<'a>(&'a HashMap<String, Type>);
+
+impl VisitMut for SubstituteDeclared<'_> {
+    fn ty(&mut self, ty: &mut ast::Type) {
+        *ty = substitute_ast_type(ty, self.0);
+    }
+}
+
+fn collect_generic_types(program: &ast::Program) -> HashMap<String, GenericTypeItem> {
+    program
+        .items
+        .iter()
+        .filter_map(|item| GenericTypeItem::declared(&item.kind))
+        .collect()
 }
 
 /// Rebuild generic struct templates for imported module exports that carry
@@ -422,129 +457,61 @@ fn collect_generic_types(program: &ast::Program) -> HashMap<String, GenericTypeI
 /// an exported `Pair<T>`). The library's source is not available; the export
 /// metadata (type param names + field type keys) is sufficient.
 fn collect_imported_generic_types(modules: &[ModuleArtifact]) -> HashMap<String, GenericTypeItem> {
+    let span = Span::default();
+    let field = |field: &ModuleField| {
+        Some(ast::Field {
+            name: synthetic_identifier(field.name.clone()),
+            field_type: ast_type_from_canonical_key(&field.type_key).ok()?,
+            visibility: ast::Visibility::Public,
+            tags: HashMap::default(),
+            span,
+        })
+    };
     let mut types = HashMap::default();
-    for module in modules {
-        for export in &module.exports {
-            if (export.kind != ExportKind::Struct && export.kind != ExportKind::Enum)
-                || export.type_params.is_empty()
-            {
-                continue;
-            }
-            let span = Span::default();
-            let generics = Some(ast::Generics {
-                params: export
-                    .type_params
-                    .iter()
-                    .map(|name| {
-                        ast::GenericParam::Type(ast::TypeParam {
-                            name: ast::Identifier {
-                                name: name.clone(),
-                                span,
-                            },
-                            bounds: Vec::new(),
-                            default: None,
-                            span,
-                        })
-                    })
-                    .collect(),
-                where_clause: None,
-                span,
-            });
-            match export.kind {
-                ExportKind::Struct => {
-                    let fields = export
-                        .fields
-                        .iter()
-                        .filter_map(|field| {
-                            let field_type = ast_type_from_canonical_key(&field.type_key).ok()?;
-                            Some(ast::Field {
-                                name: ast::Identifier {
-                                    name: field.name.clone(),
-                                    span,
-                                },
-                                field_type,
-                                visibility: ast::Visibility::Public,
-                                tags: HashMap::default(),
-                                span,
-                            })
-                        })
-                        .collect();
-                    types.insert(
-                        export.name.clone(),
-                        GenericTypeItem::Struct(ast::StructItem {
-                            name: ast::Identifier {
-                                name: export.name.clone(),
-                                span,
-                            },
-                            generics,
-                            fields,
-                        }),
-                    );
-                }
-                ExportKind::Enum => {
-                    let variants = export
-                        .enum_variants
-                        .iter()
-                        .map(|variant| {
-                            let data = if !variant.payload_fields.is_empty() {
-                                ast::EnumVariantData::Struct(
-                                    variant
-                                        .payload_fields
-                                        .iter()
-                                        .filter_map(|field| {
-                                            let field_type =
-                                                ast_type_from_canonical_key(&field.type_key)
-                                                    .ok()?;
-                                            Some(ast::Field {
-                                                name: ast::Identifier {
-                                                    name: field.name.clone(),
-                                                    span,
-                                                },
-                                                field_type,
-                                                visibility: ast::Visibility::Public,
-                                                tags: HashMap::default(),
-                                                span,
-                                            })
-                                        })
-                                        .collect(),
-                                )
-                            } else if !variant.payload_types.is_empty() {
-                                ast::EnumVariantData::Tuple(
-                                    variant
-                                        .payload_types
-                                        .iter()
-                                        .filter_map(|key| ast_type_from_canonical_key(key).ok())
-                                        .collect(),
-                                )
-                            } else {
-                                ast::EnumVariantData::Unit
-                            };
-                            ast::EnumVariant {
-                                name: ast::Identifier {
-                                    name: variant.name.clone(),
-                                    span,
-                                },
-                                data,
-                                discriminant: Some(variant.value),
-                                span,
-                            }
-                        })
-                        .collect();
-                    types.insert(
-                        export.name.clone(),
-                        GenericTypeItem::Enum(ast::EnumItem {
-                            name: ast::Identifier {
-                                name: export.name.clone(),
-                                span,
-                            },
-                            generics,
-                            variants,
-                        }),
-                    );
-                }
-                _ => {}
-            }
+    for export in modules.iter().flat_map(|module| &module.exports) {
+        if export.type_params.is_empty() {
+            continue;
         }
+        let name = synthetic_identifier(export.name.clone());
+        let generics = synthetic_generics(&export.type_params);
+        let template = match export.kind {
+            ExportKind::Struct => GenericTypeItem::Struct(ast::StructItem {
+                name,
+                generics,
+                fields: export.fields.iter().filter_map(field).collect(),
+            }),
+            ExportKind::Enum => {
+                let variants = export.enum_variants.iter().map(|variant| {
+                    let data = if !variant.payload_fields.is_empty() {
+                        let fields = variant.payload_fields.iter().filter_map(field).collect();
+                        ast::EnumVariantData::Struct(fields)
+                    } else if !variant.payload_types.is_empty() {
+                        ast::EnumVariantData::Tuple(
+                            variant
+                                .payload_types
+                                .iter()
+                                .filter_map(|key| ast_type_from_canonical_key(key).ok())
+                                .collect(),
+                        )
+                    } else {
+                        ast::EnumVariantData::Unit
+                    };
+                    ast::EnumVariant {
+                        name: synthetic_identifier(variant.name.clone()),
+                        data,
+                        discriminant: Some(variant.value),
+                        span,
+                    }
+                });
+                GenericTypeItem::Enum(ast::EnumItem {
+                    name,
+                    generics,
+                    variants: variants.collect(),
+                })
+            }
+            _ => continue,
+        };
+        types.insert(export.name.clone(), template);
     }
     types
 }
@@ -569,13 +536,7 @@ fn collect_struct_instantiations(
 ) {
     let defaults = generic_structs
         .iter()
-        .map(|(name, item)| {
-            let generics = match item {
-                GenericTypeItem::Struct(item) => item.generics.as_ref(),
-                GenericTypeItem::Enum(item) => item.generics.as_ref(),
-            };
-            (name.clone(), type_param_defaults(generics))
-        })
+        .map(|(name, item)| (name.clone(), type_param_defaults(item.generics())))
         .collect();
     let mut collector = Instantiations { generic_structs, defaults, instantiations, scopes: Vec::new() };
     program.items.iter().for_each(|item| collector.item(item));
@@ -673,18 +634,11 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
         if let Some((base, args)) = concrete_named_type(&normalized, &self.scopes)
             && let Some(item) = self.generic_structs.get(&base)
         {
-            let generics = match item {
-                GenericTypeItem::Struct(item) => item.generics.as_ref(),
-                GenericTypeItem::Enum(item) => item.generics.as_ref(),
-            };
-            let mapping = build_mapping_from_generics(generics, &args);
+            let mapping = build_mapping_from_generics(item.generics(), &args);
             let mangled = mangle_name(&base, &args);
             let key = format!("type::{base}::{mangled}");
             self.instantiations.entry(key).or_insert_with(|| {
-                let item = match item {
-                    GenericTypeItem::Struct(item) => instantiate_struct(item, &mangled, &mapping),
-                    GenericTypeItem::Enum(item) => instantiate_enum(item, &mangled, &mapping),
-                };
+                let item = item.instantiate(&mangled, &mapping);
                 TypeInstance { base, mangled, mapping, item }
             });
         }
@@ -700,89 +654,6 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
         } else {
             walk_expression(self, expr);
         }
-    }
-}
-
-fn instantiate_struct(
-    struct_item: &ast::StructItem,
-    mangled: &str,
-    mapping: &HashMap<String, Type>,
-) -> ast::Item {
-    let fields = struct_item
-        .fields
-        .iter()
-        .map(|field| ast::Field {
-            name: field.name.clone(),
-            field_type: substitute_ast_type(&field.field_type, mapping),
-            visibility: field.visibility.clone(),
-            tags: field.tags.clone(),
-            span: field.span,
-        })
-        .collect::<Vec<_>>();
-
-    ast::Item {
-        kind: ast::ItemKind::Struct(ast::StructItem {
-            name: ast::Identifier {
-                name: mangled.to_string(),
-                span: struct_item.name.span,
-            },
-            generics: None,
-            fields,
-        }),
-        span: struct_item.name.span,
-        visibility: ast::Visibility::Private,
-        attributes: Vec::new(),
-    }
-}
-
-fn instantiate_enum(
-    enum_item: &ast::EnumItem,
-    mangled: &str,
-    mapping: &HashMap<String, Type>,
-) -> ast::Item {
-    let variants = enum_item
-        .variants
-        .iter()
-        .map(|variant| ast::EnumVariant {
-            name: variant.name.clone(),
-            data: match &variant.data {
-                ast::EnumVariantData::Unit => ast::EnumVariantData::Unit,
-                ast::EnumVariantData::Tuple(items) => ast::EnumVariantData::Tuple(
-                    items
-                        .iter()
-                        .map(|ty| substitute_ast_type(ty, mapping))
-                        .collect(),
-                ),
-                ast::EnumVariantData::Struct(fields) => ast::EnumVariantData::Struct(
-                    fields
-                        .iter()
-                        .map(|field| ast::Field {
-                            name: field.name.clone(),
-                            field_type: substitute_ast_type(&field.field_type, mapping),
-                            visibility: field.visibility.clone(),
-                            tags: field.tags.clone(),
-                            span: field.span,
-                        })
-                        .collect(),
-                ),
-            },
-            discriminant: variant.discriminant,
-            span: variant.span,
-        })
-        .collect::<Vec<_>>();
-
-    ast::Item {
-        kind: ast::ItemKind::Enum(ast::EnumItem {
-            name: ast::Identifier {
-                name: mangled.to_string(),
-                span: enum_item.name.span,
-            },
-            generics: None,
-            variants,
-        }),
-        span: enum_item.name.span,
-        visibility: ast::Visibility::Private,
-        attributes: Vec::new(),
     }
 }
 

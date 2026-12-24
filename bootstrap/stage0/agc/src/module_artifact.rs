@@ -280,13 +280,12 @@ impl ModuleArtifact {
 
     /// The target the module was built for, if it records one.
     fn target(&self) -> Option<&str> {
-        Some(self.target_triple.as_str()).filter(|target| !target.is_empty() && *target != "unknown")
+        recorded_target(&self.target_triple)
     }
 
     fn default_cfg_for_target(target_triple: &str) -> crate::cfg::CfgSet {
         let mut cfg = crate::cfg::CfgSet::default();
-        let target = Some(target_triple).filter(|target| !target.is_empty() && *target != "unknown");
-        crate::cfg::add_derived_cfgs(&mut cfg, None, target);
+        crate::cfg::add_derived_cfgs(&mut cfg, None, recorded_target(target_triple));
         cfg
     }
 
@@ -391,8 +390,43 @@ impl ModuleArtifact {
     }
 }
 
+fn recorded_target(triple: &str) -> Option<&str> {
+    Some(triple).filter(|target| !target.is_empty() && *target != "unknown")
+}
+
 pub fn module_name_from_path(path: &Path) -> String {
     path.file_stem().and_then(|s| s.to_str()).unwrap_or("module").to_string()
+}
+
+/// A name in a declaration rebuilt from an interface, which has no source.
+pub(crate) fn synthetic_identifier(name: String) -> ast::Identifier {
+    ast::Identifier {
+        name,
+        span: Span::default(),
+    }
+}
+
+/// The unbounded generic parameters an export's type parameter names declare.
+pub(crate) fn synthetic_generics(type_params: &[String]) -> Option<ast::Generics> {
+    if type_params.is_empty() {
+        return None;
+    }
+    let params = type_params
+        .iter()
+        .map(|name| {
+            ast::GenericParam::Type(ast::TypeParam {
+                name: synthetic_identifier(name.clone()),
+                bounds: Vec::new(),
+                default: None,
+                span: Span::default(),
+            })
+        })
+        .collect();
+    Some(ast::Generics {
+        params,
+        where_clause: None,
+        span: Span::default(),
+    })
 }
 
 pub fn ast_type_from_canonical_key(text: &str) -> Result<ast::Type, String> {
@@ -821,22 +855,27 @@ mod reference_abi_tests {
         assert!(ModuleArtifact::from_bytes(&trailing).is_err());
     }
 
+    /// The interface of a module named `name` with this source.
+    fn artifact_of(name: &str, source: &str) -> ModuleArtifact {
+        let dir = std::env::temp_dir().join(format!("agc-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join(format!("{name}.ag"));
+        std::fs::write(&path, source).expect("write module");
+        let artifact = ModuleArtifact::from_source(&path).expect("build artifact");
+        std::fs::remove_dir_all(&dir).ok();
+        artifact
+    }
+
     #[test]
     fn method_signatures_keep_reference_mutability() {
-        let dir = std::env::temp_dir().join(format!("agc-mut-ref-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let path = dir.join("counter.ag");
-        std::fs::write(
-            &path,
+        let artifact = artifact_of(
+            "counter",
             "struct Counter { i64 n; }\n\
              impl Counter {\n\
                  void bump(&mut self) { self.n = self.n + 1; }\n\
                  i64 read(&self) { return self.n; }\n\
              }\n",
-        )
-        .expect("write source");
-        let artifact = ModuleArtifact::from_source(&path).expect("build artifact");
-        std::fs::remove_dir_all(&dir).ok();
+        );
         let signature = |name: &str| {
             artifact
                 .exports
@@ -851,16 +890,10 @@ mod reference_abi_tests {
 
     #[test]
     fn exported_constants_record_folded_values() {
-        let dir = std::env::temp_dir().join(format!("agc-const-export-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).expect("create temp dir");
-        let path = dir.join("sizes.ag");
-        std::fs::write(
-            &path,
+        let artifact = artifact_of(
+            "sizes",
             "const i32 DERIVED = BASE + 1;\nconst i32 BASE = 3;\nconst u8 WRAPPED = (u8)(BASE * 100);\ni32 counter = BASE;\n",
-        )
-        .expect("write module");
-        let artifact = ModuleArtifact::from_source(&path).expect("build artifact");
-        let _ = std::fs::remove_dir_all(&dir);
+        );
         let value = |name: &str| {
             artifact
                 .exports
