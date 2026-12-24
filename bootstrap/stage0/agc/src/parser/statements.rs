@@ -157,6 +157,11 @@ impl<'t> Parser<'t> {
     fn block_statement(&mut self, value_tail: bool, statements: &mut Vec<Statement>) -> Result<(), ParseError> {
         let start = self.pos;
         let parsed = match self.peek() {
+            // A stray `;`, such as after an `if` block, is an empty statement.
+            Some(Token::Semicolon) => {
+                self.pos += 1;
+                return Ok(());
+            }
             Some(Token::If) => self.if_statement()?,
             Some(Token::While) => self.while_statement()?,
             Some(Token::For) if self.nth(1) == Some(&Token::LeftParen) => self.for_statement()?,
@@ -185,9 +190,7 @@ impl<'t> Parser<'t> {
                 let value = self.match_expression();
                 self.depth -= 1;
                 let value = value?;
-                let span = self.span_from(start);
-                self.eat(&Token::Semicolon);
-                statement(StatementKind::Expression(value), span)
+                statement(StatementKind::Expression(value), self.span_from(start))
             }
             Some(Token::LeftBrace) => {
                 let block = self.block("unterminated nested block")?;

@@ -503,3 +503,9 @@ fn supertraits_use_equals() {
     assert!(alias.is_alias);
     assert_eq!(alias.super_traits.len(), 1);
 }
+
+#[test]
+fn stray_semicolons_are_empty_statements() {
+    let program = program("i32 f(bool c) { ; if (c) { return 1; }; match c { _: {} };; return 0; }");
+    assert_eq!(function(&program, "f").body.statements.len(), 3);
+}
