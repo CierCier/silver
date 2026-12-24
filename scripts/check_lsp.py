@@ -242,6 +242,8 @@ class NativeLsp(unittest.TestCase):
         env = {key: value for key, value in os.environ.items()
                if key not in ("SILVER_SYSROOT", "XDG_DATA_HOME")}
         env["HOME"] = str(self.root)
+        # The allocator returns freed pages at once, so RSS follows live memory.
+        env["MIMALLOC_PURGE_DELAY"] = "0"
         return env
 
     def setUp(self):
@@ -4421,18 +4423,16 @@ class NativeLsp(unittest.TestCase):
         text = "".join(f"i32 edited_{item}(i32 value) {{ return value; }}\n" for item in range(500))
         uri = self.open(text, "edited.ag")
         self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
-        # The allocator keeps freed pages, so one reading can be 40 MB above the
-        # next. The lowest of many readings only rises when analyses are kept.
-        sizes = []
         for version in range(2, 102):
+            if version == 12:
+                baseline = rss()
             self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
                               "contentChanges": [{"text": text}]})
             symbols = self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
             self.assertEqual(len(symbols), 500)
             tokens = self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
             self.assertTrue(tokens["data"])
-            sizes.append(rss())
-        self.assertLess(min(sizes[50:]) - min(sizes[:50]), 24 * 1024, "replacing open snapshots leaks the previous analysis")
+        self.assertLess(rss() - baseline, 24 * 1024, "replacing open snapshots leaks the previous analysis")
 
     def test_call_hierarchy_groups_call_sites_and_rejects_stale_items(self):
         text = ("import helper { answer as compute };\n"
