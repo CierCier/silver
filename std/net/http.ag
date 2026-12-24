@@ -132,6 +132,7 @@ struct HttpConnection {
     u8* read_buf;
     i64 read_buf_len;
     i64 read_buf_pos;
+    bool timed_out; // a read or write ran into the socket timeout
 }
 
 impl Drop for HttpConnection {
@@ -161,7 +162,10 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
         } else {
             r = conn.stream.read(&conn.read_buf[0], 1024);
         }
-        if (r.failed()) { return r; }
+        if (r.failed()) {
+            conn.timed_out = r.err_is(EAGAIN);
+            return r;
+        }
         if (r.value() == 0) { return Ok(0); }
         conn.read_buf_len = r.value();
         conn.read_buf_pos = 0;
@@ -182,11 +186,15 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
 #[inline(always)]
 Result<i64, Error> http_transport_write(void* ctx, u8* buf, i64 len) {
     HttpConnection* conn = (HttpConnection*)ctx;
+    Result<i64, Error> r;
     if (conn.use_tls) {
         Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.write;
-        return f(&conn.tls_state[0], buf, len);
+        r = f(&conn.tls_state[0], buf, len);
+    } else {
+        r = conn.stream.write(buf, len);
     }
-    return conn.stream.write(buf, len);
+    if (r.failed()) { conn.timed_out = r.err_is(EAGAIN); }
+    return r;
 }
 
 /// Returns a buffered transport view of `conn`. It borrows `conn`, which
@@ -1745,10 +1753,8 @@ impl HttpClient {
             PoolEntry entry = http_pool_remove_at(&self.pool.entries, best);
             self.pool.lock.unlock();
             HttpConnection pooled = move entry.conn;
-            // Nothing should arrive on an idle connection; under TLS it may be
-            // a record without data, such as a session ticket.
-            i64 pending = pooled.stream.pending();
-            if (pending < 0 || (https && pending > 0)) {
+            // Nothing should arrive on an idle connection.
+            if (pooled.pending() < 0) {
                 *reused = true;
                 return Ok(move pooled);
             }
@@ -1758,9 +1764,9 @@ impl HttpClient {
     }
 
     /// Return a fully-read, reusable connection to the pool, or close it.
-    /// `conn` must have no unread response data.
+    /// One with bytes left over after the response is closed.
     void release(*self, str host, u16 port, bool https, HttpConnection conn) {
-        if (!self.use_pool || self.pool.max_idle <= 0) {
+        if (!self.use_pool || self.pool.max_idle <= 0 || conn.read_buf_pos < conn.read_buf_len) {
             conn.close();
             return;
         }
@@ -1816,8 +1822,7 @@ impl HttpClient {
             : conn.send(request, self.max_header_bytes, self.max_body_bytes);
         if (!r.failed()) { return r; }
         Error e = r.get_error();
-        // The socket failed while the peer is neither gone nor sending.
-        if (e.code == HTTP_ERR_IO && self.timeout_secs > 0 && conn.stream.pending() < 0) {
+        if (e.code == HTTP_ERR_IO && conn.timed_out) {
             return Err(HTTP_ERR_TIMEOUT, "request timed out");
         }
         return Err(move e);
@@ -2192,7 +2197,19 @@ impl HttpConnection {
         conn.read_buf = (u8*)malloc(4096);
         conn.read_buf_len = 0;
         conn.read_buf_pos = 0;
+        conn.timed_out = false;
         return move conn;
+    }
+
+    /// What a read would find now, without blocking or consuming it: 1 for data,
+    /// 0 for the end of the stream or a failed connection, -1 for nothing yet.
+    i64 pending(*self) {
+        i64 found = self.stream.pending();
+        // Under TLS, what arrived may be a session ticket or the end of the session.
+        if (found <= 0 || !self.use_tls) { return found; }
+        if (!self.stream.set_nonblocking(true)) { return 0; }
+        found = transport_tls_pending(&self.tls_state[0]);
+        return self.stream.set_nonblocking(false) ? found : 0;
     }
 
     /// Puts `len` bytes back to be read next. Replaces any unread buffered

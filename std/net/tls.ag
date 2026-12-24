@@ -26,6 +26,7 @@ import std.atomic;
 import std.error;
 import std.mem.memory;
 import std.net.transport;
+import std.sys.errno;
 import std.sys.result;
 
 #[link(ssl)]
@@ -62,6 +63,9 @@ extern "C" {
     /// OpenSSL `SSL_read`: reads up to `len` decrypted bytes.
     #[link_name("SSL_read")]
     i32 ssl_read(i64 ssl, void* buf, i32 len);
+    /// OpenSSL `SSL_peek`: like `SSL_read`, but leaves the bytes to be read.
+    #[link_name("SSL_peek")]
+    i32 ssl_peek(i64 ssl, void* buf, i32 len);
     /// OpenSSL `SSL_write`: writes up to `len` bytes.
     #[link_name("SSL_write")]
     i32 ssl_write(i64 ssl, void* buf, i32 len);
@@ -341,8 +345,8 @@ impl TlsStream {
     }
 
     /// Reads up to `len` decrypted bytes. Returns the count, 0 when the peer
-    /// closed the session, or a `TLS_ERR` error. Blocks. `len` above i32 range
-    /// is truncated.
+    /// closed the session, `EAGAIN` when the socket's read timeout passed, or a
+    /// `TLS_ERR` error. Blocks. `len` above i32 range is truncated.
     Result<i64, Error> read(*self, u8* buf, i64 len) {
         if (!self.active || self.ssl == 0) {
             return Err(TLS_ERR, "TLS stream is closed");
@@ -352,12 +356,25 @@ impl TlsStream {
         if (r == 0) { return Ok(0); }
         i32 e = ssl_get_error(self.ssl, r);
         if (e == SSL_ERROR_ZERO_RETURN) { return Ok(0); }
+        if (e == SSL_ERROR_WANT_READ) { return Err(EAGAIN, "TLS read timed out"); }
         if (e == SSL_ERROR_SYSCALL) { return Err(TLS_ERR, "TLS I/O error"); }
         return Err(TLS_ERR, "TLS read error");
     }
 
+    /// What `read` would find now, on a non-blocking socket: 1 for data, 0 for
+    /// the end of the session or a failure, -1 for nothing yet. Handles records
+    /// without data, such as session tickets.
+    i64 pending(*self) {
+        if (!self.active || self.ssl == 0) { return 0; }
+        u8 next = 0;
+        i32 r = ssl_peek(self.ssl, (void*)&next, 1);
+        if (r > 0) { return 1; }
+        return ssl_get_error(self.ssl, r) == SSL_ERROR_WANT_READ ? -1 : 0;
+    }
+
     /// Writes all `len` bytes, looping over partial writes. Returns the count
-    /// (partial when an error follows some progress) or a `TLS_ERR` error.
+    /// (partial when an error follows some progress), `EAGAIN` when the socket's
+    /// write timeout passed, or a `TLS_ERR` error.
     Result<i64, Error> write(*self, u8* buf, i64 len) {
         if (!self.active || self.ssl == 0) {
             return Err(TLS_ERR, "TLS stream is closed");
@@ -367,6 +384,7 @@ impl TlsStream {
             i32 r = ssl_write(self.ssl, (void*)((i64)buf + done), (i32)(len - done));
             if (r <= 0) {
                 if (done > 0) { return Ok(done); }
+                if (ssl_get_error(self.ssl, r) == SSL_ERROR_WANT_WRITE) { return Err(EAGAIN, "TLS write timed out"); }
                 return Err(TLS_ERR, "TLS write error");
             }
             done = done + (i64)r;
@@ -417,6 +435,12 @@ Result<i64, Error> tls_provider_read(void* state, u8* buf, i64 len) {
     return tls.read(buf, len);
 }
 
+/// TLS provider callback: `TlsStream.pending` of the stream at `state`.
+i64 tls_provider_pending(void* state) {
+    TlsStream* tls = (TlsStream*)state;
+    return tls.pending();
+}
+
 /// TLS provider callback: writes to the stream at `state`.
 Result<i64, Error> tls_provider_write(void* state, u8* buf, i64 len) {
     TlsStream* tls = (TlsStream*)state;
@@ -452,5 +476,5 @@ str tls_provider_version(void* state) {
 void tls_init() {
     tls_provider_register(tls_provider_handshake, tls_provider_read,
         tls_provider_write, tls_provider_close, tls_provider_is_h2,
-        tls_provider_accept, tls_provider_version);
+        tls_provider_accept, tls_provider_version, tls_provider_pending);
 }

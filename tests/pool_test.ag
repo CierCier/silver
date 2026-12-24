@@ -147,6 +147,7 @@ void fake_close(void* _state) {}
 bool fake_is_h2(void* _state) { return false; }
 bool fake_accept(void* _state, i32 _fd, str _cert, str _key, Error* _err) { return false; }
 str fake_version(void* _state) { return "none"; }
+i64 fake_pending(void* _state) { return -1; }
 
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
@@ -465,7 +466,8 @@ i32 main() {
         u16 port = 0;
         assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
         TlsProvider saved = g_tls_provider;
-        tls_provider_register(fake_handshake, fake_read, fake_write, fake_close, fake_is_h2, fake_accept, fake_version);
+        tls_provider_register(fake_handshake, fake_read, fake_write, fake_close, fake_is_h2, fake_accept, fake_version,
+            fake_pending);
         g_requests = 0;
         g_total_a = 3;
         Task<void> server = launch failing_server_main(1);

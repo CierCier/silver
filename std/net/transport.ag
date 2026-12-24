@@ -52,6 +52,7 @@ struct TlsProvider {
     bool(void*) is_h2;
     bool(void*, i32, str, str, Error*) accept;
     str(void*) version;
+    i64(void*) pending;
 }
 
 /// Internal: the registered TLS provider; zeroed (TLS unavailable) by default.
@@ -65,7 +66,8 @@ void tls_provider_register(bool(void*, i32, str, bool, str, Error*) handshake,
                            void(void*) close,
                            bool(void*) is_h2,
                            bool(void*, i32, str, str, Error*) accept,
-                           str(void*) version) {
+                           str(void*) version,
+                           i64(void*) pending) {
     g_tls_provider.handshake = handshake;
     g_tls_provider.read = read;
     g_tls_provider.write = write;
@@ -73,7 +75,16 @@ void tls_provider_register(bool(void*, i32, str, bool, str, Error*) handshake,
     g_tls_provider.is_h2 = is_h2;
     g_tls_provider.accept = accept;
     g_tls_provider.version = version;
+    g_tls_provider.pending = pending;
 }
+
+/// What a read of the TLS session in `state` would find now: 1 for data, 0 for
+/// its end, -1 for nothing yet. The socket must be non-blocking.
+i64 transport_tls_pending(void* state) {
+    i64(void*) f = g_tls_provider.pending;
+    return (i64)f == 0 ? 0 : f(state);
+}
+
 /// Returns true when the TLS session negotiated HTTP/2 via ALPN. False when
 /// no provider is registered.
 bool transport_tls_is_h2(void* state) {

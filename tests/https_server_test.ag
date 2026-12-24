@@ -79,6 +79,7 @@ i32 main() {
         // Child process: runs HTTPS server
         ignore_sigpipe();
         HttpServer s = HttpServer.new("127.0.0.1:0");
+        s.keep_alive_timeout_ms = 100;
         s.get("/hello", handle_hello);
         s.post("/echo", (ResponseWriter* w, HttpRequest* r) => {
             w.set_header("Content-Type", "text/plain");
@@ -92,7 +93,9 @@ i32 main() {
         });
 
         i64 count = 0;
-        while (count < 4) {
+        while (count < 6) {
+            // Two last connections without HTTP/2, which the client pools.
+            if (count == 4) { g_server_alpn_protos[1] = (u8)'-'; }
             Result<i64, Error> a = listener.accept();
             if (a.success()) {
                 TcpStream stream = TcpStream.from_fd((i32)a.unwrap());
@@ -169,6 +172,16 @@ i32 main() {
         allow.drop();
         resp.drop();
     }
+
+    // 5. The server ends an idle session with a `close_notify` before its FIN.
+    // The client has to notice, because it never sends a POST twice.
+    Result<HttpResponse, Error> r5 = client.get((str)url_hello.data);
+    assert_true(r5.success(), "GET over HTTP/1.1");
+    assert_true(client.pool.entries.len == 1, "the connection is kept");
+    req_ts.tv_nsec = 400000000;
+    sys_nanosleep((i64)&req_ts, 0);
+    Result<HttpResponse, Error> r6 = client.post((str)url_echo.data, "text/plain", "again");
+    assert_true(r6.success(), "POST after the server closed the idle connection");
 
     url_base.drop();
     url_hello.drop();
