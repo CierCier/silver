@@ -1081,13 +1081,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    pub(crate) fn substitute_expression_types(
-        expr: &mut ast::Expression,
-        mapping: &HashMap<String, ast::Type>,
-    ) {
-        SubstituteTypes(mapping).expression(expr);
-    }
-
     pub(crate) fn substitute_block_types(
         block: &mut ast::Block,
         mapping: &HashMap<String, ast::Type>,

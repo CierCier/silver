@@ -1306,82 +1306,49 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             | ast::BinaryOperator::GreaterEqual => {
                 self.emit_compare_values(lhs, operator, rhs, whole_expr, is_unsigned)
             }
-            ast::BinaryOperator::LogicalAnd => {
+            ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr => {
                 let lhs_bool = self.emit_as_bool(lhs, &whole_expr.span)?;
                 let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
-                let value = self.builder.build_and(lhs_bool, rhs_bool, "land")?;
+                let value = if matches!(operator, ast::BinaryOperator::LogicalAnd) {
+                    self.builder.build_and(lhs_bool, rhs_bool, "land")?
+                } else {
+                    self.builder.build_or(lhs_bool, rhs_bool, "lor")?
+                };
                 Ok(value.as_basic_value_enum())
             }
-            ast::BinaryOperator::LogicalOr => {
-                let lhs_bool = self.emit_as_bool(lhs, &whole_expr.span)?;
-                let rhs_bool = self.emit_as_bool(rhs, &whole_expr.span)?;
-                let value = self.builder.build_or(lhs_bool, rhs_bool, "lor")?;
-                Ok(value.as_basic_value_enum())
-            }
-            ast::BinaryOperator::BitwiseAnd => {
+            ast::BinaryOperator::BitwiseAnd
+            | ast::BinaryOperator::BitwiseOr
+            | ast::BinaryOperator::BitwiseXor
+            | ast::BinaryOperator::LeftShift
+            | ast::BinaryOperator::RightShift => {
+                let what = match operator {
+                    ast::BinaryOperator::BitwiseAnd => "bitwise and",
+                    ast::BinaryOperator::BitwiseOr => "bitwise or",
+                    ast::BinaryOperator::BitwiseXor => "bitwise xor",
+                    ast::BinaryOperator::LeftShift => "left shift",
+                    _ => "right shift",
+                };
                 let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
                 else {
                     return Err(CodegenError::with_span(
-                        "bitwise and requires integer operands",
+                        format!("{what} requires integer operands"),
                         whole_expr.span,
                     ));
                 };
-                self.builder
-                    .build_and(*lhs, *rhs, "band")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise and failed: {e}")))
-            }
-            ast::BinaryOperator::BitwiseOr => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "bitwise or requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_or(*lhs, *rhs, "bor")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise or failed: {e}")))
-            }
-            ast::BinaryOperator::BitwiseXor => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "bitwise xor requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_xor(*lhs, *rhs, "bxor")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("bitwise xor failed: {e}")))
-            }
-            ast::BinaryOperator::LeftShift => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "left shift requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_left_shift(*lhs, *rhs, "shl")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("left shift failed: {e}")))
-            }
-            ast::BinaryOperator::RightShift => {
-                let (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) = (lhs, rhs)
-                else {
-                    return Err(CodegenError::with_span(
-                        "right shift requires integer operands",
-                        whole_expr.span,
-                    ));
-                };
-                self.builder
-                    .build_right_shift(*lhs, *rhs, !is_unsigned, "shr")
-                    .map(|v| v.as_basic_value_enum())
-                    .map_err(|e| CodegenError::new(format!("right shift failed: {e}")))
+                let (lhs, rhs) = (*lhs, *rhs);
+                match operator {
+                    ast::BinaryOperator::BitwiseAnd => self.builder.build_and(lhs, rhs, "band"),
+                    ast::BinaryOperator::BitwiseOr => self.builder.build_or(lhs, rhs, "bor"),
+                    ast::BinaryOperator::BitwiseXor => self.builder.build_xor(lhs, rhs, "bxor"),
+                    ast::BinaryOperator::LeftShift => {
+                        self.builder.build_left_shift(lhs, rhs, "shl")
+                    }
+                    _ => self
+                        .builder
+                        .build_right_shift(lhs, rhs, !is_unsigned, "shr"),
+                }
+                .map(|v| v.as_basic_value_enum())
+                .map_err(|e| CodegenError::new(format!("{what} failed: {e}")))
             }
             _ => Err(CodegenError::with_span(
                 format!(
@@ -1403,37 +1370,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         match (lhs, rhs) {
             (BasicValueEnum::IntValue(lhs), BasicValueEnum::IntValue(rhs)) => {
-                let pred = match operator {
-                    ast::BinaryOperator::Equal => IntPredicate::EQ,
-                    ast::BinaryOperator::NotEqual => IntPredicate::NE,
-                    ast::BinaryOperator::Less => {
-                        if is_unsigned {
-                            IntPredicate::ULT
-                        } else {
-                            IntPredicate::SLT
-                        }
-                    }
-                    ast::BinaryOperator::Greater => {
-                        if is_unsigned {
-                            IntPredicate::UGT
-                        } else {
-                            IntPredicate::SGT
-                        }
-                    }
-                    ast::BinaryOperator::LessEqual => {
-                        if is_unsigned {
-                            IntPredicate::ULE
-                        } else {
-                            IntPredicate::SLE
-                        }
-                    }
-                    ast::BinaryOperator::GreaterEqual => {
-                        if is_unsigned {
-                            IntPredicate::UGE
-                        } else {
-                            IntPredicate::SGE
-                        }
-                    }
+                use IntPredicate::{EQ, NE, SGE, SGT, SLE, SLT, UGE, UGT, ULE, ULT};
+                let (signed, unsigned) = match operator {
+                    ast::BinaryOperator::Equal => (EQ, EQ),
+                    ast::BinaryOperator::NotEqual => (NE, NE),
+                    ast::BinaryOperator::Less => (SLT, ULT),
+                    ast::BinaryOperator::Greater => (SGT, UGT),
+                    ast::BinaryOperator::LessEqual => (SLE, ULE),
+                    ast::BinaryOperator::GreaterEqual => (SGE, UGE),
                     _ => {
                         return Err(CodegenError::with_span(
                             "unsupported integer comparison",
@@ -1441,6 +1385,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         ));
                     }
                 };
+                let pred = if is_unsigned { unsigned } else { signed };
                 let value = self.builder.build_int_compare(pred, *lhs, *rhs, "icmp")?;
                 Ok(value.as_basic_value_enum())
             }
