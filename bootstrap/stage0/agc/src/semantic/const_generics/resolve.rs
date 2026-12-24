@@ -771,13 +771,18 @@ impl Engine {
     /// type of any other expression: `Tensor<f32, 1>` as its specialized
     /// struct. One that names a type parameter stays as declared.
     pub(super) fn settled(&mut self, declared: Type, env: &Env) -> Type {
-        let mut output = self.unalias(&declared);
+        let output = self.unalias(&declared);
+        self.try_resolve(output, env).unwrap_or(declared)
+    }
+
+    /// `t` resolved, or `None` with everything that resolving it added undone.
+    fn try_resolve(&mut self, mut t: Type, env: &Env) -> Option<Type> {
         let mark = self.mark();
-        if self.resolve(&mut output, env).is_err() {
+        if self.resolve(&mut t, env).is_err() {
             self.rollback(mark);
-            return declared;
+            return None;
         }
-        output
+        Some(t)
     }
 
     /// The type that every overload of ordinary function `name` returns.
@@ -832,14 +837,9 @@ impl Engine {
                 found = Some((f.return_type.clone()?, scope));
             }
         }
-        let (mut output, mut scope) = found?;
+        let (output, mut scope) = found?;
         scope.types.insert("Self".into(), receiver.clone());
-        let mark = self.mark();
-        if self.resolve(&mut output, &scope).is_err() {
-            self.rollback(mark);
-            return None;
-        }
-        Some(output)
+        self.try_resolve(output, &scope)
     }
 
     pub(super) fn method(
@@ -960,17 +960,13 @@ impl Engine {
                 }
             }
         }
-        let Some((symbol, item, mut scope, ret)) = selected else {
+        let Some((symbol, item, scope, ret)) = selected else {
             // No impl of this receiver declares the method.
             return last.map_or(Ok(None), Err);
         };
         name_instance(&symbol, name.name.clone());
         name.name = symbol.clone();
-        if self.emit(symbol) {
-            self.generation += 1;
-            scope.expansion = u32::MAX - self.generation;
-            self.pending.push((item, scope));
-        }
+        self.enqueue(symbol, item, scope);
         Ok(ret)
     }
 
@@ -1023,7 +1019,7 @@ impl Engine {
                 }
             }
         }
-        let Some((mut item, mut scope, keys)) = selected else {
+        let Some((mut item, scope, keys)) = selected else {
             // An ordinary overload of the name may still accept the call.
             if explicit.is_empty() && self.ordinary_functions.contains(&name) {
                 return Ok(None);
@@ -1058,14 +1054,19 @@ impl Engine {
             }),
             func.span,
         );
+        item.visibility = Visibility::Private;
+        item.attributes
+            .push(super::super::monomorph::monomorph_instance_attr());
+        self.enqueue(symbol, item, scope);
+        Ok(output)
+    }
+
+    /// Queues the specialized `item` for lowering, once per `symbol`.
+    fn enqueue(&mut self, symbol: String, item: Item, mut scope: Env) {
         if self.emit(symbol) {
-            item.visibility = Visibility::Private;
-            item.attributes
-                .push(super::super::monomorph::monomorph_instance_attr());
             self.generation += 1;
             scope.expansion = u32::MAX - self.generation;
             self.pending.push((item, scope));
         }
-        Ok(output)
     }
 }
