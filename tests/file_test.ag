@@ -7,17 +7,6 @@ import std.io.byte_stream;
 str test_file = "silver_file_test.txt";
 str test_file2 = "silver_file_test2.txt";
 
-void drop_vec_strings(Vec<String>* v) {
-    i64 i = 0;
-    while (i < v.len()) {
-        String* p = v.get_ptr(i);
-        String elem = *p;
-        elem.drop();
-        i = i + 1;
-    }
-    v.drop();
-}
-
 i32 main() {
     STDOUT.write_str("=== File I/O Tests ===\n\n");
     
@@ -240,7 +229,7 @@ i32 main() {
     String* r1 = file_lns.get_ptr(1);
     assert_true(r0.equals("first row"), "row 0 match");
     assert_true(r1.equals("second row"), "row 1 match");
-    drop_vec_strings(&mut file_lns);
+    file_lns.drop();
 
     // stat_path: size and mtime of an existing file, Err for missing.
     Result<FileStat, Error> st = stat_path(test_file);
@@ -266,7 +255,6 @@ i32 main() {
     file_delete(exact_file);
     Result<FileStat, Error> missing = stat_path("silver_file_test_missing.xyz");
     assert_true(missing.is_err(), "stat of missing file errors");
-
 
     // Test: Buffered File.read_line()
     File rlf = File.open_write(test_file);
