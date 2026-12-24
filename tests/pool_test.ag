@@ -114,6 +114,40 @@ void failing_server_main(i64 silent) {
     }
 }
 
+/// Connections that no one accepted: a request that must not be sent again
+/// would wait there once the server is done.
+bool connection_waits() {
+    PollFd pfd = { .fd = g_listener_a.raw_fd(), .events = (i16)POLLIN, .revents = (i16)0 };
+    Result<i64, Error> polled = try_poll(&pfd, 1, 0);
+    return !polled.is_err() && polled.value() > 0;
+}
+
+// A TLS provider without encryption, whose first session ends after one read
+// while its socket stays open, as after a `close_notify`.
+i64 g_sessions;
+i64 g_reads;
+
+bool fake_handshake(void* state, i32 fd, str _host, bool _verify, str _ca_file, Error* _err) {
+    *(i32*)state = fd;
+    g_sessions += 1;
+    return true;
+}
+
+Result<i64, Error> fake_read(void* state, u8* buf, i64 len) {
+    g_reads += 1;
+    if (g_reads == 2) { return Ok(0); }
+    return try_recvfrom(*(i32*)state, (void*)buf, len, 0, (void*)0, (u32*)0);
+}
+
+Result<i64, Error> fake_write(void* state, u8* buf, i64 len) {
+    return try_sendto(*(i32*)state, (void*)buf, len, 0, (void*)0, 0);
+}
+
+void fake_close(void* _state) {}
+bool fake_is_h2(void* _state) { return false; }
+bool fake_accept(void* _state, i32 _fd, str _cert, str _key, Error* _err) { return false; }
+str fake_version(void* _state) { return "none"; }
+
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
         SocketAddr.v4("127.0.0.1", (u16)0);
@@ -423,6 +457,31 @@ i32 main() {
         url.drop();
         wait server;
         assert_eq_i64(g_requests, g_total_a, "requests the server saw");
+        assert_true(!connection_waits(), "no further connection");
+    }
+
+    test_start("pool: a TLS session that ended on an open socket is replaced");
+    {
+        u16 port = 0;
+        assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
+        TlsProvider saved = g_tls_provider;
+        tls_provider_register(fake_handshake, fake_read, fake_write, fake_close, fake_is_h2, fake_accept, fake_version);
+        g_requests = 0;
+        g_total_a = 3;
+        Task<void> server = launch failing_server_main(1);
+        assert_true(server.started(), "spawn");
+        String url = @format("https://127.0.0.1:{}/", (i64)port);
+        {
+            HttpClient client = HttpClient.new();
+            client.set_timeout(5);
+            Result<HttpResponse, Error> first = client.get((str)url.data);
+            assert_true(!first.failed(), "first request");
+            Result<HttpResponse, Error> second = client.get((str)url.data);
+            assert_true(!second.failed(), "second request");
+        }
+        wait server;
+        g_tls_provider = saved;
+        assert_eq_i64(g_sessions, 2, "a second session");
     }
 
     test_start("pool: a limit of 0 keeps no connection");

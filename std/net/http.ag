@@ -1831,11 +1831,14 @@ impl HttpClient {
     private Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
                                            str host, u16 port, bool https, bool head_only) {
         Result<HttpResponse, Error> r = self.send_on(conn, request, head_only);
-        bool timed_out = match r { Ok(_response) : false, Err(e) : e.code == HTTP_ERR_TIMEOUT, };
-        if (!r.failed() || !reused || timed_out) { return r; }
+        // Without a byte of an answer, only its end makes one malformed. A TLS
+        // peer can end the session and keep the socket open.
+        i64 code = match r { Ok(_response) : 0, Err(e) : e.code, };
+        if (code == 0 || !reused || code == HTTP_ERR_TIMEOUT || conn.read_buf_len > 0) { return r; }
+        bool ended = code == HTTP_ERR_MALFORMED || conn.stream.pending() == 0;
         bool repeatable = request.method == "GET" || request.method == "HEAD"
             || request.method == "OPTIONS" || request.method == "TRACE";
-        if (!repeatable || conn.read_buf_len > 0 || conn.stream.pending() != 0) { return r; }
+        if (!repeatable || !ended) { return r; }
         conn.close();
         Result<HttpConnection, Error> reopened = http_open(host, port, self.timeout_secs);
         if (reopened.failed()) { return r; }
