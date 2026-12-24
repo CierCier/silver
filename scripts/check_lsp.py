@@ -48,6 +48,20 @@ def location(text, word, start=0):
     return {"start": position(text, at), "end": position(text, at + len(word))}
 
 
+def editor_capabilities():
+    """What a full-featured editor advertises."""
+    return {"textDocument": {
+        "hover": {"contentFormat": ["markdown", "plaintext"]},
+        "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
+        "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
+        "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+        "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
+        "documentLink": {"tooltipSupport": True},
+        "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
+        "semanticTokens": semantic_capability(),
+    }}
+
+
 def line_messages(items):
     return [(item["range"]["start"]["line"], item["message"]) for item in items]
 
@@ -268,27 +282,26 @@ class NativeLsp(unittest.TestCase):
         env["MIMALLOC_PURGE_DELAY"] = "0"
         return env
 
+    def start(self, capabilities=None, root=None, env=None, **params):
+        """An initialized session, closed with the test. `params` adds to or
+        overrides the `initialize` parameters; the server's capabilities are kept
+        in `session.capabilities`."""
+        root = self.root if root is None else root
+        session = Session(self.binary, root, env=self.clean_env() if env is None else env)
+        self.addCleanup(session.close)
+        params = {"processId": None, "rootUri": root.as_uri(), "capabilities": capabilities or {}, **params}
+        session.capabilities = session.result("initialize", params)["capabilities"]
+        session.send("initialized", {})
+        return session
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="silver-lsp-review- ")
         self.root = Path(self.directory.name)
         (self.root / "helper.ag").write_text("/// The answer.\ni32 answer(i32 value) { return value; }\n")
         (self.root / "other.ag").write_text("import helper;\ni32 other() { return answer(7); }\n")
-        self.session = Session(self.binary, self.root, env=self.clean_env())
         self.addCleanup(self.directory.cleanup)
-        self.addCleanup(self.session.close)
-        self.capabilities = self.session.result("initialize", {
-            "processId": None, "rootUri": self.root.as_uri(), "capabilities": {"textDocument": {
-                "hover": {"contentFormat": ["markdown", "plaintext"]},
-                "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
-                "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
-                "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
-                "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
-                "documentLink": {"tooltipSupport": True},
-                "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
-                "semanticTokens": semantic_capability(),
-            }},
-        })["capabilities"]
-        self.session.send("initialized", {})
+        self.session = self.start(editor_capabilities())
+        self.capabilities = self.session.capabilities
 
     def uri(self, name):
         return (self.root / name).as_uri()
@@ -300,28 +313,21 @@ class NativeLsp(unittest.TestCase):
         return {"textDocument": {"uri": uri}, "position": location(text, word, start)["start"]}
 
     def folder_session(self, folders, env=None):
-        session = Session(self.binary, self.root, env=env if env is not None else self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "workspaceFolders": [{"uri": path.as_uri(), "name": path.name} for path in folders],
-            "capabilities": {"workspace": {"workspaceFolders": True}, "textDocument": {"diagnostic": {}}}})["capabilities"]
+        session = self.start({"workspace": {"workspaceFolders": True}, "textDocument": {"diagnostic": {}}}, env=env,
+            workspaceFolders=[{"uri": path.as_uri(), "name": path.name} for path in folders])
+        capabilities = session.capabilities
         self.assertEqual(capabilities["workspace"]["workspaceFolders"], {"supported": True, "changeNotifications": True})
-        session.send("initialized", {})
         return session
 
     def semantic_session(self, capability=..., refresh=False):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
         requested = {"workspace": {"semanticTokens": {"refreshSupport": refresh}}}
         if capability is not ...:
             requested["textDocument"] = {"semanticTokens": capability}
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": requested})["capabilities"]
-        session.send("initialized", {})
+        session = self.start(requested)
+        capabilities = session.capabilities
         return session, capabilities
 
     def inlay_session(self, refresh=..., pull=False, semantic=False):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
         requested = {"workspace": {"inlayHint": {}}, "textDocument": {}}
         if refresh is not ...:
             requested["workspace"]["inlayHint"]["refreshSupport"] = refresh
@@ -331,8 +337,8 @@ class NativeLsp(unittest.TestCase):
         if semantic:
             requested["textDocument"]["semanticTokens"] = semantic_capability()
             requested["workspace"]["semanticTokens"] = {"refreshSupport": True}
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": requested})["capabilities"]
-        session.send("initialized", {})
+        session = self.start(requested)
+        capabilities = session.capabilities
         return session, capabilities
 
     def assert_refreshes(self, session, methods):
@@ -440,12 +446,9 @@ class NativeLsp(unittest.TestCase):
     def pull_client(self):
         """A session that, like Zed, pulls diagnostics and accepts refresh requests."""
         env = dict(self.clean_env(), AGLSP_JOBS="1")
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"diagnostic": {"relatedDocumentSupport": True}},
-            "workspace": {"diagnostics": {"refreshSupport": True}}}})
-        session.send("initialized", {})
+            "workspace": {"diagnostics": {"refreshSupport": True}}},env=env)
         return session
 
     @staticmethod
@@ -770,11 +773,8 @@ class NativeLsp(unittest.TestCase):
         text = (repo / "examples" / "lambdas.ag").read_text()
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}},env=env)
         uri = self.uri("lambdas.ag")
         document = {"textDocument": {"uri": uri}}
         session.open(uri, text)
@@ -804,11 +804,8 @@ class NativeLsp(unittest.TestCase):
                 "    for (i64 i = 0; i < n; i += 1) {\n        total += items[i];\n    }\n"
                 "    if (n > 0) {\n        { total += *items; }\n    }\n    return total;\n}\n"
                 "i32 main() {\n    Node n = { .value = 1 };\n    return (i32)read(&n);\n}\n")
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}})
         uri = self.uri("unsafe_hint.ag")
         document = {"textDocument": {"uri": uri}}
         session.open(uri, text)
@@ -863,11 +860,8 @@ class NativeLsp(unittest.TestCase):
         example = (repo / "examples" / "struct_attributes.ag").read_text()
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}},env=env)
         broken = example.replace("i32 main() {\n", "i32 main() {\n    i32 wrong = \"text\";\n", 1)
         cases = [("attributes.ag", example, []),
                  ("primitive.ag", "i32 main() {\n    @println(\"{}\", @json(5));\n    return 0;\n}\n", []),
@@ -1385,12 +1379,10 @@ class NativeLsp(unittest.TestCase):
                 " i64 seen = 0;\n lock count { seen = count; }\n return seen;\n}\n")
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        legend = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}})["capabilities"][
+        session = self.start({
+            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}},env=env)
+        legend = session.capabilities[
             "semanticTokensProvider"]["legend"]
-        session.send("initialized", {})
         uri = self.uri("shared.ag")
         document = {"textDocument": {"uri": uri}}
         session.open(uri, text)
@@ -1972,11 +1964,8 @@ class NativeLsp(unittest.TestCase):
                 ' let read = (&Gauge item) => item.read();\n return read(&gauge);\n}\n')
         uri = self.uri("imported-lambda.ag")
         document = {"textDocument": {"uri": uri}}
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}})
         session.open(uri, text)
         overlay = "// Unsaved method signature and location.\n" + disk.replace("i32 read", "i64 read")
         broken = overlay.replace("return self.value;", (
@@ -2224,10 +2213,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(impl_read[0]["selectionRange"], location(text, "read", text.index("impl Read")))
         self.assertEqual([item["name"] for item in outline], ["Read", "Meter", "Meter.read"])
 
-        flat = Session(self.binary, self.root)
-        self.addCleanup(flat.close)
-        flat.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        flat.send("initialized", {})
+        flat = self.start(env=os.environ)
         flat.open(uri, text)
         flat_symbols = flat.result("textDocument/documentSymbol", document)
         read_symbols = [item for item in flat_symbols if item["name"] == "read"]
@@ -2301,14 +2287,11 @@ class NativeLsp(unittest.TestCase):
         self.assertIn({"startLine": 6, "startCharacter": 0, "endLine": 8, "endCharacter": 3, "kind": "comment"}, full)
         for line_only, limit in ((True, None), (True, 1), (True, 0), (False, 1), (False, -1)):
             with self.subTest(line_only=line_only, limit=limit):
-                session = Session(self.binary, self.root)
-                self.addCleanup(session.close)
                 options = {"lineFoldingOnly": line_only}
                 if limit is not None:
                     options["rangeLimit"] = limit
-                session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-                    "textDocument": {"foldingRange": options}}})
-                session.send("initialized", {})
+                session = self.start({
+                    "textDocument": {"foldingRange": options}},env=os.environ)
                 session.open(uri, text)
                 folds = session.query("foldingRange", uri)
                 if limit is not None and limit >= 0:
@@ -2348,10 +2331,7 @@ class NativeLsp(unittest.TestCase):
         repo = Path(__file__).resolve().parent.parent
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(env=env)
 
         text = "// 😀 header\r\nimport helSuffix;\r\n"
         uri = self.uri("paths.ag")
@@ -2517,11 +2497,8 @@ class NativeLsp(unittest.TestCase):
                 context = self.session.query("completion", context_uri, position=position(source, offset))["items"]
                 self.assertEqual(context, [])
 
-        snippets = Session(self.binary, self.root)
-        self.addCleanup(snippets.close)
-        snippets.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}}})
-        snippets.send("initialized", {})
+        snippets = self.start({
+            "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}},env=os.environ)
         snippet_uri = self.uri("snippet-keywords.ag")
         snippets.open(snippet_uri, text)
         snippet_items = snippets.query("completion", snippet_uri, position=position(text, text.index("ca;") + 2))["items"]
@@ -2623,12 +2600,9 @@ class NativeLsp(unittest.TestCase):
                 (root / f"provider_{index}.ag").write_text(f"i32 exported_{index}() {{ return {index}; }}\n")
             # Indexing std takes long enough to complete while it runs.
             env = {**self.clean_env(), "SILVER_SYSROOT": str(Path(__file__).resolve().parent.parent)}
-            session = Session(self.binary, root, env=env)
-            self.addCleanup(session.close)
-            session.result("initialize", {"processId": None, "rootUri": root.as_uri(), "capabilities": {}})
+            session = self.start(root=root, env=env)
             text = "i32 main() { ret; }\n"
             uri = (root / "main.ag").as_uri()
-            session.send("initialized", {})
             session.open(uri, text)
             params = {"textDocument": {"uri": uri}, "position": position(text, text.index("ret;") + 3)}
             first = session.result("textDocument/completion", params)
@@ -2666,10 +2640,7 @@ class NativeLsp(unittest.TestCase):
         text = "import std.string;\n"
         uri = self.open(text, "replace-module-start.ag")
         env_root = self.stdlib_root or Path(__file__).resolve().parent.parent / "std"
-        session = Session(self.binary, self.root, env=dict(os.environ, SILVER_SYSROOT=str(env_root.parent)))
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(env=dict(os.environ, SILVER_SYSROOT=str(env_root.parent)))
         session.open(uri, text)
         choices = session.query("completion", uri, position=position(text, text.index("string")))["items"]
         item = next(item for item in choices if item["label"] == "slice")
@@ -2880,10 +2851,7 @@ class NativeLsp(unittest.TestCase):
         api = source / "api.ag"
         api_text = 'i32 boot_value() { return 9; }\n'
         api.write_text(api_text)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": None, "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(rootUri=None)
         text = 'i32 main() { return boot_v(); }\n'
         uri = (source / "main.ag").as_uri()
         session.open(uri, text)
@@ -2907,11 +2875,7 @@ class NativeLsp(unittest.TestCase):
         provider.write_text("i32 unique_std_value() { return 9; }\n")
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(sysroot)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "capabilities": {"textDocument": {"publishDiagnostics": {"versionSupport": True}}}})
-        session.send("initialized", {})
+        session = self.start({"textDocument": {"publishDiagnostics": {"versionSupport": True}}}, env=env)
 
         text = "i32 main() { return uniq(); }\n"
         uri = self.uri("sysroot-import.ag")
@@ -2932,12 +2896,9 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(definition, {"uri": provider.as_uri(), "range": location(provider.read_text(), "unique_std_value")})
 
     def test_auto_import_resolve_preserves_source_edits_and_rejects_stale_revisions(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"completion": {"completionItem": {"resolveSupport": {
-                "properties": ["detail", "documentation"]}}}}}})
-        session.send("initialized", {})
+            "properties": ["detail", "documentation"]}}}}})
         (self.root / "deferred_provider.ag").write_text("/// Deferred answer.\ni32 answer() { return 42; }\n")
         session.send("workspace/didChangeWatchedFiles", {"changes": [
             {"uri": self.uri("deferred_provider.ag"), "type": 1}]})
@@ -2973,11 +2934,7 @@ class NativeLsp(unittest.TestCase):
         repo = Path(__file__).resolve().parent.parent
         stdlib = self.stdlib_root or repo / "std"
         env = dict(os.environ, SILVER_SYSROOT=str(stdlib.parent))
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "capabilities": {"textDocument": {"publishDiagnostics": {"versionSupport": True}}}})
-        session.send("initialized", {})
+        session = self.start({"textDocument": {"publishDiagnostics": {"versionSupport": True}}}, env=env)
         session.result("workspace/symbol", {"query": "String"})
         for index, header in enumerate(("", "import std.mem.vec;\n")):
             text = header + 'i32 main() { Str value = String.from_str("silver"); return 0; }\n'
@@ -3003,10 +2960,7 @@ class NativeLsp(unittest.TestCase):
         target.write_text(source)
         link = self.root / "provider_link.ag"
         link.symlink_to(target)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start()
         path_text = "import provider_l;"
         session.result("workspace/symbol", {"query": "linked_answer"})
         path_uri = self.uri("linked-path.ag")
@@ -3054,13 +3008,11 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(exact[0]["name"], "get_data")
 
     def test_completion_snippets_and_deferred_details_preserve_edits_and_reject_stale_items(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {"textDocument": {
+        session = self.start({"textDocument": {
             "completion": {"completionItem": {"snippetSupport": True, "documentationFormat": ["markdown"],
-                "resolveSupport": {"properties": ["detail", "documentation"]}}}}}})["capabilities"]
+            "resolveSupport": {"properties": ["detail", "documentation"]}}}}})
+        capabilities = session.capabilities
         self.assertTrue(capabilities["completionProvider"]["resolveProvider"])
-        session.send("initialized", {})
         text = ('/// Add two values.\ni32 add_values(i32 left, i32 right) { return left + right; }\n'
                 'struct Point {}\nimpl Point { i32 plus(&self, i32 amount) { return amount; } }\n'
                 'i32 main() { Point p; p.pl; return av; }\n')
@@ -3290,22 +3242,18 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(self.session.published(uri, 3)["diagnostics"], [])
 
     def test_import_quickfix_uses_versions_and_excludes_legacy_clients(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        caps = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {"workspace": {"workspaceEdit": {"documentChanges": True}},
-            "textDocument": {"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}}}}})["capabilities"]
+        session = self.start({"workspace": {"workspaceEdit": {"documentChanges": True}},
+            "textDocument": {"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}}}})
+        caps = session.capabilities
         self.assertIn("codeActionProvider", caps)
-        session.send("initialized", {})
         text = 'i32 main() { return answer(1); }'
         uri = self.uri("versioned-action.ag")
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 7, "text": text}})
         params = {"textDocument": {"uri": uri}, "range": location(text, "answer"), "context": {"diagnostics": [], "only": ["quickfix"]}}
         action = session.result("textDocument/codeAction", params)[0]
         self.assertEqual(action["edit"]["documentChanges"][0]["textDocument"], {"uri": uri, "version": 7})
-        legacy = Session(self.binary, self.root)
-        self.addCleanup(legacy.close)
-        self.assertNotIn("codeActionProvider", legacy.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})["capabilities"])
-        legacy.send("initialized", {})
+        legacy = self.start(env=os.environ)
+        self.assertNotIn("codeActionProvider", legacy.capabilities)
         self.assertEqual(legacy.request("textDocument/codeAction", params)["error"]["code"], -32601)
 
     def test_document_links_follow_active_imports_unsaved_modules_and_disk_precedence(self):
@@ -3323,11 +3271,9 @@ class NativeLsp(unittest.TestCase):
         links = self.session.query("documentLink", uri)
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]["target"], local.as_uri())
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        caps = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})["capabilities"]
+        session = self.start()
+        caps = session.capabilities
         self.assertFalse(caps["documentLinkProvider"]["resolveProvider"])
-        session.send("initialized", {})
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": text}})
         links = session.query("documentLink", uri)
         self.assertEqual(links, [{"range": location(text, "helper"), "target": local.as_uri()}])
@@ -3430,13 +3376,10 @@ class NativeLsp(unittest.TestCase):
         self.assertIsNone(self.session.result("codeLens/resolve", lens))
 
     def file_operation_session(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "workspaceFolders": [{"uri": self.root.as_uri(), "name": self.root.name}],
-            "capabilities": {"workspace": {"fileOperations": {"willRename": True},
-                                           "workspaceEdit": {"documentChanges": True}}}})["capabilities"]
-        session.send("initialized", {})
+        session = self.start({"workspace": {"fileOperations": {"willRename": True},
+            "workspaceEdit": {"documentChanges": True}}},
+            workspaceFolders=[{"uri": self.root.as_uri(), "name": self.root.name}])
+        capabilities = session.capabilities
         return session, capabilities
 
     def test_file_rename_rewrites_imports(self):
@@ -3649,11 +3592,9 @@ class NativeLsp(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="silver-lsp-outside-") as outside:
             (Path(outside) / "std").mkdir()
             (Path(outside) / "std" / "shown.ag").write_text("trait Shown { i32 shown(&self); }\n")
-            session = Session(self.binary, self.root, env={**self.clean_env(), "SILVER_SYSROOT": outside})
-            self.addCleanup(session.close)
-            session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}}})
-            session.send("initialized", {})
+            session = self.start({
+                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}},
+                env={**self.clean_env(), "SILVER_SYSROOT": outside})
             # The server watches files that are not open.
             asked = session.wait_notification("client/registerCapability")
             registration = asked["params"]["registrations"][0]
@@ -4206,11 +4147,9 @@ class NativeLsp(unittest.TestCase):
         unused = "import helper;\ni32 untouched() { return 0; }\n"
         for name, text in (("consumer.ag", consumer), ("indirect.ag", indirect), ("unused.ag", unused)):
             (sub / name).write_text(text)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}})["capabilities"]
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}})
+        capabilities = session.capabilities
         near_uri = (sub / "helper.ag").as_uri()
         overlay = "/// Near answer.\ni32 answer = 9;\n"
         previous_reports = {}
@@ -4272,12 +4211,9 @@ class NativeLsp(unittest.TestCase):
                 self.assertEqual("root_only" in {item["label"] for item in completion["items"]}, stage != "open")
 
     def test_closed_source_rehydrates_without_invalidating_completion_or_hierarchy(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"signatureHelp": {"signatureInformation": {
-                "parameterInformation": {"labelOffsetSupport": True}}}}}})
-        session.send("initialized", {})
+            "parameterInformation": {"labelOffsetSupport": True}}}}})
         session.result("workspace/symbol", {"query": "answer"})
         helper = self.root / "helper.ag"
         text = "import helper;\ni32 main() { return answer(1); }\n"
@@ -4706,10 +4642,7 @@ class NativeLsp(unittest.TestCase):
         for index in range(96):
             (self.root / f"saturation{index}.ag").write_text("\n".join(
                 f"i32 symbol{index}_{item}() {{ return {item}; }}" for item in range(256)))
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start()
         uri = self.uri("pipeline.ag")
         text = "i32 pipeline() { return 0; }\n"
         document = {"textDocument": {"uri": uri}}
@@ -5036,11 +4969,8 @@ class NativeLsp(unittest.TestCase):
         published = [message["params"] for message in self.session.notifications
                      if message.get("method") == "textDocument/publishDiagnostics"]
         self.assertEqual(published, [original])
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": True}}}})
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": True}}})
         session.open(uri, text, 7)
         params = {"textDocument": {"uri": uri}}
         initial = session.result("textDocument/diagnostic", params)
@@ -5174,32 +5104,26 @@ class NativeLsp(unittest.TestCase):
 
     def capable_session(self, text=None, workspace=None, window=None, init_options=None, with_root=True):
         """A session whose initialize advertises extra client capabilities."""
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = {"textDocument": {
-            "hover": {"contentFormat": ["markdown", "plaintext"]},
-            "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
-            "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
-            "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
-            "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
-            "documentLink": {"tooltipSupport": True},
-            "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
-            "semanticTokens": semantic_capability(),
-        }, "workspace": {"workspaceFolders": True}}
+        capabilities = editor_capabilities()
+        capabilities["workspace"] = {"workspaceFolders": True}
         if text:
             capabilities["textDocument"].update(text)
         if workspace:
             capabilities["workspace"].update(workspace)
         if window:
             capabilities["window"] = window
-        params = {"processId": None, "capabilities": capabilities}
-        if with_root:
-            params["rootUri"] = self.root.as_uri()
+        params = {}
         if init_options is not None:
             params["initializationOptions"] = init_options
-        advertised = session.result("initialize", params)["capabilities"]
-        session.send("initialized", {})
-        return session, advertised
+        if with_root:
+            session = self.start(capabilities, **params)
+        else:
+            session = Session(self.binary, self.root, env=self.clean_env())
+            self.addCleanup(session.close)
+            session.capabilities = session.result("initialize", {
+                "processId": None, "capabilities": capabilities, **params})["capabilities"]
+            session.send("initialized", {})
+        return session, session.capabilities
 
     def open_in(self, session, text, name="main.ag", version=1):
         """Open a document and wait until the server has read it."""
@@ -5608,19 +5532,12 @@ class NativeLsp(unittest.TestCase):
         repo = Path(__file__).resolve().parent.parent
         env = self.clean_env()
         env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {
-                    "publishDiagnostics": {"relatedInformation": True},
-                    "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
-                }
-            },
-        })
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {
+            "publishDiagnostics": {"relatedInformation": True},
+            "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
+            }
+            },env=env)
         text = (
             "import std.mem.alloc;\n"
             "void important() {}\n"
@@ -5789,16 +5706,9 @@ class NativeLsp(unittest.TestCase):
         cache = tempfile.TemporaryDirectory(prefix="silver-lsp-cache-")
         self.addCleanup(cache.cleanup)
         env["XDG_CACHE_HOME"] = cache.name
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
-            },
-        })
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
+            },env=env)
         buggy = self.root / "asan_lsp_uaf.ag"
         buggy.write_text(
             "import std.sys.os;\n"
@@ -5889,16 +5799,9 @@ class NativeLsp(unittest.TestCase):
         env = self.clean_env()
         env["SILVER_SYSROOT"] = str(repo)
         env["SILVER_AGC"] = agc_path
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
-            },
-        })
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
+            },env=env)
         helper = self.root / "asan_cell.ag"
         helper_text = (
             "import std.mem.alloc;\n"
@@ -5960,10 +5863,7 @@ class NativeLsp(unittest.TestCase):
         not_executable.chmod(0o644)
         env = self.clean_env()
         env["SILVER_AGC"] = str(not_executable)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(env=env)
         source = self.root / "exec_failure.ag"
         source.write_text("void main() {}\n")
         response = session.request("workspace/executeCommand", {
