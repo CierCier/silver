@@ -1,7 +1,7 @@
 //! Type aliases, expanded in place in the source and in imported signatures.
 
 use super::*;
-use crate::parser::visit::{VisitMut, walk_generics, walk_item, walk_type};
+use crate::parser::visit::{VisitMut, walk_declared_types, walk_generics, walk_item_mut, walk_type_mut};
 
 type Aliases = HashMap<String, ast::Type>;
 
@@ -12,6 +12,11 @@ struct Expand<'a> {
 }
 
 impl VisitMut for Expand<'_> {
+    fn item(&mut self, item: &mut ast::Item) {
+        walk_item_mut(self, item);
+        walk_declared_types(self, item);
+    }
+
     fn ty(&mut self, ty: &mut ast::Type) {
         if let ast::TypeKind::Named(named) = ty.kind.as_ref()
             && named.generics.is_none()
@@ -27,7 +32,7 @@ impl VisitMut for Expand<'_> {
             }
             return;
         }
-        walk_type(self, ty);
+        walk_type_mut(self, ty);
     }
 }
 
@@ -110,7 +115,7 @@ fn expand_program(program: &mut ast::Program, aliases: &Aliases) {
             aliases: visible.as_ref().unwrap_or(aliases),
             visiting: HashSet::default(),
         };
-        walk_item(&mut expand, item);
+        expand.item(item);
     }
 }
 

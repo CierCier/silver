@@ -1,11 +1,15 @@
 //! What typeck writes back into the AST, so later passes see it spelled out.
 
 use super::*;
-use crate::parser::visit::{VisitMut, walk_expression, walk_item, walk_statement};
+use crate::parser::visit::{VisitMut, walk_expression_mut, walk_item_mut, walk_statement_mut};
+
+fn rewrite_items(program: &mut ast::Program, mut visitor: impl VisitMut) {
+    program.items.iter_mut().for_each(|item| visitor.item(item));
+}
 
 /// Gives each for-in loop the iterator and item types typeck resolved (#172).
 pub fn populate_for_in_iterator_types(program: &mut ast::Program, resolved: &IterationTypes) {
-    ForInTypes(resolved).program(program);
+    rewrite_items(program, ForInTypes(resolved));
 }
 
 struct ForInTypes<'a>(&'a IterationTypes);
@@ -26,7 +30,7 @@ impl VisitMut for ForInTypes<'_> {
                 *item_type = types.item.clone().map(Box::new);
             }
         }
-        walk_expression(self, expr);
+        walk_expression_mut(self, expr);
     }
 }
 
@@ -37,7 +41,7 @@ pub fn populate_inferred_let_types(
     program: &mut ast::Program,
     inferred: &HashMap<InferredLetKey, (Type, Span)>,
 ) {
-    InferredLets(inferred).program(program);
+    rewrite_items(program, InferredLets(inferred));
 }
 
 struct InferredLets<'a>(&'a HashMap<InferredLetKey, (Type, Span)>);
@@ -57,7 +61,7 @@ impl VisitMut for InferredLets<'_> {
         if let ast::StatementKind::Let(binding) = &mut statement.kind {
             self.annotate(binding, statement.span);
         }
-        walk_statement(self, statement);
+        walk_statement_mut(self, statement);
     }
 
     fn expression(&mut self, expr: &mut ast::Expression) {
@@ -66,7 +70,7 @@ impl VisitMut for InferredLets<'_> {
         if let ast::ExpressionKind::For { init, .. } = expr.kind.as_mut() {
             self.annotate(init, init.pattern.span);
         }
-        walk_expression(self, expr);
+        walk_expression_mut(self, expr);
     }
 }
 
@@ -76,7 +80,7 @@ pub fn rewrite_bare_constructors(
     program: &mut ast::Program,
     rewrites: &HashMap<(u32, usize, usize), BareConstructorRewrite>,
 ) {
-    BareConstructors(rewrites).program(program);
+    rewrite_items(program, BareConstructors(rewrites));
 }
 
 struct BareConstructors<'a>(&'a HashMap<(u32, usize, usize), BareConstructorRewrite>);
@@ -143,14 +147,14 @@ impl VisitMut for BareConstructors<'_> {
     fn item(&mut self, item: &mut ast::Item) {
         // Trait default bodies are checked as the impl methods they become.
         if !matches!(item.kind, ast::ItemKind::Trait(_)) {
-            walk_item(self, item);
+            walk_item_mut(self, item);
         }
     }
 
     fn expression(&mut self, expr: &mut ast::Expression) {
         let span = expr.span;
         let Some(rewrite) = self.0.get(&(span.file, span.start, span.end)) else {
-            return walk_expression(self, expr);
+            return walk_expression_mut(self, expr);
         };
         // Prefer the type recorded on the expression itself: rewrites are
         // keyed by span, which a generic body and its instances share, and
