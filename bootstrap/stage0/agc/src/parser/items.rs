@@ -171,7 +171,7 @@ impl<'t> Parser<'t> {
         }
         let kind = match self.peek() {
             Some(Token::Mut) => return self.error(MUT_QUALIFIER),
-            Some(Token::If) => ast::ItemKind::CfgIf(self.cfg_if()?),
+            Some(Token::If) => ast::ItemKind::CfgIf(self.nested(Self::cfg_if)?),
             Some(Token::Import) => ast::ItemKind::Import(self.import()?),
             Some(Token::Extern) => self.extern_item()?,
             Some(Token::Struct) => ast::ItemKind::Struct(self.struct_item()?),
@@ -341,7 +341,7 @@ impl<'t> Parser<'t> {
         if self.eat(&Token::Else) {
             if self.at(&Token::If) {
                 let nested = self.pos;
-                let cfg = self.cfg_if()?;
+                let cfg = self.nested(Self::cfg_if)?;
                 else_items.push(ast::Item {
                     kind: ast::ItemKind::CfgIf(cfg),
                     span: self.span_from(nested),
