@@ -109,6 +109,25 @@ impl BufWriter {
         }
     }
 
+    /// Internal: moves the contents to a heap buffer with room for `n` more
+    /// bytes, at least twice `active_cap`. A negative `cap` (stack scratch)
+    /// is not freed.
+    private void grow(*self, i64 active_cap, i64 n) {
+        i64 new_cap = active_cap * 2;
+        if (new_cap < self.len + n) {
+            new_cap = self.len + n;
+        }
+        u8* heap = (u8*)malloc(new_cap);
+        if (self.len > 0) {
+            silver_rt_memcpy(heap, (u8*)self.data, self.len);
+        }
+        if (self.cap > 0) {
+            free((u8*)self.data);
+        }
+        self.data = (i64)heap;
+        self.cap = new_cap;
+    }
+
     /// Buffer a write.  Flush behavior depends on self.mode.
     void write(*self, u8* src, i64 n) {
         if (n <= 0 || src == (u8*)0) {
@@ -136,21 +155,7 @@ impl BufWriter {
             if (active_cap < 0) {
                 active_cap = 0 - active_cap;
             }
-            if (self.len + n > active_cap) {
-                i64 new_cap = active_cap * 2;
-                if (new_cap < self.len + n) {
-                    new_cap = self.len + n;
-                }
-                u8* heap = (u8*)malloc(new_cap);
-                if (self.len > 0) {
-                    silver_rt_memcpy(heap, (u8*)self.data, self.len);
-                }
-                if (self.cap > 0) {
-                    free((u8*)self.data);
-                }
-                self.data = (i64)heap;
-                self.cap = new_cap;
-            }
+            if (self.len + n > active_cap) { self.grow(active_cap, n); }
             silver_rt_memcpy((u8*)(self.data + self.len), src, n);
             self.len = self.len + n;
             return;
@@ -172,21 +177,7 @@ impl BufWriter {
             return;
         }
 
-        if (self.len + n > self.cap) {
-            i64 new_cap = self.cap * 2;
-            if (new_cap < self.len + n) {
-                new_cap = self.len + n;
-            }
-            u8* heap = (u8*)malloc(new_cap);
-            if (self.len > 0) {
-                silver_rt_memcpy(heap, (u8*)self.data, self.len);
-            }
-            if (self.cap > 0) {
-                free((u8*)self.data);
-            }
-            self.data = (i64)heap;
-            self.cap = new_cap;
-        }
+        if (self.len + n > self.cap) { self.grow(self.cap, n); }
 
         // Copy bytes into buffer.
         u8* buf = (u8*)self.data;
@@ -343,14 +334,9 @@ impl BufWriter {
 }
 
 impl Drop for BufWriter {
-    /// Drop: flush remaining data, then free the buffer.
     void drop(*self) {
         self.flush();
-        if (self.cap > 0) {
-            free((void*)self.data);
-            self.data = 0;
-            self.cap = 0;
-        }
+        free_buffer(self);
     }
 }
 
@@ -410,12 +396,14 @@ impl File {
 
     /// Returns a closed `File` (`invalid()` is true).
     File closed() {
-        File file = { .fd = -1, .is_open = false, .at_eof = false, .had_error = false, .owns_fd = false, .read_buf = (u8*)0, .read_pos = 0, .read_len = 0, .write_buf = (u8*)0, .write_len = 0 };
+        File file = File.from_fd(-1);
+        file.owns_fd = false;
         return file;
     }
     /// Wraps `fd` without ownership: `close` and drop leave it open.
     File borrow_fd(i32 fd) {
-        File file = { .fd = fd, .is_open = fd >= 0, .at_eof = false, .had_error = false, .owns_fd = false, .read_buf = (u8*)0, .read_pos = 0, .read_len = 0, .write_buf = (u8*)0, .write_len = 0 };
+        File file = File.from_fd(fd);
+        file.owns_fd = false;
         return file;
     }
 
@@ -436,21 +424,9 @@ impl File {
             }
             return O_RDONLY;
         }
-        if (first == (u8)119) {             // 'w'
-            i64 flags = O_WRONLY | O_CREAT | O_TRUNC;
-            if (plus) {
-                flags = O_RDWR | O_CREAT | O_TRUNC;
-            }
-            if (has_x) {
-                flags = flags | O_EXCL;
-            }
-            return flags;
-        }
-        if (first == (u8)97) {              // 'a'
-            i64 flags = O_WRONLY | O_CREAT | O_APPEND;
-            if (plus) {
-                flags = O_RDWR | O_CREAT | O_APPEND;
-            }
+        if (first == (u8)119 || first == (u8)97) { // 'w' or 'a'
+            i64 flags = (plus ? O_RDWR : O_WRONLY) | O_CREAT;
+            flags = flags | (first == (u8)119 ? O_TRUNC : O_APPEND);
             if (has_x) {
                 flags = flags | O_EXCL;
             }
@@ -546,22 +522,30 @@ impl File {
             return EOF;
         }
         if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            i64 written = 0;
-            while (written < self.write_len) {
-                Result<i64, Error> r = try_write(self.fd, (u8*)((i64)self.write_buf + written), self.write_len - written);
-                if (r.is_err()) {
-                    self.had_error = true;
-                    return EOF;
-                }
-                if (r.value() == 0) {
-                    self.had_error = true;
-                    return EOF;
-                }
-                written = written + r.value();
-            }
+            if (self.write_all(self.write_buf, self.write_len) < self.write_len) { return EOF; }
             self.write_len = 0;
         }
         return 0;
+    }
+
+    /// Internal: flushes buffered writes before the file position is used.
+    private bool sync_writes(*self) {
+        return self.write_buf == (u8*)0 || self.write_len <= 0 || self.flush() >= 0;
+    }
+
+    /// Internal: writes `len` bytes at `p`, retrying short writes. Returns the
+    /// count written; a failed or empty write stops it and sets the error flag.
+    private i64 write_all(*self, u8* p, i64 len) {
+        i64 written = 0;
+        while (written < len) {
+            Result<i64, Error> r = try_write(self.fd, (u8*)((i64)p + written), len - written);
+            if (r.is_err() || r.value() == 0) {
+                self.had_error = true;
+                break;
+            }
+            written = written + r.value();
+        }
+        return written;
     }
 
     /// Returns the next byte (0-255), or `EOF` at end of file or on error. Flushes
@@ -570,11 +554,7 @@ impl File {
         if (self.invalid() || self.at_eof) {
             return EOF;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            if (self.flush() < 0) {
-                return EOF;
-            }
-        }
+        if (!self.sync_writes()) { return EOF; }
         if (self.read_pos < self.read_len) {
             u8 ch = self.read_buf[self.read_pos];
             self.read_pos = self.read_pos + 1;
@@ -642,20 +622,7 @@ impl File {
             if (self.write_len > 0 && self.flush() < 0) {
                 return EOF;
             }
-            i64 written = 0;
-            while (written < len) {
-                Result<i64, Error> r = try_write(self.fd, (u8*)((i64)p + written), len - written);
-                if (r.is_err()) {
-                    self.had_error = true;
-                    return EOF;
-                }
-                if (r.value() == 0) {
-                    self.had_error = true;
-                    return EOF;
-                }
-                written = written  + r.value();
-            }
-            return 0;
+            return self.write_all(p, len) < len ? EOF : 0;
         }
         if (self.write_len + len > 4096) {
             if (self.flush() < 0) {
@@ -685,11 +652,7 @@ impl File {
         if (self.invalid()) {
             return 0;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            if (self.flush() < 0) {
-                return 0;
-            }
-        }
+        if (!self.sync_writes()) { return 0; }
         if (elem_size <= 0 || elem_count <= 0) {
             return 0;
         }
@@ -726,29 +689,11 @@ impl File {
         if (self.invalid()) {
             return 0;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            if (self.flush() < 0) {
-                return 0;
-            }
-        }
+        if (!self.sync_writes()) { return 0; }
         if (elem_size <= 0 || elem_count <= 0) {
             return 0;
         }
-        i64 total = elem_size * elem_count;
-        i64 done = 0;
-        while (done < total) {
-            Result<i64, Error> r = try_write(self.fd, (u8*)((i64)buffer + done), total - done);
-            if (r.is_err()) {
-                self.had_error = true;
-                break;
-            }
-            if (r.value() == 0) {
-                self.had_error = true;
-                break;
-            }
-            done = done  + r.value();
-        }
-        return done / elem_size;
+        return self.write_all((u8*)buffer, elem_size * elem_count) / elem_size;
     }
 
     /// Seeks to absolute byte `offset`; see `seek_from`.
@@ -773,11 +718,7 @@ impl File {
         if (self.invalid()) {
             return false;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            if (self.flush() < 0) {
-                return false;
-            }
-        }
+        if (!self.sync_writes()) { return false; }
         self.read_pos = 0;
         self.read_len = 0;
         Result<i64, Error> r = try_lseek(self.fd, offset, (i64)((i32)origin));
@@ -795,11 +736,7 @@ impl File {
         if (self.invalid()) {
             return -1;
         }
-        if (self.write_buf != (u8*)0 && self.write_len > 0) {
-            if (self.flush() < 0) {
-                return -1;
-            }
-        }
+        if (!self.sync_writes()) { return -1; }
         Result<i64, Error> r = try_lseek(self.fd, 0, SEEK_CUR);
         if (r.is_err()) {
             self.had_error = true;

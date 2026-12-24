@@ -14,6 +14,26 @@ import std.sys.socket;
 
 // --- TcpStream ---
 
+private bool tcp_set_nonblocking(i32 fd, bool nonblocking) {
+    Result<i64, Error> flags = try_fcntl(fd, F_GETFL, 0);
+    if (flags.is_err()) { return false; }
+    i64 fl = flags.value();
+    if (nonblocking) {
+        fl = fl | O_NONBLOCK;
+    } else {
+        fl = fl & ~O_NONBLOCK;
+    }
+    Result<i64, Error> r = try_fcntl(fd, F_SETFL, fl);
+    return r.is_ok();
+}
+
+/// Turns a boolean socket option on or off.
+private bool tcp_set_flag(i32 fd, SocketOptionLevel level, SocketOption option, bool on) {
+    i32 val = on ? 1 : 0;
+    Result<i64, Error> r = try_setsockopt(fd, level, option, (void*)&val, 4);
+    return r.is_ok();
+}
+
 /// A connected TCP (or Unix stream) socket. Dropping it closes the socket.
 struct TcpStream {
     Socket sock;
@@ -180,52 +200,31 @@ impl TcpStream {
     /// Enable or disable TCP_NODELAY (disables Nagle's algorithm for low-latency responses).
     bool set_nodelay(*self, bool on) {
         if (self.invalid()) { return false; }
-        i32 val = on ? 1 : 0;
-        Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.NODELAY, (void*)&val, 4);
-        return r.is_ok();
+        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.NODELAY, on);
     }
 
     /// Enable or disable TCP_QUICKACK (sends immediate ACKs).
     bool set_quickack(*self, bool on) {
         if (self.invalid()) { return false; }
-        i32 val = on ? 1 : 0;
-        Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.QUICKACK, (void*)&val, 4);
-        return r.is_ok();
+        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.QUICKACK, on);
     }
 
     /// Enable or disable TCP_CORK (coalesces small writes into full packets).
     bool set_cork(*self, bool on) {
         if (self.invalid()) { return false; }
-        i32 val = on ? 1 : 0;
-        Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.CORK, (void*)&val, 4);
-        return r.is_ok();
+        return tcp_set_flag(self.sock.fd, SocketOptionLevel.TCP, (SocketOption)TcpOption.CORK, on);
     }
 
     /// Enable or disable SO_KEEPALIVE.
     bool set_keepalive(*self, bool on) {
         if (self.invalid()) { return false; }
-        i32 val = on ? 1 : 0;
-        Result<i64, Error> r = try_setsockopt(
-            self.sock.fd, SocketOptionLevel.SOCKET, SocketOption.KEEPALIVE, (void*)&val, 4);
-        return r.is_ok();
+        return tcp_set_flag(self.sock.fd, SocketOptionLevel.SOCKET, SocketOption.KEEPALIVE, on);
     }
 
     /// Set non-blocking mode on the stream socket.
     bool set_nonblocking(*self, bool nonblocking) {
         if (self.invalid()) { return false; }
-        Result<i64, Error> flags = try_fcntl(self.sock.fd, F_GETFL, 0);
-        if (flags.is_err()) { return false; }
-        i64 fl = flags.value();
-        if (nonblocking) {
-            fl = fl | O_NONBLOCK;
-        } else {
-            fl = fl & ~O_NONBLOCK;
-        }
-        Result<i64, Error> r = try_fcntl(self.sock.fd, F_SETFL, fl);
-        return r.is_ok();
+        return tcp_set_nonblocking(self.sock.fd, nonblocking);
     }
 
     /// Vectorized write from multiple buffers in a single system call (writev(2)).
@@ -254,6 +253,29 @@ impl Drop for TcpStream {
 }
 
 // --- TcpListener ---
+
+/// Binds and listens on `sock`; a closed listener when either step fails.
+private TcpListener tcp_listen_on(Socket sock, SocketAddr* addr, i64 backlog) {
+    Result<i64, Error> b = match *addr {
+        V4(sa) : try_bind(sock.fd, (void*)&sa, 16),
+        V6(sa) : try_bind(sock.fd, (void*)&sa, 28),
+        Unix(sa) : try_bind(sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
+    };
+    if (b.is_err()) {
+        sock.close();
+        return TcpListener.closed();
+    }
+
+    Result<i64, Error> li = try_listen(sock.fd, backlog);
+    if (li.is_err()) {
+        sock.close();
+        return TcpListener.closed();
+    }
+
+    TcpListener listener;
+    listener.sock = move sock;
+    return listener;
+}
 
 /// A listening TCP socket. Dropping it closes the socket.
 struct TcpListener {
@@ -311,25 +333,7 @@ impl TcpListener {
             return TcpListener.closed();
         }
 
-        Result<i64, Error> b = match *addr {
-            V4(sa) : try_bind(sock.fd, (void*)&sa, 16),
-            V6(sa) : try_bind(sock.fd, (void*)&sa, 28),
-            Unix(sa) : try_bind(sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
-        };
-        if (b.is_err()) {
-            sock.close();
-            return TcpListener.closed();
-        }
-
-        Result<i64, Error> li = try_listen(sock.fd, backlog);
-        if (li.is_err()) {
-            sock.close();
-            return TcpListener.closed();
-        }
-
-        TcpListener listener;
-        listener.sock = move sock;
-        return listener;
+        return tcp_listen_on(move sock, addr, backlog);
     }
 
     /// Returns the accepted client fd; callers can use TcpStream.from_fd.
@@ -358,40 +362,13 @@ impl TcpListener {
         try_setsockopt(sock.fd, SocketOptionLevel.SOCKET, SocketOption.REUSEADDR, (void*)&optval, 4);
         try_setsockopt(sock.fd, SocketOptionLevel.SOCKET, SocketOption.REUSEPORT, (void*)&optval, 4);
 
-        Result<i64, Error> b = match *addr {
-            V4(sa) : try_bind(sock.fd, (void*)&sa, 16),
-            V6(sa) : try_bind(sock.fd, (void*)&sa, 28),
-            Unix(sa) : try_bind(sock.fd, (void*)&sa, sockaddr_un_len((SockAddrUn*)&sa))
-        };
-        if (b.is_err()) {
-            sock.close();
-            return TcpListener.closed();
-        }
-
-        Result<i64, Error> li = try_listen(sock.fd, backlog);
-        if (li.is_err()) {
-            sock.close();
-            return TcpListener.closed();
-        }
-
-        TcpListener listener;
-        listener.sock = move sock;
-        return listener;
+        return tcp_listen_on(move sock, addr, backlog);
     }
 
     /// Set non-blocking mode on the listener (for edge-triggered epoll accept loops).
     bool set_nonblocking(*self, bool nonblocking) {
         if (self.invalid()) { return false; }
-        Result<i64, Error> flags = try_fcntl(self.sock.fd, F_GETFL, 0);
-        if (flags.is_err()) { return false; }
-        i64 fl = flags.value();
-        if (nonblocking) {
-            fl = fl | O_NONBLOCK;
-        } else {
-            fl = fl & ~O_NONBLOCK;
-        }
-        Result<i64, Error> r = try_fcntl(self.sock.fd, F_SETFL, fl);
-        return r.is_ok();
+        return tcp_set_nonblocking(self.sock.fd, nonblocking);
     }
 }
 

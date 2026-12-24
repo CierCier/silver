@@ -312,16 +312,16 @@ i64 dns_build_query(u8* buf, str hostname) {
     return dns_build_query_type(buf, hostname, (u16)1);
 }
 
-/// Parse A record from response. Returns the IPv4 address in numeric form
-/// (first octet most significant), 0 on failure.
-i32 dns_parse_a(u8* buf, i64 len, u16 expected_id) {
-    if (len < 12) { return 0; }
-    if (dns_get_u16(buf, 0) != expected_id) { return 0; }
+/// Offset of the data of the first answer of type `want_type` with
+/// `want_len` data bytes, or -1 when the response has none.
+private i64 dns_find_answer(u8* buf, i64 len, u16 expected_id, u16 want_type, u16 want_len) {
+    if (len < 12) { return -1; }
+    if (dns_get_u16(buf, 0) != expected_id) { return -1; }
     u16 flags = dns_get_u16(buf, 2);
-    if ((flags & (u16)0x8000) == 0) { return 0; }
-    if ((flags & (u16)0x000F) != 0) { return 0; }
+    if ((flags & (u16)0x8000) == 0) { return -1; }
+    if ((flags & (u16)0x000F) != 0) { return -1; }
     u16 an = dns_get_u16(buf, 6);
-    if (an == 0) { return 0; }
+    if (an == 0) { return -1; }
 
     // Skip question
     i64 pos = 12;
@@ -333,29 +333,37 @@ i32 dns_parse_a(u8* buf, i64 len, u16 expected_id) {
     pos += 4;
 
     // Scan answers
-    u16 a = 0;
-    while (a < an) {
-        if (pos + 10 > len) { return 0; }
+    u16 record = 0;
+    while (record < an) {
+        if (pos + 10 > len) { return -1; }
         if ((buf[pos] & (u8)0xC0) == (u8)0xC0) { pos += 2; }
-        else { while (pos < len && buf[pos] != (u8)0) { pos = pos + 1 + (i64)buf[pos]; if (pos >= len) { return 0; } } pos += 1; }
+        else { while (pos < len && buf[pos] != (u8)0) { pos = pos + 1 + (i64)buf[pos]; if (pos >= len) { return -1; } } pos += 1; }
 
         u16 rtype = dns_get_u16(buf, pos); pos += 2;
         pos += 2;  // CLASS
         pos += 4;  // TTL
         u16 rdlen = dns_get_u16(buf, pos); pos += 2;
 
-        if (rtype == (u16)1 && rdlen == (u16)4) {
-            // Mask each byte to avoid u8->i32 sign-extension on values >127.
-            i32 a = ((i32)buf[pos]   & (i32)0xFF) << (i32)24;
-            i32 b = ((i32)buf[pos+1] & (i32)0xFF) << (i32)16;
-            i32 c = ((i32)buf[pos+2] & (i32)0xFF) << (i32)8;
-            i32 d = ((i32)buf[pos+3] & (i32)0xFF);
-            return a | b | c | d;
+        if (rtype == want_type && rdlen == want_len) {
+            return pos;
         }
         pos = pos + (i64)rdlen;
-        a = a + (u16)1;
+        record = record + (u16)1;
     }
-    return 0;
+    return -1;
+}
+
+/// Parse A record from response. Returns the IPv4 address in numeric form
+/// (first octet most significant), 0 on failure.
+i32 dns_parse_a(u8* buf, i64 len, u16 expected_id) {
+    i64 pos = dns_find_answer(buf, len, expected_id, (u16)1, (u16)4);
+    if (pos < 0) { return 0; }
+    // Mask each byte to avoid u8->i32 sign-extension on values >127.
+    i32 a = ((i32)buf[pos]   & (i32)0xFF) << (i32)24;
+    i32 b = ((i32)buf[pos+1] & (i32)0xFF) << (i32)16;
+    i32 c = ((i32)buf[pos+2] & (i32)0xFF) << (i32)8;
+    i32 d = ((i32)buf[pos+3] & (i32)0xFF);
+    return a | b | c | d;
 }
 
 // ---------------------------------------------------------------------------
@@ -458,56 +466,24 @@ str ip_to_str(u32 ip) {
 /// Parse an AAAA record from a DNS response. Fills `hi` and `lo` with the
 /// 16-byte IPv6 address in network byte order. Returns true on success.
 bool dns_parse_aaaa(u8* buf, i64 len, u16 expected_id, u64* hi, u64* lo) {
-    if (len < 12) { return false; }
-    if (dns_get_u16(buf, 0) != expected_id) { return false; }
-    u16 flags = dns_get_u16(buf, 2);
-    if ((flags & (u16)0x8000) == 0) { return false; }
-    if ((flags & (u16)0x000F) != 0) { return false; }
-    u16 an = dns_get_u16(buf, 6);
-    if (an == 0) { return false; }
-
-    // Skip question
-    i64 pos = 12;
-    while (pos < len && buf[pos] != (u8)0) {
-        if ((buf[pos] & (u8)0xC0) == (u8)0xC0) { pos += 2; break; }
-        pos = pos + 1 + (i64)buf[pos];
+    i64 pos = dns_find_answer(buf, len, expected_id, (u16)28, (u16)16);  // AAAA
+    if (pos < 0) { return false; }
+    // Read 16 bytes as two big-endian u64s.
+    u64 h = 0;
+    u64 l = 0;
+    i64 k = 0;
+    while (k < 8) {
+        h = (h << (u64)8) | (u64)buf[pos + k];
+        k += 1;
     }
-    if (pos < len && buf[pos] == (u8)0) { pos += 1; }
-    pos += 4;
-
-    u16 a = 0;
-    while (a < an) {
-        if (pos + 10 > len) { return false; }
-        if ((buf[pos] & (u8)0xC0) == (u8)0xC0) { pos += 2; }
-        else { while (pos < len && buf[pos] != (u8)0) { pos = pos + 1 + (i64)buf[pos]; if (pos >= len) { return false; } } pos += 1; }
-
-        u16 rtype = dns_get_u16(buf, pos); pos += 2;
-        pos += 2;  // CLASS
-        pos += 4;  // TTL
-        u16 rdlen = dns_get_u16(buf, pos); pos += 2;
-
-        if (rtype == (u16)28 && rdlen == (u16)16) {  // AAAA
-            // Read 16 bytes as two big-endian u64s.
-            u64 h = 0;
-            u64 l = 0;
-            i64 k = 0;
-            while (k < 8) {
-                h = (h << (u64)8) | (u64)buf[pos + k];
-                k += 1;
-            }
-            k = 0;
-            while (k < 8) {
-                l = (l << (u64)8) | (u64)buf[pos + 8 + k];
-                k += 1;
-            }
-            *hi = h;
-            *lo = l;
-            return true;
-        }
-        pos = pos + (i64)rdlen;
-        a = a + (u16)1;
+    k = 0;
+    while (k < 8) {
+        l = (l << (u64)8) | (u64)buf[pos + 8 + k];
+        k += 1;
     }
-    return false;
+    *hi = h;
+    *lo = l;
+    return true;
 }
 
 /// Resolve hostname to an IPv6 address. Returns true on success; fills

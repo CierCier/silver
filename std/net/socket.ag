@@ -106,6 +106,29 @@ impl Drop for Socket {
 // UdpSocket — datagram socket with send_to / recv_from
 // ---------------------------------------------------------------------------
 
+/// Reads the raw socket address the kernel wrote into `storage`. Returns false,
+/// leaving `*out` unchanged, for an unknown family.
+private bool socket_decode_addr(u8* storage, SocketAddr* out) {
+    u16* fptr = (u16*)storage;
+    u16 family = *fptr;
+    if (family == (u16)AddressFamily.INET) {
+        SockAddrIn sa;
+        memcpy((void*)&sa, (const void*)storage, 16);
+        *out = SocketAddr.V4(sa);
+    } else if (family == (u16)AddressFamily.INET6) {
+        SockAddrIn6 sa6;
+        memcpy((void*)&sa6, (const void*)storage, 28);
+        *out = SocketAddr.V6(sa6);
+    } else if (family == (u16)AddressFamily.UNIX) {
+        SockAddrUn sun;
+        memcpy((void*)&sun, (const void*)storage, 110);
+        *out = SocketAddr.Unix(sun);
+    } else {
+        return false;
+    }
+    return true;
+}
+
 /// An IPv4 datagram socket. Dropping it closes the descriptor.
 struct UdpSocket {
     Socket sock;
@@ -214,21 +237,7 @@ impl UdpSocket {
             self.sock.fd, (void*)buf, len, 0, (void*)&storage[0], &addr_len);
         if (r.is_err()) { return -r.errno(); }
         if (src != (SocketAddr*)0 && addr_len >= 2) {
-            u16* fptr = (u16*)&storage[0];
-        u16 family = *fptr;
-            if (family == (u16)AddressFamily.INET) {
-                SockAddrIn sa;
-                memcpy((void*)&sa, (const void*)&storage[0], 16);
-                *src = SocketAddr.V4(sa);
-            } else if (family == (u16)AddressFamily.INET6) {
-                SockAddrIn6 sa6;
-                memcpy((void*)&sa6, (const void*)&storage[0], 28);
-                *src = SocketAddr.V6(sa6);
-            } else if (family == (u16)AddressFamily.UNIX) {
-                SockAddrUn sun;
-                memcpy((void*)&sun, (const void*)&storage[0], 110);
-                *src = SocketAddr.Unix(sun);
-            }
+            socket_decode_addr(&storage[0], src);
         }
         return r.value();
     }
@@ -240,20 +249,9 @@ impl UdpSocket {
         u32 len = 128;
         Result<i64, Error> r = try_getsockname(self.sock.fd, (void*)&storage[0], &len);
         if (r.is_err()) { return Err(r.errno(), "getsockname failed"); }
-        u16* fptr = (u16*)&storage[0];
-        u16 family = *fptr;
-        if (family == (u16)AddressFamily.INET) {
-            SockAddrIn sa;
-            memcpy((void*)&sa, (const void*)&storage[0], 16);
-            return Ok(SocketAddr.V4(sa));
-        } else if (family == (u16)AddressFamily.INET6) {
-            SockAddrIn6 sa6;
-            memcpy((void*)&sa6, (const void*)&storage[0], 28);
-            return Ok(SocketAddr.V6(sa6));
-        } else if (family == (u16)AddressFamily.UNIX) {
-            SockAddrUn sun;
-            memcpy((void*)&sun, (const void*)&storage[0], 110);
-            return Ok(SocketAddr.Unix(sun));
+        SocketAddr addr;
+        if (socket_decode_addr(&storage[0], &addr)) {
+            return Ok(addr);
         }
         return Err(EINVAL, "unknown address family");
     }
@@ -265,20 +263,9 @@ impl UdpSocket {
         u32 len = 128;
         Result<i64, Error> r = try_getpeername(self.sock.fd, (void*)&storage[0], &len);
         if (r.is_err()) { return Err(r.errno(), "getpeername failed"); }
-        u16* fptr = (u16*)&storage[0];
-        u16 family = *fptr;
-        if (family == (u16)AddressFamily.INET) {
-            SockAddrIn sa;
-            memcpy((void*)&sa, (const void*)&storage[0], 16);
-            return Ok(SocketAddr.V4(sa));
-        } else if (family == (u16)AddressFamily.INET6) {
-            SockAddrIn6 sa6;
-            memcpy((void*)&sa6, (const void*)&storage[0], 28);
-            return Ok(SocketAddr.V6(sa6));
-        } else if (family == (u16)AddressFamily.UNIX) {
-            SockAddrUn sun;
-            memcpy((void*)&sun, (const void*)&storage[0], 110);
-            return Ok(SocketAddr.Unix(sun));
+        SocketAddr addr;
+        if (socket_decode_addr(&storage[0], &addr)) {
+            return Ok(addr);
         }
         return Err(EINVAL, "unknown address family");
     }

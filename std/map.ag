@@ -501,26 +501,8 @@ impl<K, V{Copy}> HashMap<K, V> {
 }
 
 impl<K, V> Drop for HashMap<K, V> {
-    /// Free all memory after dropping active key-value entries.
     void drop(*self) {
-        if (self.ctrl != (u8*)0) {
-            i64 i = 0;
-            while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    @drop_in_place(&self.keys[i], 1);
-                    @drop_in_place(&self.values[i], 1);
-                }
-                i = i + 1;
-            }
-            free(self.keys);
-            free(self.values);
-            free(self.ctrl);
-            self.keys = (K*)0;
-            self.values = (V*)0;
-            self.ctrl = (u8*)0;
-        }
-        self.capacity = 0;
-        self.len = 0;
+        self.clear();
     }
 }
 
