@@ -1092,15 +1092,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
-    /// A COFF object with one COMDAT section per function, as codegen emits
-    /// for generic instances.
-    fn coff_object_with_comdats(functions: usize) -> Vec<u8> {
+    /// `module` as a Windows COFF object.
+    fn coff_object(module: &inkwell::module::Module) -> Vec<u8> {
         Target::initialize_x86(&InitializationConfig::default());
         let machine = crate::codegen::llvm_ir::entry::create_target_machine(
             "x86_64-pc-windows-msvc",
             OptimizationLevel::None,
         )
         .unwrap();
+        let buffer = machine
+            .write_to_memory_buffer(module, FileType::Object)
+            .unwrap();
+        crate::codegen::llvm_ir::entry::object_bytes(&buffer)
+    }
+
+    /// A COFF object with one COMDAT section per function, as codegen emits
+    /// for generic instances.
+    fn coff_object_with_comdats(functions: usize) -> Vec<u8> {
         let context = Context::create();
         let module = context.create_module("comdats");
         let fn_type = context.void_type().fn_type(&[], false);
@@ -1115,10 +1123,7 @@ mod tests {
             comdat.set_selection_kind(inkwell::comdat::ComdatSelectionKind::Any);
             function.as_global_value().set_comdat(comdat);
         }
-        let buffer = machine
-            .write_to_memory_buffer(&module, FileType::Object)
-            .unwrap();
-        crate::codegen::llvm_ir::entry::object_bytes(&buffer)
+        coff_object(&module)
     }
 
     #[test]
@@ -1132,21 +1137,12 @@ mod tests {
 
     #[test]
     fn coff_bss_larger_than_the_file_is_well_formed() {
-        Target::initialize_x86(&InitializationConfig::default());
-        let machine = crate::codegen::llvm_ir::entry::create_target_machine(
-            "x86_64-pc-windows-msvc",
-            OptimizationLevel::None,
-        )
-        .unwrap();
         let context = Context::create();
         let module = context.create_module("bss");
         let array = context.i8_type().array_type(1 << 20);
         let global = module.add_global(array, None, "zeroed");
         global.set_initializer(&array.const_zero());
-        let buffer = machine
-            .write_to_memory_buffer(&module, FileType::Object)
-            .unwrap();
-        let object = crate::codegen::llvm_ir::entry::object_bytes(&buffer);
+        let object = coff_object(&module);
         assert!(object.len() < 1 << 20, "fixture's .bss must outgrow the file");
         assert!(object_bytes_are_well_formed(&object));
 
