@@ -345,7 +345,8 @@ test for new behavior.
 
 ## Documentation
 
-- [Syntax specification](SYNTAX.md)
+- [Language specification](docs/spec/README.md), with [how the language changes](docs/spec/changing-silver.md)
+- [Syntax guide](SYNTAX.md)
 - [Const generics (specification and implementation plan)](docs/const-generics.md)
 - [Compiler architecture reference](docs/compiler-guide.md)
 - [C ABI and FFI](docs/rust-ffi.md)

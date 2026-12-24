@@ -39,13 +39,16 @@ RULES = [
     # The language server suite runs on x86_64 Linux and reads examples/.
     ("scripts/check_lsp.py", ["linux-x86_64"]),
     ("examples/", ["linux-x86_64"]),
+    # The same job compiles the examples in the language specification.
+    ("scripts/check_spec.py", ["linux-x86_64"]),
+    ("docs/spec/", ["linux-x86_64"]),
     # The Windows job builds agc against LLVM-C.dll through this shim.
     ("scripts/llvm-config-shim/", ["windows-x86_64"]),
     # Grammar, Zed and VS Code extensions.
     ("tools/", ["editor-tools"]),
 ]
 
-# Paths no CI job reads. nix/ and the flake are the local dev shell and
+# Paths no CI job reads, except where a rule above names a part of them. nix/ and the flake are the local dev shell and
 # `nix run .#check`; CI installs LLVM from apt and does not use them.
 NO_CI = [
     "docs/",
