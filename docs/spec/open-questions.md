@@ -192,3 +192,17 @@ i32 main() {
 
 **`D17`** `own.drop-call`: `x.drop()` runs the `drop` method of `x` but does not destroy
 its fields. [#282](https://github.com/CierCier/silver/pull/282) fixes this.
+
+**`D18`** `lex.ident`: the compiler checks a name byte by byte, so it accepts some
+letters outside ASCII after the first one. It accepts `fê` and rejects `fé`.
+
+```silver accepted
+i32 fê = 1;
+```
+
+**`D19`** `lex.keyword`: `Vec` and `Optional` are ordinary names from the standard
+library, but a variable cannot be called either.
+
+```silver rejected="unsupported expression form"
+i32 Vec = 1;
+```

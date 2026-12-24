@@ -44,8 +44,9 @@ IS_WINDOWS = os.name == "nt"
 
 RULE = re.compile(r"^(?:- )?\*\*`([a-z]+(?:\.[a-z0-9-]+)+)`\*\*")
 MENTION = re.compile(r"`([a-z]+(?:\.[a-z0-9-]+)+)`")
-LINK = re.compile(r"\]\((?:<([^>]*)>|([^)#\s]*)(?:#[^)]*)?)\)")
-FENCE = re.compile(r"^```(\S*)\s*(.*)$")
+LINK = re.compile(r"\]\((?:<([^>#]*)(?:#[^>]*)?>|([^)#\s]*)(?:#[^)]*)?)\)")
+FENCE = re.compile(r"^```(\S*)\s*(.*?)\s*$")
+MAIN = re.compile(r"^\s*(?:i32|void)\s+main\s*\(", re.MULTILINE)
 MODE = re.compile(r'^(run|trap|accepted|ignore|prints|error|rejected|wrong)(?:="(.*)")?$')
 TAKES_TEXT = ("prints", "error", "rejected", "wrong")
 FIXED = "no longer deviates from the spec: take it off the list"
@@ -114,7 +115,7 @@ def finish(fence, problems):
 
 
 def program(code):
-    if "main(" in code:
+    if MAIN.search(code):
         return code
     lines = code.splitlines()
     split = next((i for i, line in enumerate(lines) if line and not line.startswith("import ")), len(lines))
