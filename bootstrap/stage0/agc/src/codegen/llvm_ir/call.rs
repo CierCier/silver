@@ -10,6 +10,7 @@ use crate::codegen::abi::AbiSlot;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
+use crate::codegen::llvm_ir::operators::built;
 use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
@@ -553,15 +554,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    /// Lowers a method call to a regular function call.
-    ///
-    /// Resolution strategy:
-    /// 1) try `<Owner>__<method>` (mangled impl function)
-    /// 2) fall back to `<method>`
-    ///
-    /// Receiver is passed either by value or pointer depending on the
-    /// collected impl metadata / function signature.
-    ///
     /// True when the callee runs a destructor on this by-value parameter at
     /// function exit: a non-pointer/reference type with a Drop impl, cascaded
     /// struct field drops, or an enum payload cascade.
@@ -581,11 +573,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
             _ => {}
         }
-        if self
-            .get_drop_function_name(ty)
-            .map(|drop_fn| drop_fn.is_some())
-            .unwrap_or(false)
-        {
+        if matches!(self.get_drop_function_name(ty), Ok(Some(_))) {
             return Ok(true);
         }
         // Struct without its own Drop impl but with droppable fields:
@@ -640,11 +628,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !self.enum_payload_layouts.contains_key(enum_name) {
             return Ok(false);
         }
-        if self
-            .get_drop_function_name(ty)
-            .map(|drop_fn| drop_fn.is_some())
-            .unwrap_or(false)
-        {
+        if matches!(self.get_drop_function_name(ty), Ok(Some(_))) {
             // Has its own Drop impl: the body manages the payload.
             return Ok(false);
         }
@@ -668,9 +652,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(has_drop)
     }
 
-    /// Clear the tracked drop flag of `expr` when it names a local or
-    /// parameter: ownership of the value is being transferred to a by-value
-    /// callee that will run the destructor on its copy.
     /// Whether a by-value `argument` for parameter `param` passes ownership
     /// to the callee, which drops it. A `Slice` parameter only views a `Vec`
     /// or array argument, which keeps its owner.
@@ -703,6 +684,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.clear_field_flags(name)
     }
 
+    /// Clear the tracked drop flag of `expr` when it names a local or
+    /// parameter: ownership of the value is being transferred to a by-value
+    /// callee that will run the destructor on its copy.
     pub(crate) fn clear_drop_flag_of(&mut self, expr: &ast::Expression) -> CodegenResult<()> {
         if self.release_indexed_owner(expr)? {
             return Ok(());
@@ -780,14 +764,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ));
             }
         };
-        let s0 = slice_struct_ty.get_undef();
-        let s1 = self
-            .builder
-            .build_insert_value(s0, data_ptr, 0, "var.slice.ptr")?;
-        let s2 = self
-            .builder
-            .build_insert_value(s1, len_val, 1, "var.slice.len")?;
-        Ok(s2.as_basic_value_enum())
+        let names = ["var.slice.ptr", "var.slice.len"];
+        self.build_pair(slice_struct_ty, data_ptr, len_val, names)
     }
 
     /// How well typed `arguments` fit `signature`, by the checker's rules: the
@@ -914,14 +892,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         .map(|f| f.get_type().get_param_types().len())
                         .unwrap_or(0)
                 });
-            let variadic = signature
-                .as_ref()
-                .map(|sig| sig.is_variadic)
-                .unwrap_or(false);
-            let slice_variadic = signature
-                .as_ref()
-                .map(|sig| sig.is_slice_variadic)
-                .unwrap_or(false);
+            let (variadic, slice_variadic) = signature.as_ref().map_or((false, false), |sig| {
+                (sig.is_variadic, sig.is_slice_variadic)
+            });
             if !variadic && !slice_variadic && declared != arguments.len() {
                 continue;
             }
@@ -1150,6 +1123,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Lowers a method call to a regular function call.
+    ///
+    /// Resolution strategy:
+    /// 1) try `<Owner>__<method>` (mangled impl function)
+    /// 2) fall back to `<method>`
+    ///
+    /// Receiver is passed either by value or pointer depending on the
+    /// collected impl metadata / function signature.
     pub(crate) fn emit_method_call_with_values(
         &mut self,
         receiver: &ast::Expression,
@@ -1201,42 +1182,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return self
                 .emit_method_call_with_values(&view, method, arguments, allow_void, span, None);
         }
-        let selected = self.select_method_overload(receiver, method, arguments)?;
-        let selected_name = selected.as_ref().map(|(name, _)| name.clone());
-        let selected_fn = selected.map(|(_, function)| function);
-
-        let (function, lazy_name): (_, Option<String>) = if let Some(function) = selected_fn {
-            (function, None)
-        } else {
-            let receiver_ty = self.resolve_receiver_type(receiver);
-
-            if let Some(receiver_ty) = receiver_ty {
-                if let Some(instantiated_name) =
-                    self.try_instantiate_generic_impl_method_for_type(&receiver_ty, &method.name)?
-                {
-                    let function =
-                        self.module
-                            .get_function(&instantiated_name)
-                            .ok_or_else(|| {
-                                CodegenError::with_span(
-                                    format!("failed to materialize method `{}`", method.name),
-                                    method.span,
-                                )
-                            })?;
-                    (function, Some(instantiated_name))
-                } else {
-                    return Err(CodegenError::with_span(
-                        format!("unknown method `{}`", method.name),
-                        method.span,
-                    ));
+        let (function, call_name) =
+            match self.select_method_overload(receiver, method, arguments)? {
+                Some((name, function)) => (function, name),
+                None => {
+                    let unknown = || {
+                        CodegenError::with_span(
+                            format!("unknown method `{}`", method.name),
+                            method.span,
+                        )
+                    };
+                    let receiver_ty = self.resolve_receiver_type(receiver).ok_or_else(unknown)?;
+                    let name = self
+                        .try_instantiate_generic_impl_method_for_type(&receiver_ty, &method.name)?
+                        .ok_or_else(unknown)?;
+                    let function = self.module.get_function(&name).ok_or_else(|| {
+                        CodegenError::with_span(
+                            format!("failed to materialize method `{}`", method.name),
+                            method.span,
+                        )
+                    })?;
+                    (function, name)
                 }
-            } else {
-                return Err(CodegenError::with_span(
-                    format!("unknown method `{}`", method.name),
-                    method.span,
-                ));
-            }
-        };
+            };
 
         // The lazy path materializes (and registers) the mangled instance
         // after selection ran: resolve the signature against the MATERIALIZED
@@ -1244,9 +1212,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // coercion are silently skipped for lazily-instantiated generic
         // methods (native targets tolerate the resulting int-width
         // mismatches; wasm validation rejects them).
-        let call_name = selected_name
-            .or(lazy_name)
-            .unwrap_or_else(|| method.name.clone());
         let signature = self.signature_for_name(&call_name);
         let shape = CalleeShape::new(signature.as_ref(), function);
 
@@ -1280,51 +1245,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
             }
-            let semantic_reference = signature
-                .as_ref()
-                .and_then(|sig| sig.params.first())
-                .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
+            let self_param = signature.as_ref().and_then(|sig| sig.params.first());
+            let semantic_reference = self_param.is_some_and(is_reference_type);
             let receiver_ty = self.resolve_receiver_type(receiver);
             let recv_depth = receiver_ty.as_ref().map_or(0, indirection_depth);
             let receiver_is_pointer = recv_depth > 0;
 
-            let expects_ref = signature
-                .as_ref()
-                .and_then(|sig| sig.params.first())
-                .map(|first| {
-                    matches!(
-                        first.kind.as_ref(),
-                        ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
-                    )
-                })
-                .unwrap_or_else(|| {
-                    function
-                        .get_type()
-                        .get_param_types()
-                        .first()
-                        .map(|param| param.is_pointer_type())
-                        .unwrap_or(false)
-                });
-            let first_depth = signature
-                .as_ref()
-                .and_then(|sig| sig.params.first())
-                .map_or_else(|| usize::from(expects_ref), indirection_depth);
+            let expects_ref = self_param.map(is_address_type).unwrap_or_else(|| {
+                function
+                    .get_type()
+                    .get_param_types()
+                    .first()
+                    .is_some_and(|param| param.is_pointer_type())
+            });
+            let first_depth =
+                self_param.map_or_else(|| usize::from(expects_ref), indirection_depth);
             // Compare pointer/reference depth so `impl S* { f(&self) }`
             // (depth 2) borrows `p` (depth 1) instead of wrapping `p` itself,
             // while `impl S { f(&self) }` (depth 1) still auto-borrows `*p`.
             let borrow_receiver = first_depth > recv_depth;
             let deref_receiver = first_depth < recv_depth;
-            let expected_receiver_llvm_ty = if !deref_receiver {
-                None
-            } else if let Some(signature) = &signature {
-                if let Some(first_param) = signature.params.first() {
-                    Some(self.lower_basic_type(first_param)?)
-                } else {
-                    None
-                }
-            } else {
-                None
+            let expected_receiver_llvm_ty = match self_param {
+                Some(param) if deref_receiver => Some(self.lower_basic_type(param)?),
+                _ => None,
             };
+            // Extern functions never drop their parameters.
+            let callee_drops = signature.as_ref().is_none_or(|sig| sig.linkage.is_none());
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
@@ -1339,7 +1285,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else if expects_ref {
                     self.receiver_reference(value, semantic_reference)?
                 } else {
-                    if signature.as_ref().is_some_and(|sig| sig.linkage.is_none())
+                    if signature.is_some()
+                        && callee_drops
                         && receiver_ty
                             .as_ref()
                             .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false))
@@ -1441,33 +1388,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.load_moved_array(&mut value, receiver_ty.as_ref())?;
                     value
                 } else {
-                    self.emit_value_with_target(
-                        receiver,
-                        signature.as_ref().and_then(|s| s.params.first()),
-                    )?
+                    self.emit_value_with_target(receiver, self_param)?
                 };
                 // By-value receiver of a Drop type: the callee's parameter
                 // destructor runs on function exit, so ownership transfers
                 // to the callee. Clear the caller's drop flag, otherwise
                 // both the callee's copy and the original free the same
-                // resources (double free). Extern functions never drop
-                // their parameters and are excluded.
-                let receiver_drops = if let Some(receiver_ty) = &receiver_ty {
-                    self.param_type_drops_on_exit(receiver_ty).unwrap_or(false)
-                } else if let Some(signature) = &signature {
-                    signature
-                        .params
-                        .first()
-                        .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false))
-                } else {
-                    false
-                };
-                if receiver_drops
-                    && signature
-                        .as_ref()
-                        .map(|s| s.linkage.is_none())
-                        .unwrap_or(true)
-                {
+                // resources (double free).
+                let receiver_drops = receiver_ty
+                    .as_ref()
+                    .or(self_param)
+                    .is_some_and(|ty| self.param_type_drops_on_exit(ty).unwrap_or(false));
+                if receiver_drops && callee_drops {
                     self.clear_drop_flag_of(receiver)?;
                 }
                 value
@@ -1548,15 +1480,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ast::TypeKind::Primitive(ast::PrimitiveType::F32)
                 ) && float_value.get_type() == self.context.f32_type()
                 {
-                    self.builder
-                        .build_float_ext(float_value, self.context.f64_type(), "vararg.fpext")
-                        .map(|v| v.as_basic_value_enum())
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed variadic float promotion: {e}"),
-                                *span,
-                            )
-                        })
+                    built(
+                        self.builder.build_float_ext(
+                            float_value,
+                            self.context.f64_type(),
+                            "vararg.fpext",
+                        ),
+                        "failed variadic float promotion",
+                        *span,
+                    )
                 } else {
                     Ok(value)
                 }
@@ -1585,12 +1517,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             "vararg.zext",
                         )
                     };
-                    promoted.map(|v| v.as_basic_value_enum()).map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed variadic integer promotion: {e}"),
-                            *span,
-                        )
-                    })
+                    built(promoted, "failed variadic integer promotion", *span)
                 } else {
                     Ok(value)
                 }

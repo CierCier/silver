@@ -14,7 +14,7 @@ use crate::parser::ast;
 use crate::semantic::typeck::{operator_method_name, unary_operator_method_name};
 
 /// Unwraps a builder call, naming the operation that failed.
-fn built<'ctx>(
+pub(super) fn built<'ctx>(
     result: Result<impl BasicValue<'ctx>, BuilderError>,
     what: &str,
     span: Span,
@@ -41,7 +41,7 @@ fn unsupported_cast<'ctx>(
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
     /// A two-field aggregate such as a slice's `{ data, len }`.
-    fn build_pair(
+    pub(super) fn build_pair(
         &self,
         ty: inkwell::types::StructType<'ctx>,
         first: impl BasicValue<'ctx>,
