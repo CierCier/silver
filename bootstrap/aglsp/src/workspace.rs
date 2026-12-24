@@ -56,6 +56,15 @@ impl SourceFile {
         let index = LazyLock::new(Box::new(move || FileIndex::build(&indexed)) as _);
         Arc::new(Self { path, text, index })
     }
+
+    /// The declaration called `name` whose name is at `range`, which is how a
+    /// client refers back to one.
+    pub fn decl_at(&self, name: &str, range: lsp_types::Range) -> Option<usize> {
+        self.index
+            .decls
+            .iter()
+            .position(|decl| decl.name == name && self.text.range(decl.name_span) == range)
+    }
 }
 
 impl PartialEq for SourceFile {

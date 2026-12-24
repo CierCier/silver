@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use crate::analysis::Analysis;
 use crate::client::Client;
-use crate::features::{BUILTIN_MACROS, base_name, documented, fuzzy_rank, markup};
+use crate::features::{BUILTIN_MACROS, base_name, documented, fuzzy_rank, markup, protocol_kinds};
 use crate::imports::candidates;
 use crate::index::{Decl, DeclKind};
 use crate::requests::Failure;
@@ -266,23 +266,6 @@ fn receiver(
     is_type.then(|| (name.to_string(), true, analysis))
 }
 
-/// The type a decl kind shows as in a completion list.
-fn item_kind(kind: DeclKind) -> CompletionItemKind {
-    match kind {
-        DeclKind::Function | DeclKind::Macro => CompletionItemKind::FUNCTION,
-        DeclKind::Method => CompletionItemKind::METHOD,
-        DeclKind::Struct => CompletionItemKind::STRUCT,
-        DeclKind::Enum => CompletionItemKind::ENUM,
-        DeclKind::Trait => CompletionItemKind::INTERFACE,
-        DeclKind::TypeAlias => CompletionItemKind::CLASS,
-        DeclKind::Global | DeclKind::Local | DeclKind::Parameter => CompletionItemKind::VARIABLE,
-        DeclKind::Constant => CompletionItemKind::CONSTANT,
-        DeclKind::Field => CompletionItemKind::FIELD,
-        DeclKind::Variant => CompletionItemKind::ENUM_MEMBER,
-        DeclKind::TypeParameter => CompletionItemKind::TYPE_PARAMETER,
-    }
-}
-
 /// What `completionItem/resolve` needs to find the declaration again.
 #[derive(Serialize, Deserialize)]
 struct Origin {
@@ -349,7 +332,7 @@ impl Items<'_> {
         };
         let client = self.client;
         let label = if decl.kind == DeclKind::Macro { format!("@{}", decl.name) } else { decl.name.clone() };
-        let item = self.add(&label, item_kind(decl.kind), group)?;
+        let item = self.add(&label, protocol_kinds(decl.kind).1, group)?;
         if !client.deferred_detail {
             item.detail = Some(decl.signature.clone());
         }

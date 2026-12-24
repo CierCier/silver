@@ -4,7 +4,7 @@ use lsp_types::Range;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::features::{symbol_kind, type_targets};
+use crate::features::{protocol_kinds, type_targets};
 use crate::index::{DeclKind, Role};
 use crate::requests::Failure;
 use crate::resolve::{Resolver, Target, Use, family, references};
@@ -24,7 +24,7 @@ fn item(snapshot: &Snapshot, target: &Target) -> Option<Value> {
     let decl = target.decl();
     Some(json!({
         "name": decl.name,
-        "kind": symbol_kind(decl.kind),
+        "kind": protocol_kinds(decl.kind).0,
         "detail": decl.signature,
         "uri": snapshot.url(&target.file.path)?,
         "range": target.file.text.range(decl.span),
@@ -35,14 +35,7 @@ fn item(snapshot: &Snapshot, target: &Target) -> Option<Value> {
 /// The declaration `item` was made from, unless the file changed since.
 fn declaration(snapshot: &Snapshot, item: &Item) -> Result<Target, Failure> {
     let file = snapshot.file(&path_of(&item.uri)).ok_or(Failure::Modified)?;
-    let decl = file
-        .index
-        .decls
-        .iter()
-        .position(|decl| {
-            decl.name == item.name && file.text.range(decl.name_span) == item.selection_range
-        })
-        .ok_or(Failure::Modified)?;
+    let decl = file.decl_at(&item.name, item.selection_range).ok_or(Failure::Modified)?;
     Ok(Target { file, decl })
 }
 
@@ -84,8 +77,7 @@ pub fn incoming(snapshot: &Snapshot, item_: &Item, cancel: &Cancel) -> Result<Ve
     let mut groups = Vec::new();
     for Use { file, span, .. } in references(snapshot, &resolver.file.path, &targets, true, cancel)? {
         let is_call = file.index.calls.iter().any(|call| call.callee == span);
-        let caller = (0..file.index.decls.len())
-            .map(|decl| Target { file: file.clone(), decl })
+        let caller = Target::all_in(&file)
             .filter(|target| is_call && enclosing(target, span))
             .min_by_key(|target| target.decl().span.1 - target.decl().span.0);
         if let Some(caller) = caller {

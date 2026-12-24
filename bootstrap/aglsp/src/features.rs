@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use lsp_types::{
-    CodeLens, DocumentHighlight, DocumentHighlightKind, DocumentLink, DocumentSymbol,
+    CodeLens, CompletionItemKind, DocumentHighlight, DocumentHighlightKind, DocumentLink, DocumentSymbol,
     FoldingRange, FoldingRangeKind, Hover, HoverContents, InlayHint, InlayHintKind,
     InlayHintLabel, InlayHintTooltip, Location, MarkupContent, MarkupKind, SymbolInformation, SymbolKind, TextEdit,
 };
@@ -49,19 +49,22 @@ pub const BUILTIN_MACROS: [(&str, &str); 25] = [
 const MAX_HOVER_LINES: usize = 40;
 const MAX_WORKSPACE_SYMBOLS: usize = 512;
 
-pub fn symbol_kind(kind: DeclKind) -> SymbolKind {
+/// How a symbol list and a completion list show a kind of declaration.
+pub fn protocol_kinds(kind: DeclKind) -> (SymbolKind, CompletionItemKind) {
+    use CompletionItemKind as Item;
+    use SymbolKind as Symbol;
     match kind {
-        DeclKind::Function | DeclKind::Macro => SymbolKind::FUNCTION,
-        DeclKind::Method => SymbolKind::METHOD,
-        DeclKind::Struct => SymbolKind::STRUCT,
-        DeclKind::Enum => SymbolKind::ENUM,
-        DeclKind::Trait => SymbolKind::INTERFACE,
-        DeclKind::TypeAlias => SymbolKind::CLASS,
-        DeclKind::Global | DeclKind::Parameter | DeclKind::Local => SymbolKind::VARIABLE,
-        DeclKind::Constant => SymbolKind::CONSTANT,
-        DeclKind::Field => SymbolKind::FIELD,
-        DeclKind::Variant => SymbolKind::ENUM_MEMBER,
-        DeclKind::TypeParameter => SymbolKind::TYPE_PARAMETER,
+        DeclKind::Function | DeclKind::Macro => (Symbol::FUNCTION, Item::FUNCTION),
+        DeclKind::Method => (Symbol::METHOD, Item::METHOD),
+        DeclKind::Struct => (Symbol::STRUCT, Item::STRUCT),
+        DeclKind::Enum => (Symbol::ENUM, Item::ENUM),
+        DeclKind::Trait => (Symbol::INTERFACE, Item::INTERFACE),
+        DeclKind::TypeAlias => (Symbol::CLASS, Item::CLASS),
+        DeclKind::Global | DeclKind::Parameter | DeclKind::Local => (Symbol::VARIABLE, Item::VARIABLE),
+        DeclKind::Constant => (Symbol::CONSTANT, Item::CONSTANT),
+        DeclKind::Field => (Symbol::FIELD, Item::FIELD),
+        DeclKind::Variant => (Symbol::ENUM_MEMBER, Item::ENUM_MEMBER),
+        DeclKind::TypeParameter => (Symbol::TYPE_PARAMETER, Item::TYPE_PARAMETER),
     }
 }
 
@@ -573,11 +576,8 @@ pub fn document_symbols(snapshot: &Snapshot, client: &Client, file: &SourceFile)
     let Some(url) = snapshot.url(&file.path) else {
         return json!([]);
     };
-    let mut decls: Vec<&Decl> =
-        file.index.decls.iter().filter(|decl| decl.scope.is_none()).collect();
-    decls.sort_by_key(|decl| decl.name_span);
     let symbols: Vec<SymbolInformation> =
-        decls.iter().map(|decl| symbol_information(file, &url, decl)).collect();
+        file.index.outer_in_order().iter().map(|decl| symbol_information(file, &url, decl)).collect();
     json!(symbols)
 }
 
@@ -585,7 +585,7 @@ pub fn document_symbols(snapshot: &Snapshot, client: &Client, file: &SourceFile)
 fn symbol_information(file: &SourceFile, url: &lsp_types::Url, decl: &Decl) -> SymbolInformation {
     SymbolInformation {
         name: decl.name.clone(),
-        kind: symbol_kind(decl.kind),
+        kind: protocol_kinds(decl.kind).0,
         tags: None,
         deprecated: None,
         location: Location::new(url.clone(), file.text.range(decl.name_span)),
@@ -603,7 +603,7 @@ fn outline(file: &SourceFile) -> Vec<DocumentSymbol> {
                 _ => decl.name.clone(),
             },
             detail: Some(decl.signature.clone()),
-            kind: symbol_kind(decl.kind),
+            kind: protocol_kinds(decl.kind).0,
             tags: None,
             deprecated: None,
             range: file.text.range((
@@ -619,7 +619,7 @@ fn outline(file: &SourceFile) -> Vec<DocumentSymbol> {
             && owner.span.0 <= decl.span.0
             && decl.span.1 <= owner.span.1
     };
-    let decls = || file.index.decls.iter().filter(|decl| decl.scope.is_none());
+    let decls = || file.index.outer();
     let mut symbols: Vec<DocumentSymbol> = decls()
         // A method of an impl block is outside the type's own declaration.
         .filter(|decl| !decls().any(|owner| owner.kind.is_type() && holds(owner, decl)))
@@ -658,7 +658,7 @@ pub fn workspace_symbols(
         cancel.check()?;
         let Some(file) = snapshot.file(&path) else { continue };
         let Some(url) = snapshot.url(&path) else { continue };
-        for decl in file.index.decls.iter().filter(|decl| decl.scope.is_none()) {
+        for decl in file.index.outer() {
             if let Some(rank) = fuzzy_rank(&decl.name, query) {
                 found.push((rank, symbol_information(&file, &url, decl)));
             }
@@ -674,10 +674,8 @@ pub fn code_lenses(snapshot: &Snapshot, file: &SourceFile) -> Vec<CodeLens> {
     let Some(url) = snapshot.url(&file.path) else {
         return Vec::new();
     };
-    let mut decls: Vec<&Decl> =
-        file.index.decls.iter().filter(|decl| decl.scope.is_none()).collect();
-    decls.sort_by_key(|decl| decl.name_span);
-    decls
+    file.index
+        .outer_in_order()
         .iter()
         .map(|decl| CodeLens {
             range: file.text.range(decl.name_span),
@@ -696,9 +694,7 @@ pub fn resolve_lens(snapshot: &Snapshot, params: Value, cancel: &Cancel) -> Resu
     let Some(file) = snapshot.file(&path_of(&url)) else {
         return Ok(Value::Null);
     };
-    let decl = file.index.decls.iter().position(|decl| {
-        data["name"] == decl.name && file.text.range(decl.name_span) == lens.range
-    });
+    let decl = data["name"].as_str().and_then(|name| file.decl_at(name, lens.range));
     let Some(decl) = decl else {
         return Ok(Value::Null);
     };

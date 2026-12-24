@@ -185,6 +185,18 @@ impl FileIndex {
         locals.into_iter()
     }
 
+    /// The declarations that are not local to a scope.
+    pub fn outer(&self) -> impl Iterator<Item = &Decl> {
+        self.decls.iter().filter(|decl| decl.scope.is_none())
+    }
+
+    /// `outer`, in the order of their names in the source.
+    pub fn outer_in_order(&self) -> Vec<&Decl> {
+        let mut decls: Vec<&Decl> = self.outer().collect();
+        decls.sort_by_key(|decl| decl.name_span);
+        decls
+    }
+
     pub fn top_level(&self) -> impl Iterator<Item = (usize, &Decl)> {
         self.decls
             .iter()
@@ -229,6 +241,11 @@ impl Walker<'_> {
             .split_whitespace()
             .collect::<Vec<_>>()
             .join(" ")
+    }
+
+    /// The source of a node, on one line.
+    fn written(&self, span: Span) -> String {
+        self.signature(span.start, span.end)
     }
 
     /// The doc comment that ends on the line before `start`, or before the
@@ -300,7 +317,7 @@ impl Walker<'_> {
 
     /// Declares a local visible from `from` to the end of the current scope.
     fn local(&mut self, name: &ast::Identifier, kind: DeclKind, from: usize, ty: Option<&ast::Type>) -> usize {
-        let type_text = ty.map(|ty| self.signature(ty.span.start, ty.span.end));
+        let type_text = ty.map(|ty| self.written(ty.span));
         let signature = match (&type_text, kind) {
             (_, DeclKind::TypeParameter) => name.name.clone(),
             (Some(ty), _) => format!("{ty} {}", name.name),
@@ -310,10 +327,15 @@ impl Walker<'_> {
         let end = self.scopes.last().map_or(from, |(_, end)| *end);
         self.index.decls[decl].scope = Some((from, end));
         self.index.decls[decl].type_text = type_text;
-        if let Some((scope, _)) = self.scopes.last_mut() {
-            scope.insert(name.name.clone(), decl);
-        }
+        self.bind(&name.name, decl);
         decl
+    }
+
+    /// Makes `name` mean `decl` until the current scope ends.
+    fn bind(&mut self, name: &str, decl: usize) {
+        if let Some((scope, _)) = self.scopes.last_mut() {
+            scope.insert(name.to_string(), decl);
+        }
     }
 
     fn lookup(&self, name: &str) -> Option<usize> {
@@ -371,7 +393,7 @@ impl Walker<'_> {
                 let kind = if variable.is_mutable { DeclKind::Global } else { DeclKind::Constant };
                 let decl = self.decl(&variable.name, kind, span, self.signature(start, end));
                 self.index.decls[decl].type_text =
-                    Some(self.signature(variable.var_type.span.start, variable.var_type.span.end));
+                    Some(self.written(variable.var_type.span));
                 self.ty(&variable.var_type);
                 if let Some(value) = &variable.initializer {
                     self.expression(value);
@@ -391,7 +413,7 @@ impl Walker<'_> {
                 self.enter(end);
                 self.generics(definition.generics.as_ref());
                 for variant in &definition.variants {
-                    let signature = self.signature(variant.span.start, variant.span.end);
+                    let signature = self.written(variant.span);
                     let decl =
                         self.decl(&variant.name, DeclKind::Variant, bytes(variant.span), signature);
                     self.index.decls[decl].container = Some(definition.name.name.clone());
@@ -401,7 +423,7 @@ impl Walker<'_> {
                         ast::EnumVariantData::Tuple(types) => {
                             self.index.decls[decl].parameters = types
                                 .iter()
-                                .map(|ty| self.signature(ty.span.start, ty.span.end))
+                                .map(|ty| self.written(ty.span))
                                 .collect();
                             types.iter().for_each(|ty| self.ty(ty));
                         }
@@ -459,7 +481,7 @@ impl Walker<'_> {
     }
 
     fn field(&mut self, field: &ast::Field, container: &str) {
-        let type_text = self.signature(field.field_type.span.start, field.field_type.span.end);
+        let type_text = self.written(field.field_type.span);
         let signature = format!("{type_text} {}", field.name.name);
         let decl = self.decl(&field.name, DeclKind::Field, bytes(field.span), signature);
         let doc = self.doc(field.span.start);
@@ -504,17 +526,8 @@ impl Walker<'_> {
                     );
                 }
                 ast::TraitItemKind::AssociatedType(associated) => {
-                    let signature = self.signature(associated.span.start, associated.span.end);
-                    let decl = self.decl(
-                        &associated.name,
-                        DeclKind::TypeAlias,
-                        bytes(associated.span),
-                        signature,
-                    );
-                    self.member(decl, &definition.name.name, None, associated.span.start);
-                    if let Some((scope, _)) = self.scopes.last_mut() {
-                        scope.insert(associated.name.name.clone(), decl);
-                    }
+                    let container = &definition.name.name;
+                    self.associated_type(&associated.name, associated.span, container, None);
                 }
                 ast::TraitItemKind::AssociatedFunctionValue(_) => {}
             }
@@ -528,6 +541,13 @@ impl Walker<'_> {
         record.container = Some(container.to_string());
         record.trait_name = trait_name.map(str::to_string);
         record.doc = doc;
+    }
+
+    /// An associated type, which the members after it can name.
+    fn associated_type(&mut self, name: &ast::Identifier, span: Span, container: &str, trait_name: Option<&str>) {
+        let decl = self.decl(name, DeclKind::TypeAlias, bytes(span), self.written(span));
+        self.member(decl, container, trait_name, span.start);
+        self.bind(&name.name, decl);
     }
 
     fn implementation(&mut self, implementation: &ast::ImplItem, end: usize) {
@@ -586,17 +606,8 @@ impl Walker<'_> {
                     );
                 }
                 ast::ImplItemKind::AssociatedType(associated) => {
-                    let signature = self.signature(associated.span.start, associated.span.end);
-                    let decl = self.decl(
-                        &associated.name,
-                        DeclKind::TypeAlias,
-                        bytes(associated.span),
-                        signature,
-                    );
-                    self.member(decl, &container, trait_name.as_deref(), associated.span.start);
-                    if let Some((scope, _)) = self.scopes.last_mut() {
-                        scope.insert(associated.name.name.clone(), decl);
-                    }
+                    let of_trait = trait_name.as_deref();
+                    self.associated_type(&associated.name, associated.span, &container, of_trait);
                     self.ty(&associated.type_def);
                 }
                 ast::ImplItemKind::Cast(cast) => {
@@ -680,8 +691,7 @@ impl Walker<'_> {
 
     fn extern_variable(&mut self, variable: &ast::ExternVariableItem, span: Bytes) {
         let decl = self.decl(&variable.name, DeclKind::Global, span, self.signature(span.0, span.1));
-        self.index.decls[decl].type_text =
-            Some(self.signature(variable.var_type.span.start, variable.var_type.span.end));
+        self.index.decls[decl].type_text = Some(self.written(variable.var_type.span));
         self.ty(&variable.var_type);
     }
 
@@ -698,7 +708,7 @@ impl Walker<'_> {
         let explicit = &parameters[usize::from(receiver)..];
         let written: Vec<String> = explicit
             .iter()
-            .map(|parameter| self.signature(parameter.span.start, parameter.span.end))
+            .map(|parameter| self.written(parameter.span))
             .collect();
         let record = &mut self.index.decls[decl];
         record.has_receiver = receiver;
@@ -837,9 +847,7 @@ impl Walker<'_> {
                 if self.text.slice(bytes(name.span)) == locked {
                     let alias = ast::Identifier { name: locked.to_string(), span: name.span };
                     let decl = self.local(&alias, DeclKind::Local, from, None);
-                    if let Some((scope, _)) = self.scopes.last_mut() {
-                        scope.insert(name.name.clone(), decl);
-                    }
+                    self.bind(&name.name, decl);
                 }
                 return;
             }
