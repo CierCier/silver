@@ -523,19 +523,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             pointer_owner_aliases.push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
-                        let abi = export.abi.map(|abi| match abi {
-                            crate::module_artifact::ModuleAbi::C => ast::ExternLinkage::C,
-                            crate::module_artifact::ModuleAbi::Silver => ast::ExternLinkage::Silver,
-                            crate::module_artifact::ModuleAbi::System => ast::ExternLinkage::System,
-                            crate::module_artifact::ModuleAbi::Rust => ast::ExternLinkage::Rust,
-                            crate::module_artifact::ModuleAbi::Cdecl => ast::ExternLinkage::Cdecl,
-                            crate::module_artifact::ModuleAbi::Stdcall => {
-                                ast::ExternLinkage::Stdcall
-                            }
-                            crate::module_artifact::ModuleAbi::Fastcall => {
-                                ast::ExternLinkage::Fastcall
-                            }
-                        });
+                        let abi = export.abi;
                         self.register_function_signature(
                             &llvm_name,
                             FunctionSig {

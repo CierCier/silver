@@ -24,33 +24,8 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult, SilverGenerator};
 use crate::parser::ast;
+use crate::types::choose_enum_backing_type;
 use crate::symbol_table::{CompilerPhase, SymbolKind};
-pub(crate) fn choose_enum_backing_type(min_value: i128, max_value: i128) -> ast::PrimitiveType {
-    if min_value < 0 {
-        if min_value >= i8::MIN as i128 && max_value <= i8::MAX as i128 {
-            ast::PrimitiveType::I8
-        } else if min_value >= i16::MIN as i128 && max_value <= i16::MAX as i128 {
-            ast::PrimitiveType::I16
-        } else if min_value >= i32::MIN as i128 && max_value <= i32::MAX as i128 {
-            ast::PrimitiveType::I32
-        } else if min_value >= i64::MIN as i128 && max_value <= i64::MAX as i128 {
-            ast::PrimitiveType::I64
-        } else {
-            ast::PrimitiveType::I128
-        }
-    } else if max_value <= u8::MAX as i128 {
-        ast::PrimitiveType::U8
-    } else if max_value <= u16::MAX as i128 {
-        ast::PrimitiveType::U16
-    } else if max_value <= u32::MAX as i128 {
-        ast::PrimitiveType::U32
-    } else if max_value <= u64::MAX as i128 {
-        ast::PrimitiveType::U64
-    } else {
-        ast::PrimitiveType::U128
-    }
-}
-
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
     match opt_level.unwrap_or("0") {
         "0" => OptimizationLevel::None,

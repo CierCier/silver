@@ -11,7 +11,7 @@ use crate::semantic::send_check::{self, DefView};
 use crate::symbol_table::{CompilerPhase, CompilerSymbolTable, SymbolId, SymbolKind};
 use crate::traits::validate_traits_with_imports;
 use crate::types::{
-    StructAttrError, Type, TypeContext, TypeLayout, is_bool, is_integer, is_numeric, is_string,
+    StructAttrError, Type, TypeContext, TypeLayout, choose_enum_backing_type, is_bool, is_integer, is_numeric, is_string,
     is_void, parse_struct_attributes, struct_layout,
 };
 
@@ -11503,32 +11503,6 @@ impl TypeChecker {
         for error in validate_global_attributes(attributes) {
             self.error(error.message, error.span);
         }
-    }
-}
-
-fn choose_enum_backing_type(min_value: i128, max_value: i128) -> ast::PrimitiveType {
-    if min_value < 0 {
-        if min_value >= i8::MIN as i128 && max_value <= i8::MAX as i128 {
-            ast::PrimitiveType::I8
-        } else if min_value >= i16::MIN as i128 && max_value <= i16::MAX as i128 {
-            ast::PrimitiveType::I16
-        } else if min_value >= i32::MIN as i128 && max_value <= i32::MAX as i128 {
-            ast::PrimitiveType::I32
-        } else if min_value >= i64::MIN as i128 && max_value <= i64::MAX as i128 {
-            ast::PrimitiveType::I64
-        } else {
-            ast::PrimitiveType::I128
-        }
-    } else if max_value <= u8::MAX as i128 {
-        ast::PrimitiveType::U8
-    } else if max_value <= u16::MAX as i128 {
-        ast::PrimitiveType::U16
-    } else if max_value <= u32::MAX as i128 {
-        ast::PrimitiveType::U32
-    } else if max_value <= u64::MAX as i128 {
-        ast::PrimitiveType::U64
-    } else {
-        ast::PrimitiveType::U128
     }
 }
 
