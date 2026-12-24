@@ -28,19 +28,24 @@ struct SockAddrIn {
     u32 sin_zero_2;
 }
 
+/// `sin_addr` is the network-order field value.
+private SockAddrIn inet_sockaddr(u16 port, u32 sin_addr) {
+    SockAddrIn sa;
+    sa.sin_family = (u16)AddressFamily.INET;
+    sa.sin_port = hton16(port);
+    sa.sin_addr = sin_addr;
+    sa.sin_zero_1 = (u32)0;
+    sa.sin_zero_2 = (u32)0;
+    return sa;
+}
+
 impl SockAddrIn {
     /// Construct a SockAddrIn from a port (host byte order) and dotted-quad
     /// IPv4 string. The port is converted to network byte order internally.
     /// An invalid address string silently yields 0.0.0.0; use `SocketAddr.v4`
     /// to get an error instead.
     SockAddrIn v4(u16 port, str addr_str) {
-        SockAddrIn sa;
-        sa.sin_family = (u16)AddressFamily.INET;
-        sa.sin_port = hton16(port);
-        sa.sin_addr = ntoh32((u32)inet_addr(addr_str));
-        sa.sin_zero_1 = (u32)0;
-        sa.sin_zero_2 = (u32)0;
-        return sa;
+        return inet_sockaddr(port, ntoh32((u32)inet_addr(addr_str)));
     }
 }
 
@@ -114,6 +119,20 @@ i64 inet_parse_port(u8* p) {
         if (i > 5) { return -1; }
     }
     return value;
+}
+
+/// Copies the port text after a `:` (at most five bytes) and parses it.
+/// Returns -1 when it is not a port.
+private i64 inet_parse_port_field(u8* p) {
+    u8 port[6];
+    i64 n = 0;
+    while (p[n] != (u8)0) {
+        if (n >= 5) { return -1; }
+        port[n] = p[n];
+        n += 1;
+    }
+    port[n] = (u8)0;
+    return inet_parse_port(port);
 }
 
 // Parse an IPv4 literal into network byte order.
@@ -319,24 +338,12 @@ impl SocketAddr {
         if (!inet_pton4(ip, &addr)) {
             return Err(AddrError.InvalidAddress);
         }
-        SockAddrIn sa;
-        sa.sin_family = (u16)AddressFamily.INET;
-        sa.sin_port = hton16(port);
-        sa.sin_addr = (u32)ntoh32(addr);
-        sa.sin_zero_1 = (u32)0;
-        sa.sin_zero_2 = (u32)0;
-        return Ok(SocketAddr.V4(sa));
+        return Ok(SocketAddr.V4(inet_sockaddr(port, (u32)ntoh32(addr))));
     }
     /// Builds an IPv4 address from `addr` in the numeric form returned by
     /// `inet_pton4` and the resolver, and a host-order port.
     Result<SocketAddr, AddrError> v4_network(u32 addr, u16 port) {
-        SockAddrIn sa;
-        sa.sin_family = (u16)AddressFamily.INET;
-        sa.sin_port = hton16(port);
-        sa.sin_addr = (u32)ntoh32(addr);
-        sa.sin_zero_1 = (u32)0;
-        sa.sin_zero_2 = (u32)0;
-        return Ok(SocketAddr.V4(sa));
+        return Ok(SocketAddr.V4(inet_sockaddr(port, (u32)ntoh32(addr))));
     }
 
     /// Builds an IPv6 address from a textual literal (no brackets, no zone id)
@@ -436,19 +443,7 @@ impl SocketAddr {
             }
             host[n] = (u8)0;
 
-            u8 port[6];
-            i += 2;
-            n = 0;
-            while (p[i] != (u8)0) {
-                if (n >= 5) {
-                    return Err(AddrError.InvalidPort);
-                }
-                port[n] = p[i];
-                n += 1;
-                i += 1;
-            }
-            port[n] = (u8)0;
-            i64 port_value = inet_parse_port(port);
+            i64 port_value = inet_parse_port_field(&p[i + 2]);
             if (port_value < 0) {
                 return Err(AddrError.InvalidPort);
             }
@@ -472,19 +467,7 @@ impl SocketAddr {
         }
         host[n] = (u8)0;
 
-        u8 port[6];
-        i += 1;
-        n = 0;
-        while (p[i] != (u8)0) {
-            if (n >= 5) {
-                return Err(AddrError.InvalidPort);
-            }
-            port[n] = p[i];
-            n += 1;
-            i += 1;
-        }
-        port[n] = (u8)0;
-        i64 port_value = inet_parse_port(port);
+        i64 port_value = inet_parse_port_field(&p[i + 1]);
         if (port_value < 0) {
             return Err(AddrError.InvalidPort);
         }
