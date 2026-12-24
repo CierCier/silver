@@ -18,6 +18,9 @@ use rustc_hash::FxHashMap as HashMap;
 use crate::lexer::Span;
 use crate::diagnostics::messages as msg;
 use crate::semantic::analyzer::SemanticError;
+use crate::parser::visit::{
+    self, VisitMut, walk_expression_mut, walk_item_mut, walk_statement_mut, walk_type_mut,
+};
 use crate::parser::ast::{
     self, BinaryOperator, Block, Expression, ExpressionKind, Identifier, InitializerItem, Item,
     ItemKind, Literal, MacroArg, MacroDef, PatternKind, Statement, StatementKind,
@@ -35,6 +38,9 @@ struct MacroContext<'a> {
     ret_type: Option<ast::Type>,
     scope_types: HashMap<String, ast::Type>,
     fn_signatures: HashMap<String, Vec<ast::Type>>,
+    /// The type wanted of the next expression walked.
+    expected: Option<ast::Type>,
+    depth: usize,
     errors: Vec<SemanticError>,
 }
 
@@ -77,13 +83,13 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
         struct_defs: &struct_defs,
         ret_type: None,
         scope_types: HashMap::default(),
+        expected: None,
+        depth: 0,
         fn_signatures,
         errors: Vec::new(),
     };
 
-    for item in &mut program.items {
-        expand_macros_in_item(item, &mut ctx);
-    }
+    program.items.iter_mut().for_each(|item| ctx.item(item));
     ctx.errors
 }
 
@@ -106,446 +112,295 @@ pub fn expand_imported_macros(
     errors
 }
 
-fn expand_macros_in_item(item: &mut Item, ctx: &mut MacroContext) {
-    match &mut item.kind {
-        ItemKind::Function(func) => {
-            let prev_ret = ctx.ret_type.clone();
-            let prev_scope = ctx.scope_types.clone();
-            ctx.ret_type = func.return_type.clone();
-            for p in &func.parameters {
-                ctx.scope_types.insert(p.name.name.clone(), p.param_type.clone());
+impl MacroContext<'_> {
+    fn expect(&mut self, expression: &mut Expression, ty: Option<ast::Type>) {
+        self.expected = ty;
+        self.expression(expression);
+    }
+
+    /// Runs `walk` with `parameters` in scope and `return_type` wanted by `return`.
+    fn scoped<'p>(
+        &mut self,
+        parameters: impl Iterator<Item = (&'p Identifier, Option<&'p ast::Type>)>,
+        return_type: Option<ast::Type>,
+        walk: impl FnOnce(&mut Self),
+    ) {
+        let previous_return = std::mem::replace(&mut self.ret_type, return_type);
+        let previous_scope = self.scope_types.clone();
+        for (name, ty) in parameters {
+            if let Some(ty) = ty {
+                self.scope_types.insert(name.name.clone(), ty.clone());
             }
-            expand_macros_in_block(&mut func.body, ctx, 0);
-            ctx.ret_type = prev_ret;
-            ctx.scope_types = prev_scope;
         }
-        ItemKind::Impl(impl_item) => {
-            for member in &mut impl_item.items {
-                match member {
-                    ast::ImplItemKind::Function(func) => {
-                        let prev_ret = ctx.ret_type.clone();
-                        let prev_scope = ctx.scope_types.clone();
-                        ctx.ret_type = func.return_type.clone();
-                        for p in &func.parameters {
-                            ctx.scope_types.insert(p.name.name.clone(), p.param_type.clone());
-                        }
-                        expand_macros_in_block(&mut func.body, ctx, 0);
-                        ctx.ret_type = prev_ret;
-                        ctx.scope_types = prev_scope;
-                    }
-                    ast::ImplItemKind::Cast(cast) => {
-                        let prev_ret = ctx.ret_type.clone();
-                        let prev_scope = ctx.scope_types.clone();
-                        ctx.ret_type = Some(cast.target_type.clone());
-                        for p in &cast.parameters {
-                            ctx.scope_types.insert(p.name.name.clone(), p.param_type.clone());
-                        }
-                        expand_macros_in_block(&mut cast.body, ctx, 0);
-                        ctx.ret_type = prev_ret;
-                        ctx.scope_types = prev_scope;
-                    }
-                    _ => {}
+        walk(self);
+        self.ret_type = previous_return;
+        self.scope_types = previous_scope;
+    }
+
+    fn initializer(&mut self, items: &mut [InitializerItem], expected: Option<&ast::Type>) {
+        let kind = expected.map(|ty| ty.kind.as_ref());
+        let (name, type_args) = match kind {
+            Some(ast::TypeKind::Named(named)) => (named.path.last(), named.generics.as_deref()),
+            Some(ast::TypeKind::Generic(generic)) => (Some(&generic.name), Some(generic.args.as_slice())),
+            _ => (None, None),
+        };
+        let definition = name.and_then(|name| self.struct_defs.get(&name.name));
+        for (position, item) in items.iter_mut().enumerate() {
+            let (index, field, value) = match item {
+                InitializerItem::Positional(value) => (None, None, value),
+                InitializerItem::Field { name, value } => (None, Some(&name.name), value),
+                InitializerItem::Index { index, value } => (Some(index), None, value),
+            };
+            let indexed = index.is_some();
+            if let Some(index) = index {
+                self.expression(index);
+            }
+            let wanted = match (definition, kind) {
+                (Some(definition), _) if !indexed => {
+                    let field = match field {
+                        Some(name) => definition.fields.iter().find(|field| &field.name.name == name),
+                        None => definition.fields.get(position),
+                    };
+                    field.map(|field| field_type(definition, type_args, field))
                 }
+                (Some(_), _) => None,
+                (None, Some(ast::TypeKind::Array(array))) => Some((*array.element_type).clone()),
+                (None, Some(ast::TypeKind::Slice(slice))) => Some((*slice.element_type).clone()),
+                (None, Some(ast::TypeKind::Tuple(types))) if !indexed => types.get(position).cloned(),
+                _ => None,
+            };
+            self.expect(value, wanted);
+        }
+    }
+
+    /// Replaces a call of a user macro with its expansion.
+    fn invoke(&mut self, expr: &mut Expression, expected: Option<ast::Type>) {
+        let ExpressionKind::MacroCall { name, args } = expr.kind.as_ref() else {
+            return;
+        };
+        let Some(def) = self.macro_table.get(&name.name) else {
+            return;
+        };
+        let mut type_args: Vec<ast::Type> = Vec::new();
+        let mut call_args: Vec<Expression> = Vec::new();
+        for argument in args {
+            match argument {
+                MacroArg::Type(ty) => type_args.push(ty.clone()),
+                MacroArg::Expression(value) => call_args.push(value.clone()),
+                _ => {}
             }
         }
-        ItemKind::GlobalVariable(global) => {
-            if let Some(init) = &mut global.initializer {
-                expand_macros_in_expr(init, ctx, Some(&global.var_type), 0);
-            }
+
+        let variadic = def.parameters.last().is_some_and(|p| p.is_variadic);
+        let fixed = def.parameters.len() - usize::from(variadic);
+        let message = if def.parameters.iter().take(fixed).any(|p| p.is_variadic) {
+            Some(msg::macro_variadic_must_be_last(&name.name))
+        } else if call_args.len() < fixed || (!variadic && call_args.len() != fixed) {
+            Some(msg::macro_arity(&name.name, fixed, variadic, call_args.len()))
+        } else {
+            None
+        };
+        if let Some(message) = message {
+            self.errors.push(SemanticError { message, span: expr.span });
+            return;
         }
-        ItemKind::Macro(def) => {
-            expand_macros_in_block(&mut def.body, ctx, 0);
-        }
-        _ => {}
+
+        *expr = expand_macro_invocation(def, &type_args, &call_args, expected.as_ref(), expr.span);
+        // Re-expand in case the macro returned another macro call
+        self.depth += 1;
+        self.expect(expr, expected);
+        self.depth -= 1;
     }
 }
 
-fn expand_macros_in_block(block: &mut Block, ctx: &mut MacroContext, depth: usize) {
-    if depth >= MAX_EXPANSION_DEPTH {
-        return;
+impl VisitMut for MacroContext<'_> {
+    fn function(
+        &mut self,
+        _generics: Option<&ast::Generics>,
+        parameters: &mut [ast::Parameter],
+        return_type: Option<&mut ast::Type>,
+        body: Option<&mut Block>,
+    ) {
+        let parameters = parameters.iter().map(|p| (&p.name, Some(&p.param_type)));
+        self.scoped(parameters, return_type.cloned(), |ctx| {
+            body.into_iter().for_each(|body| ctx.block(body));
+        });
     }
 
-    let mut new_statements = Vec::with_capacity(block.statements.len());
+    fn item(&mut self, item: &mut Item) {
+        if let ItemKind::GlobalVariable(global) = &mut item.kind {
+            if let Some(value) = &mut global.initializer {
+                self.expect(value, Some(global.var_type.clone()));
+            }
+        } else {
+            // A macro's own body has no parameters in scope: it is typed where
+            // it is expanded.
+            if let ItemKind::Macro(definition) = &mut item.kind {
+                self.block(&mut definition.body);
+            } else {
+                walk_item_mut(self, item);
+            }
+        }
+    }
 
-    for mut stmt in block.statements.drain(..) {
-        expand_macros_in_statement(&mut stmt, ctx, depth);
-
-        // If this statement was a macro call that expanded into a block of statements,
-        // splice the inner statements directly into the enclosing block.
-        if let StatementKind::Expression(ref expr) = stmt.kind {
-            if let ExpressionKind::Block(inner_block) = expr.kind.as_ref() {
-                new_statements.extend(inner_block.statements.clone());
+    fn block(&mut self, block: &mut Block) {
+        if self.depth >= MAX_EXPANSION_DEPTH {
+            return;
+        }
+        let mut statements = Vec::with_capacity(block.statements.len());
+        for mut statement in block.statements.drain(..) {
+            self.statement(&mut statement);
+            // A macro call that expanded into a block is spliced into the
+            // enclosing block.
+            if let StatementKind::Expression(expr) = &statement.kind
+                && let ExpressionKind::Block(inner) = expr.kind.as_ref()
+            {
+                statements.extend(inner.statements.clone());
                 continue;
             }
+            statements.push(statement);
         }
-
-        new_statements.push(stmt);
+        block.statements = statements;
     }
 
-    block.statements = new_statements;
-}
-
-fn expand_macros_in_statement(
-    stmt: &mut Statement,
-    ctx: &mut MacroContext,
-    depth: usize,
-) {
-    if depth >= MAX_EXPANSION_DEPTH {
-        return;
-    }
-
-    match &mut stmt.kind {
-        StatementKind::Block(inner) => {
-            let prev_scope = ctx.scope_types.clone();
-            expand_macros_in_block(inner, ctx, depth);
-            ctx.scope_types = prev_scope;
+    fn statement(&mut self, statement: &mut Statement) {
+        if self.depth >= MAX_EXPANSION_DEPTH {
+            return;
         }
-        StatementKind::Expression(expr) => {
-            expand_macros_in_expr(expr, ctx, None, depth);
-        }
-        StatementKind::Let(let_stmt) => {
-            if let ast::PatternKind::Identifier(ident) = &let_stmt.pattern.kind {
-                if let Some(ty) = &let_stmt.type_annotation {
-                    ctx.scope_types.insert(ident.name.clone(), ty.clone());
+        match &mut statement.kind {
+            StatementKind::Block(block) => {
+                let previous_scope = self.scope_types.clone();
+                self.block(block);
+                self.scope_types = previous_scope;
+            }
+            StatementKind::Let(binding) => {
+                if let PatternKind::Identifier(name) = &binding.pattern.kind
+                    && let Some(ty) = &binding.type_annotation
+                {
+                    self.scope_types.insert(name.name.clone(), ty.clone());
+                }
+                if let Some(value) = &mut binding.initializer {
+                    self.expect(value, binding.type_annotation.clone());
                 }
             }
-            if let Some(init) = &mut let_stmt.initializer {
-                expand_macros_in_expr(init, ctx, let_stmt.type_annotation.as_ref(), depth);
+            StatementKind::Return(Some(value)) => self.expect(value, self.ret_type.clone()),
+            StatementKind::Defer(inner) => {
+                self.depth += 1;
+                self.statement(inner);
+                self.depth -= 1;
             }
-        }
-        StatementKind::Return(Some(expr)) => {
-            let ret_ty = ctx.ret_type.clone();
-            expand_macros_in_expr(expr, ctx, ret_ty.as_ref(), depth);
-        }
-        StatementKind::Return(None) => {}
-        StatementKind::Break(Some(expr)) => {
-            expand_macros_in_expr(expr, ctx, None, depth);
-        }
-        StatementKind::Break(None) | StatementKind::Continue => {}
-        StatementKind::Defer(inner) => {
-            expand_macros_in_statement(inner, ctx, depth + 1);
+            _ => walk_statement_mut(self, statement),
         }
     }
-}
 
-fn expand_macros_in_expr(
-    expr: &mut Expression,
-    ctx: &mut MacroContext,
-    expected: Option<&ast::Type>,
-    depth: usize,
-) {
-    if depth >= MAX_EXPANSION_DEPTH {
-        return;
-    }
-
-    // First, recursively expand subexpressions:
-    match expr.kind.as_mut() {
-        ExpressionKind::Lambda { parameters, body } => {
-            let previous_return = ctx.ret_type.take();
-            let previous_scope = ctx.scope_types.clone();
-            for parameter in parameters {
-                if let Some(ty) = &parameter.type_annotation { ctx.scope_types.insert(parameter.name.name.clone(), ty.clone()); }
-            }
-            expand_macros_in_block(body, ctx, depth);
-            ctx.scope_types = previous_scope;
-            ctx.ret_type = previous_return;
+    fn expression(&mut self, expr: &mut Expression) {
+        let expected = self.expected.take();
+        if self.depth >= MAX_EXPANSION_DEPTH {
+            return;
         }
-        ExpressionKind::Binary { left, operator, right } => {
-            if *operator == BinaryOperator::Assign {
-                let lhs_exp = if let ExpressionKind::Identifier(ident) = left.kind.as_ref() {
-                    ctx.scope_types.get(&ident.name).cloned()
-                } else {
-                    None
+        let wanted = expected.as_ref().map(|ty| ty.kind.as_ref());
+        match expr.kind.as_mut() {
+            ExpressionKind::Lambda { parameters, body } => {
+                let parameters = parameters.iter().map(|p| (&p.name, p.type_annotation.as_ref()));
+                self.scoped(parameters, None, |ctx| ctx.block(body));
+            }
+            ExpressionKind::Binary { left, operator: BinaryOperator::Assign, right } => {
+                let target = match left.kind.as_ref() {
+                    ExpressionKind::Identifier(name) => self.scope_types.get(&name.name).cloned(),
+                    _ => None,
                 };
-                expand_macros_in_expr(left, ctx, None, depth);
-                expand_macros_in_expr(right, ctx, lhs_exp.as_ref(), depth);
-            } else {
-                expand_macros_in_expr(left, ctx, None, depth);
-                expand_macros_in_expr(right, ctx, None, depth);
+                self.expression(left);
+                self.expect(right, target);
             }
-        }
-        ExpressionKind::Unary { operand, .. }
-        | ExpressionKind::Postfix { operand, .. }
-        | ExpressionKind::Move(operand)
-        | ExpressionKind::Launch(operand)
-        | ExpressionKind::Wait(operand)
-        | ExpressionKind::Comptime(operand)
-        | ExpressionKind::Reference { expression: operand, .. } => {
-            expand_macros_in_expr(operand, ctx, expected, depth);
-        }
-        ExpressionKind::Cast { expression: operand, target_type } => {
-            expand_macros_in_expr(operand, ctx, Some(target_type.as_ref()), depth);
-        }
-        ExpressionKind::Call { function, arguments } => {
-            expand_macros_in_expr(function, ctx, None, depth);
-            let fn_params = if let ExpressionKind::Identifier(ident) = function.kind.as_ref() {
-                ctx.fn_signatures.get(&ident.name).cloned()
-            } else {
-                None
-            };
-            for (i, arg) in arguments.iter_mut().enumerate() {
-                let exp = fn_params.as_ref().and_then(|p| p.get(i));
-                expand_macros_in_expr(arg, ctx, exp, depth);
+            ExpressionKind::Unary { operand, .. }
+            | ExpressionKind::Postfix { operand, .. }
+            | ExpressionKind::Move(operand)
+            | ExpressionKind::Launch(operand)
+            | ExpressionKind::Wait(operand)
+            | ExpressionKind::Comptime(operand)
+            | ExpressionKind::Reference { expression: operand, .. } => self.expect(operand, expected),
+            ExpressionKind::Cast { expression, target_type } => {
+                self.expect(expression, Some((**target_type).clone()));
             }
-        }
-        ExpressionKind::MethodCall { receiver, method, arguments } => {
-            expand_macros_in_expr(receiver, ctx, None, depth);
-            let method_params = ctx.fn_signatures.get(&method.name).cloned();
-            let num_args = arguments.len();
-            for (i, arg) in arguments.iter_mut().enumerate() {
-                let exp = method_params.as_ref().and_then(|p| {
-                    if p.len() == num_args + 1 {
-                        p.get(i + 1)
-                    } else {
-                        p.get(i)
+            ExpressionKind::Call { function, arguments } => {
+                self.expression(function);
+                let parameters = match function.kind.as_ref() {
+                    ExpressionKind::Identifier(name) => self.fn_signatures.get(&name.name).cloned(),
+                    _ => None,
+                };
+                for (i, argument) in arguments.iter_mut().enumerate() {
+                    self.expect(argument, parameters.as_ref().and_then(|p| p.get(i)).cloned());
+                }
+            }
+            ExpressionKind::MethodCall { receiver, method, arguments } => {
+                self.expression(receiver);
+                let parameters = self.fn_signatures.get(&method.name).cloned();
+                let count = arguments.len();
+                for (i, argument) in arguments.iter_mut().enumerate() {
+                    // A receiver parameter takes the first slot.
+                    let wanted = parameters.as_ref().and_then(|p| p.get(i + usize::from(p.len() == count + 1)));
+                    self.expect(argument, wanted.cloned());
+                }
+            }
+            ExpressionKind::Ternary { condition, then_expr, else_expr } => {
+                self.expression(condition);
+                self.expect(then_expr, expected.clone());
+                self.expect(else_expr, expected);
+            }
+            ExpressionKind::UnwrapOr { value, fallback } => {
+                self.expression(value);
+                self.expect(fallback, expected);
+            }
+            ExpressionKind::Match { expression, arms } => {
+                self.expression(expression);
+                for arm in arms {
+                    if let Some(guard) = &mut arm.guard {
+                        self.expression(guard);
                     }
-                });
-                expand_macros_in_expr(arg, ctx, exp, depth);
+                    self.expect(&mut arm.body, expected.clone());
+                }
             }
-        }
-        ExpressionKind::FieldAccess { object, .. } => {
-            expand_macros_in_expr(object, ctx, None, depth);
-        }
-        ExpressionKind::Index { object, index } => {
-            expand_macros_in_expr(object, ctx, None, depth);
-            expand_macros_in_expr(index, ctx, None, depth);
-        }
-        ExpressionKind::Slice { object, start, end, step } => {
-            expand_macros_in_expr(object, ctx, None, depth);
-            if let Some(s) = start { expand_macros_in_expr(s, ctx, None, depth); }
-            if let Some(e) = end { expand_macros_in_expr(e, ctx, None, depth); }
-            if let Some(st) = step { expand_macros_in_expr(st, ctx, None, depth); }
-        }
-        ExpressionKind::If { condition, then_branch, else_branch } => {
-            expand_macros_in_expr(condition, ctx, None, depth);
-            expand_macros_in_block(then_branch, ctx, depth);
-            if let Some(else_b) = else_branch {
-                expand_macros_in_block(else_b, ctx, depth);
+            ExpressionKind::Array(items) => {
+                let element = match wanted {
+                    Some(ast::TypeKind::Array(array)) => Some(&array.element_type),
+                    Some(ast::TypeKind::Slice(slice)) => Some(&slice.element_type),
+                    _ => None,
+                };
+                for item in items {
+                    self.expect(item, element.map(|ty| (**ty).clone()));
+                }
             }
-        }
-        ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-            expand_macros_in_expr(condition, ctx, None, depth);
-            expand_macros_in_expr(then_expr, ctx, expected, depth);
-            expand_macros_in_expr(else_expr, ctx, expected, depth);
-        }
-        ExpressionKind::UnwrapOr { value, fallback } => {
-            expand_macros_in_expr(value, ctx, None, depth);
-            expand_macros_in_expr(fallback, ctx, expected, depth);
-        }
-        ExpressionKind::While { condition, body } => {
-            expand_macros_in_expr(condition, ctx, None, depth);
-            expand_macros_in_block(body, ctx, depth);
-        }
-        ExpressionKind::ForIn { iterable, body, .. } => {
-            expand_macros_in_expr(iterable, ctx, None, depth);
-            expand_macros_in_block(body, ctx, depth);
-        }
-        ExpressionKind::For { init, condition, increment, body } => {
-            if let Some(init_expr) = &mut init.initializer {
-                expand_macros_in_expr(init_expr, ctx, None, depth);
-            }
-            expand_macros_in_expr(condition, ctx, None, depth);
-            expand_macros_in_expr(increment, ctx, None, depth);
-            expand_macros_in_block(body, ctx, depth);
-        }
-        ExpressionKind::Block(b) => {
-            expand_macros_in_block(b, ctx, depth);
-        }
-        ExpressionKind::Array(items) => {
-            let elem_exp = match expected.map(|t| t.kind.as_ref()) {
-                Some(ast::TypeKind::Array(arr)) => Some(&*arr.element_type),
-                Some(ast::TypeKind::Slice(slice)) => Some(&*slice.element_type),
-                _ => None,
-            };
-            for item in items {
-                expand_macros_in_expr(item, ctx, elem_exp, depth);
-            }
-        }
-        ExpressionKind::Tuple(items) => {
-            let elem_types = match expected.map(|t| t.kind.as_ref()) {
-                Some(ast::TypeKind::Tuple(tup)) => Some(tup),
-                _ => None,
-            };
-            for (i, item) in items.iter_mut().enumerate() {
-                let exp = elem_types.and_then(|t| t.get(i));
-                expand_macros_in_expr(item, ctx, exp, depth);
-            }
-        }
-        ExpressionKind::Initializer { items } => {
-            let struct_name = match expected.map(|t| t.kind.as_ref()) {
-                Some(ast::TypeKind::Named(named)) => named.path.last().map(|id| id.name.as_str()),
-                Some(ast::TypeKind::Generic(g_ty)) => Some(g_ty.name.name.as_str()),
-                _ => None,
-            };
-            let type_args: Option<Vec<ast::Type>> = match expected.map(|t| t.kind.as_ref()) {
-                Some(ast::TypeKind::Named(named)) => named.generics.clone(),
-                Some(ast::TypeKind::Generic(g_ty)) => Some(g_ty.args.clone()),
-                _ => None,
-            };
-            let struct_item = struct_name.and_then(|name| ctx.struct_defs.get(name));
-
-            if let Some(struct_item) = struct_item {
+            ExpressionKind::Tuple(items) => {
                 for (i, item) in items.iter_mut().enumerate() {
-                    match item {
-                        InitializerItem::Positional(expr) => {
-                            let field_ty = get_struct_field_type(struct_item, type_args.as_deref(), i);
-                            expand_macros_in_expr(expr, ctx, field_ty.as_ref(), depth);
-                        }
-                        InitializerItem::Field { name, value } => {
-                            let field_ty = get_struct_field_type_by_name(struct_item, type_args.as_deref(), &name.name);
-                            expand_macros_in_expr(value, ctx, field_ty.as_ref(), depth);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            expand_macros_in_expr(index, ctx, None, depth);
-                            expand_macros_in_expr(value, ctx, None, depth);
-                        }
-                    }
-                }
-            } else if let Some(ast::TypeKind::Array(arr)) = expected.map(|t| t.kind.as_ref()) {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(expr) | InitializerItem::Field { value: expr, .. } => {
-                            expand_macros_in_expr(expr, ctx, Some(&arr.element_type), depth);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            expand_macros_in_expr(index, ctx, None, depth);
-                            expand_macros_in_expr(value, ctx, Some(&arr.element_type), depth);
-                        }
-                    }
-                }
-            } else if let Some(ast::TypeKind::Slice(slice)) = expected.map(|t| t.kind.as_ref()) {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(expr) | InitializerItem::Field { value: expr, .. } => {
-                            expand_macros_in_expr(expr, ctx, Some(&slice.element_type), depth);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            expand_macros_in_expr(index, ctx, None, depth);
-                            expand_macros_in_expr(value, ctx, Some(&slice.element_type), depth);
-                        }
-                    }
-                }
-            } else if let Some(ast::TypeKind::Tuple(types)) = expected.map(|t| t.kind.as_ref()) {
-                for (i, item) in items.iter_mut().enumerate() {
-                    match item {
-                        InitializerItem::Positional(expr) => {
-                            expand_macros_in_expr(expr, ctx, types.get(i), depth);
-                        }
-                        InitializerItem::Field { value, .. } => {
-                            expand_macros_in_expr(value, ctx, types.get(i), depth);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            expand_macros_in_expr(index, ctx, None, depth);
-                            expand_macros_in_expr(value, ctx, None, depth);
-                        }
-                    }
-                }
-            } else {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(expr) | InitializerItem::Field { value: expr, .. } => {
-                            expand_macros_in_expr(expr, ctx, None, depth);
-                        }
-                        InitializerItem::Index { index, value } => {
-                            expand_macros_in_expr(index, ctx, None, depth);
-                            expand_macros_in_expr(value, ctx, None, depth);
-                        }
-                    }
+                    let element = match wanted {
+                        Some(ast::TypeKind::Tuple(types)) => types.get(i).cloned(),
+                        _ => None,
+                    };
+                    self.expect(item, element);
                 }
             }
-        }
-        ExpressionKind::StructLiteral { path, fields } => {
-            let struct_item = path.last().and_then(|id| ctx.struct_defs.get(&id.name));
-            let type_args: Option<Vec<ast::Type>> = match expected.map(|t| t.kind.as_ref()) {
-                Some(ast::TypeKind::Named(named)) => named.generics.clone(),
-                Some(ast::TypeKind::Generic(g_ty)) => Some(g_ty.args.clone()),
-                _ => None,
-            };
-            for field in fields {
-                let field_ty = struct_item.and_then(|s| {
-                    get_struct_field_type_by_name(s, type_args.as_deref(), &field.name.name)
-                });
-                expand_macros_in_expr(&mut field.value, ctx, field_ty.as_ref(), depth);
-            }
-        }
-        ExpressionKind::Match { expression, arms } => {
-            expand_macros_in_expr(expression, ctx, None, depth);
-            for arm in arms {
-                if let Some(guard) = &mut arm.guard {
-                    expand_macros_in_expr(guard, ctx, None, depth);
-                }
-                expand_macros_in_expr(&mut arm.body, ctx, expected, depth);
-            }
-        }
-        ExpressionKind::EnumVariant { fields, .. } => {
-            for field in fields {
-                expand_macros_in_expr(field, ctx, None, depth);
-            }
-        }
-        ExpressionKind::Asm { inputs, .. } => {
-            for input in inputs {
-                expand_macros_in_expr(input, ctx, None, depth);
-            }
-        }
-        ExpressionKind::MacroCall { name, args } => {
-            // Expand arguments first
-            for arg in args.iter_mut() {
-                if let MacroArg::Expression(arg_expr) = arg {
-                    expand_macros_in_expr(arg_expr, ctx, None, depth);
-                }
-            }
-
-            // Check if name is a user macro
-            if let Some(def) = ctx.macro_table.get(&name.name).cloned() {
-                let mut type_args: Vec<ast::Type> = Vec::new();
-                let mut call_args: Vec<Expression> = Vec::new();
-                for a in args.iter() {
-                    match a {
-                        MacroArg::Type(ty) => type_args.push(ty.clone()),
-                        MacroArg::Expression(e) => call_args.push(e.clone()),
-                        _ => {}
-                    }
-                }
-
-                let variadic = def.parameters.last().is_some_and(|p| p.is_variadic);
-                let fixed = def.parameters.len() - usize::from(variadic);
-                if def.parameters.iter().take(fixed).any(|p| p.is_variadic) {
-                    ctx.errors.push(SemanticError {
-                        message: msg::macro_variadic_must_be_last(&name.name),
-                        span: expr.span,
+            ExpressionKind::Initializer { items } => self.initializer(items, expected.as_ref()),
+            ExpressionKind::StructLiteral { path, fields } => {
+                let definition = path.last().and_then(|name| self.struct_defs.get(&name.name));
+                let type_args = match wanted {
+                    Some(ast::TypeKind::Named(named)) => named.generics.as_deref(),
+                    Some(ast::TypeKind::Generic(generic)) => Some(generic.args.as_slice()),
+                    _ => None,
+                };
+                for field in fields {
+                    let wanted = definition.and_then(|definition| {
+                        let found = definition.fields.iter().find(|f| f.name.name == field.name.name)?;
+                        Some(field_type(definition, type_args, found))
                     });
-                    return;
+                    self.expect(&mut field.value, wanted);
                 }
-                if call_args.len() < fixed || (!variadic && call_args.len() != fixed) {
-                    ctx.errors.push(SemanticError {
-                        message: msg::macro_arity(&name.name, fixed, variadic, call_args.len()),
-                        span: expr.span,
-                    });
-                    return;
-                }
-
-                let expanded = expand_macro_invocation(&def, &type_args, &call_args, expected, expr.span, ctx.macro_table, depth + 1);
-                *expr = expanded;
-                // Re-expand in case the macro returned another macro call
-                expand_macros_in_expr(expr, ctx, expected, depth + 1);
-                return;
             }
+            ExpressionKind::MacroCall { .. } => {
+                walk_expression_mut(self, expr);
+                self.invoke(expr, expected);
+            }
+            _ => walk_expression_mut(self, expr),
         }
-        _ => {}
-    }
-}
-
-fn is_signed_type(ty: &ast::Type) -> bool {
-    match ty.kind.as_ref() {
-        ast::TypeKind::Primitive(prim) => matches!(
-            prim,
-            ast::PrimitiveType::I8
-                | ast::PrimitiveType::I16
-                | ast::PrimitiveType::I32
-                | ast::PrimitiveType::I64
-                | ast::PrimitiveType::I128
-        ),
-        _ => false,
     }
 }
 
@@ -563,7 +418,7 @@ fn tag_expansion(expression: &mut Expression, expansion: u32) {
 }
 
 fn tag_expansion_in_block(block: &mut Block, expansion: u32) {
-    crate::parser::visit::expressions_in_block(block, &mut |expression| {
+    visit::expressions_in_block(block, &mut |expression| {
         tag_expansion(expression, expansion);
     });
 }
@@ -575,21 +430,11 @@ fn expand_macro_invocation(
     args: &[Expression],
     expected: Option<&ast::Type>,
     call_span: Span,
-    _macro_table: &HashMap<String, MacroDef>,
-    _depth: usize,
 ) -> Expression {
     // Generic type substitution:
     let mut type_subst: HashMap<String, ast::Type> = HashMap::default();
     if let Some(generics) = &def.generics {
-        let generic_names: Vec<String> = generics
-            .params
-            .iter()
-            .map(|param| match param {
-                ast::GenericParam::Type(tp) => tp.name.name.clone(),
-                ast::GenericParam::Lifetime(lp) => lp.name.name.clone(),
-                ast::GenericParam::Const { name, .. } => name.name.clone(),
-            })
-            .collect();
+        let generic_names: Vec<String> = generics.params.iter().map(param_name).collect();
 
         // 1. Explicit type arguments have highest priority:
         for (i, name) in generic_names.iter().enumerate() {
@@ -638,9 +483,10 @@ fn expand_macro_invocation(
 
     let mut body = def.body.clone();
     tag_expansion_in_block(&mut body, expansion_id(macro_id));
-    apply_hygiene_and_subst(&mut body, &hygiene_map, &param_subst, &vararg_subst);
+    Substitution { hygiene: hygiene_map, params: param_subst.clone(), varargs: vararg_subst.clone() }
+        .block(&mut body);
     if !type_subst.is_empty() {
-        substitute_types_in_block(&mut body, &type_subst);
+        SubstituteTypes(&type_subst).block(&mut body);
     }
 
     // Try compile-time evaluation if all arguments are constant
@@ -650,69 +496,23 @@ fn expand_macro_invocation(
             const_env.insert(param_name.clone(), cval);
         }
     }
-    if let Some((_vararg_name, varargs)) = &vararg_subst {
-        let mut vararg_lits = Vec::new();
-        for arg in varargs {
-            if let Some(cval) = expr_to_const_val(arg) {
-                vararg_lits.push(cval);
+    if let Some(folded) = try_eval_const_block(&body, &const_env) {
+        let expression = |kind| Expression { kind: Box::new(kind), span: call_span, ty: Default::default() };
+        let literal = match folded {
+            ConstVal::Negative(magnitude) => {
+                return expression(ExpressionKind::Unary {
+                    operator: UnaryOperator::Minus,
+                    operand: Box::new(expression(ExpressionKind::Literal(Literal::Integer(magnitude as i128)))),
+                });
             }
-        }
-    }
-
-    if let Some(folded_val) = try_eval_const_block(&body, &const_env) {
-        let is_signed = match def.return_type.clone() {
-            Some(mut ret_ty) => {
-                substitute_type(&mut ret_ty, &type_subst);
-                is_signed_type(&ret_ty)
-            }
-            None => expected.map(is_signed_type).unwrap_or(false),
+            ConstVal::Magnitude(m) => Literal::Integer(m as i128),
+            ConstVal::Float(f) => Literal::Float(f),
+            ConstVal::Complex(re, im) => Literal::Complex(re, im),
+            ConstVal::Bool(b) => Literal::Bool(b),
+            ConstVal::String(s) => Literal::String(s),
+            ConstVal::Char(c) => Literal::Char(c),
         };
-        let _ = is_signed;
-        let folded_expr = match folded_val {
-            ConstVal::Negative(pos) => Expression {
-                kind: Box::new(ExpressionKind::Unary {
-                    operator: ast::UnaryOperator::Minus,
-                    operand: Box::new(Expression {
-                        kind: Box::new(ExpressionKind::Literal(Literal::Integer(pos as i128))),
-                        span: call_span,
-                        ty: Default::default(),
-                    }),
-                }),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::Magnitude(m) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::Integer(m as i128))),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::Float(f) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::Float(f))),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::Complex(re, im) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::Complex(re, im))),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::Bool(b) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::Bool(b))),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::String(s) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::String(s))),
-                span: call_span,
-                ty: Default::default(),
-            },
-            ConstVal::Char(c) => Expression {
-                kind: Box::new(ExpressionKind::Literal(Literal::Char(c))),
-                span: call_span,
-                ty: Default::default(),
-            },
-        };
-        return folded_expr;
+        return expression(ExpressionKind::Literal(literal));
     }
 
     // Convert if-else ending with returns to ternary if applicable, or return expr to expression stmt:
@@ -809,105 +609,102 @@ fn collect_local_bindings_in_block(
     }
 }
 
-/// Applies hygiene renaming, parameter substitution, variadic unrolling, and `.len` replacement to a block.
-fn apply_hygiene_and_subst(
-    block: &mut Block,
-    hygiene_map: &HashMap<String, String>,
-    param_subst: &HashMap<String, Expression>,
-    vararg_subst: &Option<(String, Vec<Expression>)>,
-) {
-    let mut new_statements = Vec::with_capacity(block.statements.len());
+/// Applies hygiene renaming, parameter substitution, variadic unrolling, and
+/// `.len` replacement to a macro body.
+#[derive(Clone)]
+struct Substitution {
+    hygiene: HashMap<String, String>,
+    params: HashMap<String, Expression>,
+    varargs: Option<(String, Vec<Expression>)>,
+}
 
-    for mut stmt in block.statements.drain(..) {
-        // Check for variadic `for x in args` loop unrolling:
-        if let StatementKind::Expression(ref expr) = stmt.kind {
-            if let ExpressionKind::ForIn { binding, iterable, body, .. } = expr.kind.as_ref() {
-                if let ExpressionKind::Identifier(iter_id) = iterable.kind.as_ref() {
-                    if let Some((vararg_name, varargs)) = vararg_subst {
-                        if &iter_id.name == vararg_name {
-                            // Unroll loop for each variadic argument!
-                            for arg in varargs {
-                                let mut unrolled_body = body.clone();
-                                let mut loop_subst = param_subst.clone();
-                                loop_subst.insert(binding.name.clone(), arg.clone());
-                                if let Some(hyg_name) = hygiene_map.get(&binding.name) {
-                                    loop_subst.insert(hyg_name.clone(), arg.clone());
-                                }
-                                apply_hygiene_and_subst(
-                                    &mut unrolled_body,
-                                    hygiene_map,
-                                    &loop_subst,
-                                    vararg_subst,
-                                );
-                                new_statements.extend(unrolled_body.statements);
-                            }
-                            continue;
-                        }
+impl Substitution {
+    /// The variadic arguments, when `expression` names them.
+    fn varargs_named(&self, expression: &Expression) -> Option<&[Expression]> {
+        let (name, values) = self.varargs.as_ref()?;
+        match expression.kind.as_ref() {
+            ExpressionKind::Identifier(id) if &id.name == name => Some(values),
+            _ => None,
+        }
+    }
+
+    /// What a use of a parameter, a hygienic local or the variadics becomes.
+    fn replacement(&self, expr: &Expression) -> Option<Expression> {
+        let rewritten = |kind| Expression { kind: Box::new(kind), span: expr.span, ty: Default::default() };
+        let count = |values: &[Expression]| {
+            rewritten(ExpressionKind::Literal(Literal::Integer(values.len() as i128)))
+        };
+        match expr.kind.as_ref() {
+            ExpressionKind::Identifier(id) => self.hygiene.get(&id.name).map(|name| {
+                rewritten(ExpressionKind::Identifier(Identifier { name: name.clone(), span: id.span }))
+            }),
+            ExpressionKind::FieldAccess { object, field } if field.name == "len" => {
+                self.varargs_named(object).map(count)
+            }
+            ExpressionKind::MethodCall { receiver, method, arguments }
+                if method.name == "len" && arguments.is_empty() =>
+            {
+                self.varargs_named(receiver).map(count)
+            }
+            ExpressionKind::Index { object, index } => match index.kind.as_ref() {
+                ExpressionKind::Literal(Literal::Integer(i)) => {
+                    self.varargs_named(object)?.get(*i as usize).cloned()
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+impl VisitMut for Substitution {
+    fn block(&mut self, block: &mut Block) {
+        let mut statements = Vec::with_capacity(block.statements.len());
+        for mut statement in block.statements.drain(..) {
+            // `for (x in args)` over the variadics is unrolled.
+            if let StatementKind::Expression(expr) = &statement.kind
+                && let ExpressionKind::ForIn { binding, iterable, body, .. } = expr.kind.as_ref()
+                && let Some(varargs) = self.varargs_named(iterable)
+            {
+                for argument in varargs {
+                    let mut unrolled = body.clone();
+                    let mut iteration = self.clone();
+                    iteration.params.insert(binding.name.clone(), argument.clone());
+                    if let Some(renamed) = self.hygiene.get(&binding.name) {
+                        iteration.params.insert(renamed.clone(), argument.clone());
                     }
+                    iteration.block(&mut unrolled);
+                    statements.extend(unrolled.statements);
                 }
+                continue;
             }
+            self.statement(&mut statement);
+            statements.push(statement);
         }
-
-        apply_hygiene_and_subst_in_statement(&mut stmt, hygiene_map, param_subst, vararg_subst);
-        new_statements.push(stmt);
+        block.statements = statements;
     }
 
-    block.statements = new_statements;
-}
-
-fn apply_hygiene_and_subst_in_statement(
-    stmt: &mut Statement,
-    hygiene_map: &HashMap<String, String>,
-    param_subst: &HashMap<String, Expression>,
-    vararg_subst: &Option<(String, Vec<Expression>)>,
-) {
-    match &mut stmt.kind {
-        StatementKind::Block(inner) => {
-            apply_hygiene_and_subst(inner, hygiene_map, param_subst, vararg_subst);
+    fn statement(&mut self, statement: &mut Statement) {
+        if let StatementKind::Let(binding) = &mut statement.kind
+            && let PatternKind::Identifier(id) = &mut binding.pattern.kind
+            && let Some(renamed) = self.hygiene.get(&id.name)
+        {
+            id.name = renamed.clone();
         }
-        StatementKind::Expression(expr) => {
-            apply_hygiene_and_subst_in_expr(expr, hygiene_map, param_subst, vararg_subst);
-        }
-        StatementKind::Let(let_stmt) => {
-            if let PatternKind::Identifier(id) = &mut let_stmt.pattern.kind {
-                if let Some(new_name) = hygiene_map.get(&id.name) {
-                    id.name = new_name.clone();
-                }
-            }
-            if let Some(init) = &mut let_stmt.initializer {
-                apply_hygiene_and_subst_in_expr(init, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        StatementKind::Return(Some(expr)) => {
-            apply_hygiene_and_subst_in_expr(expr, hygiene_map, param_subst, vararg_subst);
-        }
-        StatementKind::Return(None) => {}
-        StatementKind::Break(Some(expr)) => {
-            apply_hygiene_and_subst_in_expr(expr, hygiene_map, param_subst, vararg_subst);
-        }
-        StatementKind::Break(None) | StatementKind::Continue => {}
-        StatementKind::Defer(inner) => {
-            apply_hygiene_and_subst_in_statement(inner, hygiene_map, param_subst, vararg_subst);
-        }
+        walk_statement_mut(self, statement);
     }
-}
 
-fn apply_hygiene_and_subst_in_expr(
-    expr: &mut Expression,
-    hygiene_map: &HashMap<String, String>,
-    param_subst: &HashMap<String, Expression>,
-    vararg_subst: &Option<(String, Vec<Expression>)>,
-) {
-    // Check if expr is an identifier matching a parameter
-    if let ExpressionKind::Identifier(id) = expr.kind.as_ref() {
-        if let Some(subst) = param_subst.get(&id.name) {
-            *expr = subst.clone();
+    fn expression(&mut self, expr: &mut Expression) {
+        if let ExpressionKind::Identifier(id) = expr.kind.as_ref()
+            && let Some(argument) = self.params.get(&id.name)
+        {
+            *expr = argument.clone();
             // Each copy of an argument may resolve in a different scope (for
             // example inside and outside a lambda), so give it its own identity.
             // Remap per distinct id so nested expansions inside the argument
             // stay distinct from each other.
             let mut fresh: HashMap<u32, u32> = HashMap::default();
-            crate::parser::visit::expression(expr, &mut |expression| {
+            visit::expression(expr, &mut |expression| {
                 let id = *fresh.entry(expression.span.expansion).or_insert_with(|| {
                     expansion_id(MACRO_COUNTER.fetch_add(1, Ordering::Relaxed))
                 });
@@ -915,182 +712,31 @@ fn apply_hygiene_and_subst_in_expr(
             });
             return;
         }
-        if let Some(hyg_name) = hygiene_map.get(&id.name) {
-            *expr = Expression {
-                kind: Box::new(ExpressionKind::Identifier(Identifier {
-                    name: hyg_name.clone(),
-                    span: id.span,
-                })),
-                span: expr.span,
-                ty: Default::default(),
-            };
+        if let Some(replacement) = self.replacement(expr) {
+            *expr = replacement;
             return;
         }
-    }
-
-    // Check for `varargs.len`:
-    if let ExpressionKind::FieldAccess { object, field } = expr.kind.as_ref() {
-        if field.name == "len" {
-            if let ExpressionKind::Identifier(id) = object.kind.as_ref() {
-                if let Some((vararg_name, varargs)) = vararg_subst {
-                    if &id.name == vararg_name {
-                        *expr = Expression {
-                            kind: Box::new(ExpressionKind::Literal(Literal::Integer(varargs.len() as i128))),
-                            span: expr.span,
-                            ty: Default::default(),
-                        };
-                        return;
+        match expr.kind.as_mut() {
+            ExpressionKind::Lambda { parameters, body } => {
+                let mut scoped = self.clone();
+                for parameter in parameters {
+                    let name = &parameter.name.name;
+                    scoped.hygiene.remove(name);
+                    scoped.params.remove(name);
+                    if scoped.varargs.as_ref().is_some_and(|(varargs, _)| varargs == name) {
+                        scoped.varargs = None;
                     }
                 }
+                scoped.block(body);
             }
+            // Parameters are not substituted inside these.
+            ExpressionKind::Match { .. }
+            | ExpressionKind::Initializer { .. }
+            | ExpressionKind::StructLiteral { .. }
+            | ExpressionKind::EnumVariant { .. }
+            | ExpressionKind::Asm { .. } => {}
+            _ => walk_expression_mut(self, expr),
         }
-    }
-
-    // Check for `varargs.len()`:
-    if let ExpressionKind::MethodCall { receiver, method, arguments } = expr.kind.as_ref() {
-        if method.name == "len" && arguments.is_empty() {
-            if let ExpressionKind::Identifier(id) = receiver.kind.as_ref() {
-                if let Some((vararg_name, varargs)) = vararg_subst {
-                    if &id.name == vararg_name {
-                        *expr = Expression {
-                            kind: Box::new(ExpressionKind::Literal(Literal::Integer(varargs.len() as i128))),
-                            span: expr.span,
-                            ty: Default::default(),
-                        };
-                        return;
-                    }
-                }
-            }
-        }
-    }
-
-    // Check for `varargs[index]`:
-    if let ExpressionKind::Index { object, index } = expr.kind.as_ref() {
-        if let ExpressionKind::Identifier(id) = object.kind.as_ref() {
-            if let Some((vararg_name, varargs)) = vararg_subst {
-                if &id.name == vararg_name {
-                    if let ExpressionKind::Literal(Literal::Integer(idx)) = index.kind.as_ref() {
-                        let i = *idx as usize;
-                        if i < varargs.len() {
-                            *expr = varargs[i].clone();
-                            return;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    match expr.kind.as_mut() {
-        ExpressionKind::Lambda { parameters, body } => {
-            let mut scoped_hygiene = hygiene_map.clone();
-            let mut scoped_subst = param_subst.clone();
-            let mut scoped_varargs = vararg_subst.clone();
-            for parameter in parameters {
-                scoped_hygiene.remove(&parameter.name.name);
-                scoped_subst.remove(&parameter.name.name);
-                if scoped_varargs
-                    .as_ref()
-                    .is_some_and(|(name, _)| name == &parameter.name.name)
-                {
-                    scoped_varargs = None;
-                }
-            }
-            apply_hygiene_and_subst(body, &scoped_hygiene, &scoped_subst, &scoped_varargs);
-        }
-        ExpressionKind::Binary { left, right, .. } => {
-            apply_hygiene_and_subst_in_expr(left, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(right, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Unary { operand, .. }
-        | ExpressionKind::Postfix { operand, .. }
-        | ExpressionKind::Move(operand)
-        | ExpressionKind::Launch(operand)
-        | ExpressionKind::Wait(operand)
-        | ExpressionKind::Comptime(operand)
-        | ExpressionKind::Reference { expression: operand, .. }
-        | ExpressionKind::Cast { expression: operand, .. } => {
-            apply_hygiene_and_subst_in_expr(operand, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Call { function, arguments } => {
-            apply_hygiene_and_subst_in_expr(function, hygiene_map, param_subst, vararg_subst);
-            for arg in arguments {
-                apply_hygiene_and_subst_in_expr(arg, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        ExpressionKind::MethodCall { receiver, arguments, .. } => {
-            apply_hygiene_and_subst_in_expr(receiver, hygiene_map, param_subst, vararg_subst);
-            for arg in arguments {
-                apply_hygiene_and_subst_in_expr(arg, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        ExpressionKind::FieldAccess { object, .. } => {
-            apply_hygiene_and_subst_in_expr(object, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Index { object, index } => {
-            apply_hygiene_and_subst_in_expr(object, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(index, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Slice { object, start, end, step } => {
-            apply_hygiene_and_subst_in_expr(object, hygiene_map, param_subst, vararg_subst);
-            if let Some(s) = start {
-                apply_hygiene_and_subst_in_expr(s, hygiene_map, param_subst, vararg_subst);
-            }
-            if let Some(e) = end {
-                apply_hygiene_and_subst_in_expr(e, hygiene_map, param_subst, vararg_subst);
-            }
-            if let Some(st) = step {
-                apply_hygiene_and_subst_in_expr(st, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        ExpressionKind::If { condition, then_branch, else_branch } => {
-            apply_hygiene_and_subst_in_expr(condition, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst(then_branch, hygiene_map, param_subst, vararg_subst);
-            if let Some(else_b) = else_branch {
-                apply_hygiene_and_subst(else_b, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-            apply_hygiene_and_subst_in_expr(condition, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(then_expr, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(else_expr, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::UnwrapOr { value, fallback } => {
-            apply_hygiene_and_subst_in_expr(value, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(fallback, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::While { condition, body } => {
-            apply_hygiene_and_subst_in_expr(condition, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst(body, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::ForIn { iterable, body, .. } => {
-            apply_hygiene_and_subst_in_expr(iterable, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst(body, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::For { init, condition, increment, body } => {
-            if let Some(init_expr) = &mut init.initializer {
-                apply_hygiene_and_subst_in_expr(init_expr, hygiene_map, param_subst, vararg_subst);
-            }
-            apply_hygiene_and_subst_in_expr(condition, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst_in_expr(increment, hygiene_map, param_subst, vararg_subst);
-            apply_hygiene_and_subst(body, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Block(b) => {
-            apply_hygiene_and_subst(b, hygiene_map, param_subst, vararg_subst);
-        }
-        ExpressionKind::Array(items) | ExpressionKind::Tuple(items) => {
-            for item in items {
-                apply_hygiene_and_subst_in_expr(item, hygiene_map, param_subst, vararg_subst);
-            }
-        }
-        ExpressionKind::MacroCall { args, .. } => {
-            for arg in args {
-                if let MacroArg::Expression(arg_expr) = arg {
-                    apply_hygiene_and_subst_in_expr(arg_expr, hygiene_map, param_subst, vararg_subst);
-                }
-            }
-        }
-        _ => {}
     }
 }
 
@@ -1497,235 +1143,61 @@ fn eval_unary_op(op: &UnaryOperator, val: &ConstVal) -> Option<ConstVal> {
     }
 }
 
-fn substitute_types_in_block(block: &mut Block, subst: &HashMap<String, ast::Type>) {
-    if subst.is_empty() {
-        return;
-    }
-    for stmt in &mut block.statements {
-        substitute_types_in_statement(stmt, subst);
-    }
-}
+/// Replaces a macro's generic parameters in the types written in its body.
+struct SubstituteTypes<'a>(&'a HashMap<String, ast::Type>);
 
-fn substitute_types_in_statement(stmt: &mut Statement, subst: &HashMap<String, ast::Type>) {
-    match &mut stmt.kind {
-        StatementKind::Let(let_stmt) => {
-            if let Some(ty) = &mut let_stmt.type_annotation {
-                substitute_type(ty, subst);
+impl VisitMut for SubstituteTypes<'_> {
+    fn ty(&mut self, ty: &mut ast::Type) {
+        match ty.kind.as_mut() {
+            ast::TypeKind::Named(named) if named.path.len() == 1 && named.generics.is_none() => {
+                if let Some(replacement) = self.0.get(&named.path[0].name) {
+                    *ty = replacement.clone();
+                }
             }
-            if let Some(init) = &mut let_stmt.initializer {
-                substitute_types_in_expr(init, subst);
-            }
-        }
-        StatementKind::Expression(expr)
-        | StatementKind::Return(Some(expr))
-        | StatementKind::Break(Some(expr)) => {
-            substitute_types_in_expr(expr, subst);
-        }
-        StatementKind::Block(b) => {
-            substitute_types_in_block(b, subst);
-        }
-        StatementKind::Defer(s) => {
-            substitute_types_in_statement(s, subst);
-        }
-        _ => {}
-    }
-}
-
-fn substitute_types_in_expr(expr: &mut Expression, subst: &HashMap<String, ast::Type>) {
-    match expr.kind.as_mut() {
-        ExpressionKind::TypeName(ty) => {
-            substitute_type(ty, subst);
-        }
-        ExpressionKind::Cast { target_type, expression } => {
-            substitute_type(target_type, subst);
-            substitute_types_in_expr(expression, subst);
-        }
-        ExpressionKind::Binary { left, right, .. } => {
-            substitute_types_in_expr(left, subst);
-            substitute_types_in_expr(right, subst);
-        }
-        ExpressionKind::Unary { operand, .. }
-        | ExpressionKind::Postfix { operand, .. }
-        | ExpressionKind::Move(operand)
-        | ExpressionKind::Launch(operand)
-        | ExpressionKind::Wait(operand)
-        | ExpressionKind::Comptime(operand)
-        | ExpressionKind::Reference { expression: operand, .. } => {
-            substitute_types_in_expr(operand, subst);
-        }
-        ExpressionKind::Call { function, arguments } => {
-            substitute_types_in_expr(function, subst);
-            for a in arguments {
-                substitute_types_in_expr(a, subst);
-            }
-        }
-        ExpressionKind::MethodCall { receiver, arguments, .. } => {
-            substitute_types_in_expr(receiver, subst);
-            for a in arguments {
-                substitute_types_in_expr(a, subst);
-            }
-        }
-        ExpressionKind::FieldAccess { object, .. } => {
-            substitute_types_in_expr(object, subst);
-        }
-        ExpressionKind::Index { object, index } => {
-            substitute_types_in_expr(object, subst);
-            substitute_types_in_expr(index, subst);
-        }
-        ExpressionKind::Slice { object, start, end, step } => {
-            substitute_types_in_expr(object, subst);
-            if let Some(s) = start { substitute_types_in_expr(s, subst); }
-            if let Some(e) = end { substitute_types_in_expr(e, subst); }
-            if let Some(st) = step { substitute_types_in_expr(st, subst); }
-        }
-        ExpressionKind::If { condition, then_branch, else_branch } => {
-            substitute_types_in_expr(condition, subst);
-            substitute_types_in_block(then_branch, subst);
-            if let Some(eb) = else_branch { substitute_types_in_block(eb, subst); }
-        }
-        ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-            substitute_types_in_expr(condition, subst);
-            substitute_types_in_expr(then_expr, subst);
-            substitute_types_in_expr(else_expr, subst);
-        }
-        ExpressionKind::Block(b) => {
-            substitute_types_in_block(b, subst);
-        }
-        ExpressionKind::Array(items) | ExpressionKind::Tuple(items) => {
-            for item in items {
-                substitute_types_in_expr(item, subst);
-            }
-        }
-        ExpressionKind::ForIn { iterable, body, .. } => {
-            substitute_types_in_expr(iterable, subst);
-            substitute_types_in_block(body, subst);
-        }
-        ExpressionKind::While { condition, body } => {
-            substitute_types_in_expr(condition, subst);
-            substitute_types_in_block(body, subst);
-        }
-        _ => {}
-    }
-}
-
-fn substitute_type(ty: &mut ast::Type, subst: &HashMap<String, ast::Type>) {
-    match ty.kind.as_mut() {
-        ast::TypeKind::Named(named) => {
-            if named.path.len() == 1 && named.generics.is_none() {
-                if let Some(replacement) = subst.get(&named.path[0].name) {
+            // A bound such as `T data[N]` names a const parameter in a value.
+            ast::TypeKind::Value(value) => {
+                if let ExpressionKind::Identifier(id) = value.kind.as_ref()
+                    && let Some(replacement) = self.0.get(&id.name)
+                {
                     *ty = replacement.clone();
                     return;
                 }
-            }
-            if let Some(generics) = &mut named.generics {
-                for g in generics {
-                    substitute_type(g, subst);
-                }
-            }
-        }
-        ast::TypeKind::Pointer(ptr) => {
-            substitute_type(&mut ptr.inner, subst);
-        }
-        ast::TypeKind::Slice(slice) => {
-            substitute_type(&mut slice.element_type, subst);
-        }
-        ast::TypeKind::Array(arr) => {
-            substitute_type(&mut arr.element_type, subst);
-        }
-        ast::TypeKind::Optional(inner) => {
-            substitute_type(inner, subst);
-        }
-        ast::TypeKind::Reference(ref_type) => {
-            substitute_type(&mut ref_type.inner, subst);
-        }
-        ast::TypeKind::Tuple(types) => {
-            for t in types {
-                substitute_type(t, subst);
-            }
-        }
-        ast::TypeKind::Function(fn_type) => {
-            for p in &mut fn_type.parameters {
-                substitute_type(p, subst);
-            }
-            substitute_type(&mut fn_type.return_type, subst);
-        }
-        // A bound such as `T data[N]` names a const parameter in a value.
-        ast::TypeKind::Value(value) => {
-            if let ExpressionKind::Identifier(id) = value.kind.as_ref()
-                && let Some(replacement) = subst.get(&id.name)
-            {
-                *ty = replacement.clone();
-                return;
-            }
-            crate::parser::visit::expression(value, &mut |node| {
-                let ExpressionKind::Identifier(id) = node.kind.as_ref() else {
-                    return;
-                };
-                match subst.get(&id.name).map(|r| r.kind.as_ref()) {
-                    Some(ast::TypeKind::Value(replacement)) => *node = (**replacement).clone(),
-                    Some(ast::TypeKind::Named(named))
-                        if named.path.len() == 1 && named.generics.is_none() =>
-                    {
-                        *node.kind = ExpressionKind::Identifier(named.path[0].clone())
+                visit::expression(value, &mut |node| {
+                    let ExpressionKind::Identifier(id) = node.kind.as_ref() else {
+                        return;
+                    };
+                    match self.0.get(&id.name).map(|r| r.kind.as_ref()) {
+                        Some(ast::TypeKind::Value(replacement)) => *node = (**replacement).clone(),
+                        Some(ast::TypeKind::Named(named))
+                            if named.path.len() == 1 && named.generics.is_none() =>
+                        {
+                            *node.kind = ExpressionKind::Identifier(named.path[0].clone())
+                        }
+                        _ => {}
                     }
-                    _ => {}
-                }
-            });
+                });
+            }
+            _ => walk_type_mut(self, ty),
         }
-        _ => {}
     }
 }
 
-fn get_struct_field_type(
-    struct_item: &ast::StructItem,
-    type_args: Option<&[ast::Type]>,
-    field_idx: usize,
-) -> Option<ast::Type> {
-    let field = struct_item.fields.get(field_idx)?;
-    let mut field_ty = field.field_type.clone();
-    if let (Some(generics), Some(args)) = (&struct_item.generics, type_args) {
-        let mut subst = HashMap::default();
-        for (i, param) in generics.params.iter().enumerate() {
-            let param_name = match param {
-                ast::GenericParam::Type(tp) => &tp.name.name,
-                ast::GenericParam::Lifetime(lp) => &lp.name.name,
-                ast::GenericParam::Const { name, .. } => &name.name,
-            };
-            if i < args.len() {
-                subst.insert(param_name.clone(), args[i].clone());
-            }
-        }
-        if !subst.is_empty() {
-            substitute_type(&mut field_ty, &subst);
-        }
+/// The type of `field` in an instance of `definition` with `type_args`.
+fn field_type(definition: &ast::StructItem, type_args: Option<&[ast::Type]>, field: &ast::Field) -> ast::Type {
+    let mut ty = field.field_type.clone();
+    if let (Some(generics), Some(args)) = (&definition.generics, type_args) {
+        let subst = generics.params.iter().map(param_name).zip(args.iter().cloned()).collect();
+        SubstituteTypes(&subst).ty(&mut ty);
     }
-    Some(field_ty)
+    ty
 }
 
-fn get_struct_field_type_by_name(
-    struct_item: &ast::StructItem,
-    type_args: Option<&[ast::Type]>,
-    field_name: &str,
-) -> Option<ast::Type> {
-    let field = struct_item.fields.iter().find(|f| f.name.name == field_name)?;
-    let mut field_ty = field.field_type.clone();
-    if let (Some(generics), Some(args)) = (&struct_item.generics, type_args) {
-        let mut subst = HashMap::default();
-        for (i, param) in generics.params.iter().enumerate() {
-            let param_name = match param {
-                ast::GenericParam::Type(tp) => &tp.name.name,
-                ast::GenericParam::Lifetime(lp) => &lp.name.name,
-                ast::GenericParam::Const { name, .. } => &name.name,
-            };
-            if i < args.len() {
-                subst.insert(param_name.clone(), args[i].clone());
-            }
-        }
-        if !subst.is_empty() {
-            substitute_type(&mut field_ty, &subst);
-        }
+fn param_name(param: &ast::GenericParam) -> String {
+    match param {
+        ast::GenericParam::Type(param) => param.name.name.clone(),
+        ast::GenericParam::Lifetime(param) => param.name.name.clone(),
+        ast::GenericParam::Const { name, .. } => name.name.clone(),
     }
-    Some(field_ty)
 }
 
 fn paths_match(a: &[ast::Identifier], b: &[ast::Identifier]) -> bool {
