@@ -1,137 +1,103 @@
 # Working on Silver
 
-These instructions apply to the whole repository and to agents working through
-OMP, OpenCode, Codex, or another host. Current user instructions take precedence
-over the historical preferences summarized here.
+These rules apply to the whole repository and to every agent. The current
+task's instructions take precedence.
 
-## Start here
+## Before you edit
 
-1. Read this file and [SYNTAX.md](SYNTAX.md) before reading or editing Silver code.
-2. Inspect `git status`, the current branch, and the relevant diff. Preserve
-   existing staged, unstaged, and untracked work.
-3. Read nearby implementations and tests. Use `rg` and `rg --files` for searches.
-4. For compiler work, consult [the compiler reference](docs/compiler-guide.md).
-5. If present, read root `todo.md` and `handoff.md` for active work. Verify their
-   claims against the current tree; they are local notes, not implementation truth.
+1. Read [SYNTAX.md](SYNTAX.md) before reading or writing Silver code, and
+   [docs/compiler-guide.md](docs/compiler-guide.md) before compiler work.
+2. Check `git status`, the branch and the diff. Keep work that is not yours.
+3. Read the nearby code and tests.
+4. If root `todo.md` or `handoff.md` exist, use them as local notes and check
+   their claims against the tree. Never commit them.
 
-## How to work
+## Making a change
 
-- Carry the authorized task through implementation, verification, and handoff.
-  "Continue" means resume the current objective. Fix blockers before expanding
-  the feature list. Honor explicit instructions to plan, report, or stop.
-- Work one coherent change at a time. Think through nontrivial changes before
-  editing, then implement. Keep designs simple, with no speculative framework,
-  compatibility layer, or placeholder implementation.
-- Default to one agent. The latest explicit preference favors a single process.
-  Follow the current task's delegation instructions if they differ.
-- Ask about consequential syntax and public API choices with concrete examples
-  and tradeoffs. Resolve routine implementation details from source and tests.
-- Use relevant available skills. An unavailable tool or reviewer is a limitation
-  to report, not a reason to invent a result.
-- Use the host's patch/edit tools. Inspect every diff. Avoid blind regex rewrites
-  or Python/shell scripts that rewrite source by line number.
-- Give concise progress reports with the result, and any bugs encountered along the way.
-  Number multi-step instructions, use tables for comparisons, and provide deeper
-  detail when requested. Do not repeatedly ask whether to continue authorized work.
+1. Work on a branch, one coherent change at a time. Finish and verify it before
+   starting the next.
+2. Find the root cause. A fix for a bug comes with a test that fails without it.
+3. Update everything the change touches in the same PR: code, tests, docs and
+   examples. Remove text that is no longer true.
+4. Run the [checks](#builds-and-verification) and read the whole diff.
+5. Commit atomically. The subject names the behavior that changed, without phase
+   numbers or model coauthor trailers.
+6. Open a PR with the template: what changed, why, the checks run and their
+   results, and what is left. Report failed, skipped and unrun checks.
+7. Verify each review finding before acting on it. Fix the valid ones and check
+   the new head. The maintainer decides when to merge; never push to `main`.
 
-## Design and code
+Ask the maintainer about syntax and public API choices, with a concrete example
+of each option. Settle routine details from the source and tests.
 
-- Keep Silver idiomatic. Check actual syntax before introducing declarations,
-  receivers, casts, trait implementations, or examples. Public items do not need
-  `pub`; the current visibility keyword is `private`. Do not copy Rust syntax.
-- Prefer existing stdlib functions, traits, shims, and generic implementations.
-  Avoid redundant casts, magic numbers, duplicated dispatch, and wrapper chains.
-- Keep files cohesive and imports narrow. Keep reusable compiler
-  functionality in library modules and out of the driver.
-- Keep parsing/lowering, symbol registration, type checking, ownership analysis,
-  monomorphization, and code generation separate. Do not resolve types in parsing
-  or imports in codegen. Use target layout/ABI interfaces rather than guesses.
-- Prefer borrow references for caller-owned state. Use raw pointers when the
-  memory or FFI contract needs them. Account for moves, temporaries, reinitialization,
-  overwrite cleanup, returns, and scope exits.
-- Struct fields cascade after the struct's own destructor. Do not manually drop
-  owned fields again. Free raw-pointer pointees and other external resources as
-  required. Enums with their own `Drop` implementation manage their payloads.
-- Return structured errors for recoverable failures; avoid silent success,
-  untyped error integers, and sentinel objects in new high-level APIs.
-- Keep compiler diagnostic text in the stage's message catalog. Preserve source
-  locations and useful errors across imports, generics, and LSP consumers.
-- Keep comments short. Explain why a choice or constraint exists and which edge
-  case matters. Public doc comments describe the contract, ownership, and errors.
-- If a compiler limitation forces awkward stdlib code, identify the missing
-  capability and propose the proper fix. Implement it when within the task's scope.
+## Changing the language
 
-## One compiler and its language server
+`docs/spec/` is the authority on what Silver programs mean, and
+`docs/spec/changing-silver.md` is the process for changing it. SYNTAX.md is the
+guide with examples.
 
-The Rust crate in `bootstrap/stage0/agc` is the definitive compiler. "Stage0" in
-paths and older notes means this compiler. The language server, `aglsp` in
-`bootstrap/aglsp`, is a Rust crate that uses the compiler as a library: fix a
-wrong diagnostic or type in the compiler, not in the server. See
-[docs/language-server.md](docs/language-server.md). Stage1, the compiler written
-in Silver, and the language server written in Silver are archived in
-`CierCier/silver-stage1` and `CierCier/silver-aglsp`; do not add to them.
+- A PR that changes what Silver accepts, rejects or does updates `docs/spec/`,
+  SYNTAX.md where it shows the feature, and the tests.
+- If the spec and the compiler disagree, one of them has a bug. Say which, and
+  don't quietly change the spec to match.
+- If the spec leaves a question open, ask the maintainer. Never write a guess in
+  as a rule.
 
-- A new safety or soundness rule (unsafe boundaries, casts, exhaustiveness,
-  definite initialization, traits, Send/Sync, borrows and ownership) goes into
-  `bootstrap/stage0/agc/src/semantic/` with a case in `tests/safety/`.
-- `agc check --target <triple> file.ag` accepts any target.
+## Code
+
+- Check actual Silver syntax; it is not Rust. Items are public by default, and
+  `private` hides them.
+- Use existing std functions, traits and shims. No speculative frameworks,
+  compatibility layers, placeholders or wrapper chains.
+- Keep parsing, symbol registration, type checking, ownership analysis,
+  monomorphization and code generation separate. Take sizes and calling
+  conventions from the target layout and ABI interfaces.
+- Prefer references for state the caller owns. Use raw pointers only where the
+  memory or FFI contract needs them. Account for moves, temporaries,
+  reinitialization, overwrites, returns and scope exits.
+- A struct's fields are dropped after its own destructor, so never drop them by
+  hand. An enum with its own `Drop` manages its payloads.
+- Never guess or fail silently. Return structured errors, and emit a diagnostic
+  that says why. Diagnostic text lives in the compiler's message catalog.
+- Comments are short and explain why. Public doc comments state the contract,
+  ownership and errors.
+- If a compiler limit forces awkward std code, fix the compiler or report the
+  limit.
+
+## Where things live
+
+- `bootstrap/stage0/agc`: the compiler, in Rust. "Stage0" in paths and older
+  notes means this compiler.
+- `bootstrap/aglsp`: the [language server](docs/language-server.md), which uses
+  the compiler as a library. Fix a wrong diagnostic or type in the compiler.
+- `std/`: the standard library, in Silver.
+- Safety and soundness rules go in `bootstrap/stage0/agc/src/semantic/`, each
+  with a case in `tests/safety/`.
+- The compiler and language server written in Silver are archived in
+  `CierCier/silver-stage1` and `CierCier/silver-aglsp`. Don't add to them.
 
 ## Builds and verification
 
-All commands below run from the repo root. The default Cargo output is `target/`.
-Use `nix develop` or the existing direnv shell for the LLVM 22 toolchain. Test
-tools belong in the dev shell, not runtime package dependencies.
+Run from the repo root, inside `nix develop` or direnv (LLVM 22).
 
 | Task | Command |
 | --- | --- |
-| Build the compiler | `cargo build -p agc` |
 | Build every tool and the Rust FFI | `cargo build --workspace` |
-| Check a file | `cargo run -p agc -- check path/to/file.ag` |
-| Run a file | `cargo run -p agc -- run path/to/file.ag` |
-| Stdlib suite | `python3 tests/run_tests.py --no-tui --jobs 4` |
-| Focused stdlib tests | `python3 tests/run_tests.py --no-tui string vec collection_drop_glue` |
-| Safety suite (compile-fail, run-trap, compile-pass, run-pass) | `python3 tests/run_safety_tests.py` |
-| Build the language server | `cargo build -p aglsp` |
-| Language server protocol suite | `python3 scripts/check_lsp.py --server target/debug/aglsp` (`-k <name>` for matching scenarios, `--list` to enumerate) |
-| Every suite (Rust tests, stdlib, safety, language server) | `nix run .#check` |
+| Check or run a file | `cargo run -p agc -- check file.ag` (`run` to run it, `--target <triple>` for another target) |
+| Standard library suite | `python3 tests/run_tests.py --no-tui --jobs 4` (add names to select tests) |
+| Safety suite | `python3 tests/run_safety_tests.py` |
+| Language server suite | `python3 scripts/check_lsp.py --server target/debug/aglsp` (`-k <name>` to select, `--list` to list) |
+| Everything, with the Rust tests | `nix run .#check` |
 
-- Test observable behavior, failure paths, output, and resource cleanup.
-  Source-presence checks and a successful compile alone do not prove behavior.
-- Keep at most 124 runnable test programs, focused on standard-library behavior.
-  Extend the relevant stdlib fixture instead of adding smoke suites. Rules that
-  reject a program or trap belong in the safety suite.
-- Run focused checks while developing. Before committing compiler or stdlib
-  behavior changes, build the Cargo workspace, then run the complete
-  stdlib and safety suites. Run the language server suite after changing the
-  server or the compiler's frontend.
-- Rebuild the compiler after Rust edits. Identify the actual compiler used in
-  results.
-- Exercise package/workspace commands through `agc build`, not only isolated files.
-- Old plans, cached executables, and test counts are not proof of current completion.
-- The integration harness opts selected fixtures into `--leak-check`.
-- Performance work needs a representative before/after benchmark. Keep workload,
-  build flags, concurrency, and execution model comparable. For comparative
-  performance reports use at least 10 runs and the median, with latency percentiles
-  when relevant. Include measured results in the commit or PR when applicable.
-- Report failed, skipped, and unrun checks explicitly. Documentation-only changes
-  need link, command, and consistency checks; they do not require a compiler rebuild.
-
-## Git and documentation
-
-- Work on a branch. Do not mix unrelated changes or publish directly to `main`.
-  Commit and publish when authorized by the active task; historical requests are
-  evidence of preferred workflow, not authorization to push or merge now.
-- Keep commits atomic. Finish and verify a change before beginning another.
-  Name the behavior changed, without "phase N", numbered plan steps, or model
-  coauthor trailers. Follow nearby commit conventions.
-- Use PRs for review when publishing. If Greptile or another reviewer is requested,
-  allow time for it to finish, verify each finding, fix valid findings, and check
-  the updated head. The maintainer chooses when to merge unless explicitly delegated.
-- Keep public behavior docs and examples synchronized with the implementation.
-  Remove obsolete instructions within the edited scope. Verify language examples.
-- Keep `todo.md` and `handoff.md` at the repo root, ignored and uncommitted. Use
-  stable issue IDs, status, concrete evidence, and next actions in local trackers.
-  Do not commit temporary plans, raw transcripts, or references to private plans
-  in commit/PR text. Avoid multiplying progress documents.
-- Hand off what changed, why, verification results, and remaining limits. Never
-  call a migration complete merely because a smaller gate passed.
+- While developing, run only the affected tests. Before committing a compiler or
+  std change, rebuild the workspace and run the standard library and safety
+  suites. After a change to the server or the compiler's frontend, run the
+  language server suite too.
+- Test behavior, failure paths and cleanup. A successful compile proves little.
+  Build cross-module changes with and without `--no-cache`.
+- Keep at most 124 test programs in `tests/`: extend an existing one. Programs
+  that must be rejected or trap belong in the safety suite.
+- A performance claim needs a before and after benchmark with the same workload
+  and flags, at least 10 runs, and the median.
+- A documentation change needs its links, commands and examples checked, not a
+  compiler rebuild.
