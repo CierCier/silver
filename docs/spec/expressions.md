@@ -98,7 +98,8 @@ i32 bad = cells[i];
 ```
 
 **`expr.slice`** `a[from:to]` views the elements from `from` up to but not including
-`to`. Either can be left out. Bounds outside the sequence move to its nearest
+`to`. Either can be left out. A negative bound counts from the end, so `a[:-1]`
+leaves out the last element. Bounds outside the sequence then move to its nearest
 end, and if `to` is before `from` the view is empty.
 
 ```silver prints="2 0"

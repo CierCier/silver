@@ -61,7 +61,8 @@ String second = move names[1];
 
 **`own.drop`** A type implements `Drop` with `void drop(*self)`. Destroying a value
 calls its `drop`, then destroys its fields in the order they are declared, or its
-elements by index. A `drop` method must not destroy the fields itself.
+elements by index. A `drop` method must not destroy the fields itself. An enum
+that implements `Drop` is the exception: its `drop` must destroy the payload.
 
 **`own.drop-order`** Leaving a block destroys its variables in reverse order of
 declaration, in one sequence with its `defer` statements. Places that are empty

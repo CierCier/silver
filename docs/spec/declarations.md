@@ -79,7 +79,7 @@ but not in a cycle.
 initializes by name and `{ 1, 2 }` by order. Either form must give every field
 exactly once.
 
-```silver error="missing field `y`"
+```silver error="missing field"
 struct Point { i32 x; i32 y; }
 i32 main() {
     Point p = { .x = 1 };
@@ -140,7 +140,7 @@ the bounds.
 it is used. It can call a method on a `T` only if a bound of `T` declares it.
 Operators and copies are `Q5` in [Open questions](open-questions.md).
 
-```silver error="cannot call method `id` on type parameter `T`"
+```silver error="cannot call method"
 i64 show<T>(&T value) { return value.id(); }
 i32 main() { return 0; }
 ```

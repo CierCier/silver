@@ -109,7 +109,7 @@ every value of the old one:
 | An integer | A floating-point type that holds all its values, such as `i32` to `f64` |
 | `f32` | `f64`, `f80` |
 | `f64` | `f80` |
-| `u8`, `u16` | `char` |
+| `u8`, `u16` | `char` (`Q6` covers a `u16` that is a surrogate) |
 | `char` | `u32`, `i64` and wider integers |
 
 Nothing converts on its own to or from `bool` or an enum.

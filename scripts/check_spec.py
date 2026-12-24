@@ -45,9 +45,11 @@ IS_WINDOWS = os.name == "nt"
 RULE = re.compile(r"^(?:- )?\*\*`([a-z]+(?:\.[a-z0-9-]+)+)`\*\*")
 MENTION = re.compile(r"`([a-z]+(?:\.[a-z0-9-]+)+)`")
 LINK = re.compile(r"\]\((?:<([^>#]*)(?:#[^>]*)?>|([^)#\s]*)(?:#[^)]*)?)\)")
-FENCE = re.compile(r"^```(\S*)\s*(.*?)\s*$")
+FENCE = re.compile(r"^ {0,3}(`{3,})([^\s`]*)\s*([^`]*?)\s*$")
 MAIN = re.compile(r"^\s*(?:i32|void)\s+main\s*\(", re.MULTILINE)
 MODE = re.compile(r'^(run|trap|accepted|ignore|prints|error|rejected|wrong)(?:="(.*)")?$')
+# What a dotted name starts with when it is a module, a file or an expression.
+NOT_RULES = ("std", "silver", "a")
 TAKES_TEXT = ("prints", "error", "rejected", "wrong")
 FIXED = "no longer deviates from the spec: take it off the list"
 ANSI = re.compile(r"\x1b\[[0-9;]*m")
@@ -71,7 +73,7 @@ def read_spec(problems):
             where = f"{path.relative_to(ROOT)}:{number}"
             mark = FENCE.match(line)
             if fence is not None:
-                if mark:
+                if mark and not mark[2] and len(mark[1]) >= len(fence[2][1]):
                     blocks.extend(finish(fence, problems))
                     fence = None
                 else:
@@ -80,6 +82,8 @@ def read_spec(problems):
             if mark:
                 fence = (where, rule, mark, [])
                 continue
+            if line.lstrip().startswith("```"):
+                problems.append(f"{where}: Markdown does not read this as the start of a code block")
             found = RULE.match(line)
             if found:
                 rule = found[1]
@@ -96,20 +100,19 @@ def read_spec(problems):
                         problems.append(f"{where}: no safety test matches {name}")
         if fence is not None:
             problems.append(f"{fence[0]}: code block is not closed")
-    chapters = {name.split(".")[0] for name in rules}
     for where, name in mentions:
-        if name.split(".")[0] in chapters and name not in rules:
+        if name.split(".")[0] not in NOT_RULES and name not in rules:
             problems.append(f"{where}: rule `{name}` does not exist")
     return rules, blocks
 
 
 def finish(fence, problems):
     where, rule, mark, lines = fence
-    if mark[1] != "silver":
+    if mark[2] != "silver":
         return []
-    mode = MODE.match(mark[2])
+    mode = MODE.match(mark[3])
     if not mode or (mode[1] in TAKES_TEXT) != (mode[2] is not None):
-        problems.append(f"{where}: unknown block mode {mark[2]!r}")
+        problems.append(f"{where}: unknown block mode {mark[3]!r}")
         return []
     return [Block(where, rule, mode[1], mode[2] or "", "\n".join(lines) + "\n")]
 

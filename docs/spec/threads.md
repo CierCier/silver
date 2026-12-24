@@ -43,7 +43,7 @@ i32 main() {
 **`thread.shared`** `shared T x = v;` declares a `Mutex<T>` that holds `v`. It works for
 locals, fields and reference parameters. The value can only be used inside `lock`.
 
-```silver error="read or change it inside `lock total { ... }`"
+```silver error="read or change it inside"
 import std.sync;
 shared i64 total = 0;
 total += 1;

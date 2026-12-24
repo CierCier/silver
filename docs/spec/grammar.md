@@ -44,10 +44,10 @@ where       = "where" type bounds { "," type bounds } .
 
 ```text
 type        = "&" [ LIFETIME ] [ "mut" ] type
-            | { "const" | "volatile" } base [ "(" [ type { "," type } ] ")" ] { "*" | "[" expr "]" } .
+            | { "const" | "volatile" | "shared" } base [ "(" [ type { "," type } ] ")" ] { "*" | "[" expr "]" } .
 base        = PRIMITIVE | "Self" | NAME [ "<" generic_args ">" ]
             | "[" type "]"                       (* slice *)
-            | "[" type "," { type "," } "]" .    (* tuple *)
+            | "[" type "," [ type { "," type } [ "," ] ] "]" .   (* tuple *)
 generic_args = ( type | expr | "_" ) { "," ( type | expr | "_" ) } .
 ```
 
