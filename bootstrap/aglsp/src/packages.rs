@@ -3,8 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use agc::package::{
-    ManifestSourceSpec, PackageResolver, ResolvedTargetSource, TargetKind, TargetSourceSpec,
-    parse_manifest,
+    ManifestSource, PackageGraph, TargetKind, TargetSource, parse_manifest,
 };
 use rustc_hash::FxHashSet;
 
@@ -32,7 +31,7 @@ impl Packages {
     /// Resolves `manifest` as `agc build` does. A graph the compiler refuses
     /// still gives its local packages, so that editing keeps working.
     pub fn load(manifest: &Path) -> Self {
-        let Ok(graph) = PackageResolver::resolve_root(manifest) else {
+        let Ok(graph) = PackageGraph::resolve(manifest, None) else {
             return Self::load_local(manifest);
         };
         // Members are packages a target names. Dependencies are not reported.
@@ -43,9 +42,9 @@ impl Packages {
             next += 1;
             for target in &package.targets {
                 match &target.source {
-                    ResolvedTargetSource::Entry(entry) => entries.push(entry.clone()),
-                    ResolvedTargetSource::Manifest(id) if !members.contains(id) => members.push(*id),
-                    ResolvedTargetSource::Manifest(_) => {}
+                    TargetSource::Entry(entry) => entries.push(entry.clone()),
+                    TargetSource::Manifest(id) if !members.contains(id) => members.push(*id),
+                    TargetSource::Manifest(_) => {}
                 }
             }
         }
@@ -93,8 +92,8 @@ impl Packages {
             .iter()
             .filter(|target| target.kind == TargetKind::Lib)
             .find_map(|target| match &target.source {
-                TargetSourceSpec::Entry(entry) => Some(root.join(entry)),
-                TargetSourceSpec::Manifest(_) => None,
+                TargetSource::Entry(entry) => Some(root.join(entry)),
+                TargetSource::Manifest(_) => None,
             });
         if !visited.insert(parsed.manifest_path.clone()) {
             return library;
@@ -102,15 +101,15 @@ impl Packages {
         self.roots.push(root.clone());
         for target in &parsed.targets {
             match &target.source {
-                TargetSourceSpec::Entry(entry) if is_member => self.entries.push(root.join(entry)),
-                TargetSourceSpec::Manifest(ManifestSourceSpec::Local(path)) => {
+                TargetSource::Entry(entry) if is_member => self.entries.push(root.join(entry)),
+                TargetSource::Manifest(ManifestSource::Local(path)) => {
                     self.visit(&local(path), is_member, visited);
                 }
                 _ => {}
             }
         }
         for (name, dependency) in &parsed.dependencies {
-            if let ManifestSourceSpec::Local(path) = &dependency.source
+            if let ManifestSource::Local(path) = dependency
                 && let Some(source) = self.visit(&local(path), false, visited)
             {
                 self.imports.push(DependencyImport {

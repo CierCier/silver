@@ -15,7 +15,6 @@ use crate::const_fold::{ConstEnv, ConstIntShape, ConstOperand, fold_const_int};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
-use crate::symbol_table::{CompilerPhase, SymbolKind};
 use crate::types::Type;
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
@@ -916,12 +915,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .insert(item.name.name.clone(), *value);
             }
         }
-        self.symbol_table.intern_symbol(
-            format!("codegen::global::{}", item.name.name),
-            SymbolKind::GlobalVariable,
-            Some(item.name.span),
-            CompilerPhase::Codegen,
-        );
+        self.symbol_table.intern(format!("codegen::global::{}", item.name.name));
         Ok(())
     }
 

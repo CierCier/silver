@@ -1,14 +1,17 @@
 //! Parallel Module Dependency Graph & Build Scheduler.
 //!
-//! Constructs a directed acyclic graph (DAG) of module dependencies, resolves
-//! cache hits vs misses, and executes independent module compilations concurrently
-//! using a Rayon thread pool with thread-isolated LLVM contexts.
+//! Discovers the modules the inputs import, orders them into layers, and
+//! compiles the cache misses of each layer on a Rayon pool with one LLVM
+//! context per module.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use inkwell::targets::FileType;
+use owo_colors::OwoColorize;
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -17,94 +20,61 @@ use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator, San
 use crate::diagnostics::messages as msg;
 use crate::frontend::{self, FrontendOptions};
 use crate::module_artifact::ModuleCodeArtifacts;
-use crate::semantic::linter::WarningConfig;
 use crate::module_loader::{ModuleLoader, ResolvedSourceImportKind};
+use crate::parser::ast;
+use crate::semantic::linter::WarningConfig;
 
+/// The names of the leading counters of [`CodegenElements`]; type aliases,
+/// the last one, only count towards the total.
+const ELEMENT_LABELS: [&str; 6] = ["fns", "methods", "structs", "enums", "globals", "traits"];
+
+/// Declarations per kind, shown in progress lines.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct CodegenElements {
-    pub functions: usize,
-    pub methods: usize,
-    pub structs: usize,
-    pub enums: usize,
-    pub globals: usize,
-    pub traits: usize,
-    pub type_aliases: usize,
-}
+pub struct CodegenElements([usize; 7]);
 
 impl CodegenElements {
-    pub fn from_program(program: &crate::parser::ast::Program) -> Self {
-        let mut elements = Self::default();
+    pub fn from_program(program: &ast::Program) -> Self {
+        let mut counts = [0; 7];
         for item in &program.items {
-            match &item.kind {
-                crate::parser::ast::ItemKind::Function(_) => elements.functions += 1,
-                crate::parser::ast::ItemKind::Struct(_) => elements.structs += 1,
-                crate::parser::ast::ItemKind::Enum(_) => elements.enums += 1,
-                crate::parser::ast::ItemKind::GlobalVariable(_) => elements.globals += 1,
-                crate::parser::ast::ItemKind::Trait(_) => elements.traits += 1,
-                crate::parser::ast::ItemKind::TypeAlias(_) => elements.type_aliases += 1,
-                crate::parser::ast::ItemKind::Impl(impl_item) => {
-                    elements.methods += impl_item.items.len();
-                }
-                _ => {}
-            }
+            let (kind, count) = match &item.kind {
+                ast::ItemKind::Function(_) => (0, 1),
+                ast::ItemKind::Impl(impl_item) => (1, impl_item.items.len()),
+                ast::ItemKind::Struct(_) => (2, 1),
+                ast::ItemKind::Enum(_) => (3, 1),
+                ast::ItemKind::GlobalVariable(_) => (4, 1),
+                ast::ItemKind::Trait(_) => (5, 1),
+                ast::ItemKind::TypeAlias(_) => (6, 1),
+                _ => continue,
+            };
+            counts[kind] += count;
         }
-        elements
+        Self(counts)
     }
 
-    pub fn total(&self) -> usize {
-        self.functions
-            + self.methods
-            + self.structs
-            + self.enums
-            + self.globals
-            + self.traits
-            + self.type_aliases
+    fn add(mut self, other: Self) -> Self {
+        self.0.iter_mut().zip(other.0).for_each(|(total, count)| *total += count);
+        self
     }
 
-    pub fn add(&mut self, other: &Self) {
-        self.functions += other.functions;
-        self.methods += other.methods;
-        self.structs += other.structs;
-        self.enums += other.enums;
-        self.globals += other.globals;
-        self.traits += other.traits;
-        self.type_aliases += other.type_aliases;
+    fn brief_summary(&self) -> String {
+        match self.0.iter().sum() {
+            1 => "1 item".to_string(),
+            total => format!("{total} items"),
+        }
     }
 
-    pub fn summary(&self) -> String {
-        let total = self.total();
-        let mut parts = Vec::new();
-        if self.functions > 0 {
-            parts.push(format!("{} fns", self.functions));
-        }
-        if self.methods > 0 {
-            parts.push(format!("{} methods", self.methods));
-        }
-        if self.structs > 0 {
-            parts.push(format!("{} structs", self.structs));
-        }
-        if self.enums > 0 {
-            parts.push(format!("{} enums", self.enums));
-        }
-        if self.globals > 0 {
-            parts.push(format!("{} globals", self.globals));
-        }
-        if self.traits > 0 {
-            parts.push(format!("{} traits", self.traits));
-        }
+    fn summary(&self) -> String {
+        let total: usize = self.0.iter().sum();
+        let parts: Vec<String> = ELEMENT_LABELS
+            .iter()
+            .zip(self.0)
+            .filter(|(_, count)| *count > 0)
+            .map(|(label, count)| format!("{count} {label}"))
+            .collect();
         if parts.is_empty() {
             format!("{total} items")
         } else {
             format!("{total} items ({})", parts.join(", "))
-        }
-    }
-
-    pub fn brief_summary(&self) -> String {
-        let total = self.total();
-        if total == 1 {
-            "1 item".to_string()
-        } else {
-            format!("{total} items")
         }
     }
 }
@@ -150,76 +120,94 @@ pub struct DependencyGraph {
     /// Source paths for all discovered modules, including source-inlined and binary imports.
     pub source_paths: HashMap<String, PathBuf>,
     /// Direct import edges for every discovered module, including inlined and binary ones.
-    source_dependencies: HashMap<String, Vec<String>>,
+    source_dependencies: HashMap<String, BTreeSet<String>>,
+}
+
+/// `start` and everything reachable from it.
+fn reachable<'a, I>(start: &'a str, edges: impl Fn(&'a str) -> I) -> BTreeSet<&'a str>
+where
+    I: IntoIterator<Item = &'a String>,
+{
+    let mut seen = BTreeSet::from([start]);
+    let mut pending = vec![start];
+    while let Some(current) = pending.pop() {
+        for next in edges(current) {
+            if seen.insert(next) {
+                pending.push(next);
+            }
+        }
+    }
+    seen
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Tarjan's algorithm: finds the import cycles, dependencies first, and gives
+/// each cycle the layer after its dependencies' layers.
+struct Layering<'a> {
+    graph: &'a DependencyGraph,
+    /// When each module was first visited.
+    visited: HashMap<&'a str, usize>,
+    /// Visited modules whose cycle is not complete yet.
+    open: Vec<&'a ModuleNode>,
+    layer_of: HashMap<&'a str, usize>,
+}
+
+impl<'a> Layering<'a> {
+    /// Returns the earliest visit of an open module that `node` reaches.
+    fn visit(&mut self, node: &'a ModuleNode) -> usize {
+        let graph = self.graph;
+        let (index, start) = (self.visited.len(), self.open.len());
+        self.visited.insert(&node.module_path, index);
+        self.open.push(node);
+        let mut earliest = index;
+        for dep in graph.compiled_dependencies(node) {
+            let name = dep.module_path.as_str();
+            if !self.layer_of.contains_key(name) {
+                let reached = self.visited.get(name).copied().unwrap_or_else(|| self.visit(dep));
+                earliest = earliest.min(reached);
+            }
+        }
+        if earliest == index {
+            let cycle = self.open.split_off(start);
+            let dependencies = cycle.iter().flat_map(|node| graph.compiled_dependencies(node));
+            let layers = dependencies.filter_map(|dep| self.layer_of.get(dep.module_path.as_str()));
+            let layer = layers.max().map_or(0, |layer| layer + 1);
+            self.layer_of.extend(cycle.iter().map(|node| (node.module_path.as_str(), layer)));
+        }
+        earliest
+    }
 }
 
 impl DependencyGraph {
-    pub fn new() -> Self {
-        Self {
-            nodes: HashMap::default(),
-            source_paths: HashMap::default(),
-            source_dependencies: HashMap::default(),
-        }
-    }
-
     pub fn total_codegen_elements(&self) -> CodegenElements {
-        let mut total = CodegenElements::default();
-        for node in self.nodes.values() {
-            total.add(&node.codegen_elements);
-        }
-        total
+        self.nodes.values().fold(CodegenElements::default(), |total, node| total.add(node.codegen_elements))
     }
 
     pub fn display_graph(&self) {
-        use owo_colors::OwoColorize;
-
-        let total_elem = self.total_codegen_elements();
         eprintln!(
             "{} ({} modules, {})",
             "Module Build Graph".bold().cyan(),
             self.nodes.len().to_string().bold(),
-            total_elem.summary().dimmed(),
+            self.total_codegen_elements().summary().dimmed(),
         );
-
-        let layers = match self.topological_layers() {
-            Ok(l) => l,
-            Err(_) => {
-                for (name, node) in &self.nodes {
-                    eprintln!(
-                        "  • {} ({})",
-                        name.bold(),
-                        node.codegen_elements.summary().dimmed()
-                    );
-                }
-                return;
-            }
-        };
-
-        for (layer_idx, layer) in layers.iter().enumerate() {
-            let layer_title = format!("Layer {layer_idx}");
-            eprintln!("  {}", layer_title.bold().yellow());
-            for (idx, mod_name) in layer.iter().enumerate() {
-                let is_last = idx + 1 == layer.len();
-                let prefix = if is_last {
-                    "    └── "
+        for (layer_idx, layer) in self.topological_layers().iter().enumerate() {
+            eprintln!("  {}", format!("Layer {layer_idx}").bold().yellow());
+            for (idx, node) in layer.iter().enumerate() {
+                let prefix = if idx + 1 == layer.len() { "    └── " } else { "    ├── " };
+                let deps = if node.dependencies.is_empty() {
+                    String::new()
                 } else {
-                    "    ├── "
+                    format!(" [deps: {}]", node.dependencies.join(", "))
                 };
-                let node = self.nodes.get(mod_name);
-                let elem_str = node
-                    .map(|n| format!(" ({})", n.codegen_elements.summary()))
-                    .unwrap_or_default();
-                let deps_str = node
-                    .filter(|n| !n.dependencies.is_empty())
-                    .map(|n| format!(" [deps: {}]", n.dependencies.join(", ")))
-                    .unwrap_or_default();
-
                 eprintln!(
                     "{}{}{}{}",
                     prefix.dimmed(),
-                    mod_name.bold().green(),
-                    elem_str.dimmed(),
-                    deps_str.dimmed()
+                    node.module_path.bold().green(),
+                    format!(" ({})", node.codegen_elements.summary()).dimmed(),
+                    deps.dimmed()
                 );
             }
         }
@@ -228,13 +216,11 @@ impl DependencyGraph {
 
     /// Recursively discovers all transitive module dependencies starting from the root inputs.
     pub fn build(loader: &ModuleLoader, root_inputs: &[PathBuf]) -> Result<Self, String> {
-        let mut graph = Self::new();
+        let mut graph = Self::default();
         let mut visited = HashSet::default();
-
         for input in root_inputs {
             graph.discover_module(loader, input, None, &mut visited, true)?;
         }
-
         Ok(graph)
     }
 
@@ -246,266 +232,86 @@ impl DependencyGraph {
         visited: &mut HashSet<PathBuf>,
         allow_entry_import: bool,
     ) -> Result<Option<String>, String> {
-        let canonical =
-            std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        if !visited.insert(canonical.clone()) {
+        if !visited.insert(canonical(source_path)) {
             if let Some(module_path) = &module_path {
-                self.source_paths
-                    .entry(module_path.clone())
-                    .or_insert_with(|| source_path.to_path_buf());
+                self.source_paths.entry(module_path.clone()).or_insert_with(|| source_path.to_path_buf());
             }
             return Ok(module_path);
         }
-
-        let src = match crate::build_record::read_to_string(source_path) {
-            Ok(s) => s,
-            Err(_) => return Ok(None),
+        let Ok(src) = crate::build_record::read_to_string(source_path) else {
+            return Ok(None);
         };
-
         let file_id = crate::lexer::register_source(&source_path.display().to_string(), &src);
-        let ast = match crate::parser::parse_source(&src, file_id) {
-            Ok(ast) => ast,
-            Err(errors) => {
-                errors.iter().for_each(|error| eprintln!("{}", error.render()));
-                return Err(format!("syntax error in {}", source_path.display()));
-            }
-        };
-        let codegen_elements = CodegenElements::from_program(&ast);
+        let ast = crate::parser::parse_source(&src, file_id).map_err(|errors| {
+            errors.iter().for_each(|error| eprintln!("{}", error.render()));
+            format!("syntax error in {}", source_path.display())
+        })?;
 
-        let current_module_path = module_path.unwrap_or_else(|| {
-            source_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("main")
-                .to_string()
+        let module_path = module_path.unwrap_or_else(|| {
+            source_path.file_stem().and_then(|s| s.to_str()).unwrap_or("main").to_string()
         });
-        self.source_paths
-            .insert(current_module_path.clone(), source_path.to_path_buf());
+        self.source_paths.insert(module_path.clone(), source_path.to_path_buf());
 
         let mut direct_deps = Vec::new();
         for item in &ast.items {
-            let crate::parser::ast::ItemKind::Import(import_item) = &item.kind else {
+            let ast::ItemKind::Import(import_item) = &item.kind else {
                 continue;
             };
-            let (dep_path_str, dep_import_path) = crate::parser::import_hook::effective_import_path(
-                &import_item.path,
-                allow_entry_import,
-            );
-            if let Some(resolved) =
-                loader.find_source_import(&dep_import_path, source_path.parent())
-            {
-                match resolved.kind {
-                    ResolvedSourceImportKind::File => {
-                        if let Ok(Some(dep_mod)) = self.discover_module(
-                            loader,
-                            &resolved.source_path,
-                            Some(dep_path_str.clone()),
-                            visited,
-                            false,
-                        ) {
-                            direct_deps.push(dep_mod);
-                        }
+            let (dep_path, dep_import_path) =
+                crate::parser::import_hook::effective_import_path(&import_item.path, allow_entry_import);
+            let Some(resolved) = loader.find_source_import(&dep_import_path, source_path.parent()) else {
+                continue;
+            };
+            match resolved.kind {
+                ResolvedSourceImportKind::File => {
+                    if let Ok(Some(dep)) =
+                        self.discover_module(loader, &resolved.source_path, Some(dep_path), visited, false)
+                    {
+                        direct_deps.push(dep);
                     }
-                    ResolvedSourceImportKind::Module => {
-                        self.source_paths
-                            .entry(dep_path_str.clone())
-                            .or_insert(resolved.source_path);
-                        direct_deps.push(dep_path_str);
-                    }
+                }
+                ResolvedSourceImportKind::Module => {
+                    self.source_paths.entry(dep_path.clone()).or_insert(resolved.source_path);
+                    direct_deps.push(dep_path);
                 }
             }
         }
+        self.source_dependencies.entry(module_path.clone()).or_default().extend(direct_deps.iter().cloned());
 
-        let recorded_deps = self
-            .source_dependencies
-            .entry(current_module_path.clone())
-            .or_default();
-        recorded_deps.extend(direct_deps.iter().cloned());
-        recorded_deps.sort();
-        recorded_deps.dedup();
-
-        if is_inlined_source_module(source_path) {
-            return Ok(Some(current_module_path));
-        }
-
-        self.nodes.insert(
-            current_module_path.clone(),
-            ModuleNode {
-                module_path: current_module_path.clone(),
+        if !is_inlined_source_module(source_path) {
+            let node = ModuleNode {
+                module_path: module_path.clone(),
                 source_path: source_path.to_path_buf(),
                 dependencies: direct_deps,
-                codegen_elements,
-            },
-        );
-
-        Ok(Some(current_module_path))
-    }
-
-    /// Finds all strongly connected components (SCCs) using Tarjan's algorithm.
-    /// Components and their members are normalized so scheduling is independent
-    /// of hash-map iteration and dependency discovery order.
-    pub fn strongly_connected_components(&self) -> Vec<Vec<String>> {
-        let mut index = 0usize;
-        let mut stack = Vec::new();
-        let mut indices: HashMap<String, usize> = HashMap::default();
-        let mut lowlink: HashMap<String, usize> = HashMap::default();
-        let mut on_stack: HashSet<String> = HashSet::default();
-        let mut sccs = Vec::new();
-
-        for node_name in self.nodes.keys() {
-            if !indices.contains_key(node_name) {
-                self.strongconnect(
-                    node_name,
-                    &mut index,
-                    &mut stack,
-                    &mut indices,
-                    &mut lowlink,
-                    &mut on_stack,
-                    &mut sccs,
-                );
-            }
-        }
-
-        for scc in &mut sccs {
-            scc.sort();
-        }
-        sccs.sort_by(|left, right| left[0].cmp(&right[0]));
-        sccs
-    }
-
-    fn strongconnect(
-        &self,
-        node_name: &str,
-        index: &mut usize,
-        stack: &mut Vec<String>,
-        indices: &mut HashMap<String, usize>,
-        lowlink: &mut HashMap<String, usize>,
-        on_stack: &mut HashSet<String>,
-        sccs: &mut Vec<Vec<String>>,
-    ) {
-        indices.insert(node_name.to_string(), *index);
-        lowlink.insert(node_name.to_string(), *index);
-        *index += 1;
-        stack.push(node_name.to_string());
-        on_stack.insert(node_name.to_string());
-
-        if let Some(node) = self.nodes.get(node_name) {
-            for dep in &node.dependencies {
-                if self.nodes.contains_key(dep) {
-                    if !indices.contains_key(dep) {
-                        self.strongconnect(dep, index, stack, indices, lowlink, on_stack, sccs);
-                        let dep_low = lowlink[dep];
-                        let cur_low = lowlink.get_mut(node_name).unwrap();
-                        *cur_low = (*cur_low).min(dep_low);
-                    } else if on_stack.contains(dep) {
-                        let dep_idx = indices[dep];
-                        let cur_low = lowlink.get_mut(node_name).unwrap();
-                        *cur_low = (*cur_low).min(dep_idx);
-                    }
-                }
-            }
-        }
-
-        if lowlink[node_name] == indices[node_name] {
-            let mut scc = Vec::new();
-            while let Some(w) = stack.pop() {
-                on_stack.remove(&w);
-                scc.push(w.clone());
-                if w == node_name {
-                    break;
-                }
-            }
-            sccs.push(scc);
-        }
-    }
-
-    /// Computes topological concurrency layers for parallel execution using the condensation DAG.
-    /// Each layer contains modules whose dependencies have been satisfied in prior layers.
-    pub fn topological_layers(&self) -> Result<Vec<Vec<String>>, String> {
-        let sccs = self.strongly_connected_components();
-        let mut node_to_scc: HashMap<String, usize> = HashMap::default();
-        for (scc_idx, scc) in sccs.iter().enumerate() {
-            for node in scc {
-                node_to_scc.insert(node.clone(), scc_idx);
-            }
-        }
-
-        let mut scc_in_degree: HashMap<usize, usize> = HashMap::default();
-        let mut scc_dependents: HashMap<usize, HashSet<usize>> = HashMap::default();
-
-        for (scc_idx, scc) in sccs.iter().enumerate() {
-            scc_in_degree.entry(scc_idx).or_insert(0);
-            for node in scc {
-                if let Some(node_item) = self.nodes.get(node) {
-                    for dep in &node_item.dependencies {
-                        if let Some(&dep_scc) = node_to_scc.get(dep) {
-                            if dep_scc != scc_idx
-                                && scc_dependents.entry(dep_scc).or_default().insert(scc_idx)
-                            {
-                                *scc_in_degree.entry(scc_idx).or_insert(0) += 1;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        let mut layers = Vec::new();
-        let mut current_sccs: Vec<usize> = scc_in_degree
-            .iter()
-            .filter(|&(_, deg)| *deg == 0)
-            .map(|(&idx, _)| idx)
-            .collect();
-
-        while !current_sccs.is_empty() {
-            let mut layer_modules = Vec::new();
-            let mut next_sccs = Vec::new();
-
-            for &scc_idx in &current_sccs {
-                layer_modules.extend(sccs[scc_idx].clone());
-                if let Some(deps) = scc_dependents.get(&scc_idx) {
-                    for &dep_scc in deps {
-                        if let Some(deg) = scc_in_degree.get_mut(&dep_scc) {
-                            *deg -= 1;
-                            if *deg == 0 {
-                                next_sccs.push(dep_scc);
-                            }
-                        }
-                    }
-                }
-            }
-            layer_modules.sort_by(|left, right| {
-                let left_path = self.nodes.get(left).map(|node| node.source_path.as_path());
-                let right_path = self.nodes.get(right).map(|node| node.source_path.as_path());
-                left_path.cmp(&right_path).then_with(|| left.cmp(right))
-            });
-            layers.push(layer_modules);
-            current_sccs = next_sccs;
-        }
-
-        Ok(layers)
-    }
-
-    fn source_dependency_closure(&self, module_path: &str) -> Vec<String> {
-        let mut pending = vec![module_path.to_string()];
-        let mut visited = HashSet::default();
-        let mut dependencies = Vec::new();
-
-        while let Some(current) = pending.pop() {
-            let Some(direct) = self.source_dependencies.get(&current) else {
-                continue;
+                codegen_elements: CodegenElements::from_program(&ast),
             };
-            for dependency in direct {
-                if dependency == module_path || !visited.insert(dependency.clone()) {
-                    continue;
-                }
-                dependencies.push(dependency.clone());
-                pending.push(dependency.clone());
+            self.nodes.insert(module_path.clone(), node);
+        }
+        Ok(Some(module_path))
+    }
+
+    /// The compiled modules that `node` imports.
+    fn compiled_dependencies<'a>(&'a self, node: &'a ModuleNode) -> impl Iterator<Item = &'a ModuleNode> {
+        node.dependencies.iter().filter_map(|dep| self.nodes.get(dep))
+    }
+
+    /// Groups the modules so that each one's dependencies are in earlier
+    /// layers; the members of an import cycle share a layer.
+    fn topological_layers(&self) -> Vec<Vec<&ModuleNode>> {
+        let mut layering = Layering { graph: self, visited: HashMap::default(), open: Vec::new(), layer_of: HashMap::default() };
+        for node in self.nodes.values() {
+            if !layering.visited.contains_key(node.module_path.as_str()) {
+                layering.visit(node);
             }
         }
-
-        dependencies.sort();
-        dependencies
+        let mut layers = vec![Vec::new(); layering.layer_of.values().map(|layer| layer + 1).max().unwrap_or(0)];
+        for node in self.nodes.values() {
+            layers[layering.layer_of[node.module_path.as_str()]].push(node);
+        }
+        for layer in &mut layers {
+            layer.sort_by_key(|node| (&node.source_path, &node.module_path));
+        }
+        layers
     }
 
     fn cache_dependency_hashes(
@@ -514,26 +320,18 @@ impl DependencyGraph {
         node: &ModuleNode,
         module_keys: &HashMap<String, CacheKey>,
     ) -> Result<Vec<(String, String)>, String> {
-        let mut dependency_names = node.dependencies.clone();
-        dependency_names.extend(self.source_dependency_closure(&node.module_path));
-        dependency_names.sort();
-        dependency_names.dedup();
-
-        dependency_names
+        let mut names = reachable(&node.module_path, |name| self.source_dependencies.get(name).into_iter().flatten());
+        names.remove(node.module_path.as_str());
+        names.extend(node.dependencies.iter().map(String::as_str));
+        names
             .into_iter()
             .map(|dependency| {
-                let key = module_keys
-                    .get(&dependency)
-                    .cloned()
-                    .or_else(|| {
-                        self.source_paths
-                            .get(&dependency)
-                            .and_then(|path| loader.compute_cache_key(path, &dependency))
-                    })
-                    .ok_or_else(|| {
-                        msg::cache_dependency_key_failed(&dependency, &node.module_path)
-                    })?;
-                Ok((dependency, key.hash_hex))
+                let key = module_keys.get(dependency).cloned().or_else(|| {
+                    let path = self.source_paths.get(dependency)?;
+                    loader.compute_cache_key(path, dependency)
+                });
+                let key = key.ok_or_else(|| msg::cache_dependency_key_failed(dependency, &node.module_path))?;
+                Ok((dependency.to_string(), key.hash_hex))
             })
             .collect()
     }
@@ -545,12 +343,8 @@ impl DependencyGraph {
 
 #[derive(Clone, Copy)]
 enum ModuleStatus {
-    Waiting,
     Building,
-    Done {
-        cached: bool,
-        duration: std::time::Duration,
-    },
+    Done { cached: bool, duration: Duration },
     Failed,
 }
 
@@ -559,20 +353,19 @@ enum ModuleStatus {
 /// Non-terminal and verbose output keep one line per module instead.
 pub struct BuildProgress {
     total_steps: usize,
-    completed: std::sync::atomic::AtomicUsize,
+    completed: AtomicUsize,
     is_terminal: bool,
     enabled: bool,
     verbose: bool,
-    start_time: std::time::Instant,
+    start_time: Instant,
     state: Mutex<TreeState>,
 }
 
 struct TreeState {
     roots: Vec<String>,
-    /// The driver reports a root by its file stem. This maps that name to the
-    /// graph key; the two differ when the stem is not valid UTF-8.
-    root_alias: HashMap<String, String>,
+    /// The drawn modules and the drawn modules each depends on.
     deps: HashMap<String, Vec<String>>,
+    /// Modules without a status are waiting.
     status: HashMap<String, ModuleStatus>,
     linking: Option<String>,
     summary: Option<String>,
@@ -580,11 +373,14 @@ struct TreeState {
 }
 
 impl TreeState {
-    fn key(&self, name: &str) -> String {
-        match self.root_alias.get(name) {
-            Some(module) if !self.deps.contains_key(name) => module.clone(),
-            _ => name.to_string(),
-        }
+    fn closure<'a>(&'a self, name: &'a str) -> BTreeSet<&'a str> {
+        reachable(name, |name| self.deps.get(name).into_iter().flatten())
+    }
+
+    /// True when the module and everything it depends on are done.
+    fn finished(&self, name: &str) -> bool {
+        let done = |name: &&str| matches!(self.status.get(*name), Some(ModuleStatus::Done { .. }));
+        self.closure(name).iter().all(done)
     }
 }
 
@@ -607,7 +403,6 @@ impl BuildProgress {
         with_dependencies: bool,
     ) -> Self {
         use std::io::IsTerminal;
-        let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
         let inputs: Vec<PathBuf> = root_inputs.iter().map(|p| canonical(p)).collect();
         let mut roots: Vec<String> = graph
             .nodes
@@ -616,44 +411,25 @@ impl BuildProgress {
             .map(|node| node.module_path.clone())
             .collect();
         roots.sort();
-        let mut root_alias = HashMap::default();
-        for input in root_inputs {
-            let stem = input
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("input");
-            let wanted = canonical(input);
-            if let Some(node) = graph
-                .nodes
-                .values()
-                .find(|node| canonical(&node.source_path) == wanted)
-            {
-                root_alias.insert(stem.to_string(), node.module_path.clone());
-            }
-        }
+        let drawn = |name: &String| graph.nodes.contains_key(name) && (with_dependencies || roots.contains(name));
         let deps = graph
             .nodes
             .values()
-            .filter(|node| with_dependencies || roots.contains(&node.module_path))
+            .filter(|node| drawn(&node.module_path))
             .map(|node| {
-                let dependencies = if with_dependencies {
-                    node.dependencies.clone()
-                } else {
-                    Vec::new()
-                };
-                (node.module_path.clone(), dependencies)
+                let dependencies = node.dependencies.iter().filter(|dep| with_dependencies && drawn(dep));
+                (node.module_path.clone(), dependencies.cloned().collect())
             })
             .collect();
         Self {
             total_steps,
-            completed: std::sync::atomic::AtomicUsize::new(0),
+            completed: AtomicUsize::new(0),
             is_terminal: std::io::stderr().is_terminal(),
             enabled,
             verbose,
-            start_time: std::time::Instant::now(),
+            start_time: Instant::now(),
             state: Mutex::new(TreeState {
                 roots,
-                root_alias,
                 deps,
                 status: HashMap::default(),
                 linking: None,
@@ -667,14 +443,11 @@ impl BuildProgress {
     /// and the cursor's row. A shorter terminal falls back to line output.
     fn tree_mode(&self) -> bool {
         const MIN_ROWS: usize = 6;
-        self.is_terminal
-            && !self.verbose
-            && terminal_size().is_none_or(|(rows, _)| rows >= MIN_ROWS)
+        self.is_terminal && !self.verbose && terminal_size().is_none_or(|(rows, _)| rows >= MIN_ROWS)
     }
 
-    /// True when progress is on and drawn as a tree.
-    fn drawing(&self) -> bool {
-        self.enabled && self.tree_mode()
+    fn reporting(&self) -> bool {
+        self.enabled || self.verbose
     }
 
     /// Records a module's status in every mode, and redraws when drawing the tree.
@@ -683,8 +456,7 @@ impl BuildProgress {
     /// shows the right states.
     fn record(&self, module_name: &str, status: ModuleStatus) {
         let mut state = self.state.lock().unwrap();
-        let key = state.key(module_name);
-        state.status.insert(key, status);
+        state.status.insert(module_name.to_string(), status);
         if self.tree_mode() {
             self.redraw(&mut state);
         } else {
@@ -693,12 +465,11 @@ impl BuildProgress {
     }
 
     pub fn on_start(&self, module_name: &str, elements: &CodegenElements) {
-        if !self.enabled && !self.verbose {
+        if !self.reporting() {
             return;
         }
         self.record(module_name, ModuleStatus::Building);
         if self.verbose {
-            use owo_colors::OwoColorize;
             let current = (self.completed.load(Ordering::Relaxed) + 1).min(self.total_steps);
             eprintln!(
                 "{} {} {} ({})",
@@ -710,38 +481,21 @@ impl BuildProgress {
         }
     }
 
-    pub fn on_finish(
-        &self,
-        module_name: &str,
-        elements: &CodegenElements,
-        is_cached: bool,
-        duration: std::time::Duration,
-    ) {
+    pub fn on_finish(&self, module_name: &str, elements: &CodegenElements, cached: bool, duration: Duration) {
         let current = self.completed.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.enabled && !self.verbose {
+        if !self.reporting() {
             return;
         }
-        self.record(
-            module_name,
-            ModuleStatus::Done {
-                cached: is_cached,
-                duration,
-            },
-        );
+        self.record(module_name, ModuleStatus::Done { cached, duration });
         if self.tree_mode() {
             return;
         }
-        use owo_colors::OwoColorize;
-        let label = if is_cached {
+        let label = if cached {
             "[cached]".bold().green().to_string()
         } else {
             format!("{} in {:.1?}", "compiled".bold().green(), duration)
         };
-        let summary = if self.verbose {
-            elements.summary()
-        } else {
-            elements.brief_summary()
-        };
+        let summary = if self.verbose { elements.summary() } else { elements.brief_summary() };
         eprintln!(
             "{} {} {} ({})",
             self.step_prefix(current).dimmed(),
@@ -763,7 +517,7 @@ impl BuildProgress {
     /// below it, all under the lock every redraw takes. Workers compiling in
     /// parallel can therefore not move the cursor into the middle of the text.
     pub fn print_diagnostic(&self, text: &str) {
-        if !self.drawing() {
+        if !(self.enabled && self.tree_mode()) {
             eprintln!("{text}");
             return;
         }
@@ -778,42 +532,32 @@ impl BuildProgress {
 
     pub fn on_link(&self, target_path: &Path) {
         let current = self.completed.fetch_add(1, Ordering::Relaxed) + 1;
-        if !self.enabled && !self.verbose {
+        if !self.reporting() {
             return;
         }
+        let target = target_path.display().to_string();
         if self.tree_mode() {
             let mut state = self.state.lock().unwrap();
-            state.linking = Some(target_path.display().to_string());
+            state.linking = Some(target);
             self.redraw(&mut state);
             return;
         }
-        use owo_colors::OwoColorize;
         eprintln!(
             "{} {} {}",
             self.step_prefix(current).dimmed(),
             "linking".bold().magenta(),
-            target_path.display().to_string().bold()
+            target.bold()
         );
     }
 
-    pub fn on_complete(
-        &self,
-        total_modules: usize,
-        total_elements: &CodegenElements,
-        cached_count: usize,
-        compiled_count: usize,
-    ) {
-        if !self.enabled && !self.verbose {
+    pub fn on_complete(&self, modules: usize, elements: &CodegenElements, cached: usize, compiled: usize) {
+        if !self.reporting() {
             return;
         }
+        let summary = if self.verbose { elements.summary() } else { elements.brief_summary() };
         let elapsed = self.start_time.elapsed();
-        let summary = if self.verbose {
-            total_elements.summary()
-        } else {
-            total_elements.brief_summary()
-        };
         let text = format!(
-            "Finished in {elapsed:.2?} ({total_modules} modules, {summary}, {cached_count} cached, {compiled_count} compiled)"
+            "Finished in {elapsed:.2?} ({modules} modules, {summary}, {cached} cached, {compiled} compiled)"
         );
         if self.tree_mode() {
             let mut state = self.state.lock().unwrap();
@@ -822,26 +566,13 @@ impl BuildProgress {
             self.redraw(&mut state);
             return;
         }
-        use owo_colors::OwoColorize;
         eprintln!("{}", text.bold().green());
-    }
-
-    /// The spinner frame for the current time. The tree redraws on build events,
-    /// so the frame advances as modules start and finish.
-    fn spinner_frame(&self) -> &'static str {
-        let tick = (self.start_time.elapsed().as_millis() / 80) as usize;
-        SPINNER_FRAMES[tick % SPINNER_FRAMES.len()]
     }
 
     fn step_prefix(&self, current: usize) -> String {
         let total = self.total_steps;
         let percent = (current * 100).checked_div(total).unwrap_or(100);
-        format!(
-            "[{:>2}/{:<2}] {:>3}%",
-            current.min(total),
-            total,
-            percent.min(100)
-        )
+        format!("[{:>2}/{:<2}] {:>3}%", current.min(total), total, percent.min(100))
     }
 
     /// Rewrites the tree in place. Called under the state lock so that events
@@ -870,51 +601,34 @@ impl BuildProgress {
     }
 
     fn render(&self, state: &TreeState, max_tree_lines: usize) -> Vec<String> {
-        use owo_colors::OwoColorize;
-        let mut lines = vec![format!("{}", "┏━ Dependency Graph".bold())];
         let mut emitted = HashSet::default();
         let mut tree: Vec<TreeLine> = Vec::new();
         // Roots first so their dependencies sit above them. Units no root reaches
         // are listed after them, but only while unfinished; the footer counts the rest.
-        let mut unreached: Vec<&String> = state
-            .deps
-            .keys()
-            .filter(|name| !state.roots.contains(name))
-            .collect();
+        let mut unreached: Vec<&String> = state.deps.keys().filter(|name| !state.roots.contains(name)).collect();
         unreached.sort();
+        unreached.retain(|name| !state.finished(name));
         for name in state.roots.iter().chain(unreached) {
-            if !state.roots.contains(name) && self.closure_finished(state, name) {
-                continue;
-            }
             self.push_subtree(state, name, "", "", "", &mut emitted, &mut tree);
         }
 
+        let mut lines = vec![format!("{}", "┏━ Dependency Graph".bold())];
         if tree.len() > max_tree_lines {
             // Hide the oldest rows first, but never a failed one: the footer counts
             // failures, and the tree must still say which module failed.
-            let room = max_tree_lines.saturating_sub(1);
             let failed = tree.iter().filter(|line| line.failed).count();
-            let mut spare = room.saturating_sub(failed);
-            let mut keep = vec![false; tree.len()];
-            for (index, line) in tree.iter().enumerate().rev() {
-                if line.failed {
-                    keep[index] = true;
-                } else if spare > 0 {
-                    keep[index] = true;
-                    spare -= 1;
-                }
-            }
-            let hidden = keep.iter().filter(|kept| !**kept).count();
-            lines.push(format!("┃ … {hidden} more"));
-            lines.extend(
-                tree.into_iter()
-                    .zip(keep)
-                    .filter(|(_, kept)| *kept)
-                    .map(|(line, _)| line.text),
-            );
-        } else {
-            lines.extend(tree.into_iter().map(|line| line.text));
+            let mut spare = max_tree_lines.saturating_sub(1).saturating_sub(failed);
+            let total = tree.len();
+            tree.reverse();
+            tree.retain(|line| {
+                let keep = line.failed || spare > 0;
+                spare -= usize::from(!line.failed && keep);
+                keep
+            });
+            tree.reverse();
+            lines.push(format!("┃ … {} more", total - tree.len()));
         }
+        lines.extend(tree.into_iter().map(|line| line.text));
 
         let (mut building, mut done, mut failed) = (0, 0, 0);
         for status in state.status.values() {
@@ -922,11 +636,10 @@ impl BuildProgress {
                 ModuleStatus::Building => building += 1,
                 ModuleStatus::Done { .. } => done += 1,
                 ModuleStatus::Failed => failed += 1,
-                ModuleStatus::Waiting => {}
             }
         }
         let waiting = state.deps.len().saturating_sub(building + done + failed);
-        let footer = if let Some(summary) = &state.summary {
+        lines.push(if let Some(summary) = &state.summary {
             format!("┗━ {}", summary.bold().green())
         } else if let Some(target) = &state.linking {
             format!("┗━ {} {}", "linking".bold().magenta(), target.bold())
@@ -935,14 +648,13 @@ impl BuildProgress {
                 "┗━ building {building}  done {done}  waiting {waiting}  failed {failed}  elapsed {:.1?}",
                 self.start_time.elapsed()
             )
-        };
-        lines.push(footer);
+        });
         lines
     }
 
     /// Appends a module's dependencies, then the module itself. A module whose
     /// whole dependency closure is finished is drawn as one collapsed line.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments, reason = "the recursion's position in the tree")]
     fn push_subtree(
         &self,
         state: &TreeState,
@@ -956,88 +668,32 @@ impl BuildProgress {
         if !emitted.insert(name.to_string()) {
             return;
         }
-        let is_root = connector.is_empty();
-        let collapsed = !is_root && self.closure_finished(state, name);
-        // Only units are drawn; a direct import that is not a unit has no status.
-        let deps: Vec<String> = if collapsed {
-            Vec::new()
-        } else {
-            state
-                .deps
-                .get(name)
-                .into_iter()
-                .flatten()
-                .filter(|dep| state.deps.contains_key(*dep))
-                .cloned()
-                .collect()
+        let collapsed = !connector.is_empty() && state.finished(name);
+        let deps = match state.deps.get(name) {
+            Some(deps) if !collapsed => deps.as_slice(),
+            _ => &[],
         };
-        let last = deps.len().saturating_sub(1);
         for (index, dep) in deps.iter().enumerate() {
-            let (dep_connector, dep_child_prefix) = if index == last {
-                ("└─ ", "   ")
-            } else {
-                ("├─ ", "│  ")
-            };
-            let next_prefix = format!("{child_prefix}{dep_child_prefix}");
-            self.push_subtree(
-                state,
-                dep,
-                child_prefix,
-                dep_connector,
-                &next_prefix,
-                emitted,
-                out,
-            );
+            let (dep_connector, indent) = if index + 1 == deps.len() { ("└─ ", "   ") } else { ("├─ ", "│  ") };
+            let next_prefix = format!("{child_prefix}{indent}");
+            self.push_subtree(state, dep, child_prefix, dep_connector, &next_prefix, emitted, out);
         }
-        let extra = if collapsed {
-            let count = self.closure_size(state, name);
-            (count > 0).then(|| format!(" (+{count} done)"))
-        } else {
-            None
-        };
+        let hidden = if collapsed { state.closure(name).len() - 1 } else { 0 };
         let status = state.status.get(name).copied();
+        // The tree redraws on build events, so the spinner advances as
+        // modules start and finish.
+        let tick = (self.start_time.elapsed().as_millis() / 80) as usize;
+        let mut text = format!(
+            "┃ {prefix}{connector}{}",
+            node_text(status, name, SPINNER_FRAMES[tick % SPINNER_FRAMES.len()])
+        );
+        if hidden > 0 {
+            text.push_str(&format!(" (+{hidden} done)").dimmed().to_string());
+        }
         out.push(TreeLine {
-            text: format!(
-                "┃ {prefix}{connector}{}",
-                node_text(status, name, self.spinner_frame(), extra.as_deref())
-            ),
+            text,
             failed: matches!(status, Some(ModuleStatus::Failed)),
         });
-    }
-
-    /// True when the module and everything it depends on are done. The walk keeps
-    /// a visited set, so a dependency cycle ends instead of overflowing the stack,
-    /// and a cycle whose modules are all done counts as finished.
-    fn closure_finished(&self, state: &TreeState, name: &str) -> bool {
-        let mut seen: HashSet<&str> = HashSet::default();
-        let mut stack = vec![name];
-        while let Some(current) = stack.pop() {
-            if !seen.insert(current) {
-                continue;
-            }
-            if !matches!(state.status.get(current), Some(ModuleStatus::Done { .. })) {
-                return false;
-            }
-            for dep in state.deps.get(current).into_iter().flatten() {
-                if state.deps.contains_key(dep) {
-                    stack.push(dep);
-                }
-            }
-        }
-        true
-    }
-
-    fn closure_size(&self, state: &TreeState, name: &str) -> usize {
-        let mut seen = HashSet::default();
-        let mut stack = vec![name.to_string()];
-        while let Some(current) = stack.pop() {
-            for dep in state.deps.get(&current).into_iter().flatten() {
-                if state.deps.contains_key(dep) && seen.insert(dep.clone()) {
-                    stack.push(dep.clone());
-                }
-            }
-        }
-        seen.len()
     }
 }
 
@@ -1045,29 +701,15 @@ impl BuildProgress {
 const SPINNER_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 /// One tree line's module text: a status mark, the name, and the duration or cache state.
-fn node_text(
-    status: Option<ModuleStatus>,
-    name: &str,
-    spinner: &str,
-    extra: Option<&str>,
-) -> String {
-    use owo_colors::OwoColorize;
-    let extra = extra
-        .map(|text| text.dimmed().to_string())
-        .unwrap_or_default();
-    match status.unwrap_or(ModuleStatus::Waiting) {
-        ModuleStatus::Waiting => format!("{} {}{extra}", "[ ]".dimmed(), name.dimmed()),
-        ModuleStatus::Building => format!("{} {}{extra}", spinner.yellow().bold(), name.bold()),
-        ModuleStatus::Done { cached: true, .. } => {
-            format!("{} {} {}{extra}", "[x]".green(), name, "cached".dimmed())
+fn node_text(status: Option<ModuleStatus>, name: &str, spinner: &str) -> String {
+    match status {
+        None => format!("{} {}", "[ ]".dimmed(), name.dimmed()),
+        Some(ModuleStatus::Building) => format!("{} {}", spinner.yellow().bold(), name.bold()),
+        Some(ModuleStatus::Done { cached: true, .. }) => format!("{} {name} {}", "[x]".green(), "cached".dimmed()),
+        Some(ModuleStatus::Done { duration, .. }) => {
+            format!("{} {name} {}", "[x]".green(), format!("{duration:.1?}").dimmed())
         }
-        ModuleStatus::Done { duration, .. } => format!(
-            "{} {} {}{extra}",
-            "[x]".green(),
-            name,
-            format!("{duration:.1?}").dimmed()
-        ),
-        ModuleStatus::Failed => format!("{} {}{extra}", "[!]".red().bold(), name.bold()),
+        Some(ModuleStatus::Failed) => format!("{} {}", "[!]".red().bold(), name.bold()),
     }
 }
 
@@ -1093,330 +735,228 @@ fn terminal_size() -> Option<(usize, usize)> {
 /// Cuts `line` to `width` visible characters and marks the cut with `…`. Color
 /// sequences are kept whole and do not count toward the width.
 fn clip_line(line: &str, width: usize) -> String {
-    let mut tokens: Vec<(bool, String)> = Vec::new();
-    let mut chars = line.chars();
-    while let Some(c) = chars.next() {
-        if c == '\x1b' {
-            let mut sequence = String::from(c);
-            for next in chars.by_ref() {
-                sequence.push(next);
-                if next.is_ascii_alphabetic() {
-                    break;
-                }
-            }
-            tokens.push((true, sequence));
+    let (mut out, mut visible, mut escape) = (String::new(), 0, false);
+    for c in line.chars() {
+        if escape || c == '\x1b' {
+            escape = !c.is_ascii_alphabetic();
+            out.push(c);
         } else {
-            tokens.push((false, c.to_string()));
+            visible += 1;
+            if visible < width {
+                out.push(c);
+            }
         }
     }
-    let visible = tokens.iter().filter(|(escape, _)| !escape).count();
     if visible <= width {
         return line.to_string();
     }
-    let keep = width.saturating_sub(1);
-    let mut shown = 0;
-    let mut out = String::new();
-    for (escape, text) in tokens {
-        if escape {
-            out.push_str(&text);
-        } else if shown < keep {
-            out.push_str(&text);
-            shown += 1;
-        }
-    }
-    out.push('…');
-    out.push_str("\x1b[0m");
-    out
+    out + "…\x1b[0m"
 }
 
 // ===========================================================================
 // Parallel Build Graph Executor
 // ===========================================================================
 
-pub struct ParallelBuildReport {
-    pub total_modules: usize,
-    pub cache_hits: usize,
-    pub compiled_modules: usize,
-    pub object_artifacts: Vec<PathBuf>,
+/// Modules taken from the cache and compiled by [`build_dependencies`].
+#[derive(Debug, Default)]
+pub struct BuildCounts {
+    pub cached: usize,
+    pub compiled: usize,
 }
 
-pub struct ParallelGraphExecutor<'a> {
-    pub graph: &'a DependencyGraph,
-    pub loader: &'a ModuleLoader,
-    pub store: &'a CacheStore,
-    pub jobs: usize,
-    pub progress: Option<Arc<BuildProgress>>,
-    pub root_inputs: &'a [PathBuf],
-}
+/// Brings every module of the graph except the root inputs into the cache,
+/// a layer at a time.
+pub fn build_dependencies(
+    graph: &DependencyGraph,
+    loader: &ModuleLoader,
+    store: &CacheStore,
+    jobs: usize,
+    progress: &BuildProgress,
+    root_inputs: &[PathBuf],
+) -> Result<BuildCounts, Vec<String>> {
+    let jobs = match jobs {
+        0 => std::thread::available_parallelism().map_or(4, |n| n.get()),
+        jobs => jobs,
+    };
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(jobs)
+        .build()
+        .map_err(|e| vec![format!("failed to initialize worker thread pool: {e}")])?;
+    let roots: Vec<PathBuf> = root_inputs.iter().map(|root| canonical(root)).collect();
+    let mut counts = BuildCounts::default();
+    let mut errors = Vec::new();
 
-impl<'a> ParallelGraphExecutor<'a> {
-    pub fn new(
-        graph: &'a DependencyGraph,
-        loader: &'a ModuleLoader,
-        store: &'a CacheStore,
-        jobs: usize,
-        progress: Option<Arc<BuildProgress>>,
-        root_inputs: &'a [PathBuf],
-    ) -> Self {
-        Self {
-            graph,
-            loader,
-            store,
-            jobs: if jobs == 0 { num_cpus() } else { jobs },
-            progress,
-            root_inputs,
-        }
-    }
-
-    fn is_root_input(&self, source_path: &Path) -> bool {
-        let canonical =
-            std::fs::canonicalize(source_path).unwrap_or_else(|_| source_path.to_path_buf());
-        self.root_inputs.iter().any(|root| {
-            let root_canon = std::fs::canonicalize(root).unwrap_or_else(|_| root.clone());
-            root_canon == canonical
-        })
-    }
-
-    pub fn execute(&self) -> Result<ParallelBuildReport, Vec<String>> {
-        let layers = self.graph.topological_layers().map_err(|e| vec![e])?;
-
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(self.jobs)
-            .build()
-            .map_err(|e| vec![format!("failed to initialize worker thread pool: {e}")])?;
-
-        let failed = AtomicBool::new(false);
-        let errors = Arc::new(Mutex::new(Vec::new()));
-        let mut total_hits = 0;
-        let mut total_compiled = 0;
-        let mut object_artifacts = Vec::new();
-
-        pool.install(|| {
-            let mut module_keys: HashMap<String, CacheKey> = HashMap::default();
-
-            for layer in layers {
-                if failed.load(Ordering::Relaxed) {
-                    break;
-                }
-
-                // Compute dependency-aware cache key and partition layer into cache hits vs misses
-                let mut layer_misses = Vec::new();
-                for module_name in layer {
-                    if let Some(node) = self.graph.nodes.get(&module_name) {
-                        let dep_hashes = match self.graph.cache_dependency_hashes(
-                            self.loader,
-                            node,
-                            &module_keys,
-                        ) {
-                            Ok(hashes) => hashes,
-                            Err(error) => {
-                                failed.store(true, Ordering::Relaxed);
-                                errors.lock().unwrap().push(error);
-                                continue;
-                            }
-                        };
-
-                        let key = match self.loader.compute_cache_key_with_deps(
-                            &node.source_path,
-                            &node.module_path,
-                            &dep_hashes,
-                        ) {
-                            Some(k) => k,
-                            None => {
-                                failed.store(true, Ordering::Relaxed);
-                                errors.lock().unwrap().push(format!(
-                                    "failed to compute cache key for {}",
-                                    node.source_path.display()
-                                ));
-                                continue;
-                            }
-                        };
-
-                        self.loader
-                            .record_computed_cache_key(&node.source_path, key.clone());
-                        module_keys.insert(module_name.clone(), key.clone());
-
-                        if self.is_root_input(&node.source_path) {
-                            continue;
-                        }
-                        if let Some(cached) = self.store.get(&key) {
-                            total_hits += 1;
-                            object_artifacts.push(cached.obj_path);
-                            if let Some(p) = &self.progress {
-                                p.on_finish(
-                                    &node.module_path,
-                                    &node.codegen_elements,
-                                    true,
-                                    std::time::Duration::ZERO,
-                                );
-                            }
-                        } else {
-                            layer_misses.push((node.clone(), key));
-                        }
+    pool.install(|| {
+        let mut module_keys: HashMap<String, CacheKey> = HashMap::default();
+        for layer in graph.topological_layers() {
+            if !errors.is_empty() {
+                break;
+            }
+            // Compute dependency-aware cache keys and keep the misses.
+            let mut misses = Vec::new();
+            for node in layer {
+                let key = graph.cache_dependency_hashes(loader, node, &module_keys).and_then(|hashes| {
+                    loader
+                        .compute_cache_key_with_deps(&node.source_path, &node.module_path, &hashes)
+                        .ok_or_else(|| format!("failed to compute cache key for {}", node.source_path.display()))
+                });
+                let key = match key {
+                    Ok(key) => key,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
                     }
-                }
-
-                if layer_misses.is_empty() {
+                };
+                loader.record_computed_cache_key(&node.source_path, key.clone());
+                module_keys.insert(node.module_path.clone(), key.clone());
+                if roots.contains(&canonical(&node.source_path)) {
                     continue;
                 }
-
-                let errors_clone = errors.clone();
-                let results: Vec<Result<CachedModule, String>> = layer_misses
-                    .par_iter()
-                    .map(|(node, key)| {
-                        if failed.load(Ordering::Relaxed) {
-                            return Err("build aborted due to previous error".to_string());
-                        }
-                        self.compile_single_module(node, key)
-                    })
-                    .collect();
-
-                for res in results {
-                    match res {
-                        Ok(cached) => {
-                            total_compiled += 1;
-                            object_artifacts.push(cached.obj_path);
-                        }
-                        Err(err) => {
-                            failed.store(true, Ordering::Relaxed);
-                            errors_clone.lock().unwrap().push(err);
-                        }
-                    }
+                if store.get(&key).is_some() {
+                    counts.cached += 1;
+                    progress.on_finish(&node.module_path, &node.codegen_elements, true, Duration::ZERO);
+                } else {
+                    misses.push((node, key));
                 }
             }
-        });
 
-        let recorded_errors = errors.lock().unwrap().clone();
-        if !recorded_errors.is_empty() {
-            return Err(recorded_errors);
-        }
-
-        let non_root_count = self
-            .graph
-            .nodes
-            .values()
-            .filter(|n| !self.is_root_input(&n.source_path))
-            .count();
-
-        Ok(ParallelBuildReport {
-            total_modules: non_root_count,
-            cache_hits: total_hits,
-            compiled_modules: total_compiled,
-            object_artifacts,
-        })
-    }
-
-    fn compile_single_module(
-        &self,
-        node: &ModuleNode,
-        key: &CacheKey,
-    ) -> Result<CachedModule, String> {
-        let start = std::time::Instant::now();
-        if let Some(p) = &self.progress {
-            p.on_start(&node.module_path, &node.codegen_elements);
-        }
-        let res = self.compile_single_module_inner(node, key);
-        let elapsed = start.elapsed();
-        if let Some(p) = &self.progress {
-            match res {
-                Ok(_) => p.on_finish(&node.module_path, &node.codegen_elements, false, elapsed),
-                Err(_) => p.on_fail(&node.module_path),
+            let failed = AtomicBool::new(!errors.is_empty());
+            let results: Vec<Result<CachedModule, String>> = misses
+                .par_iter()
+                .filter_map(|(node, key)| {
+                    if failed.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    let started = Instant::now();
+                    progress.on_start(&node.module_path, &node.codegen_elements);
+                    let result = compile_module(loader, store, progress, node, key);
+                    match result {
+                        Ok(_) => {
+                            let elapsed = started.elapsed();
+                            progress.on_finish(&node.module_path, &node.codegen_elements, false, elapsed);
+                        }
+                        Err(_) => {
+                            failed.store(true, Ordering::Relaxed);
+                            progress.on_fail(&node.module_path);
+                        }
+                    }
+                    Some(result)
+                })
+                .collect();
+            for result in results {
+                match result {
+                    Ok(_) => counts.compiled += 1,
+                    Err(error) => errors.push(error),
+                }
             }
         }
-        res
-    }
+    });
 
-    /// Prints a module's diagnostic so the progress tree cannot erase it.
-    fn report(&self, text: &str) {
-        match &self.progress {
-            Some(progress) => progress.print_diagnostic(text),
-            None => eprintln!("{text}"),
-        }
-    }
-
-    fn compile_single_module_inner(
-        &self,
-        node: &ModuleNode,
-        key: &CacheKey,
-    ) -> Result<CachedModule, String> {
-        if let Some(cached) = self.store.get(key) {
-            return Ok(cached);
-        }
-
-        let path = &node.source_path;
-        let src = crate::build_record::read_to_string(path)
-            .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
-        // Warnings belong to the build that has the module as its input.
-        let warnings = WarningConfig {
-            unused_variables: false,
-            unused_parameters: false,
-            unreachable_code: false,
-            unsafe_operations: false,
-            warnings_as_errors: false,
-        };
-        let options =
-            FrontendOptions { entry_import: false, module: true, test_harness: false, warnings, tooling: None };
-        let mut unit = frontend::analyze(path, &src, self.loader, &options);
-        if unit.has_errors() {
-            unit.diagnostics.iter().for_each(|error| self.report(&error.render()));
-            return Err(format!("errors in {}", path.display()));
-        }
-
-        let mut native_libs = crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
-        for module in &unit.imported_modules {
-            crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
-        }
-        unit.export_own_items(true);
-        let artifact = unit.publish(
-            (node.module_path.clone(), node.module_path.clone()),
-            (path, &src),
-            self.loader.target.as_deref(),
-            ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
-            native_libs,
-        );
-        let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
-
-        let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
-        let input = CodegenInput {
-            program: &unit.program,
-            imported_modules: &unit.imported_modules,
-            ownership: &unit.init_plan,
-            source: (path, &src),
-            options: CodegenOptions {
-                target: self.loader.target.as_deref(),
-                opt_level: self.loader.opt_level.as_deref(),
-                debug_info: self.loader.debug_info,
-                leak_check: self.loader.leak_check,
-                sanitize: SanitizeConfig { address: self.loader.sanitize_address, leak: self.loader.sanitize_leak },
-                // Backtrace tables are process-global: on ELF only the entry
-                // object's copy survives, and COFF cannot merge them.
-                emit_bt_tables: false,
-                inline_global_owner: Some(path),
-                split: false,
-            },
-        };
-        LlvmIrGenerator::emit_file(&input, &mut unit.symbol_table, FileType::Object, &temp_o).map_err(|e| {
-            self.report(&match e.span {
-                Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
-                None => format!("error: {}", e.message),
-            });
-            format!("LLVM codegen error in {}: {}", path.display(), e.message)
-        })?;
-
-        let obj_bytes =
-            std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
-        let _ = std::fs::remove_file(&temp_o);
-
-        let cached = self
-            .store
-            .put(&key, &agm_bytes, &obj_bytes)
-            .map_err(|e| format!("failed to write cache: {e}"))?;
-        Ok(cached)
-    }
+    if errors.is_empty() { Ok(counts) } else { Err(errors) }
 }
 
-fn num_cpus() -> usize {
-    std::thread::available_parallelism()
-        .map(|n| n.get())
-        .unwrap_or(4)
+fn compile_module(
+    loader: &ModuleLoader,
+    store: &CacheStore,
+    progress: &BuildProgress,
+    node: &ModuleNode,
+    key: &CacheKey,
+) -> Result<CachedModule, String> {
+    let path = &node.source_path;
+    let src = crate::build_record::read_to_string(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    // Warnings belong to the build that has the module as its input.
+    let warnings = WarningConfig {
+        unused_variables: false,
+        unused_parameters: false,
+        unreachable_code: false,
+        unsafe_operations: false,
+        warnings_as_errors: false,
+    };
+    let options = FrontendOptions { entry_import: false, module: true, test_harness: false, warnings, tooling: None };
+    let mut unit = frontend::analyze(path, &src, loader, &options);
+    if unit.has_errors() {
+        unit.diagnostics.iter().for_each(|error| progress.print_diagnostic(&error.render()));
+        return Err(format!("errors in {}", path.display()));
+    }
+
+    let mut native_libs = crate::attributes::collect_program_link_libraries(&unit.program).unwrap_or_default();
+    for module in &unit.imported_modules {
+        crate::attributes::extend_unique_libs(&mut native_libs, &module.native_libs);
+    }
+    unit.export_own_items(true);
+    let artifact = unit.publish(
+        (node.module_path.clone(), node.module_path.clone()),
+        (path, &src),
+        loader.target.as_deref(),
+        ModuleCodeArtifacts { has_static_library: true, has_shared_library: false },
+        native_libs,
+    );
+    let agm_bytes = artifact.to_bytes().map_err(|e| format!("failed to encode .agm: {e}"))?;
+
+    let temp_o = std::env::temp_dir().join(format!("par_mod_{}_{}.o", std::process::id(), key.hash_hex));
+    let input = CodegenInput {
+        program: &unit.program,
+        imported_modules: &unit.imported_modules,
+        ownership: &unit.init_plan,
+        source: (path, &src),
+        options: CodegenOptions {
+            target: loader.target.as_deref(),
+            opt_level: loader.opt_level.as_deref(),
+            debug_info: loader.debug_info,
+            leak_check: loader.leak_check,
+            sanitize: SanitizeConfig { address: loader.sanitize_address, leak: loader.sanitize_leak },
+            // Backtrace tables are process-global: on ELF only the entry
+            // object's copy survives, and COFF cannot merge them.
+            emit_bt_tables: false,
+            inline_global_owner: Some(path),
+            split: false,
+        },
+    };
+    LlvmIrGenerator::emit_file(&input, FileType::Object, &temp_o).map_err(|e| {
+        progress.print_diagnostic(&match e.span {
+            Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
+            None => format!("error: {}", e.message),
+        });
+        format!("LLVM codegen error in {}: {}", path.display(), e.message)
+    })?;
+
+    let obj_bytes = std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
+    let _ = std::fs::remove_file(&temp_o);
+    store.put(key, &agm_bytes, &obj_bytes).map_err(|e| format!("failed to write cache: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layers(edges: &[(&str, &[&str])]) -> Vec<Vec<String>> {
+        let mut graph = DependencyGraph::default();
+        for (name, dependencies) in edges {
+            let node = ModuleNode {
+                module_path: name.to_string(),
+                source_path: PathBuf::from(format!("{name}.ag")),
+                dependencies: dependencies.iter().map(|dep| dep.to_string()).collect(),
+                codegen_elements: CodegenElements::default(),
+            };
+            graph.nodes.insert(name.to_string(), node);
+        }
+        let names = |layer: &Vec<&ModuleNode>| layer.iter().map(|node| node.module_path.clone()).collect();
+        graph.topological_layers().iter().map(names).collect()
+    }
+
+    #[test]
+    fn a_module_comes_after_all_it_imports_and_a_cycle_shares_a_layer() {
+        let found = layers(&[
+            ("app", &["x", "leaf", "not_compiled"]),
+            ("x", &["y"]),
+            ("y", &["z", "base"]),
+            ("z", &["x", "z"]),
+            ("base", &["leaf"]),
+            ("leaf", &[]),
+            ("other", &[]),
+        ]);
+        assert_eq!(found, [vec!["leaf", "other"], vec!["base"], vec!["x", "y", "z"], vec!["app"]]);
+        assert!(layers(&[]).is_empty());
+    }
 }

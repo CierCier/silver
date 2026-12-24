@@ -12,6 +12,8 @@ use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_te
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::semantic::{
+    analyzer::Analyzer,
+    comptime_cast_hook::fold_comptime_casts,
     self,
     const_generics::Published,
     init_plan::ProgramInitPlan,
@@ -20,7 +22,7 @@ use crate::semantic::{
     typeck::{self, TypeChecker},
     unsafety::{self, Unsafety},
 };
-use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
+use crate::symbol_table::CompilerSymbolTable;
 use crate::{cfg, lexer, parser, profiler};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
 use inkwell::targets::TargetMachine;
@@ -115,7 +117,6 @@ pub struct Frontend {
     pub program: ast::Program,
     /// The source registry id of the unit's own file.
     pub file: u32,
-    pub symbol_table: CompilerSymbolTable,
     pub imported_modules: Vec<ModuleArtifact>,
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
@@ -223,7 +224,6 @@ pub fn analyze(
     let mut unit = Frontend {
         program,
         file,
-        symbol_table: CompilerSymbolTable::new(),
         imported_modules: Vec::new(),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
@@ -542,18 +542,11 @@ impl Frontend {
     }
 
     fn resolve_names(&mut self) -> Phase {
-        profiler::begin_phase("symbol_table");
-        self.symbol_table.touch_phase(CompilerPhase::Parse, "parse complete");
-        self.symbol_table
-            .record_program_symbols(&self.program, CompilerPhase::Parse);
-        profiler::end_phase("symbol_table");
-
         profiler::begin_phase("semantic");
-        let errors = crate::driver::run_semantic_hooks(
-            &mut self.program,
-            &mut self.symbol_table,
-            &self.imported_modules,
-        );
+        let mut analyzer = Analyzer::new();
+        analyzer.inject_imported_modules(&self.imported_modules);
+        let errors = analyzer.analyze_program(&self.program);
+        fold_comptime_casts(&mut self.program);
         profiler::end_phase("semantic");
         ensure_none(
             errors
@@ -570,7 +563,7 @@ impl Frontend {
         profiler::begin_phase("type check");
         TypeChecker::resolve_type_aliases_in_program_with_imports(program, &self.imported_modules);
         let (errors, mut monomorphs) =
-            checker.check_program_with_table(program, &mut self.symbol_table);
+            checker.check_program_with_table(program, &mut CompilerSymbolTable::new());
         if options.tooling.is_some() {
             self.facts = Facts::collect(program, checker, self.file);
         }

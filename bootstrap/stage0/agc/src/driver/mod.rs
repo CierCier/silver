@@ -18,7 +18,7 @@ pub(crate) use target::is_foreign_linux;
 
 use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_manifest::BuildManifest;
-use crate::build_graph::DependencyGraph;
+use crate::build_graph::{BuildCounts, DependencyGraph};
 use crate::cache_store::{CacheKey, CacheStore};
 use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator};
 use crate::module_artifact::{
@@ -26,8 +26,9 @@ use crate::module_artifact::{
 };
 use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
 use crate::package;
-use crate::semantic::{self, analyzer::Analyzer};
-use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
+use crate::semantic::{
+    self,
+};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
@@ -537,7 +538,7 @@ fn compile(mut plan: CompilePlan) {
         crate::build_record::begin();
     }
     let loader = build_module_loader(&plan);
-    profiler::install(profiler::Profiler::new(plan.cli.profile, plan.cli.profile && plan.cli.verbose));
+    profiler::install(plan.cli.profile, plan.cli.profile && plan.cli.verbose);
     let manifest_key = may_reuse.then(|| plan.manifest_key(&loader)).flatten();
     let is_exe = plan.emit == EmitKind::Exe;
     let reused = manifest_key
@@ -569,30 +570,22 @@ fn compile(mut plan: CompilePlan) {
     // Only the parallel executor reports dependency progress; without it the
     // progress tree would show every dependency as waiting for the whole build.
     let executor_store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache && reused.is_none() && builds_objects);
-    let progress = std::sync::Arc::new(crate::build_graph::BuildProgress::new(
+    let progress = crate::build_graph::BuildProgress::new(
         &graph,
         &plan.inputs,
         dependencies + own_steps + usize::from(is_exe),
         plan.progress,
         plan.cli.verbose,
         executor_store.is_some(),
-    ));
-    let mut counts = BuildCounts::default();
-    if let Some(store) = executor_store {
-        let executor = crate::build_graph::ParallelGraphExecutor::new(
-            &graph,
-            &loader,
-            store,
-            plan.cli.jobs,
-            Some(progress.clone()),
-            &plan.inputs,
-        );
-        let report = executor.execute().unwrap_or_else(|errors| {
-            errors.iter().for_each(|error| eprintln!("agc: {error}"));
-            std::process::exit(2)
-        });
-        counts = BuildCounts { cached: report.cache_hits, compiled: report.compiled_modules };
-    }
+    );
+    let mut counts = match executor_store {
+        Some(store) => crate::build_graph::build_dependencies(&graph, &loader, store, plan.cli.jobs, &progress, &plan.inputs)
+            .unwrap_or_else(|errors| {
+                errors.iter().for_each(|error| eprintln!("agc: {error}"));
+                std::process::exit(2)
+            }),
+        None => BuildCounts::default(),
+    };
 
     let temp_dir = is_exe.then(|| TempDir::new("agc-exe"));
     let mut link =
@@ -672,12 +665,6 @@ fn compile(mut plan: CompilePlan) {
     profiler::print_report();
 }
 
-#[derive(Default)]
-struct BuildCounts {
-    cached: usize,
-    compiled: usize,
-}
-
 /// Compiles one input to what the plan emits, up to linking.
 #[expect(clippy::too_many_arguments, reason = "the results accumulate over the inputs")]
 fn compile_input(
@@ -746,7 +733,6 @@ fn compile_input(
         inline_global_owner: None,
         split: false,
     };
-    let mut table = std::mem::take(&mut unit.symbol_table);
     let artifact = is_module.then(|| {
         let code = ModuleCodeArtifacts { has_static_library: !plan.cli.shared, has_shared_library: plan.cli.shared };
         let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
@@ -772,7 +758,7 @@ fn compile_input(
         // Only a shared library is linked here, so only it needs the
         // process-global backtrace tables.
         let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
-        LlvmIrGenerator::emit_file(&input, &mut table, FileType::Object, &object)
+        LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
             .unwrap_or_else(|error| fail_codegen(&error));
         if plan.cli.shared {
             link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs, &link.lib_dirs)
@@ -782,12 +768,10 @@ fn compile_input(
         return;
     }
 
-    table.touch_phase(CompilerPhase::Codegen, "LLVM codegen");
-    table.record_program_symbols(&unit.program, CompilerPhase::Codegen);
     profiler::begin_phase("codegen");
     match plan.emit {
         EmitKind::LlvmIr => {
-            let ir = LlvmIrGenerator::generate_ir(&codegen(options), &mut table)
+            let ir = LlvmIrGenerator::generate_ir(&codegen(options))
                 .unwrap_or_else(|error| fail_codegen(&error));
             let ir = apply_llvm_target_metadata(ir, plan.target());
             let written = if plan.output.as_os_str() == "-" {
@@ -800,11 +784,11 @@ fn compile_input(
             }
         }
         EmitKind::Asm => {
-            LlvmIrGenerator::emit_file(&codegen(options), &mut table, FileType::Assembly, &plan.output)
+            LlvmIrGenerator::emit_file(&codegen(options), FileType::Assembly, &plan.output)
                 .unwrap_or_else(|error| fail_codegen(&error));
         }
         _ => {
-            let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("input");
+            let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
             let is_exe = plan.emit == EmitKind::Exe;
             let object = match temp_dir {
                 Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(plan.target()))),
@@ -825,7 +809,7 @@ fn compile_input(
                 progress.on_start(stem, &elements);
                 let started = std::time::Instant::now();
                 let input = codegen(CodegenOptions { split: is_exe, ..options });
-                let objects = LlvmIrGenerator::emit_file(&input, &mut table, FileType::Object, &object)
+                let objects = LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
                     .unwrap_or_else(|error| {
                         progress.on_fail(stem);
                         fail_codegen(&error)
@@ -845,9 +829,6 @@ fn compile_input(
         }
     }
     profiler::end_phase("codegen");
-    if plan.cli.verbose {
-        eprintln!("agc: symbol table [{}]: {}", input.display(), table.summary_line());
-    }
 }
 
 /// Runs the linked executable and exits with its status.
@@ -892,18 +873,6 @@ fn run_init(cli: &Cli) -> Result<package::InitializedPackage, String> {
         _ => return Err("`init` accepts at most one target directory".to_string()),
     };
     package::initialize_package(&target_dir, cli.init_name.as_deref())
-}
-
-pub(crate) fn run_semantic_hooks(
-    program: &mut parser::Program,
-    symbol_table: &mut CompilerSymbolTable,
-    imported_modules: &[ModuleArtifact],
-) -> Vec<semantic::analyzer::SemanticError> {
-    let mut analyzer = Analyzer::new();
-    analyzer.inject_imported_modules(imported_modules);
-    let errors = analyzer.analyze_program_with_table(program, symbol_table);
-    semantic::comptime_cast_hook::fold_comptime_casts(program);
-    errors
 }
 
 fn apply_llvm_target_metadata(ir: String, target: Option<&str>) -> String {

@@ -18,7 +18,7 @@ use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable};
 use crate::types::{Type, parse_canonical_function_signature};
 
 /// Why calling a function is unsafe.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnsafeReason {
     PointerArgument,
     ForgedReturn,

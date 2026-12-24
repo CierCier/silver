@@ -54,7 +54,7 @@ silver/
 │   │   │   │   │   ├── type_properties.rs # TypeProperties {is_copy, needs_drop}
 │   │   │   │   │   ├── init_plan.rs      # Typed owner layouts and resolved places
 │   │   │   │   │   ├── move_check.rs / borrow_check.rs # Place-based analyses
-│   │   │   │   ├── symbol_table.rs  # Phase-aware compiler symbol registration & scopes
+│   │   │   │   ├── symbol_table.rs  # Small ids for symbol names
 │   │   │   │   ├── diagnostics/     # Centralized message catalog and error visualizer
 │   │   │   │   └── profiler.rs      # Phase timing instrumenter
 │   │   │   └── Cargo.toml
@@ -124,8 +124,7 @@ flowchart TD
     Source[Source File .ag] --> Lex[Lexer: Tokenization & Spans]
     Lex --> Parse[Parser: Tokens to AST]
     Parse --> Import[Import Lowering: Inlines Files / Ingests .agm Metadata]
-    Import --> SymInit[Symbol Table: Global Registration]
-    SymInit --> Semantic[Semantic Analyzer: Symbol & Scope Validation]
+    Import --> Semantic[Semantic Analyzer: Symbol & Scope Validation]
     Semantic --> TypeCheck[Type Checker: Resolves Aliases, Overloads, and Computes Layouts]
     TypeCheck --> Ownership[Ownership: Place / MoveCheck / BorrowCheck / InitPlan]
     Ownership --> Monomorph[Monomorphization: Resolves Generics to Fixpoint]
@@ -147,7 +146,7 @@ flowchart TD
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
-  - **Precompiled modules** use the [AGM format](agm-format.md). The compiler reads v16 and v17. Modules exporting const generic declarations use the v17 template section. Stage1 reads v12. A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+  - **Precompiled modules** use the [AGM format](agm-format.md). A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
 
 After imports, configuration and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
 binds each dependent declaration to a concrete set of types and values.
@@ -155,21 +154,18 @@ It normalizes fixed arrays to `Type::Array` and queues concrete declarations
 for ordinary symbol registration, type checking, bound validation and
 ownership analysis. The existing monomorphizer handles type-only templates.
 
-#### 4. Symbol Table Init (`symbol_table.rs`)
-- Registers top-level functions, structs, globals, and traits.
-- Tracks phase-based transitions (`CompilerPhase`) and maintains scopes for local variables.
-
-#### 5. Semantic Analyzer (`semantic/analyzer.rs`)
+#### 4. Semantic Analyzer (`semantic/analyzer.rs`)
+- Registers top-level functions, structs, enums, globals, aliases and traits, and tracks the local names each block binds.
 - Performs static checks (checking for duplicate symbols and validating declaration formats).
 - Then `semantic/comptime_cast_hook.rs` folds constant casts (e.g. `comptime (i32) 3.9` into `3`).
 
-#### 6. Type Checker (`semantic/typeck.rs`)
+#### 5. Type Checker (`semantic/typeck.rs`)
 - Calculates struct memory layouts (System V / C structure alignment).
 - Enforces trait bounds and matches type signatures.
 - Maps arithmetic/logical expressions to overloaded methods (traits like `Add`, `Eq`, `IndexedAccess` in `std.ops`) by searching for double-underscored matching functions (e.g., `__add`, `__index_get`).
 - Generates type error reports and compiles `MonomorphRequest` generics requests.
 
-#### 7. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
+#### 6. Ownership (`place.rs` / `move_path.rs` / `init.rs` / `type_properties.rs` / `move_check.rs` / `borrow_check.rs` / `init_plan.rs`)
 - `Place {local, projections}` with `is_prefix_of` / `overlaps` (Index `v[i]` vs `v[j]` conservative, `v` overlaps `v[i]`).
 - `TypeProperties {is_copy, needs_drop}`: primitives/ptr/all-Copy struct = Copy, `String`/`Vec`/`HashMap`/`HashSet`/`Deque` = Move. A type with its own `Drop` impl is a drop owner, so it moves even when every field is Copy.
 - `move_check.rs` walks statements in order. Loops repeat until the state is stable (at most 8 passes) and join their `break` states into the exit and their `continue` states before the step. `return`, `break`, and `continue` check the defers of the scopes they leave. A `let`, an assignment, or an initializer element that reads a tracked place moves it and records an owner transfer; codegen clears the source's drop state only at recorded transfers. A borrowed call argument is checked again after the other arguments, so `f(&t, move t)` is rejected. Moving an owned element out of a heap container by index is rejected, also as a by-value argument or a returned value. A conditional transfers each arm on its own path and joins the results. Statements after a terminating statement are not checked. A `match` arm declares its `move` bindings in a scope of its own, and a guarded refutable arm joins the guard-miss state into the next arm.
@@ -182,13 +178,13 @@ ownership analysis. The existing monomorphizer handles type-only templates.
   cleanup at scope exit; `codegen/llvm_ir/owner_state.rs` consumes the owner
   layouts from `init_plan.rs`.
 
-#### 8. Monomorphization (`semantic/monomorph.rs`)
+#### 7. Monomorphization (`semantic/monomorph.rs`)
 - Runs a fixpoint generation loop:
   - Discovers template types (structs, enums, impls, functions) matching type signatures in `MonomorphRequest`.
   - Replaces type variables with concrete types and mangles the new struct/method names.
   - Instantiates nested generic calls inside monomorphized code to fixpoint.
 
-#### 9. Codegen (`codegen/llvm_ir/`)
+#### 8. Codegen (`codegen/llvm_ir/`)
 - Leverages the `inkwell` LLVM bindings wrapper.
 - Interfaces with target machine layouts via `codegen/abi.rs`, classifying struct layouts <= 8 bytes, <= 16 bytes, and > 16 bytes according to System V AMD64 ABI specifications.
 - Translates syntax constructs (variables, scopes, defer blocks, drop flags, and inline `asm`) into native LLVM IR code.
@@ -196,11 +192,11 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - Keeps struct and array values in memory (`aggregate.rs`), as clang does. A value is the `load` of its place: storing it copies the place with `memcpy`, and reading a field loads through a GEP, as long as nothing has written memory since the load. Structs of one or two scalar fields stay SSA values and are loaded and stored field by field. The -O2 pipeline runs `sroa` to promote these GEP- and `memcpy`-accessed locals to registers.
 - Never passes or returns a struct or array as a first-class LLVM value between Silver functions, because LLVM's -O0 instruction selector (FastISel) cannot lower one. `function_abi.rs` (`PassMode`) defines the internal ABI. A struct of one to four scalar fields passes as those fields, so it travels in registers. Any other aggregate passes as a pointer to a caller-owned copy, and the callee copies it into its own frame slot, where debug info and backtraces read it. A one-field struct returns as its field; any other aggregate result returns through a hidden first pointer argument. `extern "C"` and other foreign linkages keep the platform ABI.
 
-#### 10. Linker (`link.rs`)
+#### 9. Linker (`link.rs`)
 - Compiles generated LLVM IR into temporary object files.
 - Invokes target toolchains (system `cc` or `ld.lld`) to perform symbol resolution, linking in required library dependencies and producing executables or shared libraries.
 
-#### 11. Build cache (`cache_store.rs`, `build_manifest.rs`, `build_record.rs`)
+#### 10. Build cache (`cache_store.rs`, `build_manifest.rs`, `build_record.rs`)
 - The compiler caches module and root objects by content. Every key includes the compiler identity: crate version, git SHA, internal ABI revision, and the size and modification time of the `agc` executable. A rebuilt compiler therefore reuses no object from another build. An `obj` root is cached as one `.o` file. An `exe` root is cached as one `.objs` set holding every partition, and the driver reads it back through the same path whether the root comes from a per-root cache hit or a reused manifest.
 - An `exe` or `obj` build with the cache enabled also stores a whole-build manifest. The manifest is keyed by the compiler identity, the build options, the working directory and the import search directories. It lists every file the frontend read (with a SHA-256 digest), every path that import resolution probed (including paths that did not exist), the root object keys, the link inputs and the warnings the build printed. If every recorded fact still holds, the next build prints the same warnings and links the cached objects without running the frontend.
 - `--verbose`, `--show-graph`, `--no-cache` and other emit kinds always run the full build. A build that runs `agsm` for a `.submodule.toml` stores no manifest.
@@ -426,19 +422,17 @@ When introducing a new syntax item or language capability, follow this checklist
    - Add the AST structural representation (struct or enum variant).
 3. **Parser (`parser/`)**:
    - Parse the new form where its kind is read, such as `Parser::item` in `items.rs` or `block_statement` in `statements.rs`.
-4. **Symbol Table (`symbol_table.rs`)**:
-   - Add a matching `SymbolKind` if the new item defines a scope or binds names.
-   - Implement name recording in `record_item_symbols`.
-5. **Semantic Analyzer (`semantic/analyzer.rs`)**:
+4. **Semantic Analyzer (`semantic/analyzer.rs`)**:
+   - Add a matching `SymbolKind` if the new item binds a name, and record it in `collect_symbols`.
    - Implement validation functions to check scope constraints or duplicate definitions.
-6. **Type Checker (`semantic/typeck.rs`)**:
+5. **Type Checker (`semantic/typeck.rs`)**:
    - Add type-checking rules. Register types, check signature compatibility, and compute layouts.
-7. **Monomorphization (`semantic/monomorph.rs`)**:
+6. **Monomorphization (`semantic/monomorph.rs`)**:
    - Register the generic pattern if the feature supports generic parameters. Implement type mappings.
-8. **Codegen (`codegen/llvm_ir/`)**:
+7. **Codegen (`codegen/llvm_ir/`)**:
    - Add code generation logic translating the AST nodes to LLVM instructions.
    - Setup debug info lines, stack allocations, drop flags, and defer stack scopes if needed.
-9. **Tests**:
+8. **Tests**:
    - Exercise the feature through an appropriate stdlib API and extend its existing fixture.
    - Run the stdlib suite.
    - Add a `tests/safety/` case for each rule that rejects a program or traps.

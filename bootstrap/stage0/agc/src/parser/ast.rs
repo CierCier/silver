@@ -234,7 +234,7 @@ pub struct ExternBlockItem {
 }
 
 /// External linkage types
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum ExternLinkage {
     C,        // extern "C" - C ABI
     Silver,   // extern "Silver" - Silver ABI
