@@ -22,7 +22,8 @@ impl TypeChecker {
         // so `agc check` catches it and users get a target-specific message
         // before codegen.
         if crate::codegen::abi::target_is_wasm(Some(&self.target_triple)) {
-            self.error("`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded", inner.span);
+            let message = "`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded";
+            self.error(message, inner.span);
         }
         // `launch f(args...)`: the callee must be a directly-named function
         // (no indirect/fn-pointer launch in v1). The wrapped call goes through
@@ -406,14 +407,7 @@ impl TypeChecker {
         // Written out for code generation, which lays the payload out by
         // these types.
         if complete {
-            self.bare_constructors.insert(
-                (expr.span.file, expr.span.start, expr.span.end),
-                BareConstructorRewrite {
-                    enum_name: path[0].clone(),
-                    variant: variant.name.clone(),
-                    generics: generics.iter().map(Type::to_ast).collect(),
-                },
-            );
+            return self.bare_constructor(expr.span, &path[0], &variant.name, generics);
         }
         Type::Named { path: path.clone(), generics }
     }

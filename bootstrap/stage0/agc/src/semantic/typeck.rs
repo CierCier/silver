@@ -933,7 +933,10 @@ impl TypeChecker {
                         .insert(struct_item.name.name.clone(), type_id);
                     let type_params = Self::type_param_names(struct_item.generics.as_ref()).collect();
                     self.generic_defaults
-                        .insert(struct_item.name.name.clone(), Self::type_param_defaults(struct_item.generics.as_ref()));
+                        .insert(
+                            struct_item.name.name.clone(),
+                            Self::type_param_defaults(struct_item.generics.as_ref()),
+                        );
                     let fields = struct_item
                         .fields
                         .iter()
@@ -1757,19 +1760,11 @@ impl TypeChecker {
         &ast::Block,
         &Option<ast::Block>,
     )> {
-        let block = else_branch.as_ref()?;
-        if block.statements.len() != 1 {
-            return None;
-        }
-        if let ast::StatementKind::Expression(next) = &block.statements[0].kind {
-            if let ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } = next.kind.as_ref()
-            {
-                return Some((next, condition, then_branch, else_branch));
-            }
+        if let [ast::Statement { kind: ast::StatementKind::Expression(next), .. }] =
+            else_branch.as_ref()?.statements.as_slice()
+            && let ast::ExpressionKind::If { condition, then_branch, else_branch } = next.kind.as_ref()
+        {
+            return Some((next, condition, then_branch, else_branch));
         }
         None
     }
@@ -3390,31 +3385,25 @@ impl TypeChecker {
         }
     }
 
+    /// Whether `from` lends a slice to `to`, a slice or a shared pointer or
+    /// reference to one.
+    fn coerces_to_slice_view(&self, from: &Type, to: &Type) -> bool {
+        let slice = match to {
+            Type::Reference { is_mutable: false, inner } | Type::Pointer { is_mutable: false, inner, .. } => {
+                inner.as_ref()
+            }
+            other => other,
+        };
+        matches!(slice, Type::Slice { element } if self.can_coerce_to_slice(from, element))
+    }
+
     fn is_assignable(&self, expected: &Type, found: &Type) -> bool {
         if expected == found || Self::void_compatible(expected, found) {
             return true;
         }
 
-        if let Type::Slice { element } = expected {
-            if self.can_coerce_to_slice(found, element) {
-                return true;
-            }
-        }
-        if let Type::Reference {
-            is_mutable: false,
-            inner,
-        }
-        | Type::Pointer {
-            is_mutable: false,
-            inner,
-            ..
-        } = expected
-        {
-            if let Type::Slice { element } = inner.as_ref() {
-                if self.can_coerce_to_slice(found, element) {
-                    return true;
-                }
-            }
+        if self.coerces_to_slice_view(found, expected) {
+            return true;
         }
         if let Type::Pointer { inner: e_inner, .. } | Type::Reference { inner: e_inner, .. } =
             expected
@@ -3551,32 +3540,26 @@ impl TypeChecker {
             return true;
         }
 
+        let infer = |expected: &Type, found: &Type, mapping: &mut HashMap<String, Type>| {
+            self.infer_type_params(expected, found, type_params, mapping)
+        };
+        let all = |expected: &[Type], found: &[Type], mapping: &mut HashMap<String, Type>| {
+            expected.len() == found.len()
+                && expected.iter().zip(found).all(|(expected, found)| infer(expected, found, mapping))
+        };
         match (expected, found) {
             (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
-                size == len && self.infer_type_params(element, other, type_params, mapping)
+                size == len && infer(element, other, mapping)
             }
             (Type::Primitive(_), _) | (Type::Unit, _) => {
                 expected == found || Self::void_compatible(expected, found)
             }
-            (
-                Type::Pointer {
-                    is_mutable,
-                    is_volatile: _,
-                    inner,
-                },
-                Type::Primitive(ast::PrimitiveType::Str),
-            ) => {
-                if *is_mutable {
-                    return false;
-                }
-                Self::is_byte_element(inner.as_ref())
+            (Type::Pointer { is_mutable, inner, .. }, Type::Primitive(ast::PrimitiveType::Str)) => {
+                !*is_mutable && Self::is_byte_element(inner)
             }
             (
                 Type::Named { path, generics },
-                Type::Named {
-                    path: found_path,
-                    generics: found_generics,
-                },
+                Type::Named { path: found_path, generics: found_generics },
             ) => {
                 if path != found_path {
                     return false;
@@ -3586,136 +3569,62 @@ impl TypeChecker {
                 // all type-parameter references (they'll be inferred from
                 // argument types instead).
                 if generics.len() != found_generics.len() {
-                    if found_generics.is_empty() && generics.iter().all(|g| {
-                        matches!(g, Type::Named { path, generics: gs } if path.len() == 1 && gs.is_empty() && type_params.contains(&path[0]))
-                    }) {
-                        return true;
-                    }
-                    return false;
+                    return found_generics.is_empty()
+                        && generics.iter().all(|g| {
+                            matches!(g, Type::Named { path, generics }
+                                if path.len() == 1 && generics.is_empty() && type_params.contains(&path[0]))
+                        });
                 }
-                for (exp, got) in generics.iter().zip(found_generics.iter()) {
-                    if !self.infer_type_params(exp, got, type_params, mapping) {
-                        return false;
-                    }
-                }
-                true
+                all(generics, found_generics, mapping)
             }
             (
                 Type::Reference { is_mutable, inner },
-                Type::Reference {
-                    is_mutable: found_mut,
-                    inner: found_inner,
-                },
+                Type::Reference { is_mutable: found_mut, inner: found_inner },
             ) => {
                 // Mutable references coerce to immutable ones.
-                (!*is_mutable || *found_mut)
-                    && self.infer_type_params(inner, found_inner, type_params, mapping)
+                (!*is_mutable || *found_mut) && infer(inner, found_inner, mapping)
             }
-            (
-                Type::Reference { inner, .. },
-                Type::Pointer {
-                    inner: found_inner, ..
-                },
-            ) => {
+            (Type::Reference { inner, .. }, Type::Pointer { inner: found_inner, .. }) => {
                 // Address-of always adds a Pointer layer, so a Pointer-typed
                 // argument whose pointee is itself a reference (e.g. `&mut r`
                 // where r: &mut T) must dereference through before binding:
                 // the variable denotes the referent T, not the pointer slot.
                 match found_inner.as_ref() {
-                    Type::Reference { inner: deref, .. } => {
-                        self.infer_type_params(inner, deref, type_params, mapping)
-                    }
-                    _ => self.infer_type_params(inner, found_inner, type_params, mapping),
+                    Type::Reference { inner: deref, .. } => infer(inner, deref, mapping),
+                    _ => infer(inner, found_inner, mapping),
                 }
             }
-            (
-                Type::Pointer { inner, .. },
-                Type::Reference {
-                    inner: found_inner, ..
-                },
-            ) => self.infer_type_params(inner, found_inner, type_params, mapping),
-            (
-                Type::Pointer {
-                    is_mutable,
-                    is_volatile,
-                    inner,
-                },
-                Type::Pointer {
-                    is_mutable: found_mut,
-                    is_volatile: found_volatile,
-                    inner: found_inner,
-                },
-            ) => {
-                is_mutable == found_mut
-                    && is_volatile == found_volatile
-                    && self.infer_type_params(inner, found_inner, type_params, mapping)
+            (Type::Pointer { inner, .. }, Type::Reference { inner: found_inner, .. }) => {
+                infer(inner, found_inner, mapping)
             }
             (
-                Type::Slice { element },
-                Type::Slice {
-                    element: found_elem,
-                },
-            ) => self.infer_type_params(element, found_elem, type_params, mapping),
+                Type::Pointer { is_mutable, is_volatile, inner },
+                Type::Pointer { is_mutable: found_mut, is_volatile: found_volatile, inner: found_inner },
+            ) => is_mutable == found_mut && is_volatile == found_volatile && infer(inner, found_inner, mapping),
+            (Type::Slice { element }, Type::Slice { element: found } | Type::Array { element: found, .. })
+            | (Type::Optional { inner: element }, Type::Optional { inner: found }) => {
+                infer(element, found, mapping)
+            }
             (Type::Slice { element }, Type::Named { path, generics })
                 if path.last().map(|s| s.as_str()) == Some("Vec") && generics.len() == 1 =>
             {
-                self.infer_type_params(element, &generics[0], type_params, mapping)
+                infer(element, &generics[0], mapping)
             }
-            (
-                Type::Slice { element },
-                Type::Array {
-                    element: found_elem,
-                    ..
-                },
-            ) => self.infer_type_params(element, found_elem, type_params, mapping),
             (Type::Slice { .. }, Type::Reference { inner, .. } | Type::Pointer { inner, .. }) => {
-                self.infer_type_params(expected, inner, type_params, mapping)
+                infer(expected, inner, mapping)
             }
-            (Type::Reference { inner, .. }, found)
-                if matches!(inner.as_ref(), Type::Slice { .. }) =>
-            {
-                self.infer_type_params(inner, found, type_params, mapping)
+            (Type::Reference { inner, .. }, found) if matches!(inner.as_ref(), Type::Slice { .. }) => {
+                infer(inner, found, mapping)
             }
             (
                 Type::Pointer { inner, .. } | Type::Reference { inner, .. },
-                Type::Array {
-                    element: f_elem, ..
-                },
-            ) => self.infer_type_params(inner, f_elem, type_params, mapping),
-            (Type::Optional { inner }, Type::Optional { inner: found_inner }) => {
-                self.infer_type_params(inner, found_inner, type_params, mapping)
-            }
-            (Type::Tuple(items), Type::Tuple(found_items)) => {
-                if items.len() != found_items.len() {
-                    return false;
-                }
-                for (exp, got) in items.iter().zip(found_items.iter()) {
-                    if !self.infer_type_params(exp, got, type_params, mapping) {
-                        return false;
-                    }
-                }
-                true
-            }
+                Type::Array { element: found, .. },
+            ) => infer(inner, found, mapping),
+            (Type::Tuple(items), Type::Tuple(found_items)) => all(items, found_items, mapping),
             (
-                Type::Function {
-                    params,
-                    return_type,
-                },
-                Type::Function {
-                    params: found_params,
-                    return_type: found_return,
-                },
-            ) => {
-                if params.len() != found_params.len() {
-                    return false;
-                }
-                for (exp, got) in params.iter().zip(found_params.iter()) {
-                    if !self.infer_type_params(exp, got, type_params, mapping) {
-                        return false;
-                    }
-                }
-                self.infer_type_params(return_type, found_return, type_params, mapping)
-            }
+                Type::Function { params, return_type },
+                Type::Function { params: found_params, return_type: found_return },
+            ) => all(params, found_params, mapping) && infer(return_type, found_return, mapping),
             (Type::Unknown, _) => true,
             _ => false,
         }
@@ -4438,26 +4347,8 @@ impl TypeChecker {
             return true;
         }
 
-        if let Type::Slice { element } = to {
-            if self.can_coerce_to_slice(from, element) {
-                return true;
-            }
-        }
-        if let Type::Reference {
-            is_mutable: false,
-            inner,
-        }
-        | Type::Pointer {
-            is_mutable: false,
-            inner,
-            ..
-        } = to
-        {
-            if let Type::Slice { element } = inner.as_ref() {
-                if self.can_coerce_to_slice(from, element) {
-                    return true;
-                }
-            }
+        if self.coerces_to_slice_view(from, to) {
+            return true;
         }
         if let Type::Slice { element } = from {
             if matches!(to, Type::Primitive(ast::PrimitiveType::Str)) && Self::is_byte_element(element)

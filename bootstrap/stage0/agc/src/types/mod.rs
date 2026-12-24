@@ -542,23 +542,16 @@ impl Type {
     }
 
     pub fn canonical_key(&self) -> String {
+        let list = |items: &[Type]| items.iter().map(Type::canonical_key).collect::<Vec<_>>().join(",");
         match self {
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            } => {
-                if *is_mutable {
-                    if *is_volatile {
-                        format!("*mut volatile {}", inner.canonical_key())
-                    } else {
-                        format!("*mut {}", inner.canonical_key())
-                    }
-                } else if *is_volatile {
-                    format!("*const volatile {}", inner.canonical_key())
-                } else {
-                    format!("*{}", inner.canonical_key())
-                }
+            Type::Pointer { is_mutable, is_volatile, inner } => {
+                let mutability = match (is_mutable, is_volatile) {
+                    (true, _) => "mut ",
+                    (false, true) => "const ",
+                    (false, false) => "",
+                };
+                let volatility = if *is_volatile { "volatile " } else { "" };
+                format!("*{mutability}{volatility}{}", inner.canonical_key())
             }
             Type::Reference { is_mutable, inner } => {
                 let mutability = if *is_mutable { "mut " } else { "" };
@@ -567,42 +560,15 @@ impl Type {
             Type::Unit => "unit".to_string(),
             Type::Never => "never".to_string(),
             Type::Primitive(p) => format!("{:?}", p).to_lowercase(),
-            Type::Named { path, generics } => {
-                if generics.is_empty() {
-                    path.join("::")
-                } else {
-                    let args = generics
-                        .iter()
-                        .map(|inner| inner.canonical_key())
-                        .collect::<Vec<_>>()
-                        .join(",");
-                    format!("{}<{}>", path.join("::"), args)
-                }
-            }
-            Type::Array { element, size } => {
-                format!("Array<{}, {}>", element.canonical_key(), size)
-            }
+            Type::Named { path, generics } if generics.is_empty() => path.join("::"),
+            Type::Named { path, generics } => format!("{}<{}>", path.join("::"), list(generics)),
+            Type::Array { element, size } => format!("Array<{}, {}>", element.canonical_key(), size),
             Type::Slice { element } => format!("Slice<{}>", element.canonical_key()),
             Type::Task(inner) => format!("Task<{}>", inner.canonical_key()),
             Type::Optional { inner } => format!("optional<{}>", inner.canonical_key()),
-            Type::Tuple(items) => {
-                let args = items
-                    .iter()
-                    .map(|inner| inner.canonical_key())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("({})", args)
-            }
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                let args = params
-                    .iter()
-                    .map(|inner| inner.canonical_key())
-                    .collect::<Vec<_>>()
-                    .join(",");
-                format!("fn({args}) -> {}", return_type.canonical_key())
+            Type::Tuple(items) => format!("({})", list(items)),
+            Type::Function { params, return_type } => {
+                format!("fn({}) -> {}", list(params), return_type.canonical_key())
             }
             Type::Unknown => "unknown".to_string(),
         }
@@ -612,60 +578,27 @@ impl Type {
 
 impl fmt::Display for Type {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let list = |items: &[Type]| items.iter().map(Type::to_string).collect::<Vec<_>>().join(", ");
         match self {
             Type::Unit => write!(f, "void"),
             Type::Never => write!(f, "!"),
             Type::Primitive(p) => write!(f, "{}", format!("{:?}", p).to_lowercase()),
-            Type::Named { path, generics } => {
-                let name = path.join("::");
-                if generics.is_empty() {
-                    write!(f, "{}", name)
-                } else {
-                    let args: Vec<String> = generics.iter().map(|g| g.to_string()).collect();
-                    write!(f, "{}<{}>", name, args.join(", "))
-                }
-            }
-            Type::Reference { is_mutable, inner } => {
-                if *is_mutable {
-                    write!(f, "&mut {}", inner)
-                } else {
-                    write!(f, "&{}", inner)
-                }
-            }
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            } => {
-                if matches!(inner.as_ref(), Type::Unit) {
-                    write!(f, "void*")
-                } else if *is_mutable {
-                    if *is_volatile {
-                        write!(f, "volatile {}*", inner)
-                    } else {
-                        write!(f, "{}*", inner)
-                    }
-                } else if *is_volatile {
-                    write!(f, "const volatile {}*", inner)
-                } else {
-                    write!(f, "const {}*", inner)
-                }
+            Type::Named { path, generics } if generics.is_empty() => write!(f, "{}", path.join("::")),
+            Type::Named { path, generics } => write!(f, "{}<{}>", path.join("::"), list(generics)),
+            Type::Reference { is_mutable: true, inner } => write!(f, "&mut {inner}"),
+            Type::Reference { is_mutable: false, inner } => write!(f, "&{inner}"),
+            Type::Pointer { inner, .. } if matches!(inner.as_ref(), Type::Unit) => write!(f, "void*"),
+            Type::Pointer { is_mutable, is_volatile, inner } => {
+                let constness = if *is_mutable { "" } else { "const " };
+                let volatility = if *is_volatile { "volatile " } else { "" };
+                write!(f, "{constness}{volatility}{inner}*")
             }
             Type::Slice { element } => write!(f, "Slice<{}>", element),
             Type::Task(inner) => write!(f, "Task<{}>", inner),
             Type::Array { element, size } => write!(f, "Array<{}, {}>", element, size),
             Type::Optional { inner } => write!(f, "Optional<{}>", inner),
-            Type::Tuple(items) => {
-                let args: Vec<String> = items.iter().map(|t| t.to_string()).collect();
-                write!(f, "[{}]", args.join(", "))
-            }
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                let args: Vec<String> = params.iter().map(|p| p.to_string()).collect();
-                write!(f, "{}({})", return_type, args.join(", "))
-            }
+            Type::Tuple(items) => write!(f, "[{}]", list(items)),
+            Type::Function { params, return_type } => write!(f, "{}({})", return_type, list(params)),
             Type::Unknown => write!(f, "unknown"),
         }
     }

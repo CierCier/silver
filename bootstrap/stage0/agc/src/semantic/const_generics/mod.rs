@@ -96,6 +96,13 @@ struct Env {
     expansion: u32,
 }
 
+impl Env {
+    /// Marks the type parameters of `generics` as not bound yet.
+    fn open_types(&mut self, generics: Option<&Generics>) {
+        self.open.extend(crate::semantic::typeck::TypeChecker::type_param_names(generics));
+    }
+}
+
 #[derive(Clone)]
 enum Arg {
     Type(Type),
@@ -679,11 +686,7 @@ impl Engine {
             }
             _ => None,
         };
-        for p in generics.iter().flat_map(|g| &g.params) {
-            if let G::Type(t) = p {
-                env.open.insert(t.name.name.clone());
-            }
-        }
+        env.open_types(generics);
         match &mut item.kind {
             ItemKind::Function(f) => {
                 self.signature(&mut f.parameters, &mut f.return_type, &mut env)?;
@@ -747,11 +750,7 @@ impl Engine {
                 for it in &mut d.items {
                     let mut method = env.clone();
                     if let ImplItemKind::Function(f) = it {
-                        for p in f.generics.iter().flat_map(|g| &g.params) {
-                            if let G::Type(t) = p {
-                                method.open.insert(t.name.name.clone());
-                            }
-                        }
+                        method.open_types(f.generics.as_ref());
                     }
                     if !env.constants.is_empty() {
                         method.types.insert("Self".into(), d.self_type.clone());
@@ -798,11 +797,7 @@ impl Engine {
                     // Default bodies are lowered where impls copy them.
                     if let TraitItemKind::Function(f) = member {
                         let mut method = env.clone();
-                        for p in f.generics.iter().flat_map(|g| &g.params) {
-                            if let G::Type(t) = p {
-                                method.open.insert(t.name.name.clone());
-                            }
-                        }
+                        method.open_types(f.generics.as_ref());
                         self.signature(&mut f.parameters, &mut f.return_type, &mut method)?;
                     }
                 }
