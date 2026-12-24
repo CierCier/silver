@@ -2,9 +2,7 @@
 
 This document describes how `-fsanitize` is implemented across the compiler,
 the standard library, the linker step, and the report pipeline. For
-usage, flags, and examples, see [sanitizers.md](sanitizers.md). The decision
-record is the 2026-12-05 entry in
-[internal/architecture-decisions.md](internal/architecture-decisions.md).
+usage, flags, and examples, see [sanitizers.md](sanitizers.md).
 
 ## Design summary
 
