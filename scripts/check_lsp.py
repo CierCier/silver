@@ -4421,18 +4421,18 @@ class NativeLsp(unittest.TestCase):
         text = "".join(f"i32 edited_{item}(i32 value) {{ return value; }}\n" for item in range(500))
         uri = self.open(text, "edited.ag")
         self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
-        # The allocator keeps freed pages: the process settles after about 40
-        # edits and then moves by up to 15 MB. A kept analysis adds far more.
+        # The allocator keeps freed pages, so one reading can be 40 MB above the
+        # next. The lowest of many readings only rises when analyses are kept.
+        sizes = []
         for version in range(2, 102):
-            if version == 42:
-                baseline = rss()
             self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
                               "contentChanges": [{"text": text}]})
             symbols = self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
             self.assertEqual(len(symbols), 500)
             tokens = self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
             self.assertTrue(tokens["data"])
-        self.assertLess(rss() - baseline, 24 * 1024, "replacing open snapshots leaks the previous analysis")
+            sizes.append(rss())
+        self.assertLess(min(sizes[50:]) - min(sizes[:50]), 24 * 1024, "replacing open snapshots leaks the previous analysis")
 
     def test_call_hierarchy_groups_call_sites_and_rejects_stale_items(self):
         text = ("import helper { answer as compute };\n"
