@@ -1234,7 +1234,7 @@ impl TypeChecker {
             .collect()
     }
 
-    fn type_param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = String> + '_ {
+    pub(crate) fn type_param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = String> + '_ {
         generics.into_iter().flat_map(|generics| &generics.params).filter_map(|param| match param {
             ast::GenericParam::Type(param) => Some(param.name.name.clone()),
             _ => None,

@@ -2,6 +2,7 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::typeck::TypeChecker;
 use crate::types::Type;
 use crate::semantic::type_properties::{TypePropertiesContext, is_copy_with};
 
@@ -57,6 +58,13 @@ struct TraitAssocType {
     span: Span,
 }
 
+fn report(errors: &mut Vec<TraitError>, span: Span, message: impl Into<String>) {
+    errors.push(TraitError {
+        message: message.into(),
+        span,
+    });
+}
+
 impl TraitRegistry {
     pub fn collect(program: &ast::Program) -> (Self, Vec<TraitError>) {
         let mut registry = TraitRegistry::default();
@@ -90,10 +98,8 @@ impl TraitRegistry {
             };
 
             if registry.traits.contains_key(&trait_item.name.name) {
-                errors.push(TraitError {
-                    message: format!("duplicate trait definition '{}'", trait_item.name.name),
-                    span: trait_item.name.span,
-                });
+                let message = format!("duplicate trait definition '{}'", trait_item.name.name);
+                report(&mut errors, trait_item.name.span, message);
                 continue;
             }
 
@@ -124,28 +130,19 @@ impl TraitRegistry {
             for bound in &trait_item.super_traits {
                 let super_name = trait_name_from_ref(&bound.trait_ref);
                 if super_name.is_empty() {
-                    errors.push(TraitError {
-                        message: "invalid super trait reference".to_string(),
-                        span: bound.trait_ref.span,
-                    });
+                    report(&mut errors, bound.trait_ref.span, "invalid super trait reference");
                     continue;
                 }
                 if bound.trait_ref.path.len() > 1 {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, bound.trait_ref.span, format!(
                             "unknown super trait '{}'",
                             trait_path_key(&bound.trait_ref.path)
-                        ),
-                        span: bound.trait_ref.span,
-                    });
+                        ));
                     continue;
                 }
                 if !registry.trait_names.contains(&super_name) && super_name != trait_item.name.name
                 {
-                    errors.push(TraitError {
-                        message: format!("unknown super trait '{}'", super_name),
-                        span: bound.trait_ref.span,
-                    });
+                    report(&mut errors, bound.trait_ref.span, format!("unknown super trait '{}'", super_name));
                 }
                 def.super_traits.push(super_name);
             }
@@ -170,13 +167,10 @@ impl TraitRegistry {
                             .collect();
                         let overloads = def.methods.entry(name.clone()).or_default();
                         if overloads.iter().any(|method| method.params == params) {
-                            errors.push(TraitError {
-                                message: format!(
+                            report(&mut errors, func.name.span, format!(
                                     "duplicate trait method '{}' in trait '{}'",
                                     name, trait_item.name.name
-                                ),
-                                span: func.name.span,
-                            });
+                                ));
                             continue;
                         }
                         let return_type = func.return_type.as_ref().map(Type::from_ast);
@@ -190,13 +184,10 @@ impl TraitRegistry {
                     ast::TraitItemKind::AssociatedType(assoc) => {
                         let name = assoc.name.name.clone();
                         if def.assoc_types.contains_key(&name) {
-                            errors.push(TraitError {
-                                message: format!(
+                            report(&mut errors, assoc.name.span, format!(
                                     "duplicate associated type '{}' in trait '{}'",
                                     name, trait_item.name.name
-                                ),
-                                span: assoc.name.span,
-                            });
+                                ));
                             continue;
                         }
                         def.assoc_types.insert(
@@ -215,13 +206,10 @@ impl TraitRegistry {
                     ast::TraitItemKind::AssociatedFunctionValue(fv) => {
                         let name = fv.name.name.clone();
                         if def.assoc_fn_values.contains_key(&name) {
-                            errors.push(TraitError {
-                                message: format!(
+                            report(&mut errors, fv.name.span, format!(
                                     "duplicate associated function value '{}' in trait '{}'",
                                     name, trait_item.name.name
-                                ),
-                                span: fv.name.span,
-                            });
+                                ));
                             continue;
                         }
                         let fn_type = Type::Function {
@@ -279,14 +267,11 @@ impl TraitRegistry {
             let name = &trait_item.name.name;
             let mut path = vec![name.clone()];
             if path_back(self, name, name, &mut path, &mut HashSet::default()) {
-                errors.push(TraitError {
-                    message: format!(
+                report(errors, trait_item.name.span, format!(
                         "trait `{}` is its own supertrait: {}",
                         name,
                         path.join(" -> ")
-                    ),
-                    span: trait_item.name.span,
-                });
+                    ));
             }
         }
     }
@@ -312,10 +297,7 @@ impl TraitRegistry {
             let trait_key = trait_path_key(&trait_ref.path);
             let trait_name = trait_name_from_ref(trait_ref);
             if trait_ref.path.len() > 1 {
-                errors.push(TraitError {
-                    message: format!("unknown trait '{}'", trait_key),
-                    span: trait_ref.span,
-                });
+                report(&mut errors, trait_ref.span, format!("unknown trait '{}'", trait_key));
                 continue;
             }
             let trait_def = match self.traits.get(&trait_name) {
@@ -324,10 +306,7 @@ impl TraitRegistry {
                     if self.imported_aliases.contains_key(&trait_name) {
                         errors.push(alias_impl_error(&trait_name, trait_ref.span));
                     } else if !self.trait_names.contains(&trait_name) {
-                        errors.push(TraitError {
-                            message: format!("unknown trait '{}'", trait_key),
-                            span: trait_ref.span,
-                        });
+                        report(&mut errors, trait_ref.span, format!("unknown trait '{}'", trait_key));
                     }
                     continue;
                 }
@@ -337,13 +316,13 @@ impl TraitRegistry {
                 continue;
             }
 
-            let self_key = type_key(&Type::from_ast(&impl_item.self_type));
+            let self_key = Type::from_ast(&impl_item.self_type).canonical_key();
             let args = trait_ref
                 .generics
                 .as_deref()
                 .unwrap_or_default()
                 .iter()
-                .map(|arg| type_key(&Type::from_ast(arg)))
+                .map(|arg| Type::from_ast(arg).canonical_key())
                 .collect::<Vec<_>>();
             let impl_key = if args.is_empty() {
                 format!("{} for {}", trait_key, self_key)
@@ -351,22 +330,17 @@ impl TraitRegistry {
                 format!("{}<{}> for {}", trait_key, args.join(","), self_key)
             };
             if impl_keys.contains_key(&impl_key) {
-                errors.push(TraitError {
-                    message: format!("conflicting impl for '{}'", impl_key),
-                    span: trait_ref.span,
-                });
+                report(&mut errors, trait_ref.span, format!("conflicting impl for '{}'", impl_key));
             } else {
                 impl_keys.insert(impl_key.clone(), trait_ref.span);
             }
 
-            if is_foreign_trait(trait_ref) && !self.is_local_type(&impl_item.self_type) {
-                errors.push(TraitError {
-                    message: format!("orphan rule violation for '{}'", impl_key),
-                    span: trait_ref.span,
-                });
+            if trait_ref.path.len() > 1 && !self.is_local_type(&impl_item.self_type) {
+                report(&mut errors, trait_ref.span, format!("orphan rule violation for '{}'", impl_key));
             }
 
-            let mut impl_generics = impl_generic_names(&impl_item.generics);
+            let mut impl_generics: HashSet<String> =
+                TypeChecker::type_param_names(impl_item.generics.as_ref()).collect();
             impl_generics.extend(impl_item.implicit_type_params.iter().cloned());
             validate_impl_bounds(
                 &self.trait_names,
@@ -382,13 +356,13 @@ impl TraitRegistry {
             let expected_params = trait_def.type_params.len();
             let provided_params = trait_ref.generics.as_ref().map(|g| g.len()).unwrap_or(0);
             if expected_params != provided_params {
-                errors.push(TraitError {
-                    message: format!(
-                        "trait '{}' expects {} type parameters, found {}",
-                        trait_def.name, expected_params, provided_params
-                    ),
-                    span: trait_ref.span,
-                });
+                let message = format!(
+                    "trait '{}' expects {} type parameters, found {}",
+                    trait_def.name, expected_params, provided_params
+                );
+                // Reported twice, as it always has been.
+                report(&mut errors, trait_ref.span, message.clone());
+                report(&mut errors, trait_ref.span, message);
             } else if let Some(generics) = &trait_ref.generics {
                 for (name, ty) in trait_def.type_params.iter().zip(generics.iter()) {
                     subst.insert(name.clone(), Type::from_ast(ty));
@@ -419,12 +393,9 @@ impl TraitRegistry {
                     }
                     if trait_name == BUILTIN_COPY && bound.trait_ref.generics.is_none() {
                         if !copy.holds(arg_type) {
-                            errors.push(TraitError {
-                                message: crate::diagnostics::messages::bound_requires_copy(
-                                    &type_key(arg_type),
-                                ),
-                                span: bound.trait_ref.span,
-                            });
+                            report(&mut errors, bound.trait_ref.span, crate::diagnostics::messages::bound_requires_copy(
+                                    &arg_type.canonical_key(),
+                                ));
                         }
                         continue;
                     }
@@ -432,33 +403,11 @@ impl TraitRegistry {
                         continue;
                     }
                     if !self.has_impl(&trait_name, arg_type, program, &mut copy, &mut Vec::new()) {
-                        errors.push(TraitError {
-                            message: crate::diagnostics::messages::unmet_bound(arg_type, &trait_name, "", ""),
-                            span: bound.trait_ref.span,
-                        });
+                        let message = crate::diagnostics::messages::unmet_bound(arg_type, &trait_name, "", "");
+                        report(&mut errors, bound.trait_ref.span, message);
                     }
                 }
             }
-
-            let mut subst = HashMap::default();
-            let expected_params = trait_def.type_params.len();
-            let provided_params = trait_ref.generics.as_ref().map(|g| g.len()).unwrap_or(0);
-            if expected_params != provided_params {
-                errors.push(TraitError {
-                    message: format!(
-                        "trait '{}' expects {} type parameters, found {}",
-                        trait_def.name, expected_params, provided_params
-                    ),
-                    span: trait_ref.span,
-                });
-            } else if let Some(generics) = &trait_ref.generics {
-                for (name, ty) in trait_def.type_params.iter().zip(generics.iter()) {
-                    subst.insert(name.clone(), Type::from_ast(ty));
-                }
-            }
-            // `Self` is the implicit first trait type parameter; bind it to
-            // the impl's self type so trait signatures using `Self` unify.
-            subst.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
 
             let mut impl_methods: HashMap<String, Vec<ast::ImplFunction>> = HashMap::default();
             let mut impl_assoc: HashMap<String, ast::ImplAssociatedType> = HashMap::default();
@@ -513,13 +462,10 @@ impl TraitRegistry {
                         .or_else(|| overloads.first())
                 });
                 let Some(impl_method) = overload else {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, trait_def.span, format!(
                             "missing method '{}' for trait '{}'",
                             method.name, trait_def.name
-                        ),
-                        span: trait_def.span,
-                    });
+                        ));
                     continue;
                 };
 
@@ -529,22 +475,16 @@ impl TraitRegistry {
                     .map(|param| Type::from_ast(&param.param_type))
                     .collect::<Vec<_>>();
                 if params.len() != method.params.len() {
-                    errors.push(TraitError {
-                        message: format!("method '{}' parameter count mismatch", method.name),
-                        span: impl_method.span,
-                    });
+                    report(&mut errors, impl_method.span, format!("method '{}' parameter count mismatch", method.name));
                     continue;
                 }
                 for (idx, (expected, found)) in method.params.iter().zip(params.iter()).enumerate()
                 {
                     if !unify_type(expected, found, &subst, &impl_generics, &mut impl_subst) {
-                        errors.push(TraitError {
-                            message: format!(
+                        report(&mut errors, impl_method.span, format!(
                                 "method '{}' parameter {} type mismatch",
                                 method.name, idx
-                            ),
-                            span: impl_method.span,
-                        });
+                            ));
                         break;
                     }
                 }
@@ -558,10 +498,7 @@ impl TraitRegistry {
                     _ => false,
                 };
                 if !matches {
-                    errors.push(TraitError {
-                        message: format!("method '{}' return type mismatch", method.name),
-                        span: impl_method.span,
-                    });
+                    report(&mut errors, impl_method.span, format!("method '{}' return type mismatch", method.name));
                 }
             }
 
@@ -570,36 +507,27 @@ impl TraitRegistry {
                     continue;
                 }
                 if !impl_assoc.contains_key(&assoc.name) {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, assoc.span, format!(
                             "missing associated type '{}' for trait '{}'",
                             assoc.name, trait_def.name
-                        ),
-                        span: assoc.span,
-                    });
+                        ));
                 }
             }
 
             for fv in trait_def.assoc_fn_values.values() {
                 let Some(impl_method) = impl_methods.get(&fv.name).and_then(|f| f.first()) else {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, fv.span, format!(
                             "missing associated function value '{}' for trait '{}'",
                             fv.name, trait_def.name
-                        ),
-                        span: fv.span,
-                    });
+                        ));
                     continue;
                 };
 
                 if impl_method.method_kind != ast::MethodKind::Static {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' must be a static function (no self parameter)",
                             fv.name
-                        ),
-                        span: impl_method.span,
-                    });
+                        ));
                     continue;
                 }
 
@@ -618,13 +546,10 @@ impl TraitRegistry {
                 };
 
                 if params.len() != expected_params.len() {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' parameter count mismatch: expected {}, found {}",
                             fv.name, expected_params.len(), params.len()
-                        ),
-                        span: impl_method.span,
-                    });
+                        ));
                     continue;
                 }
 
@@ -632,13 +557,10 @@ impl TraitRegistry {
                     expected_params.iter().zip(params.iter()).enumerate()
                 {
                     if !unify_type(expected, found, &subst, &impl_generics, &mut impl_subst) {
-                        errors.push(TraitError {
-                            message: format!(
+                        report(&mut errors, impl_method.span, format!(
                                 "associated function value '{}' parameter {} type mismatch",
                                 fv.name, idx
-                            ),
-                            span: impl_method.span,
-                        });
+                            ));
                         break;
                     }
                 }
@@ -652,13 +574,10 @@ impl TraitRegistry {
                     _ => false,
                 };
                 if !matches {
-                    errors.push(TraitError {
-                        message: format!(
+                    report(&mut errors, impl_method.span, format!(
                             "associated function value '{}' return type mismatch",
                             fv.name
-                        ),
-                        span: impl_method.span,
-                    });
+                        ));
                 }
             }
         }
@@ -667,9 +586,6 @@ impl TraitRegistry {
     }
 }
 
-fn type_key(ty: &Type) -> String {
-    ty.canonical_key()
-}
 
 fn trait_name_from_ref(trait_ref: &ast::TraitRef) -> String {
     trait_ref
@@ -734,14 +650,7 @@ fn copy_rules(
     let mut context = TypePropertiesContext::new();
     context.insert_module_exports(imported_modules);
     let parameters = |generics: &Option<ast::Generics>| -> Vec<String> {
-        generics
-            .iter()
-            .flat_map(|generics| &generics.params)
-            .filter_map(|param| match param {
-                ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-            })
-            .collect()
+        TypeChecker::type_param_names(generics.as_ref()).collect()
     };
     for item in &program.items {
         match &item.kind {
@@ -771,7 +680,7 @@ fn copy_rules(
                     .as_ref()
                     .is_some_and(|trait_ref| trait_name_from_ref(trait_ref) == "Drop") =>
             {
-                let owner = type_key(&Type::from_ast(&implementation.self_type));
+                let owner = Type::from_ast(&implementation.self_type).canonical_key();
                 let base = owner.split('<').next().unwrap_or_default().to_string();
                 context.drop_bases.insert(base);
             }
@@ -788,24 +697,15 @@ fn validate_bound_trait(
 ) {
     let name = trait_name_from_ref(&bound.trait_ref);
     if name.is_empty() {
-        errors.push(TraitError {
-            message: "invalid trait bound".to_string(),
-            span: bound.trait_ref.span,
-        });
+        report(errors, bound.trait_ref.span, "invalid trait bound");
         return;
     }
     if bound.trait_ref.path.len() > 1 {
-        errors.push(TraitError {
-            message: format!("unknown trait '{}'", trait_path_key(&bound.trait_ref.path)),
-            span: bound.trait_ref.span,
-        });
+        report(errors, bound.trait_ref.span, format!("unknown trait '{}'", trait_path_key(&bound.trait_ref.path)));
         return;
     }
     if !trait_names.contains(&name) && name != BUILTIN_COPY && name != BUILTIN_CALLABLE {
-        errors.push(TraitError {
-            message: format!("unknown trait '{}'", trait_path_key(&bound.trait_ref.path)),
-            span: bound.trait_ref.span,
-        });
+        report(errors, bound.trait_ref.span, format!("unknown trait '{}'", trait_path_key(&bound.trait_ref.path)));
     }
 }
 
@@ -846,60 +746,31 @@ fn validate_impl_bounds(
     let Some(generics) = generics else {
         return;
     };
-
-    for param in &generics.params {
-        if let ast::GenericParam::Type(type_param) = param {
-            for bound in &type_param.bounds {
-                validate_bound_trait(trait_names, bound, errors);
-            }
+    validate_generic_bounds(trait_names, &generics.params, generics.where_clause.as_ref(), errors);
+    for predicate in generics.where_clause.iter().flat_map(|clause| &clause.predicates) {
+        let ast::WherePredicate::Type { bounded_type, bounds } = predicate else {
+            continue;
+        };
+        let bounded = Type::from_ast(bounded_type);
+        if contains_impl_generic(&bounded, impl_generics) {
+            continue;
         }
-    }
-
-    if let Some(where_clause) = &generics.where_clause {
-        for predicate in &where_clause.predicates {
-            let ast::WherePredicate::Type {
-                bounded_type,
-                bounds,
-            } = predicate
-            else {
-                continue;
-            };
-            let bounded = Type::from_ast(bounded_type);
-            let concrete = !contains_impl_generic(&bounded, impl_generics);
-            for bound in bounds {
-                validate_bound_trait(trait_names, bound, errors);
-                if concrete {
-                    let trait_name = trait_name_from_ref(&bound.trait_ref);
-                    if !trait_name.is_empty()
-                        && !registry.has_impl(&trait_name, &bounded, program, copy, &mut Vec::new())
-                    {
-                        errors.push(TraitError {
-                            message: crate::diagnostics::messages::unmet_bound(&bounded, &trait_name, "", ""),
-                            span: bound.trait_ref.span,
-                        });
-                    }
-                }
+        for bound in bounds {
+            let trait_name = trait_name_from_ref(&bound.trait_ref);
+            if !trait_name.is_empty()
+                && !registry.has_impl(&trait_name, &bounded, program, copy, &mut Vec::new())
+            {
+                report(
+                    errors,
+                    bound.trait_ref.span,
+                    crate::diagnostics::messages::unmet_bound(&bounded, &trait_name, "", ""),
+                );
             }
         }
     }
 }
 
-fn impl_generic_names(generics: &Option<ast::Generics>) -> HashSet<String> {
-    let mut names = HashSet::default();
-    let Some(generics) = generics else {
-        return names;
-    };
-    for param in &generics.params {
-        if let ast::GenericParam::Type(type_param) = param {
-            names.insert(type_param.name.name.clone());
-        }
-    }
-    names
-}
 
-fn substitute_type(ty: &Type, subst: &HashMap<String, Type>) -> Type {
-    ty.substitute(subst)
-}
 
 fn unify_type(
     expected: &Type,
@@ -908,7 +779,7 @@ fn unify_type(
     impl_generics: &HashSet<String>,
     impl_subst: &mut HashMap<String, Type>,
 ) -> bool {
-    let expected = substitute_type(expected, subst);
+    let expected = expected.substitute(subst);
 
     if let Type::Named { path, generics } = found
         && path.len() == 1
@@ -925,150 +796,65 @@ fn unify_type(
         return true;
     }
 
-    if let (Type::Reference { inner: exp_inner, .. }, _) = (&expected, found) {
-        if unify_type(exp_inner, found, subst, impl_generics, impl_subst) {
-            return true;
-        }
+    let mut unify = |expected: &Type, found: &Type| unify_type(expected, found, subst, impl_generics, impl_subst);
+    // A reference or pointer on either side may be looked through.
+    if let Type::Reference { inner, .. } = &expected
+        && unify(inner, found)
+    {
+        return true;
     }
-    if let (_, Type::Reference { inner: found_inner, .. }) = (&expected, found) {
-        if unify_type(&expected, found_inner, subst, impl_generics, impl_subst) {
-            return true;
-        }
+    if let Type::Reference { inner, .. } = found
+        && unify(&expected, inner)
+    {
+        return true;
     }
-    if let (Type::Pointer { inner: exp_inner, .. }, _) = (&expected, found) {
-        if unify_type(exp_inner, found, subst, impl_generics, impl_subst) {
-            return true;
-        }
+    if let Type::Pointer { inner, .. } = &expected
+        && unify(inner, found)
+    {
+        return true;
     }
-    if let (_, Type::Pointer { inner: found_inner, .. }) = (&expected, found) {
-        if unify_type(&expected, found_inner, subst, impl_generics, impl_subst) {
-            return true;
-        }
+    if let Type::Pointer { inner, .. } = found
+        && unify(&expected, inner)
+    {
+        return true;
     }
 
+    let mut all = |expected: &[Type], found: &[Type]| {
+        expected.len() == found.len() && expected.iter().zip(found).all(|(expected, found)| unify(expected, found))
+    };
     match (&expected, found) {
         (Type::Unknown, _) => true,
         (Type::Array { element, size }, Type::Array { element: other, size: len }) => {
-            size == len && unify_type(element, other, subst, impl_generics, impl_subst)
+            size == len && unify(element, other)
         }
         (Type::Primitive(_), _) | (Type::Unit, _) => &expected == found,
         (
             Type::Named { path, generics },
-            Type::Named {
-                path: found_path,
-                generics: found_generics,
-            },
-        ) => {
-            if path != found_path || generics.len() != found_generics.len() {
-                return false;
-            }
-            for (exp, got) in generics.iter().zip(found_generics.iter()) {
-                if !unify_type(exp, got, subst, impl_generics, impl_subst) {
-                    return false;
-                }
-            }
-            true
-        }
+            Type::Named { path: found_path, generics: found_generics },
+        ) => path == found_path && all(generics, found_generics),
         (
             Type::Reference { is_mutable, inner },
-            Type::Reference {
-                is_mutable: found_mut,
-                inner: found_inner,
-            },
-        ) => {
-            is_mutable == found_mut
-                && unify_type(inner, found_inner, subst, impl_generics, impl_subst)
-        }
+            Type::Reference { is_mutable: found_mut, inner: found_inner },
+        ) => is_mutable == found_mut && unify(inner, found_inner),
         (
-            Type::Pointer {
-                is_mutable,
-                is_volatile,
-                inner,
-            },
-            Type::Pointer {
-                is_mutable: found_mut,
-                is_volatile: found_volatile,
-                inner: found_inner,
-            },
-        ) => {
-            is_mutable == found_mut
-                && is_volatile == found_volatile
-                && unify_type(inner, found_inner, subst, impl_generics, impl_subst)
-        }
+            Type::Pointer { is_mutable, is_volatile, inner },
+            Type::Pointer { is_mutable: found_mut, is_volatile: found_volatile, inner: found_inner },
+        ) => is_mutable == found_mut && is_volatile == found_volatile && unify(inner, found_inner),
+        (Type::Slice { element }, Type::Slice { element: found })
+        | (Type::Optional { inner: element }, Type::Optional { inner: found }) => unify(element, found),
+        (Type::Tuple(items), Type::Tuple(found_items)) => all(items, found_items),
         (
-            Type::Slice { element },
-            Type::Slice {
-                element: found_elem,
-            },
-        ) => unify_type(element, found_elem, subst, impl_generics, impl_subst),
-        (Type::Optional { inner }, Type::Optional { inner: found_inner }) => {
-            unify_type(inner, found_inner, subst, impl_generics, impl_subst)
-        }
-        (Type::Tuple(items), Type::Tuple(found_items)) => {
-            if items.len() != found_items.len() {
-                return false;
-            }
-            for (exp, got) in items.iter().zip(found_items.iter()) {
-                if !unify_type(exp, got, subst, impl_generics, impl_subst) {
-                    return false;
-                }
-            }
-            true
-        }
-        (
-            Type::Function {
-                params,
-                return_type,
-            },
-            Type::Function {
-                params: found_params,
-                return_type: found_return,
-            },
-        ) => {
-            if params.len() != found_params.len() {
-                return false;
-            }
-            for (exp, got) in params.iter().zip(found_params.iter()) {
-                if !unify_type(exp, got, subst, impl_generics, impl_subst) {
-                    return false;
-                }
-            }
-            unify_type(return_type, found_return, subst, impl_generics, impl_subst)
-        }
+            Type::Function { params, return_type },
+            Type::Function { params: found_params, return_type: found_return },
+        ) => all(params, found_params) && unify(return_type, found_return),
         _ => false,
     }
 }
 
 fn contains_impl_generic(ty: &Type, impl_generics: &HashSet<String>) -> bool {
-    match ty {
-        Type::Named { path, generics } => {
-            if path.len() == 1 && impl_generics.contains(&path[0]) {
-                return true;
-            }
-            generics
-                .iter()
-                .any(|inner| contains_impl_generic(inner, impl_generics))
-        }
-        Type::Reference { inner, .. }
-        | Type::Pointer { inner, .. }
-        | Type::Slice { element: inner, .. }
-        | Type::Array { element: inner, .. }
-        | Type::Optional { inner }
-        | Type::Task(inner) => contains_impl_generic(inner, impl_generics),
-        Type::Tuple(items) => items
-            .iter()
-            .any(|inner| contains_impl_generic(inner, impl_generics)),
-        Type::Function {
-            params,
-            return_type,
-        } => {
-            params
-                .iter()
-                .any(|inner| contains_impl_generic(inner, impl_generics))
-                || contains_impl_generic(return_type, impl_generics)
-        }
-        Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => false,
-    }
+    ty.any(&|part| {
+        matches!(part, Type::Named { path, .. } if path.len() == 1 && impl_generics.contains(&path[0]))
+    })
 }
 
 impl TraitRegistry {
@@ -1094,7 +880,7 @@ impl TraitRegistry {
         if let Some(supers) = self.imported_aliases.get(trait_name) {
             return self.alias_holds(trait_name, supers, ty, program, copy, visiting);
         }
-        let self_key = type_key(ty);
+        let self_key = ty.canonical_key();
         for item in &program.items {
             let ast::ItemKind::Impl(impl_item) = &item.kind else {
                 continue;
@@ -1106,7 +892,7 @@ impl TraitRegistry {
             if name != trait_name {
                 continue;
             }
-            let impl_key = type_key(&Type::from_ast(&impl_item.self_type));
+            let impl_key = Type::from_ast(&impl_item.self_type).canonical_key();
             if impl_key == self_key {
                 return true;
             }
@@ -1149,9 +935,6 @@ impl TraitRegistry {
     }
 }
 
-fn is_foreign_trait(trait_ref: &ast::TraitRef) -> bool {
-    trait_ref.path.len() > 1
-}
 
 fn alias_impl_error(alias: &str, span: Span) -> TraitError {
     TraitError {
