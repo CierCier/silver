@@ -217,7 +217,7 @@ impl TypeChecker {
     ) {
         self.current_bounds = type_params
             .iter()
-            .filter(|name| !self.known_types.contains_key(*name))
+            .filter(|name| !self.known_types.contains(*name))
             .map(|name| (name.clone(), Vec::new()))
             .collect();
         for generics in generics.iter().flatten() {

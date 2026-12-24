@@ -266,7 +266,7 @@ impl TypeChecker {
         }
         // Matching generic type params: the comparison is checked at
         // monomorphization time via the recorded implicit guard.
-        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains_key(name)) {
+        if left_ty == right_ty && left_ty.bare_name().is_some_and(|name| !self.known_types.contains(name)) {
             self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span);
             return BOOL;
         }
@@ -502,7 +502,6 @@ impl TypeChecker {
         let ty = self.check_expr(place, None);
         match place.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
-                self.mark_moved(&ident.name);
                 if self.is_static_var(&ident.name) {
                     self.error(format!("cannot move out of static variable '{}'", ident.name), expr.span);
                 }
@@ -743,7 +742,7 @@ impl TypeChecker {
         match ty {
             Type::Pointer { inner, .. } | Type::Reference { inner, .. } => self.is_bare_type_param(inner),
             _ => ty.bare_name().is_some_and(|name| {
-                self.current_type_params.contains(name) || !self.known_types.contains_key(name)
+                self.current_type_params.contains(name) || !self.known_types.contains(name)
             }),
         }
     }

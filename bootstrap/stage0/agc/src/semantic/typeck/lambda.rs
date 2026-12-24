@@ -482,7 +482,7 @@ impl TypeChecker {
         if span.expansion != 0 {
             name = format!("{name}_m{}", span.expansion);
         }
-        while self.functions.contains_key(&name) || self.known_types.contains_key(&name) {
+        while self.functions.contains_key(&name) || self.known_types.contains(&name) {
             name.push('_');
         }
         let mut lowered_body = body.clone();
@@ -694,9 +694,7 @@ impl TypeChecker {
             generics: None,
             fields,
         };
-        let type_symbol = self.lambdas.symbols.intern(format!("type::{name}"));
-        self.known_types.insert(name.clone(), type_symbol);
-        self.known_type_ids.insert(type_symbol);
+        self.known_types.insert(name.clone());
         self.struct_defs.insert(
             name.clone(),
             StructDef {
