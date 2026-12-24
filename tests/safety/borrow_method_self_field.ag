@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot borrow 'self' as mutable because it is already borrowed as shared
+// error: cannot borrow 'self.items' as mutable because it is already borrowed as shared
 // error: previous shared borrow occurs here
 //
 // Methods get the same borrow check as free functions (#114): `r` points

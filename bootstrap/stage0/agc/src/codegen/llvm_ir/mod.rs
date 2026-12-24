@@ -112,7 +112,8 @@ pub(crate) struct VarInfo<'ctx> {
 pub(crate) enum DeferAction<'ctx> {
     OwnerCleanup(owner_state::RuntimeOwner<'ctx>),
     /// Execute a parsed AST statement (from `defer { }` or `defer stmt;`)
-    Statement(ast::Statement),
+    /// with the variables its scope held where it was written.
+    Statement(ast::Statement, HashMap<String, VarInfo<'ctx>>),
     /// Call the drop function for a variable: (mangled_fn_name, ptr_to_var)
     DropCall(String, PointerValue<'ctx>),
     /// Tag-aware drop of an enum's payload: (enum_type, ptr_to_enum).

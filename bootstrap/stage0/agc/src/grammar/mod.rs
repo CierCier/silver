@@ -9,8 +9,10 @@ pub mod body;
 pub mod lexspec;
 pub mod lower;
 pub mod parser;
+pub mod recover;
 
 pub use ast_view::*;
 pub use lexspec::{SilverLexSpec, Tok};
-pub use lower::lower_source_graph;
+pub use lower::parse_source;
 pub use parser::{parse_ag, NodeKind};
+pub use recover::{parse_recovering, source_tokens};

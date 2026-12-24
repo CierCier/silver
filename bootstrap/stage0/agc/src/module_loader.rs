@@ -626,6 +626,8 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
     // 1. Explicit CLI --sysroot
     if let Some(root) = sysroot {
         add_sysroot_candidates(&mut dirs, root);
+        // A source checkout keeps `std` at its top.
+        add_dir_unique(&mut dirs, root.to_path_buf());
     }
 
     // 2. SILVER_SYSROOT environment variable
@@ -633,6 +635,7 @@ pub fn module_loader_default_dirs(sysroot: Option<&Path>) -> Vec<PathBuf> {
         && !home.is_empty()
     {
         add_sysroot_candidates(&mut dirs, Path::new(&home));
+        add_dir_unique(&mut dirs, PathBuf::from(home));
     }
 
     // 3. Build-time configured sysroot (from build.rs)

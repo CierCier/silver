@@ -9,6 +9,7 @@
 //!
 //! Outside a recording the functions are plain filesystem calls.
 
+use std::cell::RefCell;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -136,7 +137,33 @@ pub fn emit_diagnostic(text: String) {
     }
 }
 
+thread_local! {
+    static OVERLAY: RefCell<FxHashMap<PathBuf, String>> = RefCell::default();
+}
+
+/// Makes this thread read `files` instead of the disk, so an editor's unsaved
+/// text is what gets compiled. A path that does not exist on disk is a file
+/// too. Paths must be canonical.
+pub fn set_overlay(files: FxHashMap<PathBuf, String>) {
+    OVERLAY.set(files);
+}
+
+fn overlaid<T>(path: &Path, read: impl Fn(&String) -> T) -> Option<T> {
+    OVERLAY.with_borrow(|files| {
+        if files.is_empty() {
+            return None;
+        }
+        files.get(path).map(&read).or_else(|| {
+            let canonical = std::fs::canonicalize(path).ok()?;
+            files.get(&canonical).map(&read)
+        })
+    })
+}
+
 pub fn is_file(path: &Path) -> bool {
+    if overlaid(path, |_| ()).is_some() {
+        return true;
+    }
     if !recording() {
         return path.is_file();
     }
@@ -146,6 +173,9 @@ pub fn is_file(path: &Path) -> bool {
 }
 
 pub fn exists(path: &Path) -> bool {
+    if overlaid(path, |_| ()).is_some() {
+        return true;
+    }
     if !recording() {
         return path.exists();
     }
@@ -155,6 +185,9 @@ pub fn exists(path: &Path) -> bool {
 }
 
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
+    if let Some(bytes) = overlaid(path, |text| text.clone().into_bytes()) {
+        return Ok(bytes);
+    }
     let result = std::fs::read(path);
     if recording() {
         match &result {

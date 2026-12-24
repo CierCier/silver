@@ -1392,7 +1392,14 @@ impl<'a> ParallelGraphExecutor<'a> {
             &mut ast,
             node.source_path.parent(),
             Some(&node.source_path),
-        )?;
+        )
+        .map_err(|errors| {
+            errors
+                .iter()
+                .map(crate::diagnostics::Diagnostic::render)
+                .collect::<Vec<_>>()
+                .join("\n")
+        })?;
 
         let mut cfg_set = crate::cfg::CfgSet::parse(&self.loader.cfg_flags);
         crate::cfg::add_derived_cfgs(
@@ -1513,6 +1520,15 @@ impl<'a> ParallelGraphExecutor<'a> {
             crate::semantic::typeck::populate_inferred_let_types(&mut ast, &inferred_lets);
         }
 
+        let source_items = ast.items.len();
+        let unsafe_to_call = crate::semantic::unsafety::analyze(
+            &ast.items,
+            &import_lowering.module_artifacts,
+            checker.resolved_callables(),
+            file_id,
+        )
+        .unsafe_to_call;
+
         let mut monomorphs = monomorphs;
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &ast);
         crate::semantic::monomorph::append_monomorphs(
@@ -1526,16 +1542,22 @@ impl<'a> ParallelGraphExecutor<'a> {
             crate::semantic::typeck::rewrite_bare_constructors(&mut ast, &post_bare);
         }
 
-        let escape_errors = crate::semantic::escape_check::check_program(&ast);
-        if !escape_errors.is_empty() {
-            for error in &escape_errors {
+        let borrow_errors = crate::semantic::borrow_check::check_program(
+            &ast,
+            source_items,
+            &import_lowering.module_artifacts,
+            checker.resolved_callables(),
+            checker.consuming_method_calls(),
+        );
+        if !borrow_errors.is_empty() {
+            for error in &borrow_errors {
                 self.report(&crate::diagnostics::render(
                     error.span,
                     &error.message,
                     crate::diagnostics::Severity::Error,
                 ));
             }
-            return Err(format!("escape errors in {}", node.source_path.display()));
+            return Err(format!("borrow errors in {}", node.source_path.display()));
         }
 
         // Mark library items public and inlined non-library items private
@@ -1597,6 +1619,7 @@ impl<'a> ParallelGraphExecutor<'a> {
         );
 
         artifact.const_templates = const_generics.published.sources(&artifact.exports);
+        artifact.record_unsafe_to_call(&unsafe_to_call);
         let agm_bytes = artifact
             .to_bytes()
             .map_err(|e| format!("failed to encode .agm: {e}"))?;

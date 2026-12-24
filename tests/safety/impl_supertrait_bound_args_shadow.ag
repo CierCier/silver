@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: missing super trait 'Parent<X>' for trait 'Child'
+// error: missing super trait 'Parent<bool>' for trait 'Child'
 //
 // An impl parameter named like the trait's own parameter keeps its own
 // meaning: `T{Parent<X>}` with the impl's `X` is not `Parent<bool>`

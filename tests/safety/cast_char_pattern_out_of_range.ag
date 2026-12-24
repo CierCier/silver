@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: character literal '€' (code point 8364) does not fit in type u8
+// error: char pattern U+20AC can never match a u8 scrutinee
 //
 // A truncated char pattern would compare against 172 and pick the wrong
 // arm (#216).

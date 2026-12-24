@@ -262,6 +262,8 @@ fn starts_statement(tokens: &[LexToken], index: usize) -> bool {
 struct LockHead {
     place: std::ops::Range<usize>,
     name: String,
+    /// The token after `as`.
+    alias: Option<usize>,
     open: usize,
 }
 
@@ -308,6 +310,7 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
                 Ok(Some(LockHead {
                     place,
                     name: tokens[n].text.clone(),
+                    alias: Some(n),
                     open: o,
                 }))
             }
@@ -325,6 +328,7 @@ fn lock_head(tokens: &[LexToken], index: usize) -> Result<Option<LockHead>, Suga
     }
     Ok(Some(LockHead {
         name: tokens[place_start].text.clone(),
+        alias: None,
         place,
         open: cursor,
     }))
@@ -337,6 +341,11 @@ fn significant_text(tokens: &[LexToken]) -> Vec<&str> {
         .filter(|token| !is_comment(token))
         .map(|token| token.text.as_str())
         .collect()
+}
+
+/// True for the span of code that `shared` or `lock` stands for.
+pub fn is_synthesized(span: Span) -> bool {
+    span.expansion & SUGAR_EXPANSION_BASE != 0
 }
 
 /// True when `local` is a generated `__lock_N__name_guard`.
@@ -418,9 +427,11 @@ fn desugar_locks(
         }
         // The guard and pointer locals must not share a source range: some
         // passes key locals by byte range alone. The guard sits at `lock`,
-        // the pointer at the block's `{`, each with its own expansion tag.
+        // the pointer at its `as` name or the block's `{`, each with its own
+        // expansion tag.
         let guard_span = synthesized(lock_span, Role::Guard);
-        let pointer_span = synthesized(tokens[head.open].span, Role::Pointer);
+        let pointer_at = head.alias.unwrap_or(head.open);
+        let pointer_span = synthesized(tokens[pointer_at].span, Role::Pointer);
         let close = matching_brace(tokens, head.open).ok_or_else(|| SugarError {
             message: msg::lock_never_closed().to_string(),
             span: tokens[head.open].span,

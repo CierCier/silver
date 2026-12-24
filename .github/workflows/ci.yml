@@ -15,7 +15,8 @@ concurrency:
   cancel-in-progress: true
 
 # Each platform job builds the compiler and runs the stdlib suite. The safety
-# suite runs on x86_64 Linux: the checks it pins do not depend on the target.
+# and language server suites run on x86_64 Linux: what they pin does not depend
+# on the target.
 # `nix run .#check` locally is still the full gate (Rust tests and the
 # cross-architecture suites under qemu).
 jobs:
@@ -103,6 +104,10 @@ jobs:
 
       - name: Run safety suite
         run: python3 tests/run_safety_tests.py --release --jobs 4
+
+      - name: Run language server suite
+        # SILVER_AGC lets the silver.runSanitizer scenarios run instead of skipping.
+        run: SILVER_AGC="$PWD/target/release/agc" python3 scripts/check_lsp.py --server target/release/aglsp
 
   linux-aarch64:
     needs: changes
@@ -213,7 +218,8 @@ jobs:
             ${{ runner.os }}-${{ runner.arch }}-llvm-22-cargo-
 
       - name: Build bootstrap tools and Rust FFI
-        run: cargo build --release --workspace
+        # aglsp uses Unix process APIs and is not supported on Windows.
+        run: cargo build --release --workspace --exclude aglsp
 
       - name: Run stdlib suite
         run: python tests/run_tests.py --release --no-tui --jobs 4

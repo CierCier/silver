@@ -7,7 +7,7 @@ import std.mem.vec;
 import std.slice;
 
 void keep(&mut Vec<Slice<i64>> out) {
-    i64[2] a = [1, 2];
+    i64[2] a = { 1, 2 };
     out.push(a[:]);
 }
 

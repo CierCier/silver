@@ -5,7 +5,7 @@
 import std.slice;
 
 i32 main() {
-    const i64[3] a = [1, 2, 3];
+    const i64[3] a = { 1, 2, 3 };
     Slice<i64> s = a[:];
     s[0] = 5;
     return (i32)a[0];

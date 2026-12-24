@@ -1,3 +1,4 @@
+use super::const_generics::flow::assignment;
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -2815,11 +2816,33 @@ impl MethodCallRewrite<'_> {
             ast::ExpressionKind::Index { object, index } => {
                 self.expression(object, scope);
                 self.expression(index, scope);
+                // A generic `__index_get` has no symbol under its own name, so
+                // the index becomes a call of the instance.
+                if self.method == "__index_get"
+                    && self.specialized_name != self.method
+                    && (*self.span == object.span || *self.span == expr.span)
+                    && self.receiver_matches(object, scope)
+                    && self.arguments_match(std::slice::from_ref(index))
+                {
+                    let method = ast::Identifier {
+                        name: self.specialized_name.to_string(),
+                        span: expr.span,
+                    };
+                    let (receiver, arguments) = (object.clone(), vec![(**index).clone()]);
+                    *expr.kind = ast::ExpressionKind::MethodCall { receiver, method, arguments };
+                }
             }
             ast::ExpressionKind::Slice { object, .. } => self.expression(object, scope),
             ast::ExpressionKind::Cast { expression, .. } => self.expression(expression, scope),
-            ast::ExpressionKind::Binary { left, right, .. } => {
-                self.expression(left, scope);
+            ast::ExpressionKind::Binary { left, operator, right } => {
+                // An assigned index stays one: it is not a read.
+                match left.kind.as_mut() {
+                    ast::ExpressionKind::Index { object, index } if assignment(operator).is_some() => {
+                        self.expression(object, scope);
+                        self.expression(index, scope);
+                    }
+                    _ => self.expression(left, scope),
+                }
                 self.expression(right, scope);
             }
             ast::ExpressionKind::Unary { operand, .. }

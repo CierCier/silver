@@ -31,9 +31,4 @@ Inferred unsafety (#117) is reported as a warning, not an error, so the
 `unsafe_*` cases are compile-pass cases with `warning:` lines, and their near
 misses use `no-warning: unsafe operation`.
 
-`known_failures.txt` lists cases the compiler does not handle yet, most of them
-rules that the archived stage1 compiler enforced. A listed case is reported as
-`KNOWN` when it fails, and fails the run when it passes, so the list only
-shrinks. Do not add a case to it to get a change through.
-
 Keep one guarantee per file and say in a comment why the program must fail.

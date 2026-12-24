@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot call method `lock` on type parameter `T`: none of its bounds declares it
+// error: cannot call method `lock` on type parameter `T`: `T` has no bounds
 //
 // A `lock` call written in the source needs a bound that declares it, like
 // any other method. The lowered call from `lock value { }` follows the same

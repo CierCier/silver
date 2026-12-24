@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: this borrow ends before the destructor of 'look', which may read it, runs
+//
+// `look` is destroyed at the end of `main`, after the block holding `inner`
+// ended, and its destructor reads what it refers to.
+struct Token { i64 id; }
+struct Look { &Token token; }
+
+impl Drop for Look {
+    void drop(&mut self) {
+        i64 id = self.token.id;
+        if (id == 0) {
+            abort();
+        }
+    }
+}
+
+i32 main() {
+    Token outer = { .id = 1 };
+    Look look = { .token = &outer };
+    {
+        Token inner = { .id = 2 };
+        look.token = &inner;
+    }
+    return 0;
+}

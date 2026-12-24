@@ -394,6 +394,7 @@ impl TypeChecker {
             .filter(|result| !matches!(result, Type::Unknown));
         let outer_return = self.current_return.take();
         let outer_defer = std::mem::replace(&mut self.defer_depth, 0);
+        let outer_loops = std::mem::replace(&mut self.loop_depth, 0);
         self.current_return = expected_return.cloned();
         self.lambdas.frames.push(CaptureFrame {
             scope_start: self.scopes.len(),
@@ -487,6 +488,7 @@ impl TypeChecker {
         };
         self.current_return = outer_return;
         self.defer_depth = outer_defer;
+        self.loop_depth = outer_loops;
         let return_type = if frame.returns.is_empty() {
             Type::Unit
         } else {
@@ -605,6 +607,7 @@ impl TypeChecker {
             && !self.lambdas.callable_arguments.contains(&key(span))
         {
             self.error(msg::capturing_lambda_not_function_pointer(), span);
+            return Type::Unknown;
         }
         let mut captures: Vec<_> = frame.captures.into_iter().collect();
         captures.sort_by_key(|(_, capture)| (capture.span.file, capture.span.start));
@@ -635,7 +638,10 @@ impl TypeChecker {
         }
         for (capture_name, capture) in captures {
             let owned = capture.mode == CaptureMode::Owned;
-            let ty = if owned {
+            // A captured reference is stored as itself: `&r` would reborrow
+            // what it points to, not make a reference to a reference.
+            let by_value = owned || matches!(capture.ty, Type::Reference { .. });
+            let ty = if by_value {
                 capture.ty.clone()
             } else {
                 Type::Reference {
@@ -656,14 +662,16 @@ impl TypeChecker {
             source.ty.set(capture.ty.to_ast());
             let value = ast::Expression {
                 span: capture.span,
-                kind: Box::new(if owned {
-                    ast::ExpressionKind::Move(Box::new(source))
+                kind: if owned {
+                    Box::new(ast::ExpressionKind::Move(Box::new(source)))
+                } else if by_value {
+                    source.kind
                 } else {
-                    ast::ExpressionKind::Reference {
+                    Box::new(ast::ExpressionKind::Reference {
                         is_mutable: capture.mode == CaptureMode::Mutable,
                         expression: Box::new(source),
-                    }
-                }),
+                    })
+                },
                 ty: Default::default(),
             };
             value.ty.set(ty.to_ast());
@@ -682,7 +690,7 @@ impl TypeChecker {
             access.ty.set(ty.to_ast());
             replacements.insert(
                 capture_name,
-                if owned {
+                if by_value {
                     access
                 } else {
                     let dereference = ast::Expression {
@@ -780,6 +788,7 @@ impl TypeChecker {
             name.clone(),
             StructDef {
                 type_params: Vec::new(),
+                field_order: definition.fields.iter().map(|f| f.name.name.clone()).collect(),
                 fields: definition
                     .fields
                     .iter()
@@ -787,6 +796,7 @@ impl TypeChecker {
                     .collect(),
                 // Captures are checked field by field.
                 thread_safe: false,
+                packed: false,
             },
         );
         let field_types: Vec<_> = definition
@@ -924,12 +934,6 @@ impl TypeChecker {
             }
             _ => {}
         }
-    }
-
-    /// Whether `ty` is a lambda's generated type.
-    pub(super) fn is_lambda_type(&self, ty: &Type) -> bool {
-        matches!(ty, Type::Named { path, generics }
-            if generics.is_empty() && path.len() == 1 && self.lambdas.callable_types.contains(&path[0]))
     }
 
     pub(super) fn check_lambda_call(

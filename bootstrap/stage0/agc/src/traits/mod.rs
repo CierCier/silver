@@ -23,7 +23,8 @@ pub struct TraitRegistry {
 #[derive(Debug, Clone)]
 struct TraitDef {
     name: String,
-    methods: HashMap<String, TraitMethod>,
+    /// The overloads of each method name.
+    methods: HashMap<String, Vec<TraitMethod>>,
     assoc_types: HashMap<String, TraitAssocType>,
     assoc_fn_values: HashMap<String, TraitAssocFnValue>,
     super_traits: Vec<String>,
@@ -162,7 +163,13 @@ impl TraitRegistry {
                 match trait_member {
                     ast::TraitItemKind::Function(func) => {
                         let name = func.name.name.clone();
-                        if def.methods.contains_key(&name) {
+                        let params: Vec<Type> = func
+                            .parameters
+                            .iter()
+                            .map(|param| Type::from_ast(&param.param_type))
+                            .collect();
+                        let overloads = def.methods.entry(name.clone()).or_default();
+                        if overloads.iter().any(|method| method.params == params) {
                             errors.push(TraitError {
                                 message: format!(
                                     "duplicate trait method '{}' in trait '{}'",
@@ -172,21 +179,13 @@ impl TraitRegistry {
                             });
                             continue;
                         }
-                        let params = func
-                            .parameters
-                            .iter()
-                            .map(|param| Type::from_ast(&param.param_type))
-                            .collect();
                         let return_type = func.return_type.as_ref().map(Type::from_ast);
-                        def.methods.insert(
-                            name.clone(),
-                            TraitMethod {
-                                name,
-                                params,
-                                return_type,
-                                has_default: func.default_body.is_some(),
-                            },
-                        );
+                        overloads.push(TraitMethod {
+                            name,
+                            params,
+                            return_type,
+                            has_default: func.default_body.is_some(),
+                        });
                     }
                     ast::TraitItemKind::AssociatedType(assoc) => {
                         let name = assoc.name.name.clone();
@@ -434,11 +433,7 @@ impl TraitRegistry {
                     }
                     if !self.has_impl(&trait_name, arg_type, program, &mut copy, &mut Vec::new()) {
                         errors.push(TraitError {
-                            message: format!(
-                                "missing impl for bound '{}' on {}",
-                                trait_name,
-                                type_key(arg_type)
-                            ),
+                            message: crate::diagnostics::messages::unmet_bound(arg_type, &trait_name, "", ""),
                             span: bound.trait_ref.span,
                         });
                     }
@@ -465,13 +460,16 @@ impl TraitRegistry {
             // the impl's self type so trait signatures using `Self` unify.
             subst.insert("Self".to_string(), Type::from_ast(&impl_item.self_type));
 
-            let mut impl_methods: HashMap<String, ast::ImplFunction> = HashMap::default();
+            let mut impl_methods: HashMap<String, Vec<ast::ImplFunction>> = HashMap::default();
             let mut impl_assoc: HashMap<String, ast::ImplAssociatedType> = HashMap::default();
 
             for impl_item in &impl_item.items {
                 match impl_item {
                     ast::ImplItemKind::Function(func) => {
-                        impl_methods.insert(func.name.name.clone(), (**func).clone());
+                        impl_methods
+                            .entry(func.name.name.clone())
+                            .or_default()
+                            .push((**func).clone());
                     }
                     ast::ImplItemKind::AssociatedType(assoc) => {
                         impl_assoc.insert(assoc.name.name.clone(), assoc.clone());
@@ -486,26 +484,35 @@ impl TraitRegistry {
                 subst.insert(name.clone(), Type::from_ast(&assoc.type_def));
             }
 
-            for super_name in &trait_def.super_traits {
-                let self_type = Type::from_ast(&impl_item.self_type);
-                if !self.has_impl(super_name, &self_type, program, &mut copy, &mut Vec::new()) {
-                    errors.push(TraitError {
-                        message: format!(
-                            "missing super trait '{}' for trait '{}'",
-                            super_name, trait_def.name
-                        ),
-                        span: trait_ref.span,
-                    });
-                }
-            }
-
             let mut impl_subst = HashMap::default();
 
-            for method in trait_def.methods.values() {
+            for method in trait_def.methods.values().flatten() {
                 if method.has_default {
                     continue;
                 }
-                let Some(impl_method) = impl_methods.get(&method.name) else {
+                // The overload whose parameters match, else one to report on.
+                let overload = impl_methods.get(&method.name).and_then(|overloads| {
+                    overloads
+                        .iter()
+                        .find(|function| {
+                            let mut trial = impl_subst.clone();
+                            function.parameters.len() == method.params.len()
+                                && method.params.iter().zip(&function.parameters).all(
+                                    |(expected, found)| {
+                                        let found = Type::from_ast(&found.param_type);
+                                        unify_type(
+                                            expected,
+                                            &found,
+                                            &subst,
+                                            &impl_generics,
+                                            &mut trial,
+                                        )
+                                    },
+                                )
+                        })
+                        .or_else(|| overloads.first())
+                });
+                let Some(impl_method) = overload else {
                     errors.push(TraitError {
                         message: format!(
                             "missing method '{}' for trait '{}'",
@@ -574,7 +581,7 @@ impl TraitRegistry {
             }
 
             for fv in trait_def.assoc_fn_values.values() {
-                let Some(impl_method) = impl_methods.get(&fv.name) else {
+                let Some(impl_method) = impl_methods.get(&fv.name).and_then(|f| f.first()) else {
                     errors.push(TraitError {
                         message: format!(
                             "missing associated function value '{}' for trait '{}'",
@@ -867,11 +874,7 @@ fn validate_impl_bounds(
                         && !registry.has_impl(&trait_name, &bounded, program, copy, &mut Vec::new())
                     {
                         errors.push(TraitError {
-                            message: format!(
-                                "missing impl for bound '{}' on {}",
-                                trait_name,
-                                type_key(&bounded)
-                            ),
+                            message: crate::diagnostics::messages::unmet_bound(&bounded, &trait_name, "", ""),
                             span: bound.trait_ref.span,
                         });
                     }

@@ -52,6 +52,10 @@ impl<'a> ExprCursor<'a> {
     fn bump(&mut self) {
         self.pos += 1;
     }
+
+    fn is_at(&self, kind: &Token) -> bool {
+        self.current().is_some_and(|token| token.kind == *kind)
+    }
 }
 
 fn parse_type_in_parens(tokens: &[LexToken], start: usize, end: usize) -> Option<ast::Type> {
@@ -513,6 +517,31 @@ fn parse_simple_type(
             }
         }
     };
+
+    // `void(i32, T)`. After a named type, parentheses read as a call instead.
+    if cursor < end
+        && matches!(tokens[cursor].kind, Token::LeftParen)
+        && matches!(ty.kind.as_ref(), ast::TypeKind::Primitive(_))
+    {
+        let close = find_matching_paren(tokens, cursor, end)?;
+        let mut parameters = Vec::new();
+        cursor += 1;
+        while cursor < close {
+            let (parameter, next) = parse_simple_type_prefix(tokens, cursor, close)?;
+            parameters.push(parameter);
+            cursor = next;
+            if cursor < close {
+                if !matches!(tokens[cursor].kind, Token::Comma) {
+                    return None;
+                }
+                cursor += 1;
+            }
+        }
+        cursor = close + 1;
+        let span = tokens[start].span.extend_to(&tokens[close].span);
+        let function = ast::FunctionType { parameters, return_type: Box::new(ty) };
+        ty = ast::Type { kind: Box::new(ast::TypeKind::Function(function)), span };
+    }
 
     // `*` and `[N]` suffixes apply in source order: `T[3]*` points to an
     // array, `T*[3]` is an array of pointers.
@@ -1193,7 +1222,7 @@ pub(crate) fn parse_tuple_pattern(
             cursor += 1;
         } else if cursor >= end || !matches!(tokens[cursor].kind, Token::RightBracket) {
             return Err(ParseError::InvalidSyntax {
-                message: "expected ',' or ']' in tuple pattern".to_string(),
+                message: "expected ',' between tuple pattern elements, or ']'".to_string(),
                 span: tokens[cursor.min(end - 1)].span,
             });
         }
@@ -2254,7 +2283,12 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         let arg = parse_assignment(cursor)?;
                         arguments.push(arg);
                         match cursor.current().map(|t| &t.kind) {
-                            Some(Token::Comma) => cursor.bump(),
+                            Some(Token::Comma) => {
+                                cursor.bump();
+                                if cursor.is_at(&Token::RightParen) {
+                                    break;
+                                }
+                            }
                             Some(Token::RightParen) => break,
                             Some(_) => {
                                 return Err(ParseError::InvalidSyntax {
@@ -2315,7 +2349,12 @@ fn parse_postfix(cursor: &mut ExprCursor<'_>) -> Result<ast::Expression, ParseEr
                         loop {
                             arguments.push(parse_assignment(cursor)?);
                             match cursor.current().map(|t| &t.kind) {
-                                Some(Token::Comma) => cursor.bump(),
+                                Some(Token::Comma) => {
+                                    cursor.bump();
+                                    if cursor.is_at(&Token::RightParen) {
+                                        break;
+                                    }
+                                }
                                 Some(Token::RightParen) => break,
                                 Some(_) => {
                                     return Err(ParseError::InvalidSyntax {

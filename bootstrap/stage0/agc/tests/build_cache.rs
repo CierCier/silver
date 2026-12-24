@@ -473,7 +473,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let (output, _) = build(&project);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success() && stderr.contains("missing impl for bound 'HasLength'"),
+        !output.status.success() && stderr.contains("does not implement `HasLength`"),
         "{stderr}"
     );
     // An impl that applies reports its body's error.
@@ -515,7 +515,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     project.write("main.ag", &gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"));
     let (output, _) = build(&project);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && stderr.contains("missing impl for bound 'Gated'"), "{stderr}");
+    assert!(!output.status.success() && stderr.contains("does not implement `Gated`"), "{stderr}");
     // An alias names the same type as its target, whichever side of a bound
     // or impl spells it, and in the bounds the body needs too. A type
     // parameter hides an alias of its name.
@@ -572,7 +572,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     );
     fails(
         "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
-        "missing impl for bound 'Other'",
+        "does not implement `Other`",
     );
     // A losing overload that names the same specialization is rolled back
     // without dropping its bounds.
@@ -592,7 +592,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
     let (output, _) = build(&project);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(
-        !output.status.success() && stderr.contains("missing impl for bound 'Other'"),
+        !output.status.success() && stderr.contains("does not implement `Other`"),
         "{stderr}"
     );
 

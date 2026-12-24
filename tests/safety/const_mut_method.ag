@@ -10,7 +10,7 @@ impl Counter {
 }
 
 i32 main() {
-    const Counter c = Counter { .n = 1 };
+    const Counter c = { .n = 1 };
     c.bump();
     return (i32)c.n;
 }

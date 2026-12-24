@@ -1,0 +1,14 @@
+// safety: run-pass
+//
+// `rows[0]` calls `Vec.__index_get`, which returns the tuple by value. The
+// call keeps it in a temporary while its `Slice` view is read (#233).
+import std.mem.vec;
+import std.slice;
+
+i32 main() {
+    Vec<[i64, i64]> rows = Vec<[i64, i64]>.new();
+    rows.push([1, 2]);
+    i64 len = rows[0].len();
+    rows.drop();
+    return (i32)(len - 2);
+}

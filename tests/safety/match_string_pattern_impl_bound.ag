@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: '__eq' is not available on 'Token<String>'
+// error: string literal pattern cannot match type Token<String>
 //
 // A string-literal pattern calls `__eq(&self, str)`, so the method's impl
 // bounds apply as they do to `t.__eq("x")`: `impl<T{Copy}>` excludes String.

@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot call method `id` on type parameter `T`: none of its bounds declares it
+// error: cannot call method `id` on type parameter `T`: the bounds of `T` ({Other}) do not declare it
 //
 // A bound that does not declare the method does not make the call valid.
 trait Named { i64 id(&self); }

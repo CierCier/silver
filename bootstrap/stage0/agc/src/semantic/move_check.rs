@@ -1,55 +1,14 @@
 //! Definite-initialization and move checking.
-//! `Place` + `MovePathTree` preserve field-level ownership; `TypeProperties`
+//! `Place` preserves field-level ownership; `TypeProperties`
 //! distinguishes implicit Copy from ownership-transferring Move.
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
-use crate::semantic::init;
-use crate::semantic::move_path::{InitState, MovePathTree};
+use crate::semantic::move_path::InitState;
 use crate::semantic::place::{Place, Projection};
 use crate::semantic::typeck::{CallSiteKey, MethodCallKey, ResolvedCallable};
 use rustc_hash::{FxHashMap, FxHashSet};
-
-// Phase 4 scaffolding (parallel, not yet hot): `Place`/`MovePathTree`/`InitOp`
-// mirror `semantic::init`. String logic stays authoritative; see `semantic::init`
-// and `semantic::move_path` for the tree.
-
-/// Definite-init op on a Place (Phase 4 scaffolding, mirrors `semantic::init::InitOp`).
-#[derive(Clone, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
-pub enum InitOp {
-    MoveOut,    // `move x.a` — destructive
-    CopyFrom,   // `i64 b = x.a` — non-destructive Copy
-    Initialize, // `x.a = v`
-    Read,       // pure read
-}
-
-/// Source transition for `let b = <src>` (plus `initialize(b)` on dest).
-/// `is_copy` → `CopyFrom`, else `MoveOut`. TODO(Phase 5): `is_copy` from `type_properties::is_copy`.
-#[allow(dead_code)]
-fn transition_for_assign(place: &Place, is_copy: bool) -> InitOp {
-    let _ = place;
-    if is_copy {
-        InitOp::CopyFrom
-    } else {
-        InitOp::MoveOut
-    }
-}
-
-/// `move <place>` → `MoveOut`.
-#[allow(dead_code)]
-fn transition_for_move(place: &Place) -> InitOp {
-    let _ = place;
-    InitOp::MoveOut
-}
-
-/// `initialize(<place>)` (`x.a = v`).
-#[allow(dead_code)]
-fn transition_for_initialize(place: &Place) -> InitOp {
-    let _ = place;
-    InitOp::Initialize
-}
 
 /// One move-check diagnostic; same shape as `typeck::TypeError` with optional
 /// secondary note pointing to the earlier move origin.
@@ -61,380 +20,179 @@ pub struct MoveError {
     pub note_message: Option<String>,
 }
 
-/// Per-variable moved-ness: `level` for whole value + `MovePathTree<Place>` for fields.
-#[derive(Debug, Clone, Default)]
+/// Why a value, or a part of it, is empty.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Emptied {
+    span: Span,
+    reason: &'static str,
+    /// Empty on only some of the paths that reach here.
+    maybe: bool,
+}
+
+/// Per-variable moved-ness of the whole value and of its parts.
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct VarState {
-    /// `0=Live/Init`, `1=PartiallyMoved/Partial`, `2=FullyMoved/Uninit`.
-    pub level: u8,
-    pub move_span: Option<Span>,
-    pub move_reason: Option<&'static str>,
-    pub moved_fields: FxHashMap<String, (Span, &'static str)>,
-    pub tree: MovePathTree,
-    pub place_spans: FxHashMap<Place, (Span, &'static str)>,
-    /// Empty because it was declared without a value, not moved. Its storage
-    /// is zeroed, so a write to any part of it, or a `&mut` borrow, makes
-    /// the whole value usable.
-    pub unassigned: bool,
-    /// Some path assigned it, so a use reports it as possibly uninitialized.
-    pub unassigned_maybe: bool,
+    whole: Option<Emptied>,
+    /// `whole` is empty because it was declared without a value, not moved.
+    /// Its storage is zeroed, so a write to any part of it, or a `&mut`
+    /// borrow, makes the value usable.
+    unassigned: bool,
+    /// Moved-out parts of a live value.
+    parts: Vec<(Place, Emptied)>,
     /// A part of it was written after it was declared without a value. Its
     /// other parts keep the zero value of declared storage, so it counts as
     /// assigned even where another path left it untouched.
-    pub zero_filled: bool,
-}
-
-fn place_from_root_and_path(root: &str, path: &str) -> Place {
-    if path.is_empty() {
-        Place::new(root)
-    } else {
-        let fields: Vec<&str> = path.split('.').collect();
-        Place::from_slice(root, &fields)
-    }
-}
-
-/// Dotted path without local (drops Index/Deref) — for legacy display.
-fn place_to_path_str(place: &Place) -> String {
-    place
-        .projections
-        .iter()
-        .filter_map(|p| match p {
-            Projection::Field(f) => Some(f.clone()),
-            Projection::TupleField(i) => Some(i.to_string()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(".")
-}
-
-/// All prefixes of `place` from root to itself (inclusive).
-fn place_prefixes(place: &Place) -> Vec<Place> {
-    let mut out = Vec::with_capacity(place.projections.len() + 1);
-    for len in 0..=place.projections.len() {
-        out.push(Place {
-            local: place.local.clone(),
-            projections: place.projections[..len].to_vec(),
-        });
-    }
-    out
+    zero_filled: bool,
+    /// The parts written since then. Arrays of owned elements are not
+    /// zero-filled: each element must be among these.
+    written: Vec<Place>,
 }
 
 impl VarState {
-    pub fn new_live() -> Self {
-        Self {
-            level: 0,
-            move_span: None,
-            move_reason: None,
-            moved_fields: FxHashMap::default(),
-            tree: MovePathTree::new(),
-            place_spans: FxHashMap::default(),
-            unassigned: false,
-            unassigned_maybe: false,
-            zero_filled: false,
-        }
-    }
-
     /// Marks a local declared without a value: empty until it is written.
-    pub fn mark_unassigned(&mut self, span: Span) {
+    fn mark_unassigned(&mut self, span: Span) {
         self.mark_moved(span, msg::note_declared_without_value());
         self.unassigned = true;
     }
 
-    /// A write through a borrow of the value, or into a part of it when
-    /// `part`. Storage declared without a value is zeroed, so this makes it
-    /// usable.
-    pub fn assign_part(&mut self, part: bool) {
-        if self.is_unassigned() {
-            *self = VarState::new_live();
-            self.zero_filled = part;
+    /// A write to `place`, directly or through a borrow. An element at a
+    /// computed index may be any of them.
+    fn assign_part(&mut self, place: &Place) {
+        let part = !place.projections.is_empty();
+        if self.is_unassigned() || !part {
+            if !self.is_unassigned() && !self.zero_filled {
+                return;
+            }
+            *self = VarState {
+                zero_filled: part,
+                ..VarState::default()
+            };
+        }
+        let place = place.before_computed_index();
+        if self.zero_filled && !self.written.contains(&place) {
+            self.written.push(place);
         }
     }
 
     /// Whether the value is empty only because it was declared without one.
-    pub fn is_unassigned(&self) -> bool {
-        self.level >= 2 && self.unassigned
+    fn is_unassigned(&self) -> bool {
+        self.whole.is_some() && self.unassigned
     }
 
-    pub fn mark_moved(&mut self, span: Span, reason: &'static str) {
-        self.unassigned = false;
-        self.unassigned_maybe = false;
-        self.level = 2;
-        self.move_span = Some(span);
-        self.move_reason = Some(reason);
-        self.moved_fields.clear();
-        self.place_spans.clear();
-        // Whole move invalidates field tree — clear to reflect Uninit root.
-        // Keep tree empty; `is_fully_moved` is authoritative for whole-var case.
-        self.tree = MovePathTree::new();
+    fn mark_moved(&mut self, span: Span, reason: &'static str) {
+        *self = VarState {
+            whole: Some(Emptied {
+                span,
+                reason,
+                maybe: false,
+            }),
+            ..VarState::default()
+        };
     }
 
-    /// Legacy string API — delegates to Place-based implementation using stored spans.
-    /// Constructs a `Place` with dummy local `"__tmp"` and checks via `Place::is_prefix_of` logic,
-    /// but callers should migrate to `mark_place_moved`.
-    pub fn mark_field_moved(&mut self, path: &str, span: Span, reason: &'static str) {
-        // For backward compatibility when local is unknown, treat path as relative field.
-        // We cannot build full Place without local, so use a synthetic Place with empty local
-        // and rely on projection prefix check only among place_spans entries.
-        // However primary path is via `mark_place_moved`; this fallback keeps hybrid behavior.
-        if self.level < 2 {
-            self.level = 1;
-            if self.move_span.is_none() {
-                self.move_span = Some(span);
-                self.move_reason = Some(reason);
-            }
-            self.moved_fields.insert(path.to_string(), (span, reason));
-            // Also try to insert synthetic place for overlap checks where possible (local unknown).
-            let synth = Place {
-                local: String::new(),
-                projections: path
-                    .split('.')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Projection::Field(s.to_string()))
-                    .collect(),
-            };
-            let _ = init::move_out(&mut self.tree, &synth);
-            self.place_spans.insert(synth, (span, reason));
-        }
-    }
-
-    /// Place-based field move: marks `place` Uninitialized via `MovePathTree` + `Place::is_prefix_of`.
-    pub fn mark_place_moved(&mut self, place: &Place, span: Span, reason: &'static str) {
-        if self.level >= 2 {
+    fn mark_place_moved(&mut self, place: &Place, span: Span, reason: &'static str) {
+        if self.whole.is_some() || self.parts.iter().any(|(p, _)| p.is_prefix_of(place)) {
             return;
         }
-        // Only mark if currently initialized (avoid double-move error via tree).
-        if !init::is_initialized(&self.tree, place) {
-            return;
-        }
-        if self.level < 2 {
-            self.level = 1;
-            if self.move_span.is_none() {
-                self.move_span = Some(span);
-                self.move_reason = Some(reason);
-            }
-            let path_str = place_to_path_str(place);
-            if !path_str.is_empty() {
-                self.moved_fields.insert(path_str, (span, reason));
-            }
-            let _ = init::move_out(&mut self.tree, place);
-            self.place_spans.insert(place.clone(), (span, reason));
-        }
+        self.parts.retain(|(p, _)| !place.is_prefix_of(p));
+        let emptied = Emptied {
+            span,
+            reason,
+            maybe: false,
+        };
+        self.parts.push((place.clone(), emptied));
     }
 
-    pub fn mark_field_reinitialized(&mut self, path: &str) {
-        if self.level == 1 {
-            self.moved_fields.remove(path);
-            let prefix = format!("{path}.");
-            self.moved_fields.retain(|k, _| !k.starts_with(&prefix));
-            // Also reinitialize synthetic place in tree when possible.
-            let synth = Place {
-                local: String::new(),
-                projections: path
-                    .split('.')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Projection::Field(s.to_string()))
-                    .collect(),
-            };
-            init::initialize(&mut self.tree, &synth);
-            self.place_spans.remove(&synth);
-            self.place_spans.retain(|p, _| !synth.is_prefix_of(p));
-            if self.moved_fields.is_empty() && self.place_spans.is_empty() {
-                self.level = 0;
-                self.move_span = None;
-                self.move_reason = None;
-            }
-        }
+    /// A write restores `place`, but not the rest of a moved part around it,
+    /// nor another element that a computed index may not name.
+    fn reinitialize(&mut self, place: &Place) {
+        self.parts.retain(|(p, _)| p.local != place.local || !p.projections.starts_with(&place.projections));
     }
 
-    /// Place-based reinitialize: marks `place` Initialized and clears descendant tracking.
-    pub fn mark_place_reinitialized(&mut self, place: &Place) {
-        if self.level == 1 || !self.place_spans.is_empty() {
-            init::initialize(&mut self.tree, place);
-            self.place_spans.remove(place);
-            self.place_spans.retain(|p, _| !place.is_prefix_of(p));
-            let path_str = place_to_path_str(place);
-            if !path_str.is_empty() {
-                self.moved_fields.remove(&path_str);
-                let prefix = format!("{path_str}.");
-                self.moved_fields.retain(|k, _| !k.starts_with(&prefix));
-            } else {
-                self.moved_fields.clear();
-            }
-            // Recompute level from tree root state if known.
-            let root = Place::new(place.local.clone());
-            if let Some(node) = self.tree.find(&root) {
-                match node.state {
-                    InitState::Initialized => {
-                        if self.place_spans.is_empty() {
-                            self.level = 0;
-                            self.move_span = None;
-                            self.move_reason = None;
-                        } else {
-                            self.level = 1;
-                        }
-                    }
-                    InitState::PartiallyInitialized => {
-                        self.level = 1;
-                    }
-                    InitState::Uninitialized => {
-                        self.level = 2;
-                    }
-                }
-            } else if self.place_spans.is_empty() && self.moved_fields.is_empty() {
-                self.level = 0;
-                self.move_span = None;
-                self.move_reason = None;
-            }
-        }
+    /// The moved part that a use of `place` would read: one holding it, or
+    /// else one inside it.
+    fn moved_part(&self, place: &Place) -> Option<&(Place, Emptied)> {
+        self.parts
+            .iter()
+            .find(|(p, _)| p.is_prefix_of(place))
+            .or_else(|| self.parts.iter().find(|(p, _)| place.is_prefix_of(p)))
     }
 
-    pub fn is_moved(&self) -> bool {
-        self.level > 0
+    /// Whether `place` still holds only the zero value of declared storage.
+    fn never_wrote(&self, place: &Place) -> bool {
+        self.zero_filled && !self.written.iter().any(|w| w.overlaps(place))
     }
 
-    pub fn is_fully_moved(&self) -> bool {
-        self.level >= 2
-    }
-
-    pub fn is_field_moved(&self, path: &str) -> Option<(Span, &'static str)> {
-        if self.is_fully_moved() {
-            return self.move_span.zip(self.move_reason);
-        }
-        // Prefer tree-based check when place_spans populated; fallback to string map.
-        if !self.place_spans.is_empty() || !self.tree.is_empty() {
-            // Build synthetic place for this path (local unknown) and check via overlap.
-            let synth = Place {
-                local: String::new(),
-                projections: path
-                    .split('.')
-                    .filter(|s| !s.is_empty())
-                    .map(|s| Projection::Field(s.to_string()))
-                    .collect(),
-            };
-            // Check via tree using synthetic local — need to find any stored Place that is prefix.
-            for (stored_place, (span, reason)) in &self.place_spans {
-                // Compare only projections prefix, ignoring local mismatch for synthetic check.
-                if stored_place.projections.len() <= synth.projections.len()
-                    && stored_place.projections
-                        == synth.projections[..stored_place.projections.len()]
-                {
-                    return Some((*span, *reason));
-                }
-            }
-        }
-        if let Some(&(span, reason)) = self.moved_fields.get(path) {
-            return Some((span, reason));
-        }
-        let mut curr = path;
-        while let Some(idx) = curr.rfind('.') {
-            curr = &curr[..idx];
-            if let Some(&(span, reason)) = self.moved_fields.get(curr) {
-                return Some((span, reason));
-            }
-        }
-        None
-    }
-
-    /// Place-based query using `Place::is_prefix_of` / `Place::overlaps` and `MovePathTree`.
-    pub fn is_place_moved(&self, place: &Place) -> Option<(Span, &'static str)> {
-        if self.is_fully_moved() {
-            return self.move_span.zip(self.move_reason);
-        }
-        if init::is_initialized(&self.tree, place) {
-            return None;
-        }
-        // Find the uninitialized prefix that poisons this place.
-        for prefix in place_prefixes(place) {
-            if let Some(node) = self.tree.find(&prefix) {
-                if node.state == InitState::Uninitialized {
-                    if let Some((span, reason)) = self.place_spans.get(&prefix) {
-                        return Some((*span, *reason));
-                    }
-                }
-            }
-        }
-        // Fallback: search place_spans via overlaps (sibling disjointness handled).
-        for (stored, (span, reason)) in &self.place_spans {
-            if stored.overlaps(place) && stored.is_prefix_of(place) {
-                return Some((*span, *reason));
-            }
-        }
-        self.move_span.zip(self.move_reason)
-    }
-
-    pub fn merge_with(&mut self, other: &VarState) {
+    fn merge_with(&mut self, other: &VarState) {
         // A path that wrote part of a value declared without one leaves its
         // other parts zeroed, and so does a path that never touched it.
-        if self.is_unassigned() && other.level < 2 && other.zero_filled {
+        if self.is_unassigned() && other.whole.is_none() && other.zero_filled {
             *self = other.clone();
             return;
         }
-        if other.is_unassigned() && self.level < 2 && self.zero_filled {
+        if other.is_unassigned() && self.whole.is_none() && self.zero_filled {
             return;
         }
-        self.zero_filled |= other.zero_filled;
-        // Empty on only some paths, or for different reasons on two paths.
-        let maybe = self.unassigned_maybe
-            || other.unassigned_maybe
-            || (self.level >= 2) != (other.level >= 2)
-            || self.unassigned != other.unassigned;
-        // Declared without a value only if no empty path was a move, so the
-        // join does not depend on the order of its paths.
-        let unassigned = match (self.level >= 2, other.level >= 2) {
-            (true, true) => self.unassigned && other.unassigned,
-            (true, false) => self.unassigned,
-            (false, true) => other.unassigned,
-            (false, false) => false,
-        };
-        if other.level > self.level {
-            self.level = other.level;
-            self.move_span = other.move_span;
-            self.move_reason = other.move_reason;
-        } else if self.move_span.is_none() && other.move_span.is_some() {
-            self.move_span = other.move_span;
-            self.move_reason = other.move_reason;
-        }
-        for (k, &(s, r)) in &other.moved_fields {
-            self.moved_fields.entry(k.clone()).or_insert((s, r));
-        }
-        if !self.moved_fields.is_empty() && self.level == 0 {
-            self.level = 1;
-        }
-        // Merge MovePathTree field granularity via structural Place prefixes.
-        for (place, (span, reason)) in &other.place_spans {
-            // A partial place still takes a whole-place move from `other`.
-            if !init::is_initialized(&other.tree, place) && !init::is_moved_out(&self.tree, place)
-            {
-                // Use move_out to propagate Partial to ancestors via is_prefix_of.
-                let _ = init::move_out(&mut self.tree, place);
-                self.place_spans
-                    .entry(place.clone())
-                    .or_insert((*span, *reason));
-                let path_str = place_to_path_str(place);
-                if !path_str.is_empty() {
-                    self.moved_fields
-                        .entry(path_str)
-                        .or_insert((*span, *reason));
-                }
-                if self.level == 0 {
-                    self.level = 1;
-                }
+        // A part moved on one path is only possibly moved, unless the other
+        // path never wrote it.
+        if other.whole.is_none() && self.whole.is_none() {
+            for (place, emptied) in &mut self.parts {
+                emptied.maybe |=
+                    !other.parts.iter().any(|(p, _)| p == place) && !other.never_wrote(place);
             }
         }
-        // If other has no field moves but self does, keep self. No downgrade.
-        self.unassigned = unassigned && self.level >= 2;
-        self.unassigned_maybe = self.unassigned && maybe;
+        for (place, theirs) in &other.parts {
+            let maybe = theirs.maybe || (self.whole.is_none() && !self.never_wrote(place));
+            match self.parts.iter_mut().find(|(p, _)| p == place) {
+                Some((_, mine)) => mine.maybe |= theirs.maybe,
+                None => self.parts.push((place.clone(), Emptied { maybe, ..*theirs })),
+            }
+        }
+        self.zero_filled |= other.zero_filled;
+        for place in &other.written {
+            if !self.written.contains(place) {
+                self.written.push(place.clone());
+            }
+        }
+        match (self.whole, other.whole) {
+            (Some(mine), Some(theirs)) => {
+                let maybe = mine.maybe || theirs.maybe;
+                // Declared without a value only if no empty path was a move, so
+                // the join does not depend on the order of its paths.
+                let kept = if self.unassigned && !other.unassigned {
+                    theirs
+                } else {
+                    mine
+                };
+                self.unassigned &= other.unassigned;
+                self.whole = Some(Emptied { maybe, ..kept });
+            }
+            (Some(mine), None) => {
+                self.whole = Some(Emptied {
+                    maybe: true,
+                    ..mine
+                });
+            }
+            (None, Some(theirs)) => {
+                self.whole = Some(Emptied {
+                    maybe: true,
+                    ..theirs
+                });
+                self.unassigned = other.unassigned;
+            }
+            (None, None) => {}
+        }
     }
 }
 
-/// The diagnostic for a use of `var` while it is empty: moved, or never
+/// The diagnostic for a use of `var` while all of it is empty: moved, or never
 /// assigned on some path.
-fn use_of_empty_value(var: &VarState, name: &str) -> String {
-    if !var.unassigned {
-        msg::use_of_moved_value(name)
-    } else if var.unassigned_maybe {
-        msg::use_of_possibly_uninitialized_value(name)
-    } else {
-        msg::use_of_uninitialized_value(name)
+fn use_of_empty_value(var: &VarState, emptied: Emptied, name: &str) -> String {
+    match (var.unassigned, emptied.maybe) {
+        (false, false) => msg::use_of_moved_value(name),
+        (false, true) => msg::use_of_possibly_moved_value(name),
+        (true, false) => msg::use_of_uninitialized_value(name),
+        (true, true) => msg::use_of_possibly_uninitialized_value(name),
     }
 }
 
@@ -457,7 +215,13 @@ fn expr_root_and_path(expr: &ast::Expression) -> Option<(String, String)> {
     }
 }
 
-/// Builds `Place` from expr (`Identifier`/`FieldAccess`/`Index`/`*p`). Index is opaque (`v[i]` overlaps `v[j]`).
+fn place_from_root_and_path(root: &str, path: &str) -> Place {
+    let fields: Vec<&str> = path.split('.').filter(|field| !field.is_empty()).collect();
+    Place::from_slice(root, &fields)
+}
+
+/// Builds `Place` from expr (`Identifier`/`FieldAccess`/`Index`/`*p`). A
+/// computed index is opaque: it may name any element.
 fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
     match expr.kind.as_ref() {
         ast::ExpressionKind::Identifier(ident) => Some(Place::new(ident.name.clone())),
@@ -466,9 +230,14 @@ fn place_from_expr(expr: &ast::Expression) -> Option<Place> {
             base.push_projection(Projection::Field(field.name.clone()));
             Some(base)
         }
-        ast::ExpressionKind::Index { object, .. } => {
+        ast::ExpressionKind::Index { object, index } => {
             let mut base = place_from_expr(object)?;
-            base.push_projection(Projection::Index);
+            base.push_projection(match index.kind.as_ref() {
+                ast::ExpressionKind::Literal(ast::Literal::Integer(value)) => {
+                    usize::try_from(*value).map_or(Projection::Index, Projection::ArrayElement)
+                }
+                _ => Projection::Index,
+            });
             Some(base)
         }
         ast::ExpressionKind::Unary {
@@ -511,11 +280,9 @@ fn join_changed(into: &mut State, other: &State) -> bool {
     let mut changed = false;
     for (name, var) in into.iter_mut() {
         if let Some(theirs) = other.get(name) {
-            let before =
-                (var.level, var.place_spans.len(), var.moved_fields.len(), var.unassigned_maybe);
+            let before = var.clone();
             var.merge_with(theirs);
-            changed |= before
-                != (var.level, var.place_spans.len(), var.moved_fields.len(), var.unassigned_maybe);
+            changed |= before != *var;
         }
     }
     changed
@@ -537,7 +304,7 @@ type ScopeEntry = (
 );
 /// Facts for move classification. TODO(Phase 5): centralize via `type_properties::{is_copy,needs_drop}`.
 #[derive(Clone, Debug, Default)]
-struct Facts {
+pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
     /// Base type names that implement `Drop`.
     drop_owners: FxHashSet<String>,
@@ -566,21 +333,21 @@ struct Facts {
     /// (owner, method, explicit argument index) pairs with value parameters.
     value_method_args: FxHashSet<(String, String, usize)>,
     /// Struct field names and types for known struct types.
-    struct_fields: FxHashMap<String, StructInfo>,
+    pub(super) struct_fields: FxHashMap<String, StructInfo>,
     /// Payload types of each tuple variant, by (enum, variant).
-    variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
+    pub(super) variant_payloads: FxHashMap<(String, String), Vec<ast::Type>>,
     /// Variant names of each enum, for match exhaustiveness.
     enum_variants: FxHashMap<String, Vec<String>>,
 }
 
 #[derive(Clone, Debug)]
-struct StructInfo {
-    generic_params: Vec<String>,
-    fields: Vec<(String, ast::Type)>,
+pub(super) struct StructInfo {
+    pub(super) generic_params: Vec<String>,
+    pub(super) fields: Vec<(String, ast::Type)>,
 }
 
 impl Facts {
-    fn build(program: &ast::Program, imported_modules: &[ModuleArtifact]) -> Facts {
+    pub(super) fn build(program: &ast::Program, imported_modules: &[ModuleArtifact]) -> Facts {
         let mut facts = Facts::default();
         for module in imported_modules {
             facts.add_module(module);
@@ -888,7 +655,7 @@ impl Facts {
     }
 
     /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
-    fn is_tracked(&self, ty: &ast::Type) -> bool {
+    pub(super) fn is_tracked(&self, ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
             ast::TypeKind::Array(arr) => self.is_tracked(&arr.element_type),
             ast::TypeKind::Tuple(types) => types.iter().any(|t| self.is_tracked(t)),
@@ -908,7 +675,7 @@ impl Facts {
     }
 }
 
-fn is_noreturn_call(expr: &ast::Expression) -> bool {
+pub(super) fn is_noreturn_call(expr: &ast::Expression) -> bool {
     if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_ref() {
         if let ast::ExpressionKind::Identifier(id) = function.kind.as_ref() {
             return matches!(
@@ -927,41 +694,53 @@ fn is_noreturn_call(expr: &ast::Expression) -> bool {
     false
 }
 
+/// Whether `expr` calls a function that never returns. A local or parameter
+/// of that name, such as a callback, shadows it.
+fn never_returns(expr: &ast::Expression, locals: &FxHashMap<String, ast::Type>) -> bool {
+    is_noreturn_call(expr)
+        && !matches!(expr.kind.as_ref(), ast::ExpressionKind::Call { function, .. }
+            if matches!(function.kind.as_ref(), ast::ExpressionKind::Identifier(id)
+                if locals.contains_key(&id.name)))
+}
+
 /// True if control never falls through `stmt` (return / break / continue).
-fn statement_terminates(stmt: &ast::Statement) -> bool {
+fn statement_terminates(stmt: &ast::Statement, locals: &FxHashMap<String, ast::Type>) -> bool {
     match &stmt.kind {
         ast::StatementKind::Return(_)
         | ast::StatementKind::Break(_)
         | ast::StatementKind::Continue => true,
-        ast::StatementKind::Block(block) => block_terminates(block),
-        ast::StatementKind::Expression(expr) => {
-            is_noreturn_call(expr) || expression_terminates(expr)
-        }
+        ast::StatementKind::Block(block) => block_terminates(block, locals),
+        ast::StatementKind::Expression(expr) => expression_terminates(expr, locals),
         _ => false,
     }
 }
 
-fn block_terminates(block: &ast::Block) -> bool {
-    block.statements.iter().any(statement_terminates)
+fn block_terminates(block: &ast::Block, locals: &FxHashMap<String, ast::Type>) -> bool {
+    block
+        .statements
+        .iter()
+        .any(|statement| statement_terminates(statement, locals))
 }
 
-fn expression_terminates(expr: &ast::Expression) -> bool {
+fn expression_terminates(expr: &ast::Expression, locals: &FxHashMap<String, ast::Type>) -> bool {
     match expr.kind.as_ref() {
-        ast::ExpressionKind::Block(block) => block_terminates(block),
+        ast::ExpressionKind::Block(block) => block_terminates(block, locals),
         ast::ExpressionKind::If {
             then_branch,
             else_branch,
             ..
-        } => block_terminates(then_branch) && else_branch.as_ref().is_some_and(block_terminates),
-        ast::ExpressionKind::Match { arms, .. } => {
-            arms.iter().all(|arm| expression_terminates(&arm.body))
+        } => {
+            block_terminates(then_branch, locals)
+                && else_branch
+                    .as_ref()
+                    .is_some_and(|branch| block_terminates(branch, locals))
         }
+        ast::ExpressionKind::Match { arms, .. } => arms
+            .iter()
+            .all(|arm| expression_terminates(&arm.body, locals)),
         // Loops may exit through their condition, so post-loop code is
         // reachable even when the body returns.
-        ast::ExpressionKind::While { .. }
-        | ast::ExpressionKind::ForIn { .. }
-        | ast::ExpressionKind::For { .. } => false,
-        _ => false,
+        _ => never_returns(expr, locals),
     }
 }
 
@@ -1639,23 +1418,210 @@ impl MoveChecker {
         }
     }
 
-    /// Reports a use of indexed `place` when its local, or the part of it
-    /// that `place` names, has moved. Index operands are not evaluated.
-    fn report_moved_index_place(&mut self, place: &Place, span: Span, state: &State) {
+    /// Reports a use of `place` when it, or a part of it, holds no value.
+    /// Index operands are not evaluated.
+    fn require(
+        &mut self,
+        place: &Place,
+        span: Span,
+        state: &State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
         let Some(var) = state.get(&place.local) else {
             return;
         };
-        if var.is_fully_moved() {
-            let reason = var.move_reason.unwrap_or(msg::note_value_explicitly_moved());
-            let move_span = var.move_span;
-            self.error_with_note(use_of_empty_value(var, &place.local), span, move_span, reason);
-        } else if let Some((move_span, reason)) = var.is_place_moved(place) {
-            self.error_with_note(
-                format!("use of moved field '{}[index]'", place.local),
-                span,
-                Some(move_span),
-                reason,
-            );
+        if let Some(emptied) = var.whole {
+            let message = use_of_empty_value(var, emptied, &place.local);
+            self.error_with_note(message, span, Some(emptied.span), emptied.reason);
+            return;
+        }
+        // A computed index reads whichever element it picks.
+        let used = place.before_computed_index();
+        if let Some((part, emptied)) = var.moved_part(place) {
+            let name = used.to_string();
+            let message = if part.projections.len() <= used.projections.len()
+                && part.projections[..] == used.projections[..part.projections.len()]
+            {
+                if emptied.maybe {
+                    msg::use_of_possibly_moved_value(&name)
+                } else {
+                    msg::use_of_moved_value(&name)
+                }
+            } else {
+                msg::use_of_partially_moved_value(&name, &part.to_string(), emptied.maybe)
+            };
+            self.error_with_note(message, span, Some(emptied.span), emptied.reason);
+            return;
+        }
+        if !var.zero_filled {
+            return;
+        }
+        let Some(root) = var_types.get(&place.local) else {
+            return;
+        };
+        if let Some((gap, elements)) = self.unwritten(&var.written, &used, root) {
+            let name = used.to_string();
+            let message = if gap == used && !elements {
+                msg::use_of_uninitialized_value(&name)
+            } else {
+                let elements = if elements { "[...]" } else { "" };
+                msg::use_before_initialized(&name, &format!("{gap}{elements}"))
+            };
+            self.error(message, span);
+        }
+    }
+
+    /// The first part of `place` that holds no value because it belongs to an
+    /// array of owned elements, which is not zero-filled; with the gap, whether
+    /// it stands for the array's unwritten elements. `root` is the type of the
+    /// local and `written` what was assigned in it.
+    fn unwritten(
+        &self,
+        written: &[Place],
+        place: &Place,
+        root: &ast::Type,
+    ) -> Option<(Place, bool)> {
+        let touched = |part: &Place| written.iter().any(|w| w.overlaps(part));
+        // An element on the way to `place` must itself have been written.
+        let mut ty = root.clone();
+        let mut prefix = Place::new(&place.local);
+        for projection in &place.projections {
+            let owned_element = matches!(ty.kind.as_ref(), ast::TypeKind::Array(array)
+                if self.facts.is_tracked(&array.element_type));
+            prefix.push_projection(projection.clone());
+            if owned_element && !touched(&prefix) {
+                return Some((prefix, false));
+            }
+            ty = self.part_type(&ty, projection)?;
+        }
+        self.unwritten_inside(written, place, &ty)
+    }
+
+    fn unwritten_inside(
+        &self,
+        written: &[Place],
+        place: &Place,
+        ty: &ast::Type,
+    ) -> Option<(Place, bool)> {
+        if !self.holds_owned_array(ty, &mut Vec::new())
+            || written.iter().any(|w| w.is_prefix_of(place))
+        {
+            return None;
+        }
+        if !written.iter().any(|w| w.overlaps(place)) {
+            return Some((place.clone(), false));
+        }
+        let parts: Vec<(Projection, ast::Type)> = match ty.kind.as_ref() {
+            ast::TypeKind::Array(array) => {
+                let elements = || {
+                    (0..array.size as usize).map(|i| {
+                        let mut element = place.clone();
+                        element.push_projection(Projection::ArrayElement(i));
+                        element
+                    })
+                };
+                if elements().any(|element| !written.iter().any(|w| w.overlaps(&element))) {
+                    return Some((place.clone(), true));
+                }
+                return elements().find_map(|element| {
+                    self.unwritten_inside(written, &element, &array.element_type)
+                });
+            }
+            ast::TypeKind::Tuple(types) => types
+                .iter()
+                .cloned()
+                .enumerate()
+                .map(|(i, ty)| (Projection::ArrayElement(i), ty))
+                .collect(),
+            _ => {
+                let info = self.facts.struct_fields.get(&Facts::owner_key(ty))?;
+                let substitutions = Self::generic_substitutions(ty, info);
+                info.fields
+                    .iter()
+                    .map(|(name, field)| {
+                        let field = Self::substitute_type(field, &substitutions);
+                        (Projection::Field(name.clone()), field)
+                    })
+                    .collect()
+            }
+        };
+        parts.into_iter().find_map(|(projection, ty)| {
+            let mut part = place.clone();
+            part.push_projection(projection);
+            self.unwritten_inside(written, &part, &ty)
+        })
+    }
+
+    /// Whether a value of `ty` holds an array of owned elements, at any depth.
+    /// A struct in `enclosing` contains itself and has no size.
+    fn holds_owned_array(&self, ty: &ast::Type, enclosing: &mut Vec<String>) -> bool {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Array(array) => self.facts.is_tracked(&array.element_type),
+            ast::TypeKind::Tuple(types) => types
+                .iter()
+                .any(|ty| self.holds_owned_array(ty, enclosing)),
+            ast::TypeKind::Named(_) => {
+                let owner = Facts::owner_key(ty);
+                let Some(info) = self.facts.struct_fields.get(&owner) else {
+                    return false;
+                };
+                if enclosing.contains(&owner) {
+                    return false;
+                }
+                enclosing.push(owner);
+                let substitutions = Self::generic_substitutions(ty, info);
+                let holds = info.fields.iter().any(|(_, field)| {
+                    self.holds_owned_array(&Self::substitute_type(field, &substitutions), enclosing)
+                });
+                enclosing.pop();
+                holds
+            }
+            _ => false,
+        }
+    }
+
+    fn part_type(&self, ty: &ast::Type, projection: &Projection) -> Option<ast::Type> {
+        match (projection, ty.kind.as_ref()) {
+            (Projection::Field(name), _) => self.field_type(ty.clone(), name),
+            (Projection::ArrayElement(i), ast::TypeKind::Tuple(types)) => types.get(*i).cloned(),
+            (_, ast::TypeKind::Array(array)) => Some((*array.element_type).clone()),
+            _ => None,
+        }
+    }
+
+    /// A compound store to a field of a value its right side moved leaves
+    /// that field live and the value's other owned fields moved.
+    fn store_into_moved(
+        &mut self,
+        target: &ast::Expression,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        let Some(place) = place_from_expr(target) else {
+            return;
+        };
+        let (Some(Projection::Field(stored)), Some(var)) =
+            (place.projections.first(), state.get_mut(&place.local))
+        else {
+            return;
+        };
+        let Some(info) = var_types
+            .get(&place.local)
+            .and_then(|ty| self.facts.struct_fields.get(&Facts::owner_key(ty)))
+        else {
+            return;
+        };
+        if let Some(emptied) = var.whole {
+            *var = VarState::default();
+            for (name, _) in info.fields.iter().filter(|(name, ty)| {
+                name != stored && self.facts.is_tracked(ty)
+            }) {
+                var.mark_place_moved(
+                    &Place::new(&place.local).field(name),
+                    emptied.span,
+                    emptied.reason,
+                );
+            }
         }
     }
 
@@ -2098,16 +2064,7 @@ impl MoveChecker {
             let old_state = state.get(name).cloned();
             let old_type = var_types.get(name).cloned();
             if self.facts.is_tracked(ty) {
-                let mut var = VarState::new_live();
-                if let Some(owner) = self
-                    .owner_bindings
-                    .get(name)
-                    .and_then(|id| self.current_plan.owner(id))
-                {
-                    for node in &owner.nodes {
-                        var.tree.insert(node.place.clone());
-                    }
-                }
+                let var = VarState::default();
                 state.insert(name.to_string(), var);
             } else {
                 // An untracked binding shadows any outer state of the same
@@ -2275,7 +2232,7 @@ impl MoveChecker {
                 }
                 _ => self.check_statement(stmt, state, scopes, var_types),
             }
-            if statement_terminates(stmt) {
+            if statement_terminates(stmt, var_types) {
                 break;
             }
         }
@@ -2286,7 +2243,7 @@ impl MoveChecker {
             .unwrap_or(self.defers.len());
         let pending = self.defers.split_off(first);
         // A terminating block already ran its defers at the exit.
-        if !block_terminates(block) {
+        if !block_terminates(block, var_types) {
             for (_, deferred) in pending.iter().rev() {
                 self.check_statement(deferred, state, scopes, var_types);
             }
@@ -2558,7 +2515,7 @@ impl MoveChecker {
                 join_state(&mut exit, breaks);
             }
             let mut next = frame.continues;
-            if !block_terminates(body) {
+            if !block_terminates(body, var_types) {
                 join_state(&mut next, &pass);
             }
             let Some(mut next) = next else {
@@ -2634,29 +2591,7 @@ impl MoveChecker {
         self.record_place(expr);
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
-                if let Some(var) = state.get(&ident.name) {
-                    if var.is_fully_moved() {
-                        let reason = var
-                            .move_reason
-                            .unwrap_or(msg::note_value_explicitly_moved());
-                        self.error_with_note(
-                            use_of_empty_value(var, &ident.name),
-                            ident.span,
-                            var.move_span,
-                            reason,
-                        );
-                    } else if var.level == 1 {
-                        let reason = var
-                            .move_reason
-                            .unwrap_or(msg::note_value_explicitly_moved());
-                        self.error_with_note(
-                            format!("use of partially moved value '{}'", &ident.name),
-                            ident.span,
-                            var.move_span,
-                            reason,
-                        );
-                    }
-                }
+                self.require(&Place::new(&ident.name), ident.span, state, var_types);
             }
             ast::ExpressionKind::Move(inner) => {
                 self.reject_locked_move(inner, var_types);
@@ -2668,137 +2603,55 @@ impl MoveChecker {
                     return;
                 }
                 self.check_place_operands(inner, state, scopes, var_types);
-                // Phase 11 — Index place: try structured Place first for v[i] / x.a[i] etc.
-                // Index projections are built via Place::new(local).index() /
-                // push_projection(Projection::Index) and are index-insensitive (conservative).
-                if let Some(place) = place_from_expr(inner) {
-                    // If place contains Index, handle via Place-based move tracking
-                    if place.projections.contains(&Projection::Index) {
-                        let root_name = place.local.clone();
-                        if state.contains_key(&root_name) {
-                            // Check if already moved (whole or Index prefix)
-                            if let Some(var) = state.get(&root_name) {
-                                if var.is_fully_moved() {
-                                    let reason = var
-                                        .move_reason
-                                        .unwrap_or(msg::note_value_explicitly_moved());
-                                    self.error_with_note(
-                                        use_of_empty_value(var, &root_name),
-                                        inner.span,
-                                        var.move_span,
-                                        reason,
-                                    );
-                                } else if let Some((move_span, reason)) = var.is_place_moved(&place)
-                                {
-                                    self.error_with_note(
-                                        format!("use of moved field '{root_name}[index]'"),
-                                        inner.span,
-                                        Some(move_span),
-                                        reason,
-                                    );
-                                } else {
-                                    // Index element move — treat as non-Copy (owning) for soundness
-                                    // unless proven Copy; for now move via Place.
-                                    if let Some(v) = state.get_mut(&root_name) {
-                                        v.mark_place_moved(
-                                            &place,
-                                            inner.span,
-                                            msg::note_value_explicitly_moved(),
-                                        );
-                                    }
-                                    return;
-                                }
-                            }
-                            // If conflict already reported, still mark moved if possible
-                            if let Some(v) = state.get_mut(&root_name) {
-                                // Only mark if not already moved to avoid double-move error pollution
-                                if v.is_place_moved(&place).is_none() && !v.is_fully_moved() {
-                                    v.mark_place_moved(
-                                        &place,
-                                        inner.span,
-                                        msg::note_value_explicitly_moved(),
-                                    );
-                                }
-                            }
-                        } else {
-                            self.check_expr(inner, state, scopes, var_types);
-                        }
-                        return;
+                if let Some(place) = place_from_expr(inner)
+                    && place.projections.iter().any(Projection::is_element)
+                {
+                    self.require(&place, inner.span, state, var_types);
+                    match state.get_mut(&place.local) {
+                        Some(var) => var.mark_place_moved(
+                            &place,
+                            inner.span,
+                            msg::note_value_explicitly_moved(),
+                        ),
+                        None => self.check_expr(inner, state, scopes, var_types),
                     }
+                    return;
                 }
-                if let Some((root_name, path)) = expr_root_and_path(inner) {
-                    if !self.is_path_tracked(&root_name, &path, var_types) {
-                        self.check_expr(inner, state, scopes, var_types);
-                    } else if path.is_empty() {
-                        // `move x` (whole variable)
-                        if let Some(var) = state.get_mut(&root_name) {
-                            if var.is_fully_moved() {
-                                let reason = var
-                                    .move_reason
-                                    .unwrap_or(msg::note_value_explicitly_moved());
-                                self.error_with_note(
-                                    use_of_empty_value(var, &root_name),
-                                    inner.span,
-                                    var.move_span,
-                                    reason,
-                                );
-                            } else if var.level == 1 {
-                                let reason = var
-                                    .move_reason
-                                    .unwrap_or(msg::note_value_explicitly_moved());
-                                self.error_with_note(
-                                    format!(
-                                        "cannot move already partially moved value '{root_name}'"
-                                    ),
-                                    inner.span,
-                                    var.move_span,
-                                    reason,
-                                );
-                            }
-                            var.mark_moved(inner.span, msg::note_value_explicitly_moved());
+                let Some((root_name, path)) = expr_root_and_path(inner)
+                    .filter(|(root, path)| self.is_path_tracked(root, path, var_types))
+                else {
+                    self.check_expr(inner, state, scopes, var_types);
+                    return;
+                };
+                if path.is_empty() {
+                    if let Some(var) = state.get(&root_name) {
+                        if var.whole.is_none()
+                            && let Some((_, emptied)) = var.parts.first().cloned()
+                        {
+                            self.error_with_note(
+                                msg::cannot_move_partially_moved_value(&root_name),
+                                inner.span,
+                                Some(emptied.span),
+                                emptied.reason,
+                            );
+                        } else {
+                            self.require(&Place::new(&root_name), inner.span, state, var_types);
                         }
-                    } else {
-                        // `move x.field` (partial field move) — now via `MovePathTree` + `Place::is_prefix_of`
-                        if self.reject_partial_move_from_drop_ancestor(
-                            &root_name, &path, inner.span, var_types,
-                        ) {
-                            return;
-                        }
-                        if let Some(var) = state.get_mut(&root_name) {
-                            let place = place_from_root_and_path(&root_name, &path);
-                            // Distinguish Copy vs Move: `Copy` types use `copy_from` (read-only).
-                            let is_copy = !self.is_path_tracked(&root_name, &path, var_types);
-                            if var.is_fully_moved() {
-                                let reason = var
-                                    .move_reason
-                                    .unwrap_or(msg::note_value_explicitly_moved());
-                                self.error_with_note(
-                                    use_of_empty_value(var, &root_name),
-                                    inner.span,
-                                    var.move_span,
-                                    reason,
-                                );
-                            } else if let Some((move_span, reason)) = var.is_place_moved(&place) {
-                                self.error_with_note(
-                                    format!("use of moved field '{root_name}.{path}'"),
-                                    inner.span,
-                                    Some(move_span),
-                                    reason,
-                                );
-                            } else if is_copy {
-                                // Hybrid verbosity: Copy types are `copy_from` (no state change).
-                                let _ = init::copy_from(&var.tree, &place);
-                            } else {
-                                var.mark_place_moved(
-                                    &place,
-                                    inner.span,
-                                    msg::note_value_explicitly_moved(),
-                                );
-                            }
-                        }
+                    }
+                    if let Some(var) = state.get_mut(&root_name) {
+                        var.mark_moved(inner.span, msg::note_value_explicitly_moved());
                     }
                 } else {
-                    self.check_expr(inner, state, scopes, var_types);
+                    if self.reject_partial_move_from_drop_ancestor(
+                        &root_name, &path, inner.span, var_types,
+                    ) {
+                        return;
+                    }
+                    let place = place_from_root_and_path(&root_name, &path);
+                    self.require(&place, inner.span, state, var_types);
+                    if let Some(var) = state.get_mut(&root_name) {
+                        var.mark_place_moved(&place, inner.span, msg::note_value_explicitly_moved());
+                    }
                 }
             }
             ast::ExpressionKind::MethodCall {
@@ -2843,7 +2696,7 @@ impl MoveChecker {
                     if is_plain_place(receiver) {
                         self.check_expr(receiver, state, scopes, var_types);
                     } else {
-                        self.report_moved_index_place(&place, receiver.span, state);
+                        self.require(&place, receiver.span, state, var_types);
                     }
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
@@ -2890,52 +2743,21 @@ impl MoveChecker {
                             if let Some((root_name, path)) = expr_root_and_path(arg)
                                 && state.contains_key(&root_name)
                             {
-                                if path.is_empty() {
-                                    if let Some(var) = state.get(&root_name)
-                                        && var.is_moved()
-                                    {
-                                        let reason = var
-                                            .move_reason
-                                            .unwrap_or(msg::note_value_explicitly_moved());
-                                        self.error_with_note(
-                                            use_of_empty_value(var, &root_name),
-                                            arg.span,
-                                            var.move_span,
-                                            reason,
-                                        );
-                                    }
-                                    if let Some(var) = state.get_mut(&root_name) {
-                                        var.mark_moved(
-                                            arg.span,
-                                            msg::note_value_moved_into_launch(),
-                                        );
-                                    }
-                                } else {
-                                    if !path.is_empty()
-                                        && self.reject_partial_move_from_drop_ancestor(
-                                            &root_name, &path, arg.span, var_types,
-                                        )
-                                    {
-                                        continue;
-                                    }
-                                    let place = place_from_root_and_path(&root_name, &path);
-                                    if let Some(var) = state.get(&root_name)
-                                        && let Some((move_span, reason)) =
-                                            var.is_place_moved(&place)
-                                    {
-                                        self.error_with_note(
-                                            format!("use of moved field '{root_name}.{path}'"),
-                                            arg.span,
-                                            Some(move_span),
-                                            reason,
-                                        );
-                                    }
-                                    if let Some(var) = state.get_mut(&root_name) {
-                                        var.mark_place_moved(
-                                            &place,
-                                            arg.span,
-                                            msg::note_value_moved_into_launch(),
-                                        );
+                                if !path.is_empty()
+                                    && self.reject_partial_move_from_drop_ancestor(
+                                        &root_name, &path, arg.span, var_types,
+                                    )
+                                {
+                                    continue;
+                                }
+                                let place = place_from_root_and_path(&root_name, &path);
+                                self.require(&place, arg.span, state, var_types);
+                                if let Some(var) = state.get_mut(&root_name) {
+                                    let reason = msg::note_value_moved_into_launch();
+                                    if path.is_empty() {
+                                        var.mark_moved(arg.span, reason);
+                                    } else {
+                                        var.mark_place_moved(&place, arg.span, reason);
                                     }
                                 }
                             } else {
@@ -2954,19 +2776,7 @@ impl MoveChecker {
                 self.reject_borrowed_payload_consume(inner, var_types);
                 match inner.kind.as_ref() {
                     ast::ExpressionKind::Identifier(ident) => {
-                        if let Some(var) = state.get(&ident.name)
-                            && var.is_moved()
-                        {
-                            let reason = var
-                                .move_reason
-                                .unwrap_or(msg::note_value_explicitly_moved());
-                            self.error_with_note(
-                                use_of_empty_value(var, &ident.name),
-                                ident.span,
-                                var.move_span,
-                                reason,
-                            );
-                        }
+                        self.require(&Place::new(&ident.name), ident.span, state, var_types);
                         if let Some(var) = state.get_mut(&ident.name) {
                             var.mark_moved(inner.span, msg::note_task_handle_consumed());
                         }
@@ -2975,68 +2785,20 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::FieldAccess { object, .. } => {
-                self.check_place_operands(expr, state, scopes, var_types);
                 if let Some(place) = place_from_expr(expr) {
-                    if let Some(var) = state.get(&place.local.clone()) {
-                        if var.is_fully_moved() {
-                            let reason = var
-                                .move_reason
-                                .unwrap_or(msg::note_value_explicitly_moved());
-                            self.error_with_note(
-                                use_of_empty_value(var, &place.local),
-                                expr.span,
-                                var.move_span,
-                                reason,
-                            );
-                        } else if let Some((move_span, reason)) = var.is_place_moved(&place) {
-                            let display = if place.projections.contains(&Projection::Index) {
-                                format!("{}[index]", place.local)
-                            } else {
-                                format!("{}.{}", place.local, place_to_path_str(&place))
-                            };
-                            self.error_with_note(
-                                format!("use of moved field '{display}'"),
-                                expr.span,
-                                Some(move_span),
-                                reason,
-                            );
-                        }
-                    }
-                } else if let Some((root_name, path)) = expr_root_and_path(expr) {
-                    if let Some(var) = state.get(&root_name) {
-                        if var.is_fully_moved() {
-                            let reason = var
-                                .move_reason
-                                .unwrap_or(msg::note_value_explicitly_moved());
-                            self.error_with_note(
-                                use_of_empty_value(var, &root_name),
-                                expr.span,
-                                var.move_span,
-                                reason,
-                            );
-                        } else {
-                            let place = place_from_root_and_path(&root_name, &path);
-                            if let Some((move_span, reason)) = var.is_place_moved(&place) {
-                                self.error_with_note(
-                                    format!("use of moved field '{root_name}.{path}'"),
-                                    expr.span,
-                                    Some(move_span),
-                                    reason,
-                                );
-                            }
-                        }
-                    }
+                    self.check_place_operands(expr, state, scopes, var_types);
+                    self.require(&place, expr.span, state, var_types);
+                } else if matches!(object.kind.as_ref(), ast::ExpressionKind::Ternary { .. }) {
+                    // The conditional's temporary takes the arm it picks.
+                    self.transfer_place(object, state, scopes, var_types, false);
                 } else {
                     self.check_expr(object, state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::Index { object, index } => {
-                // Phase 11 — dynamic Index place: `v[i]` overlaps `v` and `v[j]` conservatively.
-                // Use Place::new(local).index() / push_projection(Index) via place_from_expr.
                 if let Some(place) = place_from_expr(expr) {
-                    self.report_moved_index_place(&place, expr.span, state);
-                    // Also check index expression itself for moves
-                    self.check_expr(index, state, scopes, var_types);
+                    self.check_place_operands(expr, state, scopes, var_types);
+                    self.require(&place, expr.span, state, var_types);
                 } else {
                     self.check_expr(object, state, scopes, var_types);
                     self.check_expr(index, state, scopes, var_types);
@@ -3075,75 +2837,31 @@ impl MoveChecker {
                     self.transfer_value(right, state, scopes, var_types);
                     self.check_place_operands(left, state, scopes, var_types);
 
-                    // Re-initialization handling — now via `MovePathTree` + `Place::is_prefix_of`
-                    // Phase 11: Index places `v[i]` use Place::new(...).index() / Projection::Index
-                    if let Some(place) = place_from_expr(left) {
-                        if place.projections.contains(&Projection::Index) {
-                            if let Some(var) = state.get_mut(&place.local.clone()) {
-                                var.assign_part(true);
-                                if var.is_fully_moved() {
-                                    let reason = var
-                                        .move_reason
-                                        .unwrap_or(msg::note_value_explicitly_moved());
-                                    self.error_with_note(
-                                        use_of_empty_value(var, &place.local),
-                                        left.span,
-                                        var.move_span,
-                                        reason,
-                                    );
-                                } else {
-                                    var.mark_place_reinitialized(&place);
-                                }
-                            }
-                        } else if let Some((root_name, path)) = expr_root_and_path(left) {
-                            if path.is_empty() {
-                                if state.contains_key(&root_name) {
-                                    state.insert(root_name.clone(), VarState::new_live());
-                                }
-                            } else if let Some(var) = state.get_mut(&root_name) {
-                                var.assign_part(true);
-                                if var.is_fully_moved() {
-                                    let reason = var
-                                        .move_reason
-                                        .unwrap_or(msg::note_value_explicitly_moved());
-                                    self.error_with_note(
-                                        use_of_empty_value(var, &root_name),
-                                        left.span,
-                                        var.move_span,
-                                        reason,
-                                    );
-                                } else {
-                                    let place2 = place_from_root_and_path(&root_name, &path);
-                                    var.mark_place_reinitialized(&place2);
-                                }
-                            }
-                        } else {
-                            self.check_expr(left, state, scopes, var_types);
-                        }
-                    } else if let Some((root_name, path)) = expr_root_and_path(left) {
-                        if path.is_empty() {
-                            if state.contains_key(&root_name) {
-                                state.insert(root_name.clone(), VarState::new_live());
-                            }
-                        } else if let Some(var) = state.get_mut(&root_name) {
-                            var.assign_part(true);
-                            if var.is_fully_moved() {
-                                let reason = var
-                                    .move_reason
-                                    .unwrap_or(msg::note_value_explicitly_moved());
-                                self.error_with_note(
-                                    use_of_empty_value(var, &root_name),
-                                    left.span,
-                                    var.move_span,
-                                    reason,
-                                );
-                            } else {
-                                let place = place_from_root_and_path(&root_name, &path);
-                                var.mark_place_reinitialized(&place);
+                    match place_from_expr(left) {
+                        Some(place) if place.projections.is_empty() => {
+                            if let Some(var) = state.get_mut(&place.local) {
+                                *var = VarState::default();
                             }
                         }
-                    } else {
-                        self.check_expr(left, state, scopes, var_types);
+                        Some(place) => {
+                            if let Some(var) = state.get_mut(&place.local) {
+                                var.assign_part(&place);
+                                match var.whole {
+                                    Some(emptied) => {
+                                        let message =
+                                            use_of_empty_value(var, emptied, &place.local);
+                                        self.error_with_note(
+                                            message,
+                                            left.span,
+                                            Some(emptied.span),
+                                            emptied.reason,
+                                        );
+                                    }
+                                    None => var.reinitialize(&place),
+                                }
+                            }
+                        }
+                        None => self.check_expr(left, state, scopes, var_types),
                     }
                 } else if matches!(
                     operator,
@@ -3157,6 +2875,9 @@ impl MoveChecker {
                 } else {
                     self.check_expr(left, state, scopes, var_types);
                     self.check_expr(right, state, scopes, var_types);
+                    if operator.is_compound_assignment() {
+                        self.store_into_moved(left, state, var_types);
+                    }
                 }
             }
             ast::ExpressionKind::Unary { operand, .. }
@@ -3196,8 +2917,7 @@ impl MoveChecker {
                 self.check_expr(condition, state, scopes, var_types);
                 // Branches that never fall through (return / break / continue)
                 // do not contribute their end-state to the merge.
-                let then_terminates = block_terminates(then_branch);
-                let else_terminates = else_branch.as_ref().is_some_and(block_terminates);
+
                 let mut then_state = state.clone();
                 let mut then_scopes = scopes.clone();
                 self.check_block(then_branch, &mut then_state, &mut then_scopes, var_types);
@@ -3206,6 +2926,10 @@ impl MoveChecker {
                 if let Some(else_branch) = else_branch {
                     self.check_block(else_branch, &mut else_state, &mut else_scopes, var_types);
                 }
+                let then_terminates = block_terminates(then_branch, var_types);
+                let else_terminates = else_branch
+                    .as_ref()
+                    .is_some_and(|branch| block_terminates(branch, var_types));
                 // Join the fall-through paths only, as a match does: a
                 // variable moved on any of them is unusable afterwards, and
                 // one both branches assign is usable.
@@ -3357,7 +3081,7 @@ impl MoveChecker {
                     // reinitialized. Codegen releases it, so no transfer is
                     // recorded.
                     let indexed = place_from_expr(expression)
-                        .filter(|place| place.projections.contains(&Projection::Index));
+                        .filter(|place| place.projections.iter().any(Projection::is_element));
                     if Self::pattern_has_move(&arm.pattern)
                         && !container_move
                         && let Some(place) = indexed
@@ -3448,7 +3172,7 @@ impl MoveChecker {
                     self.reject_locked_move(&arm.body, var_types);
                     self.locked_bindings = saved;
                     self.borrowed_payloads = saved_borrowed;
-                    if !expression_terminates(&arm.body) {
+                    if !expression_terminates(&arm.body, var_types) {
                         // Join every fall-through arm, as an if/else does:
                         // two arms at the same level can still move
                         // different fields.
@@ -3728,7 +3452,9 @@ impl MoveChecker {
             self.error(msg::cannot_move_out_of_borrowed_payload(&root.name), expression.span);
             return;
         }
+        // A locked payload is reported as a move out of its lock.
         if let Some((root, path)) = expr_root_and_path(expression)
+            && !self.locked_bindings.contains_key(&root)
             && self.borrowed_payloads.contains(&root)
             && var_types.get(&root).is_some_and(|ty| self.facts.is_tracked(ty))
             && self.is_path_tracked(&root, &path, var_types)
@@ -3846,7 +3572,7 @@ impl MoveChecker {
         if let Some(place) = place_from_expr(expr)
             && let Some(var) = state.get_mut(&place.local)
         {
-            var.assign_part(!place.projections.is_empty());
+            var.assign_part(&place);
         }
     }
 
@@ -4409,7 +4135,7 @@ mod tests {
         let errors = errors_with_items(items, joined);
         assert!(errors.types.is_empty(), "{joined}: {errors:?}");
         assert!(
-            errors.moves.contains(&"use of moved field 'h.other'".to_string()),
+            errors.moves.contains(&crate::diagnostics::messages::use_of_possibly_moved_value("h.other")),
             "{joined}: {errors:?}"
         );
         let items = "enum Mixed { Both(i64, Text); Neither; }\n";
@@ -4441,18 +4167,18 @@ mod tests {
             );
         }
         for (misuse, expected) in [
-            // A match without a catch-all may match no arm.
+            // An arm that leaves `w` moved.
             ("Mixed w = Mixed.Both(4, fresh()); \
              match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
              Mixed m = Mixed.Neither; \
-             match m { Both(n, leaf): { w = Mixed.Neither; } }; \
+             match m { Both(n, leaf): { w = Mixed.Neither; }, Neither: {} }; \
              match w { Both(n, leaf): {}, Neither: {} };",
-             crate::diagnostics::messages::use_of_moved_value("w")),
+             crate::diagnostics::messages::use_of_possibly_moved_value("w")),
             // A payload move from an array element moves the element.
             ("Mixed items[2]; items[0] = Mixed.Both(4, fresh()); \
              match items[0] { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
              match items[0] { Both(n, leaf): {}, Neither: {} };",
-             "use of moved field 'items[index]'".to_string()),
+             crate::diagnostics::messages::use_of_possibly_moved_value("items[0]")),
         ] {
             let errors = errors_with_items(items, misuse);
             assert!(errors.types.is_empty(), "{misuse}: {errors:?}");
@@ -4468,7 +4194,7 @@ mod tests {
         let errors = errors_with_items(items, partial);
         assert!(errors.types.is_empty(), "{partial}: {errors:?}");
         assert!(
-            errors.moves.contains(&"use of moved field 'h.inner.id'".to_string()),
+            errors.moves.contains(&crate::diagnostics::messages::use_of_possibly_moved_value("h.inner.id")),
             "{partial}: {errors:?}"
         );
         // A borrowed payload stays owned by the matched enum, so a nested arm
@@ -4558,7 +4284,7 @@ mod tests {
         );
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
                      i64 index(Text t) { return 0; }\n";
-        let once = "Twin items[2]; items[0] = Twin.Both(fresh(), fresh()); Text probe = fresh(); \
+        let once = "Twin items[2]; items[0] = Twin.Both(fresh(), fresh()); items[1] = Twin.Neither; Text probe = fresh(); \
                     match items[index(probe)] { Neither, false: {}, \
                     Both(move a, b): { eat(a); eat(b); }, Neither: {} };";
         let errors = errors_with_items(items, once);

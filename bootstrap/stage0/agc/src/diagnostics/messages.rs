@@ -3,6 +3,7 @@
 //! All user-facing compiler strings are defined here in one location, making them
 //! easy to audit, edit, customize, and translate (i18n/l10n).
 
+use crate::semantic::unsafety::UnsafeReason;
 use std::fmt::Display;
 
 pub mod const_generics {
@@ -190,6 +191,30 @@ pub fn unknown_field(field: &str, ty: &impl Display, suggestion: &str) -> String
     format!("unknown field '{field}' on type {ty}{suggestion}")
 }
 
+pub fn mixed_struct_initializer() -> &'static str {
+    "cannot mix positional/indexed items with named struct initializer"
+}
+
+pub fn too_many_initializer_entries(ty: &impl Display) -> String {
+    format!("too many initializer entries for {ty}")
+}
+
+pub fn array_designator_not_constant() -> &'static str {
+    "array initializer index must be a constant integer"
+}
+
+pub fn array_designator_out_of_bounds(index: i128, count: i128) -> String {
+    format!("array initializer index {index} is out of bounds for {count} elements")
+}
+
+pub fn global_initializer_not_constant() -> &'static str {
+    "global initializer must be a compile-time constant expression"
+}
+
+pub fn unknown_method(method: &str, ty: &impl Display, suggestion: &str) -> String {
+    format!("unknown method '{method}' on type {ty}{suggestion}")
+}
+
 pub fn unknown_enum(name: &str, suggestion: &str) -> String {
     format!("unknown enum '{name}'{suggestion}")
 }
@@ -211,7 +236,7 @@ pub fn return_type_mismatch(expected: &impl Display, found: &impl Display) -> St
 }
 
 pub fn return_type_mismatch_unit(expected: &impl Display) -> String {
-    format!("return type mismatch: expected {expected}, found unit")
+    format!("return type mismatch: expected {expected}, found void")
 }
 
 pub fn void_func_cannot_return_value() -> &'static str {
@@ -222,8 +247,36 @@ pub fn return_not_allowed_in_defer() -> &'static str {
     "return statement is not allowed inside a defer block"
 }
 
-pub fn break_not_allowed_in_defer() -> &'static str {
-    "break statement is not allowed inside a defer block"
+pub fn loop_control_in_defer(keyword: &str) -> String {
+    format!("{keyword} statement is not allowed inside a defer block")
+}
+
+pub fn loop_control_outside_loop(keyword: &str) -> String {
+    format!("{keyword} used outside of a loop")
+}
+
+pub fn non_exhaustive_match(ty: &str, missing: &[&str]) -> String {
+    let missing = missing.iter().map(|name| format!("'{name}'")).collect::<Vec<_>>().join(", ");
+    format!("non-exhaustive match on '{ty}': no arm covers {missing}; add the missing arms or a '_' arm")
+}
+
+/// `value` is the code point, negated for `-'c'`.
+pub fn char_literal_does_not_fit(literal: char, value: i128, ty: &impl Display) -> String {
+    if value < 0 {
+        format!("character literal -'{literal}' (value {value}) does not fit in type {ty}")
+    } else {
+        format!("character literal '{literal}' (code point {value}) does not fit in type {ty}")
+    }
+}
+
+pub fn non_exhaustive_string_match() -> &'static str {
+    "non-exhaustive match on string patterns: add a '_' arm"
+}
+
+pub fn string_pattern_needs_eq(ty: &impl Display) -> String {
+    format!(
+        "string literal pattern cannot match type {ty}: it has no applicable `bool __eq(&self, str)` method"
+    )
 }
 
 pub fn no_matching_overload(
@@ -263,14 +316,6 @@ pub fn expr_not_callable(ty: &impl Display) -> String {
     format!("expression is not callable (type {ty})")
 }
 
-pub fn function_arg_count_mismatch(name: &str, expected: usize, got: usize) -> String {
-    format!("function '{name}' expected {expected} arguments, got {got}")
-}
-
-pub fn expected_args_got(expected: usize, got: usize) -> String {
-    format!("expected {expected} arguments, got {got}")
-}
-
 pub fn variant_arg_count_mismatch(variant: &str, expected: usize, got: usize) -> String {
     format!("variant '{variant}' expects {expected} arguments, got {got}")
 }
@@ -292,10 +337,6 @@ pub fn enum_members_type_scoped() -> &'static str {
     "enum members must be accessed through the enum type name"
 }
 
-pub fn local_bindings_need_type_annotation() -> &'static str {
-    "local bindings must include a type annotation"
-}
-
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
     format!(
         "generic instantiation did not converge after {generations} rounds; \
@@ -305,14 +346,6 @@ pub fn generic_requests_did_not_converge(generations: usize) -> String {
 
 pub fn inferred_let_needs_initializer() -> &'static str {
     "inferred 'let' binding needs an initializer; annotate the type ('T x;') or add '= expr'"
-}
-
-pub fn struct_literals_not_supported() -> &'static str {
-    "struct literal expressions are not supported here; use a variable initializer ('Type id = { .field = value }') instead"
-}
-
-pub fn single_binding_let_only() -> &'static str {
-    "let declarations must bind a single identifier; destructuring patterns are not supported"
 }
 
 // =========================================================================
@@ -335,6 +368,23 @@ pub fn use_of_moved_value(name: &str) -> String {
     format!("use of moved value '{name}'")
 }
 
+pub fn use_of_possibly_moved_value(name: &str) -> String {
+    format!("use of possibly moved value '{name}'")
+}
+
+pub fn use_of_partially_moved_value(name: &str, part: &str, maybe: bool) -> String {
+    let moved = if maybe { "may have been moved" } else { "was moved" };
+    format!("use of partially moved value '{name}': '{part}' {moved}")
+}
+
+pub fn cannot_move_partially_moved_value(name: &str) -> String {
+    format!("cannot move already partially moved value '{name}'")
+}
+
+pub fn use_before_initialized(name: &str, part: &str) -> String {
+    format!("use of '{name}' before '{part}' is initialized")
+}
+
 pub fn use_of_uninitialized_value(name: &str) -> String {
     format!("use of uninitialized value '{name}'")
 }
@@ -345,10 +395,6 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
 
 pub fn note_declared_without_value() -> &'static str {
     "declared here without a value"
-}
-
-pub fn cannot_assign_to_moved_value(name: &str) -> String {
-    format!("cannot assign to moved value '{name}'")
 }
 
 pub fn note_value_explicitly_moved() -> &'static str {
@@ -509,13 +555,6 @@ pub fn note_value_moved_here() -> &'static str {
     "value moved here"
 }
 
-/// Polished field/index-aware use-after-move message that shows the full
-/// `Place` path (e.g. `x.a`, `x.a.b`, `v[index]`, `*p`) instead of just the
-/// root variable. Keeps the same error kind as `use_of_moved_value` — additive.
-pub fn use_of_moved_field(place: &str) -> String {
-    format!("use of moved value '{place}'")
-}
-
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
     // A `[a, b]` pattern binds the tuple payload to a hidden name.
     if name.starts_with(".agc.match_tuple.") {
@@ -528,13 +567,6 @@ pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
 
 pub fn cannot_move_field_out_of_drop_type(place: &str, owner: &str) -> String {
     format!("cannot move '{place}' out of '{owner}' because it implements Drop")
-}
-
-/// Overlapping-borrow note that shows the previous loan's `Place` path.
-/// Additive refinement of `note_previous_borrow_here` — shows
-/// `previous shared borrow of 'x.a' occurs here` via `Place::overlaps`.
-pub fn note_previous_borrow_of(place: &str, kind: &str) -> String {
-    format!("previous {kind} borrow of '{place}' occurs here")
 }
 
 pub fn cannot_borrow_as_mutable_while_shared(name: &str) -> String {
@@ -565,22 +597,6 @@ pub fn cannot_use_mutably_borrowed(name: &str) -> String {
     format!("cannot use '{name}' because it was mutably borrowed")
 }
 
-pub fn cannot_borrow_as_mutable_and_shared_in_same_call(name: &str) -> String {
-    format!("cannot borrow '{name}' as mutable and shared in the same call")
-}
-
-pub fn cannot_borrow_as_mutable_more_than_once_in_same_call(name: &str) -> String {
-    format!("cannot borrow '{name}' as mutable more than once in the same call")
-}
-
-pub fn cannot_access_while_mutably_borrowed_in_same_call(name: &str) -> String {
-    format!("cannot access '{name}' while mutably borrowed in the same call")
-}
-
-pub fn note_argument_borrow_here(kind: &str) -> String {
-    format!("argument {kind} borrow occurs here")
-}
-
 pub fn note_previous_borrow_here(kind: &str) -> String {
     format!("previous {kind} borrow occurs here")
 }
@@ -591,16 +607,6 @@ pub fn returned_reference_escapes() -> &'static str {
 
 pub fn reference_escapes_scope() -> &'static str {
     "reference to a block-local value escapes its scope"
-}
-
-pub fn reference_stored_into_global(name: &str) -> String {
-    format!(
-        "reference to a local value stored into global '{name}' — it would dangle after the function returns"
-    )
-}
-
-pub fn cannot_send_type(ty: &impl Display, reason: &str) -> String {
-    format!("cannot send type '{ty}' across thread boundary: {reason}")
 }
 
 // =========================================================================
@@ -728,9 +734,6 @@ pub fn cannot_assign_const(name: &str) -> String {
 pub fn cannot_assign_const_field(name: &str) -> String {
     format!("cannot assign to field of const variable '{name}'")
 }
-pub fn continue_not_allowed_in_defer() -> &'static str {
-    "continue statement is not allowed inside a defer block"
-}
 pub fn target_feature_exactly_one() -> &'static str {
     "#[target_feature] expects exactly one argument"
 }
@@ -782,15 +785,11 @@ pub fn where_clause_requires_predicate() -> &'static str {
 }
 
 pub fn inline_only_always() -> &'static str {
-    "#[inline] only supports #[inline(always)]"
+    "#[inline] takes no argument or `always`"
 }
 
 pub fn link_name_expects_one() -> &'static str {
     "#[link_name] expects exactly one argument"
-}
-
-pub fn inline_expects_one() -> &'static str {
-    "#[inline] expects exactly one argument (always)"
 }
 
 pub fn assignment_type_mismatch(expected: &impl Display, found: &impl Display) -> String {
@@ -869,6 +868,65 @@ pub fn method_not_in_bounds(param: &str, method: &str, bounds: &[String], provid
         many => format!("; add a bound that declares it, one of: {}", many.join(", ")),
     };
     format!("cannot call method `{method}` on type parameter `{param}`: {declared}{hint}")
+}
+
+/// `Source<i64>`.
+pub fn bound_text(trait_name: &str, args: &[impl Display]) -> String {
+    if args.is_empty() {
+        return trait_name.to_string();
+    }
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    format!("{trait_name}<{}>", args.join(", "))
+}
+
+/// Which declaration asks for a bound, as the end of a message about it.
+pub fn required_bound(callee: Option<&str>, param: &impl Display) -> String {
+    callee.map_or_else(String::new, |callee| format!(", which `{callee}` requires of `{param}`"))
+}
+
+pub fn unmet_bound(ty: &impl Display, required: &str, through: &str, reason: &str) -> String {
+    format!("`{ty}` does not implement `{required}`{through}{reason}")
+}
+
+pub fn parameter_lacks_bound(param: &str, required: &str, reason: &str) -> String {
+    format!("`{param}` does not implement `{required}`{reason}; add it to the bound set of `{param}`")
+}
+
+pub fn packed_field_view(ty: &impl Display) -> String {
+    format!("cannot view packed field {ty}: its elements may be unaligned; copy it to a local first")
+}
+
+pub fn packed_field_method(method: &str, ty: &impl Display) -> String {
+    format!(
+        "cannot call '{method}' on packed field {ty}: its elements may be unaligned; copy it to a local first"
+    )
+}
+
+/// What needs the Slice view: a method, or iterating.
+fn slice_view_use(ty: &impl Display, method: Option<&str>) -> String {
+    match method {
+        Some(method) => format!("method '{method}' on {ty}"),
+        None => format!("iterating {ty}"),
+    }
+}
+
+pub fn slice_view_needs_import(ty: &impl Display, method: Option<&str>) -> String {
+    format!("{} uses its Slice view: add `import std.slice;`", slice_view_use(ty, method))
+}
+
+pub fn mixed_sequence(ty: &impl Display, method: Option<&str>) -> String {
+    format!(
+        "{} needs a Slice view: only an array or a tuple whose elements share one type has Slice methods",
+        slice_view_use(ty, method)
+    )
+}
+
+pub fn missing_super_trait(missing: &str, child: &str) -> String {
+    format!("missing super trait '{missing}' for trait '{child}'")
+}
+
+pub fn missing_operator(method: &str, ty: &impl Display) -> String {
+    format!("missing operator overload '{method}' for {ty}")
 }
 
 /// More than one bound declares the method called on a type parameter.
@@ -1004,4 +1062,204 @@ pub fn callable_bound_mismatch(bound: &impl std::fmt::Display, found: &impl std:
 /// A value that is not callable passed for a callable bound (#217).
 pub fn callable_bound_not_callable(bound: &impl std::fmt::Display, found: &impl std::fmt::Display) -> String {
     format!("`{found}` is not callable; the callable bound `{bound}` takes a function or a lambda")
+}
+
+pub fn unresolved_import(module: &str) -> String {
+    format!("import `{module}` could not be resolved")
+}
+
+pub fn untyped_expression(kind: &str) -> String {
+    format!("internal compiler error: no resolved type for this {kind}")
+}
+
+/// A view stored in a global, a static or a caller's storage outlives the
+/// local it points into.
+pub fn view_escapes_local(name: &str) -> String {
+    format!("a view of '{name}' is stored where it outlives it")
+}
+
+pub fn view_of_temporary_escapes() -> &'static str {
+    "a view of a temporary is stored where it outlives it"
+}
+
+pub fn view_of_parameter_kept() -> &'static str {
+    "a view borrowed from a parameter cannot be kept in a global or static: it may not outlive the call"
+}
+
+pub fn view_outlives_owner(name: &str) -> String {
+    format!("this view of '{name}' is used after '{name}' was moved, dropped or went out of scope")
+}
+
+pub fn note_borrowed_here() -> &'static str {
+    "the view was taken here"
+}
+
+pub fn destructor_reads_expired_view(name: &str) -> String {
+    format!("this borrow ends before the destructor of '{name}', which may read it, runs")
+}
+
+pub fn view_outlives_temporary() -> &'static str {
+    "this view of a temporary is used after the block holding the temporary ended"
+}
+
+pub fn cannot_write_through_shared() -> &'static str {
+    "cannot write through a shared reference or a view of one; borrow it with `&mut` instead"
+}
+
+pub fn cannot_write_const_through_view(name: &str) -> String {
+    format!("cannot mutate const variable '{name}' through a mutable borrow or a view")
+}
+
+pub fn cannot_mutate_const_receiver(method: &str, name: &str) -> String {
+    format!("cannot call '{method}' on const variable '{name}': it takes `&mut self`")
+}
+
+pub fn unsafe_deref(ty: &impl Display) -> String {
+    format!("unsafe operation: dereferences raw pointer `{ty}`")
+}
+
+pub fn unsafe_field(field: &str, ty: &impl Display) -> String {
+    format!("unsafe operation: accesses field `{field}` through raw pointer `{ty}`")
+}
+
+pub fn unsafe_index(ty: &impl Display) -> String {
+    format!("unsafe operation: indexes raw pointer `{ty}` without a bounds check")
+}
+
+pub fn unsafe_slice(ty: &impl Display) -> String {
+    format!("unsafe operation: slices raw pointer `{ty}` without a bounds check")
+}
+
+pub fn unsafe_pointer_arithmetic(ty: &impl Display) -> String {
+    format!("unsafe operation: pointer arithmetic on `{ty}`")
+}
+
+pub fn unsafe_int_to_pointer(ty: &impl Display) -> String {
+    format!("unsafe operation: casts an integer to pointer `{ty}`")
+}
+
+pub fn unsafe_pointer_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unsafe operation: reinterprets `{from}` as `{to}`")
+}
+
+pub fn unsafe_function_cast(from: &impl Display, to: &impl Display) -> String {
+    format!("unsafe operation: casts `{from}` to `{to}` through a function type")
+}
+
+pub fn unsafe_memory_builtin(name: &str) -> String {
+    format!("unsafe operation: `@{name}` writes raw memory")
+}
+
+pub fn unsafe_drop_in_place() -> &'static str {
+    "unsafe operation: `@drop_in_place` drops values through a raw pointer"
+}
+
+pub fn unsafe_asm() -> &'static str {
+    "unsafe operation: inline `@asm`"
+}
+
+pub fn unsafe_extern_call(name: &str) -> String {
+    format!("unsafe operation: calls C function `{name}`")
+}
+
+pub fn unsafe_call(name: &str, reason: UnsafeReason) -> String {
+    let why = match reason {
+        UnsafeReason::PointerArgument => "whose unsafe operations use its raw pointer arguments",
+        UnsafeReason::ForgedReturn => "which returns a raw pointer it forged",
+    };
+    format!("unsafe operation: calls `{name}`, {why}")
+}
+
+pub fn note_unsafe_scope(function: &str) -> String {
+    format!("inferred unsafe scope: this block in `{function}`")
+}
+
+pub fn sanitizer_bounds(index: i128, length: i64) -> String {
+    format!("sanitizer[bounds]: index {index} is out of bounds for fixed array of length {length}")
+}
+
+pub fn sanitizer_bounds_note(length: i64) -> String {
+    format!(
+        "review: out-of-bounds indexing corrupts adjacent stack/global memory; fix: keep index within 0..{length} or use `Slice<T>` / `Vec<T>` for bounds-checked access"
+    )
+}
+
+pub fn sanitizer_null_literal() -> &'static str {
+    "sanitizer[null-deref]: dereferencing a literal null pointer"
+}
+
+pub fn sanitizer_null_literal_note() -> &'static str {
+    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`"
+}
+
+pub fn sanitizer_null(name: &str) -> String {
+    format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")
+}
+
+pub fn sanitizer_null_note(name: &str) -> String {
+    format!(
+        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != (T*)0)` or assign a valid allocation first"
+    )
+}
+
+pub fn sanitizer_use_after_free(name: &str) -> String {
+    format!("sanitizer[use-after-free]: use of raw pointer '{name}' after it was freed")
+}
+
+pub fn sanitizer_use_after_free_note(name: &str) -> String {
+    format!(
+        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = (T*)0;`, or manage ownership with `Box<T>` / `Vec<T>`"
+    )
+}
+
+pub fn sanitizer_double_free(name: &str) -> String {
+    format!("sanitizer[double-free]: double free of raw pointer '{name}'")
+}
+
+pub fn sanitizer_double_free_note(name: &str) -> String {
+    format!(
+        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = (T*)0;` after freeing, or use `Box<T>` / `defer free({name})`"
+    )
+}
+
+pub fn sanitizer_leak(name: &str) -> String {
+    format!("sanitizer[leak]: heap allocation '{name}' is never freed or returned")
+}
+
+pub fn sanitizer_leak_note(name: &str) -> String {
+    format!(
+        "review: memory allocated here leaks when '{name}' leaves scope; fix: add `defer free({name});` or wrap in `Box<T>`"
+    )
+}
+
+pub fn sanitizer_overwrite(name: &str) -> String {
+    format!("sanitizer[leak]: heap allocation '{name}' is overwritten before being freed")
+}
+
+pub fn sanitizer_overwrite_note(name: &str) -> String {
+    format!(
+        "review: previous allocation at this site leaks when '{name}' is reassigned; fix: call `free({name})` before overwriting or use `Box<T>`"
+    )
+}
+
+pub fn sanitizer_stack_escape(pointer: Option<&str>, target: Option<&str>) -> String {
+    let prefix = "sanitizer[stack-escape]: returning raw pointer";
+    match (pointer, target) {
+        (Some(pointer), Some(target)) => {
+            format!("{prefix} '{pointer}' pointing to stack local '{target}'")
+        }
+        (Some(pointer), None) => format!("{prefix} '{pointer}' pointing to a stack local"),
+        (None, Some(target)) => format!("{prefix} to stack local '{target}'"),
+        (None, None) => format!("{prefix} to a stack local"),
+    }
+}
+
+pub fn sanitizer_stack_escape_note(target: Option<&str>) -> String {
+    let what = match target {
+        Some(target) => format!("local '{target}' is"),
+        None => "pointer targets a local variable".to_string(),
+    };
+    format!(
+        "{what} destroyed when this function returns; fix: return the value directly or heap-allocate with `Box<T>.new(...)`"
+    )
 }

@@ -284,18 +284,23 @@ pub fn lex(input: &str) -> Result<Vec<LexToken>, Vec<LexErrorCompat>> {
 
 /// Lex a source file with an explicit file id (from the source registry).
 pub fn lex_with_source(input: &str, file: u32) -> Result<Vec<LexToken>, Vec<LexErrorCompat>> {
-    let mut lexer = Lexer::with_source(input.to_string(), file);
-    match lexer.tokenize_with_spans() {
-        // `shared` and `lock` are rewritten before any later pass sees them.
-        Ok(tokens) => crate::sync_sugar::desugar(tokens).map_err(|error| {
-            vec![LexErrorCompat {
-                kind: LexError::InvalidSyntax {
-                    span: (error.span.start, error.span.end),
-                    message: error.message,
-                },
-                span: error.span,
-            }]
-        }),
+    // `shared` and `lock` are rewritten before any later pass sees them.
+    crate::sync_sugar::desugar(lex_as_written(input, file)?).map_err(|error| {
+        vec![LexErrorCompat {
+            kind: LexError::InvalidSyntax {
+                span: (error.span.start, error.span.end),
+                message: error.message,
+            },
+            span: error.span,
+        }]
+    })
+}
+
+/// The tokens the source spells, with `shared` and `lock` still identifiers.
+/// Formatters and highlighters need these.
+pub fn lex_as_written(input: &str, file: u32) -> Result<Vec<LexToken>, Vec<LexErrorCompat>> {
+    match Lexer::with_source(input.to_string(), file).tokenize_with_spans() {
+        Ok(tokens) => Ok(tokens),
         Err(error) => {
             let byte_span = match error {
                 LexError::UnexpectedChar { span, .. }

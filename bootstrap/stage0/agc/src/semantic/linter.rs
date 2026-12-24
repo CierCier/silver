@@ -22,6 +22,8 @@ pub struct WarningConfig {
     pub unused_variables: bool,
     pub unused_parameters: bool,
     pub unreachable_code: bool,
+    /// Inferred unsafe operations (`semantic/unsafety.rs`).
+    pub unsafe_operations: bool,
     pub warnings_as_errors: bool,
 }
 
@@ -31,6 +33,7 @@ impl Default for WarningConfig {
             unused_variables: true,
             unused_parameters: true,
             unreachable_code: true,
+            unsafe_operations: true,
             warnings_as_errors: false,
         }
     }
@@ -45,7 +48,10 @@ impl WarningConfig {
                     cfg.unused_variables = true;
                     cfg.unused_parameters = true;
                     cfg.unreachable_code = true;
+                    cfg.unsafe_operations = true;
                 }
+                "unsafe" | "Wunsafe" => cfg.unsafe_operations = true,
+                "no-unsafe" | "Wno-unsafe" => cfg.unsafe_operations = false,
                 "unused" | "Wunused" | "unused-variables" | "Wunused-variables" => {
                     cfg.unused_variables = true;
                     cfg.unused_parameters = true;
@@ -70,6 +76,7 @@ impl WarningConfig {
                     cfg.unused_variables = false;
                     cfg.unused_parameters = false;
                     cfg.unreachable_code = false;
+                    cfg.unsafe_operations = false;
                 }
                 _ => {}
             }

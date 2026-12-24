@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot destructure non-tuple type 'i32' as a tuple pattern
+// error: cannot destructure non-tuple type `i32` with tuple pattern
 //
 // All-wildcard bracket patterns must still check that the scrutinee is a tuple.
 i32 main() {

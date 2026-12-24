@@ -3,6 +3,8 @@
 //
 // The return type of a bound method comes from the trait signature with the
 // bound's generic argument substituted (#190): `get` returns a `String` here.
+import std.string;
+
 trait Source<X> { X get(&self); }
 struct S { i64 n; }
 impl Source<String> for S {

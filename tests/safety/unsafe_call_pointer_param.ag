@@ -16,6 +16,6 @@ i64 second(i64* items) {
 
 i32 main() {
     i64 value = 7;
-    i64[2] pair = [1, 2];
+    i64[2] pair = { 1, 2 };
     return (i32)(read(&value) + second(&pair[0]) - 9);
 }

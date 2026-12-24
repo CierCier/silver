@@ -5,12 +5,12 @@
 import std.slice;
 
 void fill(&mut Slice<i64> out) {
-    i64[2] a = [1, 2];
+    i64[2] a = { 1, 2 };
     *out = a[:];
 }
 
 i32 main() {
-    i64[1] b = [0];
+    i64[1] b = { 0 };
     Slice<i64> s = b[:];
     fill(&mut s);
     return (i32)s[0];

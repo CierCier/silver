@@ -463,6 +463,48 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// The element each item of a designated array initializer fills: its
+    /// index, or for a positional item the one after the last filled.
+    fn designated_elements(
+        items: &[ast::InitializerItem],
+        size: i64,
+    ) -> CodegenResult<Vec<(usize, &ast::Expression)>> {
+        let mut next = 0;
+        items
+            .iter()
+            .map(|item| {
+                let (value, span) = match item {
+                    ast::InitializerItem::Positional(value) => (value, value.span),
+                    ast::InitializerItem::Index { index, value } => {
+                        let Some(at) = crate::semantic::typeck::TypeChecker::literal_integer_value(index) else {
+                            return Err(CodegenError::with_span(
+                                msg::array_designator_not_constant(),
+                                index.span,
+                            ));
+                        };
+                        next = at;
+                        (value, index.span)
+                    }
+                    ast::InitializerItem::Field { value, .. } => {
+                        return Err(CodegenError::with_span(
+                            "field designator in an array initializer",
+                            value.span,
+                        ));
+                    }
+                };
+                if !(0..i128::from(size)).contains(&next) {
+                    return Err(CodegenError::with_span(
+                        msg::array_designator_out_of_bounds(next, i128::from(size)),
+                        span,
+                    ));
+                }
+                let index = next as usize;
+                next += 1;
+                Ok((index, value))
+            })
+            .collect()
+    }
+
     pub(crate) fn emit_const_initializer_value(
         &mut self,
         items: &[ast::InitializerItem],
@@ -602,35 +644,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             .as_basic_value_enum()
                     })
                 } else {
-                    // Sparse indexed initializer: zero-fill, then overwrite
-                    // literal-indexed positions (indices must be constants).
+                    // Designated initializer: zero-fill, then overwrite.
                     let mut values = vec![element_llvm_ty.const_zero(); n];
-                    for item in items {
-                        let ast::InitializerItem::Index { index, value } = item else {
-                            return Err(CodegenError::with_span(
-                                "cannot mix positional items with indexed array initializer",
-                                *span,
-                            ));
-                        };
-                        let ast::ExpressionKind::Literal(ast::Literal::Integer(idx)) =
-                            index.kind.as_ref()
-                        else {
-                            return Err(CodegenError::with_span(
-                                "array initializer index must be a constant integer",
-                                index.span,
-                            ));
-                        };
-                        let idx = *idx;
-                        if idx < 0 || idx as usize >= n {
-                            return Err(CodegenError::with_span(
-                                format!(
-                                    "array initializer index {idx} out of bounds for size {}",
-                                    array.size
-                                ),
-                                index.span,
-                            ));
-                        }
-                        values[idx as usize] =
+                    for (index, value) in Self::designated_elements(items, array.size)? {
+                        values[index] =
                             self.emit_const_value_for_type(value, &array.element_type)?;
                     }
                     // `const_array` requires ArrayValue elements; emit_const_value_for_type
@@ -1815,7 +1832,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         span: expr.span,
                     };
                     if let Some((element_type, len)) = Type::sequence_view(&sequence_ty) {
-                        let place = self.resolve_lvalue_place(object)?;
+                        // A user `__index_get` returns its element by value,
+                        // so the view needs a temporary to point into.
+                        let place = match self.resolve_lvalue_place(object) {
+                            Ok(place) => place,
+                            Err(_) => self.spill_owned_temporary(object, ty.clone())?,
+                        };
                         let place = self.dereference_reference_place(place, object.span)?;
                         let base_ptr = place.ptr;
                         let elem_ty = self.lower_basic_type(&element_type)?;
@@ -2322,7 +2344,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             }
                             .map_err(|e| CodegenError::new(format!("GEP enum field: {e}")))?
                         };
-                        let mut val = self.emit_expression_value(arg)?;
+                        let mut val = self.emit_value_with_target(arg, Some(payload_type))?;
                         if self.type_needs_drop_glue(payload_type, &mut Vec::new())? {
                             self.clear_drop_flag_of(arg)?;
                         }
@@ -2739,7 +2761,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut values = Vec::with_capacity(items.len());
         let mut field_types = Vec::with_capacity(items.len());
         for item in items {
-            let value = self.emit_expression_value(item)?;
+            let mut value = self.emit_expression_value(item)?;
+            // A named array decays to a pointer; the tuple holds the array.
+            let item_ty = self.resolve_argument_type(item);
+            self.load_moved_array(&mut value, item_ty.as_ref(), item.span)?;
+            // Literals are emitted wide; the tuple has their checked types.
+            if let Some(ty) = item.ty.get().filter(|_| value.is_int_value() || value.is_float_value()) {
+                value = self.convert_arm(value, Some(item), Some(&ty))?;
+            }
             self.transfer_owner_value(item)?;
             field_types.push(value.get_type());
             values.push(value);
@@ -2870,6 +2899,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             )
                         })?;
                     }
+                } else if items.is_empty() {
+                    // `{}` zeroes every field.
+                    self.store_value(temp, struct_ty.const_zero()).map_err(|e| {
+                        CodegenError::with_span(format!("failed to zero struct: {e}"), *span)
+                    })?;
                 } else {
                     if items.len() != declared_fields.len() {
                         return Err(CodegenError::with_span(
@@ -3084,67 +3118,34 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                     }
                 } else {
-                    for item in items {
-                        match item {
-                            ast::InitializerItem::Index { index, value } => {
-                                let idx_val = self.emit_expression_value(index)?;
-                                let BasicValueEnum::IntValue(idx_int) = idx_val else {
-                                    return Err(CodegenError::with_span(
-                                        "array index must be an integer",
-                                        index.span,
-                                    ));
-                                };
-                                let elem_val = self.emit_initializer_element(
-                                    value,
-                                    &array.element_type,
-                                )?;
-                                let elem_val = self.cast_value_to_basic_type(
-                                    elem_val,
-                                    element_llvm_ty,
-                                    &value.span,
-                                )?;
-
-                                let i64_ty = self.context.i64_type();
-                                let idx_i64 = if idx_int.get_type().get_bit_width() == 64 {
-                                    idx_int
-                                } else {
-                                    self.builder
-                                        .build_int_cast(idx_int, i64_ty, "idx.cast")
-                                        .map_err(|e| {
-                                            CodegenError::with_span(
-                                                format!("failed to cast array index: {e}"),
-                                                index.span,
-                                            )
-                                        })?
-                                };
-                                let ptr = unsafe {
-                                    self.builder.build_in_bounds_gep(
-                                        array_llvm_ty,
-                                        temp,
-                                        &[i64_ty.const_zero(), idx_i64],
-                                        "arr.init.ptr",
-                                    )
-                                }
-                                .map_err(|e| {
-                                    CodegenError::with_span(
-                                        format!("GEP array initializer: {e}"),
-                                        value.span,
-                                    )
-                                })?;
-                                self.store_value(ptr, elem_val).map_err(|e| {
-                                    CodegenError::with_span(
-                                        format!("store array initializer: {e}"),
-                                        value.span,
-                                    )
-                                })?;
-                            }
-                            _ => {
-                                return Err(CodegenError::with_span(
-                                    "array initializer only supports positional and indexed items",
-                                    *span,
-                                ));
-                            }
+                    for (index, value) in Self::designated_elements(items, array.size)? {
+                        let element = self.emit_initializer_element(value, &array.element_type)?;
+                        let element = self.cast_value_to_basic_type(
+                            element,
+                            element_llvm_ty,
+                            &value.span,
+                        )?;
+                        let i64_ty = self.context.i64_type();
+                        let ptr = unsafe {
+                            self.builder.build_in_bounds_gep(
+                                array_llvm_ty,
+                                temp,
+                                &[i64_ty.const_zero(), i64_ty.const_int(index as u64, false)],
+                                "arr.init.ptr",
+                            )
                         }
+                        .map_err(|e| {
+                            CodegenError::with_span(
+                                format!("GEP array initializer: {e}"),
+                                value.span,
+                            )
+                        })?;
+                        self.store_value(ptr, element).map_err(|e| {
+                            CodegenError::with_span(
+                                format!("store array initializer: {e}"),
+                                value.span,
+                            )
+                        })?;
                     }
                 }
 
@@ -3394,7 +3395,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// already left the expression, stay as they are.
     fn convert_arm(
         &mut self,
-        value: BasicValueEnum<'ctx>,
+        mut value: BasicValueEnum<'ctx>,
         arm: Option<&ast::Expression>,
         result: Option<&ast::Type>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
@@ -3402,6 +3403,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return Ok(value);
         };
         let left = self.builder.get_insert_block().is_some_and(|bb| bb.get_terminator().is_some());
+        if !left {
+            // A named array decays to a pointer, but the join holds the array itself.
+            self.load_moved_array(&mut value, Some(result), arm.span)?;
+        }
         let is_number = |ty: BasicTypeEnum| ty.is_int_type() || ty.is_float_type();
         if left
             || !matches!(result.kind.as_ref(), ast::TypeKind::Primitive(p) if *p != ast::PrimitiveType::Void)

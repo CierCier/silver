@@ -1,0 +1,16 @@
+// safety: compile-fail
+// error: use of moved value 'pair.inner.right'
+// Writing one field does not restore the rest of a moved struct.
+import std.string;
+
+struct Inner { String left; String right; }
+struct Pair { Inner inner; }
+
+void take(Inner _inner) { }
+
+i32 main() {
+    Pair pair = { .inner = { .left = String.from_str("a"), .right = String.from_str("b") } };
+    take(move pair.inner);
+    pair.inner.left = String.from_str("c");
+    return (i32)pair.inner.right.len();
+}

@@ -515,7 +515,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         is_mutable: bool,
         iterable: &ast::Expression,
         body: &ast::Block,
-        _item_type: Option<&ast::Type>,
+        item_type: Option<&ast::Type>,
         iterator_type: Option<&ast::Type>,
         mode: ast::IterAccessMode,
         span: &Span,
@@ -801,54 +801,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.builder.position_at_end(body_bb);
 
                 self.push_scope();
-                let mut found_ast_ty = _item_type.cloned();
-                let _item_llvm_ty = {
-                    let owners = self.receiver_owner_candidates(&iter_expr);
-                    let mut found = None;
-                    for owner_name in &owners {
-                        let mut resolved = None;
-                        for mangled in
-                            self.overloaded_method_candidates(owner_name, &next_ident.name)
-                        {
-                            if let Some(sig) = self.signature_for_name(&mangled) {
-                                resolved = Some(sig);
-                                break;
-                            }
-                        }
-                        if let Some(sig) = resolved
-                            && let Some(return_type) = &sig.return_type
-                        {
-                            let inner = match return_type.kind.as_ref() {
-                                ast::TypeKind::Optional(inner) => Some(inner.as_ref()),
-                                ast::TypeKind::Named(named)
-                                    if named.path.last().map(|s| s.name.as_str())
-                                        == Some("Optional") =>
-                                {
-                                    named.generics.as_ref().and_then(|g| g.first())
-                                }
-                                _ => None,
-                            };
-                            if let Some(inner_ty) = inner {
-                                if found_ast_ty.is_none() {
-                                    found_ast_ty = Some(inner_ty.clone());
-                                }
-                                found = Some(self.lower_basic_type(inner_ty)?);
-                                break;
-                            }
-                        }
-                    }
-                    found.unwrap_or_else(|| self.context.i64_type().as_basic_type_enum())
-                };
                 let thing_loaded = self
                     .extract_field(opt_sv, 1, &binding.name)
                     .map_err(|e| CodegenError::new(format!("failed to extract thing: {e}")))?;
 
-                let Some(ast_ty) = found_ast_ty else {
+                let Some(ast_ty) = item_type.cloned() else {
                     return Err(CodegenError::with_span(
                         format!(
-                            "internal compiler error: cannot find the item type of this for-in \
-                             loop: no `next()` returning `Optional<T>` was found for iterator \
-                             type `{}`",
+                            "internal compiler error: type checking recorded no item type for \
+                             this for-in loop over `{}`",
                             crate::types::Type::from_ast(&iter_ast_ty)
                         ),
                         *span,

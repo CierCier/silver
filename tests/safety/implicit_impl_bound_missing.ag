@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: cannot call method `id` on type parameter `T`: none of its bounds declares it
+// error: cannot call method `id` on type parameter `T`: `T` has no bounds; add a bound such as `T{Named}`
 //
 // An impl's implicit parameter (`impl Box<T>` without `<T>`) is a declared
 // parameter with no bounds (#192), so a method call on it needs an explicit

@@ -10,7 +10,7 @@ struct Holder { Slice<i64> items; }
 Holder make() {
     Vec<i64> values = Vec.new();
     values.push(1);
-    Holder h = Holder { .items = values.as_slice() };
+    Holder h = { .items = values.as_slice() };
     return h;
 }
 

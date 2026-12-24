@@ -1,5 +1,5 @@
 // safety: compile-fail
-// error: store it in a local first, so its Slice view has storage to borrow
+// error: indexing requires array or pointer type with integer index, found U
 //
 // Inside a generic body, `rows[0]` is still the tuple `Vec.__index_get`
 // returns by value once `U` is known, so it has no storage to view.

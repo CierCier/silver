@@ -15,7 +15,7 @@ struct Pair { Slice<i64> a; Slice<i64> b; }
 Slice<i64> head(Slice<i64> p) { return p[0:1]; }
 
 Pair pick(Slice<i64> p) {
-    i64[2] local = [1, 2];
+    i64[2] local = { 1, 2 };
     Pair w;
     w.a = local[:];
     w.b = p;
@@ -45,15 +45,15 @@ i32 main() {
     Slice<i64> s = v.as_slice();
     i64 total = s[0] + head(s)[0];
     v.drop();
-    i64[3] a = [1, 2, 3];
+    i64[3] a = { 1, 2, 3 };
     for x in a { total += x; }
     Pair w = pick(a[:]);
     total += w.a[0] + w.b[2];
-    const i64[2] c = [5, 6];
+    const i64[2] c = { 5, 6 };
     for y in c { total += y; }
     Slice<i64> m = a[:];
     m[0] = 10;
-    i64[3] r = [1, 2, 3];
+    i64[3] r = { 1, 2, 3 };
     flip(&mut r);
     // r is [103, 2, 1]: sum_ref adds 106 + 2
     total += sum_ref(&r) - 108 + r[0] - 103;

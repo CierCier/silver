@@ -11,9 +11,9 @@ use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     TargetTriple,
 };
-use inkwell::types::{AsTypeRef, BasicType, BasicTypeEnum};
+use inkwell::types::{AsTypeRef, BasicType, BasicTypeEnum, IntType};
 use inkwell::values::AsValueRef;
-use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
 use crate::codegen::SilverGenerator;
 use crate::codegen::abi;
@@ -2217,6 +2217,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// An integer operand of a memory intrinsic, at the width it declares.
+    fn intrinsic_int(
+        &self,
+        value: BasicValueEnum<'ctx>,
+        ty: IntType<'ctx>,
+        expr: &ast::Expression,
+    ) -> CodegenResult<IntValue<'ctx>> {
+        self.builder
+            .build_int_cast_sign_flag(value.into_int_value(), ty, false, "intrinsic.int")
+            .map_err(|e| CodegenError::with_span(e.to_string(), expr.span))
+    }
+
     pub(crate) fn memcpy_codegen(
         &mut self,
         expr: &ast::Expression,
@@ -2245,7 +2257,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let len_val = self.emit_expression_value(len_expr)?;
         let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memcpy")?;
         let src_ptr = self.memory_intrinsic_pointer(src_val, src_expr, "memcpy")?;
-        let len_i64 = len_val.into_int_value();
+        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
         // Get or declare llvm.memcpy.p0.p0.i64 intrinsic
         let memcpy_fn = self
             .module
@@ -2303,8 +2315,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let val_val = self.emit_expression_value(val_expr)?;
         let len_val = self.emit_expression_value(len_expr)?;
         let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memset")?;
-        let val_i8 = val_val.into_int_value();
-        let len_i64 = len_val.into_int_value();
+        let val_i8 = self.intrinsic_int(val_val, self.context.i8_type(), expr)?;
+        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
         // Get or declare llvm.memset.p0.i64 intrinsic
         let memset_fn = self
             .module
@@ -2364,7 +2376,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let len_val = self.emit_expression_value(len_expr)?;
         let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memmove")?;
         let src_ptr = self.memory_intrinsic_pointer(src_val, src_expr, "memmove")?;
-        let len_i64 = len_val.into_int_value();
+        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
         // Get or declare llvm.memmove.p0.p0.i64 intrinsic
         let memmove_fn = self
             .module
