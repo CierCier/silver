@@ -18,7 +18,7 @@ pub(crate) use target::is_foreign_linux;
 
 use crate::attributes::{collect_program_link_libraries, extend_unique_libs};
 use crate::build_manifest::BuildManifest;
-use crate::build_graph::DependencyGraph;
+use crate::build_graph::{BuildCounts, DependencyGraph};
 use crate::cache_store::{CacheKey, CacheStore};
 use crate::codegen::llvm_ir::{CodegenInput, CodegenOptions, LlvmIrGenerator};
 use crate::module_artifact::{
@@ -479,7 +479,7 @@ fn compile(mut plan: CompilePlan) {
         crate::build_record::begin();
     }
     let loader = build_module_loader(&plan);
-    profiler::install(profiler::Profiler::new(plan.cli.profile, plan.cli.profile && plan.cli.verbose));
+    profiler::install(plan.cli.profile, plan.cli.profile && plan.cli.verbose);
     let manifest_key = may_reuse.then(|| plan.manifest_key(&loader)).flatten();
     let is_exe = plan.emit == EmitKind::Exe;
     let reused = manifest_key
@@ -511,30 +511,22 @@ fn compile(mut plan: CompilePlan) {
     // Only the parallel executor reports dependency progress; without it the
     // progress tree would show every dependency as waiting for the whole build.
     let executor_store = loader.cache_store.as_ref().filter(|_| !plan.cli.no_cache && reused.is_none() && builds_objects);
-    let progress = std::sync::Arc::new(crate::build_graph::BuildProgress::new(
+    let progress = crate::build_graph::BuildProgress::new(
         &graph,
         &plan.inputs,
         dependencies + own_steps + usize::from(is_exe),
         plan.progress,
         plan.cli.verbose,
         executor_store.is_some(),
-    ));
-    let mut counts = BuildCounts::default();
-    if let Some(store) = executor_store {
-        let executor = crate::build_graph::ParallelGraphExecutor::new(
-            &graph,
-            &loader,
-            store,
-            plan.cli.jobs,
-            Some(progress.clone()),
-            &plan.inputs,
-        );
-        let report = executor.execute().unwrap_or_else(|errors| {
-            errors.iter().for_each(|error| eprintln!("agc: {error}"));
-            std::process::exit(2)
-        });
-        counts = BuildCounts { cached: report.cache_hits, compiled: report.compiled_modules };
-    }
+    );
+    let mut counts = match executor_store {
+        Some(store) => crate::build_graph::build_dependencies(&graph, &loader, store, plan.cli.jobs, &progress, &plan.inputs)
+            .unwrap_or_else(|errors| {
+                errors.iter().for_each(|error| eprintln!("agc: {error}"));
+                std::process::exit(2)
+            }),
+        None => BuildCounts::default(),
+    };
 
     let temp_dir = is_exe.then(|| TempDir::new("agc-exe"));
     let mut link =
@@ -612,12 +604,6 @@ fn compile(mut plan: CompilePlan) {
         }
     }
     profiler::print_report();
-}
-
-#[derive(Default)]
-struct BuildCounts {
-    cached: usize,
-    compiled: usize,
 }
 
 /// Compiles one input to what the plan emits, up to linking.
@@ -743,7 +729,7 @@ fn compile_input(
                 .unwrap_or_else(|error| fail_codegen(&error));
         }
         _ => {
-            let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("input");
+            let stem = input.file_stem().and_then(|stem| stem.to_str()).unwrap_or("main");
             let is_exe = plan.emit == EmitKind::Exe;
             let object = match temp_dir {
                 Some(dir) => dir.join(format!("{stem}.{}", exe_object_extension(plan.target()))),
