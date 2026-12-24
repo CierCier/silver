@@ -196,6 +196,34 @@ impl<'t> Parser<'t> {
         result
     }
 
+    /// Reads what is between the bracket at the cursor and `close`, and steps
+    /// past both.
+    pub fn inside<T>(
+        &mut self,
+        close: usize,
+        parse: impl FnOnce(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<T, ParseError> {
+        self.pos += 1;
+        let result = self.within(close, parse)?;
+        self.pos = close + 1;
+        Ok(result)
+    }
+
+    /// `member`s filling the bracket that closes at `close`.
+    pub fn members<T>(
+        &mut self,
+        close: usize,
+        mut member: impl FnMut(&mut Self) -> Result<T, ParseError>,
+    ) -> Result<Vec<T>, ParseError> {
+        self.inside(close, |p| {
+            let mut members = Vec::new();
+            while !p.eof() {
+                members.push(member(p)?);
+            }
+            Ok(members)
+        })
+    }
+
     /// Runs `parse`, restoring the position when it returns `None`.
     pub fn speculate<T>(&mut self, parse: impl FnOnce(&mut Self) -> Option<T>) -> Option<T> {
         let start = self.pos;

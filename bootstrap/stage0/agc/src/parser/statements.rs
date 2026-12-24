@@ -355,10 +355,7 @@ impl<'t> Parser<'t> {
     /// `( expression )`, for a condition.
     pub(super) fn parenthesized(&mut self, unterminated: &str) -> Result<ast::Expression, ParseError> {
         let close = self.bracket(&Token::LeftParen, unterminated)?;
-        self.pos += 1;
-        let value = self.within(close, Self::whole_expression)?;
-        self.pos = close + 1;
-        Ok(value)
+        self.inside(close, Self::whole_expression)
     }
 
     fn while_statement(&mut self) -> Result<Statement, ParseError> {
@@ -520,8 +517,7 @@ impl<'t> Parser<'t> {
         let keyword = self.tokens[start].span;
         self.pos += 1;
         let close = self.bracket(&Token::LeftParen, "unterminated for header")?;
-        self.pos += 1;
-        let (init, condition, increment) = self.within(close, |p| {
+        let (init, condition, increment) = self.inside(close, |p| {
             let Some(first) = p.terminator() else {
                 return p.error_at(keyword, "missing first ';' in for header");
             };
@@ -549,7 +545,6 @@ impl<'t> Parser<'t> {
             };
             Ok((init_binding, Box::new(condition), Box::new(increment)))
         })?;
-        self.pos = close + 1;
         let body = self.block("missing for block")?;
         let kind = ExpressionKind::For {
             init,

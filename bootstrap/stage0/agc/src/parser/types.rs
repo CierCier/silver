@@ -414,15 +414,8 @@ impl<'t> Parser<'t> {
         let Some(close) = self.angle_close(start) else {
             return self.error("unterminated generic parameter list");
         };
-        self.pos += 1;
-        let params = self.within(close, |p| {
-            let mut params = Vec::new();
-            while !p.eof() {
-                p.generic_param(&mut params)?;
-            }
-            Ok(params)
-        })?;
-        self.pos = close + 1;
+        let mut params = Vec::new();
+        self.members(close, |p| p.generic_param(&mut params))?;
         Ok(Some(ast::Generics {
             params,
             where_clause: None,

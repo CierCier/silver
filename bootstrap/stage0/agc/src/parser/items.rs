@@ -263,8 +263,7 @@ impl<'t> Parser<'t> {
                 return self.error("expected '[' after '#'");
             }
             let close = self.bracket(&Token::LeftBracket, "unterminated attribute list")?;
-            self.pos += 1;
-            self.within(close, |p| {
+            self.inside(close, |p| {
                 while !p.eof() {
                     // `#[volatile]` is spelled with the qualifier keyword.
                     let name = match p.peek() {
@@ -277,9 +276,7 @@ impl<'t> Parser<'t> {
                     let mut args = Vec::new();
                     if p.at(&Token::LeftParen) {
                         let close = p.bracket(&Token::LeftParen, "unterminated attribute arguments")?;
-                        p.pos += 1;
-                        args = p.within(close, Self::attribute_args)?;
-                        p.pos = close + 1;
+                        args = p.inside(close, Self::attribute_args)?;
                     }
                     let end = p.prev().end;
                     attributes.push(ast::Attribute {
@@ -291,7 +288,6 @@ impl<'t> Parser<'t> {
                 }
                 Ok(())
             })?;
-            self.pos = close + 1;
         }
         Ok(attributes)
     }
@@ -365,18 +361,15 @@ impl<'t> Parser<'t> {
 
     fn cfg_block(&mut self, unterminated: &str) -> Result<Vec<ast::Item>, ParseError> {
         let close = self.bracket(&Token::LeftBrace, unterminated)?;
-        self.pos += 1;
-        let items = self.within(close, |p| {
-            let mut items = Vec::new();
-            while !p.eof() {
-                if !p.eat(&Token::Semicolon) {
-                    items.extend(p.item()?.map(|(item, _)| item));
-                }
-            }
-            Ok(items)
+        // Stray `;` between items are allowed here.
+        let items = self.members(close, |p| {
+            Ok(if p.eat(&Token::Semicolon) {
+                None
+            } else {
+                p.item()?.map(|(item, _)| item)
+            })
         })?;
-        self.pos = close + 1;
-        Ok(items)
+        Ok(items.into_iter().flatten().collect())
     }
 
     /// `import a.b;` or `import a.b { name, other as alias };`.
@@ -391,9 +384,7 @@ impl<'t> Parser<'t> {
             return Ok(ast::ImportItem { path, selection: None });
         }
         let close = self.bracket(&Token::LeftBrace, "expected '}' to close the selective import list")?;
-        self.pos += 1;
-        let selection = self.within(close, Self::import_selection)?;
-        self.pos = close + 1;
+        let selection = self.inside(close, Self::import_selection)?;
         self.expect(&Token::Semicolon, "unexpected tokens after the selective import list")?;
         Ok(ast::ImportItem {
             path,
@@ -445,13 +436,12 @@ impl<'t> Parser<'t> {
             return self.extern_member(linkage, Vec::new());
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated extern block")?;
-        self.pos += 1;
         let mut block = ast::ExternBlockItem {
             linkage,
             functions: Vec::new(),
             variables: Vec::new(),
         };
-        self.within(close, |p| {
+        self.inside(close, |p| {
             while !p.eof() {
                 let attributes = p.attributes()?;
                 if p.terminator().is_none() {
@@ -465,7 +455,6 @@ impl<'t> Parser<'t> {
             }
             Ok(())
         })?;
-        self.pos = close + 1;
         Ok(ast::ItemKind::ExternBlock(block))
     }
 
@@ -547,9 +536,8 @@ impl<'t> Parser<'t> {
             return self.error("expected '{' after struct name");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated struct body")?;
-        self.pos += 1;
         let mut fields = Vec::new();
-        self.within(close, |p| {
+        self.inside(close, |p| {
             while !p.eof() {
                 let visibility = p.visibility();
                 let semicolon = (p.pos..p.end).find(|&index| p.tokens[index].kind == Token::Semicolon);
@@ -569,7 +557,6 @@ impl<'t> Parser<'t> {
             }
             Ok(())
         })?;
-        self.pos = close + 1;
         Ok(ast::StructItem { name, generics, fields })
     }
 
@@ -824,15 +811,7 @@ impl<'t> Parser<'t> {
             return self.error("expected '{' after enum name");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated enum body")?;
-        self.pos += 1;
-        let variants = self.within(close, |p| {
-            let mut variants = Vec::new();
-            while !p.eof() {
-                variants.push(p.variant()?);
-            }
-            Ok(variants)
-        })?;
-        self.pos = close + 1;
+        let variants = self.members(close, Self::variant)?;
         Ok(ast::EnumItem {
             name,
             generics,
@@ -977,15 +956,7 @@ impl<'t> Parser<'t> {
             return self.error("expected trait body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated trait body")?;
-        self.pos += 1;
-        let items = self.within(close, |p| {
-            let mut items = Vec::new();
-            while !p.eof() {
-                items.push(p.trait_member()?);
-            }
-            Ok(items)
-        })?;
-        self.pos = close + 1;
+        let items = self.members(close, Self::trait_member)?;
         Ok(ast::TraitItem {
             name,
             generics,
@@ -1219,15 +1190,7 @@ impl<'t> Parser<'t> {
             return self.error("unexpected tokens before impl body");
         }
         let close = self.bracket(&Token::LeftBrace, "unterminated impl body")?;
-        self.pos += 1;
-        let items = self.within(close, |p| {
-            let mut items = Vec::new();
-            while !p.eof() {
-                items.push(p.impl_member(&self_type)?);
-            }
-            Ok(items)
-        })?;
-        self.pos = close + 1;
+        let items = self.members(close, |p| p.impl_member(&self_type))?;
         // Implicit parameters are decided now, from this file's types: a type
         // declared elsewhere must not steal a parameter's name.
         let mut explicit = generics.iter().flat_map(|generics| &generics.params);
