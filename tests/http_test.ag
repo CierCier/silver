@@ -90,11 +90,10 @@ String build_url(u16 port, str path) {
     return url;
 }
 
- i32 run_http_case(HttpVersion version, str response_wire) {
-    TcpListener listener;
-    u16 port = 0;
-    i32 r = bind_loopback(&listener, &port);
-    if (r != 0) { return r; }
+/// Preloads `wire` for one GET to the loopback `listener` and returns what
+/// the client made of it.
+Result<HttpResponse, Error> serve_canned(TcpListener* listener, u16 port,
+                                         HttpVersion version, str wire, i64 max_body) {
     Result<SocketAddr, AddrError> connect_result =
         SocketAddr.v4("127.0.0.1", port);
     @assert(!(connect_result.failed()), "connect_result.failed()");
@@ -110,12 +109,20 @@ String build_url(u16 port, str path) {
     @assert(!(accept_result.failed()), "accept_result.failed()");
     TcpStream server = TcpStream.from_fd((i32)accept_result.value());
     Result<i64, Error> server_write =
-        server.write((u8*)response_wire, strlen(response_wire));
+        server.write((u8*)wire, strlen(wire));
     @assert(!(server_write.failed()), "server_write.failed()");
 
     HttpRequest request = HttpRequest.new(version, "GET", "/status", "fixture.test");
+    return connection.send(&request, 65536, max_body);
+}
+
+ i32 run_http_case(HttpVersion version, str response_wire) {
+    TcpListener listener;
+    u16 port = 0;
+    i32 r = bind_loopback(&listener, &port);
+    if (r != 0) { return r; }
     Result<HttpResponse, Error> response_result =
-        connection.send(&request, 65536, 1024);
+        serve_canned(&listener, port, version, response_wire, 1024);
     @assert(!(response_result.failed()), "response_result.failed()");
     HttpResponse response = response_result.unwrap();
     @assert(!(response.status != 200), "response.status != 200");
@@ -222,27 +229,8 @@ i32 run_wire_case(str wire, i32 expected_status, str expected_body,
     u16 port = 0;
     i32 r = bind_loopback(&listener, &port);
     if (r != 0) { return r; }
-    Result<SocketAddr, AddrError> connect_result =
-        SocketAddr.v4("127.0.0.1", port);
-    @assert(!(connect_result.failed()), "connect_result.failed()");
-    SocketAddr connect_addr = connect_result.unwrap();
-
-    HttpClient client = HttpClient.new();
-    Result<HttpConnection, Error> connection_result =
-        client.connect(&connect_addr, HttpVersion.Http11);
-    @assert(!(connection_result.failed()), "connection_result.failed()");
-    HttpConnection connection = connection_result.unwrap();
-
-    Result<i64, Error> accept_result = listener.accept();
-    @assert(!(accept_result.failed()), "accept_result.failed()");
-    TcpStream server = TcpStream.from_fd((i32)accept_result.value());
-    Result<i64, Error> server_write =
-        server.write((u8*)wire, strlen(wire));
-    @assert(!(server_write.failed()), "server_write.failed()");
-
-    HttpRequest request = HttpRequest.new(HttpVersion.Http11, "GET", "/status", "fixture.test");
     Result<HttpResponse, Error> response_result =
-        connection.send(&request, 65536, 65536);
+        serve_canned(&listener, port, HttpVersion.Http11, wire, 65536);
     @assert(!(response_result.failed()), "response_result.failed()");
     HttpResponse response = response_result.unwrap();
     @assert(!(response.status != expected_status), "response.status != expected_status");
@@ -260,27 +248,8 @@ i32 run_wire_error_case(str wire) {
     u16 port = 0;
     i32 r = bind_loopback(&listener, &port);
     if (r != 0) { return r; }
-    Result<SocketAddr, AddrError> connect_result =
-        SocketAddr.v4("127.0.0.1", port);
-    @assert(!(connect_result.failed()), "connect_result.failed()");
-    SocketAddr connect_addr = connect_result.unwrap();
-
-    HttpClient client = HttpClient.new();
-    Result<HttpConnection, Error> connection_result =
-        client.connect(&connect_addr, HttpVersion.Http11);
-    @assert(!(connection_result.failed()), "connection_result.failed()");
-    HttpConnection connection = connection_result.unwrap();
-
-    Result<i64, Error> accept_result = listener.accept();
-    @assert(!(accept_result.failed()), "accept_result.failed()");
-    TcpStream server = TcpStream.from_fd((i32)accept_result.value());
-    Result<i64, Error> server_write =
-        server.write((u8*)wire, strlen(wire));
-    @assert(!(server_write.failed()), "server_write.failed()");
-
-    HttpRequest request = HttpRequest.new(HttpVersion.Http11, "GET", "/status", "fixture.test");
     Result<HttpResponse, Error> response_result =
-        connection.send(&request, 65536, 1024);
+        serve_canned(&listener, port, HttpVersion.Http11, wire, 1024);
     @assert(response_result.failed(), "expected response to fail");
     return 0;
 }
