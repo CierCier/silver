@@ -61,7 +61,7 @@ installation that holds the `aglsp` binary, `$XDG_DATA_HOME/silver` (or
 | Navigation | Definition, declaration, type definition, implementation, references, document highlight, document links, monikers |
 | Symbols and hierarchies | Document and workspace symbols, call hierarchy, type hierarchy |
 | Editing | Rename, linked editing, import updates when files are renamed or moved |
-| Code actions | Quick fixes: import an unresolved name, take a "did you mean" suggestion, add missing match arms. Refactors: extract to a variable, add missing trait methods |
+| Code actions | Quick fixes: import an unresolved name, take a "did you mean" suggestion, add missing match arms, and fix sanitizer findings (free a leak, drop a double free, guard a null pointer). Refactors: extract to a variable, add missing trait methods |
 | Presentation | Semantic tokens (full, delta, range), inlay hints for unannotated types and parameter names, reference-count code lenses, folding, selection ranges |
 | Formatting | Document, ranges and on type. Only whitespace changes; a file that does not parse is left alone |
 
