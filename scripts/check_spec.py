@@ -73,7 +73,7 @@ def read_spec(problems):
             where = f"{path.relative_to(ROOT)}:{number}"
             mark = FENCE.match(line)
             if fence is not None:
-                if mark and not mark[2] and len(mark[1]) >= len(fence[2][1]):
+                if mark and not mark[2] and not mark[3] and len(mark[1]) >= len(fence[2][1]):
                     blocks.extend(finish(fence, problems))
                     fence = None
                 else:
