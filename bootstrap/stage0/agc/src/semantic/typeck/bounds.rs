@@ -558,7 +558,7 @@ impl TypeChecker {
                 let mut params: Vec<Type> = method_sig
                     .params
                     .iter()
-                    .map(|p| self.substitute_type(p, &mapping))
+                    .map(|p| p.substitute(&mapping))
                     .collect();
                 // The method's own type parameters are inferred from the
                 // arguments, as for any generic call. One left uninferred
@@ -583,7 +583,7 @@ impl TypeChecker {
                             return Type::Unknown;
                         }
                     }
-                    params = params.iter().map(|p| self.substitute_type(p, &inferred)).collect();
+                    params = params.iter().map(|p| p.substitute(&inferred)).collect();
                 }
                 if params.len() != arg_types.len() {
                     self.errors.push(TypeError {
@@ -618,8 +618,8 @@ impl TypeChecker {
                     }
                 }
                 record_contextual_literal_types(arguments, &params, None);
-                let ret = self.substitute_type(&method_sig.return_type, &mapping);
-                if inferred.is_empty() { ret } else { self.substitute_type(&ret, &inferred) }
+                let ret = method_sig.return_type.substitute(&mapping);
+                if inferred.is_empty() { ret } else { ret.substitute(&inferred) }
             }
             _ => {
                 let names: Vec<String> = found.iter().map(|(b, _, _)| b.trait_name.clone()).collect();
@@ -645,7 +645,7 @@ impl TypeChecker {
         let own = sig.type_params.iter().map(|name| (name.clone(), Type::Unknown)).collect();
         sig.params.len() == arg_types.len()
             && sig.params.iter().zip(arg_types).zip(arguments).all(|((param, arg), argument)| {
-                let param = self.substitute_type(param, mapping);
+                let param = param.substitute(mapping);
                 if self.is_assignable(&param, arg) || param.substitute(&own) != param {
                     return true;
                 }

@@ -100,7 +100,7 @@ impl TypeChecker {
                         .zip(generics.iter().cloned())
                         .collect();
                     definition.fields.values().any(|field| {
-                        self.callback_in_aggregate(&self.substitute_type(field, &mapping), visiting)
+                        self.callback_in_aggregate(&field.substitute(&mapping), visiting)
                     })
                 } else if let Some(definition) = name.and_then(|name| self.enum_defs.get(name)) {
                     let mapping = definition
@@ -112,7 +112,7 @@ impl TypeChecker {
                     definition.variants.values().any(|variant| {
                         variant.payload.iter().any(|field| {
                             self.callback_in_aggregate(
-                                &self.substitute_type(&Type::from_ast(field), &mapping),
+                                &Type::from_ast(field).substitute(&mapping),
                                 visiting,
                             )
                         })

@@ -81,7 +81,7 @@ impl TypeChecker {
         }
         // `+` has no overload.
         if let Some(method) = unary_operator_method_name(operator)
-            && !self.is_primitive_type(&ty)
+            && !self.enum_backing_type(&ty).is_some()
             && let Some(overloaded) =
                 self.resolve_method_overload_types(&ty, method, &[], None, MethodCallStyle::Instance, None, span)
         {
@@ -225,12 +225,12 @@ impl TypeChecker {
         if self.defer_operator_if_generic(&left_ty, &right_ty, operator, expr.span) {
             return left_ty;
         }
-        if !self.is_primitive_type(&left_ty)
+        if !self.enum_backing_type(&left_ty).is_some()
             && let Some(ty) = self.resolve_operator_overload(&left_ty, &right_ty, operator, expr)
         {
             return ty;
         }
-        if self.is_primitive_type(&left_ty) || self.is_primitive_type(&right_ty) {
+        if self.enum_backing_type(&left_ty).is_some() || self.enum_backing_type(&right_ty).is_some() {
             self.error(msg::bitwise_operator_requires_integers(&left_ty, &right_ty), expr.span);
         }
         Type::Unknown
@@ -361,7 +361,7 @@ impl TypeChecker {
         let right_ty = self.check_expr(right, target);
         self.check_target_mutable(left);
         let base = compound_base(operator);
-        if self.is_primitive_type(&left_ty) {
+        if self.enum_backing_type(&left_ty).is_some() {
             if left_ty != right_ty && !self.is_implicitly_castable(&right_ty, &left_ty) {
                 self.error(
                     msg::assignment_type_mismatch(&left_ty, &right_ty)
@@ -748,7 +748,7 @@ impl TypeChecker {
         operator: &ast::BinaryOperator,
         expr: &ast::Expression,
     ) -> Option<Type> {
-        if self.is_primitive_type(left) {
+        if self.enum_backing_type(left).is_some() {
             return None;
         }
         // A `shared T` is a Mutex<T>: its value is reached only by locking it.
@@ -971,7 +971,7 @@ impl TypeChecker {
         op: &ast::BinaryOperator,
         span: Span,
     ) -> Option<Type> {
-        if self.is_primitive_type(left) {
+        if self.enum_backing_type(left).is_some() {
             return None;
         }
         let name = operator_method_name(op)?;

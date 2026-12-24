@@ -1301,78 +1301,35 @@ impl TypeChecker {
     }
 
     fn check_function_attributes(attributes: &[ast::Attribute]) -> Vec<TypeError> {
-        let mut errors = Vec::new();
-        for attr in attributes {
-            if attr.name.name == "link_name" {
-                if attr.args.len() != 1 {
-                    errors.push(TypeError {
-                        message: msg::link_name_expects_one().to_string(),
-                        span: attr.span,
-                    });
-                } else if let Some(arg) = attr.args.first() {
-                    match arg {
-                        ast::AttributeArg::Literal(ast::Literal::String(s)) => {
-                            if s.is_empty() {
-                                errors.push(TypeError {
-                                    message: "#[link_name] requires a non-empty string".to_string(),
-                                    span: attr.span,
-                                });
-                            }
-                        }
-                        _ => {
-                            errors.push(TypeError {
-                                message: "#[link_name] requires a string literal".to_string(),
-                                span: attr.span,
-                            });
-                        }
+        use ast::AttributeArg as Arg;
+        use ast::Literal::String as Text;
+        attributes
+            .iter()
+            .filter_map(|attr| {
+                let message = match (attr.name.name.as_str(), attr.args.as_slice()) {
+                    ("link_name", [Arg::Literal(Text(s))]) if s.is_empty() => {
+                        "#[link_name] requires a non-empty string".to_string()
                     }
-                }
-            } else if attr.name.name == "inline" {
-                let supported = match attr.args.as_slice() {
-                    [] => true,
-                    [ast::AttributeArg::Identifier(id)] => id.name == "always",
-                    _ => false,
+                    ("link_name", [Arg::Literal(Text(_))]) => return None,
+                    ("link_name", [_]) => "#[link_name] requires a string literal".to_string(),
+                    ("link_name", _) => msg::link_name_expects_one().to_string(),
+                    ("inline", []) => return None,
+                    ("inline", [Arg::Identifier(id)]) if id.name == "always" => return None,
+                    ("inline", _) => msg::inline_only_always().to_string(),
+                    ("target_feature", [Arg::Literal(Text(name))]) => {
+                        if crate::attributes::llvm_target_feature(name).is_some() {
+                            return None;
+                        }
+                        msg::unknown_target_feature(name)
+                    }
+                    ("target_feature", [_]) => msg::target_feature_string_literal().to_string(),
+                    ("target_feature", _) => msg::target_feature_exactly_one().to_string(),
+                    ("test", [_, ..]) => msg::test_takes_no_arguments().to_string(),
+                    _ => return None,
                 };
-                if !supported {
-                    errors.push(TypeError {
-                        message: msg::inline_only_always().to_string(),
-                        span: attr.span,
-                    });
-                }
-            } else if attr.name.name == "target_feature" {
-                if attr.args.len() != 1 {
-                    errors.push(TypeError {
-                        message: msg::target_feature_exactly_one().to_string(),
-                        span: attr.span,
-                    });
-                } else if let Some(arg) = attr.args.first() {
-                    match arg {
-                        ast::AttributeArg::Literal(ast::Literal::String(name)) => {
-                            if crate::attributes::llvm_target_feature(name).is_none() {
-                                errors.push(TypeError {
-                                    message: msg::unknown_target_feature(name),
-                                    span: attr.span,
-                                });
-                            }
-                        }
-                        _ => {
-                            errors.push(TypeError {
-                                message: msg::target_feature_string_literal().to_string(),
-                                span: attr.span,
-                            });
-                        }
-                    }
-                }
-            } else if attr.name.name == "test" {
-                if !attr.args.is_empty() {
-                    errors.push(TypeError {
-                        message: msg::test_takes_no_arguments().to_string(),
-                        span: attr.span,
-                    });
-                }
-            }
-        }
-        errors
+                Some(TypeError { message, span: attr.span })
+            })
+            .collect()
     }
 
     fn type_param_names(generics: Option<&ast::Generics>) -> HashSet<String> {
@@ -2796,14 +2753,10 @@ impl TypeChecker {
 
     /// Inclusive maximum for an unsigned integer primitive, or None.
     fn unsigned_prim_max(prim: &ast::PrimitiveType) -> Option<u128> {
-        Some(match prim {
-            ast::PrimitiveType::U8 => u8::MAX as u128,
-            ast::PrimitiveType::U16 => u16::MAX as u128,
-            ast::PrimitiveType::U32 => u32::MAX as u128,
-            ast::PrimitiveType::U64 => u64::MAX as u128,
-            ast::PrimitiveType::U128 => u128::MAX,
-            _ => return None,
-        })
+        match Self::integer_layout(prim)? {
+            (bits, false) if !matches!(prim, ast::PrimitiveType::Char) => Some(u128::MAX >> (128 - bits)),
+            _ => None,
+        }
     }
 
     /// Inclusive value range for an integer primitive, or None for non-ints.
@@ -2818,14 +2771,9 @@ impl TypeChecker {
 
     /// Inclusive value range for a signed integer primitive, or None.
     fn signed_prim_range(prim: &ast::PrimitiveType) -> Option<(i128, i128)> {
-        Some(match prim {
-            ast::PrimitiveType::I8 => (i8::MIN as i128, i8::MAX as i128),
-            ast::PrimitiveType::I16 => (i16::MIN as i128, i16::MAX as i128),
-            ast::PrimitiveType::I32 => (i32::MIN as i128, i32::MAX as i128),
-            ast::PrimitiveType::I64 => (i64::MIN as i128, i64::MAX as i128),
-            ast::PrimitiveType::I128 => (i128::MIN, i128::MAX),
-            _ => return None,
-        })
+        let (bits, signed) = Self::integer_layout(prim)?;
+        let max = i128::MAX >> (128 - bits);
+        signed.then_some((-max - 1, max))
     }
 
     /// True when an integer literal value fits the integer primitive.
@@ -3461,7 +3409,7 @@ impl TypeChecker {
             .iter()
             .enumerate()
             .filter(|(_, param)| {
-                self.lambda_borrows_in(&self.substitute_type(param, mapping)).is_some()
+                self.lambda_borrows_in(&param.substitute(mapping)).is_some()
             })
             .map(|(index, _)| index)
             .collect();
@@ -3960,9 +3908,6 @@ impl TypeChecker {
         }
     }
 
-    fn substitute_type(&self, ty: &Type, mapping: &HashMap<String, Type>) -> Type {
-        ty.substitute(mapping)
-    }
 
     fn is_castable(&self, from: &Type, to: &Type) -> bool {
         if from == to {
@@ -3984,7 +3929,7 @@ impl TypeChecker {
         if Self::is_void_like(from) || Self::is_void_like(to) {
             return Self::void_compatible(from, to);
         }
-        let from_ok = self.is_primitive_type(from)
+        let from_ok = self.enum_backing_type(from).is_some()
             || matches!(
                 from,
                 Type::Pointer { .. }
@@ -3992,7 +3937,7 @@ impl TypeChecker {
                     | Type::Function { .. }
                     | Type::Array { .. }
             );
-        let to_ok = self.is_primitive_type(to)
+        let to_ok = self.enum_backing_type(to).is_some()
             || matches!(
                 to,
                 Type::Pointer { .. } | Type::Reference { .. } | Type::Function { .. }
@@ -4011,7 +3956,7 @@ impl TypeChecker {
         {
             return self.is_castable(&Type::Primitive(from_backing), &Type::Primitive(to_backing));
         }
-        if self.is_primitive_type(from) && self.is_primitive_type(to) {
+        if self.enum_backing_type(from).is_some() && self.enum_backing_type(to).is_some() {
             return true;
         }
         self.casts
@@ -4067,19 +4012,12 @@ impl TypeChecker {
                 && let Some(struct_name) = path.last()
                 && let Some(def) = self.struct_defs.get(struct_name).cloned()
             {
-                let mut mapping = HashMap::default();
-                for (param, arg) in def.type_params.iter().zip(generics.iter()) {
-                    mapping.insert(param.clone(), arg.clone());
-                }
+                let mapping = type_mapping(&def.type_params, generics);
                 for (field_name, field_ty) in &def.fields {
                     if field_name == "__agk_grid" {
                         continue;
                     }
-                    let concrete_field = if mapping.is_empty() {
-                        field_ty.clone()
-                    } else {
-                        self.substitute_type(field_ty, &mapping)
-                    };
+                    let concrete_field = field_ty.substitute(&mapping);
                     let check_ty = if field_name.starts_with("__agk_in_")
                         || field_name.starts_with("__agk_out_")
                     {
@@ -4125,17 +4063,8 @@ impl TypeChecker {
             return None;
         }
         let def = self.struct_defs.get(name)?;
-        let mut mapping = HashMap::default();
-        for (param, arg) in def.type_params.iter().zip(generics.iter()) {
-            mapping.insert(param.clone(), arg.clone());
-        }
         let data_ty = def.fields.get("data")?;
-        let resolved = if mapping.is_empty() {
-            data_ty.clone()
-        } else {
-            self.substitute_type(data_ty, &mapping)
-        };
-        match resolved {
+        match data_ty.substitute(&type_mapping(&def.type_params, generics)) {
             Type::Pointer { inner, .. } => Some(*inner),
             _ => None,
         }
@@ -4197,55 +4126,33 @@ impl TypeChecker {
                     return Ok(());
                 }
                 visiting.push(ty.clone());
-                let res = if let Some(def) = self.struct_defs.get(name) {
-                    let mut mapping = HashMap::default();
-                    for (param, arg) in def.type_params.iter().zip(generics.iter()) {
-                        mapping.insert(param.clone(), arg.clone());
-                    }
-                    let mut out = Ok(());
-                    for (fname, fty) in &def.fields {
-                        let resolved = if mapping.is_empty() {
-                            fty.clone()
-                        } else {
-                            self.substitute_type(fty, &mapping)
-                        };
-                        if let Err(reason) =
-                            self.check_kernel_data_type(&resolved, visiting, depth + 1)
-                        {
-                            out = Err(format!("field '{name}.{fname}': {reason}"));
-                            break;
-                        }
-                    }
-                    out
+                // Every field or payload the instantiation stores, under its name.
+                let parts: Vec<(&str, &str, Type)> = if let Some(def) = self.struct_defs.get(name) {
+                    let mapping = type_mapping(&def.type_params, generics);
+                    def.fields
+                        .iter()
+                        .map(|(field, ty)| ("field", field.as_str(), ty.substitute(&mapping)))
+                        .collect()
                 } else if let Some(def) = self.enum_defs.get(name) {
-                    let mut mapping = HashMap::default();
-                    for (param, arg) in def.type_params.iter().zip(generics.iter()) {
-                        mapping.insert(param.clone(), arg.clone());
-                    }
-                    let mut out = Ok(());
-                    'outer: for (vname, variant) in &def.variants {
-                        for payload in &variant.payload {
-                            let pty = Type::from_ast(payload);
-                            let resolved = if mapping.is_empty() {
-                                pty
-                            } else {
-                                self.substitute_type(&pty, &mapping)
-                            };
-                            if let Err(reason) =
-                                self.check_kernel_data_type(&resolved, visiting, depth + 1)
-                            {
-                                out = Err(format!("variant '{name}.{vname}': {reason}"));
-                                break 'outer;
-                            }
-                        }
-                    }
-                    out
+                    let mapping = type_mapping(&def.type_params, generics);
+                    def.variants
+                        .iter()
+                        .flat_map(|(variant, info)| {
+                            info.payload.iter().map(move |payload| (variant.as_str(), payload))
+                        })
+                        .map(|(variant, payload)| ("variant", variant, Type::from_ast(payload).substitute(&mapping)))
+                        .collect()
                 } else {
-                    Err(format!(
+                    visiting.pop();
+                    return Err(format!(
                         "type '{}' has no visible struct or enum definition and cannot be verified as pointer-free kernel data",
                         name
-                    ))
+                    ));
                 };
+                let res = parts.iter().try_for_each(|(kind, part, ty)| {
+                    self.check_kernel_data_type(ty, visiting, depth + 1)
+                        .map_err(|reason| format!("{kind} '{name}.{part}': {reason}"))
+                });
                 visiting.pop();
                 res
             }
@@ -4253,87 +4160,48 @@ impl TypeChecker {
     }
 
     pub(crate) fn size_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        if args.len() != 1 {
-            self.error(msg::size_exactly_one(), expr.span);
-            return Type::Unknown;
-        }
-        let inner_expr = match args.first() {
-            Some(ast::MacroArg::Expression(e)) => e,
-            _ => {
-                self.error(msg::size_expression(), expr.span);
-                return Type::Unknown;
-            }
-        };
-        let sized_ty = self.resolve_type_name(inner_expr);
-        let sized_ty = match sized_ty {
-            Some(ty) => ty,
-            None => {
-                // Could be a generic type parameter — defer to codegen
-                if matches!(inner_expr.kind.as_ref(), ast::ExpressionKind::Identifier(_)) {
-                    return Type::Primitive(ast::PrimitiveType::I64);
-                }
-                self.error(
-                    "cannot determine size: argument is not a known type name or variable"
-                        .to_string(),
-                    expr.span,
-                );
-                return Type::Unknown;
-            }
-        };
-        let layout = self.type_ctx.layout_of(&sized_ty);
-        if layout.size.is_some() {
-            Type::Primitive(ast::PrimitiveType::I64)
-        } else if matches!(&sized_ty, Type::Named { .. }) {
-            // Generic type param like T — will be resolved during monomorphization
-            Type::Primitive(ast::PrimitiveType::I64)
-        } else {
-            self.error(
-                format!("cannot determine size of type {}", sized_ty),
-                expr.span,
-            );
-            Type::Unknown
-        }
+        let messages = [msg::size_exactly_one(), msg::size_expression()];
+        self.layout_typeck(expr, args, messages, ("size", "size of"), |layout| layout.size)
     }
 
     pub(crate) fn align_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
+        let messages = [msg::align_exactly_one(), msg::align_expression()];
+        self.layout_typeck(expr, args, messages, ("alignment", "alignment of"), |layout| layout.align)
+    }
+
+    /// `@size(T)` and `@align(T)`: both are an `i64`, known now or at monomorphization.
+    fn layout_typeck(
+        &mut self,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+        [arity, operand]: [&str; 2],
+        (what, what_of): (&str, &str),
+        part: fn(TypeLayout) -> Option<usize>,
+    ) -> Type {
         if args.len() != 1 {
-            self.error(msg::align_exactly_one(), expr.span);
+            self.error(arity, expr.span);
             return Type::Unknown;
         }
-        let inner_expr = match args.first() {
-            Some(ast::MacroArg::Expression(e)) => e,
-            _ => {
-                self.error(msg::align_expression(), expr.span);
-                return Type::Unknown;
-            }
+        let Some(ast::MacroArg::Expression(inner_expr)) = args.first() else {
+            self.error(operand, expr.span);
+            return Type::Unknown;
         };
-        let aligned_ty = self.resolve_type_name(inner_expr);
-        let aligned_ty = match aligned_ty {
-            Some(ty) => ty,
-            None => {
-                // Could be a generic type parameter — defer to codegen
-                if matches!(inner_expr.kind.as_ref(), ast::ExpressionKind::Identifier(_)) {
-                    return Type::Primitive(ast::PrimitiveType::I64);
-                }
-                self.error(
-                    "cannot determine alignment: argument is not a known type name or variable"
-                        .to_string(),
-                    expr.span,
-                );
-                return Type::Unknown;
+        let Some(ty) = self.resolve_type_name(inner_expr) else {
+            // Could be a generic type parameter — defer to codegen
+            if matches!(inner_expr.kind.as_ref(), ast::ExpressionKind::Identifier(_)) {
+                return Type::Primitive(ast::PrimitiveType::I64);
             }
-        };
-        let layout = self.type_ctx.layout_of(&aligned_ty);
-        if layout.align.is_some() {
-            Type::Primitive(ast::PrimitiveType::I64)
-        } else if matches!(&aligned_ty, Type::Named { .. }) {
-            // Generic type param like T — will be resolved during monomorphization
-            Type::Primitive(ast::PrimitiveType::I64)
-        } else {
             self.error(
-                format!("cannot determine alignment of type {}", aligned_ty),
+                format!("cannot determine {what}: argument is not a known type name or variable"),
                 expr.span,
             );
+            return Type::Unknown;
+        };
+        // A generic type param like T is resolved during monomorphization.
+        if part(self.type_ctx.layout_of(&ty)).is_some() || matches!(ty, Type::Named { .. }) {
+            Type::Primitive(ast::PrimitiveType::I64)
+        } else {
+            self.error(format!("cannot determine {what_of} type {ty}"), expr.span);
             Type::Unknown
         }
     }
@@ -4354,47 +4222,24 @@ impl TypeChecker {
     }
 
     pub(crate) fn memcpy_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
-        if args.len() != 3 {
-            self.error(msg::memcpy_expects_three(), expr.span);
-            return Type::Unknown;
-        }
-        // dst
-        if let ast::MacroArg::Expression(e) = &args[0] {
-            self.check_expr(e, None);
-        }
-        // src
-        if let ast::MacroArg::Expression(e) = &args[1] {
-            self.check_expr(e, None);
-        }
-        // len
-        if let ast::MacroArg::Expression(e) = &args[2] {
-            self.check_expr(e, None);
-        }
-        // Returns the destination pointer (u8*)
-        Type::Pointer {
-            is_mutable: true,
-            is_volatile: false,
-            inner: Box::new(Type::Primitive(ast::PrimitiveType::U8)),
-        }
+        self.memory_typeck(expr, args, msg::memcpy_expects_three())
     }
 
     pub(crate) fn memset_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
+        self.memory_typeck(expr, args, msg::memset_expects_three())
+    }
+
+    pub(crate) fn memmove_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg]) -> Type {
+        self.memory_typeck(expr, args, msg::memmove_expects_three())
+    }
+
+    /// `@memcpy`, `@memset` and `@memmove` return the destination pointer (u8*).
+    fn memory_typeck(&mut self, expr: &ast::Expression, args: &[ast::MacroArg], arity: &str) -> Type {
         if args.len() != 3 {
-            self.error(msg::memset_expects_three(), expr.span);
+            self.error(arity, expr.span);
             return Type::Unknown;
         }
-        // dst
-        if let ast::MacroArg::Expression(e) = &args[0] {
-            self.check_expr(e, None);
-        }
-        // value
-        if let ast::MacroArg::Expression(e) = &args[1] {
-            self.check_expr(e, None);
-        }
-        // len
-        if let ast::MacroArg::Expression(e) = &args[2] {
-            self.check_expr(e, None);
-        }
+        self.check_macro_operands(args);
         Type::Pointer {
             is_mutable: true,
             is_volatile: false,
@@ -4402,31 +4247,11 @@ impl TypeChecker {
         }
     }
 
-    pub(crate) fn memmove_typeck(
-        &mut self,
-        expr: &ast::Expression,
-        args: &[ast::MacroArg],
-    ) -> Type {
-        if args.len() != 3 {
-            self.error(msg::memmove_expects_three(), expr.span);
-            return Type::Unknown;
-        }
-        // dst
-        if let ast::MacroArg::Expression(e) = &args[0] {
-            self.check_expr(e, None);
-        }
-        // src
-        if let ast::MacroArg::Expression(e) = &args[1] {
-            self.check_expr(e, None);
-        }
-        // len
-        if let ast::MacroArg::Expression(e) = &args[2] {
-            self.check_expr(e, None);
-        }
-        Type::Pointer {
-            is_mutable: true,
-            is_volatile: false,
-            inner: Box::new(Type::Primitive(ast::PrimitiveType::U8)),
+    fn check_macro_operands(&mut self, args: &[ast::MacroArg]) {
+        for arg in args {
+            if let ast::MacroArg::Expression(e) = arg {
+                self.check_expr(e, None);
+            }
         }
     }
 
@@ -4445,17 +4270,8 @@ impl TypeChecker {
             );
             return Type::Unknown;
         }
-        let (ptr_arg, count_arg) = if args.len() == 3 {
-            (&args[1], &args[2])
-        } else {
-            (&args[0], &args[1])
-        };
-        if let ast::MacroArg::Expression(e) = ptr_arg {
-            self.check_expr(e, None);
-        }
-        if let ast::MacroArg::Expression(e) = count_arg {
-            self.check_expr(e, None);
-        }
+        // A leading type argument is not checked as a value.
+        self.check_macro_operands(&args[args.len() - 2..]);
         Type::Primitive(ast::PrimitiveType::Void)
     }
 
@@ -4725,12 +4541,7 @@ impl TypeChecker {
             return Type::Unknown;
         }
 
-        // Type-check each value argument
-        for arg in &args[value_args_start..] {
-            if let ast::MacroArg::Expression(e) = arg {
-                self.check_expr(e, None);
-            }
-        }
+        self.check_macro_operands(&args[value_args_start..]);
 
         // For @fprint, also type-check the BufWriter argument
         if name == "fprint"
@@ -4752,29 +4563,10 @@ impl TypeChecker {
     fn resolve_type_name(&mut self, expr: &ast::Expression) -> Option<Type> {
         match &expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
-                let builtin = match ident.name.as_str() {
-                    "i8" => Some(Type::Primitive(ast::PrimitiveType::I8)),
-                    "i16" => Some(Type::Primitive(ast::PrimitiveType::I16)),
-                    "i32" => Some(Type::Primitive(ast::PrimitiveType::I32)),
-                    "i64" => Some(Type::Primitive(ast::PrimitiveType::I64)),
-                    "i128" => Some(Type::Primitive(ast::PrimitiveType::I128)),
-                    "u8" => Some(Type::Primitive(ast::PrimitiveType::U8)),
-                    "u16" => Some(Type::Primitive(ast::PrimitiveType::U16)),
-                    "u32" => Some(Type::Primitive(ast::PrimitiveType::U32)),
-                    "u64" => Some(Type::Primitive(ast::PrimitiveType::U64)),
-                    "u128" => Some(Type::Primitive(ast::PrimitiveType::U128)),
-                    "f32" => Some(Type::Primitive(ast::PrimitiveType::F32)),
-                    "f64" => Some(Type::Primitive(ast::PrimitiveType::F64)),
-                    "f80" => Some(Type::Primitive(ast::PrimitiveType::F80)),
-                    "c32" => Some(Type::Primitive(ast::PrimitiveType::C32)),
-                    "c64" => Some(Type::Primitive(ast::PrimitiveType::C64)),
-                    "c80" => Some(Type::Primitive(ast::PrimitiveType::C80)),
-                    "bool" => Some(Type::Primitive(ast::PrimitiveType::Bool)),
-                    "char" => Some(Type::Primitive(ast::PrimitiveType::Char)),
-                    "str" => Some(Type::Primitive(ast::PrimitiveType::Str)),
-                    "void" => Some(Type::Unit),
-                    _ => None,
-                };
+                let builtin = crate::types::parse_primitive_name(&ident.name).map(|primitive| match primitive {
+                    ast::PrimitiveType::Void => Type::Unit,
+                    primitive => Type::Primitive(primitive),
+                });
                 if let Some(ty) = builtin {
                     return Some(ty);
                 }
@@ -5070,7 +4862,10 @@ impl TypeChecker {
         to: &ast::PrimitiveType,
     ) -> Option<Option<&'static str>> {
         use ast::PrimitiveType as P;
-        if !Self::is_numeric_or_bool_primitive(from) || !Self::is_numeric_or_bool_primitive(to) {
+        let scalar = |p: &P| {
+            Self::integer_layout(p).is_some() || Self::float_layout(p).is_some() || matches!(p, P::Bool)
+        };
+        if !scalar(from) || !scalar(to) {
             return None;
         }
         if from == to {
@@ -5248,29 +5043,6 @@ impl TypeChecker {
         }
     }
 
-    fn is_numeric_or_bool_primitive(p: &ast::PrimitiveType) -> bool {
-        matches!(
-            p,
-            ast::PrimitiveType::I8
-                | ast::PrimitiveType::I16
-                | ast::PrimitiveType::I32
-                | ast::PrimitiveType::I64
-                | ast::PrimitiveType::I128
-                | ast::PrimitiveType::U8
-                | ast::PrimitiveType::U16
-                | ast::PrimitiveType::U32
-                | ast::PrimitiveType::U64
-                | ast::PrimitiveType::U128
-                | ast::PrimitiveType::F32
-                | ast::PrimitiveType::F64
-                | ast::PrimitiveType::F80
-                | ast::PrimitiveType::C32
-                | ast::PrimitiveType::C64
-                | ast::PrimitiveType::C80
-                | ast::PrimitiveType::Char
-                | ast::PrimitiveType::Bool
-        )
-    }
 
     fn is_numeric_type(&self, ty: &Type) -> bool {
         self.numeric_type(ty).is_some()
@@ -5505,9 +5277,6 @@ impl TypeChecker {
     }
 
 
-    fn is_primitive_type(&self, ty: &Type) -> bool {
-        self.enum_backing_type(ty).is_some()
-    }
 
     fn is_void_like(ty: &Type) -> bool {
         matches!(ty, Type::Unit) || is_void(ty)
@@ -5546,6 +5315,7 @@ impl TypeChecker {
     /// True when `expr` is a number or char literal, optionally negated:
     /// its type comes from the context, like Zig's comptime literals.
     pub(crate) fn is_context_typed_literal(expr: &ast::Expression) -> bool {
+        use ast::BinaryOperator as B;
         match expr.kind.as_ref() {
             ast::ExpressionKind::Literal(
                 ast::Literal::Integer(_) | ast::Literal::Float(_) | ast::Literal::Char(_),
@@ -5559,35 +5329,13 @@ impl TypeChecker {
             ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
                 Self::is_context_typed_literal(then_expr) && Self::is_context_typed_literal(else_expr)
             }
-            ast::ExpressionKind::Binary { left, operator, right }
-                if !matches!(
-                    operator,
-                    ast::BinaryOperator::Assign
-                        | ast::BinaryOperator::Equal
-                        | ast::BinaryOperator::NotEqual
-                        | ast::BinaryOperator::Less
-                        | ast::BinaryOperator::Greater
-                        | ast::BinaryOperator::LessEqual
-                        | ast::BinaryOperator::GreaterEqual
-                        | ast::BinaryOperator::LogicalAnd
-                        | ast::BinaryOperator::LogicalOr
-                        | ast::BinaryOperator::Range
-                ) && !matches!(
-                    operator,
-                    ast::BinaryOperator::AddAssign
-                        | ast::BinaryOperator::SubtractAssign
-                        | ast::BinaryOperator::MultiplyAssign
-                        | ast::BinaryOperator::DivideAssign
-                        | ast::BinaryOperator::ModuloAssign
-                        | ast::BinaryOperator::BitwiseAndAssign
-                        | ast::BinaryOperator::BitwiseOrAssign
-                        | ast::BinaryOperator::BitwiseXorAssign
-                        | ast::BinaryOperator::LeftShiftAssign
-                        | ast::BinaryOperator::RightShiftAssign
-                ) =>
-            {
-                Self::is_context_typed_literal(left) && Self::is_context_typed_literal(right)
-            }
+            ast::ExpressionKind::Binary {
+                left,
+                operator:
+                    B::Add | B::Subtract | B::Multiply | B::Divide | B::Modulo | B::BitwiseAnd
+                    | B::BitwiseOr | B::BitwiseXor | B::LeftShift | B::RightShift,
+                right,
+            } => Self::is_context_typed_literal(left) && Self::is_context_typed_literal(right),
             _ => false,
         }
     }
@@ -6285,15 +6033,7 @@ impl TypeChecker {
         let struct_def = self.struct_defs.get(struct_name)?;
         let field_ty = struct_def.fields.get(field_name)?;
 
-        if struct_def.type_params.is_empty() || generics.is_empty() {
-            return Some(field_ty.clone());
-        }
-
-        let mut mapping = HashMap::default();
-        for (param, arg) in struct_def.type_params.iter().zip(generics.iter()) {
-            mapping.insert(param.clone(), arg.clone());
-        }
-        Some(field_ty.substitute(&mapping))
+        Some(field_ty.substitute(&type_mapping(&struct_def.type_params, generics)))
     }
 
     fn identifier_suggestion(&self, name: &str) -> String {
@@ -6724,6 +6464,11 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 /// using the resolved iterator types collected during type checking.
 mod rewrite;
 pub use rewrite::{populate_for_in_iterator_types, populate_inferred_let_types, rewrite_bare_constructors};
+
+/// Binds each type parameter to the argument at its position.
+fn type_mapping(params: &[String], args: &[Type]) -> HashMap<String, Type> {
+    params.iter().cloned().zip(args.iter().cloned()).collect()
+}
 
 /// Records `ty` as the resolved type of `expression` (#179).
 fn set_expression_type(expression: &ast::Expression, ty: Type) {
