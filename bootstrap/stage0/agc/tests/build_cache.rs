@@ -5,7 +5,39 @@
 //! that cached builds compile as separate units.)
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
+}
+
+/// A command for `compiler` run from `project`.
+fn agc(project: &Project, args: &[&str]) -> Command {
+    let mut command = Command::new(&project.compiler);
+    command.current_dir(&project.root).args(args);
+    command
+}
+
+/// Checks that the program at `bin` exits with `code`.
+#[track_caller]
+fn assert_exit(bin: &Path, code: i32, case: &str) {
+    assert_eq!(Command::new(bin).status().unwrap().code(), Some(code), "{case}");
+}
+
+#[track_caller]
+fn assert_success(output: &Output, case: &str) {
+    assert!(
+        output.status.success(),
+        "{case}: status={:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+}
 
 struct Project {
     root: PathBuf,
@@ -67,7 +99,6 @@ impl Project {
         // Import std from this checkout, not an installed copy (none on a
         // fresh Windows box, possibly stale elsewhere). A project-local
         // `std/` still wins: the project root is searched first.
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
         let output = Command::new(compiler)
             .current_dir(&self.root)
             .args([
@@ -80,16 +111,29 @@ impl Project {
                 "--profile",
             ])
             .arg("-I")
-            .arg(&checkout)
+            .arg(checkout())
             .args(cache)
             .args(args)
             .output()
             .unwrap();
         Build {
             success: output.status.success(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            stderr: text(&output.stderr).into_owned(),
             object: std::fs::read(&output_path).ok(),
         }
+    }
+
+    fn program(&self, name: &str) -> PathBuf {
+        self.path(name).with_extension(std::env::consts::EXE_EXTENSION)
+    }
+
+    /// Builds `main.ag` with `args` into the program `name`, replacing an old one.
+    fn link(&self, args: &[&str], name: &str) -> (Output, PathBuf) {
+        let bin = self.program(name);
+        let _ = std::fs::remove_file(&bin);
+        let mut command = agc(self, &["build", "main.ag"]);
+        command.args(args).arg("-I").arg(checkout()).arg("-o").arg(&bin);
+        (command.output().unwrap(), bin)
     }
 
     fn cached_with(&self, compiler: &Path, args: &[&str]) -> Build {
@@ -171,11 +215,9 @@ i64 area<const [i64, i64] Shape>() {
     return w * h;
 }
 "#);
-    let module = Command::new(&p.compiler)
-        .current_dir(&p.root)
-        .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
-        .output().unwrap();
-    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    let emit = ["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"];
+    let module = agc(&p, &emit).output().unwrap();
+    assert_success(&module, "module");
     std::fs::remove_file(p.path("helper.ag")).unwrap();
     let consumer = r#"
 import helper;
@@ -190,15 +232,9 @@ i32 main() {
     p.write("main.ag", consumer);
     p.warm(&[]);
     // The checks run, not only compile.
-    let bin = p.path("consumer").with_extension(std::env::consts::EXE_EXTENSION);
-    let build = Command::new(&p.compiler)
-        .current_dir(&p.root)
-        .args(["build", "main.ag", "--no-cache", "-I"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-        .arg("-o").arg(&bin).output().unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let result = Command::new(&bin).status().unwrap();
-    assert!(result.success(), "consumer returned {result}");
+    let (build, bin) = p.link(&["--no-cache"], "consumer");
+    assert_success(&build, "build");
+    assert_exit(&bin, 0, "consumer");
     p.write("main.ag", &consumer.replace("2 + 3", "2 + 4"));
     p.assert_rebuilt_like_fresh(&[]);
 }
@@ -232,18 +268,9 @@ fn source_dependencies_publish_const_templates() {
     p.warm(&[]);
     // Without the cache `helper` is inlined as source, so tree shaking must
     // keep the array impls that `main` calls.
-    let bin = p.path("inlined").with_extension(std::env::consts::EXE_EXTENSION);
-    let build = Command::new(&p.compiler)
-        .current_dir(&p.root)
-        .args(["build", "main.ag", "--no-cache", "-I"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-        .arg("-o")
-        .arg(&bin)
-        .output()
-        .unwrap();
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-    let result = Command::new(&bin).status().unwrap();
-    assert!(result.success(), "inlined build returned {result}");
+    let (build, bin) = p.link(&["--no-cache"], "inlined");
+    assert_success(&build, "build");
+    assert_exit(&bin, 0, "inlined build");
 }
 
 #[test]
@@ -265,14 +292,12 @@ fn modules_reject_public_templates_that_need_private_ones() {
         "import helper;\ni32 main() { Pad p = { .width = 1 }; return padded<2>(p) == 3 ? 0 : 1; }\n",
     );
     let emit = |p: &Project| {
-        Command::new(&p.compiler)
-            .current_dir(&p.root)
-            .args(["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
+        agc(p, &["build", "helper.ag", "--emit=module", "--no-cache", "-o", "helper.agm"])
             .output()
             .unwrap()
     };
     let module = emit(&p);
-    assert!(module.status.success(), "{}", String::from_utf8_lossy(&module.stderr));
+    assert_success(&module, "module");
     assert!(p.fresh(&[]).success);
 
     p.write(
@@ -284,7 +309,7 @@ fn modules_reject_public_templates_that_need_private_ones() {
     );
     let expected = "uses private template 'inner'";
     let module = emit(&p);
-    let stderr = String::from_utf8_lossy(&module.stderr);
+    let stderr = text(&module.stderr);
     assert!(!module.status.success() && stderr.contains(expected), "{stderr}");
     // A source dependency publishes the same interface.
     let build = p.fresh(&[]);
@@ -303,7 +328,7 @@ fn modules_reject_public_templates_that_need_private_ones() {
     ] {
         p.write("helper.ag", &format!("{helper}{uses}\n"));
         let module = emit(&p);
-        let stderr = String::from_utf8_lossy(&module.stderr);
+        let stderr = text(&module.stderr);
         assert!(
             !module.status.success() && stderr.contains("uses private template 'width'"),
             "{uses}: {stderr}"
@@ -394,15 +419,9 @@ i32 main() {
 "#,
     );
     for opt in ["-O0", "-O2"] {
-        let bin = project.path("arrays").with_extension(std::env::consts::EXE_EXTENSION);
-        let build = Command::new(&project.compiler)
-            .current_dir(&project.root)
-            .args(["build", "main.ag", "--no-cache", opt, "-I"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .arg("-o").arg(&bin).output().unwrap();
-        assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
-        let result = Command::new(&bin).status().unwrap();
-        assert!(result.success(), "{opt} returned {result}");
+        let (build, bin) = project.link(&["--no-cache", opt], "arrays");
+        assert_success(&build, "build");
+        assert_exit(&bin, 0, opt);
     }
 }
 
@@ -441,62 +460,43 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              i32 main() {{ {main} }}\n"
         )
     };
-    let build = |project: &Project| {
-        let bin = project.path("bounds").with_extension(std::env::consts::EXE_EXTENSION);
-        let output = Command::new(&project.compiler)
-            .current_dir(&project.root)
-            .args(["build", "main.ag", "--no-cache", "-I"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .arg("-o")
-            .arg(&bin)
-            .output()
-            .unwrap();
-        (output, bin)
+    let build = |project: &Project| project.link(&["--no-cache"], "bounds");
+    let runs = |source: &str, code: i32, case: &str| {
+        project.write("main.ag", source);
+        let (output, bin) = build(&project);
+        assert_success(&output, case);
+        assert_exit(&bin, code, case);
+    };
+    let fails = |source: &str, expected: &str| {
+        project.write("main.ag", source);
+        let (output, _) = build(&project);
+        let stderr = text(&output.stderr);
+        assert!(!output.status.success() && stderr.contains(expected), "{expected}: {stderr}");
     };
     // An `i32[3]` that never uses the impl does not need `i32{Marker}`,
     // and an `i32[0]` does not lower the impl's `1 / N`.
-    project.write(
-        "main.ag",
-        &program(
-            "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; i32 empty[0]; \
+    let unused = program(
+        "S s[2] = { { .v = 5 }, { .v = 6 } }; i32 plain[3] = { 1, 2, 3 }; i32 empty[0]; \
              return (i32)measure(&s) + plain[0];",
-        ),
     );
-    let (output, bin) = build(&project);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(8));
+    runs(&unused, 8, "unused impl");
     // Using it does, also through an alias of `i32`.
-    project.write(
-        "main.ag",
-        &program("Number plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);"),
-    );
-    let (output, _) = build(&project);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && stderr.contains("does not implement `HasLength`"),
-        "{stderr}"
-    );
+    let aliased = program("Number plain[3] = { 1, 2, 3 }; return (i32)measure(&plain);");
+    fails(&aliased, "does not implement `HasLength`");
     // An impl that applies reports its body's error.
-    project.write("main.ag", &program("S none[0]; return (i32)measure(&none);"));
-    let (output, _) = build(&project);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && stderr.contains("division or remainder by zero"),
-        "{stderr}"
-    );
+    let empty = program("S none[0]; return (i32)measure(&none);");
+    fails(&empty, "division or remainder by zero");
     // A bound reads the specialized array as `Self`.
-    project.write(
-        "main.ag",
+    runs(
         "trait Pairs<U> { i64 pair(&self); }\n\
          trait Has { i64 has(&self); }\n\
          impl Pairs<i32[3]> for i32 { i64 pair(&self) { return 1; } }\n\
          impl<T{Pairs<Self>}, const i64 N> Has for Array<T, N> { i64 has(&self) { return N; } }\n\
          i64 measure<T{Has}>(&T v) { return v.has(); }\n\
          i32 main() { i32 a[3] = { 1, 2, 3 }; return (i32)measure(&a); }\n",
+        3,
+        "Self bound",
     );
-    let (output, bin) = build(&project);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(3));
     // So does a `where` clause, which stage0 reads before the impl owner.
     let gated = |body: &str| {
         format!(
@@ -508,14 +508,8 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              i32 main() {{ {body} }}\n"
         )
     };
-    project.write("main.ag", &gated("i32 a[2] = { 1, 2 }; return (i32)measure(&a);"));
-    let (output, bin) = build(&project);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(2));
-    project.write("main.ag", &gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"));
-    let (output, _) = build(&project);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(!output.status.success() && stderr.contains("does not implement `Gated`"), "{stderr}");
+    runs(&gated("i32 a[2] = { 1, 2 }; return (i32)measure(&a);"), 2, "where clause");
+    fails(&gated("i32 b[3] = { 1, 2, 3 }; return (i32)measure(&b);"), "does not implement `Gated`");
     // An alias names the same type as its target, whichever side of a bound
     // or impl spells it, and in the bounds the body needs too. A type
     // parameter hides an alias of its name.
@@ -535,8 +529,9 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
             ),
         );
         let (output, bin) = build(&project);
-        assert!(output.status.success(), "{implemented}/{bound}: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
+        let case = format!("{implemented}/{bound}");
+        assert_success(&output, &case);
+        assert_exit(&bin, 7, &case);
     }
 
     // An inherited default and the bounds the body needs wait on the impl's
@@ -556,28 +551,12 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
              i32 main() {{ {body} }}\n"
         )
     };
-    let fails = |body: &str, expected: &str| {
-        project.write("main.ag", &nested(body));
-        let (output, _) = build(&project);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(!output.status.success() && stderr.contains(expected), "{stderr}");
-    };
-    project.write("main.ag", &nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"));
-    let (output, bin) = build(&project);
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(Command::new(&bin).status().unwrap().code(), Some(7));
-    fails(
-        "S b[1] = { { .v = 1 } }; return (i32)b.deep();",
-        "division or remainder by zero",
-    );
-    fails(
-        "i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];",
-        "does not implement `Other`",
-    );
+    runs(&nested("i32 a[2] = { 1, 2 }; return a[0] + 6;"), 7, "gated default");
+    fails(&nested("S b[1] = { { .v = 1 } }; return (i32)b.deep();"), "division or remainder by zero");
+    fails(&nested("i32 a[2] = { 1, 2 }; Needs<i32, 2>* q; return a[0];"), "does not implement `Other`");
     // A losing overload that names the same specialization is rolled back
     // without dropping its bounds.
-    project.write(
-        "main.ag",
+    fails(
         "trait Gate { }\n\
          trait Other { }\n\
          trait Has { i64 has(&self); }\n\
@@ -588,12 +567,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
          i32 foo<const i64 N>(i32 p) { return 5; }\n\
          i32 inner<const i64 N>() { i32 a = foo<N>(1); Needs<i32, N>* q; return a; }\n\
          i32 main() { i32 a[2] = { 1, 2 }; return inner<2>() + a[0]; }\n",
-    );
-    let (output, _) = build(&project);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(
-        !output.status.success() && stderr.contains("does not implement `Other`"),
-        "{stderr}"
+        "does not implement `Other`",
     );
 
     // Destructors belong to structs and enums; an array impl of Drop would
@@ -613,7 +587,7 @@ fn bounded_array_impls_apply_only_where_their_bounds_hold() {
             ),
         );
         let (output, _) = build(&project);
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = text(&output.stderr);
         let expected = format!("Drop can only be implemented for a struct or enum, not '{owner}'");
         assert!(
             !output.status.success()
@@ -718,22 +692,11 @@ fn imported_macros_expand_from_the_module_artifact() {
     );
     project.warm(&[]);
 
-    let program = project
-        .path("program")
-        .with_extension(std::env::consts::EXE_EXTENSION);
     for (extra, expected) in [(&[][..], 23), (&["--cfg", "extra_bias"][..], 25)] {
-        let _ = std::fs::remove_file(&program);
-        let build = Command::new(&project.compiler)
-            .current_dir(&project.root)
-            .args(["build", "main.ag", "--no-progress", "--cache-dir", "cache", "-I"])
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .args(extra)
-            .arg("-o")
-            .arg(&program)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{extra:?}: {}", String::from_utf8_lossy(&build.stderr));
-        assert_eq!(Command::new(&program).status().unwrap().code(), Some(expected), "{extra:?}");
+        let args = [&["--no-progress", "--cache-dir", "cache"], extra].concat();
+        let (build, program) = project.link(&args, "program");
+        assert_success(&build, &format!("{extra:?}"));
+        assert_exit(&program, expected, &format!("{extra:?}"));
     }
 
     // An error inside a later macro from the module artifact must point at
@@ -743,15 +706,8 @@ fn imported_macros_expand_from_the_module_artifact() {
         "import helper;\n\
          i32 main() { return (i32)@bad_second(1); }\n",
     );
-    let fail = Command::new(&project.compiler)
-        .current_dir(&project.root)
-        .args(["build", "main.ag", "--no-progress", "--cache-dir", "cache", "-I"])
-        .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-        .arg("-o")
-        .arg(&program)
-        .output()
-        .unwrap();
-    let stderr = String::from_utf8_lossy(&fail.stderr);
+    let (fail, _) = project.link(&["--no-progress", "--cache-dir", "cache"], "program");
+    let stderr = text(&fail.stderr);
     assert!(
         !fail.status.success()
             && stderr.contains("missing_macro_sym")
@@ -793,23 +749,10 @@ fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
     // The cache compiles `helper` as its own unit; without it, `helper` is
     // inlined as source.
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
-        let program = project
-            .path("program")
-            .with_extension(std::env::consts::EXE_EXTENSION);
-        let _ = std::fs::remove_file(&program);
-        let build = Command::new(&project.compiler)
-            .current_dir(&project.root)
-            .args(["build", "main.ag", "--no-progress"])
-            .args(cache)
-            .arg("-I")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .arg("-o")
-            .arg(&program)
-            .output()
-            .unwrap();
-        assert!(build.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&build.stderr));
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
         // 9 + 4 + 4 + 4 + 10 + 25 + 3 = 59
-        assert_eq!(Command::new(&program).status().unwrap().code(), Some(59), "{cache:?}");
+        assert_exit(&program, 59, &format!("{cache:?}"));
     }
 }
 
@@ -904,21 +847,15 @@ fn imported_const_generic_values_specialize_from_the_module_artifact() {
     );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         project.write("main.ag", &program);
-        let run = Command::new(&project.compiler)
-            .current_dir(&project.root)
-            .args(["run", "main.ag", "--no-progress"])
-            .args(cache)
-            .arg("-I")
-            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."))
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&run.stdout);
-        assert!(run.status.success(), "{cache:?}: {}", String::from_utf8_lossy(&run.stderr));
+        let mut command = agc(&project, &["run", "main.ag", "--no-progress"]);
+        let run = command.args(cache).arg("-I").arg(checkout()).output().unwrap();
+        let stdout = text(&run.stdout);
+        assert_success(&run, &format!("{cache:?}"));
         assert_eq!(
             stdout.lines().collect::<Vec<_>>(),
             ["3 3 3", "2 11 9", "drop 9", "drop 10", "drop 2"],
             "{cache:?}: {}",
-            String::from_utf8_lossy(&run.stderr)
+            text(&run.stderr)
         );
 
         project.write(

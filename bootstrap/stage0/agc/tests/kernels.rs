@@ -4,6 +4,25 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
+fn checkout() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..")
+}
+
+fn text(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    String::from_utf8_lossy(bytes)
+}
+
+#[track_caller]
+fn assert_success(output: &Output, case: &str) {
+    assert!(
+        output.status.success(),
+        "{case}: status={:?}\nstdout: {}\nstderr: {}",
+        output.status,
+        text(&output.stdout),
+        text(&output.stderr)
+    );
+}
+
 struct KernelProject {
     root: PathBuf,
     compiler: PathBuf,
@@ -26,31 +45,47 @@ impl KernelProject {
         std::fs::write(path, text).unwrap();
     }
 
+    /// The compiler with `args`, run from the project and importing std from this checkout.
+    fn agc(&self, args: &[&str]) -> Output {
+        Command::new(&self.compiler)
+            .current_dir(&self.root)
+            .args(args)
+            .arg("-I")
+            .arg(checkout())
+            .output()
+            .unwrap()
+    }
+
     fn build(&self, extra: &[&str]) -> (Output, PathBuf) {
         let bin = self.root.join("app");
         let _ = std::fs::remove_file(&bin);
-        let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-        let output = Command::new(&self.compiler)
-            .current_dir(&self.root)
-            .args(["build", "main.ag", "--no-cache", "--no-progress", "-o"])
-            .arg(&bin)
-            .arg("-I")
-            .arg(&checkout)
-            .args(extra)
-            .output()
-            .unwrap();
-        (output, bin)
+        let args = ["build", "main.ag", "--no-cache", "--no-progress", "-o", "app"];
+        (self.agc(&[&args[..], extra].concat()), bin)
+    }
+
+    /// Runs the program that `build` left.
+    fn run(&self, args: &[&str]) -> Output {
+        Command::new(self.root.join("app")).args(args).output().unwrap()
+    }
+
+    /// `main.ag` set to `source` must fail to build and say `expected`.
+    #[track_caller]
+    fn rejects(&self, source: &str, expected: &str, case: &str) {
+        self.write("main.ag", source);
+        let (output, _) = self.build(&[]);
+        let stderr = text(&output.stderr);
+        assert!(
+            !output.status.success() && stderr.contains(expected),
+            "case `{case}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
+            output.status
+        );
     }
 
     fn build_and_run(&self, source: &str, build_args: &[&str], run_args: &[&str]) -> Output {
         self.write("main.ag", source);
-        let (build, bin) = self.build(build_args);
-        assert!(
-            build.status.success(),
-            "build failed:\n{}",
-            String::from_utf8_lossy(&build.stderr)
-        );
-        Command::new(&bin).args(run_args).output().unwrap()
+        let (build, _) = self.build(build_args);
+        assert_success(&build, "build failed");
+        self.run(run_args)
     }
 }
 
@@ -566,13 +601,7 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &["--leak-check"], &[]);
-    assert!(
-        run.status.success(),
-        "exit={:?} stdout={} stderr={}",
-        run.status.code(),
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "kernel core");
 }
 
 #[test]
@@ -605,13 +634,7 @@ fn std_kernel_rejects_non_copy_and_shared_output_writes() {
         } else {
             format!("import std.kernel;\nimport std.string;\ni32 main() {{ {body} }}\n")
         };
-        project.write("main.ag", &source);
-        let (output, _) = project.build(&[]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains(expected),
-            "case `{body}`: {stderr}"
-        );
+        project.rejects(&source, expected, body);
     }
 }
 
@@ -872,14 +895,10 @@ i32 main() {
 }
 "#;
     project.write("main.ag", source);
-    let (build, bin) = project.build(&[]);
-    assert!(
-        build.status.success(),
-        "build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    let (build, _) = project.build(&[]);
+    assert_success(&build, "build failed");
     for case in 1..=18 {
-        let run = Command::new(&bin).arg(case.to_string()).output().unwrap();
+        let run = project.run(&[&case.to_string()]);
         assert!(
             !run.status.success(),
             "case {case} unexpectedly succeeded (status={:?})",
@@ -1404,13 +1423,7 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &["--leak-check"], &[]);
-    assert!(
-        run.status.success(),
-        "attr e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "attr e2e");
 }
 
 #[test]
@@ -1475,30 +1488,12 @@ i32 main() {
 }
 "#,
     );
-    let bin = project.root.join("app");
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     // Build with module cache enabled so `klib` is compiled as a separate unit
     // and `main` imports `mod_scale` from its `.agm` template.
-    let build = Command::new(&project.compiler)
-        .current_dir(&project.root)
-        .args(["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o"])
-        .arg(&bin)
-        .arg("-I")
-        .arg(&checkout)
-        .output()
-        .unwrap();
-    assert!(
-        build.status.success(),
-        "cached module build failed:\n{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
-    let run = Command::new(&bin).output().unwrap();
-    assert!(
-        run.status.success(),
-        "imported module kernel failed (status={:?}):\nstderr: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
+    let build = project.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
+    assert_success(&build, "cached module build failed");
+    let run = project.run(&[]);
+    assert_success(&run, "imported module kernel failed");
 
     // Finding 9 regression: a public generic `#[kernel]` calling a private
     // const-generic helper must be rejected by cached-module private-use checking.
@@ -1537,22 +1532,8 @@ i32 main() {
 }
 "#,
     );
-    let priv_build = Command::new(&priv_proj.compiler)
-        .current_dir(&priv_proj.root)
-        .args([
-            "build",
-            "main.ag",
-            "--cache-dir",
-            "cache",
-            "--no-progress",
-            "-o",
-            "app",
-        ])
-        .arg("-I")
-        .arg(&checkout)
-        .output()
-        .unwrap();
-    let priv_stderr = String::from_utf8_lossy(&priv_build.stderr);
+    let priv_build = priv_proj.agc(&["build", "main.ag", "--cache-dir", "cache", "--no-progress", "-o", "app"]);
+    let priv_stderr = text(&priv_build.stderr);
     assert!(
         !priv_build.status.success() && priv_stderr.matches("uses private template 'secret_rank'").count() == 2,
         "expected private dependency rejection for public generic #[kernel], got status={:?}\n{priv_stderr}",
@@ -1765,14 +1746,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
         ),
     ] {
         let source = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
-        project.write("main.ag", &source);
-        let (output, _) = project.build(&[]);
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(
-            !output.status.success() && stderr.contains(expected),
-            "case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
-            output.status
-        );
+        project.rejects(&source, expected, decl);
     }
 }
 
@@ -1836,12 +1810,8 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &["-g"], &[]);
-    assert!(
-        run.status.success(),
-        "nvptx ptx build/run failed: stderr={}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let ptx = String::from_utf8_lossy(&run.stdout);
+    assert_success(&run, "nvptx ptx build/run failed");
+    let ptx = text(&run.stdout);
     assert!(ptx.contains(".version "), "missing .version in PTX:\n{ptx}");
     assert!(
         ptx.contains(".target sm_75"),
@@ -1890,14 +1860,7 @@ i32 main() {
         ),
     ] {
         let src = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
-        fail_proj.write("main.ag", &src);
-        let (out, _) = fail_proj.build(&[]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && stderr.contains(expected),
-            "nvptx fail case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
-            out.status
-        );
+        fail_proj.rejects(&src, expected, decl);
     }
 
     // 3. User-defined `sqrtf` must NOT be hijacked into `llvm.sqrt.f32`.
@@ -1927,12 +1890,8 @@ i32 main() {
 }
 "#;
     let user_run = user_sym_proj.build_and_run(user_sym_src, &[], &[]);
-    assert!(
-        user_run.status.success(),
-        "user-defined sqrtf build/run failed: stderr={}",
-        String::from_utf8_lossy(&user_run.stderr)
-    );
-    let user_ptx = String::from_utf8_lossy(&user_run.stdout);
+    assert_success(&user_run, "user-defined sqrtf build/run failed");
+    let user_ptx = text(&user_run.stdout);
     assert!(
         !user_ptx.contains("sqrt.rn.f32") && !user_ptx.contains("sqrt.approx.f32"),
         "user-defined sqrtf was unexpectedly rewritten to hardware sqrt:\n{user_ptx}"
@@ -2309,13 +2268,7 @@ i32 main() {
     // Exercise driver initialization and teardown with Silver's allocator
     // guards active. libcuda must resolve its own libc allocation functions.
     let run = project.build_and_run(source, &["--leak-check"], &[]);
-    assert!(
-        run.status.success(),
-        "cuda e2e failed (status={:?}):\nstdout: {}\nstderr: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "cuda e2e");
 
     // 2. Cached multi-module GPU test: both a non-generic kernel defined in
     //    `klib.ag` and a generic kernel imported from `klib.agm` execute on GPU.
@@ -2360,28 +2313,11 @@ i32 main() {
 }
 "#,
     );
-    let mod_bin = mod_proj.root.join("app");
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let mod_build = Command::new(&mod_proj.compiler)
-        .current_dir(&mod_proj.root)
-        .args(["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o"])
-        .arg(&mod_bin)
-        .arg("-I")
-        .arg(&checkout)
-        .output()
-        .unwrap();
-    assert!(
-        mod_build.status.success(),
-        "cuda cached module build failed:\n{}",
-        String::from_utf8_lossy(&mod_build.stderr)
-    );
-    let mod_run = Command::new(&mod_bin).output().unwrap();
-    assert!(
-        mod_run.status.success(),
-        "cuda cached module run failed (status={:?}):\n{}",
-        mod_run.status,
-        String::from_utf8_lossy(&mod_run.stderr)
-    );
+    let args = ["build", "main.ag", "--cache-dir", "cache", "--leak-check", "--no-progress", "-o", "app"];
+    let mod_build = mod_proj.agc(&args);
+    assert_success(&mod_build, "cuda cached module build failed");
+    let mod_run = mod_proj.run(&[]);
+    assert_success(&mod_run, "cuda cached module run failed");
 
     // 3. Isolated child-process GPU trap test: out-of-bounds kernel read traps
     //    via PTX `trap;`, fails the launch, poisons the DeviceDirty output, and
@@ -2440,17 +2376,12 @@ i32 main() {
 }
 "#;
     let trap_run = trap_proj.build_and_run(trap_src, &[], &[]);
-    assert!(
-        trap_run.status.success(),
-        "cuda isolated trap test failed (status={:?}):\nstderr: {}",
-        trap_run.status,
-        String::from_utf8_lossy(&trap_run.stderr)
-    );
+    assert_success(&trap_run, "cuda isolated trap test failed");
 
     // The plain call reports the same trap and aborts.
-    if !String::from_utf8_lossy(&trap_run.stdout).contains("no gpu") {
-        let loud = Command::new(trap_proj.root.join("app")).arg("loud").output().unwrap();
-        let stderr = String::from_utf8_lossy(&loud.stderr);
+    if !text(&trap_run.stdout).contains("no gpu") {
+        let loud = trap_proj.run(&["loud"]);
+        let stderr = text(&loud.stderr);
         assert!(!loud.status.success(), "{stderr}");
         for expected in [
             "kernel 'oob_read' failed: kernel device error: CUDA_ERROR_",
@@ -2567,19 +2498,14 @@ i32 main() {
 }
 "#;
     let ok = project.build_and_run(source, &["--leak-check"], &[]);
-    assert!(
-        ok.status.success(),
-        "status={:?}\n{}",
-        ok.status,
-        String::from_utf8_lossy(&ok.stderr)
-    );
-    let run = |mode: &str| Command::new(project.root.join("app")).arg(mode).output().unwrap();
+    assert_success(&ok, "ok");
+    let run = |mode: &str| project.run(&[mode]);
 
     let printed = run("print");
     assert!(printed.status.success());
     let row = " [0, 0, 0, ..., 0, 0, 0],\n";
     assert_eq!(
-        String::from_utf8_lossy(&printed.stdout),
+        text(&printed.stdout),
         format!(
             "[[6, 6, 6],\n [6, 6, 9]]\n\
              [5, 5, 5, -2] []\n\
@@ -2609,7 +2535,7 @@ i32 main() {
         ("index", &["index { 2, 0 } is out of bounds for shape { 2, 3 }"]),
     ] {
         let failed = run(mode);
-        let stderr = String::from_utf8_lossy(&failed.stderr);
+        let stderr = text(&failed.stderr);
         assert!(!failed.status.success(), "'{mode}' did not abort:\n{stderr}");
         for text in expected {
             assert!(stderr.contains(text), "'{mode}' lacks {text:?}:\n{stderr}");
@@ -2634,7 +2560,7 @@ i32 main() {
 "#,
     );
     let (build, _) = project.build(&[]);
-    let stderr = String::from_utf8_lossy(&build.stderr);
+    let stderr = text(&build.stderr);
     assert!(!build.status.success());
     assert!(
         stderr.contains("Tensor<f32, 1>") && stderr.contains("dbl(&Device, &Tensor<f32, 2>)"),
@@ -2695,14 +2621,9 @@ i32 main() {
 "#;
     for level in ["-O0", "-O1", "-O2", "-O3"] {
         let run = project.build_and_run(source, &[level], &[]);
-        assert!(
-            run.status.success(),
-            "{level}: status={:?}\n{}",
-            run.status,
-            String::from_utf8_lossy(&run.stderr)
-        );
-        let bad = Command::new(project.root.join("app")).arg("bad").output().unwrap();
-        let stderr = String::from_utf8_lossy(&bad.stderr);
+        assert_success(&run, level);
+        let bad = project.run(&["bad"]);
+        let stderr = text(&bad.stderr);
         assert!(!bad.status.success(), "{level}: read past the end succeeded");
         assert!(
             stderr.contains("index { 8 } is out of bounds for shape { 8 }"),
@@ -2730,11 +2651,7 @@ fn kernels_compile_for_wasi_without_threads() {
     );
     // `-c`, because linking needs a wasm-ld.
     let (build, _) = project.build(&["--target", "wasm32-wasip1", "-c"]);
-    assert!(
-        build.status.success(),
-        "{}",
-        String::from_utf8_lossy(&build.stderr)
-    );
+    assert_success(&build, "build");
 
     // It gets no device code, but its kernels obey the same rules.
     project.write(
@@ -2744,7 +2661,7 @@ fn kernels_compile_for_wasi_without_threads() {
          i32 main() { return 0; }\n",
     );
     let (build, _) = project.build(&["--target", "wasm32-wasip1", "-c"]);
-    let stderr = String::from_utf8_lossy(&build.stderr);
+    let stderr = text(&build.stderr);
     assert!(
         !build.status.success() && stderr.contains("cannot access mutable global 'counter'"),
         "{stderr}"
@@ -2771,12 +2688,7 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &[], &[]);
-    assert!(
-        run.status.success(),
-        "status={:?}\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "run");
 }
 
 /// Each helper changes its caller's `k` or output shape through a borrow that
@@ -2832,12 +2744,7 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &[], &[]);
-    assert!(
-        run.status.success(),
-        "status={:?}\n{}",
-        run.status,
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "run");
 }
 
 #[test]
@@ -2862,12 +2769,7 @@ i32 main() {
 "#;
     for level in ["-O0", "-O1", "-O2"] {
         let run = project.build_and_run(source, &[level, "-fsanitize=address"], &[]);
-        assert!(
-            run.status.success(),
-            "{level}: status={:?}\n{}",
-            run.status,
-            String::from_utf8_lossy(&run.stderr)
-        );
+        assert_success(&run, level);
     }
 }
 
@@ -2898,12 +2800,8 @@ i32 main() {
 }
 "#;
     let run = project.build_and_run(source, &[], &[]);
-    assert!(
-        run.status.success(),
-        "nvptx math ptx build/run failed:\n{}",
-        String::from_utf8_lossy(&run.stderr)
-    );
-    let ptx = String::from_utf8_lossy(&run.stdout);
+    assert_success(&run, "nvptx math ptx build/run failed");
+    let ptx = text(&run.stdout);
     assert!(
         !ptx.contains(".extern .func"),
         "unexpected .extern .func in device math PTX:\n{ptx}"
@@ -2945,12 +2843,8 @@ i32 main() {
 }
 "#;
     let user_run = user_proj.build_and_run(user_src, &[], &[]);
-    assert!(
-        user_run.status.success(),
-        "user-defined expf failed:\n{}",
-        String::from_utf8_lossy(&user_run.stderr)
-    );
-    let user_ptx = String::from_utf8_lossy(&user_run.stdout);
+    assert_success(&user_run, "user-defined expf failed");
+    let user_ptx = text(&user_run.stdout);
     assert!(
         !user_ptx.contains("__agk_math_expf"),
         "user-defined expf was unexpectedly replaced by device math:\n{user_ptx}"
@@ -2980,12 +2874,8 @@ i32 main() {
 }
 "#;
     let trig64_run = trig64_proj.build_and_run(trig64_src, &[], &[]);
-    assert!(
-        trig64_run.status.success(),
-        "nvptx f64 trig ptx build/run failed:\n{}",
-        String::from_utf8_lossy(&trig64_run.stderr)
-    );
-    let trig64_ptx = String::from_utf8_lossy(&trig64_run.stdout);
+    assert_success(&trig64_run, "nvptx f64 trig ptx build/run failed");
+    let trig64_ptx = text(&trig64_run.stdout);
     assert!(
         !trig64_ptx.contains(".extern .func"),
         "unexpected .extern .func in f64 trig PTX:\n{trig64_ptx}"
@@ -3013,14 +2903,7 @@ i32 main() {
         ),
     ] {
         let src = format!("import std.kernel;\n{decl}\ni32 main() {{ return 0; }}\n");
-        fail_proj.write("main.ag", &src);
-        let (out, _) = fail_proj.build(&[]);
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            !out.status.success() && stderr.contains(expected),
-            "case `{decl}`:\nexpected `{expected}`, got status={:?}\n{stderr}",
-            out.status
-        );
+        fail_proj.rejects(&src, expected, decl);
     }
 }
 
@@ -3466,18 +3349,12 @@ i32 main() {
 "#;
     project.write("main.ag", source);
     let (build, bin) = project.build(&["--leak-check"]);
-    assert!(build.status.success(), "{}", String::from_utf8_lossy(&build.stderr));
+    assert_success(&build, "build");
     // Exercise lazy loading of the JIT compiler even on a warm driver cache.
     let run = Command::new(bin).env("CUDA_CACHE_DISABLE", "1").output().unwrap();
     if run.status.code() == Some(99) {
         eprintln!("SKIP: CUDA device unavailable, GPU math accuracy was not checked");
         return;
     }
-    assert!(
-        run.status.success(),
-        "nvptx device math GPU accuracy test failed (status={:?}):\nstdout: {}\nstderr: {}",
-        run.status,
-        String::from_utf8_lossy(&run.stdout),
-        String::from_utf8_lossy(&run.stderr)
-    );
+    assert_success(&run, "nvptx device math GPU accuracy test");
 }

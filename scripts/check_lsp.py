@@ -15,6 +15,7 @@ import time
 import unittest
 
 
+REPO = Path(__file__).resolve().parent.parent
 SEMANTIC_TYPES = ["namespace", "type", "struct", "enum", "enumMember", "typeParameter", "parameter",
                   "variable", "property", "function", "method", "macro", "keyword", "comment", "string", "number", "operator"]
 SEMANTIC_MODIFIERS = ["declaration", "definition", "readonly"]
@@ -46,6 +47,29 @@ def position(text, offset):
 def location(text, word, start=0):
     at = text.index(word, start)
     return {"start": position(text, at), "end": position(text, at + len(word))}
+
+
+def editor_capabilities():
+    """What a full-featured editor advertises."""
+    return {"textDocument": {
+        "hover": {"contentFormat": ["markdown", "plaintext"]},
+        "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
+        "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
+        "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
+        "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
+        "documentLink": {"tooltipSupport": True},
+        "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
+        "semanticTokens": semantic_capability(),
+    }}
+
+
+def repo_env():
+    """The caller's environment with this checkout as the sysroot."""
+    return {**os.environ, "SILVER_SYSROOT": str(REPO)}
+
+
+def line_messages(items):
+    return [(item["range"]["start"]["line"], item["message"]) for item in items]
 
 
 def apply_edits(text, edits):
@@ -212,6 +236,27 @@ class Session:
             self.pump()
         return refreshes()
 
+    def open(self, uri, text, version=1):
+        self.send("textDocument/didOpen", {"textDocument": {
+            "uri": uri, "languageId": "silver", "version": version, "text": text}})
+
+    def change(self, uri, version, changes):
+        """`changes` is the whole new text, or a list of content changes."""
+        if isinstance(changes, str):
+            changes = [{"text": changes}]
+        self.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
+                                             "contentChanges": changes})
+
+    def completions(self, uri, text, offset):
+        return self.query("completion", uri, position=position(text, offset))["items"]
+
+    def close_document(self, uri):
+        self.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+
+    def query(self, method, uri, **params):
+        """The result of the `textDocument/` request `method` for `uri`."""
+        return self.result(f"textDocument/{method}", {"textDocument": {"uri": uri}, **params})
+
     def close(self):
         try:
             if self.process.poll() is None:
@@ -246,62 +291,57 @@ class NativeLsp(unittest.TestCase):
         env["MIMALLOC_PURGE_DELAY"] = "0"
         return env
 
+    def start(self, capabilities=None, root=None, env=None, **params):
+        """An initialized session, closed with the test. `params` adds to or
+        overrides the `initialize` parameters; the server's capabilities are kept
+        in `session.capabilities`."""
+        root = self.root if root is None else root
+        session = Session(self.binary, root, env=self.clean_env() if env is None else env)
+        self.addCleanup(session.close)
+        params = {"processId": None, "rootUri": root.as_uri(), "capabilities": capabilities or {}, **params}
+        session.capabilities = session.result("initialize", params)["capabilities"]
+        session.send("initialized", {})
+        return session
+
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory(prefix="silver-lsp-review- ")
         self.root = Path(self.directory.name)
         (self.root / "helper.ag").write_text("/// The answer.\ni32 answer(i32 value) { return value; }\n")
         (self.root / "other.ag").write_text("import helper;\ni32 other() { return answer(7); }\n")
-        self.session = Session(self.binary, self.root, env=self.clean_env())
         self.addCleanup(self.directory.cleanup)
-        self.addCleanup(self.session.close)
-        self.capabilities = self.session.result("initialize", {
-            "processId": None, "rootUri": self.root.as_uri(), "capabilities": {"textDocument": {
-                "hover": {"contentFormat": ["markdown", "plaintext"]},
-                "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
-                "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
-                "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
-                "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
-                "documentLink": {"tooltipSupport": True},
-                "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
-                "semanticTokens": semantic_capability(),
-            }},
-        })["capabilities"]
-        self.session.send("initialized", {})
+        self.session = self.start(editor_capabilities())
+        self.capabilities = self.session.capabilities
+
+    def uri(self, name):
+        return (self.root / name).as_uri()
 
     def open(self, text, name="main.ag", version=1):
-        uri = (self.root / name).as_uri()
-        self.session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": version, "text": text,
-        }})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
-        return uri
+        return self.open_in(self.session, text, name, version)
+
+    def assert_reports(self, text, expected):
+        """Opening `text` publishes exactly the `expected` (line, message) diagnostics."""
+        uri = self.open(text)
+        self.assertEqual(line_messages(self.session.published(uri, 1)["diagnostics"]), expected)
 
     def at(self, uri, text, word, start=0):
         return {"textDocument": {"uri": uri}, "position": location(text, word, start)["start"]}
 
     def folder_session(self, folders, env=None):
-        session = Session(self.binary, self.root, env=env if env is not None else self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "workspaceFolders": [{"uri": path.as_uri(), "name": path.name} for path in folders],
-            "capabilities": {"workspace": {"workspaceFolders": True}, "textDocument": {"diagnostic": {}}}})["capabilities"]
+        session = self.start({"workspace": {"workspaceFolders": True}, "textDocument": {"diagnostic": {}}}, env=env,
+            workspaceFolders=[{"uri": path.as_uri(), "name": path.name} for path in folders])
+        capabilities = session.capabilities
         self.assertEqual(capabilities["workspace"]["workspaceFolders"], {"supported": True, "changeNotifications": True})
-        session.send("initialized", {})
         return session
 
     def semantic_session(self, capability=..., refresh=False):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
         requested = {"workspace": {"semanticTokens": {"refreshSupport": refresh}}}
         if capability is not ...:
             requested["textDocument"] = {"semanticTokens": capability}
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": requested})["capabilities"]
-        session.send("initialized", {})
+        session = self.start(requested)
+        capabilities = session.capabilities
         return session, capabilities
 
     def inlay_session(self, refresh=..., pull=False, semantic=False):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
         requested = {"workspace": {"inlayHint": {}}, "textDocument": {}}
         if refresh is not ...:
             requested["workspace"]["inlayHint"]["refreshSupport"] = refresh
@@ -311,8 +351,8 @@ class NativeLsp(unittest.TestCase):
         if semantic:
             requested["textDocument"]["semanticTokens"] = semantic_capability()
             requested["workspace"]["semanticTokens"] = {"refreshSupport": True}
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": requested})["capabilities"]
-        session.send("initialized", {})
+        session = self.start(requested)
+        capabilities = session.capabilities
         return session, capabilities
 
     def assert_refreshes(self, session, methods):
@@ -342,7 +382,7 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual([symbol["name"] for symbol in session.result("workspace/symbol", {"query": "loose"})], ["loose"])
         api_uri = (active / "api.ag").as_uri(); main_uri = (active / "main.ag").as_uri(); outside_uri = (external / "outside.ag").as_uri()
         self.assertEqual(len(session.result("workspace/symbol", {"query": "target"})), 1)
-        links = session.result("textDocument/documentLink", {"textDocument": {"uri": outside_uri}})
+        links = session.query("documentLink", outside_uri)
         self.assertEqual(links[0]["target"], api_uri)
         target = self.at(api_uri, api, "target")
         references = session.result("textDocument/references", {**target, "context": {"includeDeclaration": True}})
@@ -373,7 +413,7 @@ class NativeLsp(unittest.TestCase):
         self.assertIn({"uri": outside_uri, "version": None, "kind": "full", "items": []}, reports)
         session.send("textDocument/didOpen", {"textDocument": {"uri": outside_uri, "version": 1, "text": outside}})
         self.assertEqual([item["name"] for item in session.result("workspace/symbol", {"query": "loose"})], ["loose"])
-        session.send("textDocument/didClose", {"textDocument": {"uri": outside_uri}})
+        session.close_document(outside_uri)
         self.assertEqual(session.result("workspace/symbol", {"query": "loose"}), [])
 
     def test_parallel_workspace_checks_match_sequential_and_do_not_block_requests(self):
@@ -396,7 +436,7 @@ class NativeLsp(unittest.TestCase):
         sequential.close()
         self.assertEqual(len(expected), len(modules) + 1)
         for index, name in enumerate(modules):
-            report = dict(expected)[(self.root / f"src/{name}.ag").as_uri()]
+            report = dict(expected)[self.uri(f"src/{name}.ag")]
             self.assertIn(f"missing{index}", report)
         parallel = session(3)
         self.assertEqual(normalized(parallel.result("workspace/diagnostic", {"previousResultIds": []})["items"]), expected)
@@ -404,8 +444,8 @@ class NativeLsp(unittest.TestCase):
         # A cold pull parks while workers check; requests behind it are answered
         # meanwhile and the pull completes with the full report, never an error.
         busy = session(3)
-        uri = (self.root / "src/main.ag").as_uri()
-        busy.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": main_text}})
+        uri = self.uri("src/main.ag")
+        busy.open(uri, main_text)
         busy.next_id += 1; pull = busy.next_id
         busy.send("workspace/diagnostic", {"previousResultIds": []}, pull)
         hover = busy.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": position(main_text, main_text.index("part0"))})
@@ -420,12 +460,9 @@ class NativeLsp(unittest.TestCase):
     def pull_client(self):
         """A session that, like Zed, pulls diagnostics and accepts refresh requests."""
         env = dict(self.clean_env(), AGLSP_JOBS="1")
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"diagnostic": {"relatedDocumentSupport": True}},
-            "workspace": {"diagnostics": {"refreshSupport": True}}}})
-        session.send("initialized", {})
+            "workspace": {"diagnostics": {"refreshSupport": True}}},env=env)
         return session
 
     @staticmethod
@@ -446,7 +483,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_background_pull_waits_for_the_check_and_other_requests_do_not_wait_for_it(self):
         session = self.pull_client()
-        uri = (self.root / "heavy.ag").as_uri()
+        uri = self.uri("heavy.ag")
         text = self.heavy_text("missing_symbol")
         document = {"textDocument": {"uri": uri}}
         session.send_batch([self.did_open(uri, text),
@@ -464,7 +501,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_cancelled_parked_pull_is_answered_cancelled_and_the_server_keeps_working(self):
         session = self.pull_client()
-        uri = (self.root / "heavy.ag").as_uri()
+        uri = self.uri("heavy.ag")
         document = {"textDocument": {"uri": uri}}
         session.send_batch([self.did_open(uri, self.heavy_text("missing_symbol")),
                             {"id": "parked", "method": "textDocument/diagnostic", "params": document},
@@ -476,7 +513,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_parked_pull_is_answered_when_a_newer_edit_makes_its_report_stale(self):
         session = self.pull_client()
-        uri = (self.root / "heavy.ag").as_uri()
+        uri = self.uri("heavy.ag")
         document = {"textDocument": {"uri": uri}}
         session.send_batch([self.did_open(uri, self.heavy_text("missing_old")),
                             {"id": 100, "method": "textDocument/diagnostic", "params": document},
@@ -490,7 +527,7 @@ class NativeLsp(unittest.TestCase):
 
     def test_workspace_pull_completes_with_current_reports_after_edits(self):
         session = self.pull_client()
-        uri = (self.root / "heavy.ag").as_uri()
+        uri = self.uri("heavy.ag")
         session.send_batch([self.did_open(uri, self.heavy_text("missing_old")),
                             {"id": 100, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}])
         # An edit while the pull is parked does not complete it with the old text's report.
@@ -504,11 +541,11 @@ class NativeLsp(unittest.TestCase):
 
     def test_background_result_that_changes_a_report_no_pull_waits_on_requests_a_refresh(self):
         session = self.pull_client()
-        uri = (self.root / "heavy.ag").as_uri()
+        uri = self.uri("heavy.ag")
         session.send_batch([self.did_open(uri, self.heavy_text("missing_symbol"))])
         refresh = session.wait_notification("workspace/diagnostic/refresh")
         session.respond(refresh["id"])
-        report = session.result("textDocument/diagnostic", {"textDocument": {"uri": uri}})
+        report = session.query("diagnostic", uri)
         self.assertTrue(any("missing_symbol" in item["message"] for item in report["items"]))
 
     def test_edit_that_stales_a_closed_importer_requests_a_refresh_after_a_workspace_pull(self):
@@ -519,7 +556,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "src/used.ag").write_text(library)
         (self.root / "src/main.ag").write_text("import used;\ni32 main() { return base_value(); }\n")
         session = self.pull_client()
-        uri = (self.root / "src/used.ag").as_uri()
+        uri = self.uri("src/used.ag")
         session.send_batch([self.did_open(uri, library),
                             {"id": 100, "method": "workspace/diagnostic", "params": {"previousResultIds": []}}])
         self.assertNotIn("error", session.wait_response(100))
@@ -532,7 +569,7 @@ class NativeLsp(unittest.TestCase):
         session.respond(refresh["id"])
         report = session.result("workspace/diagnostic", {"previousResultIds": []})
         reports = {item["uri"]: item for item in report["items"]}
-        entry = reports[(self.root / "src/main.ag").as_uri()]
+        entry = reports[self.uri("src/main.ag")]
         self.assertTrue(any("base_value" in item["message"] for item in entry["items"]), entry)
 
     def test_workspace_diagnostics_cover_project_imports_and_open_files(self):
@@ -556,12 +593,11 @@ class NativeLsp(unittest.TestCase):
         self.assertNotIn(nested.as_uri(), reports)
         # The loose file is still indexed for workspace queries.
         self.assertEqual([item["name"] for item in session.result("workspace/symbol", {"query": "loose"})], ["loose"])
-        session.send("textDocument/didOpen", {"textDocument": {"uri": loose.as_uri(), "languageId": "silver",
-                                                               "version": 1, "text": loose_text}})
+        session.open(loose.as_uri(), loose_text)
         previous = [{"uri": uri, "value": report["resultId"]} for uri, report in reports.items()]
         opened = {item["uri"]: item for item in session.result("workspace/diagnostic", {"previousResultIds": previous})["items"]}
         self.assertTrue(opened[loose.as_uri()]["items"])
-        session.send("textDocument/didClose", {"textDocument": {"uri": loose.as_uri()}})
+        session.close_document(loose.as_uri())
         previous = [{"uri": uri, "value": report.get("resultId", "x")} for uri, report in opened.items()]
         closed = {item["uri"]: item for item in session.result("workspace/diagnostic", {"previousResultIds": previous})["items"]}
         self.assertEqual(closed[loose.as_uri()]["items"], [])
@@ -590,7 +626,7 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(installed.result("workspace/symbol", {"query": "unrelated"}))
         installed.send("workspace/didChangeWorkspaceFolders", {"event": {"added": [], "removed": [folder]}})
         self.assertEqual(installed.result("textDocument/definition", target)["uri"], (external / "shared.ag").as_uri())
-        links = installed.result("textDocument/documentLink", {"textDocument": {"uri": uri}})
+        links = installed.query("documentLink", uri)
         self.assertEqual(links[0]["target"], (external / "shared.ag").as_uri())
         self.assertEqual(installed.result("workspace/symbol", {"query": "unrelated"}), [])
         self.assertEqual([item["name"] for item in installed.result("workspace/symbol", {"query": "answer"})], ["answer"])
@@ -626,21 +662,22 @@ class NativeLsp(unittest.TestCase):
                 ' First(value): value,\n Second(other): value,\n };\n}\n')
         uri = self.open(text)
         second_value = text.index("value,", text.index("Second(other)"))
-        self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, second_value)}),
+        self.assertEqual(self.session.query("definition", uri, position=position(text, second_value)),
                          {"uri": uri, "range": location(text, "value", text.index("i32 value"))})
         first_binding = text.index("value", text.index("First(value)"))
         first_use = text.index("value,", first_binding)
-        rename = self.session.result("textDocument/rename", {"textDocument": {"uri": uri}, "position": position(text, first_binding), "newName": "payload"})
+        rename = self.session.query("rename", uri, position=position(text, first_binding), newName="payload")
         self.assertEqual(rename["changes"][uri], [{"range": {"start": position(text, at), "end": position(text, at + 5)}, "newText": "payload"} for at in (first_binding, first_use)])
         updated = apply_edits(text, rename["changes"][uri])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": updated}]})
-        self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(updated, updated.index("value,", updated.index("Second(other)")))}),
+        self.session.change(uri, 2, updated)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("value,", updated.index("Second(other)")))),
                          {"uri": uri, "range": location(updated, "value", updated.index("i32 value"))})
         call = ('enum Choice { First(i32); }\nChoice main() { i32 value = 3; return match value {\n'
                 ' 0: Choice.First(value), _: Choice.First(value), }; }')
         uri = self.open(call, "payload-call.ag")
         for at in (call.index("value)", call.index("0:")), call.index("value)", call.index("_:"))):
-            self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(call, at)}),
+            self.assertEqual(self.session.query("definition", uri, position=position(call, at)),
                              {"uri": uri, "range": location(call, "value", call.index("i32 value"))})
 
     def test_tuple_pattern_and_if_let_bindings_are_scoped_to_their_arm_or_then_block(self):
@@ -658,7 +695,7 @@ class NativeLsp(unittest.TestCase):
 
         def definition(word, after, offset=0):
             at = text.index(word, text.index(after)) + offset
-            return self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, at)})
+            return self.session.query("definition", uri, position=position(text, at))
 
         pattern_left = text.index("left", text.index("Some([left"))
         param_left = text.index("left", text.index("i64 left"))
@@ -692,9 +729,9 @@ class NativeLsp(unittest.TestCase):
         after_inner = text.index("value,", text.index("_:"))
         after_outer = text.index("value,", text.index("}, _:"))
         for use, definition in [(after_inner, outer), (after_outer, text.index("value ="))]:
-            self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, use)}),
+            self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
                              {"uri": uri, "range": {"start": position(text, definition), "end": position(text, definition + 5)}})
-        renamed = self.session.result("textDocument/rename", {"textDocument": {"uri": uri}, "position": position(text, inner), "newName": "nested"})
+        renamed = self.session.query("rename", uri, position=position(text, inner), newName="nested")
         expected = [inner, text.index("value > 1"), text.index("value,", text.index("value > 1"))]
         self.assertEqual(renamed["changes"][uri], [{"range": {"start": position(text, at), "end": position(text, at + 5)}, "newText": "nested"} for at in expected])
 
@@ -710,9 +747,9 @@ class NativeLsp(unittest.TestCase):
         untyped = text.index("value", text.index("single ="))
         for use, definition in [(text.index("value + 1"), first), (text.index("value + other"), outer),
                                 (text.index("value;", untyped), untyped), (text.index("value;", text.index("return")), outer)]:
-            self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, use)}),
+            self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
                              {"uri": uri, "range": {"start": position(text, definition), "end": position(text, definition + 5)}})
-        renamed = self.session.result("textDocument/rename", {"textDocument": {"uri": uri}, "position": position(text, outer), "newName": "captured"})
+        renamed = self.session.query("rename", uri, position=position(text, outer), newName="captured")
         expected = [outer, text.index("value + other"), text.index("value;", text.index("return"))]
         self.assertEqual(renamed["changes"][uri], [{"range": {"start": position(text, at), "end": position(text, at + 5)}, "newText": "captured"} for at in expected])
 
@@ -723,13 +760,13 @@ class NativeLsp(unittest.TestCase):
         definitions = [text.index("value"), text.index("value", text.index("first =")), text.index("value", text.index("nested ="))]
         uses = [text.index("value;", text.index("nested =")), text.index("value;", text.index("return")), text.rindex("value;")]
         for use, definition in zip(uses, reversed(definitions)):
-            self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri}, "position": position(text, use)}),
+            self.assertEqual(self.session.query("definition", uri, position=position(text, use)),
                              {"uri": uri, "range": {"start": position(text, definition), "end": position(text, definition + 5)}})
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, uses[0] + 5)})["items"]
+        items = self.session.completions(uri, text, uses[0] + 5)
         self.assertEqual(sum(item["label"] == "value" for item in items), 1)
         incomplete = 'i32 main() { let f = (i32 argument) =>'
         uri = self.open(incomplete, "incomplete-lambda.ag")
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(incomplete, len(incomplete))})["items"]
+        items = self.session.completions(uri, incomplete, len(incomplete))
         self.assertIn("argument", {item["label"] for item in items})
 
     def test_local_inference_uses_the_lambda_scope_without_leaking_parameter_types(self):
@@ -740,25 +777,18 @@ class NativeLsp(unittest.TestCase):
         inner = text.index("copy =")
         outer = text.index("copy =", inner + 1)
         for at, expected in [(inner, "i32 copy"), (outer, "Point copy")]:
-            hover = self.session.result("textDocument/hover", {"textDocument": {"uri": uri}, "position": position(text, at)})
+            hover = self.session.query("hover", uri, position=position(text, at))
             self.assertIn(expected, hover["contents"]["value"])
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, text.rindex("field;"))})["items"]
+        items = self.session.completions(uri, text, text.rindex("field;"))
         self.assertEqual({item["label"] for item in items}, {"field"})
 
     def test_lambda_example_diagnostics_and_hints_use_lambda_semantics(self):
-        repo = Path(__file__).resolve().parent.parent
-        text = (repo / "examples" / "lambdas.ag").read_text()
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
-        uri = (self.root / "lambdas.ag").as_uri()
+        text = (REPO / "examples" / "lambdas.ag").read_text()
+        session = self.start({
+            "textDocument": {"diagnostic": {}}}, env=repo_env())
+        uri = self.uri("lambdas.ag")
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         report = session.result("textDocument/diagnostic", document)
         self.assertEqual([item for item in report["items"] if item["severity"] == 1], [])
         hints = session.result("textDocument/inlayHint", {**document, "range": {
@@ -785,15 +815,11 @@ class NativeLsp(unittest.TestCase):
                 "    for (i64 i = 0; i < n; i += 1) {\n        total += items[i];\n    }\n"
                 "    if (n > 0) {\n        { total += *items; }\n    }\n    return total;\n}\n"
                 "i32 main() {\n    Node n = { .value = 1 };\n    return (i32)read(&n);\n}\n")
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
-        uri = (self.root / "unsafe_hint.ag").as_uri()
+        session = self.start({
+            "textDocument": {"diagnostic": {}}})
+        uri = self.uri("unsafe_hint.ag")
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         report = session.result("textDocument/diagnostic", document)
         warnings = sorted((item["range"]["start"]["line"], item["message"].split("\n")[0]) for item in report["items"]
                           if item["message"].startswith("unsafe operation:"))
@@ -829,11 +855,11 @@ class NativeLsp(unittest.TestCase):
         (self.root / "src/used.ag").write_text(library)
         (self.root / "src/main.ag").write_text(main_text)
         session = self.pull_client()
-        main_uri = (self.root / "src/main.ag").as_uri()
-        used_uri = (self.root / "src/used.ag").as_uri()
+        main_uri = self.uri("src/main.ag")
+        used_uri = self.uri("src/used.ag")
         session.send_batch([self.did_open(main_uri, main_text), self.did_open(used_uri, library)])
         def warnings():
-            report = session.result("textDocument/diagnostic", {"textDocument": {"uri": main_uri}})
+            report = session.query("diagnostic", main_uri)
             return [(item["range"]["start"]["line"], item["message"].split("\n")[0]) for item in report["items"]]
         self.assertEqual(warnings(), [
             (3, "unsafe operation: calls `peek`, whose unsafe operations use its raw pointer arguments")])
@@ -841,34 +867,24 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(warnings(), [])
 
     def test_json_macros_check_against_implicit_std_json_and_synthesized_impls(self):
-        repo = Path(__file__).resolve().parent.parent
-        example = (repo / "examples" / "struct_attributes.ag").read_text()
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
+        example = (REPO / "examples" / "struct_attributes.ag").read_text()
+        session = self.start({
+            "textDocument": {"diagnostic": {}}}, env=repo_env())
         broken = example.replace("i32 main() {\n", "i32 main() {\n    i32 wrong = \"text\";\n", 1)
         cases = [("attributes.ag", example, []),
                  ("primitive.ag", "i32 main() {\n    @println(\"{}\", @json(5));\n    return 0;\n}\n", []),
                  ("broken.ag", broken, ["type mismatch: expected i32, found str"])]
         for name, text, expected in cases:
-            uri = (self.root / name).as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-            report = session.result("textDocument/diagnostic", {"textDocument": {"uri": uri}})
+            uri = self.uri(name)
+            session.open(uri, text)
+            report = session.query("diagnostic", uri)
             self.assertEqual([item["message"] for item in report["items"]], expected, name)
 
     def test_cast_block_bodies_are_checked_like_methods(self):
         text = ("struct Point { f64 x; f64 y; }\nimpl Point {\n"
                 " cast f64(Point self) {\n  return \"far\";\n }\n"
                 " cast i64(Point self) {\n  return (i64)self.x;\n }\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(3, "return type mismatch: expected f64, found str")])
+        self.assert_reports(text, [(3, "return type mismatch: expected f64, found str")])
 
     def test_generic_calls_require_the_methods_their_bodies_call(self):
         # Methods on a type parameter come from its bounds (#179): `unused`
@@ -884,12 +900,9 @@ class NativeLsp(unittest.TestCase):
                 "i64 main() {\n Box b = { .v = 1 };\n Bag g = { .v = 2 };\n"
                 " i64 direct = call_get(&b) + call_get(&g);\n"
                 " return direct + outer(b) + outer(g) + shadowed(b);\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
-                          (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
-                          (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
+        self.assert_reports(text, [(10, "cannot call method `missing` on type parameter `T`: `T` has no bounds"),
+            (24, "`Box` does not implement `Getter`, which `call_get` requires of `T`"),
+            (25, "`Box` does not implement `Getter`, which `outer` requires of `U`")])
 
     def test_generic_method_calls_check_arity_and_concrete_parameters(self):
         text = ("struct Box { i64 v; }\nimpl Box {\n"
@@ -897,10 +910,8 @@ class NativeLsp(unittest.TestCase):
                 "i64 main() {\n Box b = { .v = 1 };\n"
                 " i64 fits = b.put(3, 2) + b.put(\"x\", 4);\n"
                 " return fits + b.put(3);\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(7, "no matching overload for 'put', given i32, expected one of: put(&Box, U, i64)")])
+        self.assert_reports(text,
+            [(7, "no matching overload for 'put', given i32, expected one of: put(&Box, U, i64)")])
 
     def test_global_and_designated_initializers_match_build(self):
         # Each initializer that `build` cannot emit fails `check` too. A
@@ -918,14 +929,11 @@ class NativeLsp(unittest.TestCase):
                 " i32 past[2] = { [1] = 7, 8 };\n"
                 " return first + sum + ordered.x + (i64)grid[2] + (i64)past[1];\n}\n"
                 "i64 dynamic() {\n i32 slots[4] = { [calls()] = 7 };\n return (i64)slots[1];\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(2, "global initializer must be a compile-time constant expression"),
-                          (4, "cannot mix positional/indexed items with named struct initializer"),
-                          (5, "type mismatch: expected i64, found str"),
-                          (10, "array initializer index 2 is out of bounds for 2 elements"),
-                          (14, "array initializer index must be a constant integer")])
+        self.assert_reports(text, [(2, "global initializer must be a compile-time constant expression"),
+            (4, "cannot mix positional/indexed items with named struct initializer"),
+            (5, "type mismatch: expected i64, found str"),
+            (10, "array initializer index 2 is out of bounds for 2 elements"),
+            (14, "array initializer index must be a constant integer")])
 
     def test_self_parameters_in_pointer_impls_take_the_pointer_type(self):
         text = ("struct Record { i64 v; }\nimpl Record* {\n"
@@ -943,11 +951,8 @@ class NativeLsp(unittest.TestCase):
         text = ("struct P { i64 x; str y; }\nimpl P {\n"
                 " Self make(i64 v) {\n  Self r = { .x = v, .y = 1 };\n  return r;\n }\n}\n"
                 "i64 main() {\n P ok = { 1, \"a\" };\n P bad = { 1, 2 };\n return ok.x + bad.x;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(3, "type mismatch: expected str, found i32"),
-                          (9, "type mismatch: expected str, found i32")])
+        self.assert_reports(text, [(3, "type mismatch: expected str, found i32"),
+            (9, "type mismatch: expected str, found i32")])
 
     def test_moves_and_initialization_are_checked_at_each_control_flow_boundary(self):
         # Each function from `branch` to `rvalue_field` misuses one boundary; `controls`
@@ -1000,28 +1005,25 @@ class NativeLsp(unittest.TestCase):
                 "}\n"
                 "i64 slot(Tok t) { return 0; }\n"
                 "i32 main() { return 0; }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(8, "use of possibly moved value 't'"),
-                          (9, "use of possibly moved value 't'"),
-                          (10, "use of moved value 't'"),
-                          (11, "use of moved value 't'"),
-                          (12, "use of possibly uninitialized value 't'"),
-                          (13, "use of moved value 'p.left'"),
-                          (14, "use of possibly moved value 't'"),
-                          (15, "use of moved value 'x'"),
-                          (18, "cannot move an element out of 'Bag' by indexing: the container still owns it; "
-                               "use take, pop, swap_remove, or a reference"),
-                          (19, "use of moved value 'p.left'"),
-                          (20, "use of moved value 'k'"),
-                          (21, "use of possibly moved value 't'"),
-                          (22, "use of possibly moved value 't'"),
-                          (25, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
-                               "use take, pop, swap_remove, or a reference"),
-                          (26, "use of moved value 't'"),
-                          (30, "cannot move 'leaf' out of 'Guard' because it implements Drop"),
-                          (30, "cannot move 'leaf' out of 'Guard' because it implements Drop")])
+        self.assert_reports(text, [(8, "use of possibly moved value 't'"),
+            (9, "use of possibly moved value 't'"),
+            (10, "use of moved value 't'"),
+            (11, "use of moved value 't'"),
+            (12, "use of possibly uninitialized value 't'"),
+            (13, "use of moved value 'p.left'"),
+            (14, "use of possibly moved value 't'"),
+            (15, "use of moved value 'x'"),
+            (18, "cannot move an element out of 'Bag' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (19, "use of moved value 'p.left'"),
+            (20, "use of moved value 'k'"),
+            (21, "use of possibly moved value 't'"),
+            (22, "use of possibly moved value 't'"),
+            (25, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (26, "use of moved value 't'"),
+            (30, "cannot move 'leaf' out of 'Guard' because it implements Drop"),
+            (30, "cannot move 'leaf' out of 'Guard' because it implements Drop")])
 
     def test_a_generic_body_is_move_checked_for_each_instantiation(self):
         # A value of type `T` or `GW<T>` is owned only once `T` is bound, so
@@ -1056,18 +1058,15 @@ class NativeLsp(unittest.TestCase):
                 "    Tok r = back(mk(13)); i64 k = back(14);\n"
                 "    return 0;\n"
                 "}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(10, "use of moved value 't'"),
-                          (6, "use of moved value 'a'"),
-                          (7, "use of moved value 'a'"),
-                          (8, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
-                              "use take, pop, swap_remove, or a reference"),
-                          (14, "use of moved value 'a'"),
-                          (15, "use of moved value 'a'"),
-                          (15, "use of moved value 'a'"),
-                          (12, "use of moved value 'a'")])
+        self.assert_reports(text, [(10, "use of moved value 't'"),
+            (6, "use of moved value 'a'"),
+            (7, "use of moved value 'a'"),
+            (8, "cannot move an element out of 'Crate<Tok>' by indexing: the container still owns it; "
+            "use take, pop, swap_remove, or a reference"),
+            (14, "use of moved value 'a'"),
+            (15, "use of moved value 'a'"),
+            (15, "use of moved value 'a'"),
+            (12, "use of moved value 'a'")])
 
     def test_an_assignment_in_a_generic_instance_is_move_checked(self):
         # `b = a` compares `T` with the bound `Tok`, so the instance's
@@ -1078,10 +1077,7 @@ class NativeLsp(unittest.TestCase):
                 "Tok mk(i64 id) { Tok t; t.id = id; return move t; }\n"
                 "void bad<T>(T a) { T b; b = a; T c = a; }\n"
                 "i32 main() { bad(mk(1)); bad(2); return 0; }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(4, "use of moved value 'a'")])
+        self.assert_reports(text, [(4, "use of moved value 'a'")])
 
     def test_a_type_named_like_a_type_parameter_does_not_loop_the_instance_check(self):
         # Binding `T` to `GW<T>`, where the inner `T` is the struct, would
@@ -1168,11 +1164,8 @@ class NativeLsp(unittest.TestCase):
                 " return g([1, 2]);\n}\n"
                 "void print_it(str s) { }\ni64 add([i64, i64] p) { return p[0] + p[1]; }\n"
                 "i64 main() { return run(print_it, add); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(3, "function 'f' expected 1 arguments, got 0"),
-                          (4, "mismatched argument type for parameter 1: expected str, got bool")])
+        self.assert_reports(text, [(3, "function 'f' expected 1 arguments, got 0"),
+            (4, "mismatched argument type for parameter 1: expected str, got bool")])
 
     def test_an_unassigned_field_of_a_value_built_field_by_field_reads_as_zero(self):
         # Array elements are not zero-filled: a whole-array read needs each one,
@@ -1201,16 +1194,13 @@ class NativeLsp(unittest.TestCase):
                 "i64 deep() {\n Tower t;\n t.n = 1;\n Tower u = move t;\n return u.n;\n}\n"
                 "i64 main() { return built() + empty() + element() + whole() + full() + fields() + holder() + nested()\n"
                 "  + sibling() + inner() + deep(); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(12, "use of uninitialized value 'o'"),
-                          (17, "use of uninitialized value 'a[1]'"),
-                          (22, "use of 'a' before 'a[...]' is initialized"),
-                          (43, "use of 'h.items' before 'h.items[...]' is initialized"),
-                          (50, "use of 'h' before 'h.items[...]' is initialized"),
-                          (62, "use of uninitialized value 's.inner'"),
-                          (71, "use of 't' before 't.base' is initialized")])
+        self.assert_reports(text, [(12, "use of uninitialized value 'o'"),
+            (17, "use of uninitialized value 'a[1]'"),
+            (22, "use of 'a' before 'a[...]' is initialized"),
+            (43, "use of 'h.items' before 'h.items[...]' is initialized"),
+            (50, "use of 'h' before 'h.items[...]' is initialized"),
+            (62, "use of uninitialized value 's.inner'"),
+            (71, "use of 't' before 't.base' is initialized")])
 
     def test_a_computed_index_reads_a_field_no_element_moved(self):
         # A read through a computed index needs its field on every element,
@@ -1228,10 +1218,7 @@ class NativeLsp(unittest.TestCase):
                 " pairs[1].left = mk(3); pairs[1].right = mk(4);\n Text taken = move pairs[0].left;\n"
                 " return pairs[pick()].left.inspect();\n}\n"
                 "i64 main() { return sibling() + moved(); }\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(19, "use of partially moved value 'pairs': 'pairs[0].left' was moved")])
+        self.assert_reports(text, [(19, "use of partially moved value 'pairs': 'pairs[0].left' was moved")])
 
     def test_returned_pointee_places_and_unrelated_c_results_are_not_local_escapes(self):
         # A result of the parameter's pointee type (`i64*` from `i64**`) is a
@@ -1272,15 +1259,12 @@ class NativeLsp(unittest.TestCase):
                 "i64 aliased() {\n Bag<&Tok> refs;\n {\n Tok t;\n let r = &t;\n refs.put(r);\n }\n return refs.item.id;\n}\n"
                 "i64 local() {\n Tok t;\n Bag<&Tok> refs;\n refs.put(&t);\n let r = same(&t);\n return refs.item.id + r.id + same(5);\n}\n"
                 "bool inspected() {\n Bag<&Tok> refs;\n {\n Tok t;\n bool seen = refs.inspect(&t);\n }\n return true;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(8, "returned reference does not outlive the function (it borrows a local "
-                              "value; return a reference to a global or a reference parameter instead)"),
-                          (18, "returned reference does not outlive the function (it borrows a local "
-                               "value; return a reference to a global or a reference parameter instead)"),
-                          (26, "reference to a block-local value escapes its scope"),
-                          (35, "reference to a block-local value escapes its scope")])
+        self.assert_reports(text, [(8, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (18, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (26, "reference to a block-local value escapes its scope"),
+            (35, "reference to a block-local value escapes its scope")])
 
     def test_a_slice_keeps_its_vec_borrowed_while_it_is_used(self):
         # `[T] s = v[a:b]` views the container's buffer, which a push may move.
@@ -1291,10 +1275,7 @@ class NativeLsp(unittest.TestCase):
                 " v.push(2);\n return s[0];\n}\n"
                 "i64 done() {\n Buf v;\n v.len = 0;\n [i64] s = v[0:1];\n"
                 " i64 first = s[0];\n v.push(2);\n return first;\n}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(9, "cannot borrow 'v' as mutable because it is already borrowed as shared")])
+        self.assert_reports(text, [(9, "cannot borrow 'v' as mutable because it is already borrowed as shared")])
 
     def test_explicit_generic_calls_raw_pointees_and_overwrites(self):
         # An explicit `same<&T>(...)` call keeps its argument's loan like an
@@ -1351,33 +1332,24 @@ class NativeLsp(unittest.TestCase):
                 " }\n"
                 " return 0;\n"
                 "}\n")
-        uri = self.open(text)
-        diagnostics = self.session.published(uri, 1)["diagnostics"]
-        self.assertEqual([(item["range"]["start"]["line"], item["message"]) for item in diagnostics],
-                         [(8, "returned reference does not outlive the function (it borrows a local "
-                              "value; return a reference to a global or a reference parameter instead)"),
-                          (13, "cannot assign to 'n' because it is borrowed"),
-                          (35, "reference to a block-local value escapes its scope")])
+        self.assert_reports(text, [(8, "returned reference does not outlive the function (it borrows a local "
+            "value; return a reference to a global or a reference parameter instead)"),
+            (13, "cannot assign to 'n' because it is borrowed"),
+            (35, "reference to a block-local value escapes its scope")])
 
     def test_shared_values_and_lock_blocks_resolve_to_user_declarations(self):
-        repo = Path(__file__).resolve().parent.parent
         text = ("import std.sync;\n"
                 "void add(&shared i64 total, i64 amount) {\n"
                 " lock total { total += amount; }\n}\n"
                 "i64 main() {\n shared i64 count = 0;\n add(&count, 2);\n"
                 " i64 seen = 0;\n lock count { seen = count; }\n return seen;\n}\n")
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        legend = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}})["capabilities"][
+        session = self.start({
+            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}, env=repo_env())
+        legend = session.capabilities[
             "semanticTokensProvider"]["legend"]
-        session.send("initialized", {})
-        uri = (self.root / "shared.ag").as_uri()
+        uri = self.uri("shared.ag")
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         self.assertEqual(session.result("textDocument/diagnostic", document)["items"], [])
         # Inside a lock block the locked name resolves to the user's declaration,
         # never to the locals the block lowers to.
@@ -1417,10 +1389,9 @@ class NativeLsp(unittest.TestCase):
         alias = ("import std.sync;\n"
                  "i64 main() {\n i64 x = 0;\n shared i64 m = 1;\n lock m as x { x += 1; }\n"
                  " lock m /* again */{m += x;}\n return x;\n}\n")
-        alias_uri = (self.root / "alias.ag").as_uri()
+        alias_uri = self.uri("alias.ag")
         alias_document = {"textDocument": {"uri": alias_uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": alias_uri, "languageId": "silver", "version": 1, "text": alias}})
+        session.open(alias_uri, alias)
         self.assertEqual(session.result("textDocument/diagnostic", alias_document)["items"], [])
         body = position(alias, alias.index("x += 1"))
         self.assertEqual(session.result("textDocument/definition", {**alias_document, "position": body}),
@@ -1511,23 +1482,20 @@ class NativeLsp(unittest.TestCase):
                         "note: borrowed by a task launched here"),
                 (dropped, "cannot drop 'h.items' because it is borrowed by a launched task\n"
                           "note: borrowed by a task launched here")], 2):
-            session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": version},
-                "contentChanges": [{"text": source}]})
+            session.change(alias_uri, version, source)
             errors = {(item["message"], item["range"]["start"]["line"])
                       for item in session.result("textDocument/diagnostic", alias_document)["items"]}
             self.assertIn((message, 4), errors)
-        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 19},
-            "contentChanges": [{"text": generic}]})
+        session.change(alias_uri, 19, generic)
         errors = {(item["message"], item["range"]["start"]["line"])
                   for item in session.result("textDocument/diagnostic", alias_document)["items"]}
         self.assertIn(("generic call requires 'Mutex<i64> + Mutex<i64>', but no overload exists "
                        "for that operator", 8), errors)
         # A `#[safe]` struct is Send only when every type argument is.
-        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 20},
-            "contentChanges": [{"text": "import std.mem.rc;\n#[safe]\nstruct Triple<A, B, C> { A a; B b; C* c; }\n"
-                                "void take(Triple<i64, i64, Rc<i64>> _t) {}\n"
-                                "i64 main() {\n Triple<i64, i64, Rc<i64>> t;\n"
-                                " Task<void> worker = launch take(move t);\n wait worker;\n return 0;\n}\n"}]})
+        session.change(alias_uri, 20, "import std.mem.rc;\n#[safe]\nstruct Triple<A, B, C> { A a; B b; C* c; }\n"
+            "void take(Triple<i64, i64, Rc<i64>> _t) {}\n"
+            "i64 main() {\n Triple<i64, i64, Rc<i64>> t;\n"
+            " Task<void> worker = launch take(move t);\n wait worker;\n return 0;\n}\n")
         messages = [item["message"] for item in session.result("textDocument/diagnostic", alias_document)["items"]]
         self.assertIn("launch argument of type Triple<i64, i64, Rc<i64>> is not Send: "
                       "Rc<T> carries a shared non-atomic reference count", messages)
@@ -1538,8 +1506,7 @@ class NativeLsp(unittest.TestCase):
                      "i64 main() {\n i64 x = 1;\n Rc<i64> r = Rc<i64>.new(1);\n"
                      " Task<i64> plain = launch work(21);\n Task<i64> fine = launch f(&x);\n"
                      " Task<i64> bad = launch f(&r);\n return wait plain + wait fine + wait bad;\n}\n")
-        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 21},
-            "contentChanges": [{"text": overloads}]})
+        session.change(alias_uri, 21, overloads)
         errors = [(item["message"], item["range"]["start"]["line"])
                   for item in session.result("textDocument/diagnostic", alias_document)["items"]]
         self.assertEqual(errors, [("launch argument of type &Rc<i64> is not Send: "
@@ -1550,8 +1517,7 @@ class NativeLsp(unittest.TestCase):
                     "i64 bad() {\n i64 x = 1;\n { Rc<i64> x = Rc<i64>.new(2); return wait launch peek(&x); }\n}\n"
                     "i64 fine() {\n Rc<i64> x = Rc<i64>.new(2);\n"
                     " { i64 x = 1; return wait launch peek(&x) + wait launch own(x); }\n}\n")
-        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 22},
-            "contentChanges": [{"text": shadowed}]})
+        session.change(alias_uri, 22, shadowed)
         errors = [(item["message"], item["range"]["start"]["line"])
                   for item in session.result("textDocument/diagnostic", alias_document)["items"]]
         self.assertEqual(errors, [("launch argument of type &Rc<i64> is not Send: "
@@ -1560,8 +1526,7 @@ class NativeLsp(unittest.TestCase):
         bare = ("i64 read(&i64 v) { return *v; }\n&i64 pick(&i64 v) { return v; }\n"
                 "i64 main() {\n i64 x = 1;\n Task<i64> a = launch read(x);\n"
                 " Task<i64> b = launch read(pick(&x));\n return wait a + wait b;\n}\n")
-        session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": 23},
-            "contentChanges": [{"text": bare}]})
+        session.change(alias_uri, 23, bare)
         errors = [(item["message"], item["range"]["start"]["line"])
                   for item in session.result("textDocument/diagnostic", alias_document)["items"]]
         self.assertEqual(errors, [
@@ -1820,15 +1785,13 @@ class NativeLsp(unittest.TestCase):
                 # A reference to a shared value borrows it; its initializer is not a value to wrap.
                 ("import std.sync;\ni64 main() {\n shared i64 m = 0;\n &shared i64 r = &m;\n lock r { r += 1; }\n"
                  " return 0;\n}\n", [])], 24):
-            session.send("textDocument/didChange", {"textDocument": {"uri": alias_uri, "version": version},
-                "contentChanges": [{"text": source}]})
+            session.change(alias_uri, version, source)
             errors = [(item["message"].split("\n")[0].split(" (help:")[0], item["range"]["start"]["line"])
                       for item in session.result("textDocument/diagnostic", alias_document)["items"]
                       if item.get("severity", 1) == 1]
             self.assertEqual(errors, expected, source)
         # Using a shared value outside a lock names the fix.
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": text.replace(" i64 seen = 0;", " i64 seen = count + 1;")}]})
+        session.change(uri, 2, text.replace(" i64 seen = 0;", " i64 seen = count + 1;"))
         messages = [item["message"] for item in session.result("textDocument/diagnostic", document)["items"]]
         self.assertTrue(any("lock count { ... }" in message for message in messages), messages)
 
@@ -1838,7 +1801,7 @@ class NativeLsp(unittest.TestCase):
                     ' let captured = (i32 argument) => argument + value;\n'
                     ' i32(i32) identity = (argument) => argument;\n'
                     ' return shadow(captured(identity(2)));\n}\n')
-        uri = (self.root / "push-lambdas.ag").as_uri()
+        uri = self.uri("push-lambdas.ag")
         unknown = original.replace("=> argument;", "=> argument + missing_local;")
         capture = original.replace("=> argument;", "=> argument + value;")
         cases = [(original, None, None),
@@ -1848,11 +1811,9 @@ class NativeLsp(unittest.TestCase):
                  (original, None, None)]
         for version, (text, message, token) in enumerate(cases, 1):
             if version == 1:
-                self.session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": version, "text": text}})
+                self.session.open(uri, text, version)
             else:
-                self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                    "contentChanges": [{"text": text}]})
+                self.session.change(uri, version, text)
             with self.subTest(version=version):
                 for word, use, declaration in [("value", text.index("=> value"), text.index("let shadow")),
                                                ("value", text.index("argument + value"), text.index("i32 value =")),
@@ -1872,7 +1833,7 @@ class NativeLsp(unittest.TestCase):
         valid = ('struct Counter { i32 n; }\n'
                  'impl Counter { void bump(Counter* self, i32 by) { self.n = self.n + by; } }\n'
                  'i32 total(Counter* c) { c.bump(1); return c.n; }\n')
-        uri = (self.root / "push-core-types.ag").as_uri()
+        uri = self.uri("push-core-types.ag")
         cases = [(valid, []),
                  (valid.replace("c.bump(1)", 'c.bump("one")'),
                   ["no matching overload for 'bump', given str, expected one of: bump(Counter*, i32)"]),
@@ -1949,11 +1910,9 @@ class NativeLsp(unittest.TestCase):
                  (valid, [])]
         for version, (text, messages) in enumerate(cases, 1):
             if version == 1:
-                self.session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": version, "text": text}})
+                self.session.open(uri, text, version)
             else:
-                self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                    "contentChanges": [{"text": text}]})
+                self.session.change(uri, version, text)
             with self.subTest(version=version):
                 published = self.session.published(uri, version)
                 self.assertEqual(published["version"], version)
@@ -1967,15 +1926,11 @@ class NativeLsp(unittest.TestCase):
         helper_uri = helper_path.as_uri()
         text = ('import gauge;\ni64 main() {\n Gauge gauge;\n'
                 ' let read = (&Gauge item) => item.read();\n return read(&gauge);\n}\n')
-        uri = (self.root / "imported-lambda.ag").as_uri()
+        uri = self.uri("imported-lambda.ag")
         document = {"textDocument": {"uri": uri}}
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}}})
-        session.send("initialized", {})
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}})
+        session.open(uri, text)
         overlay = "// Unsaved method signature and location.\n" + disk.replace("i32 read", "i64 read")
         broken = overlay.replace("return self.value;", (
             'i64(i32) compute = (i32 value) => value + missing_method;\n'
@@ -1984,13 +1939,11 @@ class NativeLsp(unittest.TestCase):
         previous = None
         for version, helper in enumerate((disk, overlay, broken, removed, disk)):
             if version == 1:
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": helper_uri, "languageId": "silver", "version": version, "text": helper}})
+                session.open(helper_uri, helper, version)
             elif version in (2, 3):
-                session.send("textDocument/didChange", {"textDocument": {"uri": helper_uri, "version": version},
-                    "contentChanges": [{"text": helper}]})
+                session.change(helper_uri, version, helper)
             elif version == 4:
-                session.send("textDocument/didClose", {"textDocument": {"uri": helper_uri}})
+                session.close_document(helper_uri)
             report = session.result("textDocument/diagnostic", {**document,
                 **({"previousResultId": previous} if previous is not None else {})})
             with self.subTest(version=version):
@@ -2011,7 +1964,7 @@ class NativeLsp(unittest.TestCase):
                     "previousResultId": report["resultId"]}), {"kind": "unchanged", "resultId": report["resultId"]})
                 self.assertEqual(session.result("textDocument/definition", parameter), expected_parameter)
                 self.assertEqual(session.result("textDocument/definition", method), expected_method)
-                imported = session.result("textDocument/diagnostic", {"textDocument": {"uri": helper_uri}})
+                imported = session.query("diagnostic", helper_uri)
                 tokens = ("missing_method", "missing_imported") if version in (2, 3) else ()
                 self.assertCountEqual([item for item in imported["items"] if item["severity"] == 1], [{
                     "range": location(helper, token), "severity": 1, "source": "silver",
@@ -2025,12 +1978,12 @@ class NativeLsp(unittest.TestCase):
     def test_unopened_files_imports_and_unsaved_overlay(self):
         text = "import helper;\ni32 main() { return answer(42); }\n"
         uri = self.open(text)
-        helper = (self.root / "helper.ag").as_uri()
+        helper = self.uri("helper.ag")
         params = self.at(uri, text, "answer")
         definition = self.session.result("textDocument/definition", params)
         self.assertEqual(definition["uri"], helper)
         refs = self.session.result("textDocument/references", {**params, "context": {"includeDeclaration": True}})
-        self.assertEqual({item["uri"] for item in refs}, {uri, helper, (self.root / "other.ag").as_uri()})
+        self.assertEqual({item["uri"] for item in refs}, {uri, helper, self.uri("other.ag")})
         edit = self.session.result("textDocument/rename", {**params, "newName": "compute"})
         self.assertEqual(set(edit["changes"]), {item["uri"] for item in refs})
         symbols = self.session.result("workspace/symbol", {"query": "ANS"})
@@ -2040,7 +1993,7 @@ class NativeLsp(unittest.TestCase):
         definition = self.session.result("textDocument/definition", params)
         self.assertEqual(definition["range"]["start"]["line"], 3)
         self.assertIn("Unsaved answer.", self.session.result("textDocument/hover", params)["contents"]["value"])
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": helper}})
+        self.session.close_document(helper)
         definition = self.session.result("textDocument/definition", params)
         self.assertEqual(definition["range"]["start"]["line"], 1)
         self.assertEqual(self.session.diagnostics[helper]["diagnostics"], [])
@@ -2050,9 +2003,9 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         split_surrogate = location(text, "😀")["start"]
         split_surrogate = {**split_surrogate, "character": split_surrogate["character"] + 1}
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [
+        self.session.change(uri, 2, [
             {"range": {"start": split_surrogate, "end": split_surrogate}, "text": "x"},
-        ]})
+            ])
         original = self.at(uri, text, "count", text.index("return"))
         self.assertEqual(self.session.result("textDocument/definition", original)["range"], location(text, "count"))
         self.assertEqual(self.session.published(uri, 1)["version"], 1)
@@ -2060,19 +2013,19 @@ class NativeLsp(unittest.TestCase):
         updated = text.replace("😀", "λ")
         changes.append({"range": location(updated, "1"), "text": "22"})
         updated = updated.replace("= 1", "= 22")
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": changes})
+        self.session.change(uri, 2, changes)
         params = self.at(uri, updated, "count", updated.index("return"))
         self.assertEqual(self.session.result("textDocument/definition", params)["range"], location(updated, "count"))
         self.assertEqual(self.session.published(uri, 2)["version"], 2)
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 1}, "contentChanges": [{"text": ""}]})
+        self.session.change(uri, 1, "")
         self.assertIsNotNone(self.session.result("textDocument/hover", params))
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [
+        self.session.change(uri, 3, [
             {"text": "i32 broken;"}, {"range": {"start": {"line": 9, "character": 0}, "end": {"line": 0, "character": 0}}, "text": ""},
-        ]})
+            ])
         self.assertIsNotNone(self.session.result("textDocument/hover", params))
         self.assertEqual(self.session.published(uri, 2)["version"], 2)
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": ""}]})
-        self.assertEqual(self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}}), [])
+        self.session.change(uri, 3, "")
+        self.assertEqual(self.session.query("documentSymbol", uri), [])
 
     def test_signature_parameter_labels_negotiate_exact_utf16_offsets(self):
         # The comment puts a surrogate pair before the second label.
@@ -2090,7 +2043,7 @@ class NativeLsp(unittest.TestCase):
                 'add(add(1, 2), point.plus(3)); choose<i32>(4, 5); '
                 'unbox(boxed, 6); apply(add, 7); tagged("", 8); '
                 'point.read(); add(((1 + 2)), 3); return empty(); }\n')
-        uri = (self.root / 'signature-labels.ag').as_uri()
+        uri = self.uri('signature-labels.ag')
         cases = [
             ('point.plus(3)', 'add', ['i32 left', 'i32 right'], 1),
             ('2), point', 'add', ['i32 left', 'i32 right'], 1),
@@ -2113,15 +2066,13 @@ class NativeLsp(unittest.TestCase):
                 session.result('initialize', {'processId': None, 'rootUri': self.root.as_uri(), 'capabilities': {
                     'textDocument': {'signatureHelp': {'signatureInformation': information}}}})
                 session.send('initialized', {})
-                session.send('textDocument/didOpen', {'textDocument': {
-                    'uri': uri, 'languageId': 'silver', 'version': 1, 'text': text}})
+                session.open(uri, text)
                 for marker, name, expected, active in cases:
                     with self.subTest(call=name, marker=marker):
                         offset = text.index(marker, text.index('i32 main()'))
                         if not expected:
                             offset += len(marker.split('(')[0]) + 1
-                        result = session.result('textDocument/signatureHelp', {
-                            'textDocument': {'uri': uri}, 'position': position(text, offset)})
+                        result = session.query("signatureHelp", uri, position=position(text, offset))
                         signature = result['signatures'][0]
                         label = signature['label']
                         self.assertIn(name + ('<T>' if name == 'choose' else '') + '(', label)
@@ -2176,28 +2127,29 @@ class NativeLsp(unittest.TestCase):
                 "i32 main() {\n Point point;\n let inferred = 4;\n return add(add(1, 2), point.plus(3));\n}\n")
         uri = self.open(text)
         member = text.index("plus(3)")
-        completion = self.session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, member)})
+        completion = self.session.query("completion", uri, position=position(text, member))
         self.assertEqual({item["label"] for item in completion["items"]}, {"x", "plus"})
         outer = text.index("point.plus(3)")
-        signature = self.session.result("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position(text, outer)})
+        signature = self.session.query("signatureHelp", uri, position=position(text, outer))
         self.assertIn("add", signature["signatures"][0]["label"])
         self.assertEqual(signature["activeParameter"], 1)
         method = text.index("3));")
-        signature = self.session.result("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position(text, method)})
+        signature = self.session.query("signatureHelp", uri, position=position(text, method))
         self.assertEqual([item["label"] for item in signature["signatures"][0]["parameters"]], ["i32 amount"])
         self.assertEqual(signature["activeParameter"], 0)
-        tokens = self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["data"]
+        tokens = self.session.query("semanticTokens/full", uri)["data"]
         self.assertEqual(len(tokens) % 5, 0)
         self.assertEqual(tokens[:10], [0, 0, 13, 13, 0, 1, 0, 15, 13, 0])
-        folds = self.session.result("textDocument/foldingRange", {"textDocument": {"uri": uri}})
+        folds = self.session.query("foldingRange", uri)
         self.assertIn({"startLine": 0, "startCharacter": 0, "endLine": 1, "endCharacter": 15, "kind": "comment"}, folds)
-        selected = self.session.result("textDocument/selectionRange", {"textDocument": {"uri": uri}, "positions": [position(text, member)]})
+        selected = self.session.query("selectionRange", uri, positions=[position(text, member)])
         self.assertEqual(selected[0]["range"], location(text, "plus", member))
         self.assertIn("parent", selected[0])
-        hints = self.session.result("textDocument/inlayHint", {"textDocument": {"uri": uri}, "range": {"start": position(text, 0), "end": position(text, len(text))}})
+        hints = self.session.query("inlayHint", uri,
+            range={"start": position(text, 0), "end": position(text, len(text))})
         self.assertTrue(any(item["position"] == location(text, "inferred")["end"] and item["label"].startswith(": i") for item in hints), hints)
         self.assertTrue(any(item["label"] == "amount:" and item["position"] == position(text, method) for item in hints), hints)
-        outline = self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        outline = self.session.query("documentSymbol", uri)
         point = next(item for item in outline if item["name"] == "Point")
         self.assertEqual(point["children"][0]["name"], "x")
         self.assertLess(point["range"]["start"]["character"], point["selectionRange"]["start"]["character"])
@@ -2225,12 +2177,8 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(impl_read[0]["selectionRange"], location(text, "read", text.index("impl Read")))
         self.assertEqual([item["name"] for item in outline], ["Read", "Meter", "Meter.read"])
 
-        flat = Session(self.binary, self.root)
-        self.addCleanup(flat.close)
-        flat.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        flat.send("initialized", {})
-        flat.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        flat = self.start(env=os.environ)
+        flat.open(uri, text)
         flat_symbols = flat.result("textDocument/documentSymbol", document)
         read_symbols = [item for item in flat_symbols if item["name"] == "read"]
         self.assertEqual([(item["containerName"], item["location"]["range"]) for item in read_symbols], [
@@ -2274,8 +2222,7 @@ class NativeLsp(unittest.TestCase):
         end = begin + len('value + 1')
         self.assertEqual(self.session.result("textDocument/inlayHint", {**document, "range": {
             "start": position(text, begin), "end": position(text, end)}}), [hints[0]])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": text.replace('value + 1', 'value')}]})
+        self.session.change(uri, 2, text.replace('value + 1', 'value'))
         updated = text.replace('value + 1', 'value')
         after = self.session.result("textDocument/inlayHint", {**document, "range": {
             "start": position(updated, 0), "end": position(updated, len(updated))}})
@@ -2289,9 +2236,8 @@ class NativeLsp(unittest.TestCase):
             with self.subTest(expression=expression):
                 text = declarations + 'i32 main() { ' + expression + '; return g(3); }\n'
                 uri = self.open(text, f'malformed-call-{index}.ag')
-                hints = self.session.result('textDocument/inlayHint', {
-                    'textDocument': {'uri': uri}, 'range': {
-                        'start': position(text, 0), 'end': position(text, len(text))}})
+                hints = self.session.query("inlayHint", uri, range={
+                    'start': position(text, 0), 'end': position(text, len(text))})
                 self.assertEqual(hints, [{'position': position(text, text.index('3)')),
                                          'kind': 2, 'paddingRight': True, 'label': 'x:'}])
 
@@ -2300,22 +2246,18 @@ class NativeLsp(unittest.TestCase):
                 '/* comment\n body\n */ i32 after() { return 2; }\n'
                 'i32 short_block() {\n return 3; }\n')
         uri = self.open(text)
-        full = self.session.result("textDocument/foldingRange", {"textDocument": {"uri": uri}})
+        full = self.session.query("foldingRange", uri)
         self.assertIn({"startLine": 0, "startCharacter": 11, "endLine": 5, "endCharacter": 1}, full)
         self.assertIn({"startLine": 6, "startCharacter": 0, "endLine": 8, "endCharacter": 3, "kind": "comment"}, full)
         for line_only, limit in ((True, None), (True, 1), (True, 0), (False, 1), (False, -1)):
             with self.subTest(line_only=line_only, limit=limit):
-                session = Session(self.binary, self.root)
-                self.addCleanup(session.close)
                 options = {"lineFoldingOnly": line_only}
                 if limit is not None:
                     options["rangeLimit"] = limit
-                session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-                    "textDocument": {"foldingRange": options}}})
-                session.send("initialized", {})
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-                folds = session.result("textDocument/foldingRange", {"textDocument": {"uri": uri}})
+                session = self.start({
+                    "textDocument": {"foldingRange": options}},env=os.environ)
+                session.open(uri, text)
+                folds = session.query("foldingRange", uri)
                 if limit is not None and limit >= 0:
                     self.assertEqual(len(folds), limit)
                 if line_only and (limit is None or limit > 0):
@@ -2350,20 +2292,12 @@ class NativeLsp(unittest.TestCase):
     def test_import_path_completion_uses_module_paths_and_replaces_the_full_segment(self):
         (self.root / "nested").mkdir()
         (self.root / "nested" / "model.ag").write_text("i32 nested_value() { return 1; }\n")
-        repo = Path(__file__).resolve().parent.parent
-        env = os.environ.copy()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(env=repo_env())
 
         text = "// 😀 header\r\nimport helSuffix;\r\n"
-        uri = (self.root / "paths.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-        items = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("helSuffix") + 3)})["items"]
+        uri = self.uri("paths.ag")
+        session.open(uri, text)
+        items = session.completions(uri, text, text.index("helSuffix") + 3)
         self.assertIn("helper", {item["label"] for item in items}, items)
         helper = next(item for item in items if item["label"] == "helper")
         self.assertEqual(helper["textEdit"], {"range": location(text, "helSuffix"), "newText": "helper"})
@@ -2371,11 +2305,9 @@ class NativeLsp(unittest.TestCase):
         self.assertNotIn("answer", {item["label"] for item in items})
 
         nested = "import nested.mo;\n"
-        nested_uri = (self.root / "nested-path.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": nested_uri, "languageId": "silver", "version": 1, "text": nested}})
-        nested_items = session.result("textDocument/completion", {"textDocument": {"uri": nested_uri},
-            "position": position(nested, len(nested) - 2)})["items"]
+        nested_uri = self.uri("nested-path.ag")
+        session.open(nested_uri, nested)
+        nested_items = session.completions(nested_uri, nested, len(nested) - 2)
         self.assertIn("model", {item["label"] for item in nested_items}, nested_items)
         model = next(item for item in nested_items if item["label"] == "model")
         self.assertEqual(model["textEdit"]["newText"], "model")
@@ -2383,11 +2315,9 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(all(item["kind"] == 9 for item in nested_items))
 
         stdlib = "import std.opt;\n"
-        stdlib_uri = (self.root / "stdlib-path.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": stdlib_uri, "languageId": "silver", "version": 1, "text": stdlib}})
-        std_items = session.result("textDocument/completion", {"textDocument": {"uri": stdlib_uri},
-            "position": position(stdlib, len(stdlib) - 2)})["items"]
+        stdlib_uri = self.uri("stdlib-path.ag")
+        session.open(stdlib_uri, stdlib)
+        std_items = session.completions(stdlib_uri, stdlib, len(stdlib) - 2)
         self.assertIn("optional", {item["label"] for item in std_items}, std_items)
         optional = next(item for item in std_items if item["label"] == "optional")
         self.assertEqual(optional["textEdit"]["newText"], "optional")
@@ -2396,27 +2326,22 @@ class NativeLsp(unittest.TestCase):
 
         for index, fragment in enumerate(("", "std.", "std.str")):
             current = "import " + fragment
-            current_uri = (self.root / f"unfinished-path-{index}.ag").as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": current_uri, "languageId": "silver", "version": 1, "text": current}})
-            choices = session.result("textDocument/completion", {"textDocument": {"uri": current_uri},
-                "position": position(current, len(current))})["items"]
+            current_uri = self.uri(f"unfinished-path-{index}.ag")
+            session.open(current_uri, current)
+            choices = session.completions(current_uri, current, len(current))
             expected = "helper" if index == 0 else "string"
             self.assertIn(expected, {item["label"] for item in choices}, choices)
             self.assertTrue(all(item["kind"] == 9 for item in choices))
 
         overlay_uri = (self.root / "nested" / "only_overlay.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": overlay_uri, "languageId": "silver", "version": 1,
-            "text": "i32 overlay_value() { return 1; }\n"}})
+        session.open(overlay_uri, "i32 overlay_value() { return 1; }\n")
         current = "import nested.only_;"
-        current_uri = (self.root / "overlay-path.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": current_uri, "languageId": "silver", "version": 1, "text": current}})
+        current_uri = self.uri("overlay-path.ag")
+        session.open(current_uri, current)
         params = {"textDocument": {"uri": current_uri}, "position": position(current, current.index(";"))}
         choices = session.result("textDocument/completion", params)["items"]
         self.assertIn("only_overlay", {item["label"] for item in choices})
-        session.send("textDocument/didClose", {"textDocument": {"uri": overlay_uri}})
+        session.close_document(overlay_uri)
         self.assertNotIn("only_overlay", {item["label"] for item in session.result("textDocument/completion", params)["items"]})
 
     def test_import_completion_uses_absolute_compiler_search_roots(self):
@@ -2431,10 +2356,8 @@ class NativeLsp(unittest.TestCase):
             session.send("initialized", {})
             text = "import std.cus;"
             uri = (Path(outside) / "main.ag").as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-            items = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                "position": position(text, text.index(";"))})["items"]
+            session.open(uri, text)
+            items = session.completions(uri, text, text.index(";"))
             item = next(item for item in items if item["label"] == "custom")
             self.assertEqual(apply_edits(text, [item["textEdit"]]), "import std.custom;")
 
@@ -2445,8 +2368,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "exports.ag").write_text(module)
         text = "import exports { answer as calculate, ex };\n"
         uri = self.open(text)
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("ex };") + 2)})["items"]
+        items = self.session.completions(uri, text, text.index("ex };") + 2)
         self.assertIn("extra", {item["label"] for item in items}, items)
         candidate = next(item for item in items if item["label"] == "extra")
         self.assertEqual(candidate["textEdit"], {
@@ -2459,42 +2381,36 @@ class NativeLsp(unittest.TestCase):
 
         later = "import exports { ex, extra as taken };\n"
         later_uri = self.open(later, "later-selection.ag")
-        later_items = self.session.result("textDocument/completion", {"textDocument": {"uri": later_uri},
-            "position": position(later, later.index("ex,") + 2)})["items"]
+        later_items = self.session.completions(later_uri, later, later.index("ex,") + 2)
         self.assertNotIn("extra", {item["label"] for item in later_items})
 
         for index, occupied in enumerate(("answer as extra, ex", "ex, answer as extra")):
             alias_collision = "import exports { " + occupied + " };\n"
             collision_uri = self.open(alias_collision, f"selection-alias-collision-{index}.ag")
             offset = alias_collision.index("ex };") + 2 if index == 0 else alias_collision.index("ex,") + 2
-            collision_items = self.session.result("textDocument/completion", {
-                "textDocument": {"uri": collision_uri}, "position": position(alias_collision, offset)})["items"]
+            collision_items = self.session.completions(collision_uri, alias_collision, offset)
             self.assertNotIn("extra", {item["label"] for item in collision_items})
 
         alias_text = "import exports { answer as cal };\n"
         alias_uri = self.open(alias_text, "alias-import.ag")
-        aliases = self.session.result("textDocument/completion", {"textDocument": {"uri": alias_uri},
-            "position": position(alias_text, len(alias_text) - 3)})["items"]
+        aliases = self.session.completions(alias_uri, alias_text, len(alias_text) - 3)
         self.assertEqual(aliases, [])
 
         incomplete_as = "import exports { answer a };\n"
         incomplete_uri = self.open(incomplete_as, "incomplete-as.ag")
-        as_items = self.session.result("textDocument/completion", {"textDocument": {"uri": incomplete_uri},
-            "position": position(incomplete_as, incomplete_as.index("a };") + 1)})["items"]
+        as_items = self.session.completions(incomplete_uri, incomplete_as, incomplete_as.index("a };") + 1)
         self.assertIn("as", {item["label"] for item in as_items}, as_items)
         as_item = next(item for item in as_items if item["label"] == "as")
         self.assertEqual(as_item["kind"], 14)
         self.assertEqual(as_item["insertTextFormat"], 1)
         no_alias = "import exports { answer as };\n"
         no_alias_uri = self.open(no_alias, "no-alias-completion.ag")
-        aliases = self.session.result("textDocument/completion", {"textDocument": {"uri": no_alias_uri},
-            "position": position(no_alias, no_alias.index("as };") + len("as "))})["items"]
+        aliases = self.session.completions(no_alias_uri, no_alias, no_alias.index("as };") + len("as "))
         self.assertEqual(aliases, [])
 
         selected_text = "import exports { answer };\ni32 main() { return ans; }\n"
         selected_uri = self.open(selected_text, "selected-import.ag")
-        selected = self.session.result("textDocument/completion", {"textDocument": {"uri": selected_uri},
-            "position": position(selected_text, selected_text.index("ans;") + 3)})["items"]
+        selected = self.session.completions(selected_uri, selected_text, selected_text.index("ans;") + 3)
         self.assertIn("answer", {item["label"] for item in selected}, selected)
         answer = next(item for item in selected if item["label"] == "answer")
         self.assertFalse(answer.get("additionalTextEdits"))
@@ -2505,8 +2421,7 @@ class NativeLsp(unittest.TestCase):
         for version in range(1, 33):
             text = f"import repeat_exports {{ first as item_{version}, se }};\n"
             uri = self.open(text, "repeat-import.ag", version=version)
-            items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                "position": position(text, text.index("se };") + 2)})["items"]
+            items = self.session.completions(uri, text, text.index("se };") + 2)
             self.assertEqual([item["label"] for item in items], ["second"])
             self.assertEqual(items[0]["textEdit"]["newText"], "second")
             self.assertEqual(self.session.result("textDocument/definition", self.at(uri, text, "first")),
@@ -2515,16 +2430,14 @@ class NativeLsp(unittest.TestCase):
     def test_keyword_and_type_completions_have_plain_text_kinds_and_respect_context(self):
         text = "i32 main() { return ca; }\n"
         uri = self.open(text)
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("ca;") + 2)})["items"]
+        items = self.session.completions(uri, text, text.index("ca;") + 2)
         self.assertIn("cast", {item["label"] for item in items}, items)
         cast = next(item for item in items if item["label"] == "cast")
         self.assertEqual(cast["kind"], 14)
         self.assertEqual(cast["insertTextFormat"], 1)
         type_text = "i32 main() {  return 0; }\n"
         type_uri = self.open(type_text, "type-keywords.ag")
-        types = self.session.result("textDocument/completion", {"textDocument": {"uri": type_uri},
-            "position": position(type_text, type_text.index("{ ") + 2)})["items"]
+        types = self.session.completions(type_uri, type_text, type_text.index("{ ") + 2)
         by_label = {item["label"]: item for item in types}
         for name in ("c32", "c64", "c80", "Vec", "Optional"):
             self.assertIn(name, by_label)
@@ -2538,27 +2451,19 @@ class NativeLsp(unittest.TestCase):
             with self.subTest(source=source):
                 context_uri = self.open(source, f"keyword-context-{index}.ag")
                 offset = source.index("ca") + (1 if index == 0 else 2)
-                context = self.session.result("textDocument/completion", {"textDocument": {"uri": context_uri},
-                    "position": position(source, offset)})["items"]
+                context = self.session.completions(context_uri, source, offset)
                 self.assertEqual(context, [])
 
-        snippets = Session(self.binary, self.root)
-        self.addCleanup(snippets.close)
-        snippets.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}}})
-        snippets.send("initialized", {})
-        snippet_uri = (self.root / "snippet-keywords.ag").as_uri()
-        snippets.send("textDocument/didOpen", {"textDocument": {
-            "uri": snippet_uri, "languageId": "silver", "version": 1, "text": text}})
-        snippet_items = snippets.result("textDocument/completion", {"textDocument": {"uri": snippet_uri},
-            "position": position(text, text.index("ca;") + 2)})["items"]
+        snippets = self.start({
+            "textDocument": {"completion": {"completionItem": {"snippetSupport": True}}}},env=os.environ)
+        snippet_uri = self.uri("snippet-keywords.ag")
+        snippets.open(snippet_uri, text)
+        snippet_items = snippets.completions(snippet_uri, text, text.index("ca;") + 2)
         self.assertIn("cast", {item["label"] for item in snippet_items}, snippet_items)
         self.assertEqual(next(item for item in snippet_items if item["label"] == "cast")["insertTextFormat"], 1)
-        type_uri = (self.root / "snippet-types.ag").as_uri()
-        snippets.send("textDocument/didOpen", {"textDocument": {
-            "uri": type_uri, "languageId": "silver", "version": 1, "text": type_text}})
-        snippet_types = snippets.result("textDocument/completion", {"textDocument": {"uri": type_uri},
-            "position": position(type_text, type_text.index("{ ") + 2)})["items"]
+        type_uri = self.uri("snippet-types.ag")
+        snippets.open(type_uri, type_text)
+        snippet_types = snippets.completions(type_uri, type_text, type_text.index("{ ") + 2)
         for name in ("c32", "c64", "c80", "Vec", "Optional"):
             self.assertIn(name, {item["label"] for item in snippet_types}, snippet_types)
             self.assertEqual(next(item for item in snippet_types if item["label"] == name)["insertTextFormat"], 1)
@@ -2566,7 +2471,7 @@ class NativeLsp(unittest.TestCase):
     def test_auto_import_completion_applies_primary_and_import_edits_and_resolves(self):
         (self.root / "provider.ag").write_text("i32 answer() { return 42; }\n")
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / "provider.ag").as_uri(), "type": 1}]})
+            {"uri": self.uri("provider.ag"), "type": 1}]})
         variants = [
             ("i32 main() { return ans(); }\n", "\n"),
             ("// header\n\ni32 main() { return ans(); }\n", "\n"),
@@ -2575,8 +2480,7 @@ class NativeLsp(unittest.TestCase):
         for index, (text, newline) in enumerate(variants):
             with self.subTest(index=index):
                 uri = self.open(text, f"auto-import-{index}.ag")
-                items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                    "position": position(text, text.index("ans()") + 3)})["items"]
+                items = self.session.completions(uri, text, text.index("ans()") + 3)
                 self.assertIn("answer", {item["label"] for item in items}, items)
                 answer = next(item for item in items if item["label"] == "answer" and item["data"].get("module") == "provider")
                 self.assertEqual(answer["kind"], 3)
@@ -2585,17 +2489,15 @@ class NativeLsp(unittest.TestCase):
                 updated = apply_edits(text, [answer["textEdit"], *answer["additionalTextEdits"]])
                 self.assertTrue(updated.startswith("import provider;" + newline), updated)
                 self.assertIn("return answer()", updated)
-                self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                    "contentChanges": [{"text": updated}]})
-                self.session.send("textDocument/didClose", {"textDocument": {"uri": uri}})
-                self.session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": 3, "text": updated}})
-                self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+                self.session.change(uri, 2, updated)
+                self.session.close_document(uri)
+                self.session.open(uri, updated, 3)
+                self.session.query("documentSymbol", uri)
                 self.assertEqual(self.session.published(uri, 3)["diagnostics"], [])
                 definition = self.session.result("textDocument/definition", self.at(uri, updated, "answer", updated.index("return")))
-                self.assertEqual(definition["uri"], (self.root / "provider.ag").as_uri())
-                again = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                    "position": position(updated, updated.index("return answer") + len("return answer"))})["items"]
+                self.assertEqual(definition["uri"], self.uri("provider.ag"))
+                again = self.session.completions(uri, updated,
+                    updated.index("return answer") + len("return answer"))
                 selected = next(item for item in again if item["label"] == "answer")
                 self.assertNotIn("additionalTextEdits", selected)
 
@@ -2604,16 +2506,14 @@ class NativeLsp(unittest.TestCase):
         source_uri = self.open(exported, "types.ag")
         text = "Expo item;\n"
         uri = self.open(text)
-        result = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": uri}, "position": position(text, 4)})
+        result = self.session.query("completion", uri, position=position(text, 4))
         item = next(item for item in result["items"] if item["label"] == "ExportedType")
         self.assertFalse(item.get("additionalTextEdits"))
         self.assertEqual(item["textEdit"], {"range": location(text, "Expo"),
                                            "newText": "import types;\nExportedType"})
         updated = apply_edits(text, [item["textEdit"]])
         self.assertEqual(updated, "import types;\nExportedType item;\n")
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
+        self.session.change(uri, 2, updated)
         definition = self.session.result("textDocument/definition", self.at(uri, updated, "ExportedType"))
         self.assertEqual(definition, {"uri": source_uri, "range": location(exported, "ExportedType")})
 
@@ -2621,15 +2521,12 @@ class NativeLsp(unittest.TestCase):
         self.session.result("workspace/symbol", {"query": "answer"})
         text = "i32 main() { return a(1); }\n"
         uri = self.open(text)
-        first = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": uri}, "position": position(text, text.index("a(1)") + 1)})
+        first = self.session.query("completion", uri, position=position(text, text.index("a(1)") + 1))
         self.assertTrue(any(item["label"] == "answer" and item.get("additionalTextEdits")
                             for item in first["items"]))
         updated = text.replace("a(1)", "ans(1)")
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        complete = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("ans(1)") + 3)})
+        self.session.change(uri, 2, updated)
+        complete = self.session.query("completion", uri, position=position(updated, updated.index("ans(1)") + 3))
         self.assertTrue(any(item["label"] == "answer" and item.get("additionalTextEdits")
                             for item in complete["items"]))
 
@@ -2646,10 +2543,9 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual([item["sortText"] for item in result["items"]],
                          sorted(item["sortText"] for item in result["items"]))
         updated = text[:text.rindex("candidate")] + "candidate_179; }\n"
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        narrowed = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(updated, updated.rindex("candidate_179") + len("candidate_179"))})
+        self.session.change(uri, 2, updated)
+        narrowed = self.session.query("completion", uri,
+            position=position(updated, updated.rindex("candidate_179") + len("candidate_179")))
         self.assertFalse(narrowed["isIncomplete"])
         self.assertEqual([item["label"] for item in narrowed["items"]], ["candidate_179"])
 
@@ -2659,15 +2555,11 @@ class NativeLsp(unittest.TestCase):
             for index in range(64):
                 (root / f"provider_{index}.ag").write_text(f"i32 exported_{index}() {{ return {index}; }}\n")
             # Indexing std takes long enough to complete while it runs.
-            env = {**self.clean_env(), "SILVER_SYSROOT": str(Path(__file__).resolve().parent.parent)}
-            session = Session(self.binary, root, env=env)
-            self.addCleanup(session.close)
-            session.result("initialize", {"processId": None, "rootUri": root.as_uri(), "capabilities": {}})
+            env = {**self.clean_env(), "SILVER_SYSROOT": str(REPO)}
+            session = self.start(root=root, env=env)
             text = "i32 main() { ret; }\n"
             uri = (root / "main.ag").as_uri()
-            session.send("initialized", {})
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+            session.open(uri, text)
             params = {"textDocument": {"uri": uri}, "position": position(text, text.index("ret;") + 3)}
             first = session.result("textDocument/completion", params)
             self.assertTrue(first["isIncomplete"])
@@ -2676,11 +2568,9 @@ class NativeLsp(unittest.TestCase):
             self.assertEqual(len(indexed), 64)
             refreshed_text = "i32 main() { return exported_; }\n"
             refreshed_uri = (root / "main.ag").as_uri()
-            session.send("textDocument/didChange", {"textDocument": {"uri": refreshed_uri, "version": 2},
-                              "contentChanges": [{"text": refreshed_text}]})
-            refreshed = session.result("textDocument/completion", {
-                "textDocument": {"uri": refreshed_uri},
-                "position": position(refreshed_text, refreshed_text.index("exported_") + len("exported_"))})
+            session.change(refreshed_uri, 2, refreshed_text)
+            refreshed = session.query("completion", refreshed_uri,
+                position=position(refreshed_text, refreshed_text.index("exported_") + len("exported_")))
             self.assertEqual({item["label"] for item in refreshed["items"]},
                              {f"exported_{index}" for index in range(64)})
 
@@ -2693,26 +2583,22 @@ class NativeLsp(unittest.TestCase):
                 ("import helper { answer as calculate,", ",", None))):
             with self.subTest(text=text):
                 uri = self.open(text, f"import-trigger-{index}.ag")
-                result = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                    "position": position(text, len(text)), "context": {"triggerKind": 2, "triggerCharacter": character}})
+                result = self.session.query("completion", uri, position=position(text, len(text)),
+                    context={"triggerKind": 2, "triggerCharacter": character})
                 if label is not None:
                     self.assertIn(label, {item["label"] for item in result["items"]})
                 self.assertFalse(any(item["label"] == "return" for item in result["items"]))
         for index, text in enumerate(("i32 main() { ", "i32 main() {", "i32 call(i32 value,")):
             character = (" ", "{", ",")[index]
             uri = self.open(text, f"code-trigger-{index}.ag")
-            self.assertEqual(self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-                "position": position(text, len(text)), "context": {"triggerKind": 2, "triggerCharacter": character}})["items"], [])
+            self.assertEqual(self.session.query("completion", uri, position=position(text, len(text)),
+                context={"triggerKind": 2, "triggerCharacter": character})["items"], [])
         text = "import std.string;\n"
         uri = self.open(text, "replace-module-start.ag")
-        env_root = self.stdlib_root or Path(__file__).resolve().parent.parent / "std"
-        session = Session(self.binary, self.root, env=dict(os.environ, SILVER_SYSROOT=str(env_root.parent)))
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
-        session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
-        choices = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("string"))})["items"]
+        env_root = self.stdlib_root or REPO / "std"
+        session = self.start(env=dict(os.environ, SILVER_SYSROOT=str(env_root.parent)))
+        session.open(uri, text)
+        choices = session.completions(uri, text, text.index("string"))
         item = next(item for item in choices if item["label"] == "slice")
         self.assertEqual(item["textEdit"]["range"], location(text, "string"))
         self.assertEqual(apply_edits(text, [item["textEdit"]]), "import std.slice;\n")
@@ -2721,12 +2607,11 @@ class NativeLsp(unittest.TestCase):
         (self.root / "alpha.ag").write_text("i32 answer() { return 1; }\nprivate i32 secret() { return 2; }\n")
         (self.root / "beta.ag").write_text("i32 answer() { return 3; }\ni32 other() { return 4; }\n")
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / name).as_uri(), "type": 1} for name in ("alpha.ag", "beta.ag")]})
+            {"uri": self.uri(name), "type": 1} for name in ("alpha.ag", "beta.ag")]})
         text = ("struct Box { i32 answer; }\n"
                 "i32 main(Box box, i32 local) { return ans + local + box.answer; }\n")
         uri = self.open(text)
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("ans +") + 3)})["items"]
+        items = self.session.completions(uri, text, text.index("ans +") + 3)
         answers = [item for item in items if item["label"] == "answer" and item["data"].get("module") in ("alpha", "beta")]
         self.assertEqual(len(answers), 2)
         details = [item.get("detail") or item.get("labelDetails", {}).get("detail") for item in answers]
@@ -2742,40 +2627,34 @@ class NativeLsp(unittest.TestCase):
         for index, detail in enumerate(details):
             selection_text = "i32 main() { return ans(); }\n"
             selection_uri = self.open(selection_text, f"provider-selection-{index}.ag")
-            choices = self.session.result("textDocument/completion", {"textDocument": {"uri": selection_uri},
-                "position": position(selection_text, selection_text.index("ans()") + 3)})["items"]
+            choices = self.session.completions(selection_uri, selection_text, selection_text.index("ans()") + 3)
             selected = next(item for item in choices if item["label"] == "answer"
                             and (item.get("detail") or item.get("labelDetails", {}).get("detail")) == detail)
             imported_text = apply_edits(selection_text, [selected["textEdit"], *selected["additionalTextEdits"]])
             expected_provider = "alpha" if "alpha" in detail else "beta"
             self.assertIn(f"import {expected_provider};", imported_text)
-            self.session.send("textDocument/didChange", {"textDocument": {"uri": selection_uri, "version": 2},
-                "contentChanges": [{"text": imported_text}]})
-            self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": selection_uri}})
+            self.session.change(selection_uri, 2, imported_text)
+            self.session.query("documentSymbol", selection_uri)
             definition = self.session.result("textDocument/definition", self.at(
                 selection_uri, imported_text, "answer", imported_text.index("return")))
-            self.assertEqual(definition["uri"], (self.root / f"{expected_provider}.ag").as_uri())
+            self.assertEqual(definition["uri"], self.uri(f"{expected_provider}.ag"))
 
-        member = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("box.answer") + len("box."))})["items"]
+        member = self.session.completions(uri, text, text.index("box.answer") + len("box."))
         self.assertEqual({item["label"] for item in member}, {"answer"})
         self.assertFalse(any(item.get("additionalTextEdits") for item in member))
 
         collision_text = "i32 answer() { return 8; }\ni32 main() { return ans; }\n"
         collision_uri = self.open(collision_text, "auto-import-collision.ag")
-        collision = self.session.result("textDocument/completion", {"textDocument": {"uri": collision_uri},
-            "position": position(collision_text, collision_text.index("ans;") + 3)})["items"]
+        collision = self.session.completions(collision_uri, collision_text, collision_text.index("ans;") + 3)
         self.assertFalse(any(item["label"] == "answer" and item.get("additionalTextEdits") for item in collision))
         local_collision = "i32 main() { i32 answer = 0; return ans; }\n"
         local_uri = self.open(local_collision, "auto-import-local-collision.ag")
-        local_items = self.session.result("textDocument/completion", {"textDocument": {"uri": local_uri},
-            "position": position(local_collision, local_collision.index("ans;") + 3)})["items"]
+        local_items = self.session.completions(local_uri, local_collision, local_collision.index("ans;") + 3)
         self.assertFalse(any(item["label"] == "answer" and item.get("additionalTextEdits") for item in local_items))
 
         private_text = "i32 main() { return sec; }\n"
         private_uri = self.open(private_text, "auto-import-private.ag")
-        private = self.session.result("textDocument/completion", {"textDocument": {"uri": private_uri},
-            "position": position(private_text, private_text.index("sec;") + 3)})["items"]
+        private = self.session.completions(private_uri, private_text, private_text.index("sec;") + 3)
         self.assertNotIn("secret", {item["label"] for item in private})
 
     def test_auto_import_completion_preserves_overloads_from_one_provider(self):
@@ -2784,8 +2663,7 @@ class NativeLsp(unittest.TestCase):
             "i32 lookup(str key, bool strict) { return 2; }\n")
         text = "import overloads;\ni32 main() { return loo; }\n"
         uri = self.open(text, "overload-completion.ag")
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("loo;") + 3)})["items"]
+        items = self.session.completions(uri, text, text.index("loo;") + 3)
         lookups = [item for item in items if item["label"] == "lookup"]
         self.assertEqual(len(lookups), 2, items)
         self.assertEqual(len({item["data"].get("symbol") for item in lookups}), 2)
@@ -2795,23 +2673,19 @@ class NativeLsp(unittest.TestCase):
         provider.write_text("i32 disk_only() { return 1; }\n")
         overlay = "i32 overlay_only() { return 2; }\n"
         overlay_uri = provider.as_uri()
-        self.session.send("textDocument/didOpen", {"textDocument": {
-            "uri": overlay_uri, "languageId": "silver", "version": 1, "text": overlay}})
+        self.session.open(overlay_uri, overlay)
         text = "i32 main() { return over; }\n"
         uri = self.open(text)
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("over;") + 4)})["items"]
+        items = self.session.completions(uri, text, text.index("over;") + 4)
         self.assertIn("overlay_only", {item["label"] for item in items}, items)
         candidate = next(item for item in items if item["label"] == "overlay_only")
         updated = apply_edits(text, [candidate["textEdit"], *candidate["additionalTextEdits"]])
         self.assertIn("import overlay;", updated)
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": overlay_uri}})
+        self.session.close_document(overlay_uri)
         closed_text = text.replace("over;", "disk;")
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": closed_text}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
-        restored = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(closed_text, closed_text.index("disk;") + 4)})["items"]
+        self.session.change(uri, 2, closed_text)
+        self.session.query("documentSymbol", uri)
+        restored = self.session.completions(uri, closed_text, closed_text.index("disk;") + 4)
         self.assertIn("disk_only", {item["label"] for item in restored})
         self.assertNotIn("overlay_only", {item["label"] for item in restored})
 
@@ -2848,17 +2722,15 @@ class NativeLsp(unittest.TestCase):
         # A query of the graph drains startup preloading before the backing files disappear.
         for source, name in ((leaf, "leaf_value"), (standard, "warm_std_value")):
             source.unlink()
-            cached = session.result("textDocument/documentSymbol", {"textDocument": {"uri": source.as_uri()}})
+            cached = session.query("documentSymbol", source.as_uri())
             self.assertEqual([item["name"] for item in cached], [name])
         text = 'import dep_api;\ni32 main() { return dep_value(); }\n'
         uri = (app / "src/main.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-        target = session.result("textDocument/definition", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("dep_value"))})
+        session.open(uri, text)
+        target = session.query("definition", uri, position=position(text, text.index("dep_value")))
         self.assertEqual(target, {"uri": dep.as_uri(), "range": location(dep.read_text(), "dep_value")})
         session.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": standard.as_uri(), "type": 3}]})
-        self.assertEqual(session.result("textDocument/documentSymbol", {"textDocument": {"uri": standard.as_uri()}}), [])
+        self.assertEqual(session.query("documentSymbol", standard.as_uri()), [])
         self.assertFalse(any(message.get("method") == "window/logMessage" for message in session.notifications))
 
     def test_manifest_changes_rebuild_package_scope_and_recover_from_invalid_input(self):
@@ -2891,9 +2763,7 @@ class NativeLsp(unittest.TestCase):
         session.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": manifest.as_uri(), "type": 2}]})
         self.assertEqual(len(session.result("workspace/symbol", {"query": "old_package_value"})), 1)
         uri = (packages / "loose.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1,
-            "text": "i32 remain_open() { return 0; }\n"}})
+        session.open(uri, "i32 remain_open() { return 0; }\n")
         session.send("workspace/didChangeWorkspaceFolders", {"event": {
             "added": [], "removed": [{"uri": self.root.as_uri(), "name": self.root.name}]}})
         self.assertEqual(session.result("workspace/symbol", {"query": "old_package_value"}), [])
@@ -2931,23 +2801,18 @@ class NativeLsp(unittest.TestCase):
         api = source / "api.ag"
         api_text = 'i32 boot_value() { return 9; }\n'
         api.write_text(api_text)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": None, "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(rootUri=None)
         text = 'i32 main() { return boot_v(); }\n'
         uri = (source / "main.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         session.result("workspace/symbol", {"query": "boot_value"})
-        result = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("boot_v") + 6)})
+        result = session.query("completion", uri, position=position(text, text.index("boot_v") + 6))
         selected = next(item for item in result["items"] if item["label"] == "boot_value")
         updated = apply_edits(text, [selected["textEdit"], *selected["additionalTextEdits"]])
         self.assertTrue(updated.startswith('import api;\n'))
         symbols = session.result("workspace/symbol", {"query": "boot_value"})
         self.assertEqual([item["location"]["uri"] for item in symbols], [api.as_uri()])
-        session.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+        session.close_document(uri)
         self.assertEqual(session.result("workspace/symbol", {"query": "boot_value"}), [])
 
     def test_auto_import_discovers_source_sysroot_std_modules_outside_the_workspace(self):
@@ -2960,48 +2825,36 @@ class NativeLsp(unittest.TestCase):
         provider.write_text("i32 unique_std_value() { return 9; }\n")
         env = os.environ.copy()
         env["SILVER_SYSROOT"] = str(sysroot)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "capabilities": {"textDocument": {"publishDiagnostics": {"versionSupport": True}}}})
-        session.send("initialized", {})
+        session = self.start({"textDocument": {"publishDiagnostics": {"versionSupport": True}}}, env=env)
 
         text = "i32 main() { return uniq(); }\n"
-        uri = (self.root / "sysroot-import.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        uri = self.uri("sysroot-import.ag")
+        session.open(uri, text)
         session.result("workspace/symbol", {"query": "unique_std_value"})
-        items = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("uniq()") + 4)})["items"]
+        items = session.completions(uri, text, text.index("uniq()") + 4)
         self.assertIn("unique_std_value", {item["label"] for item in items}, items)
         answer = next(item for item in items if item["label"] == "unique_std_value")
         self.assertEqual(answer["kind"], 3)
         self.assertEqual(answer["textEdit"]["range"], location(text, "uniq"))
         updated = apply_edits(text, [answer["textEdit"], *answer["additionalTextEdits"]])
         self.assertTrue(updated.startswith("import std.custom;\n"), updated)
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.change(uri, 2, updated)
+        session.query("documentSymbol", uri)
         self.assertEqual(session.published(uri, 2)["diagnostics"], [])
-        definition = session.result("textDocument/definition", {
-            "textDocument": {"uri": uri},
-            "position": position(updated, updated.index("unique_std_value", updated.index("return")))})
+        definition = session.query("definition", uri,
+            position=position(updated, updated.index("unique_std_value", updated.index("return"))))
         self.assertEqual(definition, {"uri": provider.as_uri(), "range": location(provider.read_text(), "unique_std_value")})
 
     def test_auto_import_resolve_preserves_source_edits_and_rejects_stale_revisions(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"completion": {"completionItem": {"resolveSupport": {
-                "properties": ["detail", "documentation"]}}}}}})
-        session.send("initialized", {})
+            "properties": ["detail", "documentation"]}}}}})
         (self.root / "deferred_provider.ag").write_text("/// Deferred answer.\ni32 answer() { return 42; }\n")
         session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / "deferred_provider.ag").as_uri(), "type": 1}]})
+            {"uri": self.uri("deferred_provider.ag"), "type": 1}]})
         text = "i32 main() { return ans(); }\n"
-        uri = (self.root / "deferred.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        uri = self.uri("deferred.ag")
+        session.open(uri, text)
         params = {"textDocument": {"uri": uri}, "position": position(text, text.index("ans()") + 3)}
         items = session.result("textDocument/completion", params)["items"]
         self.assertIn("answer", {item["label"] for item in items}, items)
@@ -3012,52 +2865,39 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("Deferred answer.", resolved["documentation"]["value"])
         stale_source = dict(answer)
         changed = text.replace("ans", "answer")
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": changed}]})
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.change(uri, 2, changed)
+        session.query("documentSymbol", uri)
         self.assertEqual(session.request("completionItem/resolve", stale_source)["error"]["code"], -32801)
 
-        current = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(changed, changed.index("answer()") + len("answer"))})["items"]
+        current = session.completions(uri, changed, changed.index("answer()") + len("answer"))
         self.assertIn("answer", {item["label"] for item in current}, current)
         source_stale = next(item for item in current if item["label"] == "answer" and item["data"].get("module") == "deferred_provider")
 
-        provider_uri = (self.root / "deferred_provider.ag").as_uri()
+        provider_uri = self.uri("deferred_provider.ag")
         provider = "/// Deferred answer.\ni32 answer() { return 42; }\n"
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": provider_uri, "languageId": "silver", "version": 1, "text": provider}})
-        session.send("textDocument/didChange", {"textDocument": {"uri": provider_uri, "version": 2},
-            "contentChanges": [{"text": provider.replace("42", "43")}]})
+        session.open(provider_uri, provider)
+        session.change(provider_uri, 2, provider.replace("42", "43"))
         self.assertEqual(session.request("completionItem/resolve", source_stale)["error"]["code"], -32801)
 
     def test_auto_import_real_stdlib_string_allows_member_overloads(self):
-        repo = Path(__file__).resolve().parent.parent
-        stdlib = self.stdlib_root or repo / "std"
+        stdlib = self.stdlib_root or REPO / "std"
         env = dict(os.environ, SILVER_SYSROOT=str(stdlib.parent))
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "capabilities": {"textDocument": {"publishDiagnostics": {"versionSupport": True}}}})
-        session.send("initialized", {})
+        session = self.start({"textDocument": {"publishDiagnostics": {"versionSupport": True}}}, env=env)
         session.result("workspace/symbol", {"query": "String"})
         for index, header in enumerate(("", "import std.mem.vec;\n")):
             text = header + 'i32 main() { Str value = String.from_str("silver"); return 0; }\n'
-            uri = (self.root / f"real-string-{index}.ag").as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-            result = session.result("textDocument/completion", {
-                "textDocument": {"uri": uri}, "position": position(text, text.index("Str value") + 3)})
+            uri = self.uri(f"real-string-{index}.ag")
+            session.open(uri, text)
+            result = session.query("completion", uri, position=position(text, text.index("Str value") + 3))
             strings = [item for item in result["items"] if item["label"] == "String"
                        and item.get("data", {}).get("module") == "std.string"]
             self.assertEqual(len(strings), 1, "std.string.String must remain importable alongside Slice overloads")
             item = strings[0]
             updated = apply_edits(text, [item["textEdit"], *item.get("additionalTextEdits", [])])
-            session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                "contentChanges": [{"text": updated}]})
-            session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+            session.change(uri, 2, updated)
+            session.query("documentSymbol", uri)
             self.assertFalse(any(d.get("severity") == 1 for d in session.published(uri, 2)["diagnostics"]))
-            definition = session.result("textDocument/definition", {
-                "textDocument": {"uri": uri}, "position": position(updated, updated.index("String value"))})
+            definition = session.query("definition", uri, position=position(updated, updated.index("String value")))
             self.assertEqual(definition["uri"], (stdlib / "string.ag").as_uri())
 
     def test_symlinked_source_modules_complete_paths_and_auto_imports(self):
@@ -3068,31 +2908,22 @@ class NativeLsp(unittest.TestCase):
         target.write_text(source)
         link = self.root / "provider_link.ag"
         link.symlink_to(target)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start()
         path_text = "import provider_l;"
         session.result("workspace/symbol", {"query": "linked_answer"})
-        path_uri = (self.root / "linked-path.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": path_uri, "languageId": "silver", "version": 1, "text": path_text}})
-        modules = session.result("textDocument/completion", {"textDocument": {"uri": path_uri},
-            "position": position(path_text, path_text.index(";"))})["items"]
+        path_uri = self.uri("linked-path.ag")
+        session.open(path_uri, path_text)
+        modules = session.completions(path_uri, path_text, path_text.index(";"))
         self.assertIn("provider_link", {item["label"] for item in modules})
         text = "i32 main() { return linked_a(); }\n"
-        uri = (self.root / "linked-use.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-        items = session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("linked_a()") + len("linked_a"))})["items"]
+        uri = self.uri("linked-use.ag")
+        session.open(uri, text)
+        items = session.completions(uri, text, text.index("linked_a()") + len("linked_a"))
         item = next(item for item in items if item["label"] == "linked_answer")
         updated = apply_edits(text, [item["textEdit"], *item["additionalTextEdits"]])
         self.assertTrue(updated.startswith("import provider_link;\n"))
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        definition = session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("linked_answer"))})
+        session.change(uri, 2, updated)
+        definition = session.query("definition", uri, position=position(updated, updated.index("linked_answer")))
         self.assertEqual(definition, {"uri": link.as_uri(), "range": location(source, "linked_answer")})
 
     def test_fuzzy_completion_ranking_replaces_the_whole_identifier_and_honors_scope(self):
@@ -3100,7 +2931,7 @@ class NativeLsp(unittest.TestCase):
                 'i32 unrelated() { return 3; }\ni32 main() {\n i32 get_data = 4;\n { i32 gone_data = 1; }\n return gdSuffix;\n}\n')
         uri = self.open(text)
         cursor = text.index("gdSuffix") + 2
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, cursor)})["items"]
+        items = self.session.completions(uri, text, cursor)
         candidates = {item["label"]: item for item in items}
         self.assertIn("get_data", candidates)
         self.assertIn("GatherDetails", candidates)
@@ -3113,8 +2944,8 @@ class NativeLsp(unittest.TestCase):
         self.assertLess(candidates["gd"]["sortText"], local["sortText"])
         self.assertEqual(sum(item["label"] == "get_data" for item in items), 1)
         updated = apply_edits(text, [local["textEdit"]])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        self.session.change(uri, 2, updated)
+        self.session.query("documentSymbol", uri)
         errors = [item for item in self.session.published(uri, 2)["diagnostics"] if item["severity"] == 1]
         self.assertEqual(errors, [])
         workspace = self.session.result("workspace/symbol", {"query": "gd"})
@@ -3124,19 +2955,17 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(exact[0]["name"], "get_data")
 
     def test_completion_snippets_and_deferred_details_preserve_edits_and_reject_stale_items(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {"textDocument": {
+        session = self.start({"textDocument": {
             "completion": {"completionItem": {"snippetSupport": True, "documentationFormat": ["markdown"],
-                "resolveSupport": {"properties": ["detail", "documentation"]}}}}}})["capabilities"]
+            "resolveSupport": {"properties": ["detail", "documentation"]}}}}})
+        capabilities = session.capabilities
         self.assertTrue(capabilities["completionProvider"]["resolveProvider"])
-        session.send("initialized", {})
         text = ('/// Add two values.\ni32 add_values(i32 left, i32 right) { return left + right; }\n'
                 'struct Point {}\nimpl Point { i32 plus(&self, i32 amount) { return amount; } }\n'
                 'i32 main() { Point p; p.pl; return av; }\n')
-        uri = (self.root / "snippet.ag").as_uri()
+        uri = self.uri("snippet.ag")
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": text}})
-        items = session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, text.index("return av") + len("return av"))})["items"]
+        items = session.completions(uri, text, text.index("return av") + len("return av"))
         item = next(item for item in items if item["label"] == "add_values")
         self.assertNotIn("detail", item)
         self.assertNotIn("documentation", item)
@@ -3146,20 +2975,20 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("i32 left", resolved["detail"])
         self.assertEqual(resolved["documentation"], {"kind": "markdown", "value": "Add two values."})
         self.assertEqual({key: value for key, value in resolved.items() if key not in ("detail", "documentation")}, item)
-        method = session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(text, text.index("p.pl") + 4)})["items"]
+        method = session.completions(uri, text, text.index("p.pl") + 4)
         self.assertEqual(next(item for item in method if item["label"] == "plus")["textEdit"]["newText"], "plus(${1:amount})$0")
         called = text.replace("return av;", "return av(1, 2);")
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": called}]})
+        session.change(uri, 2, called)
         reply = session.request("completionItem/resolve", item)
         self.assertEqual(reply["error"]["code"], -32801)
-        items = session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(called, called.index("av(1") + 2)})["items"]
+        items = session.completions(uri, called, called.index("av(1") + 2)
         existing = next(item for item in items if item["label"] == "add_values")
         self.assertEqual(existing["textEdit"]["newText"], "add_values")
         self.assertEqual(existing["insertTextFormat"], 1)
         for version, call in enumerate(("av /* preserve comment */\n(1, 2)", "av<i32>(1, 2)"), start=3):
             continued = text.replace("return av;", f"return {call};")
-            session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": continued}]})
-            items = session.result("textDocument/completion", {"textDocument": {"uri": uri}, "position": position(continued, continued.index("return av") + len("return av"))})["items"]
+            session.change(uri, version, continued)
+            items = session.completions(uri, continued, continued.index("return av") + len("return av"))
             self.assertEqual(next(item for item in items if item["label"] == "add_values")["textEdit"]["newText"], "add_values")
         self.assertEqual(session.request("completionItem/resolve", {"label": "bad", "data": {}})["error"]["code"], -32602)
 
@@ -3175,11 +3004,11 @@ class NativeLsp(unittest.TestCase):
         edits = actions[0]["edit"]["changes"][uri]
         updated = apply_edits(text, edits)
         self.assertEqual(updated, 'import helper;\r\n' + text)
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        self.session.change(uri, 2, updated)
+        self.session.query("documentSymbol", uri)
         self.assertEqual(self.session.published(uri, 2)["diagnostics"], [])
         self.assertEqual(self.session.result("textDocument/definition", self.at(uri, updated, "answer")),
-                         {"uri": (self.root / "helper.ag").as_uri(), "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 10}}})
+                         {"uri": self.uri("helper.ag"), "range": {"start": {"line": 1, "character": 4}, "end": {"line": 1, "character": 10}}})
         params["range"] = location(updated, "answer")
         self.assertEqual(self.session.result("textDocument/codeAction", params), [])
 
@@ -3187,7 +3016,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "hidden.ag").write_text('private i32 secret() { return 1; }')
         (self.root / "clash.ag").write_text('i32 wanted() { return 1; }\ni32 existing() { return 0; }')
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / name).as_uri(), "type": 1} for name in ("hidden.ag", "clash.ag")]})
+            {"uri": self.uri(name), "type": 1} for name in ("hidden.ag", "clash.ag")]})
         text = 'i32 existing() { return 1; }\ni32 main() { return wanted() + secret(); }'
         uri = self.open(text)
         params = {"textDocument": {"uri": uri}, "range": {"start": position(text, 0), "end": position(text, len(text))}, "context": {"diagnostics": []}}
@@ -3200,8 +3029,8 @@ class NativeLsp(unittest.TestCase):
         (self.root / "sub").mkdir()
         (self.root / "sub" / "helper.ag").write_text('i32 local_only() { return 0; }')
         uri = self.open('i32 main() { return answer(1); }', "sub/main.ag")
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": location('i32 main() { return answer(1); }', "answer"), "context": {"diagnostics": []}})
+        actions = self.session.query("codeAction", uri,
+            range=location('i32 main() { return answer(1); }', "answer"), context={"diagnostics": []})
         self.assertEqual(actions, [])
 
     def test_import_suggestions_reject_conflicting_types_in_new_dependencies(self):
@@ -3211,14 +3040,12 @@ class NativeLsp(unittest.TestCase):
         for name, source in sources.items():
             (self.root / name).write_text(source)
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / name).as_uri(), "type": 1} for name in sources]})
+            {"uri": self.uri(name), "type": 1} for name in sources]})
         text = "i32 main() { return wanted(); }\n"
         uri = self.open(text, "dependency-collision.ag")
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("wanted") + len("wanted"))})["items"]
+        items = self.session.completions(uri, text, text.index("wanted") + len("wanted"))
         self.assertFalse(any(item["label"] == "wanted" for item in items))
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": location(text, "wanted"), "context": {"diagnostics": []}})
+        actions = self.session.query("codeAction", uri, range=location(text, "wanted"), context={"diagnostics": []})
         self.assertEqual(actions, [])
 
         callables = self.root / "callables"
@@ -3234,48 +3061,41 @@ class NativeLsp(unittest.TestCase):
 
         text = "import callables.raw;\ni64 existing() { return sys_openat(1); }\ni32 main() { return wanted(); }\n"
         uri = self.open(text, "callable-overlap.ag")
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("wanted") + len("wanted"))})["items"]
+        items = self.session.completions(uri, text, text.index("wanted") + len("wanted"))
         wanted = next(item for item in items if item["label"] == "wanted"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [wanted["textEdit"], *wanted.get("additionalTextEdits", [])])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("wanted()"))})["uri"],
+        self.session.change(uri, 2, updated)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("wanted()")))["uri"],
             provider.as_uri())
         self.assertFalse(any(d.get("severity") == 1 for d in self.session.published(uri, 2)["diagnostics"]))
 
         text = "import callables.raw;\ni64 existing() { return sys_openat(1); }\ni32 main() { return wanted(); }\n"
         uri = self.open(text, "callable-overlap-quickfix.ag")
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": location(text, "wanted"), "context": {"diagnostics": []}})
+        actions = self.session.query("codeAction", uri, range=location(text, "wanted"), context={"diagnostics": []})
         action = next(action for action in actions if action["title"] == "Import wanted from callables.provider")
         updated = apply_edits(text, action["edit"]["changes"][uri])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("wanted()"))})["uri"],
+        self.session.change(uri, 2, updated)
+        self.session.query("documentSymbol", uri)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("wanted()")))["uri"],
             provider.as_uri())
         self.assertFalse(any(d.get("severity") == 1 for d in self.session.published(uri, 2)["diagnostics"]))
 
         text = ("import callables.raw;\n"
                 "i32 main() { sys_openat(1); return want() + missing(); }\n")
         uri = self.open(text, "callable-overlap-unresolved-positive.ag")
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri},
-            "position": position(text, text.index("sys_openat(1)") + len("sys_openat"))})["uri"],
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(text, text.index("sys_openat(1)") + len("sys_openat")))["uri"],
             raw.as_uri())
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("want()") + len("want"))})["items"]
+        items = self.session.completions(uri, text, text.index("want()") + len("want"))
         wanted = next(item for item in items if item["label"] == "wanted"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [wanted["textEdit"], *wanted.get("additionalTextEdits", [])])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("wanted()"))})["uri"],
+        self.session.change(uri, 2, updated)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("wanted()")))["uri"],
             provider.as_uri())
         self.assertTrue(any("missing" in d.get("message", "")
                             for d in self.session.published(uri, 2)["diagnostics"]))
@@ -3283,29 +3103,26 @@ class NativeLsp(unittest.TestCase):
         quickfix_text = ("import callables.raw;\n"
                          "i32 main() { sys_openat(1); return wanted() + missing(); }\n")
         uri = self.open(quickfix_text, "callable-overlap-unresolved-positive-quickfix.ag")
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": location(quickfix_text, "wanted"), "context": {"diagnostics": []}})
+        actions = self.session.query("codeAction", uri, range=location(quickfix_text, "wanted"),
+            context={"diagnostics": []})
         action = next(action for action in actions
                       if action["title"] == "Import wanted from callables.provider")
         updated = apply_edits(quickfix_text, action["edit"]["changes"][uri])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("wanted()"))})["uri"],
+        self.session.change(uri, 2, updated)
+        self.session.query("documentSymbol", uri)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("wanted()")))["uri"],
             provider.as_uri())
 
         text = "i32 main() { String value; return 0; }\n"
         uri = self.open(text, "callable-overlap-string.ag")
-        items = self.session.result("textDocument/completion", {"textDocument": {"uri": uri},
-            "position": position(text, text.index("String") + len("String"))})["items"]
+        items = self.session.completions(uri, text, text.index("String") + len("String"))
         string = next(item for item in items if item["label"] == "String"
                       and item.get("data", {}).get("module") == "callables.provider")
         updated = apply_edits(text, [string["textEdit"], *string.get("additionalTextEdits", [])])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": updated}]})
-        self.assertEqual(self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri}, "position": position(updated, updated.index("String value"))})["uri"],
+        self.session.change(uri, 2, updated)
+        self.assertEqual(self.session.query("definition", uri,
+            position=position(updated, updated.index("String value")))["uri"],
             provider.as_uri())
         self.assertFalse(any(d.get("severity") == 1 for d in self.session.published(uri, 2)["diagnostics"]))
 
@@ -3322,16 +3139,14 @@ class NativeLsp(unittest.TestCase):
         text = ("import integer_overloads.raw;\n"
                 "u32 main() { open_at(1); return want() + missing(); }\n")
         uri = self.open(text, "unsafe-callable-overlap.ag")
-        resolved = self.session.result("textDocument/definition", {
-            "textDocument": {"uri": uri},
-            "position": position(text, text.index("open_at(1)") + len("open_at"))})
+        resolved = self.session.query("definition", uri,
+            position=position(text, text.index("open_at(1)") + len("open_at")))
         self.assertEqual(resolved["uri"], raw.as_uri())
         params = {"textDocument": {"uri": uri},
                   "position": position(text, text.index("want()") + len("want"))}
         items = self.session.result("textDocument/completion", params)["items"]
         self.assertFalse(any(item["label"] == "wanted" for item in items), items)
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": location(text, "want"), "context": {"diagnostics": []}})
+        actions = self.session.query("codeAction", uri, range=location(text, "want"), context={"diagnostics": []})
         self.assertFalse(any(action["title"] == "Import wanted from integer_overloads.provider"
                              for action in actions), actions)
 
@@ -3367,27 +3182,23 @@ class NativeLsp(unittest.TestCase):
         actions = self.session.result("textDocument/codeAction", params)
         self.assertEqual([action["title"] for action in actions], ["Import Point from point"])
         updated = apply_edits(text, actions[0]["edit"]["changes"][uri])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        self.session.change(uri, 3, updated)
+        self.session.query("documentSymbol", uri)
         self.assertEqual(self.session.published(uri, 3)["diagnostics"], [])
 
     def test_import_quickfix_uses_versions_and_excludes_legacy_clients(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        caps = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {"workspace": {"workspaceEdit": {"documentChanges": True}},
-            "textDocument": {"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}}}}})["capabilities"]
+        session = self.start({"workspace": {"workspaceEdit": {"documentChanges": True}},
+            "textDocument": {"codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}}}})
+        caps = session.capabilities
         self.assertIn("codeActionProvider", caps)
-        session.send("initialized", {})
         text = 'i32 main() { return answer(1); }'
-        uri = (self.root / "versioned-action.ag").as_uri()
+        uri = self.uri("versioned-action.ag")
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 7, "text": text}})
         params = {"textDocument": {"uri": uri}, "range": location(text, "answer"), "context": {"diagnostics": [], "only": ["quickfix"]}}
         action = session.result("textDocument/codeAction", params)[0]
         self.assertEqual(action["edit"]["documentChanges"][0]["textDocument"], {"uri": uri, "version": 7})
-        legacy = Session(self.binary, self.root)
-        self.addCleanup(legacy.close)
-        self.assertNotIn("codeActionProvider", legacy.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})["capabilities"])
-        legacy.send("initialized", {})
+        legacy = self.start(env=os.environ)
+        self.assertNotIn("codeActionProvider", legacy.capabilities)
         self.assertEqual(legacy.request("textDocument/codeAction", params)["error"]["code"], -32601)
 
     def test_document_links_follow_active_imports_unsaved_modules_and_disk_precedence(self):
@@ -3398,20 +3209,18 @@ class NativeLsp(unittest.TestCase):
         text = ('// 😀 module links\r\nimport helper { answer as read };\r\nimport fresh;\r\n'
                 '#[cfg(windows)] import missing_windows;\r\nimport missing;\r\ni32 main() { return read(1); }\r\n')
         uri = self.open(text, "sub/main.ag")
-        links = self.session.result("textDocument/documentLink", {"textDocument": {"uri": uri}})
+        links = self.session.query("documentLink", uri)
         self.assertEqual(links, [{"range": location(text, "helper"), "target": local.as_uri(), "tooltip": "Open module helper"},
-                                 {"range": location(text, "fresh"), "target": (self.root / "fresh.ag").as_uri(), "tooltip": "Open module fresh"}])
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": (self.root / "fresh.ag").as_uri()}})
-        links = self.session.result("textDocument/documentLink", {"textDocument": {"uri": uri}})
+                                 {"range": location(text, "fresh"), "target": self.uri("fresh.ag"), "tooltip": "Open module fresh"}])
+        self.session.close_document(self.uri("fresh.ag"))
+        links = self.session.query("documentLink", uri)
         self.assertEqual(len(links), 1)
         self.assertEqual(links[0]["target"], local.as_uri())
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        caps = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})["capabilities"]
+        session = self.start()
+        caps = session.capabilities
         self.assertFalse(caps["documentLinkProvider"]["resolveProvider"])
-        session.send("initialized", {})
         session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "version": 1, "text": text}})
-        links = session.result("textDocument/documentLink", {"textDocument": {"uri": uri}})
+        links = session.query("documentLink", uri)
         self.assertEqual(links, [{"range": location(text, "helper"), "target": local.as_uri()}])
 
     def test_diagnostics_stay_owned_by_document_and_close_clears(self):
@@ -3421,8 +3230,8 @@ class NativeLsp(unittest.TestCase):
         second = self.open("i32 second() { return 0; }", "second.ag")
         self.session.published(second, 1)
         self.assertEqual(self.session.diagnostics[first]["diagnostics"], diagnostics)
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": first}})
-        self.assertEqual(self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": first}}), [])
+        self.session.close_document(first)
+        self.assertEqual(self.session.query("documentSymbol", first), [])
         self.assertEqual(self.session.diagnostics[first]["diagnostics"], [])
 
     def test_incomplete_code_keeps_local_completion_and_signature_help(self):
@@ -3436,13 +3245,15 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(self.session.result("textDocument/definition", self.at(uri, text, "local", text.index("return add")))["range"], location(text, "local"))
 
     def test_superseded_completions_are_abandoned(self):
-        text = "i32 helper(i32 v) { return v; }\n\ni32 main() { helper(1); }\n"
+        # Many functions in scope keep a completion busy far longer than reading the next request.
+        text = self.heavy_text(None) + "i32 helper(i32 v) { return v; }\n\ni32 main() { helper(1); }\n"
         uri = self.open(text)
         position = location(text, "helper", text.index("helper(1)"))["start"]
         params = {"textDocument": {"uri": uri}, "position": position}
         # Pipeline several keystroke-rate requests; only the newest may be answered.
-        for request_id in range(500, 505):
-            self.session.send("textDocument/completion", params, request_id=request_id)
+        # One write, so the server reads them back to back.
+        self.session.send_batch([{"id": request_id, "method": "textDocument/completion", "params": params}
+                                 for request_id in range(500, 505)])
         responses = [self.session.wait_response(request_id, "completion")
                      for request_id in range(500, 505)]
         answered = [response for response in responses if "result" in response]
@@ -3470,9 +3281,8 @@ class NativeLsp(unittest.TestCase):
                          ["quickfix", "refactor.extract", "refactor.rewrite"])
         start = text.index("add(1, 2)")
         selection = {"start": position(text, start), "end": position(text, start + len("add(1, 2)"))}
-        actions = self.session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri}, "range": selection,
-            "context": {"diagnostics": [], "only": ["refactor.extract"]}})
+        actions = self.session.query("codeAction", uri, range=selection,
+            context={"diagnostics": [], "only": ["refactor.extract"]})
         self.assertEqual([action["kind"] for action in actions], ["refactor.extract"])
         self.assertEqual(actions[0]["title"], "Extract to variable")
         updated = apply_edits(text, actions[0]["edit"]["changes"][uri])
@@ -3484,17 +3294,16 @@ class NativeLsp(unittest.TestCase):
         text = "i32 main() {\n    i32 total = 1 + 2;\n    return total;\n}\n"
         uri = self.open(text)
         start = text.index("1 + 2")
-        actions = self.session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": {"start": position(text, start), "end": position(text, start + 5)},
-            "context": {"diagnostics": [], "only": ["quickfix"]}})
+        actions = self.session.query("codeAction", uri,
+            range={"start": position(text, start), "end": position(text, start + 5)},
+            context={"diagnostics": [], "only": ["quickfix"]})
         self.assertEqual([action for action in actions if action["kind"].startswith("refactor")], [])
 
     def test_code_lens_reports_reference_counts(self):
         text = "i32 helper(i32 v) { return v; }\n\ni32 main() { return helper(1) + helper(2); }\n"
         uri = self.open(text)
         self.assertEqual(self.capabilities["codeLensProvider"], {"resolveProvider": True})
-        lenses = self.session.result("textDocument/codeLens", {"textDocument": {"uri": uri}})
+        lenses = self.session.query("codeLens", uri)
         self.assertEqual([lens["range"] for lens in lenses],
                          [location(text, "helper"), location(text, "main")])
         titles = [self.session.result("codeLens/resolve", lens)["command"]["title"] for lens in lenses]
@@ -3509,19 +3318,15 @@ class NativeLsp(unittest.TestCase):
     def test_code_lens_resolve_rejects_stale_revision(self):
         text = "i32 helper() { return 1; }\n"
         uri = self.open(text)
-        lens = self.session.result("textDocument/codeLens", {"textDocument": {"uri": uri}})[0]
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": "i32 extra() { return 2; }\n" + text}]})
+        lens = self.session.query("codeLens", uri)[0]
+        self.session.change(uri, 2, "i32 extra() { return 2; }\n" + text)
         self.assertIsNone(self.session.result("codeLens/resolve", lens))
 
     def file_operation_session(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(),
-            "workspaceFolders": [{"uri": self.root.as_uri(), "name": self.root.name}],
-            "capabilities": {"workspace": {"fileOperations": {"willRename": True},
-                                           "workspaceEdit": {"documentChanges": True}}}})["capabilities"]
-        session.send("initialized", {})
+        session = self.start({"workspace": {"fileOperations": {"willRename": True},
+            "workspaceEdit": {"documentChanges": True}}},
+            workspaceFolders=[{"uri": self.root.as_uri(), "name": self.root.name}])
+        capabilities = session.capabilities
         return session, capabilities
 
     def test_file_rename_rewrites_imports(self):
@@ -3537,11 +3342,11 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(capabilities["workspace"]["fileOperations"]["willRename"]["filters"][1],
                          {"scheme": "file", "pattern": {"glob": "**", "matches": "folder"}})
         edit = session.result("workspace/willRenameFiles", {"files": [
-            {"oldUri": (self.root / "renamed_source.ag").as_uri(),
-             "newUri": (self.root / "renamed_target.ag").as_uri()}]})
+            {"oldUri": self.uri("renamed_source.ag"),
+             "newUri": self.uri("renamed_target.ag")}]})
         changes = {change["textDocument"]["uri"]: change["edits"] for change in edit["documentChanges"]}
         for name, text in (("plain.ag", plain), ("selected.ag", selected), ("aliased.ag", aliased)):
-            uri = (self.root / name).as_uri()
+            uri = self.uri(name)
             self.assertEqual(changes[uri], [{"range": location(text, "renamed_source"), "newText": "renamed_target"}])
             self.assertEqual(apply_edits(text, changes[uri]), text.replace("renamed_source", "renamed_target"))
 
@@ -3552,9 +3357,9 @@ class NativeLsp(unittest.TestCase):
         (self.root / "uses_pkg.ag").write_text(text)
         session, _ = self.file_operation_session()
         edit = session.result("workspace/willRenameFiles", {"files": [
-            {"oldUri": (self.root / "pkg").as_uri(), "newUri": (self.root / "lib").as_uri()}]})
+            {"oldUri": self.uri("pkg"), "newUri": self.uri("lib")}]})
         changes = {change["textDocument"]["uri"]: change["edits"] for change in edit["documentChanges"]}
-        uri = (self.root / "uses_pkg.ag").as_uri()
+        uri = self.uri("uses_pkg.ag")
         self.assertEqual(changes[uri], [{"range": location(text, "pkg.inner"), "newText": "lib.inner"}])
         self.assertEqual(apply_edits(text, changes[uri]), text.replace("pkg.inner", "lib.inner"))
 
@@ -3579,7 +3384,7 @@ class NativeLsp(unittest.TestCase):
         (self.root / "pkg" / "main.ag").write_text(text)
         session, _ = self.file_operation_session()
         edit = session.result("workspace/willRenameFiles", {"files": [
-            {"oldUri": (self.root / "pkg").as_uri(), "newUri": (self.root / "lib").as_uri()}]})
+            {"oldUri": self.uri("pkg"), "newUri": self.uri("lib")}]})
         changes = {change["textDocument"]["uri"]: change["edits"] for change in edit["documentChanges"]}
         uri = (self.root / "pkg" / "main.ag").as_uri()
         self.assertEqual(changes[uri], [{"range": location(text, "pkg.helper"), "newText": "lib.helper"}])
@@ -3708,11 +3513,11 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text)
         params = self.at(uri, text, "calculate", text.index("return"))
         definition = self.session.result("textDocument/definition", params)
-        self.assertEqual(definition["uri"], (self.root / "helper.ag").as_uri())
+        self.assertEqual(definition["uri"], self.uri("helper.ag"))
         edit = self.session.result("textDocument/rename", {**params, "newName": "compute"})
         self.assertEqual(set(edit["changes"]), {uri})
         self.assertEqual(len(edit["changes"][uri]), 2)
-        signature = self.session.result("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position(text, text.index("42"))})
+        signature = self.session.query("signatureHelp", uri, position=position(text, text.index("42")))
         self.assertEqual(signature["signatures"][0]["parameters"][0]["label"], "i32 value")
 
     def test_refactorings_refuse_edits_that_change_the_program(self):
@@ -3726,7 +3531,7 @@ class NativeLsp(unittest.TestCase):
         # A member may exist in another file that extends the type.
         (self.root / "shape.ag").write_text("struct Shape { i32 side; }\nimpl Shape { i32 area(&self) { return self.side; } }\n")
         (self.root / "extra.ag").write_text("import shape;\nimpl Shape { i32 size(&self) { return 2; } }\n")
-        uri = (self.root / "shape.ag").as_uri()
+        uri = self.uri("shape.ag")
         text = (self.root / "shape.ag").read_text()
         self.open(text, "shape.ag")
         refused(uri, text, "area", "size")
@@ -3734,11 +3539,9 @@ class NativeLsp(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="silver-lsp-outside-") as outside:
             (Path(outside) / "std").mkdir()
             (Path(outside) / "std" / "shown.ag").write_text("trait Shown { i32 shown(&self); }\n")
-            session = Session(self.binary, self.root, env={**self.clean_env(), "SILVER_SYSROOT": outside})
-            self.addCleanup(session.close)
-            session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}}})
-            session.send("initialized", {})
+            session = self.start({
+                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}},
+                env={**self.clean_env(), "SILVER_SYSROOT": outside})
             # The server watches files that are not open.
             asked = session.wait_notification("client/registerCapability")
             registration = asked["params"]["registrations"][0]
@@ -3827,7 +3630,7 @@ class NativeLsp(unittest.TestCase):
                 renamed = self.session.result("textDocument/rename", {
                     **self.at(declaration_uri, declaration_text, "First"), "newName": "Initial"})
                 self.assertEqual(renamed, {"changes": expected})
-            self.session.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+            self.session.close_document(uri)
 
     def test_type_qualified_static_dot_calls_preserve_value_receiver_targets(self):
         model = ("struct Type { i32 value; }\n"
@@ -3878,8 +3681,7 @@ class NativeLsp(unittest.TestCase):
             with self.subTest(receiver=receiver):
                 at = text.index(receiver + ".read") + len(receiver) + 1
                 self.assertIsNone(self.session.result("textDocument/definition", self.at(uri, text, "read", at)))
-                completions = self.session.result("textDocument/completion", {
-                    "textDocument": {"uri": uri}, "position": position(text, at)})
+                completions = self.session.query("completion", uri, position=position(text, at))
                 self.assertNotIn("read", {item["label"] for item in completions["items"]})
 
     def test_imported_primitive_members_and_types_shadowed_by_value_names(self):
@@ -3903,13 +3705,12 @@ class NativeLsp(unittest.TestCase):
                         model_uri: [{"range": location(model, member), "newText": "renamed"}],
                         uri: [{"range": location(text, member), "newText": "renamed"}]}})
                 at = text.index(receiver + "." + member) + len(receiver) + 1
-                completions = self.session.result("textDocument/completion", {
-                    "textDocument": {"uri": uri}, "position": position(text, at)})
+                completions = self.session.query("completion", uri, position=position(text, at))
                 self.assertIn(member, {item["label"] for item in completions["items"]})
 
     def test_generics_and_private_import_visibility(self):
         (self.root / "helper.ag").write_text("private i32 hidden() { return 1; }\ni32 answer(i32 value) { return value; }\n")
-        self.session.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": (self.root / "helper.ag").as_uri(), "type": 2}]})
+        self.session.send("workspace/didChangeWatchedFiles", {"changes": [{"uri": self.uri("helper.ag"), "type": 2}]})
         text = "import helper;\nT identity<T>(T value) { return value; }\ni32 main() { return hidden(); }\n"
         uri = self.open(text)
         definition = self.session.result("textDocument/definition", self.at(uri, text, "T value"))
@@ -3955,7 +3756,7 @@ class NativeLsp(unittest.TestCase):
     def test_formatting_preserves_multiline_tokens_and_utf16_range(self):
         text = 'i32 main() { str text = "😀"; return 0; }  '
         uri = self.open(text)
-        edits = self.session.result("textDocument/formatting", {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}})
+        edits = self.session.query("formatting", uri, options={"tabSize": 4, "insertSpaces": True})
         expected = 'i32 main() {\n    str text = "😀";\n    return 0;\n}\n'
         self.assertEqual(edits, [{"range": {"start": position(text, 0), "end": position(text, len(text))}, "newText": expected}])
         multiline = 'i32 main() { str text = "first  \n\n\nlast"; return 0; }\n'
@@ -3963,7 +3764,7 @@ class NativeLsp(unittest.TestCase):
         params = {"textDocument": {"uri": uri}, "options": {"tabSize": 4, "insertSpaces": True}}
         formatted = apply_edits(multiline, self.session.result("textDocument/formatting", params))
         self.assertEqual(formatted, 'i32 main() {\n    str text = "first  \n\n\nlast";\n    return 0;\n}\n')
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": formatted}]})
+        self.session.change(uri, 2, formatted)
         self.assertEqual(self.session.result("textDocument/formatting", params), [])
 
     def test_formatting_options_ranges_comments_and_incomplete_code(self):
@@ -3994,7 +3795,7 @@ class NativeLsp(unittest.TestCase):
         self.assertNotIn("Detached documentation", self.session.result("textDocument/hover", self.at(uri, detached, "main"))["contents"]["value"])
         formatted = apply_edits(detached, self.session.result("textDocument/formatting", params))
         self.assertEqual(formatted, '/// Detached documentation.\n\ni32 main() {\n  return 0;\n}')
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": formatted}]})
+        self.session.change(uri, 2, formatted)
         self.assertNotIn("Detached documentation", self.session.result("textDocument/hover", self.at(uri, formatted, "main"))["contents"]["value"])
 
     def test_multi_range_formatting_merges_selections_and_validates_every_utf16_range(self):
@@ -4022,15 +3823,12 @@ class NativeLsp(unittest.TestCase):
     def test_will_save_wait_until_formats_document(self):
         text = "i32 main(){\nreturn 1;\n}\n"
         uri = self.open(text)
-        edits = self.session.result("textDocument/willSaveWaitUntil",
-                                    {"textDocument": {"uri": uri}, "reason": 1})
+        edits = self.session.query("willSaveWaitUntil", uri, reason=1)
         self.assertEqual(apply_edits(text, edits), "i32 main() {\n    return 1;\n}\n")
         # A document that is already formatted needs no save-time edits.
         clean = "i32 main() {\n    return 1;\n}\n"
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": clean}]})
-        self.assertEqual(self.session.result("textDocument/willSaveWaitUntil",
-                                             {"textDocument": {"uri": uri}, "reason": 2}), [])
+        self.session.change(uri, 2, clean)
+        self.assertEqual(self.session.query("willSaveWaitUntil", uri, reason=2), [])
 
     def test_will_save_wait_until_rejects_invalid_parameters(self):
         response = self.session.request("textDocument/willSaveWaitUntil", {"reason": 1})
@@ -4067,7 +3865,7 @@ class NativeLsp(unittest.TestCase):
         uri = self.open(text, path.name)
         self.assertIsNotNone(self.session.result("textDocument/hover", self.at(uri, text, "restored")))
         path.write_bytes(b'i32 leaked() {} //\xf0')
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+        self.session.close_document(uri)
         reply = self.session.request("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
         self.assertEqual(reply["error"]["code"], -32602)
         path.write_text(text)
@@ -4086,8 +3884,8 @@ class NativeLsp(unittest.TestCase):
                 session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
                 session.send("initialized", {})
                 text = "import std.sample;\ri32 main() { return system_answer(); }\r"
-                uri = (self.root / "system.ag").as_uri()
-                session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+                uri = self.uri("system.ag")
+                session.open(uri, text)
                 session.result("workspace/symbol", {"query": "system_answer"})
                 definition = session.result("textDocument/definition", self.at(uri, text, "system_answer"))
                 self.assertEqual(definition["uri"], source.as_uri())
@@ -4102,8 +3900,8 @@ class NativeLsp(unittest.TestCase):
                 session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
                 session.send("initialized", {})
                 text = "import std.string;\ni32 main() { String message = String.new(); return 0; }\n"
-                uri = (self.root / "installed.ag").as_uri()
-                session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+                uri = self.uri("installed.ag")
+                session.open(uri, text)
                 session.result("workspace/symbol", {"query": "String"})
                 definition = session.result("textDocument/definition", self.at(uri, text, "String message"))
                 self.assertEqual(definition["uri"], (self.stdlib_root / "string.ag").as_uri())
@@ -4140,17 +3938,17 @@ class NativeLsp(unittest.TestCase):
             session.process.stdin.flush()
             self.assertEqual(session.wait_response("cancel-me")["error"]["code"], -32800)
             session.send("textDocument/hover", {
-                "textDocument": {"uri": (self.root / "helper.ag").as_uri()},
+                "textDocument": {"uri": self.uri("helper.ag")},
                 "position": {"line": 1, "character": 5},
             }, "cancel-me")
             self.assertIn("The answer.", session.wait_response("cancel-me")["result"]["contents"]["value"])
             for index in range(96):
-                session.send("textDocument/documentSymbol", {"textDocument": {"uri": (self.root / "helper.ag").as_uri()}}, f"pipeline-{index}")
+                session.send("textDocument/documentSymbol", {"textDocument": {"uri": self.uri("helper.ag")}}, f"pipeline-{index}")
             for index in range(96):
                 self.assertEqual(session.wait_response(f"pipeline-{index}")["result"][0]["name"], "answer")
             # A late/unknown cancel must not accumulate a cancelled-ID cache.
             session.send("$/cancelRequest", {"id": "future"})
-            session.send("textDocument/documentSymbol", {"textDocument": {"uri": (self.root / "helper.ag").as_uri()}}, "future")
+            session.send("textDocument/documentSymbol", {"textDocument": {"uri": self.uri("helper.ag")}}, "future")
             self.assertEqual(session.wait_response("future")["result"][0]["name"], "answer")
         finally:
             session.close()
@@ -4213,8 +4011,7 @@ class NativeLsp(unittest.TestCase):
         helper_uri = self.open(helper_text, "helper.ag")
         for opened in (main_uri, unrelated, helper_uri):
             self.session.published(opened, 1)
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": helper_uri, "version": 2},
-                          "contentChanges": [{"text": helper_text.replace("answer", "renamed")} ]})
+        self.session.change(helper_uri, 2, helper_text.replace("answer", "renamed"))
         # Checks run in the background: the edited file and its dependent are
         # published again, and the dependent now reports the missing function.
         self.assertEqual(self.session.published(helper_uri, 2)["diagnostics"], [])
@@ -4282,7 +4079,7 @@ class NativeLsp(unittest.TestCase):
                          {"uri": imported, "range": location(module, "fresh")})
         # The new module changes the import closure, so the importer is checked again.
         self.assertEqual(self.session.published(uri, accept=lambda report: not report["diagnostics"])["diagnostics"], [])
-        self.session.send("textDocument/didClose", {"textDocument": {"uri": imported}})
+        self.session.close_document(imported)
         self.assertIsNone(self.session.result("textDocument/definition", params))
         self.assertTrue(self.session.published(uri, accept=lambda report: bool(report["diagnostics"]))["diagnostics"])
 
@@ -4297,24 +4094,21 @@ class NativeLsp(unittest.TestCase):
         unused = "import helper;\ni32 untouched() { return 0; }\n"
         for name, text in (("consumer.ag", consumer), ("indirect.ag", indirect), ("unused.ag", unused)):
             (sub / name).write_text(text)
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}}})["capabilities"]
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"diagnostic": {}, "semanticTokens": semantic_capability()}})
+        capabilities = session.capabilities
         near_uri = (sub / "helper.ag").as_uri()
         overlay = "/// Near answer.\ni32 answer = 9;\n"
         previous_reports = {}
         previous_tokens = {}
         for stage, module_uri, module, kind, marker in (
-                ("disk", (self.root / "helper.ag").as_uri(), root_module, "function", "Root answer."),
+                ("disk", self.uri("helper.ag"), root_module, "function", "Root answer."),
                 ("open", near_uri, overlay, "variable", "Near answer."),
-                ("close", (self.root / "helper.ag").as_uri(), root_module, "function", "Root answer.")):
+                ("close", self.uri("helper.ag"), root_module, "function", "Root answer.")):
             if stage == "open":
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": near_uri, "languageId": "silver", "version": 1, "text": overlay}})
+                session.open(near_uri, overlay)
             elif stage == "close":
-                session.send("textDocument/didClose", {"textDocument": {"uri": near_uri}})
+                session.close_document(near_uri)
             for name, text in (("consumer.ag", consumer), ("indirect.ag", indirect)):
                 uri = (sub / name).as_uri()
                 document = {"textDocument": {"uri": uri}}
@@ -4356,27 +4150,22 @@ class NativeLsp(unittest.TestCase):
                 previous_reports[uri] = report["resultId"]
             unused_uri = (sub / "unused.ag").as_uri()
             with self.subTest(stage=stage, operation="unused-import-link"):
-                links = session.result("textDocument/documentLink", {"textDocument": {"uri": unused_uri}})
+                links = session.query("documentLink", unused_uri)
                 self.assertEqual([(link["range"], link["target"]) for link in links],
                                  [(location(unused, "helper"), module_uri)])
             with self.subTest(stage=stage, operation="unused-import-completion"):
-                completion = session.result("textDocument/completion", {
-                    "textDocument": {"uri": unused_uri}, "position": position(unused, unused.index("0"))})
+                completion = session.query("completion", unused_uri, position=position(unused, unused.index("0")))
                 self.assertEqual("root_only" in {item["label"] for item in completion["items"]}, stage != "open")
 
     def test_closed_source_rehydrates_without_invalidating_completion_or_hierarchy(self):
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+        session = self.start({
             "textDocument": {"signatureHelp": {"signatureInformation": {
-                "parameterInformation": {"labelOffsetSupport": True}}}}}})
-        session.send("initialized", {})
+            "parameterInformation": {"labelOffsetSupport": True}}}}})
         session.result("workspace/symbol", {"query": "answer"})
         helper = self.root / "helper.ag"
         text = "import helper;\ni32 main() { return answer(1); }\n"
-        uri = (self.root / "main.ag").as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        uri = self.uri("main.ag")
+        session.open(uri, text)
         session.published(uri)
         helper.unlink()
         at = self.at(uri, text, "answer")
@@ -4395,7 +4184,7 @@ class NativeLsp(unittest.TestCase):
             references = session.result("textDocument/references", {
                 **at, "context": {"includeDeclaration": True}})
             self.assertEqual({entry["uri"] for entry in references}, {
-                uri, helper.as_uri(), (self.root / "other.ag").as_uri()})
+                uri, helper.as_uri(), self.uri("other.ag")})
 
     @unittest.skipUnless(Path("/proc/self/status").is_file(), "RSS regression requires Linux /proc")
     def test_repeated_closed_workspace_analysis_releases_discarded_snapshots(self):
@@ -4422,15 +4211,14 @@ class NativeLsp(unittest.TestCase):
 
         text = "".join(f"i32 edited_{item}(i32 value) {{ return value; }}\n" for item in range(500))
         uri = self.open(text, "edited.ag")
-        self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
+        self.session.query("semanticTokens/full", uri)
         for version in range(2, 102):
             if version == 12:
                 baseline = rss()
-            self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                              "contentChanges": [{"text": text}]})
-            symbols = self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+            self.session.change(uri, version, text)
+            symbols = self.session.query("documentSymbol", uri)
             self.assertEqual(len(symbols), 500)
-            tokens = self.session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})
+            tokens = self.session.query("semanticTokens/full", uri)
             self.assertTrue(tokens["data"])
         self.assertLess(rss() - baseline, 24 * 1024, "replacing open snapshots leaks the previous analysis")
 
@@ -4449,10 +4237,9 @@ class NativeLsp(unittest.TestCase):
         incoming = self.session.result("callHierarchy/incomingCalls", {"item": answer})
         self.assertEqual({call["from"]["name"]: len(call["fromRanges"]) for call in incoming},
                          {"leaf": 1, "entry": 2, "other": 1})
-        self.assertEqual(answer["uri"], (self.root / "helper.ag").as_uri())
+        self.assertEqual(answer["uri"], self.uri("helper.ag"))
         self.assertEqual(self.session.request("callHierarchy/outgoingCalls", {"item": {"uri": uri}})["error"]["code"], -32602)
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                          "contentChanges": [{"text": "// shifted\n" + text}]})
+        self.session.change(uri, 2, "// shifted\n" + text)
         self.assertEqual(self.session.request("callHierarchy/outgoingCalls", {"item": item})["error"]["code"], -32801)
 
     def test_incoming_calls_include_callers_that_spell_only_an_import_alias(self):
@@ -4489,8 +4276,7 @@ class NativeLsp(unittest.TestCase):
         unchanged = self.session.result("textDocument/semanticTokens/full/delta", {**document, "previousResultId": original["resultId"]})
         self.assertEqual(unchanged, {"resultId": original["resultId"], "edits": []})
         updated = "// inserted\r\n" + text.replace("value = 1", "value = 123")
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                          "contentChanges": [{"text": updated}]})
+        self.session.change(uri, 2, updated)
         delta = self.session.result("textDocument/semanticTokens/full/delta", {**document, "previousResultId": original["resultId"]})
         reconstructed = original["data"][:]
         for edit in reversed(delta["edits"]):
@@ -4537,10 +4323,9 @@ class NativeLsp(unittest.TestCase):
                 for method in ["full", "full/delta", "range"]:
                     for params in [{}, [], {"textDocument": None}]:
                         self.assertEqual(session.request("textDocument/semanticTokens/" + method, params)["error"]["code"], -32601)
-                uri = (self.root / "disabled.ag").as_uri()
-                session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver",
-                             "version": 1, "text": "i32 main() { return 1; }"}})
-                session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+                uri = self.uri("disabled.ag")
+                session.open(uri, "i32 main() { return 1; }")
+                session.query("documentSymbol", uri)
                 self.assertFalse(any(message.get("method") == "workspace/semanticTokens/refresh" for message in session.notifications))
                 session.close()
 
@@ -4555,7 +4340,7 @@ class NativeLsp(unittest.TestCase):
             ({"full": None, "range": {}}, False, False, True),
             ({"full": "true", "range": True}, False, False, True),
         ]
-        document = {"textDocument": {"uri": (self.root / "helper.ag").as_uri()}}
+        document = {"textDocument": {"uri": self.uri("helper.ag")}}
         for requests, full, delta, ranged in cases:
             with self.subTest(requests=requests):
                 session, caps = self.semantic_session(semantic_capability(requests=requests, tokenModifiers=[]))
@@ -4601,8 +4386,8 @@ class NativeLsp(unittest.TestCase):
                 session, caps = self.semantic_session(semantic_capability(tokenTypes=names, tokenModifiers=["definition", "unknown", "definition"]))
                 legend = caps["semanticTokensProvider"]["legend"]
                 self.assertEqual(legend, {"tokenTypes": [name for name in SEMANTIC_TYPES if name in names], "tokenModifiers": ["definition"]})
-                uri = (self.root / "mapped.ag").as_uri()
-                session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+                uri = self.uri("mapped.ag")
+                session.open(uri, text)
                 document = {"textDocument": {"uri": uri}}
                 expected = []
                 for line, column, length, kind, definition in canonical:
@@ -4626,9 +4411,9 @@ class NativeLsp(unittest.TestCase):
                 session, caps = self.semantic_session(semantic_capability(tokenTypes=["variable"], tokenModifiers=modifiers))
                 self.assertEqual(caps["semanticTokensProvider"]["legend"]["tokenModifiers"],
                                  [name for name in SEMANTIC_MODIFIERS if name in modifiers])
-                uri = (self.root / "readonly.ag").as_uri()
-                session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
-                data = session.result("textDocument/semanticTokens/full", {"textDocument": {"uri": uri}})["data"]
+                uri = self.uri("readonly.ag")
+                session.open(uri, text)
+                data = session.query("semanticTokens/full", uri)["data"]
                 first = text.index("value"); second = text.index("value", first + 1)
                 self.assertEqual(data, [0, first, 5, 0, declaration_bits, 0, second - first, 5, 0, reference_bits])
                 session.close()
@@ -4638,18 +4423,17 @@ class NativeLsp(unittest.TestCase):
         legend = caps["semanticTokensProvider"]["legend"]
         self.assertEqual(legend, {"tokenTypes": ["variable", "function", "number"], "tokenModifiers": ["readonly"]})
         text = "import helper;\ni32 main() { const i32 value = 1; return answer(value); }\n"
-        uri = (self.root / "compact.ag").as_uri()
+        uri = self.uri("compact.ag")
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         previous = session.result("textDocument/semanticTokens/full", document)
         for dependency in [False, True]:
             with self.subTest(dependency=dependency):
                 if dependency:
-                    session.send("textDocument/didOpen", {"textDocument": {"uri": (self.root / "helper.ag").as_uri(),
-                                 "languageId": "silver", "version": 1, "text": "i32 answer = 1;\n"}})
+                    session.open(self.uri("helper.ag"), "i32 answer = 1;\n")
                 else:
                     text = "// shifted 😀\n" + text.replace("value", "long_value").replace("= 1", "= 123")
-                    session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": text}]})
+                    session.change(uri, 2, text)
                 start = text.index("answer") + 1
                 ranged = session.result("textDocument/semanticTokens/range", {**document, "range": {
                     "start": position(text, start), "end": position(text, start + 2)}})
@@ -4658,7 +4442,7 @@ class NativeLsp(unittest.TestCase):
                                  [(at["line"], at["character"], 6, "variable" if dependency else "function", ())])
                 if not dependency:
                     text = "// another shift\n" + text
-                    session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": text}]})
+                    session.change(uri, 3, text)
                     session.result("textDocument/semanticTokens/range", {**document, "range": {
                         "start": {"line": 0, "character": 0}, "end": position(text, len(text))}})
                 delta = session.result("textDocument/semanticTokens/full/delta", {**document, "previousResultId": previous["resultId"]})
@@ -4717,9 +4501,8 @@ class NativeLsp(unittest.TestCase):
             **self.at(uri, text, "read", text.index("return first")), "newName": "fetch"})
         self.assertEqual(concrete, edit)
         updated = apply_edits(text, edit["changes"][uri])
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                          "contentChanges": [{"text": updated}]})
-        self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        self.session.change(uri, 2, updated)
+        self.session.query("documentSymbol", uri)
         self.assertEqual(self.session.published(uri, 2)["diagnostics"], [])
         declared = self.session.result("textDocument/declaration", self.at(uri, updated, "fetch", updated.index("return first")))
         self.assertEqual(declared, {"uri": uri, "range": location(updated, "fetch")})
@@ -4737,16 +4520,15 @@ class NativeLsp(unittest.TestCase):
             }})
             session.send("initialized", {})
             text = "import helper;\nstruct Box { i32 member; }\ni32 main() { return answer(1); }\n"
-            uri = (self.root / "client.ag").as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {
-                "uri": uri, "languageId": "silver", "version": 7, "text": text}})
+            uri = self.uri("client.ag")
+            session.open(uri, text, 7)
             params = self.at(uri, text, "answer")
             hover = session.result("textDocument/hover", params)
             self.assertEqual(hover["contents"]["kind"], "plaintext")
             self.assertNotIn("```", hover["contents"]["value"])
             self.assertIn("The answer.", hover["contents"]["value"])
             self.assertNotIn("version", session.published(uri))
-            flat = session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+            flat = session.query("documentSymbol", uri)
             member = next(symbol for symbol in flat if symbol["name"] == "member")
             self.assertEqual(member["containerName"], "Box")
             self.assertEqual(member["location"], {"uri": uri, "range": location(text, "member")})
@@ -4759,7 +4541,7 @@ class NativeLsp(unittest.TestCase):
             edit = session.result("textDocument/rename", {**params, "newName": "compute"})
             self.assertNotIn("changes", edit)
             versions = {change["textDocument"]["uri"]: change["textDocument"]["version"] for change in edit["documentChanges"]}
-            self.assertEqual(versions, {uri: 7, (self.root / "helper.ag").as_uri(): None, (self.root / "other.ag").as_uri(): None})
+            self.assertEqual(versions, {uri: 7, self.uri("helper.ag"): None, self.uri("other.ag"): None})
         finally:
             session.close()
 
@@ -4807,15 +4589,11 @@ class NativeLsp(unittest.TestCase):
         for index in range(96):
             (self.root / f"saturation{index}.ag").write_text("\n".join(
                 f"i32 symbol{index}_{item}() {{ return {item}; }}" for item in range(256)))
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
-        uri = (self.root / "pipeline.ag").as_uri()
+        session = self.start()
+        uri = self.uri("pipeline.ag")
         text = "i32 pipeline() { return 0; }\n"
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         session.result("textDocument/documentSymbol", document)
         session.published(uri)
         session.notifications.clear()
@@ -4886,10 +4664,11 @@ class NativeLsp(unittest.TestCase):
             }})
             self.assertTrue(initialized["capabilities"]["diagnosticProvider"]["interFileDependencies"])
             session.send("initialized", {})
-            text = "import helper;\ni32 main() { return answer(1); }\n"
-            uri = (self.root / "pull.ag").as_uri()
+            # A slow check, so that a pull sent right after an edit is read before the check ends.
+            text = "import helper;\n" + self.heavy_text(None) + "i32 main() { return answer(1); }\n"
+            uri = self.uri("pull.ag")
             document = {"textDocument": {"uri": uri}, "identifier": "silver"}
-            session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+            session.open(uri, text)
             initial = session.result("textDocument/diagnostic", document)
             self.assertEqual(initial["kind"], "full")
             self.assertEqual(initial["items"], [])
@@ -4908,9 +4687,8 @@ class NativeLsp(unittest.TestCase):
                 session.respond(request["id"])
             session.result("textDocument/diagnostic", document)
             session.notifications.clear()
-            helper = (self.root / "helper.ag").as_uri()
-            session.send("textDocument/didOpen", {"textDocument": {"uri": helper, "languageId": "silver", "version": 1,
-                         "text": "i32 different(i32 value) { return value; }\n"}})
+            helper = self.uri("helper.ag")
+            session.open(helper, "i32 different(i32 value) { return value; }\n")
             changed = session.result("textDocument/diagnostic", {**document, "previousResultId": initial["resultId"]})
             self.assertEqual(changed["kind"], "full")
             self.assertNotEqual(changed["resultId"], initial["resultId"])
@@ -4918,12 +4696,12 @@ class NativeLsp(unittest.TestCase):
             # The pull carried the changed report, and the opened file's own report is unchanged: no refresh.
             self.assertFalse(any(message.get("method") == "workspace/diagnostic/refresh" for message in session.notifications))
             self.assertFalse(any(message.get("method") == "textDocument/publishDiagnostics" for message in session.notifications))
-            session.send("textDocument/didClose", {"textDocument": {"uri": helper}})
+            session.close_document(helper)
             restored = session.result("textDocument/diagnostic", document)
             self.assertEqual(restored["items"], [])
             self.assertEqual(session.request("workspace/diagnostic", {})["error"]["code"], -32602)
             self.assertEqual(session.request("textDocument/diagnostic", {**document, "identifier": "other"})["error"]["code"], -32602)
-            orphan = (self.root / "deleted.ag").as_uri()
+            orphan = self.uri("deleted.ag")
             cleared = session.result("workspace/diagnostic", {"previousResultIds": [{"uri": orphan, "value": "old"}]})
             self.assertIn({"uri": orphan, "version": None, "kind": "full", "items": []}, cleared["items"])
         finally:
@@ -4935,9 +4713,9 @@ class NativeLsp(unittest.TestCase):
             session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
                 "textDocument": {"semanticTokens": semantic_capability()}, "workspace": {"semanticTokens": {"refreshSupport": True}}}})
             session.send("initialized", {})
-            uri = (self.root / "refresh.ag").as_uri()
+            uri = self.uri("refresh.ag")
             text = "i32 main() { return 1; }\n"
-            session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 1, "text": text}})
+            session.open(uri, text)
             document = {"textDocument": {"uri": uri}}
             session.result("textDocument/documentSymbol", document)
             def refresh():
@@ -4945,7 +4723,7 @@ class NativeLsp(unittest.TestCase):
                 return [message for message in session.notifications if message.get("method") == "workspace/semanticTokens/refresh"]
             self.assertEqual(len(refresh()), 1)
             first = refresh()[0]["id"]
-            session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2}, "contentChanges": [{"text": text.replace("1", "2")}]})
+            session.change(uri, 2, text.replace("1", "2"))
             session.result("textDocument/documentSymbol", document)
             self.assertEqual(len(refresh()), 1)
             session.respond(first)
@@ -4954,7 +4732,7 @@ class NativeLsp(unittest.TestCase):
             self.assertNotEqual(refresh()[1]["id"], first)
             session.respond(refresh()[1]["id"], error={"code": -32601, "message": "Unsupported"})
             session.result("textDocument/documentSymbol", document)
-            session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3}, "contentChanges": [{"text": text}]})
+            session.change(uri, 3, text)
             session.result("textDocument/documentSymbol", document)
             self.assertEqual(len(refresh()), 2)
         finally:
@@ -4962,15 +4740,14 @@ class NativeLsp(unittest.TestCase):
 
     def test_inlay_refresh_requires_literal_true_and_hints_remain_available(self):
         text = "import helper;\ni32 main() { return answer(7); }\n"
-        uri = (self.root / "inlay.ag").as_uri()
+        uri = self.uri("inlay.ag")
         for support in (..., False, None, "true", 1, {}, [], True):
             with self.subTest(refreshSupport=support):
                 session, caps = self.inlay_session(support)
                 self.assertIs(caps["inlayHintProvider"], True)
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": 1, "text": text}})
-                self.assertEqual(session.result("textDocument/inlayHint", {"textDocument": {"uri": uri}, "range": {
-                    "start": position(text, 0), "end": position(text, len(text))}}), [{
+                session.open(uri, text)
+                self.assertEqual(session.query("inlayHint", uri, range={
+                    "start": position(text, 0), "end": position(text, len(text))}), [{
                         "position": position(text, text.index("7")), "kind": 2, "paddingRight": True, "label": "value:"}])
                 session.published(uri)
                 self.assert_refreshes(session, ["workspace/inlayHint/refresh"] if support is True else [])
@@ -4982,15 +4759,13 @@ class NativeLsp(unittest.TestCase):
         session, _ = self.inlay_session(True)
         method = "workspace/inlayHint/refresh"
         text = "i32 main() { return 1; }\n"
-        uri = (self.root / "inlay.ag").as_uri()
+        uri = self.uri("inlay.ag")
         document = {"textDocument": {"uri": uri}}
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         session.result("textDocument/documentSymbol", document)
         first = self.assert_refreshes(session, [method])[0]["id"]
         for version in range(2, 5):
-            session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                "contentChanges": [{"text": text.replace("1", str(version))}]})
+            session.change(uri, version, text.replace("1", str(version)))
         for response in ({"jsonrpc": "1.0", "id": first, "result": None}, {"id": first, "result": None},
                          {"jsonrpc": "2.0", "id": first, "result": None, "error": {"code": -32601, "message": "No"}},
                          {"jsonrpc": "2.0", "id": 99, "result": None}):
@@ -5006,7 +4781,7 @@ class NativeLsp(unittest.TestCase):
         session.respond(second)
         session.result("textDocument/documentSymbol", document)
         self.assert_refreshes(session, [method, method])
-        session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 5}, "contentChanges": [{"text": text}]})
+        session.change(uri, 5, text)
         session.result("textDocument/documentSymbol", document)
         third = self.assert_refreshes(session, [method, method, method])[2]["id"]
         session.respond(third)
@@ -5020,20 +4795,18 @@ class NativeLsp(unittest.TestCase):
         methods = ["workspace/semanticTokens/refresh", "workspace/inlayHint/refresh", "workspace/diagnostic/refresh"]
         edited = [method for method in methods if method != "workspace/diagnostic/refresh"]
         text = "import helper;\ni32 main() { return answer(7); }\n"
-        uri = (self.root / "inlay.ag").as_uri()
+        uri = self.uri("inlay.ag")
         document = {"textDocument": {"uri": uri}}
         for failed in methods:
             with self.subTest(failed=failed):
                 session, _ = self.inlay_session(True, pull=True, semantic=True)
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+                session.open(uri, text)
                 session.result("textDocument/documentSymbol", document)
                 session.wait_refreshes(len(methods))
                 initial = self.assert_refreshes(session, methods)
                 self.assertEqual(session.notifications, initial)
                 # The same diagnostics: no further diagnostic refresh is due.
-                session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 2},
-                    "contentChanges": [{"text": text + "\n"}]})
+                session.change(uri, 2, text + "\n")
                 session.result("textDocument/documentSymbol", document)
                 self.assert_refreshes(session, methods)
                 for request in initial:
@@ -5046,8 +4819,7 @@ class NativeLsp(unittest.TestCase):
                     session.respond(request["id"])
                 session.result("textDocument/documentSymbol", document)
                 self.assert_refreshes(session, methods + surviving)
-                session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": 3},
-                    "contentChanges": [{"text": text}]})
+                session.change(uri, 3, text)
                 self.assertEqual(session.result("textDocument/inlayHint", {**document, "range": {
                     "start": position(text, 0), "end": position(text, len(text))}}), [{
                         "position": position(text, text.index("7")), "kind": 2, "paddingRight": True, "label": "value:"}])
@@ -5056,7 +4828,7 @@ class NativeLsp(unittest.TestCase):
     def test_inlay_refresh_recomputes_unchanged_callers_before_acknowledgement(self):
         session, _ = self.inlay_session(True)
         text = "import helper;\ni32 main() { return answer(7); }\n"
-        uri = (self.root / "inlay.ag").as_uri()
+        uri = self.uri("inlay.ag")
         helper = self.root / "helper.ag"
         disk = helper.read_text()
         overlay = disk.replace("value", "amount")
@@ -5075,20 +4847,17 @@ class NativeLsp(unittest.TestCase):
             self.assert_refreshes(session, [method])
             session.notifications.clear()
 
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         hints("value:")
         acknowledge()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": helper.as_uri(), "languageId": "silver", "version": 1, "text": disk}})
+        session.open(helper.as_uri(), disk)
         hints("value:")
         acknowledge()
-        session.send("textDocument/didChange", {"textDocument": {"uri": helper.as_uri(), "version": 2},
-            "contentChanges": [{"text": overlay}]})
+        session.change(helper.as_uri(), 2, overlay)
         hints("amount:")
         acknowledge()
         self.assertEqual(helper.read_text(), disk)
-        session.send("textDocument/didClose", {"textDocument": {"uri": helper.as_uri()}})
+        session.close_document(helper.as_uri())
         hints("value:")
         acknowledge()
         helper.write_text(overlay)
@@ -5110,13 +4879,12 @@ class NativeLsp(unittest.TestCase):
 
     def test_inlay_refresh_is_not_requested_on_save(self):
         text = "i32 main() { return 0; }\n"
-        uri = (self.root / "inlay.ag").as_uri()
+        uri = self.uri("inlay.ag")
         document = {"textDocument": {"uri": uri}}
         for pull in (False, True):
             with self.subTest(pull=pull):
                 session, _ = self.inlay_session(True, pull=pull, semantic=True)
-                session.send("textDocument/didOpen", {"textDocument": {
-                    "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+                session.open(uri, text)
                 session.result("textDocument/documentSymbol", document)
                 methods = ["workspace/semanticTokens/refresh", "workspace/inlayHint/refresh"] + (
                     ["workspace/diagnostic/refresh"] if pull else [])
@@ -5144,17 +4912,14 @@ class NativeLsp(unittest.TestCase):
         (self.root / "main.ag").write_text('i32 disk_only() { return 0; }\n')
         self.session.notifications.clear()
         self.session.send("textDocument/didSave", {"textDocument": {"uri": uri}})
-        symbols = self.session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        symbols = self.session.query("documentSymbol", uri)
         self.assertEqual([symbol["name"] for symbol in symbols], ["main"])
         published = [message["params"] for message in self.session.notifications
                      if message.get("method") == "textDocument/publishDiagnostics"]
         self.assertEqual(published, [original])
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
-            "textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": True}}}})
-        session.send("initialized", {})
-        session.send("textDocument/didOpen", {"textDocument": {"uri": uri, "languageId": "silver", "version": 7, "text": text}})
+        session = self.start({
+            "textDocument": {"diagnostic": {}}, "workspace": {"diagnostics": {"refreshSupport": True}}})
+        session.open(uri, text, 7)
         params = {"textDocument": {"uri": uri}}
         initial = session.result("textDocument/diagnostic", params)
         # The parked pull carried the report to the client, so no refresh follows it.
@@ -5202,7 +4967,7 @@ class NativeLsp(unittest.TestCase):
                 self.assertEqual(renamed, {"changes": {uri: [
                     {"range": span, "newText": "local_" + name} for span in ranges]}})
                 self.assertEqual(self.session.result("textDocument/definition", self.at(uri, text, name)), {
-                    "uri": (self.root / "helper.ag").as_uri(), "range": location(module, name)})
+                    "uri": self.uri("helper.ag"), "range": location(module, name)})
         alias = self.at(uri, text, "calculate", text.index("return answer"))
         self.assertEqual(self.session.result("textDocument/rename", {**alias, "newName": "compute"}), {
             "changes": {uri: [{"range": location(text, "calculate", start), "newText": "compute"}
@@ -5227,28 +4992,26 @@ class NativeLsp(unittest.TestCase):
             body = text.index("return value")
             def definition(needle):
                 at = text.index(needle, body) + needle.index("len")
-                return self.session.result("textDocument/definition",
-                                           {"textDocument": {"uri": uri}, "position": position(text, at)})
+                return self.session.query("definition", uri, position=position(text, at))
             with self.subTest(imported=imported):
                 self.assertEqual(definition("value.len()"), method)
                 self.assertEqual(definition("value.len +"), field)
                 self.assertEqual(definition("text.len()"), method)
                 self.assertEqual(definition("make().len()"), method)
                 # A generic method is named before its `<...>` list, not by its bound.
-                self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri},
-                    "position": position(text, text.index("value.count(", body) + len("value."))}),
+                self.assertEqual(self.session.query("definition", uri,
+                    position=position(text, text.index("value.count(", body) + len("value."))),
                     {"uri": home_uri, "range": location(home, "count")})
                 # `Box<Text>.get()` returns `T`, substituted to `Text`.
                 self.assertEqual(definition("get().len()"), method)
                 # A type receiver written with arguments: `Box<Text>.wrap(...)`.
-                self.assertEqual(self.session.result("textDocument/definition", {"textDocument": {"uri": uri},
-                    "position": position(text, text.index("Box<Text>.wrap", body) + len("Box<Text>."))}),
+                self.assertEqual(self.session.query("definition", uri,
+                    position=position(text, text.index("Box<Text>.wrap", body) + len("Box<Text>."))),
                     {"uri": home_uri, "range": location(home, "wrap")})
                 self.assertEqual(definition("wrap(value).get().len()"), method)
                 def hover(needle, skip):
                     at = text.index(needle, body) + skip
-                    return self.session.result("textDocument/hover", {"textDocument": {"uri": uri},
-                        "position": position(text, at)})["contents"]["value"]
+                    return self.session.query("hover", uri, position=position(text, at))["contents"]["value"]
                 self.assertIn("i64 len(", hover("make().len()", len("make().")))
                 self.assertIn("Text get(&self)", hover("boxed.get()", len("boxed.")))
                 # Generic fields hover with the receiver's type argument, not `T`.
@@ -5282,46 +5045,39 @@ class NativeLsp(unittest.TestCase):
                 self.assertEqual(renamed, {"changes": expected})
                 completion = self.session.result("textDocument/completion", target)["items"]
                 self.assertEqual({item["label"] for item in completion}, {"real"})
-            self.session.send("textDocument/didClose", {"textDocument": {"uri": uri}})
+            self.session.close_document(uri)
             if imported:
-                self.session.send("textDocument/didClose", {"textDocument": {"uri": model_uri}})
+                self.session.close_document(model_uri)
 
 
     def capable_session(self, text=None, workspace=None, window=None, init_options=None, with_root=True):
         """A session whose initialize advertises extra client capabilities."""
-        session = Session(self.binary, self.root, env=self.clean_env())
-        self.addCleanup(session.close)
-        capabilities = {"textDocument": {
-            "hover": {"contentFormat": ["markdown", "plaintext"]},
-            "completion": {"completionItem": {"documentationFormat": ["markdown"]}},
-            "signatureHelp": {"signatureInformation": {"documentationFormat": ["markdown"]}},
-            "documentSymbol": {"hierarchicalDocumentSymbolSupport": True},
-            "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix", "refactor"]}}},
-            "documentLink": {"tooltipSupport": True},
-            "publishDiagnostics": {"versionSupport": True, "relatedInformation": True},
-            "semanticTokens": semantic_capability(),
-        }, "workspace": {"workspaceFolders": True}}
+        capabilities = editor_capabilities()
+        capabilities["workspace"] = {"workspaceFolders": True}
         if text:
             capabilities["textDocument"].update(text)
         if workspace:
             capabilities["workspace"].update(workspace)
         if window:
             capabilities["window"] = window
-        params = {"processId": None, "capabilities": capabilities}
-        if with_root:
-            params["rootUri"] = self.root.as_uri()
+        params = {}
         if init_options is not None:
             params["initializationOptions"] = init_options
-        advertised = session.result("initialize", params)["capabilities"]
-        session.send("initialized", {})
-        return session, advertised
+        if with_root:
+            session = self.start(capabilities, **params)
+        else:
+            session = Session(self.binary, self.root, env=self.clean_env())
+            self.addCleanup(session.close)
+            session.capabilities = session.result("initialize", {
+                "processId": None, "capabilities": capabilities, **params})["capabilities"]
+            session.send("initialized", {})
+        return session, session.capabilities
 
     def open_in(self, session, text, name="main.ag", version=1):
-        uri = (self.root / name).as_uri()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": version, "text": text,
-        }})
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        """Open a document and wait until the server has read it."""
+        uri = self.uri(name)
+        session.open(uri, text, version)
+        session.query("documentSymbol", uri)
         return uri
 
     def test_hover_docstrings_param_annotations_and_attachment_rule(self):
@@ -5379,12 +5135,10 @@ class NativeLsp(unittest.TestCase):
         # A comma inside a bound set does not split the parameter list, so
         # the field still takes the receiver's second argument.
         field = text.index("pair.second") + len("pair.")
-        second = self.session.result("textDocument/hover",
-                                     {"textDocument": {"uri": uri}, "position": position(text, field)})
+        second = self.session.query("hover", uri, position=position(text, field))
         self.assertIn("bool second", second["contents"]["value"])
         call = text.index("0, 0)")
-        signature = self.session.result("textDocument/signatureHelp",
-                                        {"textDocument": {"uri": uri}, "position": position(text, call)})
+        signature = self.session.query("signatureHelp", uri, position=position(text, call))
         self.assertIn("both<T{Named, Aged}, U>", signature["signatures"][0]["label"])
 
     def test_macro_completion_and_builtin_macro_hover(self):
@@ -5396,8 +5150,7 @@ class NativeLsp(unittest.TestCase):
                 '}\n')
         uri = self.open(text)
         at_macro = text.index("@tw")
-        completion = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": uri}, "position": position(text, at_macro + 3)})
+        completion = self.session.query("completion", uri, position=position(text, at_macro + 3))
         labels = {item["label"] for item in completion["items"]}
         self.assertEqual(labels, {"@twice"})  # user macro from the same document
         item = completion["items"][0]
@@ -5406,30 +5159,28 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(item["textEdit"]["range"]["start"], position(text, at_macro))
         # With an empty prefix right after '@', every builtin macro is offered.
         at_at = text.index("@println")
-        all_macros = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": uri}, "position": position(text, at_at + 1)})
+        all_macros = self.session.query("completion", uri, position=position(text, at_at + 1))
         builtin_labels = {item["label"] for item in all_macros["items"]}
         self.assertIn("@println", builtin_labels)
         self.assertIn("@assert", builtin_labels)
         self.assertIn("@twice", builtin_labels)
-        hover = self.session.result("textDocument/hover", {
-            "textDocument": {"uri": uri}, "position": position(text, text.index("println") + 2)})
+        hover = self.session.query("hover", uri, position=position(text, text.index("println") + 2))
         value = hover["contents"]["value"]
         self.assertIn("@println(...)", value)
         self.assertIn("Print a format string to stdout", value)
         # No macro hover inside string literals.
         literal_uri = self.open('i32 main() { str s = "email @println"; return 0; }\n', "literal.ag")
         literal = 'i32 main() { str s = "email @println"; return 0; }\n'
-        self.assertIsNone(self.session.result("textDocument/hover", {
-            "textDocument": {"uri": literal_uri}, "position": position(literal, literal.index("println") + 2)}))
+        self.assertIsNone(self.session.query("hover", literal_uri,
+            position=position(literal, literal.index("println") + 2)))
         # A documented user macro hovers with its doc block and $n annotations.
         macro_doc_uri = self.open(
             "/// Doubles a value.\n/// $1 : the value to double\nmacro twice(i32 v) { return v + v; }\n"
             "i32 main() { return @twice(2); }\n", "macrodoc.ag")
         macro_doc = ("/// Doubles a value.\n/// $1 : the value to double\n"
                      "macro twice(i32 v) { return v + v; }\ni32 main() { return @twice(2); }\n")
-        macro_hover = self.session.result("textDocument/hover", {
-            "textDocument": {"uri": macro_doc_uri}, "position": position(macro_doc, macro_doc.index("twice", macro_doc.index("@twice")) + 2)})
+        macro_hover = self.session.query("hover", macro_doc_uri,
+            position=position(macro_doc, macro_doc.index("twice", macro_doc.index("@twice")) + 2))
         macro_value = macro_hover["contents"]["value"]
         self.assertIn("macro twice(i32 v)", macro_value)
         self.assertIn("Doubles a value.", macro_value)
@@ -5450,12 +5201,12 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("macro twice(i32 v)", self.session.result("textDocument/hover", macro_call)["contents"]["value"])
         self.assertEqual(self.session.result("textDocument/definition", macro_call)["range"],
                          location(shared, "twice", shared.index("macro twice")))
-        labels = [item["label"] for item in self.session.result("textDocument/completion", {
-            "textDocument": {"uri": shared_uri}, "position": position(shared, shared.index("twice(3)") + 2)})["items"]]
+        labels = [item["label"] for item in self.session.completions(shared_uri, shared,
+            shared.index("twice(3)") + 2)]
         self.assertEqual(labels.count("twice"), 1)
         # Signature help inside a macro call lists the macro's parameters.
-        help_result = self.session.result("textDocument/signatureHelp", {
-            "textDocument": {"uri": shared_uri}, "position": position(shared, shared.index("@twice(") + len("@twice("))})
+        help_result = self.session.query("signatureHelp", shared_uri,
+            position=position(shared, shared.index("@twice(") + len("@twice(")))
         self.assertEqual([p["label"] for p in help_result["signatures"][0]["parameters"]], ["i32 v"])
         # `macro ReturnType name(...)`: the name is the identifier before the parameters.
         typed = ("/// Doubles a value.\nmacro i32 double_it(i32 value) { return value + value; }\n"
@@ -5467,23 +5218,22 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("Doubles a value.", typed_hover)
         self.assertEqual(self.session.result("textDocument/definition", typed_call)["range"],
                          location(typed, "double_it"))
-        typed_items = self.session.result("textDocument/completion", {
-            "textDocument": {"uri": typed_uri}, "position": position(typed, typed.index("@double_it") + 2)})["items"]
+        typed_items = self.session.completions(typed_uri, typed, typed.index("@double_it") + 2)
         self.assertIn("@double_it", [item["label"] for item in typed_items])
         self.assertNotIn("@i32", [item["label"] for item in typed_items])
-        typed_help = self.session.result("textDocument/signatureHelp", {
-            "textDocument": {"uri": typed_uri}, "position": position(typed, typed.index("@double_it(") + len("@double_it("))})
+        typed_help = self.session.query("signatureHelp", typed_uri,
+            position=position(typed, typed.index("@double_it(") + len("@double_it(")))
         self.assertEqual([p["label"] for p in typed_help["signatures"][0]["parameters"]], ["i32 value"])
         # Auto-import offers another file's functions, never its macros: the
         # inserted call would lack `@`.
         (self.root / "macro_provider.ag").write_text(
             "macro zz_macro_export(i32 v) { return v + v; }\ni32 zz_function_export() { return 1; }\n")
         self.session.send("workspace/didChangeWatchedFiles", {"changes": [
-            {"uri": (self.root / "macro_provider.ag").as_uri(), "type": 1}]})
+            {"uri": self.uri("macro_provider.ag"), "type": 1}]})
         consumer = "i32 main() { return zz_; }\n"
         consumer_uri = self.open(consumer, "macro_consumer.ag")
-        offered = [item["label"] for item in self.session.result("textDocument/completion", {
-            "textDocument": {"uri": consumer_uri}, "position": position(consumer, consumer.index("zz_") + 3)})["items"]]
+        offered = [item["label"] for item in self.session.completions(consumer_uri, consumer,
+            consumer.index("zz_") + 3)]
         self.assertIn("zz_function_export", offered)
         self.assertNotIn("zz_macro_export", offered)
 
@@ -5513,11 +5263,11 @@ class NativeLsp(unittest.TestCase):
         uri = self.open_in(session, text)
         session.send("textDocument/willSave", {"textDocument": {"uri": uri}, "reason": 1})
         # Format-on-save expands the single-line body into the canonical layout.
-        save_edits = session.result("textDocument/willSaveWaitUntil", {"textDocument": {"uri": uri}, "reason": 1})
+        save_edits = session.query("willSaveWaitUntil", uri, reason=1)
         self.assertEqual(apply_edits(text, save_edits), "i32 main() {\n    return 1;\n}\n")
         saved = text + "i32 saved_marker() { return 2; }\n"
         session.send("textDocument/didSave", {"textDocument": {"uri": uri}, "text": saved})
-        names = [item["name"] for item in session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})]
+        names = [item["name"] for item in session.query("documentSymbol", uri)]
         self.assertIn("saved_marker", names)
         # Without includeText the sync capability stays a plain boolean.
         plain, plain_caps = self.capable_session()
@@ -5626,15 +5376,12 @@ class NativeLsp(unittest.TestCase):
         self.assertIn("inlineCompletionProvider", caps)
         text = "import helper;\ni32 main() { return answer(7); }\n"
         uri = self.open_in(session, text)
-        monikers = session.result("textDocument/moniker", {
-            "textDocument": {"uri": uri}, "position": position(text, text.index("answer"))})
+        monikers = session.query("moniker", uri, position=position(text, text.index("answer")))
         self.assertEqual(monikers[0]["scheme"], "silver")
         self.assertEqual(monikers[0]["kind"], "import")
         self.assertTrue(monikers[0]["identifier"].endswith("#answer"))
-        self.assertIsNone(session.result("textDocument/moniker", {
-            "textDocument": {"uri": uri}, "position": position(text, text.index("\n"))}))
-        inline = session.result("textDocument/inlineCompletion", {
-            "textDocument": {"uri": uri}, "position": position(text, text.index("ans") + 3)})
+        self.assertIsNone(session.query("moniker", uri, position=position(text, text.index("\n"))))
+        inline = session.query("inlineCompletion", uri, position=position(text, text.index("ans") + 3))
         self.assertEqual(len(inline["items"]), 1)
         offered = json.dumps(inline["items"][0])
         self.assertIn("answer", offered)
@@ -5665,20 +5412,20 @@ class NativeLsp(unittest.TestCase):
         request = session.wait_notification("workspace/configuration")
         self.assertEqual(request["params"]["items"][0]["section"], "silver")
         session.respond(request["id"], [{"trace": "verbose"}])
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.query("documentSymbol", uri)
         traces = [m for m in session.notifications if m.get("method") == "$/logTrace"]
         self.assertTrue(any("documentSymbol" in m["params"]["message"] for m in traces))
         session.send("$/setTrace", {"value": "off"})
         # Drain the trace entry for the $/setTrace message itself, then verify
         # that later requests are no longer traced.
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.query("documentSymbol", uri)
         session.notifications.clear()
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.query("documentSymbol", uri)
         self.assertFalse(any(m.get("method") == "$/logTrace" for m in session.notifications))
         session.send("$/setTrace", {"value": "bogus"})
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.query("documentSymbol", uri)
         session.notifications.clear()
-        session.result("textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+        session.query("documentSymbol", uri)
         self.assertFalse(any(m.get("method") == "$/logTrace" for m in session.notifications))
 
     def test_workspace_folders_request_when_no_root_supplied(self):
@@ -5729,22 +5476,14 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual(len(session.result("workspace/symbol", {"query": "prompted_marker"})), 1)
 
     def test_static_sanitizer_diagnostics_and_quick_fixes(self):
-        repo = Path(__file__).resolve().parent.parent
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {
-                    "publishDiagnostics": {"relatedInformation": True},
-                    "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
-                }
-            },
-        })
-        session.send("initialized", {})
+        env["SILVER_SYSROOT"] = str(REPO)
+        session = self.start({
+            "textDocument": {
+            "publishDiagnostics": {"relatedInformation": True},
+            "codeAction": {"codeActionLiteralSupport": {"codeActionKind": {"valueSet": ["quickfix"]}}},
+            }
+            },env=env)
         text = (
             "import std.mem.alloc;\n"
             "void important() {}\n"
@@ -5809,11 +5548,8 @@ class NativeLsp(unittest.TestCase):
         self.assertTrue(leak_diag.get("relatedInformation"), "expected relatedInformation on leak diagnostic")
 
         # Quick fix for leak: Add defer free(leaked);
-        leak_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": leak_diag["range"],
-            "context": {"diagnostics": [leak_diag], "only": ["quickfix"]},
-        })
+        leak_actions = session.query("codeAction", uri, range=leak_diag["range"],
+            context={"diagnostics": [leak_diag], "only": ["quickfix"]})
         leak_fix = next((a for a in leak_actions if "defer free(leaked)" in a["title"]), None)
         self.assertIsNotNone(leak_fix, f"expected defer free quickfix, got: {leak_actions}")
         applied_leak = apply_edits(text, leak_fix["edit"]["changes"][uri])
@@ -5822,11 +5558,8 @@ class NativeLsp(unittest.TestCase):
         # An overwrite leak frees the old allocation before the assignment;
         # `defer free(ow);` would free the replacement twice.
         ow_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'ow'" in d["message"])
-        ow_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": ow_diag["range"],
-            "context": {"diagnostics": [ow_diag], "only": ["quickfix"]},
-        })
+        ow_actions = session.query("codeAction", uri, range=ow_diag["range"],
+            context={"diagnostics": [ow_diag], "only": ["quickfix"]})
         self.assertFalse(any("defer free(ow)" in a["title"] for a in ow_actions), ow_actions)
         ow_fix = next((a for a in ow_actions if "Free 'ow' before overwriting" in a["title"]), None)
         self.assertIsNotNone(ow_fix, f"expected free-before-overwrite quickfix, got: {ow_actions}")
@@ -5836,40 +5569,28 @@ class NativeLsp(unittest.TestCase):
         # `nd = nd.next;` reads the old allocation: freeing it first would be
         # a use after free, so no free-before-overwrite action is offered.
         nd_diag = next(d for d in diags if "is overwritten before being freed" in d["message"] and "'nd'" in d["message"])
-        nd_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": nd_diag["range"],
-            "context": {"diagnostics": [nd_diag], "only": ["quickfix"]},
-        })
+        nd_actions = session.query("codeAction", uri, range=nd_diag["range"],
+            context={"diagnostics": [nd_diag], "only": ["quickfix"]})
         self.assertFalse(any("Free 'nd'" in a["title"] or "free(nd)" in a["title"] for a in nd_actions), nd_actions)
         # The same holds when a block comment hides the read, and for a
         # compound assignment, which reads `cp` implicitly.
         for name in ("nc", "cp"):
             name_diag = next(d for d in diags if "is overwritten before being freed" in d["message"] and f"'{name}'" in d["message"])
-            name_actions = session.result("textDocument/codeAction", {
-                "textDocument": {"uri": uri},
-                "range": name_diag["range"],
-                "context": {"diagnostics": [name_diag], "only": ["quickfix"]},
-            })
+            name_actions = session.query("codeAction", uri, range=name_diag["range"],
+                context={"diagnostics": [name_diag], "only": ["quickfix"]})
             self.assertFalse(any(f"Free '{name}'" in a["title"] for a in name_actions), name_actions)
 
         # A null guard must not wrap a line holding a second statement: `extra`
         # would move into the guard's scope.
         tp_diag = next(d for d in diags if "sanitizer[null-deref]" in d["message"] and "'tp'" in d["message"])
-        tp_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": tp_diag["range"],
-            "context": {"diagnostics": [tp_diag], "only": ["quickfix"]},
-        })
+        tp_actions = session.query("codeAction", uri, range=tp_diag["range"],
+            context={"diagnostics": [tp_diag], "only": ["quickfix"]})
         self.assertFalse(any("Guard 'tp'" in a["title"] for a in tp_actions), tp_actions)
 
         # Quick fix for inline-block leak inserts inside the block before `}`.
         inline_diag = next(d for d in diags if "sanitizer[leak]" in d["message"] and "'inline_p'" in d["message"])
-        inline_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": inline_diag["range"],
-            "context": {"diagnostics": [inline_diag], "only": ["quickfix"]},
-        })
+        inline_actions = session.query("codeAction", uri, range=inline_diag["range"],
+            context={"diagnostics": [inline_diag], "only": ["quickfix"]})
         inline_fix = next((a for a in inline_actions if "defer free(inline_p)" in a["title"]), None)
         self.assertIsNotNone(inline_fix, f"expected inline defer free quickfix, got: {inline_actions}")
         applied_inline = apply_edits(text, inline_fix["edit"]["changes"][uri])
@@ -5877,11 +5598,8 @@ class NativeLsp(unittest.TestCase):
 
         # Quick fix for double-free deletes only `free(d);`, preserving `important();`.
         df_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"] and "'d'" in d["message"])
-        df_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": df_diag["range"],
-            "context": {"diagnostics": [df_diag], "only": ["quickfix"]},
-        })
+        df_actions = session.query("codeAction", uri, range=df_diag["range"],
+            context={"diagnostics": [df_diag], "only": ["quickfix"]})
         df_fix = next((a for a in df_actions if "Remove duplicate free(d)" in a["title"]), None)
         self.assertIsNotNone(df_fix, f"expected remove duplicate free quickfix, got: {df_actions}")
         applied_df = apply_edits(text, df_fix["edit"]["changes"][uri])
@@ -5891,11 +5609,8 @@ class NativeLsp(unittest.TestCase):
         # The deferred call is the duplicate here: removing it must also remove
         # `defer`, or the keyword would attach to the next statement.
         ddf_diag = next(d for d in diags if "sanitizer[double-free]" in d["message"] and "'dd'" in d["message"])
-        ddf_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": ddf_diag["range"],
-            "context": {"diagnostics": [ddf_diag], "only": ["quickfix"]},
-        })
+        ddf_actions = session.query("codeAction", uri, range=ddf_diag["range"],
+            context={"diagnostics": [ddf_diag], "only": ["quickfix"]})
         ddf_fix = next((a for a in ddf_actions if "Remove duplicate free(dd)" in a["title"]), None)
         self.assertIsNotNone(ddf_fix, f"expected remove duplicate free(dd) quickfix, got: {ddf_actions}")
         applied_ddf = apply_edits(text, ddf_fix["edit"]["changes"][uri])
@@ -5906,36 +5621,29 @@ class NativeLsp(unittest.TestCase):
         nd_diags = [d for d in diags if "sanitizer[null-deref]" in d["message"] and "'np'" in d["message"]]
         nd_diags.sort(key=lambda d: d["range"]["start"]["line"])
         self.assertEqual(len(nd_diags), 2, f"expected 2 null-deref diagnostics, got: {nd_diags}")
-        stmt_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": nd_diags[0]["range"],
-            "context": {"diagnostics": [nd_diags[0]], "only": ["quickfix"]},
-        })
+        stmt_actions = session.query("codeAction", uri, range=nd_diags[0]["range"],
+            context={"diagnostics": [nd_diags[0]], "only": ["quickfix"]})
         nd_fix = next((a for a in stmt_actions if "Guard 'np' against null" in a["title"]), None)
         self.assertIsNotNone(nd_fix, f"expected null guard quickfix for `*np = 1;`, got: {stmt_actions}")
         applied_nd = apply_edits(text, nd_fix["edit"]["changes"][uri])
         self.assertIn("if ((i64)np != 0) { *np = 1; }", applied_nd)
 
-        decl_actions = session.result("textDocument/codeAction", {
-            "textDocument": {"uri": uri},
-            "range": nd_diags[1]["range"],
-            "context": {"diagnostics": [nd_diags[1]], "only": ["quickfix"]},
-        })
+        decl_actions = session.query("codeAction", uri, range=nd_diags[1]["range"],
+            context={"diagnostics": [nd_diags[1]], "only": ["quickfix"]})
         decl_fix = next((a for a in decl_actions if "Guard 'np' against null" in a["title"]), None)
         self.assertIsNone(decl_fix, f"must not wrap variable declaration in null guard, got: {decl_actions}")
 
     def test_execute_command_run_sanitizer_publishes_runtime_asan_findings(self):
-        repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:
-            candidate = repo / "target" / "debug" / "agc"
+            candidate = REPO / "target" / "debug" / "agc"
             if candidate.is_file():
                 agc_path = str(candidate)
         if not agc_path or not Path(agc_path).is_file():
             self.skipTest("no agc binary available for silver.runSanitizer test")
 
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_SYSROOT"] = str(REPO)
         env["SILVER_AGC"] = agc_path
         run_tmp = self.root / "sanitizer-tmp"
         run_tmp.mkdir()
@@ -5943,16 +5651,9 @@ class NativeLsp(unittest.TestCase):
         cache = tempfile.TemporaryDirectory(prefix="silver-lsp-cache-")
         self.addCleanup(cache.cleanup)
         env["XDG_CACHE_HOME"] = cache.name
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
-            },
-        })
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
+            },env=env)
         buggy = self.root / "asan_lsp_uaf.ag"
         buggy.write_text(
             "import std.sys.os;\n"
@@ -5998,8 +5699,7 @@ class NativeLsp(unittest.TestCase):
         # Editing the file makes the runtime locations stale: the next report
         # keeps checker diagnostics but drops the silver-asan ones.
         text = buggy.read_text()
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": uri, "languageId": "silver", "version": 1, "text": text}})
+        session.open(uri, text)
         session.published(uri, 1)
         result = session.result("workspace/executeCommand", {
             "command": "silver.runSanitizer",
@@ -6007,9 +5707,7 @@ class NativeLsp(unittest.TestCase):
         })
         self.assertGreaterEqual(result["findings"], 1)
         self.assertTrue(any(d.get("source") == "silver-asan" for d in session.diagnostics[uri]["diagnostics"]))
-        session.send("textDocument/didChange", {
-            "textDocument": {"uri": uri, "version": 2},
-            "contentChanges": [{"text": "// moved\n" + text}]})
+        session.change(uri, 2, "// moved\n" + text)
         after_edit = session.published(uri, 2)["diagnostics"]
         self.assertFalse(any(d.get("source") == "silver-asan" for d in after_edit),
                          f"stale silver-asan diagnostics survived an edit: {after_edit}")
@@ -6034,28 +5732,20 @@ class NativeLsp(unittest.TestCase):
         self.assertEqual((result["ok"], result["exitCode"], result["findings"]), (False, 127, 0), result)
 
     def test_execute_command_run_sanitizer_withholds_locations_from_changed_files(self):
-        repo = Path(__file__).resolve().parent.parent
         agc_path = os.environ.get("SILVER_AGC")
         if not agc_path:
-            candidate = repo / "target" / "debug" / "agc"
+            candidate = REPO / "target" / "debug" / "agc"
             if candidate.is_file():
                 agc_path = str(candidate)
         if not agc_path or not Path(agc_path).is_file():
             self.skipTest("no agc binary available for silver.runSanitizer test")
 
         env = self.clean_env()
-        env["SILVER_SYSROOT"] = str(repo)
+        env["SILVER_SYSROOT"] = str(REPO)
         env["SILVER_AGC"] = agc_path
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {
-            "processId": None,
-            "rootUri": self.root.as_uri(),
-            "capabilities": {
-                "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
-            },
-        })
-        session.send("initialized", {})
+        session = self.start({
+            "textDocument": {"publishDiagnostics": {"relatedInformation": True, "versionSupport": True}},
+            },env=env)
         helper = self.root / "asan_cell.ag"
         helper_text = (
             "import std.mem.alloc;\n"
@@ -6096,14 +5786,12 @@ class NativeLsp(unittest.TestCase):
 
         # Unsaved edits to the imported file move its lines: its allocation and
         # free locations are dropped, the finding in the unchanged file stays.
-        session.send("textDocument/didOpen", {"textDocument": {
-            "uri": helper.as_uri(), "languageId": "silver", "version": 1,
-            "text": "// moved\n" + helper_text}})
+        session.open(helper.as_uri(), "// moved\n" + helper_text)
         session.published(helper.as_uri(), 1)
         result = run()
         self.assertEqual(result["withheld"], 0, result)
         self.assertNotIn(helper.as_uri(), asan_related_uris())
-        session.send("textDocument/didClose", {"textDocument": {"uri": helper.as_uri()}})
+        session.close_document(helper.as_uri())
 
         # A file modified on disk after `agc` started may not be the source it
         # compiled. A future mtime stands in for an edit made during the run.
@@ -6119,10 +5807,7 @@ class NativeLsp(unittest.TestCase):
         not_executable.chmod(0o644)
         env = self.clean_env()
         env["SILVER_AGC"] = str(not_executable)
-        session = Session(self.binary, self.root, env=env)
-        self.addCleanup(session.close)
-        session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {}})
-        session.send("initialized", {})
+        session = self.start(env=env)
         source = self.root / "exec_failure.ag"
         source.write_text("void main() {}\n")
         response = session.request("workspace/executeCommand", {
@@ -6133,14 +5818,13 @@ class NativeLsp(unittest.TestCase):
 
     def offered(self, uri, text, word, kind):
         """The actions of `kind` at `word`, by title, as the text each leaves."""
-        actions = self.session.result("textDocument/codeAction", {"textDocument": {"uri": uri},
-            "range": {"start": location(text, word)["start"], "end": location(text, word)["start"]},
-            "context": {"diagnostics": [], "only": [kind]}})
+        actions = self.session.query("codeAction", uri,
+            range={"start": location(text, word)["start"], "end": location(text, word)["start"]},
+            context={"diagnostics": [], "only": [kind]})
         return {action["title"]: apply_edits(text, action["edit"]["changes"][uri]) for action in actions}
 
     def assert_checks_clean(self, uri, text, version):
-        self.session.send("textDocument/didChange", {"textDocument": {"uri": uri, "version": version},
-                                                     "contentChanges": [{"text": text}]})
+        self.session.change(uri, version, text)
         self.assertEqual(self.session.published(uri, version)["diagnostics"], [], text)
 
     def test_quickfix_takes_the_suggested_name(self):
