@@ -757,6 +757,36 @@ fn pointer_owner_methods_run_from_source_and_the_module_artifact() {
 }
 
 #[test]
+fn imported_destructors_run_from_source_and_the_module_artifact() {
+    let project = Project::new("imported-drop");
+    project.write(
+        "helper.ag",
+        "import std.mem;\n\
+         struct Loud { i32* log; i32 id; }\n\
+         impl Drop for Loud { void drop(*self) { *self.log = *self.log * 10 + self.id; } }\n\
+         Loud loud(i32* log, i32 id) { Loud l = { .log = log, .id = id }; return move l; }\n",
+    );
+    project.write(
+        "main.ag",
+        "import helper;\n\
+         struct Holder { Loud inner; }\n\
+         i32 main() {\n    \
+         i32 log = 0;\n    \
+         {\n        \
+         Loud local = loud(&log, 1);\n        \
+         Holder holder = { .inner = loud(&log, 2) };\n    \
+         }\n    \
+         return log;\n}\n",
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        // The later local is dropped first.
+        assert_exit(&program, 21, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn imported_trait_bounds_resolve_from_the_module_artifact() {
     // A cached build compiles `helper` as its own unit, so `main` sees its
     // traits only through the module artifact. `own_params` is checked but

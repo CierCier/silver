@@ -538,6 +538,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             linkage: export.abi.clone(),
                         };
                         self.register_function_signature(&llvm_name, signature.clone());
+                        // The pass-1 scan for `impl Drop` sees only the items of
+                        // `program`, not those of a module that is linked.
+                        if export.impl_trait.as_deref() == Some("Drop")
+                            && let Some((owner, _)) = export.name.rsplit_once("::")
+                        {
+                            self.drop_trait_impl_owners.insert(owner.to_string());
+                        }
                         // Trait-visibility bridge: `impl Display for Owner`
                         // items from cached modules never enter
                         // `program.items`, so the pass-1

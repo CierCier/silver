@@ -687,10 +687,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let drop_owners = Self::owner_name_candidates_from_type(ty);
         for owner in &drop_owners {
             if self.drop_trait_impl_owners.contains(owner.as_str()) {
-                for candidate in self.overloaded_method_candidates(owner, "drop") {
-                    if self.module.get_function(&candidate).is_some() {
-                        return Ok(Some(candidate));
-                    }
+                let mut candidates = self.overloaded_method_candidates(owner, "drop");
+                candidates.extend(
+                    self.imported_function_links
+                        .get(&format!("{owner}::drop"))
+                        .cloned(),
+                );
+                if let Some(found) = candidates
+                    .into_iter()
+                    .find(|name| self.module.get_function(name).is_some())
+                {
+                    return Ok(Some(found));
                 }
             }
         }
