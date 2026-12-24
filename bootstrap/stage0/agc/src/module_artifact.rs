@@ -350,30 +350,37 @@ impl ModuleArtifact {
         ))
     }
 
-    /// The object or shared library built next to the interface.
-    fn library_path(&self, built: bool, unix: &str, windows: &str) -> Option<PathBuf> {
-        let artifact_path = self.artifact_path.as_ref().filter(|_| built)?;
-        let is_windows = crate::codegen::abi::target_is_windows(self.target());
-        Some(artifact_path.with_extension(if is_windows { windows } else { unix }))
+    /// The first of `candidates` that exists, or the first.
+    fn existing(candidates: Vec<PathBuf>) -> Option<PathBuf> {
+        let found = candidates.iter().find(|path| crate::build_record::exists(path)).cloned();
+        found.or_else(|| candidates.into_iter().next())
+    }
+
+    /// Where a library built next to the interface can be. `extensions` are
+    /// those of Unix and Windows. The target's own comes first, but `agsm`
+    /// writes `.o` for every target.
+    fn library_paths(&self, built: bool, mut extensions: [&str; 2]) -> Vec<PathBuf> {
+        if crate::codegen::abi::target_is_windows(self.target()) {
+            extensions.reverse();
+        }
+        let interface = self.artifact_path.iter().filter(|_| built);
+        interface.flat_map(|path| extensions.map(|extension| path.with_extension(extension))).collect()
     }
 
     pub fn static_library_path(&self) -> Option<PathBuf> {
-        let primary = self.library_path(self.code_artifacts.has_static_library, "o", "obj")?;
-        if crate::build_record::exists(&primary) {
-            return Some(primary);
-        }
+        let mut paths = self.library_paths(self.code_artifacts.has_static_library, ["o", "obj"]);
         // A build tree keeps `agm/x.agm` beside `obj/x.o`.
-        let artifact_path = self.artifact_path.as_ref()?;
-        let agm_dir = artifact_path.parent().filter(|dir| dir.ends_with("agm"));
-        let object = agm_dir
-            .and_then(Path::parent)
-            .zip(artifact_path.file_name())
-            .map(|(root, file)| root.join("obj").join(file).with_extension("o"));
-        Some(object.filter(|path| crate::build_record::exists(path)).unwrap_or(primary))
+        if let Some(object) = paths.iter().find(|path| path.extension().is_some_and(|extension| extension == "o"))
+            && let (Some(dir), Some(file)) = (object.parent(), object.file_name())
+            && dir.ends_with("agm")
+        {
+            paths.push(dir.with_file_name("obj").join(file));
+        }
+        Self::existing(paths)
     }
 
     pub fn shared_library_path(&self) -> Option<PathBuf> {
-        self.library_path(self.code_artifacts.has_shared_library, "so", "dll")
+        Self::existing(self.library_paths(self.code_artifacts.has_shared_library, ["so", "dll"]))
     }
 
     pub fn source_candidate_paths(&self) -> Vec<PathBuf> {
@@ -792,6 +799,38 @@ fn collect_implicit_type_params(ty: &ast::Type, params: &mut Vec<String>) {
 #[cfg(test)]
 mod reference_abi_tests {
     use super::*;
+
+    #[test]
+    fn a_module_library_is_found_under_every_name_a_tool_writes() {
+        let root = std::env::temp_dir().join(format!("agc-library-path-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("agm")).unwrap();
+        std::fs::create_dir_all(root.join("obj")).unwrap();
+        let source = root.join("cstub.ag");
+        std::fs::write(&source, "").unwrap();
+        let mut module = ModuleArtifact::from_source(&source).unwrap();
+        module.code_artifacts = ModuleCodeArtifacts { has_static_library: true, has_shared_library: true };
+        module.artifact_path = Some(root.join("agm/cstub.agm"));
+        for (target, own, other, shared) in [
+            ("x86_64-pc-windows-msvc", "agm/cstub.obj", "agm/cstub.o", "agm/cstub.dll"),
+            ("x86_64-unknown-linux-gnu", "agm/cstub.o", "agm/cstub.obj", "agm/cstub.so"),
+        ] {
+            module.target_triple = target.into();
+            assert_eq!(module.static_library_path(), Some(root.join(own)));
+            assert_eq!(module.shared_library_path(), Some(root.join(shared)));
+            // Each file written here takes precedence over the ones before.
+            for path in ["obj/cstub.o", other, own] {
+                std::fs::write(root.join(path), "").unwrap();
+                assert_eq!(module.static_library_path(), Some(root.join(path)), "{target}");
+            }
+            for path in ["obj/cstub.o", other, own] {
+                std::fs::remove_file(root.join(path)).unwrap();
+            }
+        }
+        module.code_artifacts = ModuleCodeArtifacts::default();
+        assert_eq!(module.static_library_path(), None);
+        assert_eq!(module.shared_library_path(), None);
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     #[test]
     fn current_artifacts_roundtrip_and_old_abi_headers_are_rejected() {
