@@ -379,6 +379,11 @@ impl<'t> Parser<'t> {
         while self.eat(&Token::Dot) {
             path.push(self.ident("invalid import path segment")?);
         }
+        // A module alias has no meaning to the compiler, but editors rewrite the
+        // path of `import a as b;`, so it must parse.
+        if self.eat(&Token::As) {
+            self.ident("expected a name after 'as'")?;
+        }
         if !self.at(&Token::LeftBrace) {
             self.expect(&Token::Semicolon, "expected ';' after import path")?;
             return Ok(ast::ImportItem { path, selection: None });
