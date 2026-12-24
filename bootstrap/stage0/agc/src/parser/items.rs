@@ -663,7 +663,7 @@ impl<'t> Parser<'t> {
         let Some(qualifiers) = self.qualifiers() else {
             return self.error("duplicate declaration qualifier");
         };
-        self.through_semicolon("missing ';' after global variable", |p| {
+        self.through_semicolon("expected a function, or a global variable ending in ';'", |p| {
             let mut var_type = p.require_ty("expected global variable type")?;
             let name = p.ident("expected global variable name")?;
             let is_volatile = volatile_binding(&mut var_type, qualifiers.is_volatile);
