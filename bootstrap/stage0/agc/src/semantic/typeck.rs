@@ -10025,31 +10025,21 @@ impl TypeChecker {
         }
         let local_impl_count = all_impls.len();
         for module in &self.imported_modules {
-            let macros = module.macro_items().unwrap_or_default();
-            for template_src in &module.generic_templates {
-                let file_id = crate::lexer::register_source_fragment(&module.source_path, template_src);
-                if let Ok(tokens) = crate::lexer::lex_with_source(template_src, file_id) {
-                    let mut parser =
-                        crate::parser::Parser::new_with_source(tokens, module.source_path.clone());
-                    let (mut prog, _) = parser.parse_program();
-                    crate::semantic::macro_expand::expand_imported_macros(&macros, &mut prog, &module.active_cfg);
-                    for item in prog.items {
-                        if let ast::ItemKind::Impl(mut impl_item) = item.kind {
-                            // Templates are parsed without the module's concrete declarations.
-                            impl_item.implicit_type_params.retain(|name| {
-                                !module.exports.iter().any(|export| {
-                                    matches!(
-                                        export.kind,
-                                        crate::module_artifact::ExportKind::Struct
-                                            | crate::module_artifact::ExportKind::Enum
-                                            | crate::module_artifact::ExportKind::TypeAlias
-                                    )
-                                        && export.name == *name
-                                })
-                            });
-                            all_impls.push(impl_item);
-                        }
-                    }
+            for item in module.template_items() {
+                if let ast::ItemKind::Impl(mut impl_item) = item.kind {
+                    // Templates are parsed without the module's concrete declarations.
+                    impl_item.implicit_type_params.retain(|name| {
+                        !module.exports.iter().any(|export| {
+                            matches!(
+                                export.kind,
+                                crate::module_artifact::ExportKind::Struct
+                                    | crate::module_artifact::ExportKind::Enum
+                                    | crate::module_artifact::ExportKind::TypeAlias
+                            )
+                                && export.name == *name
+                        })
+                    });
+                    all_impls.push(impl_item);
                 }
             }
         }
@@ -12397,7 +12387,7 @@ fn record_literal_type(expression: &ast::Expression, ty: &Type) {
 #[cfg(test)]
 mod tests {
     use super::{TypeChecker, msg};
-    use crate::{lexer, parser::Parser, symbol_table::CompilerSymbolTable};
+    use crate::{lexer, parser::parse_tokens, symbol_table::CompilerSymbolTable};
 
     /// `Tok` has a destructor, so it is not Copy. Stage0 converts between
     /// `bool` and `i64` arguments, so `read` and `pick` fit both overloads
@@ -12426,8 +12416,7 @@ mod tests {
 
     fn type_errors_in(source: &str) -> Vec<String> {
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, _) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12446,11 +12435,9 @@ mod tests {
                         impl B { &i32 get(&self) { return &self.value; } }\n\
                         &i32 pass_b(&B owner) { return owner.get(); }";
         let tokens = lexer::lex_with_source(source_a, 21).expect("probe should lex");
-        let (mut program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         let tokens = lexer::lex_with_source(source_b, 22).expect("probe should lex");
-        let (second_program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let second_program = parse_tokens(tokens).expect("probe should parse");
         program.items.extend(second_program.items);
         let mut checker = TypeChecker::new();
         let (type_errors, _) = checker
@@ -12528,8 +12515,7 @@ mod tests {
              i64 go<T{Echo}>(&T v) { return v.echo(5); }\n\
              i32 main() { S s = { .x = 4 }; return (i32)go(&s) - 5; }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, mut requests) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12583,8 +12569,7 @@ mod tests {
              return (i32)(a + b);\n\
              }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         let macro_errors = crate::semantic::macro_expand::expand_macros_in_program(&mut program);
         assert!(macro_errors.is_empty(), "{macro_errors:?}");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
@@ -12639,8 +12624,7 @@ mod tests {
              i64 go<T{Echo}>(&T v, i64 n) { return v.echo_ref(&n); }\n\
              i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i64)9); }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, mut requests) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12696,8 +12680,7 @@ mod tests {
              impl<A> R for W<A> { void next<V{R}>(&self, V v) { W<V> w = { .n = 0 }; v.next(w); } }\n\
              i32 main() { S s = { .n = 0 }; s.next(s); return 0; }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, _) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12720,8 +12703,7 @@ mod tests {
              i64 go<T{Echo}>(&T v, i32 small) { return v.echo(5, small); }\n\
              i32 main() { S s = { .x = 1 }; return (i32)go(&s, (i32)3); }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, mut requests) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12768,8 +12750,7 @@ mod tests {
              return a + (i32)b;\n\
              }\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, mut requests) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12816,8 +12797,7 @@ mod tests {
              i32 m = n > 0 ? n : 0;\n\
              return m;\n}\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, parse_errors) = Parser::new(tokens).parse_program();
-        assert!(parse_errors.is_empty(), "{parse_errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, _) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12859,8 +12839,7 @@ mod tests {
              total(1, 2, 3);\n\
              return 0;\n}\n";
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (mut program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let (errors, _) =
             TypeChecker::new().check_program_with_table(&program, &mut CompilerSymbolTable::new());
@@ -12957,8 +12936,7 @@ mod tests {
                 "i64 pick<T{{Copy}}>(T value) {{ return 0; }}\ni64 run({target} value) {{ return pick(value); }}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
-            let (mut program, errors) = Parser::new(tokens).parse_program();
-            assert!(errors.is_empty(), "probe should parse: {errors:?}");
+            let mut program = parse_tokens(tokens).expect("probe should parse");
             TypeChecker::resolve_type_aliases_in_program(&mut program);
             let (errors, _) = TypeChecker::new()
                 .with_imported_modules(&[module.clone()])
@@ -12992,8 +12970,7 @@ mod tests {
                  {body}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
-            let (mut program, errors) = Parser::new(tokens).parse_program();
-            assert!(errors.is_empty(), "probe should parse: {errors:?}");
+            let mut program = parse_tokens(tokens).expect("probe should parse");
             TypeChecker::resolve_type_aliases_in_program(&mut program);
             let (errors, _) = TypeChecker::new()
                 .check_program_with_table(&program, &mut CompilerSymbolTable::new());

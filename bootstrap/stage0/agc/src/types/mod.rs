@@ -692,9 +692,6 @@ impl Type {
         }
     }
 
-    pub fn normalized_eq(&self, other: &Type) -> bool {
-        self.canonical_key() == other.canonical_key()
-    }
 }
 
 impl fmt::Display for Type {

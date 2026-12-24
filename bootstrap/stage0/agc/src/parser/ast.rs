@@ -1,6 +1,6 @@
 // Abstract Syntax Tree node definitions for Silver language
 
-use crate::lexer::{CommentKind, Span};
+use crate::lexer::{CommentKind, Span, Token};
 use rustc_hash::FxHashMap;
 
 /// Top-level AST node representing a complete Silver program
@@ -425,6 +425,35 @@ pub enum PrimitiveType {
     Void,
 }
 
+impl PrimitiveType {
+    /// The primitive a keyword token names.
+    pub fn from_token(token: &Token) -> Option<Self> {
+        Some(match token {
+            Token::I8 => Self::I8,
+            Token::I16 => Self::I16,
+            Token::I32 => Self::I32,
+            Token::I64 => Self::I64,
+            Token::I128 => Self::I128,
+            Token::U8 => Self::U8,
+            Token::U16 => Self::U16,
+            Token::U32 => Self::U32,
+            Token::U64 => Self::U64,
+            Token::U128 => Self::U128,
+            Token::F32 => Self::F32,
+            Token::F64 => Self::F64,
+            Token::F80 => Self::F80,
+            Token::C32 => Self::C32,
+            Token::C64 => Self::C64,
+            Token::C80 => Self::C80,
+            Token::Bool => Self::Bool,
+            Token::Str => Self::Str,
+            Token::Char => Self::Char,
+            Token::Void => Self::Void,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct NamedType {
     pub path: Vec<Identifier>,
@@ -768,8 +797,14 @@ pub struct Expression {
 /// Holds an expression's resolved type. The type checker fills it through a
 /// shared reference, so it uses interior mutability. It never takes part in
 /// AST equality.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct TypeSlot(std::cell::RefCell<Option<Type>>);
+
+impl std::fmt::Debug for TypeSlot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&*self.0.borrow(), f)
+    }
+}
 
 impl TypeSlot {
     pub fn set(&self, ty: Type) {
@@ -977,9 +1012,14 @@ pub enum BinaryOperator {
 impl BinaryOperator {
     /// `+=` and the other operators that read the target and store into it.
     pub fn is_compound_assignment(&self) -> bool {
+        self.is_assignment() && *self != Self::Assign
+    }
+
+    pub fn is_assignment(&self) -> bool {
         matches!(
             self,
-            Self::AddAssign
+            Self::Assign
+                | Self::AddAssign
                 | Self::SubtractAssign
                 | Self::MultiplyAssign
                 | Self::DivideAssign

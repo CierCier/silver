@@ -52,7 +52,7 @@ loudly instead of miscompiling silently:
 - **Linker** (`link.rs`): `LinkFlavor::WasmLd` shells to `wasm-ld` (or
   `ld -flavor wasm`) with `--no-entry --export=_start --allow-undefined`;
   WASI imports resolve in the host at instantiation. Output defaults to
-  `a.wasm` (`driver.rs`); object files use `.o.wasm`.
+  `a.wasm` (`driver/plan.rs`); object files use `.o.wasm`.
 - **Imports** (`#[link_module("wasi_snapshot_preview1")]` + `#[link_name]`):
   new attribute pair emitting LLVM `wasm-import-module`/`wasm-import-name`.
   Without it, WASI calls are inexpressible — this was the first hard blocker.

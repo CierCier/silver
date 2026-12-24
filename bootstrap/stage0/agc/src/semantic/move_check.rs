@@ -613,22 +613,7 @@ impl Facts {
 
         // Generic impl exports are represented by source templates because a
         // method signature alone cannot identify their generic owner.
-        let macros = module.macro_items().unwrap_or_default();
-        for template in &module.generic_templates {
-            let file_id = crate::lexer::register_source_fragment(&module.source_path, template);
-            let Ok(tokens) = crate::lexer::lex_with_source(template, file_id) else {
-                continue;
-            };
-            let mut parser =
-                crate::parser::Parser::new_with_source(tokens, module.source_path.clone());
-            let (mut program, errors) = parser.parse_program();
-            if errors.is_empty() {
-                crate::semantic::macro_expand::expand_imported_macros(&macros, &mut program, &module.active_cfg);
-                for item in &program.items {
-                    self.add_item(item);
-                }
-            }
-        }
+        module.template_items().iter().for_each(|item| self.add_item(item));
     }
 
     /// Pointer/reference types are views and are never consumed by value.
@@ -3694,7 +3679,7 @@ fn index_element_type(ty: &ast::Type, index: &ast::Expression) -> Option<ast::Ty
 #[cfg(test)]
 mod tests {
     use crate::{
-        lexer, parser::Parser, semantic::typeck::TypeChecker, symbol_table::CompilerSymbolTable,
+        lexer, parser::parse_tokens, semantic::typeck::TypeChecker, symbol_table::CompilerSymbolTable,
     };
 
     /// Stand-ins for std.sync's Mutex and Guard, which `shared` and `lock`
@@ -3781,8 +3766,7 @@ mod tests {
     fn errors_with_items(items: &str, body: &str) -> Errors {
         let source = format!("{PRELUDE}{items}i64 main() {{\n{body}\nreturn 0;\n}}\n");
         let tokens = lexer::lex(&source).expect("probe should lex");
-        let (mut program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let mut checker = TypeChecker::new();
         let mut symbols = CompilerSymbolTable::new();

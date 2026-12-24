@@ -204,7 +204,7 @@ pub struct LexToken {
     pub text: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
@@ -220,6 +220,21 @@ pub struct Span {
     /// Macro expansion that copied this node from a macro body; 0 for source
     /// nodes. Lets span-keyed analyses tell repeated expansions apart.
     pub expansion: u32,
+}
+
+/// One line per span (`12..18 @3:5`, with the file and expansion when set),
+/// so a dumped AST (`--emit=ast`) stays readable.
+impl std::fmt::Debug for Span {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}..{} @{}:{}", self.start, self.end, self.start_line, self.start_col)?;
+        if self.file != 0 {
+            write!(f, " file {}", self.file)?;
+        }
+        if self.expansion != 0 {
+            write!(f, " expansion {}", self.expansion)?;
+        }
+        Ok(())
+    }
 }
 
 impl Span {
@@ -259,16 +274,6 @@ impl Span {
         self.file == 0 || self.start_line == 0
     }
 
-    /// Human-readable `path:line:col` for messages rendered without carets.
-    pub fn display_location(&self) -> String {
-        if self.is_synthetic() {
-            return String::from("unknown location");
-        }
-        let path = source_file(self.file)
-            .map(|f| f.path)
-            .unwrap_or_else(|| format!("file#{}", self.file));
-        format!("{}:{}:{}", path, self.start_line, self.start_col)
-    }
 }
 
 #[derive(Debug, Clone)]

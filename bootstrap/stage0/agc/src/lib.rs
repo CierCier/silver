@@ -1,5 +1,4 @@
 // Silver bootstrap compiler library.
-pub mod ast_tree;
 pub mod attributes;
 pub mod build_graph;
 pub mod build_manifest;
@@ -14,7 +13,6 @@ pub mod diagnostics;
 pub mod driver;
 pub mod frontend;
 pub mod intrinsics;
-pub mod grammar;
 pub mod lexer;
 pub mod sanitizer_report;
 pub mod sync_sugar;

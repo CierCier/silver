@@ -12,7 +12,6 @@
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::parser::ast;
-use crate::parser::prt_parser::PRT_Parser;
 use crate::types::Type;
 
 use super::monomorph::{substitute_ast_type, substitute_block_types};
@@ -279,7 +278,7 @@ fn instantiate(
     impl_params: &[String],
 ) -> ast::ImplFunction {
     // Receivers still spell `Self` here, which classification expects.
-    let method_kind = PRT_Parser::classify_impl_method(&function.parameters, self_type);
+    let method_kind = crate::parser::classify_impl_method(&function.parameters, self_type);
     let parameters = function
         .parameters
         .iter()

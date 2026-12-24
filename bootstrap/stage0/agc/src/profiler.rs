@@ -336,6 +336,14 @@ pub fn end_phase(name: &str) {
     with_profiler(|p| p.end_phase(name));
 }
 
+/// Runs `work` as phase `name`.
+pub fn phase<T>(name: &str, work: impl FnOnce() -> T) -> T {
+    begin_phase(name);
+    let result = work();
+    end_phase(name);
+    result
+}
+
 /// Record an instantaneous skipped phase (e.g. a duplicate import).
 pub fn skip_phase(name: &str) {
     with_profiler(|p| p.skip_phase(name));
@@ -353,16 +361,6 @@ pub fn read_rss_kb() -> Option<u64> {
         }
     }
     None
-}
-
-pub fn format_bytes(kb: u64) -> String {
-    if kb < 1024 {
-        format!("{kb} KB")
-    } else if kb < 1024 * 1024 {
-        format!("{:.1} MB", kb as f64 / 1024.0)
-    } else {
-        format!("{:.2} GB", kb as f64 / (1024.0 * 1024.0))
-    }
 }
 
 impl fmt::Display for Profiler {

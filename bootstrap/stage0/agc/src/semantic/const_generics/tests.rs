@@ -1,10 +1,9 @@
 use super::*;
-use crate::parser::Parser;
+use crate::parser::parse_tokens;
 
 fn lower_source(source: &str) -> Result<Program> {
     let tokens = crate::lexer::lex(source).unwrap();
-    let (mut program, errors) = Parser::new(tokens).parse_program();
-    assert!(errors.is_empty(), "{errors:?}");
+    let mut program = parse_tokens(tokens).expect("probe should parse");
     lower(&mut program, &[], 8, 0, &Default::default())?;
     Ok(program)
 }
@@ -348,8 +347,7 @@ fn where_clauses_bound_the_concrete_type() {
         "trait Gate { i64 g(&self); } i64 f<const i64 N>(&i32[N] a) where i32[N]{Gate} { return N; } void run(){ i32 b[4]; f(&b); }",
     )
     .unwrap();
-    let (mut program, errors) = Parser::new(tokens).parse_program();
-    assert!(errors.is_empty(), "{errors:?}");
+    let mut program = parse_tokens(tokens).expect("probe should parse");
     let lowered = lower(&mut program, &[], 8, 0, &Default::default()).unwrap();
     let bounded = lowered
         .obligations

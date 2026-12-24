@@ -7,7 +7,6 @@
 
 use crate::lexer;
 use crate::parser::ast;
-use crate::parser::prt_parser::PRT_Parser;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 /// Supported serialization format backends.
@@ -929,11 +928,6 @@ pub fn generate_from_json_source(s: &ast::StructItem) -> String {
 pub fn parse_impl_snippet(source: &str) -> Option<ast::Item> {
     let file_id = lexer::register_source("<synthetic:serialize>", source);
     let tokens = lexer::lex_with_source(source, file_id).ok()?;
-    let code_tokens: Vec<_> = tokens
-        .into_iter()
-        .filter(|t| !matches!(t.kind, lexer::Token::Comment { .. } | lexer::Token::Eof))
-        .collect();
-    let mut parser = PRT_Parser::new(None);
-    let program = parser.parse_program(&code_tokens).ok()?;
+    let program = crate::parser::parse_tokens(tokens).ok()?;
     program.items.into_iter().next()
 }

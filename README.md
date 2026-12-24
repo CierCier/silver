@@ -332,7 +332,7 @@ test for new behavior.
 
 ## Repository layout
 
-- `bootstrap/stage0/agc/`: The Silver compiler, in Rust: driver, frontend, and LLVM backend, using [Elise](https://github.com/CierCier/elise) for parsing
+- `bootstrap/stage0/agc/`: The Silver compiler, in Rust: driver, frontend, and LLVM backend
 - `bootstrap/aglsp/`: The language server, `aglsp`
 - `bootstrap/stage0/agsm/`: Source maps and module artifact generator
 - `bootstrap/stage0/ffi-rust/`: Optional Rust implementation behind Silver's versioned C ABI

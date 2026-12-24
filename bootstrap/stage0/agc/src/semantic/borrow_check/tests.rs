@@ -1,5 +1,5 @@
 use super::check_program;
-use crate::{lexer, parser::Parser, semantic::typeck, symbol_table::CompilerSymbolTable};
+use crate::{lexer, parser::parse_tokens, semantic::typeck, symbol_table::CompilerSymbolTable};
 
 const ESCAPES: &str = "returned reference does not outlive";
 const EXPIRED: &str = "reference to a block-local value escapes its scope";
@@ -9,8 +9,7 @@ const EXPIRED: &str = "reference to a block-local value escapes its scope";
 #[track_caller]
 fn check(source: &str, expected: &[(u32, &str)]) {
     let tokens = lexer::lex(source).expect("probe should lex");
-    let (mut program, errors) = Parser::new(tokens).parse_program();
-    assert!(errors.is_empty(), "probe should parse: {errors:?}");
+    let mut program = parse_tokens(tokens).expect("probe should parse");
     typeck::TypeChecker::resolve_type_aliases_in_program(&mut program);
     let mut checker = typeck::TypeChecker::new();
     let (errors, _) = checker.check_program_with_table(&program, &mut CompilerSymbolTable::new());

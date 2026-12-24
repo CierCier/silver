@@ -582,7 +582,7 @@ pub fn check_program(
 #[cfg(test)]
 mod tests {
     use crate::{
-        lexer, parser::Parser, semantic::typeck::TypeChecker, symbol_table::CompilerSymbolTable,
+        lexer, parser::parse_tokens, semantic::typeck::TypeChecker, symbol_table::CompilerSymbolTable,
     };
 
     /// A stand-in for std's Vec: the checks key on the `push` method.
@@ -596,8 +596,7 @@ mod tests {
     fn launch_errors(body: &str) -> Vec<String> {
         let source = format!("{POOL}i64 main() {{\n{body}\nreturn 0;\n}}\n");
         let tokens = lexer::lex(&source).expect("probe should lex");
-        let (mut program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let mut program = parse_tokens(tokens).expect("probe should parse");
         TypeChecker::resolve_type_aliases_in_program(&mut program);
         let mut checker = TypeChecker::new();
         let (type_errors, _) =

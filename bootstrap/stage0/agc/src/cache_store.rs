@@ -255,12 +255,6 @@ impl CacheKeyBuilder {
         self
     }
 
-    pub fn add_bytes(&mut self, bytes: &[u8]) -> &mut Self {
-        self.hasher.update(&(bytes.len() as u64).to_be_bytes());
-        self.hasher.update(bytes);
-        self
-    }
-
     pub fn add_file(&mut self, path: &Path) -> io::Result<&mut Self> {
         let mut file = fs::File::open(path)?;
         let mut buffer = [0u8; 8192];
@@ -914,22 +908,6 @@ impl CacheStore {
         })
     }
 
-    /// Cleans temporary staging files left behind by interrupted runs.
-    pub fn clean_tmp(&self) -> io::Result<usize> {
-        let _store_lock = self.lock_store(true)?;
-        let mut count = 0;
-        if let Ok(entries) = fs::read_dir(self.tmp_dir()) {
-            for entry in entries.flatten() {
-                if let Ok(file_type) = entry.file_type() {
-                    if file_type.is_file() && fs::remove_file(entry.path()).is_ok() {
-                        count += 1;
-                    }
-                }
-            }
-        }
-        Ok(count)
-    }
-
     /// Checks for a cached standalone object artifact.
     pub fn get_obj(&self, key: &CacheKey) -> Option<PathBuf> {
         let _store_lock = self.lock_store(false).ok()?;
@@ -1122,56 +1100,6 @@ impl CacheStore {
         Ok((deleted_count, freed_bytes))
     }
 
-    /// Prune cache entries older than `max_age`.
-    pub fn prune_older_than(&self, max_age: std::time::Duration) -> io::Result<(usize, u64)> {
-        let _store_lock = self.lock_store(true)?;
-        let now = std::time::SystemTime::now();
-        let mut deleted_count = 0;
-        let mut freed_bytes = 0;
-
-        for dir in &[self.agm_dir(), self.obj_dir(), self.manifest_dir()] {
-            if let Ok(entries) = fs::read_dir(dir) {
-                for entry in entries.flatten() {
-                    if let Ok(meta) = entry.metadata() {
-                        if meta.is_file() {
-                            if let Ok(mtime) = meta.modified() {
-                                if let Ok(age) = now.duration_since(mtime) {
-                                    if age > max_age {
-                                        let len = meta.len();
-                                        if fs::remove_file(entry.path()).is_ok() {
-                                            deleted_count += 1;
-                                            freed_bytes += len;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        Ok((deleted_count, freed_bytes))
-    }
-
-    /// Delete all cache content and recreate empty directory structure.
-    pub fn clean_all(&self) -> io::Result<()> {
-        let _store_lock = self.lock_store(true)?;
-        // Keep lock inodes stable for processes that open them after this call.
-        for directory in [
-            self.agm_dir(),
-            self.obj_dir(),
-            self.tmp_dir(),
-            self.manifest_dir(),
-        ] {
-            match fs::remove_dir_all(&directory) {
-                Ok(()) => {}
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
-            }
-        }
-        self.ensure_dirs()
-    }
 }
 
 #[derive(Debug, Clone, Default)]

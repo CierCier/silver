@@ -1,45 +1,30 @@
 //! Parsing for tools that must read a file while it is being edited.
 //!
-//! [`parse_ag`](super::parse_ag) lowers nothing when a file has a syntax
+//! [`parse_source`](super::parse_source) returns nothing when a file has a syntax
 //! error, because codegen must never see a truncated program. An editor needs
 //! every declaration it can still get, so this parser drops the smallest
 //! statement or item around each error and keeps the rest. It never invents
 //! code: each node it returns covers source text as written.
 
 use crate::lexer::{self, LexError, LexErrorCompat, LexToken, Token, lex_as_written, lex_with_source};
-use crate::parser::ast::{CommentItem, Program};
-use crate::parser::prt_parser::PRT_Parser;
+use crate::parser::ast::Program;
+use crate::parser::{Names, Parser};
 
 /// Statements dropped from one item before the whole item is.
 const MAX_DROPPED_STATEMENTS: usize = 16;
 
 /// Parses `source` with every item that can be read. Spans and byte offsets
-/// match `source`. Reports no errors; `parse_ag` does.
+/// match `source`. Reports no errors; `parse_source` does.
 pub fn parse_recovering(source: &str, file: u32) -> Program {
-    let mut comments = Vec::new();
-    let tokens: Vec<LexToken> = lex_recovering(source, file, lex_with_source)
-        .into_iter()
-        .filter(|token| match &token.kind {
-            Token::Comment { kind, text } => {
-                comments.push(CommentItem {
-                    kind: *kind,
-                    text: text.clone(),
-                    span: token.span,
-                });
-                false
-            }
-            Token::Eof => false,
-            _ => true,
-        })
-        .collect();
-
-    let mut parser = PRT_Parser::new(None);
-    if let Ok(mut program) = parser.parse_program(&tokens) {
+    let (tokens, comments) = super::split_comments(lex_recovering(source, file, lex_with_source));
+    let mut parser = Parser::new(&tokens, Names::default());
+    if let Ok(mut program) = parser.program() {
         program.comments = comments;
         return program;
     }
     // Items name types declared later in the file.
-    parser.seed_known_types_from_tokens(&tokens);
+    let mut names = parser.names;
+    names.seed(&tokens);
     let mut program = Program {
         attributes: Vec::new(),
         items: Vec::new(),
@@ -55,14 +40,17 @@ pub fn parse_recovering(source: &str, file: u32) -> Program {
         }
         let mut item = close(&item);
         for _ in 0..MAX_DROPPED_STATEMENTS {
-            match parser.parse_program(&item) {
+            let mut parser = Parser::new(&item, std::mem::take(&mut names));
+            let parsed = parser.program();
+            names = parser.names;
+            match parsed {
                 Ok(parsed) => {
                     program.attributes.extend(parsed.attributes);
                     program.items.extend(parsed.items);
                     break;
                 }
                 Err(error) => {
-                    let at = error.span().start;
+                    let at = error.span.start;
                     let Some((start, end)) = statement_around(&item, at) else {
                         break;
                     };

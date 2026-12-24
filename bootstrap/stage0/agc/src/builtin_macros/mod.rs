@@ -76,10 +76,6 @@ impl MacroRegistry {
         self.handlers.get(name).map(|h| h.as_ref())
     }
 
-    pub fn is_registered(&self, name: &str) -> bool {
-        self.handlers.contains_key(name)
-    }
-
     pub fn type_check(
         &self,
         name: &str,

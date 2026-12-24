@@ -149,7 +149,7 @@ pub struct FileIndex {
 
 impl FileIndex {
     pub fn build(text: &Text) -> Self {
-        let program = agc::grammar::parse_recovering(&text.content, 0);
+        let program = agc::parser::parse_recovering(&text.content, 0);
         let mut walker = Walker {
             text,
             comments: program.comments.iter().filter(|comment| comment.kind.is_doc()).collect(),

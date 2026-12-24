@@ -41,9 +41,9 @@ silver/
 ├── bootstrap/                   # Cargo workspace members
 │   ├── aglsp/                   # Language server, built on the compiler crate
 │   ├── stage0/
-│   │   ├── agc/                 # The Silver compiler source code (Rust crate, uses Elise)
+│   │   ├── agc/                 # The Silver compiler source code (Rust crate)
 │   │   │   ├── src/
-│   │   │   │   ├── main.rs          # Compiler driver, CLI options parsing, and build orchestrator
+│   │   │   │   ├── main.rs          # Entry point; the driver is in driver/
 │   │   │   │   ├── lib.rs           # Exported compiler modules
 │   │   │   │   ├── lexer.rs         # Token definition, lexical scanner, and spans
 │   │   │   │   ├── parser/          # Syntactic analysis and import resolution
@@ -69,8 +69,6 @@ silver/
 ├── tests/                       # Standard-library behavior suite
 └── scripts/                     # Packaging and release scripts
 ```
-> **External Dependency**: Parsing engine libraries (`elise-core`, `elise-lex`, `elise-parse`, `elise-grammar`) are maintained in the standalone repository [**CierCier/elise**](https://github.com/CierCier/elise).
-
 ---
 
 ## 3. Build & Test
@@ -124,7 +122,7 @@ Imports resolve through a sysroot cascade: `--sysroot DIR`, then
 ```mermaid
 flowchart TD
     Source[Source File .ag] --> Lex[Lexer: Tokenization & Spans]
-    Lex --> Parse[PRT Parser: Top-level Item Prediction & Reduction]
+    Lex --> Parse[Parser: Tokens to AST]
     Parse --> Import[Import Lowering: Inlines Files / Ingests .agm Metadata]
     Import --> SymInit[Symbol Table: Global Registration]
     SymInit --> Semantic[Semantic Analyzer: Symbol Validation & Comptime Hooks]
@@ -138,14 +136,13 @@ flowchart TD
 ### Detailed Compiler Stages
 
 #### 1. Lexer (`lexer.rs`)
-- Depends on the [**Elise**](https://github.com/CierCier/elise) parsing engine (`elise-core`, `elise-lex`) for token extraction, span tracking, and lexical streaming.
 - Scans raw text into a flat vector of `LexToken` containing the enum token type, exact character spans, and lexed text.
 - Supports multi-character tokens, complex numbers (e.g. `3.5i`), escape sequences, and keyword mapping.
 
-#### 2. Parser (`parser/prt_parser.rs`)
-- Built on the [**Elise**](https://github.com/CierCier/elise) grammar/reduction framework (`elise-parse`, `elise-grammar`) as a **Predictive Reduction Table (PRT) Parser**.
-- Looks ahead at the start of top-level blocks to map tokens to `TokenClass` (e.g., `Struct`, `Enum`, `Impl`, `TypeStart`) and predicts which `ItemProduction` to instantiate.
-- Finds item boundary segments (`find_item_end`) and executes a specialized reduction parser block on that slice of tokens.
+#### 2. Parser (`parser/`)
+- A hand-written recursive-descent parser over one token cursor (`cursor.rs`), with precedence climbing for binary operators.
+- `items.rs`, `statements.rs`, `expressions.rs`, `patterns.rs` and `types.rs` each hold that part of the grammar. `cursor.rs` documents how ambiguities are resolved.
+- `recover.rs` keeps what can be read from a file being edited, for the language server.
 
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
@@ -199,7 +196,7 @@ ownership analysis. The existing monomorphizer handles type-only templates.
 - Keeps struct and array values in memory (`aggregate.rs`), as clang does. A value is the `load` of its place: storing it copies the place with `memcpy`, and reading a field loads through a GEP, as long as nothing has written memory since the load. Structs of one or two scalar fields stay SSA values and are loaded and stored field by field. The -O2 pipeline runs `sroa` to promote these GEP- and `memcpy`-accessed locals to registers.
 - Never passes or returns a struct or array as a first-class LLVM value between Silver functions, because LLVM's -O0 instruction selector (FastISel) cannot lower one. `function_abi.rs` (`PassMode`) defines the internal ABI. A struct of one to four scalar fields passes as those fields, so it travels in registers. Any other aggregate passes as a pointer to a caller-owned copy, and the callee copies it into its own frame slot, where debug info and backtraces read it. A one-field struct returns as its field; any other aggregate result returns through a hidden first pointer argument. `extern "C"` and other foreign linkages keep the platform ABI.
 
-#### 10. Linker (`main.rs` link driver)
+#### 10. Linker (`link.rs`)
 - Compiles generated LLVM IR into temporary object files.
 - Invokes target toolchains (system `cc` or `ld.lld`) to perform symbol resolution, linking in required library dependencies and producing executables or shared libraries.
 
@@ -367,7 +364,7 @@ Compiler diagnostic messages are rendered using the `diagnostics::render` utilit
 
 DWARF is emitted by default for non-release builds (no `-O` / `-O0`) and
 stripped for release builds (`-O1+`). `-g` forces it on, `-g0` (normalized
-to `--g0` by the `main.rs` shim — clap shorts are single characters) forces
+to `--g0` in `driver/cli.rs` — clap shorts are single characters) forces
 it off; an explicit flag always wins.
 
 Full DWARF (not just line tables):
@@ -427,9 +424,8 @@ When introducing a new syntax item or language capability, follow this checklist
    - Add scanner rules mapping keyword text or character sequences to the token.
 2. **AST (`parser/ast.rs`)**:
    - Add the AST structural representation (struct or enum variant).
-3. **Parser (`parser/prt_parser.rs`)**:
-   - Register token class mappings in `TokenClass` if lookahead is affected.
-   - Implement the syntactic reduction rule function mapping from token streams to your AST node.
+3. **Parser (`parser/`)**:
+   - Parse the new form where its kind is read, such as `Parser::item` in `items.rs` or `block_statement` in `statements.rs`.
 4. **Symbol Table (`symbol_table.rs`)**:
    - Add a matching `SymbolKind` if the new item defines a scope or binds names.
    - Implement name recording in `record_item_symbols`.

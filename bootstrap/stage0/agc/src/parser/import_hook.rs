@@ -662,9 +662,9 @@ fn parse_program_from_file(
     if verbose {
         crate::profiler::begin_phase(&format!("parse {label}"));
     }
-    let (mut program, errors) = match crate::grammar::parse_source(&src, file_id) {
+    let (mut program, errors) = match crate::parser::parse_source(&src, file_id) {
         Ok(program) => (program, Vec::new()),
-        Err(errors) => (crate::grammar::parse_recovering(&src, file_id), errors),
+        Err(errors) => (crate::parser::parse_recovering(&src, file_id), errors),
     };
     program.items.retain(|item| !crate::attributes::is_test_function(&item.attributes));
     if verbose {

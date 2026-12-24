@@ -1215,12 +1215,11 @@ fn sort_trait_errors(errors: &mut Vec<TraitError>) {
 #[cfg(test)]
 mod tests {
     use crate::lexer;
-    use crate::parser::Parser;
+    use crate::parser::parse_tokens;
 
     fn trait_errors(source: &str) -> Vec<String> {
         let tokens = lexer::lex(source).expect("probe should lex");
-        let (program, errors) = Parser::new(tokens).parse_program();
-        assert!(errors.is_empty(), "probe should parse: {errors:?}");
+        let program = parse_tokens(tokens).expect("probe should parse");
         super::validate_traits(&program).into_iter().map(|error| error.message).collect()
     }
 
@@ -1287,8 +1286,7 @@ mod tests {
                 "trait Needs<T{{Copy}}> {{ }}\nstruct Sink {{ i64 n; }}\nimpl Needs<{target}> for Sink {{ }}\n"
             );
             let tokens = lexer::lex(&source).expect("probe should lex");
-            let (program, errors) = Parser::new(tokens).parse_program();
-            assert!(errors.is_empty(), "probe should parse: {errors:?}");
+            let program = parse_tokens(tokens).expect("probe should parse");
             super::validate_traits_with_imports(&program, &Default::default(), &[module.clone()])
                 .into_iter()
                 .map(|error| error.message)

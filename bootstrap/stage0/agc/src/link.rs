@@ -255,13 +255,13 @@ fn msvc_default_libs(static_crt: bool) -> &'static [&'static str] {
 /// the discovered MSVC/SDK dirs), in its order, for probing which library
 /// file a bare `#[link]` name resolves to.
 fn native_search_dirs_win(
-    plan: &CompilePlan,
     dependency_paths: &[PathBuf],
     msvc_dirs: &[PathBuf],
+    lib_dirs: &[PathBuf],
 ) -> Vec<PathBuf> {
     let mut dirs = msvc_dirs.to_vec();
     dirs.extend(dependency_library_dirs(dependency_paths));
-    dirs.extend(plan.lib_dirs.iter().cloned());
+    dirs.extend(lib_dirs.iter().cloned());
     dirs
 }
 
@@ -464,16 +464,16 @@ pub(crate) fn link_exe(
     if object_paths.is_empty() {
         return Err("no object files to link".to_string());
     }
-    match LinkFlavor::for_target(plan.target.as_deref()) {
+    match LinkFlavor::for_target(plan.target()) {
         LinkFlavor::LldLink => {
             link_exe_with_lld_link(plan, object_paths, dependency_paths, native_libs)
         }
         LinkFlavor::WasmLd => link_exe_with_wasm_ld(plan, object_paths, dependency_paths),
         LinkFlavor::UnsupportedMinGW => Err(MINGW_UNSUPPORTED_ERR.to_string()),
         LinkFlavor::GnuLd => {
-            if plan.sanitize_address || plan.sanitize_leak {
-                if let Some(triple) = plan.target.as_deref()
-                    && crate::driver::target_is_foreign_linux_host(triple)
+            if plan.sanitize.address || plan.sanitize.leak {
+                if let Some(triple) = plan.target()
+                    && crate::driver::is_foreign_linux(triple)
                 {
                     return Err(
                         "-fsanitize is only supported for the host Linux target (cross-target sanitizer linking is unsupported)"
@@ -598,17 +598,17 @@ pub(crate) fn link_exe_with_lld_link(
     for dir in dependency_library_dirs(dependency_paths) {
         link.arg(format!("/LIBPATH:{}", dir.display()));
     }
-    for dir in &plan.lib_dirs {
+    for dir in &plan.cli.lib_dirs {
         link.arg(format!("/LIBPATH:{}", dir.display()));
     }
 
-    for lib in msvc_default_libs(plan.static_link) {
+    for lib in msvc_default_libs(plan.cli.static_link) {
         link.arg(lib);
     }
     // `#[link(name = "foo")]` native deps resolve against the SDK/libpath as foo.lib.
-    let search_dirs = native_search_dirs_win(plan, dependency_paths, &msvc_dirs);
+    let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, &plan.cli.lib_dirs);
     for lib in native_libs {
-        add_native_library_win(&mut link, lib, &search_dirs, plan.static_link);
+        add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
     }
 
     run_tool(link, tool_name)
@@ -697,16 +697,16 @@ pub(crate) fn link_exe_with_ld_lld(
     // external shared libraries (e.g. raylib) are linked. `--static` restores
     // the fully static executable.
     let mut search_dirs = cc_library_dirs();
-    search_dirs.extend(plan.lib_dirs.iter().cloned());
-    if plan.static_link {
+    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
+    if plan.cli.static_link {
         link.arg("-static");
     } else if link_has_shared_libraries(native_libs, &search_dirs, dependency_paths) {
-        link.arg("--dynamic-linker").arg(dynamic_linker(plan.target.as_deref()));
+        link.arg("--dynamic-linker").arg(dynamic_linker(plan.target()));
     }
 
     // No emulation flag: ld.lld takes the target machine from the first
     // object, so `--target` builds link without one.
-    if let Some(sysroot) = &plan.sysroot {
+    if let Some(sysroot) = &plan.cli.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
 
@@ -717,14 +717,14 @@ pub(crate) fn link_exe_with_ld_lld(
         link.arg(dep);
     }
 
-    let has_shared = !plan.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
+    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
     for dir in cc_library_dirs() {
         link.arg("-L").arg(&dir);
         if has_shared {
             link.arg("-rpath").arg(&dir);
         }
     }
-    for dir in &plan.lib_dirs {
+    for dir in &plan.cli.lib_dirs {
         link.arg("-L").arg(dir);
         link.arg("-rpath").arg(dir);
     }
@@ -756,19 +756,19 @@ pub(crate) fn link_exe_with_cc(
     }
     // Non-PIC objects require an ET_EXEC executable; when shared libraries
     // are linked the driver adds PT_INTERP/DYNAMIC itself.
-    if should_force_non_pie(plan.target.as_deref()) {
+    if should_force_non_pie(plan.target()) {
         link.arg("-no-pie");
     }
-    if let Some(sysroot) = &plan.sysroot {
+    if let Some(sysroot) = &plan.cli.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
-    let sanitizing = plan.sanitize_address || plan.sanitize_leak;
+    let sanitizing = plan.sanitize.address || plan.sanitize.leak;
     if plan.debug_info || sanitizing {
         link.arg("-g");
     }
-    if plan.sanitize_address {
+    if plan.sanitize.address {
         link.arg("-fsanitize=address");
-    } else if plan.sanitize_leak {
+    } else if plan.sanitize.leak {
         link.arg("-fsanitize=leak");
     }
     if !sanitizing {
@@ -776,8 +776,8 @@ pub(crate) fn link_exe_with_cc(
         link.arg("-nostdlib");
     }
     let mut search_dirs = cc_library_dirs();
-    search_dirs.extend(plan.lib_dirs.iter().cloned());
-    if plan.static_link {
+    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
+    if plan.cli.static_link {
         link.arg("-static");
     } else if !sanitizing {
         // External shared libraries carry their own glibc/libstdc++ deps; let
@@ -785,17 +785,17 @@ pub(crate) fn link_exe_with_cc(
         // (the `-nostdlib` above leaves them out of the link).
         link.arg("-Wl,--allow-shlib-undefined");
         if link_has_shared_libraries(native_libs, &search_dirs, dependency_paths) {
-            link.arg(format!("-Wl,-dynamic-linker,{}", dynamic_linker(plan.target.as_deref())));
+            link.arg(format!("-Wl,-dynamic-linker,{}", dynamic_linker(plan.target())));
         }
     }
-    let has_shared = !plan.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
+    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
     for dir in cc_library_dirs() {
         link.arg("-L").arg(&dir);
         if has_shared {
             link.arg(format!("-Wl,-rpath,{}", dir.display()));
         }
     }
-    for dir in &plan.lib_dirs {
+    for dir in &plan.cli.lib_dirs {
         link.arg("-L").arg(dir);
         link.arg(format!("-Wl,-rpath,{}", dir.display()));
     }
@@ -815,8 +815,9 @@ pub(crate) fn link_shared_module(
     output_path: &Path,
     dependency_paths: &[PathBuf],
     native_libs: &[String],
+    lib_dirs: &[PathBuf],
 ) -> Result<(), String> {
-    let flavor = LinkFlavor::for_target(plan.target.as_deref());
+    let flavor = LinkFlavor::for_target(plan.target());
     if flavor == LinkFlavor::UnsupportedMinGW {
         return Err(MINGW_UNSUPPORTED_ERR.to_string());
     }
@@ -852,15 +853,15 @@ pub(crate) fn link_shared_module(
         for dir in dependency_library_dirs(dependency_paths) {
             link.arg(format!("/LIBPATH:{}", dir.display()));
         }
-        for dir in &plan.lib_dirs {
+        for dir in lib_dirs {
             link.arg(format!("/LIBPATH:{}", dir.display()));
         }
-        for lib in msvc_default_libs(plan.static_link) {
+        for lib in msvc_default_libs(plan.cli.static_link) {
             link.arg(lib);
         }
-        let search_dirs = native_search_dirs_win(plan, dependency_paths, &msvc_dirs);
+        let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, lib_dirs);
         for lib in native_libs {
-            add_native_library_win(&mut link, lib, &search_dirs, plan.static_link);
+            add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
         }
         return run_tool(link, "COFF shared linker");
     }
@@ -869,13 +870,13 @@ pub(crate) fn link_shared_module(
         .arg("-o")
         .arg(output_path)
         .arg(object_path);
-    if let Some(sysroot) = &plan.sysroot {
+    if let Some(sysroot) = &plan.cli.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
     for dep in dependency_paths {
         link.arg(dep);
     }
-    for dir in &plan.lib_dirs {
+    for dir in lib_dirs {
         link.arg("-L").arg(dir);
     }
     for dir in dependency_library_dirs(dependency_paths) {

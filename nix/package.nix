@@ -56,12 +56,7 @@ rustPlatform.buildRustPackage {
       (fs.maybeMissing ../tests/__pycache__);
   };
 
-  cargoLock = {
-    lockFile = ../Cargo.lock;
-    outputHashes = {
-      "elise-core-0.1.0" = "sha256-Fc8asqXxetC49IF1GXzryvbivJHWvCoyBepcrOUwHeU=";
-    };
-  };
+  cargoLock.lockFile = ../Cargo.lock;
 
   nativeBuildInputs = [
     pkg-config

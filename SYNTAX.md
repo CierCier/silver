@@ -28,7 +28,7 @@ prove type checking, code generation, or runtime behavior.
 | Area | Implementation | Stdlib examples |
 |---|---|---|
 | Tokens and literals | [lexer](bootstrap/stage0/agc/src/lexer.rs) | [byte formatting](tests/format_bytes_test.ag) |
-| Types, expressions, and patterns | [parser](bootstrap/stage0/agc/src/parser/prt_parser.rs), [type checker](bootstrap/stage0/agc/src/semantic/typeck.rs) | [slices](tests/slice_syntax_test.ag) |
+| Types, expressions, and patterns | [parser](bootstrap/stage0/agc/src/parser/mod.rs), [type checker](bootstrap/stage0/agc/src/semantic/typeck.rs) | [slices](tests/slice_syntax_test.ag) |
 | Declarations and imports | [import loader](bootstrap/stage0/agc/src/parser/import_hook.rs) | [stdlib re-exports](tests/std_shim_test.ag) |
 | Functions, callbacks, and generics | [monomorphization](bootstrap/stage0/agc/src/semantic/monomorph.rs) | [Result callbacks](tests/result_combinators_test.ag), [checked conversions](tests/checked_conversion_test.ag) |
 | Traits, operators, and casts | [operator traits](std/ops.ag), [operator codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/operators.rs) | [comparison](tests/compare_trait_test.ag), [sequences](tests/sequence_traits_test.ag) |
@@ -1385,7 +1385,7 @@ enums print their variant name.
 
 ## 6. Operator Precedence & Associativity
 
-Actual precedence as implemented in the Pratt parser (`prt_parser.rs`):
+Actual precedence as implemented in the parser (`parser/expressions.rs`):
 
 | Priority | Operators | Associativity |
 |---|---|---|

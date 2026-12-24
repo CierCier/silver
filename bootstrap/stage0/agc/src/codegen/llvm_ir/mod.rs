@@ -1,3 +1,5 @@
+use std::path::Path;
+
 use rustc_hash::FxHashSet as HashSet;
 
 use rustc_hash::FxHashMap as HashMap;
@@ -11,6 +13,7 @@ use inkwell::values::{FunctionValue, GlobalValue, PointerValue};
 
 use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
+use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::types::Type;
@@ -141,6 +144,32 @@ impl SanitizeConfig {
     pub fn any(self) -> bool {
         self.address || self.leak
     }
+}
+
+/// A checked and monomorphized program to generate code for.
+pub struct CodegenInput<'a> {
+    pub program: &'a ast::Program,
+    pub imported_modules: &'a [ModuleArtifact],
+    pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
+    /// The path and text of the main source file.
+    pub source: (&'a Path, &'a str),
+    pub options: CodegenOptions<'a>,
+}
+
+#[derive(Clone, Copy)]
+pub struct CodegenOptions<'a> {
+    /// The host when None.
+    pub target: Option<&'a str>,
+    pub opt_level: Option<&'a str>,
+    pub debug_info: bool,
+    pub leak_check: bool,
+    pub sanitize: SanitizeConfig,
+    pub emit_bt_tables: bool,
+    /// The unit whose inline globals this module defines.
+    pub inline_global_owner: Option<&'a Path>,
+    /// Emit a large module as several objects in parallel, written next to
+    /// the requested path as `part_object_path` names them.
+    pub split: bool,
 }
 
 pub struct LlvmIrGenerator<'ctx> {
