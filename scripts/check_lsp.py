@@ -3713,6 +3713,54 @@ class NativeLsp(unittest.TestCase):
         signature = self.session.result("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position(text, text.index("42"))})
         self.assertEqual(signature["signatures"][0]["parameters"][0]["label"], "i32 value")
 
+    def test_refactorings_refuse_edits_that_change_the_program(self):
+        def refused(uri, text, name, new, start=0):
+            response = self.session.request("textDocument/rename", {**self.at(uri, text, name, start), "newName": new})
+            self.assertEqual(response.get("error", {}).get("code"), -32602, (name, new, response))
+        # An import alias cannot take a name the file already uses.
+        text = ("import helper { answer as calculate };\n"
+                "i32 main() { i32 count = 1; return calculate(count); }\n")
+        refused(self.open(text), text, "calculate", "count", text.index("return"))
+        # A member may exist in another file that extends the type.
+        (self.root / "shape.ag").write_text("struct Shape { i32 side; }\nimpl Shape { i32 area(&self) { return self.side; } }\n")
+        (self.root / "extra.ag").write_text("import shape;\nimpl Shape { i32 size(&self) { return 2; } }\n")
+        uri = (self.root / "shape.ag").as_uri()
+        text = (self.root / "shape.ag").read_text()
+        self.open(text, "shape.ag")
+        refused(uri, text, "area", "size")
+        # A trait outside the workspace fixes the names of its methods.
+        with tempfile.TemporaryDirectory(prefix="silver-lsp-outside-") as outside:
+            (Path(outside) / "std").mkdir()
+            (Path(outside) / "std" / "shown.ag").write_text("trait Shown { i32 shown(&self); }\n")
+            session = Session(self.binary, self.root, env={**self.clean_env(), "SILVER_SYSROOT": outside})
+            self.addCleanup(session.close)
+            session.result("initialize", {"processId": None, "rootUri": self.root.as_uri(), "capabilities": {
+                "workspace": {"didChangeWatchedFiles": {"dynamicRegistration": True}}}})
+            session.send("initialized", {})
+            # The server watches files that are not open.
+            asked = session.wait_notification("client/registerCapability")
+            registration = asked["params"]["registrations"][0]
+            self.assertEqual(registration["method"], "workspace/didChangeWatchedFiles")
+            self.assertEqual([watcher["globPattern"] for watcher in registration["registerOptions"]["watchers"]],
+                             ["**/*.ag", "**/silver.toml"])
+            session.respond(asked["id"], None)
+            text = "import std.shown;\nstruct Own {}\nimpl Shown for Own { i32 shown(&self) { return 1; } }\n"
+            uri = self.open_in(session, text, "own.ag")
+            response = session.request("textDocument/rename", {**self.at(uri, text, "shown", text.index("{ i32")), "newName": "print"})
+            self.assertEqual(response.get("error", {}).get("code"), -32602, response)
+        # Code that runs on a condition stays there, and a name must be free.
+        text = ("bool touch() { return true; }\ni32 main() {\n    bool flag = false;\n    bool done = flag && touch();\n"
+                "    i32 n = flag ? 1 + 1 : 2 + 2;\n    i32 plain = 3 + 3;\n    return n + plain;\n}\n")
+        uri = self.open(text)
+        def extract(expression, name):
+            place = location(text, expression, text.index("done ="))
+            return self.session.request("workspace/executeCommand", {
+                "command": "silver.extractVariable", "arguments": [uri, place, name]})
+        for expression, name in [("touch()", "touched"), ("1 + 1", "two"), ("2 + 2", "four"),
+                                 ("3 + 3", "flag"), ("3 + 3", "return"), ("3 + 3", "")]:
+            self.assertIn("error", extract(expression, name), (expression, name))
+        self.assertIn("result", extract("3 + 3", "six"))
+
     def test_function_rename_and_references_exclude_import_module_paths(self):
         package = self.root / "pkg"
         package.mkdir()
@@ -6121,6 +6169,13 @@ class NativeLsp(unittest.TestCase):
                 "i32 main() { return 0; }\n")
         uri = self.open(text)
         self.session.published(uri, 1)
+        # An overload is missing until its own parameter types are implemented.
+        overloads = ("trait Pick { i32 pick(&self, i32 value); i32 pick(&self, bool flag); }\nstruct Own {}\n"
+                     "impl Pick for Own {\n    i32 pick(&self, i32 other) { return other; }\n}\n")
+        overloads_uri = self.open(overloads, "overloads.ag")
+        stub = self.offered(overloads_uri, overloads, "Own {\n", "refactor.rewrite")["Add the missing methods of Pick"]
+        self.assertIn("    i32 pick(&self, bool flag) {\n    }\n}", stub)
+        self.assertEqual(stub.count("i32 value"), 1)
         fixed = self.offered(uri, text, "Square {\n", "refactor.rewrite")["Add the missing methods of Shape"]
         self.assertIn("{ self.side = 0; }\n    void grow(&mut self, i64 by) {\n    }\n}\n", fixed)
         self.assertNotIn("sides", fixed.split("impl")[1])

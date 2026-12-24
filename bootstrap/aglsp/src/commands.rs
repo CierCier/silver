@@ -42,7 +42,8 @@ pub fn execute(
             let file = snapshot.file_at(&url).ok_or(Failure::InvalidParams)?;
             let span = file.text.bytes(range).ok_or(Failure::InvalidParams)?;
             let Some(edits) = extract_variable(&file, span, name.as_deref()) else {
-                return Err(Failure::Failed("select one whole expression to extract".to_string()));
+                let message = "select one whole expression that runs once, and a new name for it";
+                return Err(Failure::Failed(message.to_string()));
             };
             let edit = workspace_edit(snapshot, client, vec![(file.path.clone(), edits)]);
             Ok(if client.applies_edits {

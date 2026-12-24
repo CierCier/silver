@@ -84,6 +84,8 @@ enum Asked {
     Folders,
     Reload,
     IndexProgress,
+    /// Nothing depends on the answer.
+    Watchers,
     /// Answer this request when the edit was applied.
     Applied(Id),
     Shown(Id),
@@ -621,6 +623,15 @@ impl Server {
         if self.snapshot.roots.is_empty() && self.client.has_folders {
             self.ask("workspace/workspaceFolders", None, Asked::Folders);
         }
+        if self.client.registers_watchers {
+            // Files that are not open change on disk too.
+            let watchers = ["**/*.ag", "**/silver.toml"].map(|glob| json!({ "globPattern": glob }));
+            let method = "workspace/didChangeWatchedFiles";
+            let registration =
+                json!({ "id": "silver/files", "method": method, "registerOptions": { "watchers": watchers } });
+            let params = json!({ "registrations": [registration] });
+            self.ask("client/registerCapability", Some(params), Asked::Watchers);
+        }
         if self.client.creates_progress {
             let params = json!({ "token": INDEX_TOKEN });
             self.ask("window/workDoneProgress/create", Some(params), Asked::IndexProgress);
@@ -828,6 +839,7 @@ impl Server {
                     }
                 }
             }
+            Asked::Watchers => {}
             Asked::Applied(request) => match result {
                 Ok(outcome) if outcome["applied"] == true => {
                     self.output.result(&request, Value::Null);

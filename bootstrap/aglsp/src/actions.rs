@@ -8,8 +8,9 @@ use crate::client::Client;
 use crate::completion::code_end;
 use crate::edits::workspace_edit;
 use crate::imports::candidates;
-use crate::index::{DeclKind, Name, NodeKind, Role};
-use crate::resolve::Resolver;
+use crate::features::is_valid_name;
+use crate::index::{Decl, DeclKind, Name, NodeKind, Role};
+use crate::resolve::{Resolver, Target};
 use crate::sanitizer_fixes;
 use crate::text::Bytes;
 use crate::workspace::SourceFile;
@@ -154,7 +155,7 @@ fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
         (block.0 <= offset && offset <= block.1).then_some((block, implementation))
     })?;
     let owner = implementation.trait_name.as_ref()?;
-    let written = Name {
+    let written_name = Name {
         span: implementation.type_span,
         role: Role::StaticMember {
             owner: owner.clone(),
@@ -162,27 +163,43 @@ fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
             call: None,
         },
     };
-    let implemented = |method: &str| {
-        file.index.decls.iter().any(|decl| {
-            decl.kind == DeclKind::Method
-                && decl.name == method
-                && block.0 <= decl.name_span.0
-                && decl.name_span.1 <= block.1
+    let implemented: Vec<&Decl> = file
+        .index
+        .decls
+        .iter()
+        .filter(|decl| decl.kind == DeclKind::Method)
+        .filter(|decl| block.0 <= decl.name_span.0 && decl.name_span.1 <= block.1)
+        .collect();
+    let required: Vec<Target> = resolver
+        .all_members(owner)
+        .filter(|target| {
+            let is_required = target.file.text.slice(target.decl().span).trim_end().ends_with(';');
+            target.decl().kind == DeclKind::Method && is_required
         })
+        .collect();
+    // Types alone tell overloads apart; the parameter names may differ.
+    let types = |decl: &Decl, instantiated: &dyn Fn(&String) -> String| -> Vec<String> {
+        let parameters = decl.parameters.iter().zip(&decl.parameter_names);
+        parameters.map(|(written, name)| parameter_type(&instantiated(written), name)).collect()
+    };
+    let is_missing = |target: &Target| {
+        let name = &target.decl().name;
+        let mut own = implemented.iter().filter(|decl| decl.name == *name);
+        if required.iter().filter(|other| other.decl().name == *name).count() == 1 {
+            return own.next().is_none();
+        }
+        let wanted = types(target.decl(), &|written| resolver.instantiated(&written_name, target, written.clone()));
+        !own.any(|decl| types(decl, &String::clone) == wanted)
     };
     let content = &file.text.content;
     let close = block.1.checked_sub(1).filter(|_| file.text.slice(block).ends_with('}'))?;
     let (newline, outer) = (newline(content), indentation(content, close));
-    let stubs: String = resolver
-        .all_members(owner)
-        .filter(|target| {
-            let decl = target.decl();
-            let is_required = target.file.text.slice(decl.span).trim_end().ends_with(';');
-            decl.kind == DeclKind::Method && is_required && !implemented(&decl.name)
-        })
+    let stubs: String = required
+        .iter()
+        .filter(|target| is_missing(target))
         .map(|target| {
             let signature = target.decl().signature.clone();
-            let signature = resolver.instantiated(&written, &target, signature);
+            let signature = resolver.instantiated(&written_name, target, signature);
             format!("{newline}{outer}    {signature} {{{newline}{outer}    }}")
         })
         .collect();
@@ -192,6 +209,13 @@ fn missing_methods(resolver: &Resolver, offset: usize) -> Fix {
     let at = content[..close].trim_end().len();
     let edit = replace(file, (at, close), format!("{stubs}{newline}{outer}"));
     Some((format!("Add the missing methods of {owner}"), vec![edit]))
+}
+
+/// Parameter `written` without its name and spaces: `i64[4]` for `i64 a[4]`.
+fn parameter_type(written: &str, name: &str) -> String {
+    let at = written.rfind(name).unwrap_or(written.len());
+    let (ty, rest) = (&written[..at], written.get(at + name.len()..).unwrap_or(""));
+    [ty, rest].concat().split_whitespace().collect()
 }
 
 /// Imports that would declare an unresolved name in `range`.
@@ -237,16 +261,17 @@ pub fn extract_variable(file: &SourceFile, range: Bytes, name: Option<&str>) -> 
         .filter(|(span, kind)| *kind == NodeKind::Statement && holds(*span))
         .map(|(span, _)| *span)
         .min_by_key(|span| span.1 - span.0)?;
-    // A loop head runs again on each iteration, the new statement would not.
-    let repeats = nodes.iter().any(|(span, kind)| {
-        *kind == NodeKind::LoopHead && holds(*span) && statement.0 <= span.0 && span.1 <= statement.1
+    // The new statement would run once, whatever the condition or the loop.
+    let is_conditional = nodes.iter().any(|(span, kind)| {
+        *kind == NodeKind::Conditional && holds(*span) && statement.0 <= span.0 && span.1 <= statement.1
     });
-    if repeats {
+    if is_conditional {
         return None;
     }
     let taken = |name: &str| file.index.names.iter().any(|used| file.text.slice(used.span) == name);
     let name = match name {
-        Some(name) => name.to_string(),
+        Some(name) if is_valid_name(name) && !taken(name) => name.to_string(),
+        Some(_) => return None,
         None => std::iter::once(EXTRACTED_NAME.to_string())
             .chain((2..).map(|number| format!("{EXTRACTED_NAME}{number}")))
             .find(|name| !taken(name))?,

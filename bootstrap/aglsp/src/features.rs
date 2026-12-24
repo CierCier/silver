@@ -10,7 +10,7 @@ use lsp_types::{
 use serde_json::{Value, json};
 
 use crate::client::Client;
-use crate::index::{Decl, DeclKind, Role};
+use crate::index::{Decl, DeclKind, Name, Role};
 use crate::requests::Failure;
 use crate::resolve::{Resolver, Target, Use, display, family, known, member_owner, references};
 use crate::text::Bytes;
@@ -413,6 +413,8 @@ fn renamed(resolver: &Resolver, offset: usize) -> Result<(Bytes, Renamed), Failu
     if text == "self" {
         return Err(refuse("`self` cannot be renamed"));
     }
+    // A trait's method is renamed in the trait and every implementation.
+    let targets = family(resolver.snapshot, resolver, targets);
     // An open or requested file counts even outside the workspace folders.
     let is_ours = |target: &&Target| {
         target.file.path == resolver.file.path || resolver.snapshot.in_workspace(&target.file.path)
@@ -442,17 +444,22 @@ pub fn rename(
     new_name: &str,
     cancel: &Cancel,
 ) -> Result<Vec<(PathBuf, Vec<TextEdit>)>, Failure> {
-    let is_name = agc::lexer::lex(new_name).is_ok_and(|tokens| {
-        matches!(&tokens[0].kind, agc::lexer::Token::Identifier(name) if name == new_name)
-    });
-    if !is_name || !new_name.is_ascii() {
+    if !is_valid_name(new_name) {
         return Err(Failure::Refused(format!("`{new_name}` is not a valid name")));
     }
     let (_, renamed) = renamed(resolver, offset)?;
     let targets = match renamed {
-        Renamed::Targets(targets) => family(resolver.snapshot, resolver, targets),
+        Renamed::Targets(targets) => targets,
         Renamed::Alias(alias) => {
             let file = &resolver.file;
+            let hides = |role: &Role| match role {
+                Role::Declaration(decl) => file.index.decls[*decl].container.is_none(),
+                Role::Value { .. } | Role::Type | Role::Macro | Role::Imported { .. } | Role::Local(_) => true,
+                _ => false,
+            };
+            if let Some(line) = line_using(file, (0, file.text.content.len()), new_name, hides) {
+                return Err(Failure::Refused(format!("`{new_name}` is already used on line {line}")));
+            }
             let uses = file.index.names.iter().filter(|name| {
                 file.text.slice(name.span) == alias
                     && matches!(name.role, Role::Value { .. } | Role::Type | Role::Imported { .. })
@@ -468,6 +475,11 @@ pub fn rename(
             targets[0].decl().name,
             unclear.file.path.display()
         )));
+    }
+    if let Some(owner) = &targets[0].decl().container
+        && declares_member(resolver, owner, targets[0].decl().kind, new_name, cancel)?
+    {
+        return Err(Failure::Refused(format!("`{new_name}` is already a member of the type")));
     }
     let mut changes: Vec<(PathBuf, Vec<TextEdit>)> = Vec::new();
     for Use { file, span, .. } in uses {
@@ -503,20 +515,54 @@ fn capture(file: &SourceFile, span: Bytes, targets: &[Target], new_name: &str) -
         return Some(format!("`{new_name}` already names a local declared on line {line}"));
     }
     let scope = target.scope.unwrap_or((0, file.text.content.len()));
-    let hidden = file.index.names.iter().find(|name| {
-        file.text.slice(name.span) == new_name
-            && scope.0 <= name.span.0
-            && name.span.1 <= scope.1
-            && match name.role {
-                Role::Declaration(decl) => file.index.decls[decl].container.is_none(),
-                Role::Value { .. } | Role::Type | Role::Macro | Role::Imported { .. } => true,
-                Role::Local(decl) => target.scope.is_some()
-                    && file.index.decls[decl].scope.is_some_and(|outer| outer.0 <= scope.0),
-                _ => false,
-            }
+    let line = line_using(file, scope, new_name, |role| match role {
+        Role::Declaration(decl) => file.index.decls[*decl].container.is_none(),
+        Role::Value { .. } | Role::Type | Role::Macro | Role::Imported { .. } => true,
+        Role::Local(decl) => target.scope.is_some()
+            && file.index.decls[*decl].scope.is_some_and(|outer| outer.0 <= scope.0),
+        _ => false,
     })?;
-    let line = file.text.position(hidden.span.0).line + 1;
     Some(format!("`{new_name}` is already used on line {line}"))
+}
+
+/// The line of the first use of `name` within `scope` in a role `counts`.
+fn line_using(file: &SourceFile, scope: Bytes, name: &str, counts: impl Fn(&Role) -> bool) -> Option<u32> {
+    let is_use = |used: &&Name| {
+        file.text.slice(used.span) == name
+            && scope.0 <= used.span.0
+            && used.span.1 <= scope.1
+            && counts(&used.role)
+    };
+    let used = file.index.names.iter().find(is_use)?;
+    Some(file.text.position(used.span.0).line + 1)
+}
+
+/// Whether type `owner` has a member `name` in any file that names the type.
+fn declares_member(
+    resolver: &Resolver,
+    owner: &str,
+    kind: DeclKind,
+    name: &str,
+    cancel: &Cancel,
+) -> Result<bool, Failure> {
+    let declared = resolver.top_level(owner, DeclKind::is_type);
+    let mut files: Vec<_> = resolver.visible().to_vec();
+    files.extend(
+        references(resolver.snapshot, &resolver.file.path, &declared, false, cancel)?
+            .into_iter()
+            .map(|found| found.file),
+    );
+    Ok(files.iter().flat_map(|file| &file.index.decls).any(|decl| {
+        decl.name == name && decl.container.as_deref() == Some(owner) && decl.kind == kind
+    }))
+}
+
+/// Whether `text` can name a declaration.
+pub fn is_valid_name(text: &str) -> bool {
+    text.is_ascii()
+        && agc::lexer::lex(text).is_ok_and(|tokens| {
+            matches!(tokens.first().map(|token| &token.kind), Some(agc::lexer::Token::Identifier(name)) if name == text)
+        })
 }
 
 /// The outline: nested, or a flat list for clients that want one.

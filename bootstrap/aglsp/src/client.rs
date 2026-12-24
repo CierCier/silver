@@ -34,6 +34,8 @@ pub struct Client {
     pub applies_edits: bool,
     pub has_configuration: bool,
     pub has_folders: bool,
+    /// Takes a `workspace/didChangeWatchedFiles` registration from the server.
+    pub registers_watchers: bool,
     pub save_includes_text: bool,
     pub will_save: bool,
     pub will_save_wait_until: bool,
@@ -182,6 +184,7 @@ impl Client {
             applies_edits: workspace["applyEdit"] == true,
             has_configuration: workspace["configuration"] == true,
             has_folders: workspace["workspaceFolders"] == true,
+            registers_watchers: workspace["didChangeWatchedFiles"]["dynamicRegistration"] == true,
             save_includes_text: document["save"]["includeText"] == true,
             will_save: synchronization["willSave"] == true,
             will_save_wait_until: synchronization["willSaveWaitUntil"] == true,

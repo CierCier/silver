@@ -131,8 +131,9 @@ pub enum NodeKind {
     Item,
     Statement,
     Expression,
-    /// The part of a loop that runs again on every iteration.
-    LoopHead,
+    /// An expression that its statement may run more than once or not at all:
+    /// a loop head, an operand after `&&`, or a branch.
+    Conditional,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1028,7 +1029,7 @@ impl Walker<'_> {
                 }
             }
             ExpressionKind::While { condition, body } => {
-                self.index.nodes.push((bytes(condition.span), NodeKind::LoopHead));
+                self.index.nodes.push((bytes(condition.span), NodeKind::Conditional));
                 self.expression(condition);
                 self.block(body);
             }
@@ -1044,7 +1045,7 @@ impl Walker<'_> {
                 let from = init.initializer.as_ref().map_or(span.0, |value| value.span.end);
                 self.binding(init, from);
                 let head = (condition.span.start, increment.span.end);
-                self.index.nodes.push((head, NodeKind::LoopHead));
+                self.index.nodes.push((head, NodeKind::Conditional));
                 self.expression(condition);
                 self.expression(increment);
                 self.block(body);
@@ -1056,8 +1057,7 @@ impl Walker<'_> {
                     self.enter(arm.body.span.end.max(arm.span.end));
                     let from = arm.pattern.span.start;
                     self.pattern(&arm.pattern, from, Some(bytes(scrutinee.span)));
-                    arm.guard.iter().for_each(|guard| self.expression(guard));
-                    self.expression(&arm.body);
+                    arm.guard.iter().chain([&arm.body]).for_each(|part| self.conditional(part));
                     self.leave();
                 }
             }
@@ -1106,13 +1106,25 @@ impl Walker<'_> {
                     }
                 }
             }
+            ExpressionKind::Binary {
+                left,
+                operator: ast::BinaryOperator::LogicalAnd | ast::BinaryOperator::LogicalOr,
+                right,
+            } => {
+                self.expression(left);
+                self.conditional(right);
+            }
+            ExpressionKind::Ternary { condition, then_expr, else_expr } => {
+                self.expression(condition);
+                self.conditional(then_expr);
+                self.conditional(else_expr);
+            }
             ExpressionKind::Literal(_)
             | ExpressionKind::Binary { .. }
             | ExpressionKind::Unary { .. }
             | ExpressionKind::Postfix { .. }
             | ExpressionKind::Index { .. }
             | ExpressionKind::Slice { .. }
-            | ExpressionKind::Ternary { .. }
             | ExpressionKind::UnwrapOr { .. }
             | ExpressionKind::Asm { .. }
             | ExpressionKind::Array(_)
@@ -1125,6 +1137,11 @@ impl Walker<'_> {
                 expression.for_each_child(&mut |child| self.expression(child));
             }
         }
+    }
+
+    fn conditional(&mut self, expression: &ast::Expression) {
+        self.index.nodes.push((bytes(expression.span), NodeKind::Conditional));
+        self.expression(expression);
     }
 
     fn call(&mut self, span: Bytes, callee: &ast::Identifier, arguments: &[ast::Expression]) {
