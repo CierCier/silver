@@ -910,20 +910,22 @@ if (@cfg(sanitize.address) || @cfg(sanitize.leak)) {
     }
 }
 
+/// Appends NUL-terminated `text`, keeping the message under 480 bytes.
+private i64 assert_message_put(u8* buf, i64 n, u8* text) {
+    i64 i = 0;
+    while (text[i] != (u8)0 && n < 480) { buf[n] = text[i]; n = n + 1; i = i + 1; }
+    return n;
+}
+
 /// Called by the compiler's `@assert` expansion when a debug check fails.
 /// Writes `assertion failed at <file>:<line>: <msg>\n` to stderr via raw
 /// write(2) (no stdio dependency), then aborts. In release builds the
 /// expansion is pruned before codegen, so this is never referenced.
 void __silver_assert_failed(str file, i64 line, str msg) {
     u8 buf[512];
-    i64 n = 0;
-    u8* prefix = (u8*)"assertion failed at ";
-    i64 i = 0;
-    while (prefix[i] != (u8)0 && n < 480) { buf[n] = prefix[i]; n = n + 1; i = i + 1; }
+    i64 n = assert_message_put(&buf[0], 0, (u8*)"assertion failed at ");
     if (file != (str)0) {
-        u8* f = (u8*)file;
-        i = 0;
-        while (f[i] != (u8)0 && n < 480) { buf[n] = f[i]; n = n + 1; i = i + 1; }
+        n = assert_message_put(&buf[0], n, (u8*)file);
     }
     if (n < 480) { buf[n] = (u8)':'; n = n + 1; }
     i64 ln = line;
@@ -934,9 +936,7 @@ void __silver_assert_failed(str file, i64 line, str msg) {
     while (nd > 0 && n < 480) { nd = nd - 1; buf[n] = digits[nd]; n = n + 1; }
     if (n + 1 < 480) { buf[n] = (u8)':'; buf[n + 1] = (u8)' '; n = n + 2; }
     if (msg != (str)0) {
-        u8* m = (u8*)msg;
-        i = 0;
-        while (m[i] != (u8)0 && n < 480) { buf[n] = m[i]; n = n + 1; i = i + 1; }
+        n = assert_message_put(&buf[0], n, (u8*)msg);
     }
     if (n < 480) { buf[n] = (u8)'\n'; n = n + 1; }
     sys_write(2, (i64)&buf[0], n);
