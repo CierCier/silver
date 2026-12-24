@@ -12,7 +12,10 @@ use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 use crate::attributes;
 use crate::lexer::Span;
 use crate::parser::ast::*;
-use crate::semantic::const_generics::flow::assignment;
+use crate::parser::visit::{
+    Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_local, walk_local_mut, walk_statement,
+};
+use crate::semantic::const_generics::flow::{assignment, pattern_names};
 use crate::semantic::typeck::TypeError;
 
 static SYNTHETIC_SPAN_SEQ: AtomicUsize = AtomicUsize::new(1);
@@ -264,14 +267,7 @@ fn validate_kernel(
         None => {}
     }
 
-    IndexSugar {
-        grid_param: &grid_param.name,
-        inputs: &input_names,
-        outputs: &output_set,
-        locals: Vec::new(),
-        owned_writes: false,
-    }
-    .block(&mut func.body)?;
+    rewrite_index_sugar(&mut func.body, &grid_param.name, &input_names, &output_set, false)?;
 
     // Validate invocation-owned writes and raw-access restrictions, and collect
     // which outputs are read or escaped anywhere in the body.
@@ -280,8 +276,12 @@ fn validate_kernel(
         inputs: &input_names,
         outputs: &output_set,
         output_reads_or_escapes: HashSet::default(),
+        error: None,
     };
-    body_check.check_block(&func.body)?;
+    body_check.block(&func.body);
+    if let Some(error) = body_check.error {
+        return Err(error);
+    }
 
     // Strict full-overwrite proof: only an unconditional top-level
     // `out.set(k, expr);` before any statement that can return early, with no
@@ -297,14 +297,7 @@ fn validate_kernel(
     // A helper can still change the body's `k` or a view's shape through a
     // borrow that only type checking sees, so outputs are reached through
     // copies that the body cannot name.
-    IndexSugar {
-        grid_param: &grid_param.name,
-        inputs: &input_names,
-        outputs: &output_set,
-        locals: Vec::new(),
-        owned_writes: true,
-    }
-    .block(&mut func.body)?;
+    rewrite_index_sugar(&mut func.body, &grid_param.name, &input_names, &output_set, true)?;
     let outputs = params
         .iter()
         .filter(|p| matches!(p.kind, KernelParamKind::Output { .. }))
@@ -431,6 +424,8 @@ struct IndexSugar<'a> {
     /// Second pass, after `BodyCheck`: point every `out.set(k, ..)` and
     /// `out.get(k)` at the copies made on entry to the body.
     owned_writes: bool,
+    /// The first rejected write.
+    error: Option<TypeError>,
 }
 
 /// The copy of `Kernel` or `Output` parameter `name` that writes go through.
@@ -476,95 +471,35 @@ impl IndexSugar<'_> {
         }
     }
 
-    fn reject_input_write(&self, place: &Expression) -> Result<(), TypeError> {
-        match self.input_element(place) {
-            Some(id) => Err(err(
-                place.span,
-                format!(
-                    "#[kernel] cannot write to read-only Input parameter '{}'",
-                    id.name
-                ),
-            )),
-            None => Ok(()),
+    fn reject_input_write(&mut self, place: &Expression) {
+        if let Some(id) = self.input_element(place) {
+            let message = format!("#[kernel] cannot write to read-only Input parameter '{}'", id.name);
+            self.error.get_or_insert(err(place.span, message));
         }
     }
 
     fn bind_pattern(&mut self, pattern: &Pattern) {
-        match &pattern.kind {
-            PatternKind::Identifier(id) | PatternKind::Move(id) => {
-                self.locals.push(id.name.clone());
-            }
-            PatternKind::Tuple(items) => {
-                for p in items {
-                    self.bind_pattern(p);
-                }
-            }
-            PatternKind::Struct { fields, .. } => {
-                for f in fields {
-                    match &f.pattern {
-                        Some(p) => self.bind_pattern(p),
-                        None => self.locals.push(f.name.name.clone()),
-                    }
-                }
-            }
-            PatternKind::Enum { data, .. } => {
-                if let Some(p) = data {
-                    self.bind_pattern(p);
-                }
-            }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::Range { .. } => {}
-        }
-    }
-
-    fn block(&mut self, block: &mut Block) -> Result<(), TypeError> {
-        let scope = self.locals.len();
-        for stmt in &mut block.statements {
-            self.stmt(stmt)?;
-        }
-        self.locals.truncate(scope);
-        Ok(())
-    }
-
-    fn stmt(&mut self, stmt: &mut Statement) -> Result<(), TypeError> {
-        match &mut stmt.kind {
-            StatementKind::Block(b) => self.block(b),
-            StatementKind::Expression(e) => self.expr(e),
-            StatementKind::Let(l) => self.let_binding(l),
-            StatementKind::Return(e) | StatementKind::Break(e) => self.exprs(e),
-            StatementKind::Continue => Ok(()),
-            StatementKind::Defer(inner) => self.stmt(inner),
-        }
-    }
-
-    fn let_binding(&mut self, l: &mut LetStatement) -> Result<(), TypeError> {
-        self.exprs(&mut l.initializer)?;
-        self.bind_pattern(&l.pattern);
-        Ok(())
-    }
-
-    fn exprs<'e>(
-        &mut self,
-        exprs: impl IntoIterator<Item = &'e mut Expression>,
-    ) -> Result<(), TypeError> {
-        exprs.into_iter().try_for_each(|e| self.expr(e))
+        let mut names = Vec::new();
+        pattern_names(pattern, &mut names);
+        self.locals.extend(names.into_iter().map(|name| name.name.clone()));
     }
 
     /// Walks an expression used as a place (written, borrowed, sliced, or a
     /// method receiver, which borrows implicitly). An index on a view stays an
     /// `Index` so `BodyCheck` rejects it: `get` would turn the place into a
     /// temporary copy and lose writes to it.
-    fn place(&mut self, place: &mut Expression) -> Result<(), TypeError> {
+    fn place(&mut self, place: &mut Expression) {
         match place.kind.as_mut() {
             ExpressionKind::FieldAccess { object, .. } => self.place(object),
             ExpressionKind::Index { object, index } => {
-                self.place(object)?;
-                self.expr(index)
+                self.place(object);
+                self.expression(index);
             }
-            _ => self.expr(place),
+            _ => self.expression(place),
         }
     }
 
-    fn assignment(&mut self, expr: &mut Expression) -> Result<(), TypeError> {
+    fn assignment(&mut self, expr: &mut Expression) {
         let span = expr.span;
         let ExpressionKind::Binary {
             left,
@@ -572,11 +507,11 @@ impl IndexSugar<'_> {
             right,
         } = expr.kind.as_mut()
         else {
-            return Ok(());
+            return;
         };
-        self.reject_input_write(left)?;
+        self.reject_input_write(left);
         let Some(applied) = assignment(operator) else {
-            return Ok(());
+            return;
         };
         let left_span = left.span;
         let (view, index) = match left.kind.as_mut() {
@@ -584,12 +519,12 @@ impl IndexSugar<'_> {
                 (object, index)
             }
             _ => {
-                self.place(left)?;
-                return self.expr(right);
+                self.place(left);
+                return self.expression(right);
             }
         };
-        self.expr(index)?;
-        self.expr(right)?;
+        self.expression(index);
+        self.expression(right);
         let (view, index, right) = (take_expr(view), take_expr(index), take_expr(right));
         let value = match applied {
             BinaryOperator::Assign => right,
@@ -614,195 +549,99 @@ impl IndexSugar<'_> {
             }
         };
         *expr = accessor_call(view, "set", vec![index, value], span);
-        Ok(())
+    }
+}
+
+impl VisitMut for IndexSugar<'_> {
+    fn block(&mut self, block: &mut Block) {
+        let scope = self.locals.len();
+        walk_block_mut(self, block);
+        self.locals.truncate(scope);
     }
 
-    fn expr(&mut self, expr: &mut Expression) -> Result<(), TypeError> {
+    fn local(&mut self, local: &mut LetStatement) {
+        walk_local_mut(self, local);
+        self.bind_pattern(&local.pattern);
+    }
+
+    fn expression(&mut self, expr: &mut Expression) {
         let span = expr.span;
         match expr.kind.as_mut() {
-            ExpressionKind::Binary { operator, .. } if assignment(operator).is_some() => {
-                self.assignment(expr)
-            }
-            ExpressionKind::Binary { left, right, .. } => {
-                self.expr(left)?;
-                self.expr(right)
-            }
+            ExpressionKind::Binary { operator, .. } if assignment(operator).is_some() => self.assignment(expr),
             ExpressionKind::Index { object, index } => {
-                self.expr(index)?;
+                self.expression(index);
                 if self.view_name(object).is_none() {
-                    return self.expr(object);
+                    return self.expression(object);
                 }
                 let (view, mut index) = (take_expr(object), take_expr(index));
                 if self.is_input_at_invocation(&view, &index) {
                     index = field_access(index, "position", span);
                 }
                 *expr = accessor_call(view, "get", vec![index], span);
-                Ok(())
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
+            ExpressionKind::Unary { operator: UnaryOperator::Increment | UnaryOperator::Decrement, operand }
             | ExpressionKind::Postfix { operand, .. } => {
-                self.reject_input_write(operand)?;
-                self.place(operand)
+                self.reject_input_write(operand);
+                self.place(operand);
             }
             ExpressionKind::Reference { expression, .. } => self.place(expression),
-            ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
-                self.place(object)?;
-                self.exprs([start, end, step].into_iter().flatten().map(Box::as_mut))
+            ExpressionKind::Slice { object, start, end, step } => {
+                self.place(object);
+                [start, end, step].into_iter().flatten().for_each(|bound| self.expression(bound));
             }
-            ExpressionKind::Unary {
-                operand: expression,
-                ..
-            }
-            | ExpressionKind::Cast { expression, .. }
-            | ExpressionKind::FieldAccess {
-                object: expression, ..
-            }
-            | ExpressionKind::Move(expression)
-            | ExpressionKind::Comptime(expression)
-            | ExpressionKind::Launch(expression)
-            | ExpressionKind::Wait(expression) => self.expr(expression),
-            ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.expr(function)?;
-                self.exprs(arguments)
-            }
-            ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => {
-                self.place(receiver)?;
-                self.exprs(arguments.iter_mut())?;
+            ExpressionKind::MethodCall { receiver, method, arguments } => {
+                self.place(receiver);
+                arguments.iter_mut().for_each(|argument| self.expression(argument));
                 if self.owned_writes
                     && matches!(method.name.as_str(), "set" | "get")
                     && let ExpressionKind::Identifier(view) = receiver.kind.as_mut()
                     && self.outputs.contains(&view.name)
-                    && let Some(ExpressionKind::Identifier(k)) =
-                        arguments.first_mut().map(|a| a.kind.as_mut())
+                    && let Some(ExpressionKind::Identifier(k)) = arguments.first_mut().map(|a| a.kind.as_mut())
                 {
                     view.name = owned_name(&view.name);
                     k.name = owned_name(&k.name);
                 }
-                Ok(())
             }
-            ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.expr(condition)?;
-                self.block(then_branch)?;
-                match else_branch {
-                    Some(b) => self.block(b),
-                    None => Ok(()),
-                }
-            }
-            ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.expr(condition)?;
-                self.expr(then_expr)?;
-                self.expr(else_expr)
-            }
-            ExpressionKind::UnwrapOr { value, fallback } => {
-                self.expr(value)?;
-                self.expr(fallback)
-            }
-            ExpressionKind::While { condition, body } => {
-                self.expr(condition)?;
-                self.block(body)
-            }
-            ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
+            ExpressionKind::For { .. } => {
                 let scope = self.locals.len();
-                self.let_binding(init)?;
-                self.expr(condition)?;
-                self.expr(increment)?;
-                self.block(body)?;
+                walk_expression_mut(self, expr);
                 self.locals.truncate(scope);
-                Ok(())
             }
-            ExpressionKind::ForIn {
-                binding,
-                iterable,
-                body,
-                ..
-            } => {
-                self.expr(iterable)?;
+            ExpressionKind::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
                 self.locals.push(binding.name.clone());
-                self.block(body)?;
+                self.block(body);
                 self.locals.pop();
-                Ok(())
             }
             ExpressionKind::Match { expression, arms } => {
-                self.expr(expression)?;
+                self.expression(expression);
                 for arm in arms {
                     let scope = self.locals.len();
                     self.bind_pattern(&arm.pattern);
-                    self.exprs(&mut arm.guard)?;
-                    self.expr(&mut arm.body)?;
+                    arm.guard.iter_mut().for_each(|guard| self.expression(guard));
+                    self.expression(&mut arm.body);
                     self.locals.truncate(scope);
                 }
-                Ok(())
-            }
-            ExpressionKind::Block(b) => self.block(b),
-            ExpressionKind::Array(items)
-            | ExpressionKind::Tuple(items)
-            | ExpressionKind::EnumVariant { fields: items, .. }
-            | ExpressionKind::Asm { inputs: items, .. } => self.exprs(items),
-            ExpressionKind::StructLiteral { fields, .. } => {
-                self.exprs(fields.iter_mut().map(|f| &mut f.value))
-            }
-            ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(value)
-                        | InitializerItem::Field { value, .. } => self.expr(value)?,
-                        InitializerItem::Index { index, value } => {
-                            self.expr(index)?;
-                            self.expr(value)?;
-                        }
-                    }
-                }
-                Ok(())
-            }
-            ExpressionKind::MacroCall { args, .. } => {
-                for arg in args {
-                    match arg {
-                        MacroArg::Expression(e) => self.expr(e)?,
-                        MacroArg::Statement(s) => self.stmt(s)?,
-                        MacroArg::Type(_)
-                        | MacroArg::Pattern(_)
-                        | MacroArg::Item(_)
-                        | MacroArg::Literal(_)
-                        | MacroArg::Identifier(_) => {}
-                    }
-                }
-                Ok(())
             }
             // `BodyCheck` rejects every lambda, so its body stays as written.
-            ExpressionKind::Lambda { .. }
-            | ExpressionKind::Literal(_)
-            | ExpressionKind::Identifier(_)
-            | ExpressionKind::TypeName(_) => Ok(()),
+            ExpressionKind::Lambda { .. } => {}
+            _ => walk_expression_mut(self, expr),
         }
     }
+}
+
+/// Rewrites `[]` on views into `get`/`set` calls, or with `owned_writes`
+/// redirects output accesses through their private copies.
+fn rewrite_index_sugar(
+    body: &mut Block,
+    grid_param: &str,
+    inputs: &HashSet<String>,
+    outputs: &HashSet<String>,
+    owned_writes: bool,
+) -> Result<(), TypeError> {
+    let mut sugar = IndexSugar { grid_param, inputs, outputs, locals: Vec::new(), owned_writes, error: None };
+    sugar.block(body);
+    sugar.error.map_or(Ok(()), Err)
 }
 
 /// Moves `slot` out, leaving a placeholder in a node about to be replaced.
@@ -862,489 +701,208 @@ struct BodyCheck<'a> {
     inputs: &'a HashSet<String>,
     outputs: &'a HashSet<String>,
     output_reads_or_escapes: HashSet<String>,
+    /// The first violation in the body.
+    error: Option<TypeError>,
 }
 
-impl<'a> BodyCheck<'a> {
-    fn check_block(&mut self, block: &Block) -> Result<(), TypeError> {
-        for stmt in &block.statements {
-            self.check_stmt(stmt)?;
-        }
-        Ok(())
-    }
+/// The methods of the invocation parameter.
+const INVOCATION_METHODS: [&str; 20] = [
+    "index", "count", "axis", "row", "col", "depth", "axis_f32", "axis_f64", "row_f32", "col_f32", "depth_f32",
+    "row_f64", "col_f64", "depth_f64", "norm_f32", "norm_f64", "u", "v", "u_f64", "v_f64",
+];
 
+impl BodyCheck<'_> {
     fn is_protected_name(&self, name: &str) -> bool {
         name == self.grid_param || self.inputs.contains(name) || self.outputs.contains(name)
     }
 
-    fn check_pattern_shadow(&self, pattern: &Pattern) -> Result<(), TypeError> {
-        match &pattern.kind {
-            PatternKind::Identifier(id) | PatternKind::Move(id) => {
-                if self.is_protected_name(&id.name) {
-                    return Err(err(
-                        id.span,
-                        format!(
-                            "#[kernel] local binding '{}' cannot shadow kernel invocation or view parameter",
-                            id.name
-                        ),
-                    ));
-                }
-                Ok(())
-            }
-            PatternKind::Tuple(items) => {
-                for p in items {
-                    self.check_pattern_shadow(p)?;
-                }
-                Ok(())
-            }
-            PatternKind::Struct { fields, .. } => {
-                for f in fields {
-                    if let Some(p) = &f.pattern {
-                        self.check_pattern_shadow(p)?;
-                    } else if self.is_protected_name(&f.name.name) {
-                        return Err(err(
-                            f.name.span,
-                            format!(
-                                "#[kernel] local binding '{}' cannot shadow kernel invocation or view parameter",
-                                f.name.name
-                            ),
-                        ));
-                    }
-                }
-                Ok(())
-            }
-            PatternKind::Enum { data, .. } => {
-                if let Some(p) = data {
-                    self.check_pattern_shadow(p)?;
-                }
-                Ok(())
-            }
-            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::Range { .. } => Ok(()),
-        }
+    /// The protected parameter that `place` is, or is a projection of.
+    fn protected_root<'e>(&self, place: &'e Expression) -> Option<&'e str> {
+        root_identifier_name(place).filter(|root| self.is_protected_name(root))
     }
 
-    fn check_stmt(&mut self, stmt: &Statement) -> Result<(), TypeError> {
-        match &stmt.kind {
-            StatementKind::Block(b) => self.check_block(b),
-            StatementKind::Expression(e) => self.check_expr(e),
-            StatementKind::Let(l) => {
-                self.check_pattern_shadow(&l.pattern)?;
-                if let Some(init) = &l.initializer {
-                    self.check_expr(init)?;
-                }
-                Ok(())
-            }
-            StatementKind::Return(Some(e)) | StatementKind::Break(Some(e)) => self.check_expr(e),
-            StatementKind::Return(None)
-            | StatementKind::Break(None)
-            | StatementKind::Continue => Ok(()),
-            StatementKind::Defer(inner) => self.check_stmt(inner),
+    fn check_shadow(&self, name: &Identifier) -> Result<(), TypeError> {
+        if !self.is_protected_name(&name.name) {
+            return Ok(());
         }
+        let message = format!(
+            "#[kernel] local binding '{}' cannot shadow kernel invocation or view parameter",
+            name.name
+        );
+        Err(err(name.span, message))
+    }
+
+    fn check_pattern_shadow(&self, pattern: &Pattern) -> Result<(), TypeError> {
+        let mut names = Vec::new();
+        pattern_names(pattern, &mut names);
+        names.into_iter().try_for_each(|name| self.check_shadow(name))
+    }
+
+    /// Checks a method call on a parameter or a projection of one and returns
+    /// how many leading arguments it has consumed, or `None` for any other
+    /// receiver.
+    fn method_call(
+        &mut self,
+        receiver: &Expression,
+        method: &Identifier,
+        arguments: &[Expression],
+    ) -> Result<Option<usize>, TypeError> {
+        let name = method.name.as_str();
+        let ExpressionKind::Identifier(id) = receiver.kind.as_ref() else {
+            // Reject method calls on projections of protected roots (such as
+            // `k.position.as_slice()` or `o.shape.as_slice()`), which can
+            // construct a borrowed slice backed by the original storage.
+            return match self.protected_root(receiver) {
+                Some(root) => {
+                    let message = format!("#[kernel] cannot call method '.{name}' on projection of parameter '{root}'");
+                    Err(err(method.span, message))
+                }
+                None => Ok(None),
+            };
+        };
+        let unsupported = |kind: &str| {
+            let message = format!("#[kernel] unsupported method '.{name}' on {kind} '{}'", id.name);
+            Err(err(method.span, message))
+        };
+        if id.name == self.grid_param {
+            if !INVOCATION_METHODS.contains(&name) {
+                return unsupported("invocation parameter");
+            }
+        } else if self.inputs.contains(&id.name) {
+            if !matches!(name, "get" | "at" | "contains" | "len" | "dim" | "ndim") {
+                return unsupported("Input");
+            }
+        } else if self.outputs.contains(&id.name) {
+            match name {
+                "set" | "get" => {
+                    let (arity, usage, verb) = match name {
+                        "set" => (2, "Output.set expects (k, value)", "write"),
+                        _ => (1, "Output.get expects (k)", "read"),
+                    };
+                    if arguments.len() != arity {
+                        return Err(err(method.span, usage));
+                    }
+                    let is_own_k = matches!(
+                        arguments[0].kind.as_ref(),
+                        ExpressionKind::Identifier(arg) if arg.name == self.grid_param
+                    );
+                    if !is_own_k {
+                        let message = format!(
+                            "#[kernel] Output.{name} must {verb} through invocation parameter '{}'",
+                            self.grid_param
+                        );
+                        return Err(err(arguments[0].span, message));
+                    }
+                    if name == "get" {
+                        self.output_reads_or_escapes.insert(id.name.clone());
+                    }
+                    return Ok(Some(1));
+                }
+                "len" | "dim" | "ndim" => {}
+                _ => return unsupported("Output"),
+            }
+        } else {
+            return Ok(None);
+        }
+        Ok(Some(0))
     }
 
     fn check_expr(&mut self, expr: &Expression) -> Result<(), TypeError> {
+        let modified = match expr.kind.as_ref() {
+            ExpressionKind::Binary { left, operator, .. } if assignment(operator).is_some() => Some(left),
+            ExpressionKind::Unary { operator: UnaryOperator::Increment | UnaryOperator::Decrement, operand }
+            | ExpressionKind::Postfix { operand, .. } => Some(operand),
+            _ => None,
+        };
+        if let Some(target) = modified
+            && let Some(root) = self.protected_root(target)
+        {
+            return Err(err(target.span, format!("#[kernel] parameter '{root}' cannot be modified")));
+        }
         match expr.kind.as_ref() {
-            ExpressionKind::Identifier(id) if self.outputs.contains(&id.name) => Err(err(
-                id.span,
-                format!(
+            ExpressionKind::Identifier(id) if self.outputs.contains(&id.name) => {
+                let message = format!(
                     "#[kernel] Output '{0}' can only be used with [{1}], .set({1}, value), .get({1}), .len(), .dim(axis), .ndim(), or .shape",
                     id.name, self.grid_param
-                ),
-            )),
-            ExpressionKind::Identifier(id) if self.inputs.contains(&id.name) => Err(err(
-                id.span,
-                format!(
+                );
+                return Err(err(id.span, message));
+            }
+            ExpressionKind::Identifier(id) if self.inputs.contains(&id.name) => {
+                let message = format!(
                     "#[kernel] Input '{}' can only be used with [pos], .get(pos), .contains(pos), .len(), .dim(axis), .ndim(), or .shape",
                     id.name
-                ),
-            )),
+                );
+                return Err(err(id.span, message));
+            }
             ExpressionKind::FieldAccess { object, field } => {
                 if let ExpressionKind::Identifier(id) = object.kind.as_ref() {
-                    if self.outputs.contains(&id.name) {
+                    let kind = if self.outputs.contains(&id.name) {
+                        Some("Output")
+                    } else {
+                        self.inputs.contains(&id.name).then_some("Input")
+                    };
+                    if let Some(kind) = kind {
                         if field.name == "shape" {
                             return Ok(());
                         }
-                        return Err(err(
-                            field.span,
-                            format!(
-                                "#[kernel] cannot access '.{}' on Output '{}'",
-                                field.name, id.name
-                            ),
-                        ));
-                    }
-                    if self.inputs.contains(&id.name) {
-                        if field.name == "shape" {
-                            return Ok(());
-                        }
-                        if field.name == "data" {
-                            return Err(err(
-                                field.span,
-                                format!("#[kernel] cannot access raw '.data' on Input '{}'", id.name),
-                            ));
-                        }
-                        return Err(err(
-                            field.span,
-                            format!(
-                                "#[kernel] cannot access '.{}' on Input '{}'",
-                                field.name, id.name
-                            ),
-                        ));
+                        let access = if kind == "Input" && field.name == "data" { "raw " } else { "" };
+                        let message =
+                            format!("#[kernel] cannot access {access}'.{}' on {kind} '{}'", field.name, id.name);
+                        return Err(err(field.span, message));
                     }
                 }
-                self.check_expr(object)
             }
-            ExpressionKind::MethodCall {
-                receiver,
-                method,
-                arguments,
-            } => {
-                if let ExpressionKind::Identifier(id) = receiver.kind.as_ref()
-                    && id.name == self.grid_param
-                {
-                    match method.name.as_str() {
-                        "index" | "count" | "axis" | "row" | "col" | "depth" | "axis_f32"
-                        | "axis_f64" | "row_f32" | "col_f32" | "depth_f32" | "row_f64"
-                        | "col_f64" | "depth_f64" | "norm_f32" | "norm_f64" | "u" | "v"
-                        | "u_f64" | "v_f64" => {
-                            for a in arguments {
-                                self.check_expr(a)?;
-                            }
-                            return Ok(());
-                        }
-                        other => {
-                            return Err(err(
-                                method.span,
-                                format!(
-                                    "#[kernel] unsupported method '.{other}' on invocation parameter '{}'",
-                                    id.name
-                                ),
-                            ));
-                        }
-                    }
+            ExpressionKind::MethodCall { receiver, method, arguments } => {
+                if let Some(consumed) = self.method_call(receiver, method, arguments)? {
+                    arguments[consumed..].iter().for_each(|argument| self.expression(argument));
+                    return Ok(());
                 }
-                if let ExpressionKind::Identifier(id) = receiver.kind.as_ref()
-                    && self.inputs.contains(&id.name)
-                {
-                    match method.name.as_str() {
-                        "get" | "at" | "contains" | "len" | "dim" | "ndim" => {
-                            for a in arguments {
-                                self.check_expr(a)?;
-                            }
-                            return Ok(());
-                        }
-                        other => {
-                            return Err(err(
-                                method.span,
-                                format!(
-                                    "#[kernel] unsupported method '.{other}' on Input '{}'",
-                                    id.name
-                                ),
-                            ));
-                        }
-                    }
-                }
-                if let ExpressionKind::Identifier(id) = receiver.kind.as_ref()
-                    && self.outputs.contains(&id.name)
-                {
-                    match method.name.as_str() {
-                        "set" => {
-                            if arguments.len() != 2 {
-                                return Err(err(
-                                    method.span,
-                                    "Output.set expects (k, value)",
-                                ));
-                            }
-                            let is_own_k = matches!(
-                                arguments[0].kind.as_ref(),
-                                ExpressionKind::Identifier(arg) if arg.name == self.grid_param
-                            );
-                            if !is_own_k {
-                                return Err(err(
-                                    arguments[0].span,
-                                    format!(
-                                        "#[kernel] Output.set must write through invocation parameter '{}'",
-                                        self.grid_param
-                                    ),
-                                ));
-                            }
-                            return self.check_expr(&arguments[1]);
-                        }
-                        "get" => {
-                            if arguments.len() != 1 {
-                                return Err(err(method.span, "Output.get expects (k)"));
-                            }
-                            let is_own_k = matches!(
-                                arguments[0].kind.as_ref(),
-                                ExpressionKind::Identifier(arg) if arg.name == self.grid_param
-                            );
-                            if !is_own_k {
-                                return Err(err(
-                                    arguments[0].span,
-                                    format!(
-                                        "#[kernel] Output.get must read through invocation parameter '{}'",
-                                        self.grid_param
-                                    ),
-                                ));
-                            }
-                            self.output_reads_or_escapes.insert(id.name.clone());
-                            return Ok(());
-                        }
-                        "len" | "dim" | "ndim" => {
-                            for a in arguments {
-                                self.check_expr(a)?;
-                            }
-                            return Ok(());
-                        }
-                        other => {
-                            return Err(err(
-                                method.span,
-                                format!(
-                                    "#[kernel] unsupported method '.{other}' on Output '{}'",
-                                    id.name
-                                ),
-                            ));
-                        }
-                    }
-                }
-                // Reject method calls on projections of protected roots (such
-                // as `k.position.as_slice()` or `o.shape.as_slice()`), which
-                // can construct a borrowed slice backed by the original storage.
-                if !matches!(receiver.kind.as_ref(), ExpressionKind::Identifier(_))
-                    && let Some(root) = root_identifier_name(receiver)
-                    && self.is_protected_name(root)
-                {
-                    return Err(err(
-                        method.span,
-                        format!(
-                            "#[kernel] cannot call method '.{}' on projection of parameter '{root}'",
-                            method.name
-                        ),
-                    ));
-                }
-                self.check_expr(receiver)?;
-                for a in arguments {
-                    self.check_expr(a)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Binary {
-                left,
-                operator,
-                right,
-            } => {
-                if assignment(operator).is_some()
-                    && let Some(root) = root_identifier_name(left)
-                    && self.is_protected_name(root)
-                {
-                    return Err(err(
-                        left.span,
-                        format!("#[kernel] parameter '{root}' cannot be modified"),
-                    ));
-                }
-                self.check_expr(left)?;
-                self.check_expr(right)
             }
             ExpressionKind::Reference { expression, .. } => {
-                if let Some(root) = root_identifier_name(expression)
-                    && self.is_protected_name(root)
-                {
-                    return Err(err(
-                        expression.span,
-                        format!("#[kernel] cannot take address of or borrow parameter '{root}'"),
-                    ));
+                if let Some(root) = self.protected_root(expression) {
+                    let message = format!("#[kernel] cannot take address of or borrow parameter '{root}'");
+                    return Err(err(expression.span, message));
                 }
-                self.check_expr(expression)
             }
-            ExpressionKind::Unary {
-                operator: UnaryOperator::Increment | UnaryOperator::Decrement,
-                operand,
-            }
-            | ExpressionKind::Postfix { operand, .. } => {
-                if let Some(root) = root_identifier_name(operand)
-                    && self.is_protected_name(root)
-                {
-                    return Err(err(
-                        operand.span,
-                        format!("#[kernel] parameter '{root}' cannot be modified"),
-                    ));
+            ExpressionKind::Slice { object, .. } => {
+                if let Some(root) = self.protected_root(object) {
+                    return Err(err(object.span, format!("#[kernel] cannot slice protected parameter '{root}'")));
                 }
-                self.check_expr(operand)
             }
-            ExpressionKind::Unary {
-                operand: expression,
-                ..
-            }
-            | ExpressionKind::Cast { expression, .. }
-            | ExpressionKind::Move(expression)
-            | ExpressionKind::Comptime(expression)
-            | ExpressionKind::Launch(expression)
-            | ExpressionKind::Wait(expression) => self.check_expr(expression),
-            ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.check_expr(function)?;
-                for a in arguments {
-                    self.check_expr(a)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Index { object, index } => {
-                self.check_expr(object)?;
-                self.check_expr(index)
-            }
-            ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
-                if let Some(root) = root_identifier_name(object)
-                    && self.is_protected_name(root)
-                {
-                    return Err(err(
-                        object.span,
-                        format!("#[kernel] cannot slice protected parameter '{root}'"),
-                    ));
-                }
-                self.check_expr(object)?;
-                if let Some(e) = start {
-                    self.check_expr(e)?;
-                }
-                if let Some(e) = end {
-                    self.check_expr(e)?;
-                }
-                if let Some(e) = step {
-                    self.check_expr(e)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.check_expr(condition)?;
-                self.check_block(then_branch)?;
-                if let Some(e) = else_branch {
-                    self.check_block(e)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.check_expr(condition)?;
-                self.check_expr(then_expr)?;
-                self.check_expr(else_expr)
-            }
-            ExpressionKind::UnwrapOr { value, fallback } => {
-                self.check_expr(value)?;
-                self.check_expr(fallback)
-            }
-            ExpressionKind::While { condition, body } => {
-                self.check_expr(condition)?;
-                self.check_block(body)
-            }
-            ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
-                self.check_pattern_shadow(&init.pattern)?;
-                if let Some(e) = &init.initializer {
-                    self.check_expr(e)?;
-                }
-                self.check_expr(condition)?;
-                self.check_expr(increment)?;
-                self.check_block(body)
-            }
-            ExpressionKind::ForIn {
-                binding,
-                iterable,
-                body,
-                ..
-            } => {
-                if self.is_protected_name(&binding.name) {
-                    return Err(err(
-                        binding.span,
-                        format!(
-                            "#[kernel] local binding '{}' cannot shadow kernel invocation or view parameter",
-                            binding.name
-                        ),
-                    ));
-                }
-                self.check_expr(iterable)?;
-                self.check_block(body)
-            }
+            ExpressionKind::ForIn { binding, .. } => self.check_shadow(binding)?,
             ExpressionKind::Match { expression, arms } => {
-                self.check_expr(expression)?;
+                self.expression(expression);
                 for arm in arms {
                     self.check_pattern_shadow(&arm.pattern)?;
-                    if let Some(g) = &arm.guard {
-                        self.check_expr(g)?;
-                    }
-                    self.check_expr(&arm.body)?;
+                    arm.guard.iter().for_each(|guard| self.expression(guard));
+                    self.expression(&arm.body);
                 }
-                Ok(())
+                return Ok(());
             }
-            ExpressionKind::Block(b) => self.check_block(b),
-            ExpressionKind::Array(items) | ExpressionKind::Tuple(items) => {
-                for item in items {
-                    self.check_expr(item)?;
-                }
-                Ok(())
+            ExpressionKind::Lambda { .. } => {
+                return Err(err(expr.span, "#[kernel] bodies cannot contain lambdas"));
             }
-            ExpressionKind::StructLiteral { fields, .. } => {
-                for f in fields {
-                    self.check_expr(&f.value)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(e)
-                        | InitializerItem::Field { value: e, .. } => self.check_expr(e)?,
-                        InitializerItem::Index { index, value } => {
-                            self.check_expr(index)?;
-                            self.check_expr(value)?;
-                        }
-                    }
-                }
-                Ok(())
-            }
-            ExpressionKind::EnumVariant { fields, .. } => {
-                for f in fields {
-                    self.check_expr(f)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::MacroCall { args, .. } => {
-                for arg in args {
-                    match arg {
-                        MacroArg::Expression(e) => self.check_expr(e)?,
-                        MacroArg::Statement(s) => self.check_stmt(s)?,
-                        _ => {}
-                    }
-                }
-                Ok(())
-            }
-            ExpressionKind::Lambda { .. } => Err(err(
-                expr.span,
-                "#[kernel] bodies cannot contain lambdas",
-            )),
-            ExpressionKind::Asm { inputs, .. } => {
-                for e in inputs {
-                    self.check_expr(e)?;
-                }
-                Ok(())
-            }
-            ExpressionKind::Literal(_)
-            | ExpressionKind::Identifier(_)
-            | ExpressionKind::TypeName(_) => Ok(()),
+            _ => {}
+        }
+        walk_expression(self, expr);
+        Ok(())
+    }
+}
+
+impl<'e> Visit<'e> for BodyCheck<'_> {
+    fn local(&mut self, local: &'e LetStatement) {
+        if let Err(error) = self.check_pattern_shadow(&local.pattern) {
+            self.error.get_or_insert(error);
+        }
+        walk_local(self, local);
+    }
+
+    fn expression(&mut self, expr: &'e Expression) {
+        if self.error.is_none()
+            && let Err(error) = self.check_expr(expr)
+        {
+            // A violation found below `expr` came first.
+            self.error.get_or_insert(error);
         }
     }
 }
@@ -1380,133 +938,43 @@ fn collect_unconditional_sets(
             && let ExpressionKind::Identifier(id) = receiver.kind.as_ref()
             && outputs.contains(&id.name)
             && matches!(arguments[0].kind.as_ref(), ExpressionKind::Identifier(k) if k.name == grid_param)
-            && !expr_may_return(&arguments[1])
+            && {
+                let mut value = MayReturn::default();
+                value.expression(&arguments[1]);
+                !value.0
+            }
         {
             written.insert(id.name.clone());
         }
-        if stmt_may_return(stmt) {
+        let mut leaves = MayReturn::default();
+        leaves.statement(stmt);
+        if leaves.0 {
             break;
         }
     }
     written
 }
 
-fn stmt_may_return(stmt: &Statement) -> bool {
-    match &stmt.kind {
-        StatementKind::Return(_) => true,
-        StatementKind::Block(b) => b.statements.iter().any(stmt_may_return),
-        StatementKind::Expression(e) => expr_may_return(e),
-        StatementKind::Let(l) => l.initializer.as_ref().is_some_and(expr_may_return),
-        StatementKind::Break(e) => e.as_ref().is_some_and(expr_may_return),
-        StatementKind::Continue => false,
-        StatementKind::Defer(inner) => stmt_may_return(inner),
-    }
-}
+/// Whether control may leave the function from here. Macros, inline asm and
+/// lambdas are assumed to.
+#[derive(Default)]
+struct MayReturn(bool);
 
-fn expr_may_return(expr: &Expression) -> bool {
-    match expr.kind.as_ref() {
-        ExpressionKind::If {
-            condition,
-            then_branch,
-            else_branch,
-        } => {
-            expr_may_return(condition)
-                || then_branch.statements.iter().any(stmt_may_return)
-                || else_branch
-                    .as_ref()
-                    .is_some_and(|b| b.statements.iter().any(stmt_may_return))
+impl<'e> Visit<'e> for MayReturn {
+    fn statement(&mut self, statement: &'e Statement) {
+        match statement.kind {
+            StatementKind::Return(_) => self.0 = true,
+            _ => walk_statement(self, statement),
         }
-        ExpressionKind::While { condition, body } => {
-            expr_may_return(condition) || body.statements.iter().any(stmt_may_return)
-        }
-        ExpressionKind::For {
-            init,
-            condition,
-            increment,
-            body,
-        } => {
-            init.initializer.as_ref().is_some_and(expr_may_return)
-                || expr_may_return(condition)
-                || expr_may_return(increment)
-                || body.statements.iter().any(stmt_may_return)
-        }
-        ExpressionKind::ForIn { iterable, body, .. } => {
-            expr_may_return(iterable) || body.statements.iter().any(stmt_may_return)
-        }
-        ExpressionKind::Match { expression, arms } => {
-            expr_may_return(expression)
-                || arms.iter().any(|arm| {
-                    arm.guard.as_ref().is_some_and(expr_may_return) || expr_may_return(&arm.body)
-                })
-        }
-        ExpressionKind::Block(b) => b.statements.iter().any(stmt_may_return),
-        ExpressionKind::Ternary {
-            condition,
-            then_expr,
-            else_expr,
-        } => expr_may_return(condition) || expr_may_return(then_expr) || expr_may_return(else_expr),
-        ExpressionKind::Binary { left, right, .. } => {
-            expr_may_return(left) || expr_may_return(right)
-        }
-        ExpressionKind::Unary { operand, .. } | ExpressionKind::Postfix { operand, .. } => {
-            expr_may_return(operand)
-        }
-        ExpressionKind::Call {
-            function,
-            arguments,
-        } => expr_may_return(function) || arguments.iter().any(expr_may_return),
-        ExpressionKind::MethodCall {
-            receiver,
-            arguments,
-            ..
-        } => expr_may_return(receiver) || arguments.iter().any(expr_may_return),
-        ExpressionKind::FieldAccess { object, .. } => expr_may_return(object),
-        ExpressionKind::Index { object, index } => {
-            expr_may_return(object) || expr_may_return(index)
-        }
-        ExpressionKind::Slice {
-            object,
-            start,
-            end,
-            step,
-        } => {
-            expr_may_return(object)
-                || start.as_deref().is_some_and(expr_may_return)
-                || end.as_deref().is_some_and(expr_may_return)
-                || step.as_deref().is_some_and(expr_may_return)
-        }
-        ExpressionKind::Cast { expression, .. }
-        | ExpressionKind::Move(expression)
-        | ExpressionKind::Reference { expression, .. }
-        | ExpressionKind::Comptime(expression)
-        | ExpressionKind::Launch(expression)
-        | ExpressionKind::Wait(expression) => expr_may_return(expression),
-        ExpressionKind::UnwrapOr { value, fallback } => {
-            expr_may_return(value) || expr_may_return(fallback)
-        }
-        ExpressionKind::Array(items) | ExpressionKind::Tuple(items) => {
-            items.iter().any(expr_may_return)
-        }
-        ExpressionKind::StructLiteral { fields, .. } => {
-            fields.iter().any(|f| expr_may_return(&f.value))
-        }
-        ExpressionKind::Initializer { items } => items.iter().any(|item| match item {
-            InitializerItem::Positional(e) | InitializerItem::Field { value: e, .. } => {
-                expr_may_return(e)
+    }
+
+    fn expression(&mut self, expr: &'e Expression) {
+        match expr.kind.as_ref() {
+            ExpressionKind::MacroCall { .. } | ExpressionKind::Asm { .. } | ExpressionKind::Lambda { .. } => {
+                self.0 = true;
             }
-            InitializerItem::Index { index, value } => {
-                expr_may_return(index) || expr_may_return(value)
-            }
-        }),
-        ExpressionKind::EnumVariant { fields, .. } => fields.iter().any(expr_may_return),
-        // Conservatively treat macros, inline asm, and lambdas as potentially
-        // returning or altering control flow.
-        ExpressionKind::MacroCall { .. }
-        | ExpressionKind::Asm { .. }
-        | ExpressionKind::Lambda { .. } => true,
-        ExpressionKind::Literal(_)
-        | ExpressionKind::Identifier(_)
-        | ExpressionKind::TypeName(_) => false,
+            _ => walk_expression(self, expr),
+        }
     }
 }
 
