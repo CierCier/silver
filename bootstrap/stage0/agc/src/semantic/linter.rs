@@ -10,6 +10,8 @@
 use crate::diagnostics::messages as msg;
 use crate::lexer::{Span, source_file};
 use crate::parser::ast;
+use rustc_hash::FxHashSet;
+use crate::parser::visit::{Visit, walk_expression, walk_local};
 
 #[derive(Debug, Clone)]
 pub struct LintWarning {
@@ -95,21 +97,12 @@ struct Binding {
 
 struct Linter<'a> {
     config: &'a WarningConfig,
-    const_reads: Option<&'a rustc_hash::FxHashSet<(u32,usize)>>,
+    const_reads: &'a FxHashSet<(u32, usize)>,
     warnings: Vec<LintWarning>,
     scopes: Vec<Vec<Binding>>,
 }
 
 impl<'a> Linter<'a> {
-    fn new(config: &'a WarningConfig) -> Self {
-        Self {
-            config,
-            const_reads: None,
-            warnings: Vec::new(),
-            scopes: Vec::new(),
-        }
-    }
-
     fn push_scope(&mut self) {
         self.scopes.push(Vec::new());
     }
@@ -117,21 +110,15 @@ impl<'a> Linter<'a> {
     fn pop_scope(&mut self) {
         if let Some(scope) = self.scopes.pop() {
             for b in scope {
-                if !b.used && !b.name.starts_with('_') && !b.name.starts_with('.') && self.is_user_file(b.span.file) {
-                    if b.is_param {
-                        if self.config.unused_parameters {
-                            self.warnings.push(LintWarning {
-                                message: msg::unused_parameter(&b.name),
-                                span: b.span,
-                            });
-                        }
-                    } else if self.config.unused_variables {
-                        self.warnings.push(LintWarning {
-                            message: msg::unused_variable(&b.name),
-                            span: b.span,
-                        });
-                    }
+                if b.used || b.name.starts_with('_') || b.name.starts_with('.') || !self.is_user_file(b.span.file) {
+                    continue;
                 }
+                let message = if b.is_param {
+                    self.config.unused_parameters.then(|| msg::unused_parameter(&b.name))
+                } else {
+                    self.config.unused_variables.then(|| msg::unused_variable(&b.name))
+                };
+                self.warnings.extend(message.map(|message| LintWarning { message, span: b.span }));
             }
         }
     }
@@ -160,7 +147,7 @@ impl<'a> Linter<'a> {
                 name: name.to_string(),
                 span,
                 is_param,
-                used: self.const_reads.is_some_and(|reads| reads.contains(&(span.file,span.start))),
+                used: self.const_reads.contains(&(span.file, span.start)),
             });
         }
     }
@@ -179,13 +166,12 @@ impl<'a> Linter<'a> {
     fn lint_program(&mut self, program: &ast::Program) {
         for item in &program.items {
             match &item.kind {
-                ast::ItemKind::Function(func) => {
-                    self.lint_function(func);
-                }
+                ast::ItemKind::Function(func) => self.lint_function(&func.parameters, &func.body, false),
                 ast::ItemKind::Impl(imp) => {
                     for member in &imp.items {
                         if let ast::ImplItemKind::Function(func) = member {
-                            self.lint_impl_function(func);
+                            // Do not warn on "self" parameter
+                            self.lint_function(&func.parameters, &func.body, true);
                         }
                     }
                 }
@@ -194,57 +180,15 @@ impl<'a> Linter<'a> {
         }
     }
 
-    fn lint_function(&mut self, func: &ast::FunctionItem) {
+    fn lint_function(&mut self, parameters: &[ast::Parameter], body: &ast::Block, method: bool) {
         self.push_scope();
-        for param in &func.parameters {
-            self.add_binding(&param.name.name, param.name.span, true);
-        }
-        self.lint_block(&func.body);
-        self.pop_scope();
-    }
-
-    fn lint_impl_function(&mut self, func: &ast::ImplFunction) {
-        self.push_scope();
-        for param in &func.parameters {
-            // Do not warn on "self" parameter
-            if param.name.name != "self" {
+        for param in parameters {
+            if !(method && param.name.name == "self") {
                 self.add_binding(&param.name.name, param.name.span, true);
             }
         }
-        self.lint_block(&func.body);
+        self.block(body);
         self.pop_scope();
-    }
-
-    fn lint_block(&mut self, block: &ast::Block) {
-        self.push_scope();
-        let mut terminated = false;
-        let mut warned_unreachable = false;
-
-        for stmt in &block.statements {
-            if terminated && self.config.unreachable_code && !warned_unreachable {
-                if self.is_user_file(stmt.span.file) {
-                    self.warnings.push(LintWarning {
-                        message: msg::unreachable_statement().to_string(),
-                        span: stmt.span,
-                    });
-                }
-                warned_unreachable = true;
-            }
-
-            self.lint_statement(stmt);
-
-            if statement_terminates(stmt) {
-                terminated = true;
-            }
-        }
-        self.pop_scope();
-    }
-
-    fn lint_let(&mut self, let_stmt: &ast::LetStatement) {
-        if let Some(init) = &let_stmt.initializer {
-            self.lint_expr(init);
-        }
-        self.add_pattern_bindings(&let_stmt.pattern);
     }
 
     fn add_pattern_bindings(&mut self, pattern: &ast::Pattern) {
@@ -260,213 +204,77 @@ impl<'a> Linter<'a> {
             _ => {}
         }
     }
+}
 
-    fn lint_statement(&mut self, stmt: &ast::Statement) {
-        match &stmt.kind {
-            ast::StatementKind::Block(block) => {
-                self.lint_block(block);
+impl<'ast> Visit<'ast> for Linter<'_> {
+    fn block(&mut self, block: &'ast ast::Block) {
+        self.push_scope();
+        let mut terminated = false;
+        let mut warned_unreachable = false;
+
+        for stmt in &block.statements {
+            if terminated && self.config.unreachable_code && !warned_unreachable {
+                if self.is_user_file(stmt.span.file) {
+                    self.warnings.push(LintWarning {
+                        message: msg::unreachable_statement().to_string(),
+                        span: stmt.span,
+                    });
+                }
+                warned_unreachable = true;
             }
-            ast::StatementKind::Let(let_stmt) => {
-                self.lint_let(let_stmt);
-            }
-            ast::StatementKind::Expression(expr) => {
-                self.lint_expr(expr);
-            }
-            ast::StatementKind::Return(Some(expr)) => {
-                self.lint_expr(expr);
-            }
-            ast::StatementKind::Return(None)
-            | ast::StatementKind::Break(_)
-            | ast::StatementKind::Continue => {}
-            ast::StatementKind::Defer(inner) => {
-                self.lint_statement(inner);
+
+            self.statement(stmt);
+
+            if statement_terminates(stmt) {
+                terminated = true;
             }
         }
+        self.pop_scope();
     }
 
-    fn lint_expr(&mut self, expr: &ast::Expression) {
+    fn local(&mut self, local: &'ast ast::LetStatement) {
+        walk_local(self, local);
+        self.add_pattern_bindings(&local.pattern);
+    }
+
+    fn expression(&mut self, expr: &'ast ast::Expression) {
         match expr.kind.as_ref() {
             ast::ExpressionKind::Lambda { parameters, body } => {
                 self.push_scope();
                 for parameter in parameters {
                     self.add_binding(&parameter.name.name, parameter.name.span, true);
                 }
-                self.lint_block(body);
+                self.block(body);
                 self.pop_scope();
             }
-            ast::ExpressionKind::Identifier(ident) => {
-                self.mark_used(&ident.name);
-            }
-            ast::ExpressionKind::Literal(_) | ast::ExpressionKind::TypeName(_) => {}
-            ast::ExpressionKind::Unary { operand, .. }
-            | ast::ExpressionKind::Postfix { operand, .. }
-            | ast::ExpressionKind::Reference {
-                expression: operand,
-                ..
-            }
-            | ast::ExpressionKind::Move(operand)
-            | ast::ExpressionKind::Cast {
-                expression: operand,
-                ..
-            }
-            | ast::ExpressionKind::Comptime(operand)
-            | ast::ExpressionKind::Launch(operand)
-            | ast::ExpressionKind::Wait(operand) => {
-                self.lint_expr(operand);
-            }
-            ast::ExpressionKind::Binary { left, right, .. } => {
-                self.lint_expr(left);
-                self.lint_expr(right);
-            }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.lint_expr(condition);
-                self.lint_expr(then_expr);
-                self.lint_expr(else_expr);
-            }
-            ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                self.lint_expr(value);
-                self.lint_expr(fallback);
-            }
-            ast::ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.lint_expr(condition);
-                self.lint_block(then_branch);
-                if let Some(else_branch) = else_branch {
-                    self.lint_block(else_branch);
-                }
-            }
-            ast::ExpressionKind::While { condition, body } => {
-                self.lint_expr(condition);
-                self.lint_block(body);
-            }
-            ast::ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
+            ast::ExpressionKind::Identifier(ident) => self.mark_used(&ident.name),
+            ast::ExpressionKind::For { .. } => {
                 self.push_scope();
-                self.lint_let(init);
-                self.lint_expr(condition);
-                self.lint_expr(increment);
-                self.lint_block(body);
+                walk_expression(self, expr);
                 self.pop_scope();
             }
-            ast::ExpressionKind::ForIn {
-                binding,
-                iterable,
-                body,
-                ..
-            } => {
-                self.lint_expr(iterable);
+            ast::ExpressionKind::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
                 self.push_scope();
                 self.add_binding(&binding.name, binding.span, false);
-                self.lint_block(body);
+                self.block(body);
                 self.pop_scope();
             }
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.lint_expr(function);
-                for arg in arguments {
-                    self.lint_expr(arg);
-                }
-            }
-            ast::ExpressionKind::MethodCall {
-                receiver,
-                arguments,
-                ..
-            } => {
-                self.lint_expr(receiver);
-                for arg in arguments {
-                    self.lint_expr(arg);
-                }
-            }
-            ast::ExpressionKind::FieldAccess { object, .. } => {
-                self.lint_expr(object);
-            }
-            ast::ExpressionKind::Index { object, index } => {
-                self.lint_expr(object);
-                self.lint_expr(index);
-            }
-            ast::ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
-                self.lint_expr(object);
-                if let Some(s) = start {
-                    self.lint_expr(s);
-                }
-                if let Some(e) = end {
-                    self.lint_expr(e);
-                }
-                if let Some(st) = step {
-                    self.lint_expr(st);
-                }
-            }
-            ast::ExpressionKind::Block(block) => {
-                self.lint_block(block);
-            }
             ast::ExpressionKind::Match { expression, arms } => {
-                self.lint_expr(expression);
+                self.expression(expression);
                 for arm in arms {
                     self.push_scope();
                     if let ast::PatternKind::Identifier(ident) = &arm.pattern.kind {
                         self.add_binding(&ident.name, ident.span, false);
                     }
-                    self.lint_expr(&arm.body);
+                    if let Some(guard) = &arm.guard {
+                        self.expression(guard);
+                    }
+                    self.expression(&arm.body);
                     self.pop_scope();
                 }
             }
-            ast::ExpressionKind::StructLiteral { fields, .. } => {
-                for f in fields {
-                    self.lint_expr(&f.value);
-                }
-            }
-            ast::ExpressionKind::EnumVariant { fields, .. } => {
-                for f in fields {
-                    self.lint_expr(f);
-                }
-            }
-            ast::ExpressionKind::MacroCall { args, .. } => {
-                for arg in args {
-                    if let ast::MacroArg::Expression(e) = arg {
-                        self.lint_expr(e);
-                    }
-                }
-            }
-            ast::ExpressionKind::Array(elems) | ast::ExpressionKind::Tuple(elems) => {
-                for elem in elems {
-                    self.lint_expr(elem);
-                }
-            }
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(e) => self.lint_expr(e),
-                        ast::InitializerItem::Field { value, .. } => self.lint_expr(value),
-                        ast::InitializerItem::Index { index, value } => {
-                            self.lint_expr(index);
-                            self.lint_expr(value);
-                        }
-                    }
-                }
-            }
-            ast::ExpressionKind::Asm { inputs, .. } => {
-                for input in inputs {
-                    self.lint_expr(input);
-                }
-            }
+            _ => walk_expression(self, expr),
         }
     }
 }
@@ -499,16 +307,14 @@ fn statement_terminates(stmt: &ast::Statement) -> bool {
     }
 }
 
-/// Run all lint warning checks on `program`.
-pub fn lint_program(program: &ast::Program, config: &WarningConfig) -> Vec<LintWarning> {
-    let mut linter = Linter::new(config);
-    linter.lint_program(program);
-    linter.warnings
-}
-
-pub(crate) fn lint_with_const_reads(program: &ast::Program, config: &WarningConfig, reads: &rustc_hash::FxHashSet<(u32,usize)>) -> Vec<LintWarning> {
-    let mut linter = Linter::new(config);
-    linter.const_reads = Some(reads);
+/// Run all lint warning checks on `program`. `reads` holds the declarations of
+/// bindings that compile-time evaluation read, which count as used.
+pub(crate) fn lint_with_const_reads(
+    program: &ast::Program,
+    config: &WarningConfig,
+    reads: &FxHashSet<(u32, usize)>,
+) -> Vec<LintWarning> {
+    let mut linter = Linter { config, const_reads: reads, warnings: Vec::new(), scopes: Vec::new() };
     linter.lint_program(program);
     linter.warnings
 }
