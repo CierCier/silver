@@ -1040,110 +1040,119 @@ impl<T{ToJson}> ToJson for Optional<T> {
 }
 
 
-/// Internal: `value` when `ok`, else the error at the reader's position.
-private Result<T, JsonError> json_checked<T>(JsonReader* input, bool ok, T value) {
-    if (!ok) {
-        JsonError error = JsonError.at_index(input.index);
-        return Err(move error);
-    }
-    Result<T, JsonError> result = Ok(move value);
-    return move result;
+/// Internal: the error at the reader's position.
+private JsonError json_error(JsonReader* input) {
+    return JsonError.at_index(input.index);
 }
 
 impl FromJson for i64 {
     Result<i64, JsonError> from_json(JsonReader* input) {
-        i64 slot = 0;
-        return slot.json_decode(input);
+        i64 v = 0;
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl FromJson for i32 {
     Result<i32, JsonError> from_json(JsonReader* input) {
-        i32 slot = 0;
-        return slot.json_decode(input);
+        i64 v = 0;
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i32)v);
     }
 }
 
 impl FromJson for bool {
     Result<bool, JsonError> from_json(JsonReader* input) {
-        bool slot = false;
-        return slot.json_decode(input);
+        bool v = false;
+        if (!input.read_bool(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 impl FromJson for String {
     Result<String, JsonError> from_json(JsonReader* input) {
-        String slot = String.new();
-        return slot.json_decode(input);
+        String value = input.read_string();
+        if (input.failed) { return Err(json_error(input)); }
+        return Ok(move value);
     }
 }
 
 impl FromJson for i8 {
     Result<i8, JsonError> from_json(JsonReader* input) {
-        i8 slot = 0;
-        return slot.json_decode(input);
+        i64 v = 0;
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i8)v);
     }
 }
 
 impl FromJson for i16 {
     Result<i16, JsonError> from_json(JsonReader* input) {
-        i16 slot = 0;
-        return slot.json_decode(input);
+        i64 v = 0;
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i16)v);
     }
 }
 
 impl FromJson for u8 {
     Result<u8, JsonError> from_json(JsonReader* input) {
-        u8 slot = 0;
-        return slot.json_decode(input);
+        u64 v = 0;
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u8)v);
     }
 }
 
 impl FromJson for u16 {
     Result<u16, JsonError> from_json(JsonReader* input) {
-        u16 slot = 0;
-        return slot.json_decode(input);
+        u64 v = 0;
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u16)v);
     }
 }
 
 impl FromJson for u32 {
     Result<u32, JsonError> from_json(JsonReader* input) {
-        u32 slot = 0;
-        return slot.json_decode(input);
+        u64 v = 0;
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u32)v);
     }
 }
 
 impl FromJson for u64 {
     Result<u64, JsonError> from_json(JsonReader* input) {
-        u64 slot = 0;
-        return slot.json_decode(input);
+        u64 v = 0;
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl FromJson for i128 {
     Result<i128, JsonError> from_json(JsonReader* input) {
-        i128 slot = (i128)0;
-        return slot.json_decode(input);
+        i128 v = (i128)0;
+        if (!input.read_i128(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl FromJson for u128 {
     Result<u128, JsonError> from_json(JsonReader* input) {
-        u128 slot = (u128)0;
-        return slot.json_decode(input);
+        u128 v = (u128)0;
+        if (!input.read_u128(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl FromJson for f32 {
     Result<f32, JsonError> from_json(JsonReader* input) {
-        f32 slot = 0.0;
-        return slot.json_decode(input);
+        f64 v = 0.0;
+        if (!input.read_f64(&v)) { return Err(json_error(input)); }
+        return Ok((f32)v);
     }
 }
 
 impl FromJson for f64 {
     Result<f64, JsonError> from_json(JsonReader* input) {
-        f64 slot = 0.0;
-        return slot.json_decode(input);
+        f64 v = 0.0;
+        if (!input.read_f64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
@@ -1157,111 +1166,112 @@ impl<T{JsonDecode}> FromJson for Optional<T> {
 impl JsonDecode for i8 {
     Result<i8, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        bool ok = input.read_i64(&v);
-        return json_checked(input, ok, (i8)v);
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i8)v);
     }
 }
 
 impl JsonDecode for i16 {
     Result<i16, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        bool ok = input.read_i64(&v);
-        return json_checked(input, ok, (i16)v);
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i16)v);
     }
 }
 
 impl JsonDecode for i32 {
     Result<i32, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        bool ok = input.read_i64(&v);
-        return json_checked(input, ok, (i32)v);
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok((i32)v);
     }
 }
 
 impl JsonDecode for i64 {
     Result<i64, JsonError> json_decode(*self, JsonReader* input) {
         i64 v = 0;
-        bool ok = input.read_i64(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_i64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for i128 {
     Result<i128, JsonError> json_decode(*self, JsonReader* input) {
         i128 v = (i128)0;
-        bool ok = input.read_i128(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_i128(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for u128 {
     Result<u128, JsonError> json_decode(*self, JsonReader* input) {
         u128 v = (u128)0;
-        bool ok = input.read_u128(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_u128(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for u8 {
     Result<u8, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        bool ok = input.read_u64(&v);
-        return json_checked(input, ok, (u8)v);
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u8)v);
     }
 }
 
 impl JsonDecode for u16 {
     Result<u16, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        bool ok = input.read_u64(&v);
-        return json_checked(input, ok, (u16)v);
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u16)v);
     }
 }
 
 impl JsonDecode for u32 {
     Result<u32, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        bool ok = input.read_u64(&v);
-        return json_checked(input, ok, (u32)v);
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok((u32)v);
     }
 }
 
 impl JsonDecode for u64 {
     Result<u64, JsonError> json_decode(*self, JsonReader* input) {
         u64 v = 0;
-        bool ok = input.read_u64(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_u64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for f32 {
     Result<f32, JsonError> json_decode(*self, JsonReader* input) {
         f64 v = 0.0;
-        bool ok = input.read_f64(&v);
-        return json_checked(input, ok, (f32)v);
+        if (!input.read_f64(&v)) { return Err(json_error(input)); }
+        return Ok((f32)v);
     }
 }
 
 impl JsonDecode for f64 {
     Result<f64, JsonError> json_decode(*self, JsonReader* input) {
         f64 v = 0.0;
-        bool ok = input.read_f64(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_f64(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for bool {
     Result<bool, JsonError> json_decode(*self, JsonReader* input) {
         bool v = false;
-        bool ok = input.read_bool(&v);
-        return json_checked(input, ok, v);
+        if (!input.read_bool(&v)) { return Err(json_error(input)); }
+        return Ok(v);
     }
 }
 
 impl JsonDecode for String {
     Result<String, JsonError> json_decode(*self, JsonReader* input) {
         String value = input.read_string();
-        return json_checked(input, !input.failed, move value);
+        if (input.failed) { return Err(json_error(input)); }
+        return Ok(move value);
     }
 }
 
