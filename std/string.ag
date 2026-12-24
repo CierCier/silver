@@ -35,7 +35,58 @@ private void string_reserve_append(&mut String value, i64 required_capacity) {
     value.capacity = new_capacity;
 }
 
+#[inline(always)]
+private bool string_is_space(u8 ch) {
+    return ch == (u8)' ' || ch == (u8)'\t' || ch == (u8)'\n' || ch == (u8)'\r';
+}
+
+#[inline(always)]
+private bool string_bytes_equal(u8* a, i64 a_len, u8* b, i64 b_len) {
+    if (a_len != b_len) { return false; }
+    if (a_len == 0) { return true; }
+    return memcmp((const void*)a, (const void*)b, a_len) == 0;
+}
+
 impl String {
+    /// Index of the first `needle` at or after `from`, or -1. `needle_len` is
+    /// at least 1. Jumps between occurrences of the first byte with the SIMD
+    /// scan and runs memcmp only at those candidates.
+    private i64 next_match(&self, str needle, i64 needle_len, i64 from) {
+        u8* nbytes = (u8*)needle;
+        u8 first = nbytes[0];
+        i64 i = from;
+        while (i <= self.len - needle_len) {
+            i64 rel = mem_find_byte(&self.data[i], first, self.len - i);
+            if (rel < 0) {
+                break;
+            }
+            i = i + rel;
+            if (i > self.len - needle_len) {
+                break;
+            }
+            if (memcmp((const void*)&self.data[i], (const void*)needle, needle_len) == 0) {
+                return i;
+            }
+            i = i + 1;
+        }
+        return -1;
+    }
+
+    /// Copies `len` bytes from `start` into an allocated string. The caller
+    /// keeps the range inside the contents.
+    #[inline(always)]
+    private String copy_range(&self, i64 start, i64 len) {
+        // +1 for the NUL terminator: with_capacity(N) + data[N] = 0 would
+        // write one byte past the allocation.
+        String result = String.with_capacity(len + 1);
+        result.len = len;
+        if (len > 0) {
+            memcpy((void*)result.data, (const void*)&self.data[start], len);
+            result.data[len] = (u8)0;
+        }
+        return result;
+    }
+
     /// Creates an empty string without allocating.
     String new() {
         return String.with_capacity(0);
@@ -161,11 +212,7 @@ impl String {
         if (self.len == 0) {
             return String.new();
         }
-        String s = String.with_capacity(self.len + 1);
-        s.len = self.len;
-        memcpy((void*)s.data, (const void*)self.data, self.len);
-        s.data[s.len] = (u8)0;
-        return s;
+        return self.copy_range(0, self.len);
     }
 
     /// Returns true when the contents equal `other` byte for byte; false for null.
@@ -209,30 +256,13 @@ impl String {
     String trim(&self) {
         i64 start = 0;
         i64 end = self.len;
-        while (start < self.len) {
-            u8 ch = self.data[start];
-            if (ch != (u8)32 && ch != (u8)9 && ch != (u8)10 && ch != (u8)13) {
-                break;
-            }
+        while (start < self.len && string_is_space(self.data[start])) {
             start = start + 1;
         }
-        while (end > start) {
-            u8 ch = self.data[end - 1];
-            if (ch != (u8)32 && ch != (u8)9 && ch != (u8)10 && ch != (u8)13) {
-                break;
-            }
+        while (end > start && string_is_space(self.data[end - 1])) {
             end = end - 1;
         }
-        i64 new_len = end - start;
-        // +1 for the NUL terminator: with_capacity(N) + data[N] = 0 would
-        // write one byte past the allocation.
-        String result = String.with_capacity(new_len + 1);
-        result.len = new_len;
-        if (new_len > 0) {
-            memcpy((void*)result.data, (const void*)&self.data[start], new_len);
-            result.data[new_len] = (u8)0;
-        }
-        return result;
+        return self.copy_range(start, end - start);
     }
 
     /// Returns true when the contents start with `prefix`; false for null.
@@ -267,42 +297,7 @@ impl String {
 
     /// Returns true when `needle` occurs in the contents; false for null.
     bool contains(&self, str needle) {
-        if (needle == (str)0) {
-            return false;
-        }
-        i64 needle_len = strlen(needle);
-        if (needle_len == 0) {
-            return true;
-        }
-        if (self.len < needle_len) {
-            return false;
-        }
-        if (needle_len == 1) {
-            // Single byte: SSE2 memchr scan instead of per-position memcmp.
-            u8* n = (u8*)needle;
-            u8 first = n[0];
-            return mem_find_byte(&self.data[0], first, self.len) >= 0;
-        }
-        // Multi-byte: jump between occurrences of the first byte with the
-        // SIMD scan and memcmp only at those candidates.
-        u8* nbytes = (u8*)needle;
-        u8 first = nbytes[0];
-        i64 i = 0;
-        while (i <= self.len - needle_len) {
-            i64 rel = mem_find_byte(&self.data[i], first, self.len - i);
-            if (rel < 0) {
-                break;
-            }
-            i = i + rel;
-            if (i > self.len - needle_len) {
-                break;
-            }
-            if (memcmp((const void*)&self.data[i], (const void*)needle, needle_len) == 0) {
-                return true;
-            }
-            i = i + 1;
-        }
-        return false;
+        return self.find(needle) >= 0;
     }
 
     /// Returns the byte index of the first `needle`, 0 for an empty needle, or
@@ -324,25 +319,7 @@ impl String {
             u8 first = n[0];
             return mem_find_byte(&self.data[0], first, self.len);
         }
-        // Multi-byte: SIMD-scan for the first byte, memcmp at candidates only.
-        u8* nbytes = (u8*)needle;
-        u8 first = nbytes[0];
-        i64 i = 0;
-        while (i <= self.len - needle_len) {
-            i64 rel = mem_find_byte(&self.data[i], first, self.len - i);
-            if (rel < 0) {
-                break;
-            }
-            i = i + rel;
-            if (i > self.len - needle_len) {
-                break;
-            }
-            if (memcmp((const void*)&self.data[i], (const void*)needle, needle_len) == 0) {
-                return i;
-            }
-            i = i + 1;
-        }
-        return -1;
+        return self.next_match(needle, needle_len, 0);
     }
 
     /// Find last occurrence of `needle`. Returns index, or -1 if not found.
@@ -392,25 +369,11 @@ impl String {
             u8* n = (u8*)needle;
             return mem_count_byte(&self.data[0], n[0], self.len);
         }
-        u8* nbytes = (u8*)needle;
-        u8 first = nbytes[0];
         i64 c = 0;
-        i64 i = 0;
-        while (i <= self.len - needle_len) {
-            i64 rel = mem_find_byte(&self.data[i], first, self.len - i);
-            if (rel < 0) {
-                break;
-            }
-            i = i + rel;
-            if (i > self.len - needle_len) {
-                break;
-            }
-            if (memcmp((const void*)&self.data[i], (const void*)needle, needle_len) == 0) {
-                c = c + 1;
-                i = i + needle_len;
-            } else {
-                i = i + 1;
-            }
+        i64 i = self.next_match(needle, needle_len, 0);
+        while (i >= 0) {
+            c = c + 1;
+            i = self.next_match(needle, needle_len, i + needle_len);
         }
         return c;
     }
@@ -455,13 +418,7 @@ impl String {
         if (start + len > self.len) {
             len = self.len - start;
         }
-        String result = String.with_capacity(len + 1); // +1 for NUL
-        result.len = len;
-        if (len > 0) {
-            memcpy((void*)result.data, (const void*)&self.data[start], len);
-            result.data[len] = (u8)0;
-        }
-        return result;
+        return self.copy_range(start, len);
     }
 
     /// Returns an iterator over the pieces between occurrences of `delimiter`.
@@ -553,73 +510,39 @@ impl String {
         if (replacement != (str)0) {
             repl_len = strlen(replacement);
         }
-        // First pass: count non-overlapping occurrences, skipping via the
-        // SIMD first-byte scan instead of memcmping at every position.
-        u8* nbytes = (u8*)needle;
-        u8 first = nbytes[0];
-        i64 count = 0;
-        i64 i = 0;
-        while (i <= self.len - needle_len) {
-            i64 rel = mem_find_byte(&self.data[i], first, self.len - i);
-            if (rel < 0) {
-                break;
-            }
-            i = i + rel;
-            if (i > self.len - needle_len) {
-                break;
-            }
-            if (memcmp((const void*)&self.data[i], (const void*)needle, needle_len) == 0) {
-                count = count + 1;
-                i = i + needle_len;
-            } else {
-                i = i + 1;
-            }
-        }
+        // First pass: size the result from the number of occurrences.
+        i64 count = self.count(needle);
         if (count == 0) {
             return self.clone();
         }
-        // Second pass: build the result.
+        // Second pass: copy each match-free run, then the replacement.
         i64 new_len = self.len - count * needle_len + count * repl_len;
         String result = String.with_capacity(new_len + 1); // +1 for NUL
         result.len = new_len;
         i64 src = 0;
         i64 dst = 0;
         while (src < self.len) {
-            // No match can start where needle[0] is absent: bulk-copy the
-            // match-free run to the next first-byte candidate (or the end).
-            if (src <= self.len - needle_len) {
-                i64 rel = mem_find_byte(&self.data[src], first, self.len - src);
-                if (rel < 0) {
-                    memcpy((void*)&result.data[dst], (const void*)&self.data[src], self.len - src);
-                    dst = dst + (self.len - src);
-                    src = self.len;
-                    break;
-                }
-                if (rel > 0) {
-                    memcpy((void*)&result.data[dst], (const void*)&self.data[src], rel);
-                    dst = dst + rel;
-                    src = src + rel;
-                    continue;
-                }
+            i64 at = self.next_match(needle, needle_len, src);
+            i64 run = (at < 0 ? self.len : at) - src;
+            if (run > 0) {
+                memcpy((void*)&result.data[dst], (const void*)&self.data[src], run);
+                dst = dst + run;
             }
-            if (src <= self.len - needle_len
-                && memcmp((const void*)&self.data[src], (const void*)needle, needle_len) == 0) {
-                if (repl_len > 0) {
-                    memcpy((void*)&result.data[dst], (const void*)replacement, repl_len);
-                    dst = dst + repl_len;
-                }
-                src = src + needle_len;
-            } else {
-                result.data[dst] = self.data[src];
-                src = src + 1;
-                dst = dst + 1;
+            if (at < 0) {
+                break;
             }
+            if (repl_len > 0) {
+                memcpy((void*)&result.data[dst], (const void*)replacement, repl_len);
+                dst = dst + repl_len;
+            }
+            src = at + needle_len;
         }
         if (new_len > 0) {
             result.data[new_len] = (u8)0;
         }
         return result;
     }
+
     /// Returns the length in bytes (same as `len`).
     i64 byte_len(&self) {
         return self.len;
@@ -778,22 +701,17 @@ impl String {
             return res;
         }
         i64 start = 0;
-        for (i64 i = 0; i < self.len; i = i + 1) {
-            if (self.data[i] == (u8)'\n') {
-                i64 line_len = i - start;
-                if (line_len > 0 && self.data[start + line_len - 1] == (u8)'\r') {
-                    line_len = line_len - 1;
-                }
-                res.push(self.substr(start, line_len));
-                start = i + 1;
+        while (start < self.len) {
+            i64 end = start;
+            while (end < self.len && self.data[end] != (u8)'\n') {
+                end = end + 1;
             }
-        }
-        if (start < self.len) {
-            i64 line_len = self.len - start;
-            if (line_len > 0 && self.data[start + line_len - 1] == (u8)'\r') {
+            i64 line_len = end - start;
+            if (line_len > 0 && self.data[end - 1] == (u8)'\r') {
                 line_len = line_len - 1;
             }
             res.push(self.substr(start, line_len));
+            start = end + 1;
         }
         return res;
     }
@@ -806,14 +724,14 @@ impl String {
         }
         i64 i = 0;
         while (i < self.len) {
-            while (i < self.len && (self.data[i] == (u8)' ' || self.data[i] == (u8)'\t' || self.data[i] == (u8)'\n' || self.data[i] == (u8)'\r')) {
+            while (i < self.len && string_is_space(self.data[i])) {
                 i = i + 1;
             }
             if (i >= self.len) {
                 break;
             }
             i64 start = i;
-            while (i < self.len && self.data[i] != (u8)' ' && self.data[i] != (u8)'\t' && self.data[i] != (u8)'\n' && self.data[i] != (u8)'\r') {
+            while (i < self.len && !string_is_space(self.data[i])) {
                 i = i + 1;
             }
             res.push(self.substr(start, i - start));
@@ -858,13 +776,8 @@ impl String {
     /// Returns a copy without leading ASCII space, tab, CR, and LF.
     String trim_start(&self) {
         i64 start = 0;
-        while (start < self.len) {
-            u8 ch = self.data[start];
-            if (ch == (u8)' ' || ch == (u8)'\t' || ch == (u8)'\n' || ch == (u8)'\r') {
-                start = start + 1;
-            } else {
-                break;
-            }
+        while (start < self.len && string_is_space(self.data[start])) {
+            start = start + 1;
         }
         return self.substr(start, self.len - start);
     }
@@ -872,13 +785,8 @@ impl String {
     /// Returns a copy without trailing ASCII space, tab, CR, and LF.
     String trim_end(&self) {
         i64 end = self.len;
-        while (end > 0) {
-            u8 ch = self.data[end - 1];
-            if (ch == (u8)' ' || ch == (u8)'\t' || ch == (u8)'\n' || ch == (u8)'\r') {
-                end = end - 1;
-            } else {
-                break;
-            }
+        while (end > 0 && string_is_space(self.data[end - 1])) {
+            end = end - 1;
         }
         return self.substr(0, end);
     }
@@ -979,9 +887,7 @@ impl Add<str> for String {
 }
 impl Eq<String> for String {
     bool __eq(&self, &String other) {
-        if (self.len != other.len) { return false; }
-        if (self.len == 0) { return true; }
-        return memcmp((const void*)self.data, (const void*)other.data, self.len) == 0;
+        return string_bytes_equal(self.data, self.len, other.data, other.len);
     }
 }
 
@@ -996,10 +902,7 @@ impl String {
     /// empty string.
     bool __eq(&self, str other) {
         if (other == (str)0) { return self.len == 0; }
-        i64 other_len = strlen(other);
-        if (self.len != other_len) { return false; }
-        if (self.len == 0) { return true; }
-        return memcmp((const void*)self.data, (const void*)other, self.len) == 0;
+        return string_bytes_equal(self.data, self.len, (u8*)other, strlen(other));
     }
 
     /// Returns true when the contents differ from `other`.
@@ -1062,6 +965,23 @@ struct SplitIter {
     i64 token_cap;
 }
 
+/// Finds the next piece of `data` for both split iterators and moves `pos`
+/// past its delimiter.
+#[inline(always)]
+private void split_advance(u8* data, i64 len, i64* pos, bool* done, str delim, i64 delim_len,
+                           i64* end) {
+    for (i64 i = *pos; i <= len - delim_len; i = i + 1) {
+        if (memcmp((const void*)&data[i], (const void*)delim, delim_len) == 0) {
+            *end = i;
+            *pos = i + delim_len;
+            return;
+        }
+    }
+    *done = true;
+    *pos = len;
+    *end = len;
+}
+
 impl IntoIterator for SplitIter {
     type Item = str;
     type IntoIter = SplitIter;
@@ -1093,21 +1013,7 @@ impl Iterator for SplitIter {
         }
         i64 start = self.pos;
         i64 end = self.len;
-        bool found = false;
-        for (i64 i = start; i <= self.len - self.delim_len; i = i + 1) {
-            if (memcmp((const void*)&self.data[i], (const void*)self.delim, self.delim_len) == 0) {
-                end = i;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            self.done = true;
-            self.pos = self.len;
-            end = self.len;
-        } else {
-            self.pos = end + self.delim_len;
-        }
+        split_advance(self.data, self.len, &self.pos, &self.done, self.delim, self.delim_len, &end);
         i64 tok_len = end - start;
         // Geometric growth: the old path freed and reallocated per token
         // once tokens outgrew the buffer.
@@ -1185,21 +1091,7 @@ impl Iterator for SplitSliceIter {
         }
         i64 start = self.pos;
         i64 end = self.len;
-        bool found = false;
-        for (i64 i = start; i <= self.len - self.delim_len; i = i + 1) {
-            if (memcmp((const void*)&self.data[i], (const void*)self.delim, self.delim_len) == 0) {
-                end = i;
-                found = true;
-                break;
-            }
-        }
-        if (!found) {
-            self.done = true;
-            self.pos = self.len;
-            end = self.len;
-        } else {
-            self.pos = end + self.delim_len;
-        }
+        split_advance(self.data, self.len, &self.pos, &self.done, self.delim, self.delim_len, &end);
         Slice<u8> s;
         s.data = &self.data[start];
         s.len = end - start;
@@ -1358,7 +1250,7 @@ Optional<i64> parse_i64_radix(str s, i64 radix) {
     u8* p = (u8*)s;
     i64 len = strlen(s);
     i64 i = 0;
-    while (i < len && (p[i] == (u8)' ' || p[i] == (u8)'\t' || p[i] == (u8)'\n' || p[i] == (u8)'\r')) {
+    while (i < len && string_is_space(p[i])) {
         i = i + 1;
     }
     if (i == len) {
@@ -1394,8 +1286,8 @@ Optional<i64> parse_i64_radix(str s, i64 radix) {
             digit = (i64)(c - (u8)'a') + 10;
         } else if (c >= (u8)'A' && c <= (u8)'Z') {
             digit = (i64)(c - (u8)'A') + 10;
-        } else if (c == (u8)' ' || c == (u8)'\t' || c == (u8)'\n' || c == (u8)'\r') {
-            while (i < len && (p[i] == (u8)' ' || p[i] == (u8)'\t' || p[i] == (u8)'\n' || p[i] == (u8)'\r')) {
+        } else if (string_is_space(c)) {
+            while (i < len && string_is_space(p[i])) {
                 i = i + 1;
             }
             if (i == len && digits > 0) {
@@ -1479,9 +1371,7 @@ impl Slice<u8> {
 
     /// Returns true when the slice and `other` hold the same bytes.
     bool equals_string(&self, &String other) {
-        if (self.len != other.len) { return false; }
-        if (self.len == 0) { return true; }
-        return memcmp((const void*)self.data, (const void*)other.data, self.len) == 0;
+        return string_bytes_equal(self.data, self.len, other.data, other.len);
     }
 
     /// Same as `equals_string`.
@@ -1498,9 +1388,7 @@ impl Slice<u8> {
 impl String {
     /// Returns true when both slices hold the same bytes.
     bool equals_slice(&self, Slice<u8> other) {
-        if (self.len != other.len) { return false; }
-        if (self.len == 0) { return true; }
-        return memcmp((const void*)self.data, (const void*)other.data, self.len) == 0;
+        return string_bytes_equal(self.data, self.len, other.data, other.len);
     }
 
     /// Same as `equals_slice`.
