@@ -12,8 +12,6 @@ pub enum PkgConfigList {
     Multiple(Vec<String>),
 }
 
-pub type StringList = PkgConfigList;
-
 impl PkgConfigList {
     pub fn into_vec(self) -> Vec<String> {
         match self {
@@ -109,17 +107,11 @@ struct RawConfig {
     defines: Vec<String>,
     #[serde(default)]
     libs: Vec<String>,
-    #[serde(default)]
     pkg_config: Option<PkgConfigList>,
-    #[serde(default)]
     llvm_config: Option<PkgConfigList>,
-    #[serde(default)]
     llvm_config_version: Option<u32>,
-    #[serde(default)]
     prefix_strip: Option<PkgConfigList>,
-    #[serde(default)]
     allow: Option<PkgConfigList>,
-    #[serde(default)]
     deny: Option<PkgConfigList>,
     #[serde(default)]
     export_opaque_types: bool,
@@ -175,13 +167,6 @@ fn extend_unique<T: PartialEq>(values: &mut Vec<T>, additions: impl IntoIterator
     }
 }
 
-fn merge_resolution(into: &mut PkgConfigResolution, addition: PkgConfigResolution) {
-    extend_unique(&mut into.include_paths, addition.include_paths);
-    extend_unique(&mut into.lib_paths, addition.lib_paths);
-    extend_unique(&mut into.defines, addition.defines);
-    extend_unique(&mut into.libs, addition.libs);
-}
-
 /// `token` without `flag`, unless nothing follows the flag.
 fn value_of<'a>(token: &'a str, flag: &str) -> Option<&'a str> {
     token.strip_prefix(flag).filter(|value| !value.is_empty())
@@ -216,14 +201,7 @@ pub fn query_pkg_config(packages: &[String]) -> Result<PkgConfigResolution, Conf
         }
     }
     for token in run("--libs")?.split_whitespace() {
-        if let Some(path) = value_of(token, "-L") {
-            extend_unique(&mut resolution.lib_paths, [PathBuf::from(path)]);
-        } else if let Some(lib) = value_of(token, "-l") {
-            extend_unique(&mut resolution.libs, [lib.to_string()]);
-        } else if let Some((path, lib)) = parse_library_path(token) {
-            extend_unique(&mut resolution.lib_paths, [path]);
-            extend_unique(&mut resolution.libs, [lib]);
-        }
+        add_library_flag(token, &mut resolution);
     }
 
     Ok(resolution)
@@ -273,20 +251,16 @@ pub fn query_llvm_config(
 
         let result = (|| {
             let mut resolution = PkgConfigResolution::default();
+            let path = |dir: String| (!dir.is_empty()).then(|| PathBuf::from(dir));
             let include_dir = run_llvm_config(command, &["--includedir"])?;
-            if !include_dir.is_empty() {
-                extend_unique(&mut resolution.include_paths, [PathBuf::from(include_dir)]);
-            }
+            extend_unique(&mut resolution.include_paths, path(include_dir));
             let prefix = run_llvm_config(command, &["--prefix"])?;
             extend_unique(&mut resolution.include_paths, clang_resource_include(Path::new(&prefix), major));
             let lib_dir = run_llvm_config(command, &["--libdir"])?;
-            if !lib_dir.is_empty() {
-                extend_unique(&mut resolution.lib_paths, [PathBuf::from(lib_dir)]);
-            }
-            let cflags = run_llvm_config(command, &["--cflags"])?;
-            parse_llvm_flags(&cflags, &mut resolution, true, false);
+            extend_unique(&mut resolution.lib_paths, path(lib_dir));
+            parse_llvm_cflags(&run_llvm_config(command, &["--cflags"])?, &mut resolution);
             for mode in ["--ldflags", "--libs", "--system-libs"] {
-                parse_llvm_flags(&run_llvm_config(command, &[mode])?, &mut resolution, false, true);
+                parse_llvm_library_flags(&run_llvm_config(command, &[mode])?, &mut resolution);
             }
             Ok::<_, String>(resolution)
         })();
@@ -336,50 +310,47 @@ fn clang_resource_include(prefix: &Path, major: Option<u32>) -> Option<PathBuf> 
     path.is_dir().then_some(path)
 }
 
-fn parse_llvm_flags(
-    output: &str,
-    resolution: &mut PkgConfigResolution,
-    include_flags: bool,
-    library_flags: bool,
-) {
+fn parse_llvm_cflags(output: &str, resolution: &mut PkgConfigResolution) {
     let mut tokens = output.split_whitespace();
     while let Some(token) = tokens.next() {
-        if include_flags {
-            if token == "-I" || token == "-isystem" {
-                extend_unique(&mut resolution.include_paths, tokens.next().map(PathBuf::from));
-                continue;
-            } else if let Some(path) = value_of(token, "-I") {
-                extend_unique(&mut resolution.include_paths, [PathBuf::from(path)]);
-            } else if let Some(define) = value_of(token, "-D") {
-                extend_unique(&mut resolution.defines, [define.to_string()]);
-            }
+        if token == "-I" || token == "-isystem" {
+            extend_unique(&mut resolution.include_paths, tokens.next().map(PathBuf::from));
+        } else if let Some(path) = value_of(token, "-I") {
+            extend_unique(&mut resolution.include_paths, [PathBuf::from(path)]);
+        } else if let Some(define) = value_of(token, "-D") {
+            extend_unique(&mut resolution.defines, [define.to_string()]);
         }
-        if !library_flags {
-            continue;
-        }
+    }
+}
+
+/// `llvm-config` also writes a flag and its value as two words.
+fn parse_llvm_library_flags(output: &str, resolution: &mut PkgConfigResolution) {
+    let mut tokens = output.split_whitespace();
+    while let Some(token) = tokens.next() {
         if token == "-L" {
             extend_unique(&mut resolution.lib_paths, tokens.next().map(PathBuf::from));
-            continue;
+        } else if token != "-l" {
+            add_library_flag(token, resolution);
+        } else if let Some(library) = tokens.next() {
+            if let Some((path, lib)) = parse_library_path(library) {
+                extend_unique(&mut resolution.lib_paths, [path]);
+                extend_unique(&mut resolution.libs, [lib]);
+            } else {
+                extend_unique(&mut resolution.libs, [library.to_string()]);
+            }
         }
-        let separate = token == "-l";
-        let library = if separate {
-            let Some(value) = tokens.next() else { continue };
-            value
-        } else if let Some(path) = value_of(token, "-L") {
-            extend_unique(&mut resolution.lib_paths, [PathBuf::from(path)]);
-            continue;
-        } else if let Some(lib) = value_of(token, "-l") {
-            extend_unique(&mut resolution.libs, [lib.to_string()]);
-            continue;
-        } else {
-            token
-        };
-        if let Some((path, lib)) = parse_library_path(library) {
-            extend_unique(&mut resolution.lib_paths, [path]);
-            extend_unique(&mut resolution.libs, [lib]);
-        } else if separate {
-            extend_unique(&mut resolution.libs, [library.to_string()]);
-        }
+    }
+}
+
+/// `-Ldir`, `-lname` or the path of a library file.
+fn add_library_flag(token: &str, resolution: &mut PkgConfigResolution) {
+    if let Some(path) = value_of(token, "-L") {
+        extend_unique(&mut resolution.lib_paths, [PathBuf::from(path)]);
+    } else if let Some(lib) = value_of(token, "-l") {
+        extend_unique(&mut resolution.libs, [lib.to_string()]);
+    } else if let Some((path, lib)) = parse_library_path(token) {
+        extend_unique(&mut resolution.lib_paths, [path]);
+        extend_unique(&mut resolution.libs, [lib]);
     }
 }
 
@@ -487,10 +458,10 @@ impl SourcemapConfig {
         let strings = |list: &Option<PkgConfigList>, top: &Vec<String>| {
             list.clone().map_or_else(|| top.clone(), PkgConfigList::into_vec)
         };
-        let mut tools = query_pkg_config(&strings(&overrides.pkg_config, &self.pkg_config))?;
+        let package_flags = query_pkg_config(&strings(&overrides.pkg_config, &self.pkg_config))?;
         let llvm_version = overrides.llvm_config_version.or(self.llvm_config_version);
         let llvm_commands = strings(&overrides.llvm_config, &self.llvm_config);
-        merge_resolution(&mut tools, query_llvm_config(&llvm_commands, llvm_version)?);
+        let llvm_flags = query_llvm_config(&llvm_commands, llvm_version)?;
 
         let mut config = ResolvedConfig {
             name: self.name.clone(),
@@ -508,10 +479,12 @@ impl SourcemapConfig {
             opaque_types: self.opaque_types.clone(),
             target: target.map(str::to_string),
         };
-        extend_unique(&mut config.include_paths, tools.include_paths);
-        extend_unique(&mut config.lib_paths, tools.lib_paths);
-        extend_unique(&mut config.defines, tools.defines);
-        extend_unique(&mut config.libs, tools.libs);
+        for tool in [package_flags, llvm_flags] {
+            extend_unique(&mut config.include_paths, tool.include_paths);
+            extend_unique(&mut config.lib_paths, tool.lib_paths);
+            extend_unique(&mut config.defines, tool.defines);
+            extend_unique(&mut config.libs, tool.libs);
+        }
         Ok(TargetResolution { config, warnings })
     }
 }

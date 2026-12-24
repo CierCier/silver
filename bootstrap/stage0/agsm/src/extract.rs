@@ -68,16 +68,7 @@ pub fn build_artifact(
         "-I".to_string(),
         base_dir.display().to_string(),
     ];
-    arguments.extend(
-        config
-            .include_paths
-            .iter()
-            .map(|path| format!("-I{}", config.resolve_path(base_dir, path).display())),
-    );
-    arguments.extend(config.defines.iter().map(|define| format!("-D{define}")));
-    if let Some(target) = target {
-        arguments.push(format!("--target={target}"));
-    }
+    arguments.extend(config_flags(config, base_dir, target));
     let mut system_dirs = Vec::new();
     if let Ok(nix_cflags) = std::env::var("NIX_CFLAGS_COMPILE") {
         let mut flags = nix_cflags.split_whitespace();
@@ -125,6 +116,12 @@ pub fn build_artifact(
     let mut stubs = Vec::new();
     let mut stub_names = BTreeSet::new();
     let mut seen = BTreeSet::new();
+    // Returns nothing for an export that is already there.
+    let mut add = |export: ModuleExport| {
+        if seen.insert(format!("{:?}:{}:{}", export.kind, export.name, export.signature)) {
+            exports.push(export);
+        }
+    };
     for entity in translation_unit.get_entity().get_children() {
         if !is_external_declaration(&entity) || !is_target_entity(&entity, config) {
             continue;
@@ -149,14 +146,10 @@ pub fn build_artifact(
         else {
             continue;
         };
-        for extra in extra_exports {
-            if let Some(filtered) = apply_filtering_and_strip(extra, config) {
-                let extra_key = format!("{:?}:{}:{}", filtered.kind, filtered.name, filtered.signature);
-                if seen.insert(extra_key) {
-                    exports.push(filtered);
-                }
-            }
-        }
+        extra_exports
+            .into_iter()
+            .filter_map(|extra| apply_filtering_and_strip(extra, config))
+            .for_each(&mut add);
         if let Some(filtered) = apply_filtering_and_strip(export, config) {
             // A prototype and its later definition are separate cursors; emit one stub per name.
             if let Some(stub) = stub
@@ -164,19 +157,11 @@ pub fn build_artifact(
             {
                 stubs.push(stub);
             }
-            let key = format!("{:?}:{}:{}", filtered.kind, filtered.name, filtered.signature);
-            if seen.insert(key) {
-                exports.push(filtered);
-            }
+            add(filtered);
         }
     }
-    for name in &config.opaque_types {
-        if is_name_allowed(name, config) {
-            let stripped = apply_prefix_strip(name, config);
-            if seen.insert(format!("{:?}:{}:struct{{}}", ExportKind::Struct, stripped)) {
-                exports.push(export_opaque_record(&stripped));
-            }
-        }
+    for name in config.opaque_types.iter().filter(|name| is_name_allowed(name, config)) {
+        add(export_opaque_record(&apply_prefix_strip(name, config)));
     }
 
     let mut has_static_library = false;
@@ -218,15 +203,7 @@ pub fn build_artifact(
             .arg(&obj_path)
             .arg("-I")
             .arg(base_dir);
-        for inc in &config.include_paths {
-            cmd.arg(format!("-I{}", config.resolve_path(base_dir, inc).display()));
-        }
-        for def in &config.defines {
-            cmd.arg(format!("-D{def}"));
-        }
-        if let Some(target) = target {
-            cmd.arg(format!("--target={target}"));
-        }
+        cmd.args(config_flags(config, base_dir, target));
 
         let output = cmd.output().map_err(|err| {
             ExtractError::Unsupported(format!("failed to run {compiler_name} for stubs: {err}"))
@@ -266,6 +243,15 @@ pub fn build_artifact(
         unsafe_to_call: Vec::new(),
         active_cfg: Default::default(),
     })
+}
+
+/// The include paths, defines and target of `config` as compiler arguments.
+fn config_flags(config: &ResolvedConfig, base_dir: &Path, target: Option<&str>) -> Vec<String> {
+    let include = |path: &PathBuf| format!("-I{}", config.resolve_path(base_dir, path).display());
+    let mut flags: Vec<String> = config.include_paths.iter().map(include).collect();
+    flags.extend(config.defines.iter().map(|define| format!("-D{define}")));
+    flags.extend(target.map(|target| format!("--target={target}")));
+    flags
 }
 
 fn export_entity(
@@ -372,11 +358,8 @@ fn export_macro(entity: &Entity<'_>, name: &str) -> Result<Option<ModuleExport>,
         return Ok(None);
     };
     let tokens = range.tokenize();
-    if tokens.len() < 2 {
-        return Ok(None);
-    }
-    let body_tokens = &tokens[1..];
-    let Some((inferred_type, const_val)) = parse_macro_constant_tokens(body_tokens) else {
+    // The first token is the macro's name.
+    let Some((inferred_type, const_val)) = tokens.get(1..).and_then(parse_macro_constant_tokens) else {
         return Ok(None);
     };
 
@@ -696,28 +679,22 @@ fn integer_key(type_: Type<'_>, signed: bool, fallback_bytes: usize) -> &'static
 }
 
 fn is_external_declaration(entity: &Entity<'_>) -> bool {
-    if matches!(
+    let is_declaration_only = matches!(
         entity.get_kind(),
         EntityKind::StructDecl
             | EntityKind::UnionDecl
             | EntityKind::EnumDecl
             | EntityKind::TypedefDecl
             | EntityKind::MacroDefinition
-    ) {
-        return true;
-    }
-    if entity.get_kind() == EntityKind::FunctionDecl
-        && (entity.is_inline_function() || entity.is_definition())
-    {
-        return true;
-    }
-    entity.get_linkage().is_some_and(|linkage| {
-        matches!(
-            linkage,
-            clang::Linkage::External | clang::Linkage::UniqueExternal
-        )
-    })
+    );
+    let has_body = entity.get_kind() == EntityKind::FunctionDecl
+        && (entity.is_inline_function() || entity.is_definition());
+    let linkage = entity.get_linkage();
+    is_declaration_only
+        || has_body
+        || matches!(linkage, Some(clang::Linkage::External | clang::Linkage::UniqueExternal))
 }
+
 fn standard_name(standard: CStandard) -> &'static str {
     match standard {
         CStandard::C99 => "c99",
@@ -726,12 +703,6 @@ fn standard_name(standard: CStandard) -> &'static str {
 }
 
 pub fn matches_glob(pattern: &str, text: &str) -> bool {
-    if pattern == "*" {
-        return true;
-    }
-    if !pattern.contains('*') && !pattern.contains('?') {
-        return pattern == text;
-    }
     let p_chars: Vec<char> = pattern.chars().collect();
     let t_chars: Vec<char> = text.chars().collect();
     let mut p = 0;
@@ -782,29 +753,13 @@ fn apply_filtering_and_strip(
 }
 
 fn is_name_allowed(name: &str, config: &ResolvedConfig) -> bool {
-    if config.deny.iter().any(|pattern| matches_glob(pattern, name)) {
-        return false;
-    }
-    if !config.allow.is_empty()
-        && !config
-            .allow
-            .iter()
-            .any(|pattern| matches_glob(pattern, name))
-    {
-        return false;
-    }
-    true
+    let listed = |patterns: &[String]| patterns.iter().any(|pattern| matches_glob(pattern, name));
+    !listed(&config.deny) && (config.allow.is_empty() || listed(&config.allow))
 }
 
 fn apply_prefix_strip(name: &str, config: &ResolvedConfig) -> String {
-    for prefix in &config.prefix_strip {
-        if let Some(stripped) = name.strip_prefix(prefix) {
-            if !stripped.is_empty() {
-                return stripped.to_string();
-            }
-        }
-    }
-    name.to_string()
+    let mut stripped = config.prefix_strip.iter().filter_map(|prefix| name.strip_prefix(prefix));
+    stripped.find(|rest| !rest.is_empty()).unwrap_or(name).to_string()
 }
 
 fn resolve_header(config: &ResolvedConfig, base_dir: &Path, header: &Path) -> PathBuf {
@@ -851,18 +806,11 @@ fn is_target_entity(entity: &Entity<'_>, config: &ResolvedConfig) -> bool {
     let path = file.get_path();
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
 
-    for inc in &config.includes {
+    let is_included = config.includes.iter().any(|inc| {
         let inc_name = inc.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if !inc_name.is_empty() && (file_name == inc_name || path.ends_with(inc)) {
-            return true;
-        }
-    }
-
-    if !entity.is_in_system_header() {
-        return true;
-    }
-
-    false
+        !inc_name.is_empty() && (file_name == inc_name || path.ends_with(inc))
+    });
+    is_included || !entity.is_in_system_header()
 }
 
 fn parse_macro_constant_tokens(tokens: &[clang::token::Token<'_>]) -> Option<(String, String)> {
@@ -907,33 +855,27 @@ fn parse_single_constant_literal(spelling: &str) -> Option<(String, String)> {
         return None;
     }
 
-    if s.starts_with('"') && s.ends_with('"') && s.len() >= 2 {
-        return Some(("str".to_string(), s.to_string()));
-    }
-
-    if s.starts_with('\'') && s.ends_with('\'') && s.len() >= 2 {
-        return Some(("char".to_string(), s.to_string()));
-    }
-
-    if s == "true" || s == "false" {
-        return Some(("bool".to_string(), s.to_string()));
+    let quoted = |quote: char| s.starts_with(quote) && s.ends_with(quote) && s.len() >= 2;
+    let kind = if quoted('"') {
+        Some("str")
+    } else if quoted('\'') {
+        Some("char")
+    } else {
+        (s == "true" || s == "false").then_some("bool")
+    };
+    if let Some(kind) = kind {
+        return Some((kind.to_string(), s.to_string()));
     }
 
     let is_float = (s.contains('.') || s.contains('e') || s.contains('E'))
         && !s.starts_with("0x")
         && !s.starts_with("0X");
-    if is_float || (s.ends_with('f') || s.ends_with('F')) {
-        let is_f32 = s.ends_with('f') || s.ends_with('F');
-        let clean = s.trim_end_matches(|c| c == 'f' || c == 'F');
+    let is_f32 = s.ends_with(['f', 'F']);
+    if is_float || is_f32 {
+        let clean = s.trim_end_matches(['f', 'F']);
         if clean.parse::<f64>().is_ok() {
-            return Some((
-                if is_f32 {
-                    "f32".to_string()
-                } else {
-                    "f64".to_string()
-                },
-                clean.to_string(),
-            ));
+            let ty = if is_f32 { "f32" } else { "f64" };
+            return Some((ty.to_string(), clean.to_string()));
         }
     }
 
@@ -1078,21 +1020,15 @@ fn query_compiler_include_paths() -> Vec<PathBuf> {
         return Vec::new();
     };
     let stderr = String::from_utf8_lossy(&output.stderr);
+    let listed = stderr
+        .lines()
+        .skip_while(|line| !line.contains("#include <...> search starts here:"))
+        .skip(1)
+        .take_while(|line| !line.contains("End of search list."));
     let mut paths = Vec::new();
-    let mut collecting = false;
-    for line in stderr.lines() {
-        if line.contains("#include <...> search starts here:") {
-            collecting = true;
-            continue;
-        }
-        if line.contains("End of search list.") {
-            break;
-        }
-        if collecting {
-            let path = PathBuf::from(line.trim());
-            if path.is_dir() && !paths.contains(&path) {
-                paths.push(path);
-            }
+    for path in listed.map(|line| PathBuf::from(line.trim())) {
+        if path.is_dir() && !paths.contains(&path) {
+            paths.push(path);
         }
     }
     paths
