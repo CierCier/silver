@@ -1,8 +1,8 @@
 # Sanitizers and static memory analysis
 
 Silver supports AddressSanitizer (`address`) and LeakSanitizer (`leak`) through
-`-fsanitize`. The [static analysis](#static-memory-safety-analysis) below ran in
-the archived stage1 compiler and is not ported to this compiler yet.
+`-fsanitize`, and a [static analysis](#static-memory-safety-analysis) of raw
+pointers that runs with it.
 
 ## Quick start
 
@@ -84,9 +84,9 @@ i64 read_frame_pointer() {
 
 ## Static memory-safety analysis
 
-Not implemented yet; `tests/safety/sanitize_static_findings.ag` pins it. When
-`-fsanitize` is active, the compiler will analyze type-checked bodies in the
-entry file for statically provable memory bugs:
+`agc check`, `build` and `run` analyze the functions of the file being compiled
+when `-fsanitize` (or a manifest `sanitize`) is active. The language server runs
+the analysis, leaks included, on every file without a flag.
 
 | Diagnostic | What it catches |
 | --- | --- |
@@ -95,12 +95,17 @@ entry file for statically provable memory bugs:
 | `sanitizer[use-after-free]` | Dereference, field access, or index on a raw pointer after `free(p)`. |
 | `sanitizer[double-free]` | Second `free(p)` on a raw pointer that was not reassigned. |
 | `sanitizer[stack-escape]` | Returning a raw pointer holding the address of a stack local. |
-| `sanitizer[leak]` | Heap allocation (`alloc`, `alloc_n`, `try_alloc`, `try_alloc_n`, `malloc`, `calloc`) that is never freed, deferred, returned, or passed out of scope (active when `sanitize.leak` is enabled). |
+| `sanitizer[leak]` | A local's heap allocation (`alloc`, `alloc_n`, `try_alloc`, `try_alloc_n`, `malloc`, `calloc` and the like) that goes out of scope, or is overwritten, without being freed or passed on (needs `sanitize.leak`). |
 
-Each diagnostic includes a note pointing to the related allocation, free, or
-declaration site, plus a short review and Silver fix suggestion. Static checks
-report warnings so `agc build` and `agc run` continue to compile and execute the
-sanitized binary unless `-Werror` is passed.
+Only definite bugs are reported. Each local's state is followed through
+branches, loops and `defer`, and is forgotten where two paths disagree or the
+pointer leaves the function's sight: passed to a call, stored, returned, or has
+its address taken. Aliases are not followed, and calls are not looked into.
+
+Each finding has a note at the related allocation, free, or declaration with a
+suggested fix. Findings are warnings, so `agc build` and `agc run` still produce
+the sanitized binary; `-Werror` makes them errors. The language server offers
+quick fixes for leaks, double frees and null dereferences.
 
 ## Runtime AddressSanitizer and LeakSanitizer
 

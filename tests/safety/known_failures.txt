@@ -6,5 +6,4 @@
 # Valid programs that crash when run.
 
 # Valid programs the compiler rejects.
-sanitize_static_findings
 

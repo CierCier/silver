@@ -23,10 +23,9 @@ and `libasan`:
 | Codegen | Line-table DWARF | Full DWARF and `frame-pointer=all`; under `address`, also `sanitize_address` and the LLVM `asan` pass (leak-only builds do not instrument memory accesses) |
 | Link | `ld.lld` (or `cc -nostdlib`) | `cc -fsanitize=... -no-pie -g`, without `-nostdlib` |
 
-The archived stage1 compiler also had a static checker and formatted reports in
-the `agc run` driver. Neither is ported yet; the source is in
-[silver-stage1](https://github.com/CierCier/silver-stage1)
-(`libs/agc/src/frontend/sanitizer_check.ag`, `libs/agc/src/tooling/sanitizer_report.ag`).
+The static analysis is a separate pass over the typed program
+(`semantic/sanitizer_check.rs`); [sanitizers.md](sanitizers.md) describes what
+it reports.
 
 ## Pipeline
 

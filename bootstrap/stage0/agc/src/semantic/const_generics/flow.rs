@@ -63,7 +63,7 @@ fn writes<'a>(
     }
     names
 }
-fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a Identifier>) {
+pub(in crate::semantic) fn pattern_names<'a>(p: &'a Pattern, out: &mut Vec<&'a Identifier>) {
     match &p.kind {
         PatternKind::Identifier(id) | PatternKind::Move(id) => out.push(id),
         PatternKind::Tuple(items) => items.iter().for_each(|x| pattern_names(x, out)),

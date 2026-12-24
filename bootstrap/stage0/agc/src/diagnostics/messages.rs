@@ -1173,3 +1173,93 @@ pub fn unsafe_call(name: &str, reason: UnsafeReason) -> String {
 pub fn note_unsafe_scope(function: &str) -> String {
     format!("inferred unsafe scope: this block in `{function}`")
 }
+
+pub fn sanitizer_bounds(index: i128, length: i64) -> String {
+    format!("sanitizer[bounds]: index {index} is out of bounds for fixed array of length {length}")
+}
+
+pub fn sanitizer_bounds_note(length: i64) -> String {
+    format!(
+        "review: out-of-bounds indexing corrupts adjacent stack/global memory; fix: keep index within 0..{length} or use `Slice<T>` / `Vec<T>` for bounds-checked access"
+    )
+}
+
+pub fn sanitizer_null_literal() -> &'static str {
+    "sanitizer[null-deref]: dereferencing a literal null pointer"
+}
+
+pub fn sanitizer_null_literal_note() -> &'static str {
+    "review: dereferencing `(T*)0` traps immediately with SEGV; fix: check `ptr != (T*)0` before dereferencing or use `Optional<T>`"
+}
+
+pub fn sanitizer_null(name: &str) -> String {
+    format!("sanitizer[null-deref]: dereferencing null raw pointer '{name}'")
+}
+
+pub fn sanitizer_null_note(name: &str) -> String {
+    format!(
+        "review: '{name}' is null here and will trap with SEGV; fix: guard with `if ({name} != (T*)0)` or assign a valid allocation first"
+    )
+}
+
+pub fn sanitizer_use_after_free(name: &str) -> String {
+    format!("sanitizer[use-after-free]: use of raw pointer '{name}' after it was freed")
+}
+
+pub fn sanitizer_use_after_free_note(name: &str) -> String {
+    format!(
+        "previously freed here; fix: stop using '{name}' after `free({name})`, set `{name} = (T*)0;`, or manage ownership with `Box<T>` / `Vec<T>`"
+    )
+}
+
+pub fn sanitizer_double_free(name: &str) -> String {
+    format!("sanitizer[double-free]: double free of raw pointer '{name}'")
+}
+
+pub fn sanitizer_double_free_note(name: &str) -> String {
+    format!(
+        "first freed here; fix: remove the duplicate `free({name})`, set `{name} = (T*)0;` after freeing, or use `Box<T>` / `defer free({name})`"
+    )
+}
+
+pub fn sanitizer_leak(name: &str) -> String {
+    format!("sanitizer[leak]: heap allocation '{name}' is never freed or returned")
+}
+
+pub fn sanitizer_leak_note(name: &str) -> String {
+    format!(
+        "review: memory allocated here leaks when '{name}' leaves scope; fix: add `defer free({name});` or wrap in `Box<T>`"
+    )
+}
+
+pub fn sanitizer_overwrite(name: &str) -> String {
+    format!("sanitizer[leak]: heap allocation '{name}' is overwritten before being freed")
+}
+
+pub fn sanitizer_overwrite_note(name: &str) -> String {
+    format!(
+        "review: previous allocation at this site leaks when '{name}' is reassigned; fix: call `free({name})` before overwriting or use `Box<T>`"
+    )
+}
+
+pub fn sanitizer_stack_escape(pointer: Option<&str>, target: Option<&str>) -> String {
+    let prefix = "sanitizer[stack-escape]: returning raw pointer";
+    match (pointer, target) {
+        (Some(pointer), Some(target)) => {
+            format!("{prefix} '{pointer}' pointing to stack local '{target}'")
+        }
+        (Some(pointer), None) => format!("{prefix} '{pointer}' pointing to a stack local"),
+        (None, Some(target)) => format!("{prefix} to stack local '{target}'"),
+        (None, None) => format!("{prefix} to a stack local"),
+    }
+}
+
+pub fn sanitizer_stack_escape_note(target: Option<&str>) -> String {
+    let what = match target {
+        Some(target) => format!("local '{target}' is"),
+        None => "pointer targets a local variable".to_string(),
+    };
+    format!(
+        "{what} destroyed when this function returns; fix: return the value directly or heap-allocate with `Box<T>.new(...)`"
+    )
+}

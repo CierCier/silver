@@ -15,6 +15,7 @@ pub mod kernels;
 pub mod move_check;
 pub mod move_path;
 pub mod place;
+pub mod sanitizer_check;
 pub mod scoped_launch;
 pub mod send_check;
 pub mod serialize;

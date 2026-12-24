@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
-use crate::diagnostics::{Diagnostic, messages as msg};
+use crate::diagnostics::{Diagnostic, Severity, messages as msg};
 use crate::module_artifact::{ModuleArtifact, hash_source_text};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
@@ -320,6 +320,7 @@ impl Frontend {
             return Ok(());
         }
         self.audit_types()?;
+        self.check_sanitizers(&cfg_set, options);
         self.check_safety(&checker)?;
 
         let warnings = semantic::linter::lint_with_const_reads(
@@ -590,6 +591,22 @@ impl Frontend {
             }
         }
         Ok(())
+    }
+
+    /// The static sanitizer findings: with `-fsanitize`, and always for an
+    /// editor.
+    fn check_sanitizers(&mut self, cfg_set: &cfg::CfgSet, options: &FrontendOptions) {
+        let forced = options.tooling.is_some();
+        let leaks = forced || cfg_set.contains("sanitize.leak");
+        if !leaks && !cfg_set.contains("sanitize.address") {
+            return;
+        }
+        let mut findings =
+            semantic::sanitizer_check::check_program(&self.program, self.file, self.source_items, leaks);
+        if options.warnings.warnings_as_errors {
+            findings.iter_mut().for_each(|finding| finding.severity = Severity::Error);
+        }
+        self.diagnostics.extend(findings);
     }
 
     /// The ownership checks. Typeck's lambda, inferred-let, constructor and
