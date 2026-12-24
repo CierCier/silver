@@ -11,7 +11,7 @@ use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     TargetTriple,
 };
-use inkwell::types::{AsTypeRef, BasicType, BasicTypeEnum, IntType};
+use inkwell::types::{AsTypeRef, BasicMetadataTypeEnum, BasicType, BasicTypeEnum, IntType};
 use inkwell::values::AsValueRef;
 use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue, IntValue, PointerValue};
 
@@ -1115,50 +1115,50 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(normalized.as_basic_value_enum())
     }
 
+    /// The LLVM type `@size`/`@align` ask about: a type name, else the type of
+    /// the value the operand evaluates to.
+    fn layout_query_type(
+        &mut self,
+        name: &str,
+        expr: &ast::Expression,
+        args: &[ast::MacroArg],
+    ) -> CodegenResult<BasicTypeEnum<'ctx>> {
+        let Some(ast::MacroArg::Expression(operand)) = args.first() else {
+            return Err(CodegenError::with_span(
+                format!("@{name} requires an expression argument"),
+                expr.span,
+            ));
+        };
+        let named = match operand.kind.as_ref() {
+            ast::ExpressionKind::TypeName(ty) => return self.lower_basic_type(ty),
+            ast::ExpressionKind::Identifier(ident) => match self.type_name_to_ast_type(&ident.name)
+            {
+                Some(ty) => return self.lower_basic_type(&ty),
+                None => Some(ast::Type {
+                    kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+                        path: vec![ident.clone()],
+                        generics: None,
+                    })),
+                    span: expr.span,
+                }),
+            },
+            _ => None,
+        };
+        if let Some(named) = named
+            && let Ok(ty) = self.lower_basic_type(&named)
+        {
+            return Ok(ty);
+        }
+        Ok(self.emit_expression_value(operand)?.get_type())
+    }
+
     pub(crate) fn size_codegen(
         &mut self,
         expr: &ast::Expression,
         args: &[ast::MacroArg],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let Some(ast::MacroArg::Expression(inner_expr)) = args.first() else {
-            return Err(CodegenError::with_span(
-                "@size requires an expression argument".to_string(),
-                expr.span,
-            ));
-        };
-        let llvm_ty = match &inner_expr.kind.as_ref() {
-            ast::ExpressionKind::Identifier(ident) => {
-                let ast_ty = self.type_name_to_ast_type(&ident.name);
-                match ast_ty {
-                    Some(ty) => self.lower_basic_type(&ty)?.as_basic_type_enum(),
-                    None => {
-                        let named_ty = ast::Type {
-                            kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                                path: vec![ident.clone()],
-                                generics: None,
-                            })),
-                            span: expr.span,
-                        };
-                        let type_result = self.lower_basic_type(&named_ty);
-                        match type_result {
-                            Ok(ty) => ty.as_basic_type_enum(),
-                            Err(_) => {
-                                let inner_val = self.emit_expression_value(inner_expr)?;
-                                inner_val.get_type()
-                            }
-                        }
-                    }
-                }
-            }
-            ast::ExpressionKind::TypeName(ty) => self.lower_basic_type(ty)?.as_basic_type_enum(),
-            _ => {
-                let inner_val = self.emit_expression_value(inner_expr)?;
-                inner_val.get_type()
-            }
-        };
-        let target_data =
-            TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
-        let size = target_data.get_abi_size(&llvm_ty);
+        let ty = self.layout_query_type("size", expr, args)?;
+        let size = self.target_data().get_abi_size(&ty);
         Ok(self.context.i64_type().const_int(size, false).into())
     }
 
@@ -1167,45 +1167,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expr: &ast::Expression,
         args: &[ast::MacroArg],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let Some(ast::MacroArg::Expression(inner_expr)) = args.first() else {
-            return Err(CodegenError::with_span(
-                "@align requires an expression argument".to_string(),
-                expr.span,
-            ));
-        };
-        let llvm_ty = match &inner_expr.kind.as_ref() {
-            ast::ExpressionKind::Identifier(ident) => {
-                let ast_ty = self.type_name_to_ast_type(&ident.name);
-                match ast_ty {
-                    Some(ty) => self.lower_basic_type(&ty)?.as_basic_type_enum(),
-                    None => {
-                        let named_ty = ast::Type {
-                            kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                                path: vec![ident.clone()],
-                                generics: None,
-                            })),
-                            span: expr.span,
-                        };
-                        let type_result = self.lower_basic_type(&named_ty);
-                        match type_result {
-                            Ok(ty) => ty.as_basic_type_enum(),
-                            Err(_) => {
-                                let inner_val = self.emit_expression_value(inner_expr)?;
-                                inner_val.get_type()
-                            }
-                        }
-                    }
-                }
-            }
-            ast::ExpressionKind::TypeName(ty) => self.lower_basic_type(ty)?.as_basic_type_enum(),
-            _ => {
-                let inner_val = self.emit_expression_value(inner_expr)?;
-                inner_val.get_type()
-            }
-        };
-        let target_data =
-            TargetData::create(self.module.get_data_layout().as_str().to_str().unwrap());
-        let align = u64::from(target_data.get_abi_alignment(&llvm_ty));
+        let ty = self.layout_query_type("align", expr, args)?;
+        let align = u64::from(self.target_data().get_abi_alignment(&ty));
         Ok(self.context.i64_type().const_int(align, false).into())
     }
 
@@ -1364,174 +1327,61 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map_err(|e| CodegenError::with_span(e.to_string(), expr.span))
     }
 
-    pub(crate) fn memcpy_codegen(
+    /// `@memcpy`, `@memmove` and `@memset`: the LLVM intrinsic of that name.
+    pub(crate) fn memory_codegen(
         &mut self,
+        name: &str,
         expr: &ast::Expression,
         args: &[ast::MacroArg],
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let Some(ast::MacroArg::Expression(dst_expr)) = args.first() else {
-            return Err(CodegenError::with_span(
-                "@memcpy expects dst as first argument".to_string(),
+        let fill = name == "memset";
+        let second = if fill { "value" } else { "src" };
+        let operand = |index: usize, what: &str| match args.get(index) {
+            Some(ast::MacroArg::Expression(operand)) => Ok(operand),
+            _ => Err(CodegenError::with_span(
+                format!("@{name} expects {what}"),
                 expr.span,
-            ));
+            )),
         };
-        let Some(ast::MacroArg::Expression(src_expr)) = args.get(1) else {
-            return Err(CodegenError::with_span(
-                "@memcpy expects src as second argument".to_string(),
-                expr.span,
-            ));
-        };
-        let Some(ast::MacroArg::Expression(len_expr)) = args.get(2) else {
-            return Err(CodegenError::with_span(
-                "@memcpy expects len as third argument".to_string(),
-                expr.span,
-            ));
-        };
-        let dst_val = self.emit_expression_value(dst_expr)?;
-        let src_val = self.emit_expression_value(src_expr)?;
-        let len_val = self.emit_expression_value(len_expr)?;
-        let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memcpy")?;
-        let src_ptr = self.memory_intrinsic_pointer(src_val, src_expr, "memcpy")?;
-        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
-        // Get or declare llvm.memcpy.p0.p0.i64 intrinsic
-        let memcpy_fn = self
-            .module
-            .get_function("llvm.memcpy.p0.p0.i64")
-            .unwrap_or_else(|| {
-                let i64 = self.context.i64_type();
-                let i1 = self.context.bool_type();
-                let ptr = self.context.ptr_type(AddressSpace::default());
-                let fn_type = self
-                    .context
-                    .void_type()
-                    .fn_type(&[ptr.into(), ptr.into(), i64.into(), i1.into()], false);
-                self.module
-                    .add_function("llvm.memcpy.p0.p0.i64", fn_type, None)
-            });
+        let dst = operand(0, "dst as first argument")?;
+        let source = operand(1, &format!("{second} as second argument"))?;
+        let len = operand(2, "len as third argument")?;
+        let dst_value = self.emit_expression_value(dst)?;
+        let source_value = self.emit_expression_value(source)?;
+        let len_value = self.emit_expression_value(len)?;
+        let dst_ptr = self.memory_intrinsic_pointer(dst_value, dst, name)?;
+        let ptr_ty = self.context.ptr_type(AddressSpace::default());
+        let i64_ty = self.context.i64_type();
+        let (intrinsic, source_ty, source_value): (_, BasicMetadataTypeEnum, BasicValueEnum) =
+            if fill {
+                let i8_ty = self.context.i8_type();
+                let byte = self.intrinsic_int(source_value, i8_ty, expr)?;
+                ("llvm.memset.p0.i64".to_string(), i8_ty.into(), byte.into())
+            } else {
+                let src_ptr = self.memory_intrinsic_pointer(source_value, source, name)?;
+                (
+                    format!("llvm.{name}.p0.p0.i64"),
+                    ptr_ty.into(),
+                    src_ptr.into(),
+                )
+            };
+        let len = self.intrinsic_int(len_value, i64_ty, expr)?;
+        let bool_ty = self.context.bool_type();
+        let function = self.module.get_function(&intrinsic).unwrap_or_else(|| {
+            let parameters = [ptr_ty.into(), source_ty, i64_ty.into(), bool_ty.into()];
+            let ty = self.context.void_type().fn_type(&parameters, false);
+            self.module.add_function(&intrinsic, ty, None)
+        });
+        let not_volatile = bool_ty.const_zero();
         self.builder.build_call(
-            memcpy_fn,
+            function,
             &[
                 dst_ptr.into(),
-                src_ptr.into(),
-                len_i64.into(),
-                self.context.bool_type().const_int(0, false).into(),
+                source_value.into(),
+                len.into(),
+                not_volatile.into(),
             ],
-            "memcpy",
-        )?;
-        Ok(dst_ptr.into())
-    }
-
-    pub(crate) fn memset_codegen(
-        &mut self,
-        expr: &ast::Expression,
-        args: &[ast::MacroArg],
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let Some(ast::MacroArg::Expression(dst_expr)) = args.first() else {
-            return Err(CodegenError::with_span(
-                "@memset expects dst as first argument".to_string(),
-                expr.span,
-            ));
-        };
-        let Some(ast::MacroArg::Expression(val_expr)) = args.get(1) else {
-            return Err(CodegenError::with_span(
-                "@memset expects value as second argument".to_string(),
-                expr.span,
-            ));
-        };
-        let Some(ast::MacroArg::Expression(len_expr)) = args.get(2) else {
-            return Err(CodegenError::with_span(
-                "@memset expects len as third argument".to_string(),
-                expr.span,
-            ));
-        };
-        let dst_val = self.emit_expression_value(dst_expr)?;
-        let val_val = self.emit_expression_value(val_expr)?;
-        let len_val = self.emit_expression_value(len_expr)?;
-        let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memset")?;
-        let val_i8 = self.intrinsic_int(val_val, self.context.i8_type(), expr)?;
-        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
-        // Get or declare llvm.memset.p0.i64 intrinsic
-        let memset_fn = self
-            .module
-            .get_function("llvm.memset.p0.i64")
-            .unwrap_or_else(|| {
-                let i64 = self.context.i64_type();
-                let i8 = self.context.i8_type();
-                let i1 = self.context.bool_type();
-                let ptr = self.context.ptr_type(AddressSpace::default());
-                let fn_type = self
-                    .context
-                    .void_type()
-                    .fn_type(&[ptr.into(), i8.into(), i64.into(), i1.into()], false);
-                self.module
-                    .add_function("llvm.memset.p0.i64", fn_type, None)
-            });
-        self.builder.build_call(
-            memset_fn,
-            &[
-                dst_ptr.into(),
-                val_i8.into(),
-                len_i64.into(),
-                self.context.bool_type().const_int(0, false).into(),
-            ],
-            "memset",
-        )?;
-        Ok(dst_ptr.into())
-    }
-
-    pub(crate) fn memmove_codegen(
-        &mut self,
-        expr: &ast::Expression,
-        args: &[ast::MacroArg],
-    ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        let Some(ast::MacroArg::Expression(dst_expr)) = args.first() else {
-            return Err(CodegenError::with_span(
-                "@memmove expects dst as first argument".to_string(),
-                expr.span,
-            ));
-        };
-        let Some(ast::MacroArg::Expression(src_expr)) = args.get(1) else {
-            return Err(CodegenError::with_span(
-                "@memmove expects src as second argument".to_string(),
-                expr.span,
-            ));
-        };
-        let Some(ast::MacroArg::Expression(len_expr)) = args.get(2) else {
-            return Err(CodegenError::with_span(
-                "@memmove expects len as third argument".to_string(),
-                expr.span,
-            ));
-        };
-        let dst_val = self.emit_expression_value(dst_expr)?;
-        let src_val = self.emit_expression_value(src_expr)?;
-        let len_val = self.emit_expression_value(len_expr)?;
-        let dst_ptr = self.memory_intrinsic_pointer(dst_val, dst_expr, "memmove")?;
-        let src_ptr = self.memory_intrinsic_pointer(src_val, src_expr, "memmove")?;
-        let len_i64 = self.intrinsic_int(len_val, self.context.i64_type(), expr)?;
-        // Get or declare llvm.memmove.p0.p0.i64 intrinsic
-        let memmove_fn = self
-            .module
-            .get_function("llvm.memmove.p0.p0.i64")
-            .unwrap_or_else(|| {
-                let i64 = self.context.i64_type();
-                let i1 = self.context.bool_type();
-                let ptr = self.context.ptr_type(AddressSpace::default());
-                let fn_type = self
-                    .context
-                    .void_type()
-                    .fn_type(&[ptr.into(), ptr.into(), i64.into(), i1.into()], false);
-                self.module
-                    .add_function("llvm.memmove.p0.p0.i64", fn_type, None)
-            });
-        self.builder.build_call(
-            memmove_fn,
-            &[
-                dst_ptr.into(),
-                src_ptr.into(),
-                len_i64.into(),
-                self.context.bool_type().const_int(0, false).into(),
-            ],
-            "memmove",
+            name,
         )?;
         Ok(dst_ptr.into())
     }
