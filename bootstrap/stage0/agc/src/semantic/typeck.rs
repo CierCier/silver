@@ -556,7 +556,8 @@ impl TypeChecker {
                 if self.is_inapplicable(impl_item, &self_ty) {
                     continue;
                 }
-                let mut type_params = Self::type_param_names(impl_item.generics.as_ref());
+                let mut type_params: HashSet<String> =
+                    Self::type_param_names(impl_item.generics.as_ref()).collect();
                 type_params.extend(impl_item.implicit_type_params.iter().cloned());
                 self.current_impl_generics = impl_item.generics.clone();
                 self.check_super_traits(impl_item, &self_ty, &type_params);
@@ -696,35 +697,12 @@ impl TypeChecker {
                             // mangled instance (identity__i64). The body stays
                             // empty; codegen emits an external declaration.
                             source: std::sync::Arc::new(ast::FunctionItem {
-                                name: ast::Identifier {
-                                    name: export.name.clone(),
-                                    span: Span::default(),
-                                },
+                                name: placeholder_name(export.name.clone()),
                                 generics: Self::export_type_params_to_generics(&export.type_params),
                                 is_variadic: export.is_variadic,
-                                parameters: params
-                                    .iter()
-                                    .enumerate()
-                                    .map(|(index, param_type)| ast::Parameter {
-                                        name: ast::Identifier {
-                                            name: format!("p{index}"),
-                                            span: Span::default(),
-                                        },
-                                        param_type: param_type.to_ast(),
-                                        is_mutable: false,
-                                        is_variadic: false,
-                                        span: Span::default(),
-                                    })
-                                    .collect(),
-                                return_type: if matches!(return_type, Type::Unit) {
-                                    None
-                                } else {
-                                    Some(return_type.to_ast())
-                                },
-                                body: ast::Block {
-                                    statements: Vec::new(),
-                                    span: Span::default(),
-                                },
+                                parameters: placeholder_parameters(&params),
+                                return_type: placeholder_return(&return_type),
+                                body: placeholder_body(),
                             }),
                             is_variadic: export.is_variadic,
                             is_imported: true,
@@ -757,26 +735,10 @@ impl TypeChecker {
                                     implicit_type_params: Vec::new(),
                                 }),
                                 source_method: std::sync::Arc::new(ast::ImplFunction {
-                                    name: ast::Identifier {
-                                        name: method_name.to_string(),
-                                        span: Span::default(),
-                                    },
+                                    name: placeholder_name(method_name.to_string()),
                                     generics: None,
                                     is_variadic: export.is_variadic,
-                                    parameters: params
-                                        .iter()
-                                        .enumerate()
-                                        .map(|(i, p)| ast::Parameter {
-                                            name: ast::Identifier {
-                                                name: format!("p{i}"),
-                                                span: Span::default(),
-                                            },
-                                            param_type: p.to_ast(),
-                                            is_mutable: false,
-                                            is_variadic: false,
-                                            span: Span::default(),
-                                        })
-                                        .collect(),
+                                    parameters: placeholder_parameters(&params),
                                     method_kind: if let Some(first) = params.first() {
                                         // A receiver is a first parameter naming the owner
                                         // itself (by value, pointer, or reference) — any
@@ -803,15 +765,8 @@ impl TypeChecker {
                                         ast::MethodKind::Static
                                     },
                                     visibility: ast::Visibility::Public,
-                                    return_type: if matches!(return_type, Type::Unit) {
-                                        None
-                                    } else {
-                                        Some(return_type.to_ast())
-                                    },
-                                    body: ast::Block {
-                                        statements: Vec::new(),
-                                        span: Span::default(),
-                                    },
+                                    return_type: placeholder_return(&return_type),
+                                    body: placeholder_body(),
                                     attributes: Vec::new(),
                                     body_bounds: Vec::new(),
                                     span: Span::default(),
@@ -927,10 +882,7 @@ impl TypeChecker {
             .iter()
             .map(|name| {
                 ast::GenericParam::Type(ast::TypeParam {
-                    name: ast::Identifier {
-                        name: name.clone(),
-                        span: Span::default(),
-                    },
+                    name: placeholder_name(name.clone()),
                     bounds: Vec::new(),
                     default: None,
                     span: Span::default(),
@@ -977,41 +929,9 @@ impl TypeChecker {
                     self.known_type_ids.insert(type_id);
                     self.known_types
                         .insert(struct_item.name.name.clone(), type_id);
-                    let type_params = struct_item
-                        .generics
-                        .as_ref()
-                        .map(|generics| {
-                            generics
-                                .params
-                                .iter()
-                                .filter_map(|param| {
-                                    if let ast::GenericParam::Type(type_param) = param {
-                                        Some(type_param.name.name.clone())
-                                    } else {
-                                        None
-                                    }
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
-                    let defaults = struct_item
-                        .generics
-                        .as_ref()
-                        .map(|generics| {
-                            // Lifetime parameters occupy no type-argument
-                            // slot (erased at use sites).
-                            generics
-                                .params
-                                .iter()
-                                .filter_map(|param| match param {
-                                    ast::GenericParam::Type(param) => Some(param.default.clone()),
-                                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
+                    let type_params = Self::type_param_names(struct_item.generics.as_ref()).collect();
                     self.generic_defaults
-                        .insert(struct_item.name.name.clone(), defaults);
+                        .insert(struct_item.name.name.clone(), Self::type_param_defaults(struct_item.generics.as_ref()));
                     let fields = struct_item
                         .fields
                         .iter()
@@ -1041,24 +961,8 @@ impl TypeChecker {
                     );
                 }
                 ast::ItemKind::Enum(enum_item) => {
-                    let defaults = enum_item
-                        .generics
-                        .as_ref()
-                        .map(|generics| {
-                            // Lifetime parameters occupy no type-argument
-                            // slot (erased at use sites).
-                            generics
-                                .params
-                                .iter()
-                                .filter_map(|param| match param {
-                                    ast::GenericParam::Type(param) => Some(param.default.clone()),
-                                    ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
-                                })
-                                .collect::<Vec<_>>()
-                        })
-                        .unwrap_or_default();
                     self.generic_defaults
-                        .insert(enum_item.name.name.clone(), defaults);
+                        .insert(enum_item.name.name.clone(), Self::type_param_defaults(enum_item.generics.as_ref()));
                     let type_id = table.intern(format!("type::{}", enum_item.name.name));
                     self.known_type_ids.insert(type_id);
                     self.known_types
@@ -1101,15 +1005,7 @@ impl TypeChecker {
                 continue;
             };
             if trait_item.is_alias {
-                let params = trait_item
-                    .generics
-                    .iter()
-                    .flat_map(|generics| &generics.params)
-                    .filter_map(|param| match param {
-                        ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                        _ => None,
-                    })
-                    .collect();
+                let params = Self::type_param_names(trait_item.generics.as_ref()).collect();
                 let supers = trait_item
                     .super_traits
                     .iter()
@@ -1262,16 +1158,20 @@ impl TypeChecker {
         });
     }
 
-    fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
-        let explicit = impl_item
-            .generics
-            .iter()
+    /// Lifetime parameters occupy no type-argument slot (erased at use sites).
+    fn type_param_defaults(generics: Option<&ast::Generics>) -> Vec<Option<ast::Type>> {
+        generics
+            .into_iter()
             .flat_map(|generics| &generics.params)
             .filter_map(|param| match param {
-                ast::GenericParam::Type(param) => Some(param.name.name.clone()),
-                _ => None,
+                ast::GenericParam::Type(param) => Some(param.default.clone()),
+                ast::GenericParam::Lifetime(_) | ast::GenericParam::Const { .. } => None,
             })
-            .collect::<Vec<_>>();
+            .collect()
+    }
+
+    fn impl_type_parameters(impl_item: &ast::ImplItem) -> Vec<String> {
+        let explicit: Vec<_> = Self::type_param_names(impl_item.generics.as_ref()).collect();
         if explicit.is_empty() {
             impl_item.implicit_type_params.clone()
         } else {
@@ -1332,62 +1232,24 @@ impl TypeChecker {
             .collect()
     }
 
-    fn type_param_names(generics: Option<&ast::Generics>) -> HashSet<String> {
-        generics.iter().flat_map(|g| &g.params)
-            .filter_map(|p| match p {
-                ast::GenericParam::Type(p) => Some(p.name.name.clone()),
-                _ => None,
-            }).collect()
+    fn type_param_names(generics: Option<&ast::Generics>) -> impl Iterator<Item = String> + '_ {
+        generics.into_iter().flat_map(|generics| &generics.params).filter_map(|param| match param {
+            ast::GenericParam::Type(param) => Some(param.name.name.clone()),
+            _ => None,
+        })
     }
 
     fn check_function(&mut self, func: &ast::FunctionItem) {
-        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
-            &func.parameters,
-            func.return_type.as_ref(),
-            &func.body,
-        ));
-        self.current_type_params = Self::type_param_names(func.generics.as_ref());
+        self.current_type_params = Self::type_param_names(func.generics.as_ref()).collect();
         self.set_current_bounds(&self.current_type_params.clone(), &[func.generics.as_ref()]);
-        self.current_implicit_reqs = Vec::new();
-        self.current_implicit_method_reqs = Vec::new();
-        let return_type = func
-            .return_type
-            .as_ref()
-            .map(Type::from_ast)
-            .unwrap_or(Type::Unit);
-        if let Some(ast_ty) = func.return_type.as_ref() {
-            self.reject_wasm_extended_float(&return_type, ast_ty.span);
-        }
-        self.current_return = Some(return_type);
-
-        self.push_scope();
-        for param in &func.parameters {
-            let mut param_type = Type::from_ast(&param.param_type);
-            if param.is_variadic {
-                param_type = Type::Slice {
-                    element: Box::new(param_type),
-                };
-            }
-            self.reject_plain_void_value_type(&param_type, param.param_type.span);
-            self.reject_wasm_extended_float(&param_type, param.param_type.span);
-            self.bind(&param.name.name, param_type, param.is_mutable, param.span);
-        }
-        self.check_block(&func.body);
-        self.pop_scope();
-        self.current_return = None;
-        let key = Self::free_fn_key(func);
-        self.store_implicit_reqs(key.clone());
-        self.store_implicit_method_reqs(key);
-        self.current_type_params.clear();
-        self.current_bounds.clear();
+        let return_type = func.return_type.as_ref();
+        self.check_body(&func.parameters, return_type, &func.body, None);
+        self.store_implicit_requirements(Self::free_fn_key(func));
+        self.end_body();
     }
+
     fn check_impl_method(&mut self, self_ty: &Type, func: &ast::ImplFunction,
                          impl_type_params: &HashSet<String>) {
-        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
-            &func.parameters,
-            func.return_type.as_ref(),
-            &func.body,
-        ));
         self.current_type_params = impl_type_params.clone();
         self.current_type_params.extend(Self::type_param_names(func.generics.as_ref()));
         let impl_generics = self.current_impl_generics.clone();
@@ -1396,22 +1258,55 @@ impl TypeChecker {
             &[impl_generics.as_ref(), func.generics.as_ref()],
         );
         self.add_body_bounds(&func.body_bounds);
+        let return_type = func.return_type.as_ref();
+        self.check_body(&func.parameters, return_type, &func.body, Some(self_ty));
+        self.store_implicit_requirements(Self::impl_method_key(self_ty, func));
+        self.end_body();
+    }
+
+    fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
+                       impl_type_params: &HashSet<String>) {
+        self.current_type_params = impl_type_params.clone();
+        let impl_generics = self.current_impl_generics.clone();
+        self.set_current_bounds(impl_type_params, &[impl_generics.as_ref()]);
+        self.check_body(&cast.parameters, Some(&cast.target_type), &cast.body, Some(self_ty));
+        self.end_body();
+    }
+
+    fn end_body(&mut self) {
+        self.current_type_params.clear();
+        self.current_bounds.clear();
+    }
+
+    /// Checks one function, method or cast body with its parameters bound.
+    /// `self_ty` is what `Self` names inside an impl.
+    fn check_body(
+        &mut self,
+        parameters: &[ast::Parameter],
+        return_type: Option<&ast::Type>,
+        body: &ast::Block,
+        self_ty: Option<&Type>,
+    ) {
+        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
+            parameters,
+            return_type,
+            body,
+        ));
         self.current_implicit_reqs = Vec::new();
         self.current_implicit_method_reqs = Vec::new();
-        let return_type = func
-            .return_type
-            .as_ref()
-            .map(|t| self.substitute_self_type(&Type::from_ast(t), self_ty))
-            .unwrap_or(Type::Unit);
-        if let Some(ast_ty) = func.return_type.as_ref() {
-            self.reject_wasm_extended_float(&return_type, ast_ty.span);
+        let resolve = |checker: &Self, source: &ast::Type| match self_ty {
+            Some(self_ty) => checker.substitute_self_type(&Type::from_ast(source), self_ty),
+            None => Type::from_ast(source),
+        };
+        let resolved_return = return_type.map(|source| resolve(self, source));
+        if let (Some(source), Some(ty)) = (return_type, &resolved_return) {
+            self.reject_wasm_extended_float(ty, source.span);
         }
-        self.current_return = Some(return_type);
+        self.current_return = Some(resolved_return.unwrap_or(Type::Unit));
 
         self.push_scope();
-        for param in &func.parameters {
-            let mut param_type =
-                self.substitute_self_type(&Type::from_ast(&param.param_type), self_ty);
+        for param in parameters {
+            let mut param_type = resolve(self, &param.param_type);
             if param.is_variadic {
                 param_type = Type::Slice {
                     element: Box::new(param_type),
@@ -1421,42 +1316,9 @@ impl TypeChecker {
             self.reject_wasm_extended_float(&param_type, param.param_type.span);
             self.bind(&param.name.name, param_type, param.is_mutable, param.span);
         }
-        self.check_block(&func.body);
+        self.check_block(body);
         self.pop_scope();
         self.current_return = None;
-        let key = Self::impl_method_key(self_ty, func);
-        self.store_implicit_reqs(key.clone());
-        self.store_implicit_method_reqs(key);
-        self.current_type_params.clear();
-        self.current_bounds.clear();
-    }
-
-    fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
-                       impl_type_params: &HashSet<String>) {
-        self.current_function = Some(crate::semantic::init_plan::FunctionId::for_body(
-            &cast.parameters,
-            Some(&cast.target_type),
-            &cast.body,
-        ));
-        self.current_type_params = impl_type_params.clone();
-        let impl_generics = self.current_impl_generics.clone();
-        self.set_current_bounds(impl_type_params, &[impl_generics.as_ref()]);
-        let return_type = self.substitute_self_type(&Type::from_ast(&cast.target_type), self_ty);
-        self.reject_wasm_extended_float(&return_type, cast.target_type.span);
-        self.current_return = Some(return_type);
-
-        self.push_scope();
-        for param in &cast.parameters {
-            let param_type = self.substitute_self_type(&Type::from_ast(&param.param_type), self_ty);
-            self.reject_plain_void_value_type(&param_type, param.param_type.span);
-            self.reject_wasm_extended_float(&param_type, param.param_type.span);
-            self.bind(&param.name.name, param_type, param.is_mutable, param.span);
-        }
-        self.check_block(&cast.body);
-        self.pop_scope();
-        self.current_return = None;
-        self.current_type_params.clear();
-        self.current_bounds.clear();
     }
 
     fn check_block(&mut self, block: &ast::Block) {
@@ -1655,7 +1517,7 @@ impl TypeChecker {
                 }
             }
 
-            Self::bind_let_pattern(self, let_stmt, declared);
+            self.bind_let_pattern(let_stmt, declared);
         } else {
             let Some(init) = &let_stmt.initializer else {
                 self.error(msg::inferred_let_needs_initializer(), span);
@@ -1673,7 +1535,7 @@ impl TypeChecker {
                 inferred_let_key(span),
                 (inferred.clone(), let_stmt.pattern.span),
             );
-            Self::bind_let_pattern(self, let_stmt, inferred);
+            self.bind_let_pattern(let_stmt, inferred);
         }
     }
 
@@ -2464,6 +2326,17 @@ impl TypeChecker {
     }
 
     fn collect_functions(&mut self, program: &ast::Program, table: &mut CompilerSymbolTable) {
+        let extern_stub = |name: &ast::Identifier, signature: &ast::FunctionSignature| ast::FunctionItem {
+            name: name.clone(),
+            generics: None,
+            is_variadic: signature.is_variadic,
+            parameters: signature.parameters.clone(),
+            return_type: signature.return_type.clone(),
+            body: ast::Block {
+                statements: Vec::new(),
+                span: name.span,
+            },
+        };
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::Function(func) => {
@@ -2471,32 +2344,12 @@ impl TypeChecker {
                     self.collect_function_item(func, is_var, table);
                 }
                 ast::ItemKind::ExternFunction(func) => {
-                    let stub = ast::FunctionItem {
-                        name: func.name.clone(),
-                        generics: None,
-                        is_variadic: func.signature.is_variadic,
-                        parameters: func.signature.parameters.clone(),
-                        return_type: func.signature.return_type.clone(),
-                        body: ast::Block {
-                            statements: Vec::new(),
-                            span: func.name.span,
-                        },
-                    };
+                    let stub = extern_stub(&func.name, &func.signature);
                     self.collect_function_item(&stub, func.signature.is_variadic, table);
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for func in &block.functions {
-                        let stub = ast::FunctionItem {
-                            name: func.name.clone(),
-                            generics: None,
-                            is_variadic: func.signature.is_variadic,
-                            parameters: func.signature.parameters.clone(),
-                            return_type: func.signature.return_type.clone(),
-                            body: ast::Block {
-                                statements: Vec::new(),
-                                span: func.name.span,
-                            },
-                        };
+                        let stub = extern_stub(&func.name, &func.signature);
                         self.collect_function_item(&stub, func.signature.is_variadic, table);
                     }
                 }
@@ -2511,22 +2364,15 @@ impl TypeChecker {
         table: &mut CompilerSymbolTable,
     ) {
         for item in &program.items {
-            match &item.kind {
-                ast::ItemKind::ExternVariable(var) => {
-                    let symbol_key = format!("extern_var::{}", var.name.name);
-                    table.intern(symbol_key);
-                    self.extern_variables
-                        .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
-                }
-                ast::ItemKind::ExternBlock(block) => {
-                    for var in &block.variables {
-                        let symbol_key = format!("extern_var::{}", var.name.name);
-                        table.intern(symbol_key);
-                        self.extern_variables
-                            .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
-                    }
-                }
-                _ => {}
+            let variables = match &item.kind {
+                ast::ItemKind::ExternVariable(var) => std::slice::from_ref(var),
+                ast::ItemKind::ExternBlock(block) => &block.variables,
+                _ => continue,
+            };
+            for var in variables {
+                table.intern(format!("extern_var::{}", var.name.name));
+                self.extern_variables
+                    .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
             }
         }
     }
@@ -2580,14 +2426,7 @@ impl TypeChecker {
         is_variadic: bool,
         table: &mut CompilerSymbolTable,
     ) {
-        let mut type_params = Vec::new();
-        if let Some(generics) = &func.generics {
-            for param in &generics.params {
-                if let ast::GenericParam::Type(type_param) = param {
-                    type_params.push(type_param.name.name.clone());
-                }
-            }
-        }
+        let type_params = Self::type_param_names(func.generics.as_ref()).collect();
         let bounds = self.collect_bounds(func.generics.as_ref());
         let params = func
             .parameters
@@ -2599,8 +2438,13 @@ impl TypeChecker {
             .as_ref()
             .map(Type::from_ast)
             .unwrap_or(Type::Unit);
-        let symbol_key = self.function_symbol_key(func, is_variadic);
-        let symbol_id = table.intern(symbol_key.clone());
+        let symbol_id = table.intern(format!(
+            "fn::{}({})->{}{}",
+            func.name.name,
+            Self::params_key(&func.parameters),
+            return_type.canonical_key(),
+            if is_variadic { "::variadic" } else { "" }
+        ));
         self.function_symbols
             .entry(symbol_id)
             .or_insert_with(|| FunctionSig {
@@ -3466,17 +3310,6 @@ impl TypeChecker {
         })
     }
 
-    fn dedup_type_params(&self, params: Vec<String>) -> Vec<String> {
-        let mut seen = HashSet::default();
-        let mut out = Vec::new();
-        for param in params {
-            if seen.insert(param.clone()) {
-                out.push(param);
-            }
-        }
-        out
-    }
-
     fn is_concrete_type(&self, ty: &Type) -> bool {
         match ty {
             Type::Named { path, generics } => {
@@ -3523,7 +3356,6 @@ impl TypeChecker {
         matches!((from, to), (Type::Primitive(a), Type::Primitive(b))
             if a != b && !(Self::is_byte_element(from) && Self::is_byte_element(to)))
     }
-
 
     pub(crate) fn can_coerce_to_slice(&self, found: &Type, expected_elem: &Type) -> bool {
         match found {
@@ -3907,7 +3739,6 @@ impl TypeChecker {
             _ => false,
         }
     }
-
 
     fn is_castable(&self, from: &Type, to: &Type) -> bool {
         if from == to {
@@ -5043,7 +4874,6 @@ impl TypeChecker {
         }
     }
 
-
     fn is_numeric_type(&self, ty: &Type) -> bool {
         self.numeric_type(ty).is_some()
     }
@@ -5053,7 +4883,6 @@ impl TypeChecker {
             .map(|primitive| is_integer(&Type::Primitive(primitive)))
             .unwrap_or(false)
     }
-
 
     /// The receiver parameter type to infer from, and the type it must
     /// match. `target_owner` is the receiver for a pointer owner and its
@@ -5192,18 +5021,7 @@ impl TypeChecker {
             } else {
                 vec![Type::Unit, err_ty]
             };
-            self.bare_constructors.insert(
-                (span.file, span.start, span.end),
-                BareConstructorRewrite {
-                    enum_name: enum_name.to_string(),
-                    variant: variant.to_string(),
-                    generics: generics.iter().map(|g| g.to_ast()).collect(),
-                },
-            );
-            return Some(Type::Named {
-                path: vec![enum_name.to_string()],
-                generics,
-            });
+            return Some(self.bare_constructor(*span, enum_name, variant, generics));
         }
         let enum_def = self.enum_defs.get(enum_name)?;
         let variant_info = enum_def.variants.get(variant)?;
@@ -5246,18 +5064,23 @@ impl TypeChecker {
                     })
                     .collect()
             };
+        Some(self.bare_constructor(*span, enum_name, variant, generics))
+    }
+
+    /// Records the rewrite of a bare constructor and gives the type it builds.
+    fn bare_constructor(&mut self, span: Span, enum_name: &str, variant: &str, generics: Vec<Type>) -> Type {
         self.bare_constructors.insert(
             (span.file, span.start, span.end),
             BareConstructorRewrite {
                 enum_name: enum_name.to_string(),
                 variant: variant.to_string(),
-                generics: generics.iter().map(|g| g.to_ast()).collect(),
+                generics: generics.iter().map(Type::to_ast).collect(),
             },
         );
-        Some(Type::Named {
+        Type::Named {
             path: vec![enum_name.to_string()],
             generics,
-        })
+        }
     }
 
     fn substitute_self_type(&self, ty: &Type, receiver: &Type) -> Type {
@@ -5275,8 +5098,6 @@ impl TypeChecker {
             _ => None,
         })
     }
-
-
 
     fn is_void_like(ty: &Type) -> bool {
         matches!(ty, Type::Unit) || is_void(ty)
@@ -5308,9 +5129,6 @@ impl TypeChecker {
             );
         }
     }
-
-
-
 
     /// True when `expr` is a number or char literal, optionally negated:
     /// its type comes from the context, like Zig's comptime literals.
@@ -5378,24 +5196,14 @@ impl TypeChecker {
             if name.name == "size" || name.name == "align")
     }
 
-
-
-
-
-
-
-
-    fn store_implicit_method_reqs(&mut self, key: String) {
+    fn store_implicit_requirements(&mut self, key: String) {
+        let reqs = std::mem::take(&mut self.current_implicit_reqs);
+        if !reqs.is_empty() {
+            self.implicit_reqs.insert(key.clone(), reqs);
+        }
         let reqs = std::mem::take(&mut self.current_implicit_method_reqs);
         if !reqs.is_empty() {
             self.implicit_method_reqs.insert(key, reqs);
-        }
-    }
-
-    fn store_implicit_reqs(&mut self, key: String) {
-        let reqs = std::mem::take(&mut self.current_implicit_reqs);
-        if !reqs.is_empty() {
-            self.implicit_reqs.insert(key, reqs);
         }
     }
 
@@ -5467,7 +5275,6 @@ impl TypeChecker {
             Self::params_key(&func.parameters)
         )
     }
-
 
     fn check_implicit_method_guards(
         &mut self,
@@ -5542,8 +5349,6 @@ impl TypeChecker {
             }
         }
     }
-
-
 
     fn method_call_style(&self, receiver: &ast::Expression) -> MethodCallStyle {
         match receiver.kind.as_ref() {
@@ -5657,14 +5462,9 @@ impl TypeChecker {
                             continue;
                         }
                         let mut type_params = impl_type_params.clone();
-                        if let Some(generics) = &func.generics {
-                            for param in &generics.params {
-                                if let ast::GenericParam::Type(type_param) = param {
-                                    type_params.push(type_param.name.name.clone());
-                                }
-                            }
-                        }
-                        type_params = self.dedup_type_params(type_params);
+                        type_params.extend(Self::type_param_names(func.generics.as_ref()));
+                        let mut seen = HashSet::default();
+                        type_params.retain(|param| seen.insert(param.clone()));
 
                         let mut func_bounds = bounds.clone();
                         func_bounds.extend(self.collect_bounds(func.generics.as_ref()));
@@ -5696,13 +5496,9 @@ impl TypeChecker {
                             // Use a linked signature only when this method was actually exported.
                             continue;
                         }
-                        let symbol_key = self.method_symbol_key(
-                            &self_ty,
-                            &func.name.name,
-                            &params,
-                            &return_type,
+                        let symbol_id = table.intern(
+                            self.method_symbol_key(&self_ty, &func.name.name, &params, &return_type),
                         );
-                        let symbol_id = table.intern(symbol_key.clone());
                         let candidates = self
                             .methods
                             .entry((self_key.clone(), func.name.name.clone()))
@@ -5802,41 +5598,11 @@ impl TypeChecker {
         }
     }
 
-    fn function_symbol_key(&self, func: &ast::FunctionItem, is_variadic: bool) -> String {
-        let params = func
-            .parameters
-            .iter()
-            .map(|param| Type::from_ast(&param.param_type).canonical_key())
-            .collect::<Vec<_>>()
-            .join(",");
-        let return_type = func
-            .return_type
-            .as_ref()
-            .map(Type::from_ast)
-            .unwrap_or(Type::Unit)
-            .canonical_key();
+    fn method_symbol_key(&self, owner: &Type, method: &str, params: &[Type], return_type: &Type) -> String {
         format!(
-            "fn::{}({params})->{return_type}{}",
-            func.name.name,
-            if is_variadic { "::variadic" } else { "" }
-        )
-    }
-
-    fn method_symbol_key(
-        &self,
-        owner: &Type,
-        method: &str,
-        params: &[Type],
-        return_type: &Type,
-    ) -> String {
-        let params = params
-            .iter()
-            .map(Type::canonical_key)
-            .collect::<Vec<_>>()
-            .join(",");
-        format!(
-            "method::{}::{method}({params})->{}",
+            "method::{}::{method}({})->{}",
             owner.canonical_key(),
+            params.iter().map(Type::canonical_key).collect::<Vec<_>>().join(","),
             return_type.canonical_key()
         )
     }
@@ -6282,23 +6048,7 @@ impl TypeChecker {
         Some(EnumDef {
             backing_type: choose_enum_backing_type(min_value, max_value),
             variants,
-            type_params: enum_item
-                .generics
-                .as_ref()
-                .map(|generics| {
-                    generics
-                        .params
-                        .iter()
-                        .filter_map(|param| {
-                            if let ast::GenericParam::Type(type_param) = param {
-                                Some(type_param.name.name.clone())
-                            } else {
-                                None
-                            }
-                        })
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default(),
+            type_params: Self::type_param_names(enum_item.generics.as_ref()).collect(),
         })
     }
 
@@ -6464,6 +6214,39 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 /// using the resolved iterator types collected during type checking.
 mod rewrite;
 pub use rewrite::{populate_for_in_iterator_types, populate_inferred_let_types, rewrite_bare_constructors};
+
+/// The pieces of the signature-only items that stand for imported functions.
+fn placeholder_name(name: String) -> ast::Identifier {
+    ast::Identifier {
+        name,
+        span: Span::default(),
+    }
+}
+
+fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
+    types
+        .iter()
+        .enumerate()
+        .map(|(index, ty)| ast::Parameter {
+            name: placeholder_name(format!("p{index}")),
+            param_type: ty.to_ast(),
+            is_mutable: false,
+            is_variadic: false,
+            span: Span::default(),
+        })
+        .collect()
+}
+
+fn placeholder_return(ty: &Type) -> Option<ast::Type> {
+    (!matches!(ty, Type::Unit)).then(|| ty.to_ast())
+}
+
+fn placeholder_body() -> ast::Block {
+    ast::Block {
+        statements: Vec::new(),
+        span: Span::default(),
+    }
+}
 
 /// Binds each type parameter to the argument at its position.
 fn type_mapping(params: &[String], args: &[Type]) -> HashMap<String, Type> {
