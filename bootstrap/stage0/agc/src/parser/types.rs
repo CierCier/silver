@@ -86,7 +86,7 @@ fn is_type_like(token: &Token) -> bool {
 /// (`i32[2][3]` is `Array<Array<i32, 3>, 2>`). An integer literal bound keeps
 /// the concrete `TypeKind::Array`. Any other bound becomes the built-in
 /// `Array<T, Value(bound)>` until it can be evaluated.
-pub(super) fn wrap_array_dims(element: Type, bounds: Vec<(ast::Expression, Span)>) -> Type {
+fn wrap_array_dims(element: Type, bounds: Vec<(ast::Expression, Span)>) -> Type {
     // Every dimension spans the whole spelling, as the declarator form did.
     let span = bounds
         .last()
@@ -120,7 +120,10 @@ pub(super) fn wrap_array_dims(element: Type, bounds: Vec<(ast::Expression, Span)
 impl<'t> Parser<'t> {
     /// A type at the cursor, or `None` with the cursor unmoved.
     pub(super) fn ty(&mut self, grammar: Grammar) -> Option<Type> {
-        self.speculate(|p| p.type_parts(grammar))
+        let outer = self.nesting;
+        let ty = self.speculate(|p| p.deepen(1).ok().and_then(|()| p.type_parts(grammar)));
+        self.nesting = outer;
+        ty
     }
 
     pub(super) fn require_ty(&mut self, message: &str) -> Result<Type, ParseError> {
@@ -153,6 +156,7 @@ impl<'t> Parser<'t> {
         loop {
             match self.peek() {
                 Some(Token::Star) => {
+                    self.deepen(1).ok()?;
                     self.pos += 1;
                     let pointer = ast::PointerType {
                         is_mutable: !is_const,
@@ -164,6 +168,7 @@ impl<'t> Parser<'t> {
                 }
                 Some(Token::LeftBracket) if grammar != Grammar::ExpressionHead => {
                     let bounds = self.array_bounds().ok()?;
+                    self.deepen(bounds.len()).ok()?;
                     ty = wrap_array_dims(ty, bounds);
                 }
                 _ => break,
@@ -313,9 +318,19 @@ impl<'t> Parser<'t> {
         Some(ty_of(TypeKind::Function(function), span))
     }
 
+    /// `element` with the array suffixes after a declared name.
+    pub(super) fn declared_array(&mut self, element: Type) -> Result<Type, ParseError> {
+        let bounds = self.array_bounds().map_err(|span| ParseError {
+            message: "expected array size expression".to_string(),
+            span,
+        })?;
+        self.nested(|p| p.deepen(bounds.len()))?;
+        Ok(wrap_array_dims(element, bounds))
+    }
+
     /// Consecutive `[bound]` suffixes, each with the span of its brackets.
     /// `Err` holds the span of a missing or invalid bound.
-    pub(super) fn array_bounds(&mut self) -> Result<Vec<(ast::Expression, Span)>, Span> {
+    fn array_bounds(&mut self) -> Result<Vec<(ast::Expression, Span)>, Span> {
         let mut bounds = Vec::new();
         while self.at(&Token::LeftBracket) {
             let open = self.pos;

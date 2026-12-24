@@ -135,8 +135,11 @@ impl<'t> Parser<'t> {
         while !self.eof() {
             // A lookahead error from an item that parsed belongs to no failure.
             self.type_error = None;
-            let Some((item, program_attributes)) =
-                self.item().map_err(|error| self.type_error.take().unwrap_or(error))?
+            let item = self.item();
+            if let Some(error) = self.too_deep.take() {
+                return Err(error);
+            }
+            let Some((item, program_attributes)) = item.map_err(|error| self.type_error.take().unwrap_or(error))?
             else {
                 break;
             };
@@ -608,11 +611,7 @@ impl<'t> Parser<'t> {
         let mut declarators = Vec::new();
         loop {
             let name = self.ident("expected declaration name")?;
-            let dimensions = self.array_bounds().map_err(|span| ParseError {
-                message: "expected array size expression".to_string(),
-                span,
-            })?;
-            let ty = super::types::wrap_array_dims(base.clone(), dimensions);
+            let ty = self.declared_array(base.clone())?;
             let tags = if allow_tags { self.tags()? } else { Default::default() };
             let mut end = self.prev().end;
             let mut initializer = None;
@@ -656,11 +655,7 @@ impl<'t> Parser<'t> {
             let name = p.ident("expected global variable name")?;
             let is_volatile = volatile_binding(&mut var_type, qualifiers.is_volatile);
             if p.at(&Token::LeftBracket) && p.nth(1).is_some() {
-                let dimensions = p.array_bounds().map_err(|span| ParseError {
-                    message: "expected array size expression".to_string(),
-                    span,
-                })?;
-                var_type = super::types::wrap_array_dims(var_type, dimensions);
+                var_type = p.declared_array(var_type)?;
                 // Concrete dimensions of a global span its qualifiers too.
                 let full = p.span_from(start);
                 let mut dimension = &mut var_type;

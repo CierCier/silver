@@ -522,3 +522,33 @@ fn stray_semicolons_are_empty_statements() {
     let program = program("i32 f(bool c) { ; if (c) { return 1; }; match c { _: {} };; return 0; }");
     assert_eq!(function(&program, "f").body.statements.len(), 3);
 }
+
+#[test]
+fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
+    let body = |code: String| format!("void f() {{ {code} }}");
+    let shapes: [fn(usize) -> String; 7] = [
+        |n| "{".repeat(n) + &"}".repeat(n),
+        |n| "if (a) {} else ".repeat(n) + "{}",
+        |n| format!("let a = {}1;", "1 + ".repeat(n)),
+        |n| format!("let a = {}1;", "- ".repeat(n)),
+        |n| format!("let a = b{};", ".c".repeat(n)),
+        |n| format!("i32{} a;", "*".repeat(n)),
+        |n| format!("i32 a{};", "[1]".repeat(n)),
+    ];
+    std::thread::Builder::new()
+        .stack_size(crate::driver::STACK_BYTES)
+        .spawn(move || {
+            for shape in shapes {
+                let shallow = body(shape(1000));
+                assert!(parse(&shallow).is_ok(), "{:.60}: {:?}", shallow, parse(&shallow).err());
+                let deep = body(shape(100_000));
+                let error = parse(&deep).expect_err("too deep").message;
+                assert_eq!(error, "nesting exceeds maximum depth (2000)", "{deep:.60}");
+            }
+            let generic = format!("void f({}i32{} a) {{}}", "B<".repeat(100_000), ">".repeat(100_000));
+            assert_eq!(parse(&generic).expect_err("too deep").message, "nesting exceeds maximum depth (2000)");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}

@@ -136,6 +136,10 @@ impl<'t> Parser<'t> {
     }
 
     pub(super) fn pattern(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
+        self.nested(|p| p.pattern_parts(binds))
+    }
+
+    fn pattern_parts(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
         let Some(token) = self.peek() else {
             return self.error("expected match pattern");
         };

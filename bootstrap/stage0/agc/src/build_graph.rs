@@ -773,6 +773,7 @@ pub fn build_dependencies(
     };
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(jobs)
+        .stack_size(crate::driver::STACK_BYTES)
         .build()
         .map_err(|e| vec![format!("failed to initialize worker thread pool: {e}")])?;
     let roots: Vec<PathBuf> = root_inputs.iter().map(|root| canonical(root)).collect();

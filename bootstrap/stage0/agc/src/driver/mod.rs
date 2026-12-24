@@ -292,6 +292,10 @@ fn collect_dependency_link_artifacts(
     Ok(paths)
 }
 
+/// The stack of each thread that runs the compiler: its passes recurse with
+/// the nesting of the source, which the parser limits.
+pub const STACK_BYTES: usize = 256 << 20;
+
 /// Execute the full compile pipeline for a parsed CLI.
 pub fn run(cli: Cli) {
     if cli.init {

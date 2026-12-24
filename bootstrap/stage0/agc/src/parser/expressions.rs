@@ -132,10 +132,15 @@ impl<'t> Parser<'t> {
 
     /// Left associative operators binding at least as strongly as `minimum`.
     fn binary(&mut self, minimum: u8) -> Result<Expression, ParseError> {
+        self.nested(|p| p.operands(minimum))
+    }
+
+    fn operands(&mut self, minimum: u8) -> Result<Expression, ParseError> {
         let mut left = self.unary()?;
         while let Some((operator, strength, width)) = self.operator()
             && strength >= minimum
         {
+            self.deepen(1)?;
             self.pos += width;
             let right = self.binary(strength + 1)?;
             left = binary(left, operator, right);
@@ -144,6 +149,10 @@ impl<'t> Parser<'t> {
     }
 
     fn unary(&mut self) -> Result<Expression, ParseError> {
+        self.nested(Self::prefixed)
+    }
+
+    fn prefixed(&mut self) -> Result<Expression, ParseError> {
         let Some(token) = self.peek() else {
             return self.error("expected expression");
         };
@@ -201,6 +210,7 @@ impl<'t> Parser<'t> {
     fn postfix(&mut self) -> Result<Expression, ParseError> {
         let mut value = self.primary()?;
         loop {
+            self.deepen(1)?;
             let token = self.here();
             let start = value.span;
             value = match self.peek() {

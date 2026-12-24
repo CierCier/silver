@@ -32,6 +32,10 @@ pub(crate) struct Names {
     pub declared: FxHashSet<String>,
 }
 
+/// How many blocks, `else if`s, operators or type suffixes may contain each
+/// other. Every later pass recurses once per level, on `driver::STACK_BYTES`.
+const MAX_NESTING: usize = 2000;
+
 pub(crate) struct Parser<'t> {
     pub tokens: &'t [LexToken],
     pub pos: usize,
@@ -41,6 +45,11 @@ pub(crate) struct Parser<'t> {
     closers: Vec<usize>,
     pub names: Names,
     pub depth: usize,
+    /// Levels the current construct is inside of.
+    pub nesting: usize,
+    /// The error for exceeding `MAX_NESTING`. It ends the parse: no other
+    /// reading of the source is tried after it.
+    pub too_deep: Option<ParseError>,
     /// An error found while trying a type, such as an empty generic argument
     /// slot. A failed item reports it instead of the later, vaguer error.
     pub type_error: Option<ParseError>,
@@ -102,6 +111,8 @@ impl<'t> Parser<'t> {
             closers,
             names,
             depth: 0,
+            nesting: 0,
+            too_deep: None,
             type_error: None,
             generic_args: Default::default(),
         }
@@ -158,6 +169,24 @@ impl<'t> Parser<'t> {
 
     pub fn error<T>(&self, message: impl Into<String>) -> Result<T, ParseError> {
         self.error_at(self.here(), message)
+    }
+
+    /// Runs `parse` one level deeper. Levels it adds with `deepen` end with it.
+    pub fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
+        let outer = self.nesting;
+        let result = self.deepen(1).and_then(|()| parse(self));
+        self.nesting = outer;
+        result
+    }
+
+    /// Adds levels for what already is, or will be, wrapped `levels` times.
+    pub fn deepen(&mut self, levels: usize) -> Result<(), ParseError> {
+        self.nesting += levels;
+        if self.nesting > MAX_NESTING && self.too_deep.is_none() {
+            let message = format!("nesting exceeds maximum depth ({MAX_NESTING})");
+            self.too_deep = self.error::<()>(message).err();
+        }
+        self.too_deep.clone().map_or(Ok(()), Err)
     }
 
     pub fn expect(&mut self, kind: &Token, message: &str) -> Result<Span, ParseError> {
