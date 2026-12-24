@@ -35,7 +35,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let location =
             unsafe { llvm_sys::core::LLVMGetCurrentDebugLocation2(self.builder.as_mut_ptr()) };
         self.builder.unset_current_debug_location();
-        ParkedBuilder { block: self.builder.get_insert_block(), location }
+        ParkedBuilder {
+            block: self.builder.get_insert_block(),
+            location,
+        }
     }
 
     pub(crate) fn restore_builder(&self, parked: ParkedBuilder<'ctx>) {
@@ -397,15 +400,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 // Build conditional guard if drop flag is present
                 let after_bb = if let Some(flag_ptr) = entry.flag {
-                    let flag_val = self
-                        .builder
-                        .build_load(self.context.bool_type(), flag_ptr, "defer.flag")?;
+                    let flag_val = self.builder.build_load(
+                        self.context.bool_type(),
+                        flag_ptr,
+                        "defer.flag",
+                    )?;
 
                     let run_bb = self.context.append_basic_block(function, "defer.run");
                     let after_bb = self.context.append_basic_block(function, "defer.after");
 
-                    self.builder
-                        .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)?;
+                    self.builder.build_conditional_branch(
+                        flag_val.into_int_value(),
+                        run_bb,
+                        after_bb,
+                    )?;
 
                     self.builder.position_at_end(run_bb);
                     Some(after_bb)
@@ -421,7 +429,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     DeferAction::Statement(stmt, visible) => {
                         self.hidden_scopes.push(later_scopes);
                         let own_scope = start + offset;
-                        let now = std::mem::replace(&mut self.variables[own_scope], visible.clone());
+                        let now =
+                            std::mem::replace(&mut self.variables[own_scope], visible.clone());
                         let emitted = self.generate_statement(stmt);
                         self.variables[own_scope] = now;
                         self.hidden_scopes.pop();
@@ -440,8 +449,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 // If we had a conditional guard, resume at after_bb
                 if let Some(after) = after_bb {
-                    self.builder
-                        .build_unconditional_branch(after)?;
+                    self.builder.build_unconditional_branch(after)?;
                     self.builder.position_at_end(after);
                 }
             }
@@ -481,7 +489,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// `MovePathTree` subtree invalidation via `Place::is_prefix_of`; see
     /// `semantic::init::move_out` and `semantic/drop_elaborate.rs` (planned).
     pub(crate) fn clear_field_flags(&mut self, name: &str) -> CodegenResult<()> {
-        if self.transition_owner_path(name, "", false)? { return Ok(()); }
+        if self.transition_owner_path(name, "", false)? {
+            return Ok(());
+        }
         if let Some(var) = self.lookup_variable(name) {
             for (_, flag) in var.field_flags {
                 self.builder
@@ -509,7 +519,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         root_name: &str,
         path: &str,
     ) -> CodegenResult<()> {
-        if self.transition_owner_path(root_name, path, false)? { return Ok(()); }
+        if self.transition_owner_path(root_name, path, false)? {
+            return Ok(());
+        }
         if let Some(var) = self.lookup_variable(root_name) {
             let prefix = format!("{path}.");
             for (p, flag) in &var.field_flags {
@@ -686,16 +698,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if trait_ref.path.last().map(|id| id.name.as_str()) != Some("Display") {
                 return false;
             }
-            let Some(template_named) = Self::extract_named_type_owned(&template.self_type)
-            else {
+            let Some(template_named) = Self::extract_named_type_owned(&template.self_type) else {
                 return false;
             };
             if Self::named_type_name(&template_named) != base {
                 return false;
             }
-            template.items.iter().any(|item| {
-                matches!(item, ast::ImplItemKind::Function(func) if func.name.name == "fmt")
-            })
+            template.items.iter().any(
+                |item| matches!(item, ast::ImplItemKind::Function(func) if func.name.name == "fmt"),
+            )
         })
     }
 
@@ -708,7 +719,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         ty: &ast::Type,
     ) -> Option<(String, Vec<(String, ast::Type)>)> {
         let named = Self::extract_named_type(ty)?.clone();
-        let base = named.path.last().map(|s| s.name.clone()).unwrap_or_default();
+        let base = named
+            .path
+            .last()
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
         if self.enum_backing_types.contains_key(&base)
             || self.enum_variants.contains_key(&base)
             || self.enum_payload_layouts.contains_key(&base)
@@ -819,14 +834,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             let expected = self.context.i16_type().const_int(tag_value as u64, false);
             self.builder.position_at_end(check_bb);
-            let cond = self
-                .builder
-                .build_int_compare(
-                    IntPredicate::EQ,
-                    tag_val.into_int_value(),
-                    expected,
-                    "epd.cmp",
-                )?;
+            let cond = self.builder.build_int_compare(
+                IntPredicate::EQ,
+                tag_val.into_int_value(),
+                expected,
+                "epd.cmp",
+            )?;
             let run_bb = self.context.append_basic_block(function, "epd.run");
             self.builder
                 .build_conditional_branch(cond, run_bb, next_check_bb)?;
@@ -846,8 +859,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 };
                 self.emit_drop_glue_at_pointer(&payload_ty, field_ptr)?;
             }
-            self.builder
-                .build_unconditional_branch(after_bb)?;
+            self.builder.build_unconditional_branch(after_bb)?;
             check_bb = next_check_bb;
         }
         self.builder.position_at_end(after_bb);
@@ -928,12 +940,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(drop_fn) = &drop_fn
             && let Some(function) = self.module.get_function(drop_fn)
         {
-            self.builder
-                .build_call(
-                    function,
-                    &[BasicMetadataValueEnum::from(value_ptr)],
-                    "drop.glue",
-                )?;
+            self.builder.build_call(
+                function,
+                &[BasicMetadataValueEnum::from(value_ptr)],
+                "drop.glue",
+            )?;
         }
 
         if let Some(named) = Self::extract_named_type(ty).cloned() {
@@ -961,9 +972,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 HashMap::default()
             };
             for (index, (_, field_ty)) in fields.iter().enumerate() {
-                let field_ptr = self
-                    .builder
-                    .build_struct_gep(struct_ty, value_ptr, index as u32, "drop.glue.field")?;
+                let field_ptr = self.builder.build_struct_gep(
+                    struct_ty,
+                    value_ptr,
+                    index as u32,
+                    "drop.glue.field",
+                )?;
                 let field_ty = if substitutions.is_empty() {
                     field_ty.clone()
                 } else {
@@ -982,9 +996,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .collect::<CodegenResult<Vec<_>>>()?;
                 let tuple_ty = self.context.struct_type(&field_types, false);
                 for (index, field_ty) in types.iter().enumerate() {
-                    let field_ptr = self
-                        .builder
-                        .build_struct_gep(tuple_ty, value_ptr, index as u32, "drop.glue.tuple")?;
+                    let field_ptr = self.builder.build_struct_gep(
+                        tuple_ty,
+                        value_ptr,
+                        index as u32,
+                        "drop.glue.tuple",
+                    )?;
                     self.emit_drop_glue_at_pointer(field_ty, field_ptr)?;
                 }
             }
@@ -1000,13 +1017,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .get_insert_block()
                     .ok_or_else(|| CodegenError::new("array drop glue outside a block"))?;
                 let body = self.context.append_basic_block(function, "drop.glue.array");
-                let done = self.context.append_basic_block(function, "drop.glue.array.done");
-                self.builder
-                    .build_unconditional_branch(body)?;
+                let done = self
+                    .context
+                    .append_basic_block(function, "drop.glue.array.done");
+                self.builder.build_unconditional_branch(body)?;
                 self.builder.position_at_end(body);
-                let index = self
-                    .builder
-                    .build_phi(i64_ty, "drop.glue.index")?;
+                let index = self.builder.build_phi(i64_ty, "drop.glue.index")?;
                 let index_value = index.as_basic_value().into_int_value();
                 let element_ptr = unsafe {
                     self.builder.build_in_bounds_gep(
@@ -1017,23 +1033,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )
                 }?;
                 self.emit_drop_glue_at_pointer(&array.element_type, element_ptr)?;
-                let next = self
-                    .builder
-                    .build_int_add(index_value, i64_ty.const_int(1, false), "drop.glue.next")?;
-                let more = self
-                    .builder
-                    .build_int_compare(
-                        IntPredicate::ULT,
-                        next,
-                        i64_ty.const_int(array.size as u64, false),
-                        "drop.glue.more",
-                    )?;
+                let next = self.builder.build_int_add(
+                    index_value,
+                    i64_ty.const_int(1, false),
+                    "drop.glue.next",
+                )?;
+                let more = self.builder.build_int_compare(
+                    IntPredicate::ULT,
+                    next,
+                    i64_ty.const_int(array.size as u64, false),
+                    "drop.glue.more",
+                )?;
                 let latch = self
                     .builder
                     .get_insert_block()
                     .ok_or_else(|| CodegenError::new("array drop glue lost its block"))?;
-                self.builder
-                    .build_conditional_branch(more, body, done)?;
+                self.builder.build_conditional_branch(more, body, done)?;
                 index.add_incoming(&[(&i64_ty.const_zero(), entry), (&next, latch)]);
                 self.builder.position_at_end(done);
             }
@@ -1233,9 +1248,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let mut collected: Vec<(String, PointerValue<'ctx>)> = Vec::new();
             for (field_index, field_ty) in types.iter().enumerate().rev() {
                 let field_name = field_index.to_string();
-                let field_ptr = self
-                    .builder
-                    .build_struct_gep(tuple_struct_ty, struct_ptr, field_index as u32, &field_name)?;
+                let field_ptr = self.builder.build_struct_gep(
+                    tuple_struct_ty,
+                    struct_ptr,
+                    field_index as u32,
+                    &field_name,
+                )?;
 
                 if !Self::is_pointer_or_reference(field_ty) {
                     let nested = self.register_field_drops(field_ty, field_ptr, _parent_flag)?;
@@ -1253,8 +1271,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             &format!("field.{field_name}.drop"),
                             self.context.bool_type().as_basic_type_enum(),
                         )?;
-                        self.builder
-                            .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
+                        self.builder.build_store(
+                            field_flag,
+                            self.context.bool_type().const_int(0, false),
+                        )?;
                         if let Some(scope) = self.defers.last_mut() {
                             scope.push(DeferredEntry {
                                 action: DeferAction::DropCall(drop_fn, field_ptr),
@@ -1301,8 +1321,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             &format!("field.{field_name}.drop"),
                             self.context.bool_type().as_basic_type_enum(),
                         )?;
-                        self.builder
-                            .build_store(field_flag, self.context.bool_type().const_int(0, false))?;
+                        self.builder.build_store(
+                            field_flag,
+                            self.context.bool_type().const_int(0, false),
+                        )?;
                         if let Some(scope) = self.defers.last_mut() {
                             scope.push(DeferredEntry {
                                 action: DeferAction::DropCall(drop_fn, field_ptr),
@@ -1352,9 +1374,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // uninitialized fields must not be dropped).
         let mut collected: Vec<(String, PointerValue<'ctx>)> = Vec::new();
         for (field_index, (field_name, field_ty)) in fields.iter().enumerate().rev() {
-            let field_ptr = self
-                .builder
-                .build_struct_gep(struct_ty, struct_ptr, field_index as u32, field_name)?;
+            let field_ptr = self.builder.build_struct_gep(
+                struct_ty,
+                struct_ptr,
+                field_index as u32,
+                field_name,
+            )?;
             // Only cascade drops into value-type fields — pointers/references are non-owning.
             if !Self::is_pointer_or_reference(field_ty) {
                 // Recursively register drops for nested fields first

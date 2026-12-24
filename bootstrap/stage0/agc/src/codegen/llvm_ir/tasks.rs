@@ -53,11 +53,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // thread runtime to reach. Fail fast with a target-specific message
         // instead of the generic missing-`__silver_launch` error.
         if crate::codegen::abi::target_is_wasm(Some(
-            self.module
-                .get_triple()
-                .as_str()
-                .to_str()
-                .unwrap_or(""),
+            self.module.get_triple().as_str().to_str().unwrap_or(""),
         )) {
             return Err(CodegenError::with_span(
                 "`launch` is not supported on WebAssembly targets: WASI preview1 is single-threaded",
@@ -211,9 +207,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let value = self.emit_expression_value(argument)?;
             let casted =
                 self.cast_value_to_ast_type(value, &signature.params[index], &argument.span)?;
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "pack.arg")?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "pack.arg",
+            )?;
             self.store_value(slot, casted)?;
             if !matches!(
                 signature.params[index].kind.as_ref(),
@@ -264,36 +263,44 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 CodegenError::with_span(format!("launch: {launch_symbol} returned void"), expr.span)
             })?;
         let rec = rec.into_int_value();
-        let is_null = self
-            .builder
-            .build_int_compare(
-                IntPredicate::EQ,
-                rec,
-                self.context.i64_type().const_zero(),
-                "task.spawn.failed",
-            )?;
+        let is_null = self.builder.build_int_compare(
+            IntPredicate::EQ,
+            rec,
+            self.context.i64_type().const_zero(),
+            "task.spawn.failed",
+        )?;
         let parent = self.current_fn.ok_or_else(|| {
             CodegenError::with_span("launch: no enclosing function for cleanup", expr.span)
         })?;
-        let failed_bb = self.context.append_basic_block(parent, "task.spawn.cleanup");
+        let failed_bb = self
+            .context
+            .append_basic_block(parent, "task.spawn.cleanup");
         let ready_bb = self.context.append_basic_block(parent, "task.spawn.ready");
         self.builder
             .build_conditional_branch(is_null, failed_bb, ready_bb)?;
 
         self.builder.position_at_end(failed_bb);
         for (index, param_ty) in signature.params.iter().enumerate() {
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "task.failed.arg")?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "task.failed.arg",
+            )?;
             self.emit_drop_glue_at_pointer(param_ty, slot)?;
         }
-        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
-            CodegenError::with_span("launch failure cleanup requires `mem_free_raw_impl`", expr.span)
-        })?;
+        let free_fn = self
+            .module
+            .get_function("mem_free_raw_impl")
+            .ok_or_else(|| {
+                CodegenError::with_span(
+                    "launch failure cleanup requires `mem_free_raw_impl`",
+                    expr.span,
+                )
+            })?;
         self.builder
             .build_call(free_fn, &[pack_u8.into()], "task.failed.pack.free")?;
-        self.builder
-            .build_unconditional_branch(ready_bb)?;
+        self.builder.build_unconditional_branch(ready_bb)?;
         self.builder.position_at_end(ready_bb);
         Ok(rec.into())
     }
@@ -325,9 +332,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // slot, so the drop glue must never see this handle again.
         self.consume_waited_handle(inner)?;
         let zero = self.context.i64_type().const_zero();
-        let is_null = self
-            .builder
-            .build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")?;
+        let is_null =
+            self.builder
+                .build_int_compare(IntPredicate::EQ, handle_int, zero, "task.null")?;
 
         let null_bb = self.context.append_basic_block(parent, "wait.null");
         let join_bb = self.context.append_basic_block(parent, "wait.join");
@@ -347,10 +354,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expr.span,
                 )
             })?;
-        self.builder
-            .build_call(not_started, &[], "")?;
-        self.builder
-            .build_unreachable()?;
+        self.builder.build_call(not_started, &[], "")?;
+        self.builder.build_unreachable()?;
 
         // Live task: __silver_wait_done(task) -> u8* pack, read the result,
         // then free the pack.
@@ -397,17 +402,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .builder
                 .build_struct_gep(result_struct, pack_ptr, 0, "task.result")?;
             let loaded_ty = self.lower_basic_type(&result_ty_owned)?;
-            let loaded = self
-                .load_value(loaded_ty, slot, "wait.result")?;
+            let loaded = self.load_value(loaded_ty, slot, "wait.result")?;
             Some(loaded)
         };
         self.builder
             .build_call(free_fn, &[pack_u8.into()], "pack.free")?;
-        self.builder
-            .build_unconditional_branch(after_bb)?;
+        self.builder.build_unconditional_branch(after_bb)?;
 
         self.builder.position_at_end(after_bb);
-        Ok(join_value.unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()))
+        Ok(
+            join_value
+                .unwrap_or_else(|| self.context.i64_type().const_zero().as_basic_value_enum()),
+        )
     }
 
     /// Emit the per-launch-site trampoline `void __silver_launch_tramp_N(i64 p)`.
@@ -444,34 +450,46 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let pack_arg = tramp.get_nth_param(0).ok_or_else(|| {
             CodegenError::with_span("launch: trampoline missing pack parameter", *span)
         })?;
-        let pack_ptr = self
-            .builder
-            .build_int_to_ptr(
-                pack_arg.into_int_value(),
-                self.context.ptr_type(AddressSpace::default()),
-                "pack.ptr",
-            )?;
+        let pack_ptr = self.builder.build_int_to_ptr(
+            pack_arg.into_int_value(),
+            self.context.ptr_type(AddressSpace::default()),
+            "pack.ptr",
+        )?;
 
         let mut args = Vec::with_capacity(signature.params.len());
         for (index, param_ty) in signature.params.iter().enumerate() {
-            let slot = self
-                .builder
-                .build_struct_gep(pack_struct, pack_ptr, arg_base + index as u32, "arg.ptr")?;
+            let slot = self.builder.build_struct_gep(
+                pack_struct,
+                pack_ptr,
+                arg_base + index as u32,
+                "arg.ptr",
+            )?;
             let arg_ty = self.lower_basic_type(param_ty)?;
-            args.push(Operand::Memory { ptr: slot, ty: arg_ty });
+            args.push(Operand::Memory {
+                ptr: slot,
+                ty: arg_ty,
+            });
         }
 
-        let result = if let Some(linkage) = signature.linkage.as_ref().filter(|l| !Self::internal_abi(Some(l))) {
+        let result = if let Some(linkage) = signature
+            .linkage
+            .as_ref()
+            .filter(|l| !Self::internal_abi(Some(l)))
+        {
             // A foreign callee gets C-ABI arguments and, for a large struct
             // result, the hidden `sret` slot that `build_foreign_call` adds.
             let mut values = Vec::with_capacity(args.len());
             for (arg, param_ty) in args.into_iter().zip(&signature.params) {
                 let value = self.operand_value(arg, "arg")?;
-                values.push(BasicMetadataValueEnum::from(
-                    self.coerce_value_to_abi(value, param_ty, linkage, AbiSlot::Argument)?,
-                ));
+                values.push(BasicMetadataValueEnum::from(self.coerce_value_to_abi(
+                    value,
+                    param_ty,
+                    linkage,
+                    AbiSlot::Argument,
+                )?));
             }
-            self.build_foreign_call(callee, Some(signature), values, "task.call")?.1
+            self.build_foreign_call(callee, Some(signature), values, "task.call")?
+                .1
         } else {
             self.build_internal_call(
                 Callee::Direct(callee),
@@ -559,19 +577,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     result_ty.span,
                 )
             })?;
-        let free_fn = self.module.get_function("mem_free_raw_impl").ok_or_else(|| {
-            CodegenError::with_span(
-                "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
-                result_ty.span,
-            )
-        })?;
+        let free_fn = self
+            .module
+            .get_function("mem_free_raw_impl")
+            .ok_or_else(|| {
+                CodegenError::with_span(
+                    "dropping a Task requires `import std.mem.alloc;` (mem_free_raw_impl)",
+                    result_ty.span,
+                )
+            })?;
         let glue_error =
             |e: inkwell::builder::BuilderError| CodegenError::new(format!("task drop glue: {e}"));
 
         let pointer_ty = self.context.ptr_type(AddressSpace::default());
         let function = self.module.add_function(
             &name,
-            self.context.void_type().fn_type(&[pointer_ty.into()], false),
+            self.context
+                .void_type()
+                .fn_type(&[pointer_ty.into()], false),
             Some(Linkage::Internal),
         );
         // The glue is emitted while another function body is open: park that
@@ -581,7 +604,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let saved_nested = std::mem::replace(&mut self.debug_nested, true);
 
         let entry = self.context.append_basic_block(function, "entry");
-        let joined_bb = self.context.append_basic_block(function, "task.drop.joined");
+        let joined_bb = self
+            .context
+            .append_basic_block(function, "task.drop.joined");
         let done_bb = self.context.append_basic_block(function, "task.drop.done");
         self.builder.position_at_end(entry);
         let slot = function

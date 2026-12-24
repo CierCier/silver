@@ -15,10 +15,10 @@
 //! `i64` where clang uses `ptr` for an AArch64 struct holding one pointer.
 use std::num::NonZeroU32;
 
+use inkwell::AddressSpace;
 use inkwell::context::Context;
 use inkwell::targets::TargetData;
 use inkwell::types::{BasicType, BasicTypeEnum, FloatType, StructType};
-use inkwell::AddressSpace;
 
 /// Which side of a call a C-ABI value is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,7 +58,9 @@ impl<'ctx> StructPass<'ctx> {
     pub fn llvm_type(self, context: &'ctx Context) -> BasicTypeEnum<'ctx> {
         match self {
             Self::Direct { ty, .. } => ty,
-            Self::ByVal | Self::Indirect => context.ptr_type(AddressSpace::default()).as_basic_type_enum(),
+            Self::ByVal | Self::Indirect => context
+                .ptr_type(AddressSpace::default())
+                .as_basic_type_enum(),
         }
     }
 }
@@ -66,18 +68,29 @@ impl<'ctx> StructPass<'ctx> {
 /// Target-specific classification of by-value C structs.
 pub trait AbiHandler {
     /// How `struct_ty` passes as an argument.
-    fn argument<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx>;
+    fn argument<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx>;
 
     /// How `struct_ty` returns. Never `ByVal`.
-    fn result<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx>;
+    fn result<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx>;
 }
 
 /// An integer of `bytes` bytes (at least one bit, as LLVM requires).
 fn int_of_bytes(context: &Context, bytes: u64) -> BasicTypeEnum<'_> {
     let bits = NonZeroU32::new((bytes * 8).max(1) as u32).expect("nonzero width");
-    context.custom_width_int_type(bits).expect("valid integer width").as_basic_type_enum()
+    context
+        .custom_width_int_type(bits)
+        .expect("valid integer width")
+        .as_basic_type_enum()
 }
 
 /// Classification of a field for SysV eightbyte packing: INTEGER or SSE,
@@ -112,9 +125,15 @@ impl Amd64Abi {
                     Self::classify_fields(target_data, field, classes);
                 }
             }
-            BasicTypeEnum::FloatType(t) => classes.push(AbiClass::Float(target_data.get_abi_size(&t))),
-            BasicTypeEnum::IntType(t) => classes.push(AbiClass::Integer(target_data.get_abi_size(&t))),
-            BasicTypeEnum::PointerType(t) => classes.push(AbiClass::Integer(target_data.get_abi_size(&t))),
+            BasicTypeEnum::FloatType(t) => {
+                classes.push(AbiClass::Float(target_data.get_abi_size(&t)))
+            }
+            BasicTypeEnum::IntType(t) => {
+                classes.push(AbiClass::Integer(target_data.get_abi_size(&t)))
+            }
+            BasicTypeEnum::PointerType(t) => {
+                classes.push(AbiClass::Integer(target_data.get_abi_size(&t)))
+            }
             BasicTypeEnum::VectorType(_) | BasicTypeEnum::ScalableVectorType(_) => {
                 panic!("vector types are not yet supported in ABI classification");
             }
@@ -142,7 +161,11 @@ impl Amd64Abi {
         }
         let class = |size: u64, is_float| {
             let size = size.max(align);
-            if is_float { AbiClass::Float(size) } else { AbiClass::Integer(size) }
+            if is_float {
+                AbiClass::Float(size)
+            } else {
+                AbiClass::Integer(size)
+            }
         };
         (class(a_size, a_is_float), class(b_size, b_is_float))
     }
@@ -157,8 +180,12 @@ impl Amd64Abi {
 }
 
 impl AbiHandler for Amd64Abi {
-    fn argument<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn argument<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         let size = target_data.get_abi_size(&struct_ty);
         if size <= 8 {
             let fields = struct_ty.get_field_types();
@@ -169,15 +196,23 @@ impl AbiHandler for Amd64Abi {
         } else if size <= 16 {
             let mut classes = Vec::new();
             Self::classify_fields(target_data, struct_ty.as_basic_type_enum(), &mut classes);
-            let (a, b) = Self::combine_classes(classes, target_data.get_abi_alignment(&struct_ty) as u64);
-            StructPass::direct(context.struct_type(&[Self::class_type(context, a), Self::class_type(context, b)], false))
+            let (a, b) =
+                Self::combine_classes(classes, target_data.get_abi_alignment(&struct_ty) as u64);
+            StructPass::direct(context.struct_type(
+                &[Self::class_type(context, a), Self::class_type(context, b)],
+                false,
+            ))
         } else {
             StructPass::ByVal
         }
     }
 
-    fn result<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn result<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         match self.argument(context, target_data, struct_ty) {
             StructPass::ByVal => StructPass::Indirect,
             pass => pass,
@@ -192,21 +227,32 @@ impl AbiHandler for Amd64Abi {
 pub struct Win64Abi;
 
 impl Win64Abi {
-    fn in_register<'ctx>(context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> Option<StructPass<'ctx>> {
+    fn in_register<'ctx>(
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> Option<StructPass<'ctx>> {
         let size = target_data.get_abi_size(&struct_ty);
         matches!(size, 1 | 2 | 4 | 8).then(|| StructPass::direct(int_of_bytes(context, size)))
     }
 }
 
 impl AbiHandler for Win64Abi {
-    fn argument<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn argument<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         Self::in_register(context, target_data, struct_ty).unwrap_or(StructPass::ByVal)
     }
 
-    fn result<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn result<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         Self::in_register(context, target_data, struct_ty).unwrap_or(StructPass::Indirect)
     }
 }
@@ -226,9 +272,15 @@ pub struct Arm64Abi;
 impl Arm64Abi {
     /// The member float type and count of an HFA, or `None` when `struct_ty`
     /// is not one.
-    fn homogeneous_float<'ctx>(target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> Option<(FloatType<'ctx>, u32)> {
-        fn visit<'ctx>(ty: BasicTypeEnum<'ctx>, base: &mut Option<FloatType<'ctx>>, count: &mut u32) -> bool {
+    fn homogeneous_float<'ctx>(
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> Option<(FloatType<'ctx>, u32)> {
+        fn visit<'ctx>(
+            ty: BasicTypeEnum<'ctx>,
+            base: &mut Option<FloatType<'ctx>>,
+            count: &mut u32,
+        ) -> bool {
             match ty {
                 BasicTypeEnum::FloatType(float) => {
                     // Saturating: a huge array can already have pushed the
@@ -236,7 +288,9 @@ impl Arm64Abi {
                     *count = count.saturating_add(1);
                     *base.get_or_insert(float) == float
                 }
-                BasicTypeEnum::StructType(inner) => inner.get_field_types_iter().all(|f| visit(f, base, count)),
+                BasicTypeEnum::StructType(inner) => {
+                    inner.get_field_types_iter().all(|f| visit(f, base, count))
+                }
                 BasicTypeEnum::ArrayType(array) => {
                     // Walk the element once; a huge array must not cost a walk
                     // per element before the four-member limit rejects it.
@@ -256,14 +310,19 @@ impl Arm64Abi {
         }
         let base = base?;
         // Explicit padding between members would disqualify the aggregate.
-        let packed = target_data.get_abi_size(&struct_ty) == target_data.get_abi_size(&base) * u64::from(count);
+        let packed = target_data.get_abi_size(&struct_ty)
+            == target_data.get_abi_size(&base) * u64::from(count);
         ((1..=4).contains(&count) && packed).then_some((base, count))
     }
 }
 
 impl AbiHandler for Arm64Abi {
-    fn argument<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn argument<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         let size = target_data.get_abi_size(&struct_ty);
         if size == 0 {
             // An empty struct occupies no register or stack slot.
@@ -278,7 +337,11 @@ impl AbiHandler for Arm64Abi {
         if size > 16 {
             return StructPass::Indirect;
         }
-        let unit: u64 = if target_data.get_abi_alignment(&struct_ty) >= 16 { 16 } else { 8 };
+        let unit: u64 = if target_data.get_abi_alignment(&struct_ty) >= 16 {
+            16
+        } else {
+            8
+        };
         let units = size.div_ceil(unit);
         let unit_ty = int_of_bytes(context, unit);
         if units == 1 {
@@ -288,8 +351,12 @@ impl AbiHandler for Arm64Abi {
         }
     }
 
-    fn result<'ctx>(&self, context: &'ctx Context, target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn result<'ctx>(
+        &self,
+        context: &'ctx Context,
+        target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         let size = target_data.get_abi_size(&struct_ty);
         if size == 0 || Self::homogeneous_float(target_data, struct_ty).is_some() {
             return StructPass::direct(struct_ty);
@@ -321,7 +388,9 @@ impl WasmAbi {
         let mut current = struct_ty.as_basic_type_enum();
         loop {
             match current {
-                BasicTypeEnum::ArrayType(array) if array.len() == 1 => current = array.get_element_type(),
+                BasicTypeEnum::ArrayType(array) if array.len() == 1 => {
+                    current = array.get_element_type()
+                }
                 BasicTypeEnum::StructType(inner) if inner.count_fields() == 1 => {
                     current = inner.get_field_types()[0];
                 }
@@ -333,13 +402,21 @@ impl WasmAbi {
 }
 
 impl AbiHandler for WasmAbi {
-    fn argument<'ctx>(&self, _context: &'ctx Context, _target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn argument<'ctx>(
+        &self,
+        _context: &'ctx Context,
+        _target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         Self::single_scalar(struct_ty).map_or(StructPass::ByVal, StructPass::direct)
     }
 
-    fn result<'ctx>(&self, _context: &'ctx Context, _target_data: &TargetData, struct_ty: StructType<'ctx>)
-        -> StructPass<'ctx> {
+    fn result<'ctx>(
+        &self,
+        _context: &'ctx Context,
+        _target_data: &TargetData,
+        struct_ty: StructType<'ctx>,
+    ) -> StructPass<'ctx> {
         Self::single_scalar(struct_ty).map_or(StructPass::Indirect, StructPass::direct)
     }
 }
@@ -359,7 +436,10 @@ pub fn get_abi_handler(target_triple: &str) -> Option<Box<dyn AbiHandler>> {
         } else {
             Some(Box::new(Amd64Abi))
         }
-    } else if matches!(arch, "aarch64" | "arm64") && !target_is_windows(Some(&triple)) && !target_is_darwin(&triple) {
+    } else if matches!(arch, "aarch64" | "arm64")
+        && !target_is_windows(Some(&triple))
+        && !target_is_darwin(&triple)
+    {
         // Darwin and Windows arm64 deviate from AAPCS64 (Darwin variadics and
         // stack packing, Windows HFA variadics); neither is a Silver target.
         Some(Box::new(Arm64Abi))
@@ -372,8 +452,12 @@ pub fn get_abi_handler(target_triple: &str) -> Option<Box<dyn AbiHandler>> {
 /// treats `aarch64-unknown-darwin` like `arm64-apple-darwin`.
 fn target_is_darwin(triple: &str) -> bool {
     triple.split('-').skip(1).any(|part| {
-        part == "apple" || ["darwin", "macos", "ios", "tvos", "watchos", "xros", "visionos"]
-            .iter().any(|os| part.starts_with(os))
+        part == "apple"
+            || [
+                "darwin", "macos", "ios", "tvos", "watchos", "xros", "visionos",
+            ]
+            .iter()
+            .any(|os| part.starts_with(os))
     })
 }
 

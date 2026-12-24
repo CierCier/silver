@@ -106,9 +106,21 @@ pub(super) struct DeviceTrap {
 }
 
 pub(super) const DEVICE_TRAPS: &[DeviceTrap] = &[
-    DeviceTrap { symbol: "abort", source: "std/mem/memory.ag", params: (0, 0) },
-    DeviceTrap { symbol: "silver_abort", source: "std/mem/memory.ag", params: (0, 0) },
-    DeviceTrap { symbol: "kernel_out_of_bounds", source: "std/kernel.ag", params: (2, 1) },
+    DeviceTrap {
+        symbol: "abort",
+        source: "std/mem/memory.ag",
+        params: (0, 0),
+    },
+    DeviceTrap {
+        symbol: "silver_abort",
+        source: "std/mem/memory.ag",
+        params: (0, 0),
+    },
+    DeviceTrap {
+        symbol: "kernel_out_of_bounds",
+        source: "std/kernel.ag",
+        params: (2, 1),
+    },
 ];
 
 /// Host-only string function attributes that must not survive into the NVPTX module.
@@ -131,9 +143,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             existing
         } else {
             let empty = self.context.const_string(b"", true);
-            let global =
-                self.module
-                    .add_global(empty.get_type(), None, PTX_PLACEHOLDER_NAME);
+            let global = self
+                .module
+                .add_global(empty.get_type(), None, PTX_PLACEHOLDER_NAME);
             global.set_initializer(&empty);
             global.set_constant(true);
             global.set_linkage(Linkage::Private);
@@ -186,8 +198,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .unwrap_or(""),
         );
         let shares_layout = host_td.get_pointer_byte_size(None) == 8;
-        let ptx_bytes =
-            self.build_nvptx_ptx(&kernel_metas, shares_layout.then_some(&host_td))?;
+        let ptx_bytes = self.build_nvptx_ptx(&kernel_metas, shares_layout.then_some(&host_td))?;
         self.finalize_ptx_placeholder(if shares_layout { &ptx_bytes } else { b"" });
         Ok(())
     }
@@ -200,19 +211,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return;
         }
         let ptx_const = self.context.const_string(ptx_bytes, true);
-        let ptx_global =
-            self.module
-                .add_global(ptx_const.get_type(), None, PTX_GLOBAL_NAME);
+        let ptx_global = self
+            .module
+            .add_global(ptx_const.get_type(), None, PTX_GLOBAL_NAME);
         ptx_global.set_initializer(&ptx_const);
         ptx_global.set_constant(true);
         ptx_global.set_linkage(Linkage::Private);
         ptx_global.set_unnamed_addr(true);
 
         unsafe {
-            LLVMReplaceAllUsesWith(
-                placeholder.as_value_ref(),
-                ptx_global.as_value_ref(),
-            );
+            LLVMReplaceAllUsesWith(placeholder.as_value_ref(), ptx_global.as_value_ref());
             placeholder.delete();
         }
     }
@@ -257,9 +265,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let nv_ctx = Context::create();
         let mem_buf = MemoryBuffer::create_from_memory_range(&bitcode, "nvptx");
-        let nv_mod = Module::parse_bitcode_from_buffer(&mem_buf, &nv_ctx).map_err(|e| {
-            CodegenError::new(format!("failed to reload module for NVPTX: {e}"))
-        })?;
+        let nv_mod = Module::parse_bitcode_from_buffer(&mem_buf, &nv_ctx)
+            .map_err(|e| CodegenError::new(format!("failed to reload module for NVPTX: {e}")))?;
         let nv_mod_ref = nv_mod.as_mut_ptr();
 
         // Clear module-level host inline assembly and host root metadata globals.
@@ -282,14 +289,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .args_struct_name
                 .as_deref()
                 .ok_or_else(|| CodegenError::new("missing kernel args struct name"))?;
-            let host_st = self
-                .module
-                .get_struct_type(struct_name)
-                .ok_or_else(|| {
-                    CodegenError::new(format!(
-                        "host kernel argument struct '{struct_name}' not found"
-                    ))
-                })?;
+            let host_st = self.module.get_struct_type(struct_name).ok_or_else(|| {
+                CodegenError::new(format!(
+                    "host kernel argument struct '{struct_name}' not found"
+                ))
+            })?;
             let nv_st = nv_mod.get_struct_type(struct_name).ok_or_else(|| {
                 CodegenError::new(format!(
                     "NVPTX kernel argument struct '{struct_name}' not found"
@@ -330,7 +334,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )));
             }
 
-            wrap_ptx_kernel(&nv_ctx, &nv_mod, &meta.symbol, nv_st, args_size, args_align.max(1))?;
+            wrap_ptx_kernel(
+                &nv_ctx,
+                &nv_mod,
+                &meta.symbol,
+                nv_st,
+                args_size,
+                args_align.max(1),
+            )?;
             wrapper_names.insert(meta.symbol.clone());
         }
 
@@ -520,11 +531,7 @@ fn wrap_ptx_kernel<'nv>(
     let helper_name = format!("__agk_dev_{entry_name}");
     let c_helper = CString::new(helper_name.as_str()).unwrap();
     unsafe {
-        LLVMSetValueName2(
-            orig_fn.as_value_ref(),
-            c_helper.as_ptr(),
-            helper_name.len(),
-        );
+        LLVMSetValueName2(orig_fn.as_value_ref(), c_helper.as_ptr(), helper_name.len());
     }
     orig_fn.set_linkage(Linkage::Internal);
     let alwaysinline_kind = Attribute::get_named_enum_kind_id("alwaysinline");
@@ -565,19 +572,17 @@ fn wrap_ptx_kernel<'nv>(
     // Copy byval `.param` struct into aligned local storage so the inner entry
     // receives a generic `ptr`; LLVM's SROA + NVPTX passes eliminate the local
     // copy and fold field reads directly into `ld.param`.
-    let args_local = builder
-        .build_alloca(args_st, "args.local")?;
+    let args_local = builder.build_alloca(args_st, "args.local")?;
     if let Some(inst) = args_local.as_instruction() {
         let _ = inst.set_alignment(args_align);
     }
-    builder
-        .build_memcpy(
-            args_local,
-            args_align,
-            args_param,
-            args_align,
-            i64_ty.const_int(args_size, false),
-        )?;
+    builder.build_memcpy(
+        args_local,
+        args_align,
+        args_param,
+        args_align,
+        i64_ty.const_int(args_size, false),
+    )?;
 
     // Compute 64-bit unsigned start index and grid stride:
     //   start  = zext(ctaid.x) * zext(ntid.x) + zext(tid.x)
@@ -587,33 +592,23 @@ fn wrap_ptx_kernel<'nv>(
     let ntid = read_nvvm_sreg(ctx, nv_mod, &builder, "llvm.nvvm.read.ptx.sreg.ntid.x")?;
     let nctaid = read_nvvm_sreg(ctx, nv_mod, &builder, "llvm.nvvm.read.ptx.sreg.nctaid.x")?;
 
-    let block_off = builder
-        .build_int_mul(ctaid, ntid, "block.off")?;
-    let start = builder
-        .build_int_add(block_off, tid, "gid.start")?;
-    let stride = builder
-        .build_int_mul(ntid, nctaid, "gid.stride")?;
+    let block_off = builder.build_int_mul(ctaid, ntid, "block.off")?;
+    let start = builder.build_int_add(block_off, tid, "gid.start")?;
+    let stride = builder.build_int_mul(ntid, nctaid, "gid.stride")?;
     let zero = i64_ty.const_int(0, false);
-    let non_empty = builder
-        .build_int_compare(IntPredicate::SGT, count_param, zero, "count.pos")?;
-    let in_start = builder
-        .build_int_compare(IntPredicate::ULT, start, count_param, "start.in")?;
-    let enter = builder
-        .build_and(non_empty, in_start, "enter")?;
-    builder
-        .build_conditional_branch(enter, loop_bb, done_bb)?;
+    let non_empty = builder.build_int_compare(IntPredicate::SGT, count_param, zero, "count.pos")?;
+    let in_start = builder.build_int_compare(IntPredicate::ULT, start, count_param, "start.in")?;
+    let enter = builder.build_and(non_empty, in_start, "enter")?;
+    builder.build_conditional_branch(enter, loop_bb, done_bb)?;
 
     builder.position_at_end(loop_bb);
-    let idx_phi = builder
-        .build_phi(i64_ty, "gid")?;
+    let idx_phi = builder.build_phi(i64_ty, "gid")?;
     idx_phi.add_incoming(&[(&start, entry_bb)]);
-    builder
-        .build_unconditional_branch(body_bb)?;
+    builder.build_unconditional_branch(body_bb)?;
 
     builder.position_at_end(body_bb);
     let cur_idx = idx_phi.as_basic_value().into_int_value();
-    builder
-        .build_call(orig_fn, &[args_local.into(), cur_idx.into()], "")?;
+    builder.build_call(orig_fn, &[args_local.into(), cur_idx.into()], "")?;
 
     // Unsigned overflow-checked stride advance so `i + stride` cannot wrap.
     let uadd_ov = declare_intrinsic_i64_uadd_ov(ctx, nv_mod);
@@ -629,19 +624,14 @@ fn wrap_ptx_kernel<'nv>(
     let did_ov = builder
         .build_extract_value(step_res, 1, "gid.ov")?
         .into_int_value();
-    let no_ov = builder
-        .build_not(did_ov, "gid.no_ov")?;
-    let next_in = builder
-        .build_int_compare(IntPredicate::ULT, next_idx, count_param, "next.in")?;
-    let cont = builder
-        .build_and(no_ov, next_in, "cont")?;
+    let no_ov = builder.build_not(did_ov, "gid.no_ov")?;
+    let next_in = builder.build_int_compare(IntPredicate::ULT, next_idx, count_param, "next.in")?;
+    let cont = builder.build_and(no_ov, next_in, "cont")?;
     idx_phi.add_incoming(&[(&next_idx, body_bb)]);
-    builder
-        .build_conditional_branch(cont, loop_bb, done_bb)?;
+    builder.build_conditional_branch(cont, loop_bb, done_bb)?;
 
     builder.position_at_end(done_bb);
-    builder
-        .build_return(None)?;
+    builder.build_return(None)?;
 
     Ok(())
 }
@@ -715,10 +705,8 @@ fn rewrite_to_trap<'nv>(
     let device_fn = nv_mod.add_function(&name, expected_ty, Some(Linkage::Internal));
     let builder = ctx.create_builder();
     builder.position_at_end(ctx.append_basic_block(device_fn, "entry"));
-    builder
-        .build_call(intrinsic, &[], "")?;
-    builder
-        .build_unreachable()?;
+    builder.build_call(intrinsic, &[], "")?;
+    builder.build_unreachable()?;
     unsafe {
         LLVMReplaceAllUsesWith(host_fn.as_value_ref(), device_fn.as_value_ref());
     }
@@ -847,10 +835,7 @@ unsafe fn strip_host_fn_attrs(f: LLVMValueRef) {
 /// rejects inline asm, indirect calls, exception handling, thread-local or
 /// mutable globals, uninitialized extern globals, and unsupported external
 /// function declarations.
-fn validate_nvptx_module(
-    nv_mod: &Module<'_>,
-    allow_any_llvm_intrinsic: bool,
-) -> CodegenResult<()> {
+fn validate_nvptx_module(nv_mod: &Module<'_>, allow_any_llvm_intrinsic: bool) -> CodegenResult<()> {
     let nv_mod_ref = nv_mod.as_mut_ptr();
     unsafe {
         // Every surviving global variable must be an initialized, non-TLS constant,

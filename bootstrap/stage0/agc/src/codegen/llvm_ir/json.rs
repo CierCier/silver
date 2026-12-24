@@ -191,7 +191,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
         }
         self.register_owner_state(
-            &Self::json_identifier(name, span), &Self::json_type(type_name, span), ptr, true,
+            &Self::json_identifier(name, span),
+            &Self::json_type(type_name, span),
+            ptr,
+            true,
         )?;
         Ok(())
     }

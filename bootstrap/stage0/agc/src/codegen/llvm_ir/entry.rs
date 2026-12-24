@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use rustc_hash::FxHashMap as HashMap;
 
 use inkwell::AddressSpace;
+use inkwell::OptimizationLevel;
 use inkwell::context::Context;
 use inkwell::module::Linkage;
-use inkwell::OptimizationLevel;
 use inkwell::targets::{
     CodeModel, FileType, InitializationConfig, RelocMode, Target, TargetData, TargetMachine,
     TargetTriple,
@@ -123,7 +123,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // triple: a windows triple must select Win64 struct passing, and the
         // default must be the host triple (not a hardcoded Linux triple).
         let triple = options.target.map(str::to_string).unwrap_or_else(|| {
-            TargetMachine::get_default_triple().as_str().to_string_lossy().into_owned()
+            TargetMachine::get_default_triple()
+                .as_str()
+                .to_string_lossy()
+                .into_owned()
         });
         let debug = options.debug_info.then(|| {
             let (path, text) = input.source;
@@ -202,15 +205,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The target layout comes before declaring imported modules, which
         // query the layout of imported enums.
         Target::initialize_all(&InitializationConfig::default());
-        generator.module.set_triple(&inkwell::targets::TargetTriple::create(&triple));
+        generator
+            .module
+            .set_triple(&inkwell::targets::TargetTriple::create(&triple));
         let machine = create_target_machine(&triple, generate::map_opt_level(options.opt_level))?;
-        generator.module.set_data_layout(&machine.get_target_data().get_data_layout());
+        generator
+            .module
+            .set_data_layout(&machine.get_target_data().get_data_layout());
         generator.declare_imported_modules(input.program, input.imported_modules)?;
         Ok((generator, machine, triple))
     }
 
     /// The program's LLVM IR as text, before any optimization.
-    pub fn generate_ir(input: &CodegenInput<'_>, table: &mut CompilerSymbolTable) -> CodegenResult<String> {
+    pub fn generate_ir(
+        input: &CodegenInput<'_>,
+        table: &mut CompilerSymbolTable,
+    ) -> CodegenResult<String> {
         let context = Context::create();
         let (mut generator, ..) = LlvmIrGenerator::begin(&context, input, table)?;
         generator.generate_program(input.program)?;
@@ -240,7 +250,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // Split objects rely on ELF symbol semantics and on bt_tables'
         // ELF writer for debug builds. Disable splitting under ASAN so
         // module-level sanitizer ctors and global redzone tables stay intact.
-        let split = options.split && elf && file_type == FileType::Object && !options.sanitize.any();
+        let split =
+            options.split && elf && file_type == FileType::Object && !options.sanitize.any();
         if !options.debug_info {
             generator.emit_bt_debug_tables(&crate::codegen::bt_tables::BtTables::default());
         }
@@ -250,7 +261,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             table.absorb_from(&generator.symbol_table);
             Ok::<(), CodegenError>(())
         })?;
-        phase("eliminate dead functions", || generator.eliminate_dead_functions(&machine))?;
+        phase("eliminate dead functions", || {
+            generator.eliminate_dead_functions(&machine)
+        })?;
         phase("emit backtrace table", || {
             generator.emit_backtrace_table();
             if options.debug_info && elf && file_type == FileType::Object {
@@ -269,7 +282,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 options.sanitize.address,
             )
         })?;
-        generator.emit_machine_code(&machine, &triple, options.opt_level, file_type, path, split, options.debug_info)
+        generator.emit_machine_code(
+            &machine,
+            &triple,
+            options.opt_level,
+            file_type,
+            path,
+            split,
+            options.debug_info,
+        )
     }
 
     /// Emits the finished module to `path`. With `split`, a large module
@@ -513,13 +534,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 crate::mangling::array_owner(&array.canonical_key())
                             );
                             self.register_source_function_symbol(&alias, &llvm_name);
-                            self.imported_function_links.insert(alias, llvm_name.clone());
+                            self.imported_function_links
+                                .insert(alias, llvm_name.clone());
                         } else if let Some((owner, method)) = export.name.rsplit_once("::")
                             && let Ok(owner_ty @ (Type::Pointer { .. } | Type::Reference { .. })) =
                                 Type::from_canonical_key(owner)
                             && let Some(target) = Self::owner_name_from_type(&owner_ty.to_ast())
                         {
-                            pointer_owner_aliases.push((format!("{target}::{method}"), llvm_name.clone()));
+                            pointer_owner_aliases
+                                .push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
                         let abi = export.abi.map(|abi| match abi {
@@ -562,8 +585,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             && let Some(owner_named) = Self::extract_named_type(&param_ast[0])
                             && (Self::named_type_key(owner_named) == owner
                                 || Self::named_type_name(owner_named) == owner)
-                            && let Some(writer_named) =
-                                Self::extract_named_type(&param_ast[1])
+                            && let Some(writer_named) = Self::extract_named_type(&param_ast[1])
                             && Self::named_type_name(writer_named) == "BufWriter"
                         {
                             self.display_trait_impl_owners.insert(owner.to_string());
@@ -714,16 +736,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
         for (alias, llvm_name) in pointer_owner_aliases {
             self.register_source_function_symbol(&alias, &llvm_name);
-            self.imported_function_links.entry(alias).or_insert(llvm_name);
+            self.imported_function_links
+                .entry(alias)
+                .or_insert(llvm_name);
         }
 
         Ok(())
     }
 
-    fn lay_out_imported_types(
-        &mut self,
-        imported_modules: &[ModuleArtifact],
-    ) -> CodegenResult<()> {
+    fn lay_out_imported_types(&mut self, imported_modules: &[ModuleArtifact]) -> CodegenResult<()> {
         // Enums whose variants carry payloads (payload layouts required).
         let mut payload_enums: HashSet<String> = HashSet::default();
         for module in imported_modules {
@@ -750,26 +771,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 for export in &module.exports {
                     match export.kind {
                         crate::module_artifact::ExportKind::Struct => {
-                            if bodied.contains(&export.name)
-                                || !export.type_params.is_empty()
-                            {
+                            if bodied.contains(&export.name) || !export.type_params.is_empty() {
                                 continue;
                             }
                             let is_union = export.trait_items.iter().any(|item| {
-                                item.name == "__foreign_record_kind"
-                                    && item.signature == "union"
+                                item.name == "__foreign_record_kind" && item.signature == "union"
                             });
                             if is_union {
-                                let size =
-                                    export.layout.and_then(|l| l.size).unwrap_or(0);
+                                let size = export.layout.and_then(|l| l.size).unwrap_or(0);
                                 if let Some(struct_ty) =
                                     self.struct_types.get(&export.name).copied()
                                 {
                                     if struct_ty.count_fields() == 0 {
-                                        let i8_arr = self
-                                            .context
-                                            .i8_type()
-                                            .array_type(size as u32);
+                                        let i8_arr = self.context.i8_type().array_type(size as u32);
                                         struct_ty.set_body(&[i8_arr.into()], false);
                                         bodied.insert(export.name.clone());
                                         progress = true;
@@ -787,23 +801,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                         .map_err(CodegenError::new)
                                 })
                                 .collect::<CodegenResult<Vec<_>>>()?;
-                            if !field_types.iter().all(|t| {
-                                self.imported_layout_ready(t, &bodied, &payload_enums)
-                            }) {
+                            if !field_types
+                                .iter()
+                                .all(|t| self.imported_layout_ready(t, &bodied, &payload_enums))
+                            {
                                 continue;
                             }
                             let llvm_fields = field_types
                                 .iter()
                                 .map(|field| self.lower_basic_type(field))
                                 .collect::<CodegenResult<Vec<_>>>()?;
-                            if let Some(struct_ty) =
-                                self.struct_types.get(&export.name).copied()
-                            {
+                            if let Some(struct_ty) = self.struct_types.get(&export.name).copied() {
                                 if struct_ty.count_fields() == 0 {
                                     struct_ty.set_body(
-                                    &llvm_fields,
-                                    export.layout.map(|l| l.packed).unwrap_or(false),
-                                );
+                                        &llvm_fields,
+                                        export.layout.map(|l| l.packed).unwrap_or(false),
+                                    );
                                     progress = true;
                                 }
                             }
@@ -830,8 +843,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     .collect::<Result<Vec<_>, _>>()
                                     .map_err(CodegenError::new)?;
                                 for pt in &payload_types {
-                                    if !self.imported_layout_ready(pt, &bodied, &payload_enums)
-                                    {
+                                    if !self.imported_layout_ready(pt, &bodied, &payload_enums) {
                                         ready = false;
                                         break;
                                     }
@@ -839,8 +851,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 if !ready {
                                     break;
                                 }
-                                variant_payload_types
-                                    .insert(variant.name.clone(), payload_types);
+                                variant_payload_types.insert(variant.name.clone(), payload_types);
                             }
                             if !ready {
                                 continue;
@@ -884,9 +895,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             | ast::TypeKind::Function(_)
             | ast::TypeKind::Generic(_) => true,
             ast::TypeKind::Value(_) => false,
-            ast::TypeKind::Pointer(_)
-            | ast::TypeKind::Reference(_)
-            | ast::TypeKind::Slice(_) => true,
+            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_) | ast::TypeKind::Slice(_) => {
+                true
+            }
             ast::TypeKind::Array(a) => {
                 self.imported_layout_ready(&a.element_type, bodied, payload_enums)
             }
@@ -999,18 +1010,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         }
         let intrinsic_name = "llvm.wasm.memory.size.i32";
-        let function = self.wasm_intrinsic(intrinsic_name, &[self.context.i32_type().as_basic_type_enum()]);
+        let function = self.wasm_intrinsic(
+            intrinsic_name,
+            &[self.context.i32_type().as_basic_type_enum()],
+        );
         let zero = self.context.i32_type().const_int(0, false);
         let call = self
             .builder
-            .build_call(
-                function,
-                &[zero.into()],
-                "wasm_memory_size",
-            )?;
-        call.try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::with_span("wasm memory.size returned void".to_string(), expr.span))
+            .build_call(function, &[zero.into()], "wasm_memory_size")?;
+        call.try_as_basic_value().basic().ok_or_else(|| {
+            CodegenError::with_span("wasm memory.size returned void".to_string(), expr.span)
+        })
     }
 
     /// `@wasm_memory_grow(delta)` -> i32: grow linear memory by `delta` pages,
@@ -1051,16 +1061,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ],
         );
         let zero = self.context.i32_type().const_int(0, false);
-        let call = self
-            .builder
-            .build_call(
-                function,
-                &[zero.into(), delta_u32.into()],
-                "wasm_memory_grow",
-            )?;
-        call.try_as_basic_value()
-            .basic()
-            .ok_or_else(|| CodegenError::with_span("wasm memory.grow returned void".to_string(), expr.span))
+        let call = self.builder.build_call(
+            function,
+            &[zero.into(), delta_u32.into()],
+            "wasm_memory_grow",
+        )?;
+        call.try_as_basic_value().basic().ok_or_else(|| {
+            CodegenError::with_span("wasm memory.grow returned void".to_string(), expr.span)
+        })
     }
 
     /// `@call_main()` -> i32: locate the user program's `main` in the module
@@ -1077,12 +1085,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 expr.span,
             )
         })?;
-        let call = self
-            .builder
-            .build_call(function, &[], "call_main")?;
+        let call = self.builder.build_call(function, &[], "call_main")?;
         let Some(value) = call.try_as_basic_value().basic() else {
             // `void main()`: exit code 0.
-            return Ok(self.context.i32_type().const_int(0, false).as_basic_value_enum());
+            return Ok(self
+                .context
+                .i32_type()
+                .const_int(0, false)
+                .as_basic_value_enum());
         };
         if !value.is_int_value() {
             return Err(CodegenError::with_span(
@@ -1235,28 +1245,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })?;
             let (data_ptr, len_val) = if val.is_struct_value() {
                 let struct_val = val.into_struct_value();
-                let data = self
-                    .extract_field(struct_val, 0, "str_data")?;
-                let len = self
-                    .extract_field(struct_val, 1, "str_len")?;
+                let data = self.extract_field(struct_val, 0, "str_data")?;
+                let len = self.extract_field(struct_val, 1, "str_len")?;
                 (data, len)
             } else if val.is_pointer_value() {
                 let ptr = val.into_pointer_value();
                 let string_struct_ty = self
                     .context
                     .struct_type(&[ptr_ty.into(), i64_ty.into(), i64_ty.into()], false);
-                let data_gep = self
-                    .builder
-                    .build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")?;
-                let data = self
-                    .builder
-                    .build_load(ptr_ty, data_gep, "str_data")?;
-                let len_gep = self
-                    .builder
-                    .build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")?;
-                let len = self
-                    .builder
-                    .build_load(i64_ty, len_gep, "str_len")?;
+                let data_gep =
+                    self.builder
+                        .build_struct_gep(string_struct_ty, ptr, 0, "str_data_gep")?;
+                let data = self.builder.build_load(ptr_ty, data_gep, "str_data")?;
+                let len_gep =
+                    self.builder
+                        .build_struct_gep(string_struct_ty, ptr, 1, "str_len_gep")?;
+                let len = self.builder.build_load(i64_ty, len_gep, "str_len")?;
                 (data, len)
             } else {
                 return Err(CodegenError::with_span(
@@ -1264,13 +1268,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expr.span,
                 ));
             };
-            let call = self
-                .builder
-                .build_call(
-                    hash_fn,
-                    &[data_ptr.into(), len_val.into()],
-                    "hash_string_call",
-                )?;
+            let call = self.builder.build_call(
+                hash_fn,
+                &[data_ptr.into(), len_val.into()],
+                "hash_string_call",
+            )?;
             return call
                 .try_as_basic_value()
                 .basic()
@@ -1306,8 +1308,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .current_fn
             .ok_or_else(|| CodegenError::new("no active function for hash alloca"))?;
         let alloca = self.create_entry_alloca(function, "hash_val", llvm_ty)?;
-        self.builder
-            .build_store(alloca, val)?;
+        self.builder.build_store(alloca, val)?;
         let ptr = self
             .builder
             .build_pointer_cast(alloca, ptr_ty, "hash_ptr")?;
@@ -1341,7 +1342,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         match value {
             BasicValueEnum::PointerValue(pointer) => Ok(pointer),
-            BasicValueEnum::StructValue(_) if is_reference => self.reference_data(value, operand.span),
+            BasicValueEnum::StructValue(_) if is_reference => {
+                self.reference_data(value, operand.span)
+            }
             _ => Err(CodegenError::with_span(
                 crate::diagnostics::messages::memory_intrinsic_pointer_expected(intrinsic),
                 operand.span,
@@ -1405,17 +1408,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.module
                     .add_function("llvm.memcpy.p0.p0.i64", fn_type, None)
             });
-        self.builder
-            .build_call(
-                memcpy_fn,
-                &[
-                    dst_ptr.into(),
-                    src_ptr.into(),
-                    len_i64.into(),
-                    self.context.bool_type().const_int(0, false).into(),
-                ],
-                "memcpy",
-            )?;
+        self.builder.build_call(
+            memcpy_fn,
+            &[
+                dst_ptr.into(),
+                src_ptr.into(),
+                len_i64.into(),
+                self.context.bool_type().const_int(0, false).into(),
+            ],
+            "memcpy",
+        )?;
         Ok(dst_ptr.into())
     }
 
@@ -1464,17 +1466,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.module
                     .add_function("llvm.memset.p0.i64", fn_type, None)
             });
-        self.builder
-            .build_call(
-                memset_fn,
-                &[
-                    dst_ptr.into(),
-                    val_i8.into(),
-                    len_i64.into(),
-                    self.context.bool_type().const_int(0, false).into(),
-                ],
-                "memset",
-            )?;
+        self.builder.build_call(
+            memset_fn,
+            &[
+                dst_ptr.into(),
+                val_i8.into(),
+                len_i64.into(),
+                self.context.bool_type().const_int(0, false).into(),
+            ],
+            "memset",
+        )?;
         Ok(dst_ptr.into())
     }
 
@@ -1522,17 +1523,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.module
                     .add_function("llvm.memmove.p0.p0.i64", fn_type, None)
             });
-        self.builder
-            .build_call(
-                memmove_fn,
-                &[
-                    dst_ptr.into(),
-                    src_ptr.into(),
-                    len_i64.into(),
-                    self.context.bool_type().const_int(0, false).into(),
-                ],
-                "memmove",
-            )?;
+        self.builder.build_call(
+            memmove_fn,
+            &[
+                dst_ptr.into(),
+                src_ptr.into(),
+                len_i64.into(),
+                self.context.bool_type().const_int(0, false).into(),
+            ],
+            "memmove",
+        )?;
         Ok(dst_ptr.into())
     }
 
@@ -1543,15 +1543,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         if let Some(drop_fn_name) = self.get_drop_function_name(ty)? {
             if let Some(func) = self.module.get_function(&drop_fn_name) {
-                self.builder
-                    .build_call(func, &[val_ptr.into()], "")?;
+                self.builder.build_call(func, &[val_ptr.into()], "")?;
             }
             return Ok(());
         }
         if let Some(named) = Self::extract_named_type(ty).cloned() {
-            let base_name = named.path.last().map(|s| &s.name[..]).unwrap_or_default().to_string();
+            let base_name = named
+                .path
+                .last()
+                .map(|s| &s.name[..])
+                .unwrap_or_default()
+                .to_string();
             if let Some(struct_ty) = self.struct_types.get(&base_name).copied() {
-                let fields = self.struct_fields.get(&base_name).cloned().unwrap_or_default();
+                let fields = self
+                    .struct_fields
+                    .get(&base_name)
+                    .cloned()
+                    .unwrap_or_default();
                 for (idx, (_fname, fty)) in fields.iter().enumerate() {
                     if self.param_type_drops_on_exit(fty)? {
                         let field_ptr = self
@@ -1604,9 +1612,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         }
                     }
                 }
-                _ => self
-                    .resolve_argument_type(arg0)
-                    .ok_or_else(|| CodegenError::with_span("cannot resolve type for @drop_in_place".to_string(), expr.span))?,
+                _ => self.resolve_argument_type(arg0).ok_or_else(|| {
+                    CodegenError::with_span(
+                        "cannot resolve type for @drop_in_place".to_string(),
+                        expr.span,
+                    )
+                })?,
             };
             (ty, arg1, arg2)
         } else if args.len() == 2 {
@@ -1622,16 +1633,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     expr.span,
                 ));
             };
-            let ptr_ty = self
-                .resolve_argument_type(ptr_arg)
-                .ok_or_else(|| CodegenError::with_span("cannot resolve pointer type for @drop_in_place".to_string(), expr.span))?;
+            let ptr_ty = self.resolve_argument_type(ptr_arg).ok_or_else(|| {
+                CodegenError::with_span(
+                    "cannot resolve pointer type for @drop_in_place".to_string(),
+                    expr.span,
+                )
+            })?;
             let elem_ty = match ptr_ty.kind.as_ref() {
                 ast::TypeKind::Pointer(pt) => (*pt.inner).clone(),
                 ast::TypeKind::Reference(rt) => (*rt.inner).clone(),
-                _ => return Err(CodegenError::with_span(
-                    format!("@drop_in_place expects a pointer, got {:?}", ptr_ty.kind),
-                    expr.span,
-                )),
+                _ => {
+                    return Err(CodegenError::with_span(
+                        format!("@drop_in_place expects a pointer, got {:?}", ptr_ty.kind),
+                        expr.span,
+                    ));
+                }
             };
             (elem_ty, ptr_arg, count_arg)
         } else {
@@ -1646,14 +1662,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         let pointer_value = self.emit_expression_value(ptr_expr)?;
-        let semantic_reference = self.resolve_argument_type(ptr_expr)
+        let semantic_reference = self
+            .resolve_argument_type(ptr_expr)
             .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Reference(_)));
         let reference_state = if semantic_reference {
             Some(self.reference_state(pointer_value, ptr_expr.span)?)
-        } else { None };
+        } else {
+            None
+        };
         let ptr_val = if semantic_reference {
             self.reference_data(pointer_value, ptr_expr.span)?
-        } else { pointer_value.into_pointer_value() };
+        } else {
+            pointer_value.into_pointer_value()
+        };
         let count_val = self.emit_expression_value(count_expr)?.into_int_value();
         let i64_type = self.context.i64_type();
         let function = self
@@ -1665,17 +1686,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let merge_bb = self.context.append_basic_block(function, "dip.end");
 
         // Guard: ptr != null && count > 0
-        let is_non_null = self
-            .builder
-            .build_is_not_null(ptr_val, "dip.is_non_null")?;
-        let has_elems = self
-            .builder
-            .build_int_compare(
-                inkwell::IntPredicate::SGT,
-                count_val,
-                i64_type.const_zero(),
-                "dip.has_elems",
-            )?;
+        let is_non_null = self.builder.build_is_not_null(ptr_val, "dip.is_non_null")?;
+        let has_elems = self.builder.build_int_compare(
+            inkwell::IntPredicate::SGT,
+            count_val,
+            i64_type.const_zero(),
+            "dip.has_elems",
+        )?;
         let should_enter = self
             .builder
             .build_and(is_non_null, has_elems, "dip.should_enter")?;
@@ -1684,9 +1701,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .build_conditional_branch(should_enter, loop_bb, merge_bb)?;
 
         self.builder.position_at_end(loop_bb);
-        let i_phi = self
-            .builder
-            .build_phi(i64_type, "dip.i")?;
+        let i_phi = self.builder.build_phi(i64_type, "dip.i")?;
         let zero = i64_type.const_zero();
         i_phi.add_incoming(&[(&zero, entry_bb)]);
 
@@ -1704,20 +1719,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.emit_value_drop_at_ptr(&elem_ty, elem_ptr)?;
         }
 
-        let i_next = self
-            .builder
-            .build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")?;
+        let i_next =
+            self.builder
+                .build_int_add(i_val, i64_type.const_int(1, false), "dip.i_next")?;
         let loop_end_bb = self.builder.get_insert_block().unwrap();
         i_phi.add_incoming(&[(&i_next, loop_end_bb)]);
 
-        let has_more = self
-            .builder
-            .build_int_compare(
-                inkwell::IntPredicate::SLT,
-                i_next,
-                count_val,
-                "dip.has_more",
-            )?;
+        let has_more = self.builder.build_int_compare(
+            inkwell::IntPredicate::SLT,
+            i_next,
+            count_val,
+            "dip.has_more",
+        )?;
 
         self.builder
             .build_conditional_branch(has_more, loop_bb, merge_bb)?;
@@ -1766,7 +1779,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             span: *span,
         };
         let writer_arg = if let Some(ty) = self.resolve_receiver_type(writer_expr) {
-            if matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)) {
+            if matches!(
+                ty.kind.as_ref(),
+                ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
+            ) {
                 writer_expr.clone()
             } else {
                 ast::Expression {
@@ -1820,8 +1836,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let name = format!("fmt.tmp.{}", self.temp_counter);
         self.temp_counter += 1;
         let tmp = self.create_entry_alloca(function, &name, value.get_type())?;
-        self.builder
-            .build_store(tmp, value)?;
+        self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
         if let Some(scope) = self.variables.last_mut() {
             scope.insert(
@@ -1837,7 +1852,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
         }
         self.register_owner_state(
-            &ast::Identifier { name: name.clone(), span: *span }, &ast_ty, tmp, true,
+            &ast::Identifier {
+                name: name.clone(),
+                span: *span,
+            },
+            &ast_ty,
+            tmp,
+            true,
         )?;
         Ok(ast::Expression {
             kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
@@ -1870,7 +1891,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let Some(named) = Self::extract_named_type(&ty).cloned() else {
             return Ok(false);
         };
-        let base = named.path.last().map(|s| s.name.clone()).unwrap_or_default();
+        let base = named
+            .path
+            .last()
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
         let monomorph = Self::monomorph_owner_name_from_named(&named);
         // Payload enums manage their variants at runtime; only unit enums
         // (every variant payload-free, no payload layout) dump names.
@@ -1916,9 +1941,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if backing_llvm_ty != int_ty.as_basic_type_enum() {
             return Ok(false);
         }
-        let function = self.current_fn.ok_or_else(|| {
-            CodegenError::with_span("@print requires an active function", *span)
-        })?;
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::with_span("@print requires an active function", *span))?;
         let end_bb = self.context.append_basic_block(function, "fmt.enum.end");
         let default_bb = self
             .context
@@ -1932,32 +1957,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             case_bbs.push(self.context.append_basic_block(function, "fmt.enum.case"));
         }
         let width = int_ty.get_bit_width();
-        let switch_cases: Vec<(inkwell::values::IntValue<'ctx>, inkwell::basic_block::BasicBlock<'ctx>)> =
-            cases
-                .iter()
-                .zip(case_bbs.iter())
-                .map(|((disc_val, _), bb)| {
-                    let const_val = if width > 64 {
-                        let words = [*disc_val as u64, ((*disc_val >> 64) as i64) as u64];
-                        int_ty.const_int_arbitrary_precision(&words)
-                    } else {
-                        int_ty.const_int(*disc_val as u64, false)
-                    };
-                    (const_val, *bb)
-                })
-                .collect();
-        self.builder
-            .build_switch(disc, default_bb, &switch_cases)?;
+        let switch_cases: Vec<(
+            inkwell::values::IntValue<'ctx>,
+            inkwell::basic_block::BasicBlock<'ctx>,
+        )> = cases
+            .iter()
+            .zip(case_bbs.iter())
+            .map(|((disc_val, _), bb)| {
+                let const_val = if width > 64 {
+                    let words = [*disc_val as u64, ((*disc_val >> 64) as i64) as u64];
+                    int_ty.const_int_arbitrary_precision(&words)
+                } else {
+                    int_ty.const_int(*disc_val as u64, false)
+                };
+                (const_val, *bb)
+            })
+            .collect();
+        self.builder.build_switch(disc, default_bb, &switch_cases)?;
         for ((_, name), bb) in cases.iter().zip(case_bbs.iter()) {
             self.builder.position_at_end(*bb);
             self.emit_write_str_lit(writer_expr, name, span)?;
-            self.builder
-                .build_unconditional_branch(end_bb)?;
+            self.builder.build_unconditional_branch(end_bb)?;
         }
         self.builder.position_at_end(default_bb);
         self.emit_write_str_lit(writer_expr, "<unknown>", span)?;
-        self.builder
-            .build_unconditional_branch(end_bb)?;
+        self.builder.build_unconditional_branch(end_bb)?;
         self.builder.position_at_end(end_bb);
         Ok(true)
     }
@@ -2079,8 +2103,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 })?;
                 let writer_tmp =
                     self.create_entry_alloca(fn_ctx, "fprint.writer", writer_val.get_type())?;
-                self.builder
-                    .build_store(writer_tmp, writer_val)?;
+                self.builder.build_store(writer_tmp, writer_val)?;
                 let ast_ty = self.require_expr_type(w)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
@@ -2139,34 +2162,46 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     "sprint.scratch",
                     inkwell::types::BasicTypeEnum::ArrayType(scratch_ty),
                 )?;
-                let scratch_addr = self
-                    .builder
-                    .build_ptr_to_int(scratch_ptr, self.context.i64_type(), "sprint.scratch.addr")?;
+                let scratch_addr = self.builder.build_ptr_to_int(
+                    scratch_ptr,
+                    self.context.i64_type(),
+                    "sprint.scratch.addr",
+                )?;
                 let neg_128_i64 = self.context.i64_type().const_int((-128i64) as u64, true);
 
                 // Initialize BufWriter fields: data=scratch, len=0, cap=-128,
                 // fd=-1. fd=-1 marks this as a string-only writer (no file
                 // descriptor), preventing flush from writing to a real fd.
-                let data_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
-                self.builder
-                    .build_store(data_ptr, scratch_addr)?;
+                let data_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    0,
+                    "sprint.data",
+                )?;
+                self.builder.build_store(data_ptr, scratch_addr)?;
 
-                let len_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "sprint.len")?;
+                let len_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    1,
+                    "sprint.len",
+                )?;
                 self.builder.build_store(len_ptr, zero_i64)?;
 
-                let cap_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "sprint.cap")?;
-                self.builder
-                    .build_store(cap_ptr, neg_128_i64)?;
+                let cap_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    2,
+                    "sprint.cap",
+                )?;
+                self.builder.build_store(cap_ptr, neg_128_i64)?;
 
-                let fd_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 3, "sprint.fd")?;
+                let fd_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    3,
+                    "sprint.fd",
+                )?;
                 self.builder.build_store(fd_ptr, neg_one_i32)?;
 
                 // mode = IOMODE_MEMORY (3) — marks this writer as an
@@ -2175,9 +2210,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 // off fd, whose i32 slot reads as i64 with garbage upper
                 // bits. An uninitialized mode would read as IOMODE_UNBUFFERED
                 // (0) and silently drop all output since fd is -1.
-                let mode_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 6, "sprint.mode")?;
+                let mode_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    6,
+                    "sprint.mode",
+                )?;
                 self.builder
                     .build_store(mode_ptr, self.context.i8_type().const_int(3, false))?;
 
@@ -2195,8 +2233,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     );
                 }
                 self.register_owner_state(
-                    &ast::Identifier { name: "__sprint_writer".to_string(), span: expr.span },
-                    &buf_writer_type, writer_tmp, true,
+                    &ast::Identifier {
+                        name: "__sprint_writer".to_string(),
+                        span: expr.span,
+                    },
+                    &buf_writer_type,
+                    writer_tmp,
+                    true,
                 )?;
                 let w_ident = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
@@ -2355,12 +2398,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .ok_or_else(|| {
                     CodegenError::with_span("sprint writer variable missing".to_string(), expr.span)
                 })?;
-            let data_ptr = self
-                .builder
-                .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
-            let data_val = self
-                .builder
-                .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
+            let data_ptr =
+                self.builder
+                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 0, "sprint.data")?;
+            let data_val =
+                self.builder
+                    .build_load(self.context.i64_type(), data_ptr, "sprint.data.val")?;
 
             if name == "format" {
                 let string_type = ast::Type {
@@ -2380,66 +2423,67 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let string_tmp =
                     self.create_entry_alloca(fn_ctx, "format.string", string_llvm_ty)?;
 
-                let data_as_ptr = self
-                    .builder
-                    .build_int_to_ptr(
-                        data_val.into_int_value(),
-                        self.context.ptr_type(inkwell::AddressSpace::default()),
-                        "format.data.ptr",
-                    )?;
+                let data_as_ptr = self.builder.build_int_to_ptr(
+                    data_val.into_int_value(),
+                    self.context.ptr_type(inkwell::AddressSpace::default()),
+                    "format.data.ptr",
+                )?;
 
                 // len in BufWriter includes the NUL byte we just wrote; String len is len - 1
-                let len_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 1, "format.len")?;
-                let len_val = self
-                    .builder
-                    .build_load(self.context.i64_type(), len_ptr, "format.len.val")?;
+                let len_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    1,
+                    "format.len",
+                )?;
+                let len_val =
+                    self.builder
+                        .build_load(self.context.i64_type(), len_ptr, "format.len.val")?;
                 let one_i64 = self.context.i64_type().const_int(1, false);
-                let str_len_val = self
-                    .builder
-                    .build_int_sub(len_val.into_int_value(), one_i64, "format.str.len")?;
+                let str_len_val = self.builder.build_int_sub(
+                    len_val.into_int_value(),
+                    one_i64,
+                    "format.str.len",
+                )?;
 
-                let cap_ptr = self
-                    .builder
-                    .build_struct_gep(buf_writer_llvm_ty, writer_tmp, 2, "format.cap")?;
-                let cap_val = self
-                    .builder
-                    .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
+                let cap_ptr = self.builder.build_struct_gep(
+                    buf_writer_llvm_ty,
+                    writer_tmp,
+                    2,
+                    "format.cap",
+                )?;
+                let cap_val =
+                    self.builder
+                        .build_load(self.context.i64_type(), cap_ptr, "format.cap.val")?;
 
                 // Store into String fields: 0=data, 1=len, 2=capacity
-                let str_data_slot = self
-                    .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 0, "str.data")?;
-                self.builder
-                    .build_store(str_data_slot, data_as_ptr)?;
+                let str_data_slot =
+                    self.builder
+                        .build_struct_gep(string_llvm_ty, string_tmp, 0, "str.data")?;
+                self.builder.build_store(str_data_slot, data_as_ptr)?;
 
-                let str_len_slot = self
-                    .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 1, "str.len")?;
-                self.builder
-                    .build_store(str_len_slot, str_len_val)?;
+                let str_len_slot =
+                    self.builder
+                        .build_struct_gep(string_llvm_ty, string_tmp, 1, "str.len")?;
+                self.builder.build_store(str_len_slot, str_len_val)?;
 
-                let str_cap_slot = self
-                    .builder
-                    .build_struct_gep(string_llvm_ty, string_tmp, 2, "str.cap")?;
-                self.builder
-                    .build_store(str_cap_slot, cap_val)?;
+                let str_cap_slot =
+                    self.builder
+                        .build_struct_gep(string_llvm_ty, string_tmp, 2, "str.cap")?;
+                self.builder.build_store(str_cap_slot, cap_val)?;
 
-                let loaded_str = self
-                    .builder
-                    .build_load(string_llvm_ty, string_tmp, "format.result")?;
+                let loaded_str =
+                    self.builder
+                        .build_load(string_llvm_ty, string_tmp, "format.result")?;
 
                 return Ok(loaded_str);
             }
 
-            let str_val = self
-                .builder
-                .build_int_to_ptr(
-                    data_val.into_int_value(),
-                    self.context.ptr_type(inkwell::AddressSpace::default()),
-                    "sprint.str",
-                )?;
+            let str_val = self.builder.build_int_to_ptr(
+                data_val.into_int_value(),
+                self.context.ptr_type(inkwell::AddressSpace::default()),
+                "sprint.str",
+            )?;
 
             Ok(str_val.as_basic_value_enum())
         } else {

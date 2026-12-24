@@ -9,8 +9,8 @@ use inkwell::types::{AnyType, BasicType, BasicTypeEnum};
 use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
 
 use crate::codegen::llvm_ir::LlvmIrGenerator;
-use crate::codegen::llvm_ir::{FnSourceInfo, VarInfo};
 use crate::codegen::llvm_ir::function_abi::PassMode;
+use crate::codegen::llvm_ir::{FnSourceInfo, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -70,7 +70,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if function.count_basic_blocks() > 0 {
             return Ok(());
         }
-        self.ownership.ensure_function(parameters, return_type, body).map_err(CodegenError::new)?;
+        self.ownership
+            .ensure_function(parameters, return_type, body)
+            .map_err(CodegenError::new)?;
 
         // Keep a frame pointer in every function so the runtime backtrace
         // walker can follow the rbp chain at any opt level.
@@ -133,7 +135,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.set_debug_location(fn_span);
 
         let saved_return_type = self.current_return_type.clone();
-        let saved_owner_function = self.owner_function.replace(crate::semantic::init_plan::FunctionId::for_body(parameters, return_type, body));
+        let saved_owner_function =
+            self.owner_function
+                .replace(crate::semantic::init_plan::FunctionId::for_body(
+                    parameters,
+                    return_type,
+                    body,
+                ));
         self.current_fn = Some(function);
         self.current_return_type = return_type.cloned();
         self.push_scope();
@@ -158,7 +166,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map(|ty| self.lower_basic_type(ty))
             .collect::<CodegenResult<Vec<_>>>()?;
         let target_data = self.target_data();
-        let param_sizes = param_types.iter().map(|ty| target_data.get_abi_size(ty)).collect();
+        let param_sizes = param_types
+            .iter()
+            .map(|ty| target_data.get_abi_size(ty))
+            .collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
             FnSourceInfo {
@@ -274,8 +285,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     *fn_span,
                 ));
             }
-            self.builder
-                .build_return(None)?;
+            self.builder.build_return(None)?;
         }
 
         self.pop_scope();
@@ -317,8 +327,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !then_terminated {
-            self.builder
-                .build_unconditional_branch(cont_bb)?;
+            self.builder.build_unconditional_branch(cont_bb)?;
         }
 
         self.builder.position_at_end(else_bb);
@@ -331,16 +340,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !else_terminated {
-            self.builder
-                .build_unconditional_branch(cont_bb)?;
+            self.builder.build_unconditional_branch(cont_bb)?;
         }
         // When both branches are terminated (e.g., both contain `return`),
         // `cont_bb` is unreachable.  Insert an `unreachable` terminator so
         // the parent's terminator check sees a terminated block.
         self.builder.position_at_end(cont_bb);
         if then_terminated && else_terminated {
-            self.builder
-                .build_unreachable()?;
+            self.builder.build_unreachable()?;
         }
         Ok(())
     }
@@ -369,7 +376,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_terminator())
             .is_some();
-        if terminated { Ok(()) } else { self.emit_defers(1) }
+        if terminated {
+            Ok(())
+        } else {
+            self.emit_defers(1)
+        }
     }
 
     pub(crate) fn emit_while_statement(
@@ -385,8 +396,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let body_bb = self.context.append_basic_block(function, "while.body");
         let end_bb = self.context.append_basic_block(function, "while.end");
 
-        self.builder
-            .build_unconditional_branch(cond_bb)?;
+        self.builder.build_unconditional_branch(cond_bb)?;
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
@@ -404,8 +414,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !body_terminated {
-            self.builder
-                .build_unconditional_branch(cond_bb)?;
+            self.builder.build_unconditional_branch(cond_bb)?;
         }
         self.loop_stack.pop();
 
@@ -434,8 +443,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let incr_bb = self.context.append_basic_block(function, "for.incr");
         let end_bb = self.context.append_basic_block(function, "for.end");
 
-        self.builder
-            .build_unconditional_branch(cond_bb)?;
+        self.builder.build_unconditional_branch(cond_bb)?;
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
@@ -453,8 +461,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !body_terminated {
-            self.builder
-                .build_unconditional_branch(incr_bb)?;
+            self.builder.build_unconditional_branch(incr_bb)?;
         }
 
         self.builder.position_at_end(incr_bb);
@@ -471,8 +478,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !incr_terminated {
-            self.builder
-                .build_unconditional_branch(cond_bb)?;
+            self.builder.build_unconditional_branch(cond_bb)?;
         }
         self.loop_stack.pop();
 
@@ -531,8 +537,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let llvm_ty = start_val.get_type();
                 let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
-                self.builder
-                    .build_store(i_ptr, start_val)?;
+                self.builder.build_store(i_ptr, start_val)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),
@@ -553,13 +558,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let incr_bb = self.context.append_basic_block(function, "forin.incr");
                 let end_bb = self.context.append_basic_block(function, "forin.end");
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)?;
+                self.builder.build_unconditional_branch(cond_bb)?;
 
                 self.builder.position_at_end(cond_bb);
-                let i_val_raw = self
-                    .builder
-                    .build_load(llvm_ty, i_ptr, &binding.name)?;
+                let i_val_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
                 let unsigned_range = range_is_unsigned(&ast_ty);
                 let (i_val, end_val) = match (i_val_raw, end_val) {
                     (BasicValueEnum::IntValue(iv), BasicValueEnum::IntValue(ev)) => {
@@ -592,9 +594,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     inkwell::IntPredicate::SLT
                 };
-                let is_slt = self
-                    .builder
-                    .build_int_compare(predicate, i_val, end_val, "forin.cmp")?;
+                let is_slt =
+                    self.builder
+                        .build_int_compare(predicate, i_val, end_val, "forin.cmp")?;
                 self.builder
                     .build_conditional_branch(is_slt, body_bb, end_bb)?;
 
@@ -610,27 +612,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .and_then(|bb| bb.get_terminator())
                     .is_some();
                 if !body_terminated {
-                    self.builder
-                        .build_unconditional_branch(incr_bb)?;
+                    self.builder.build_unconditional_branch(incr_bb)?;
                 }
                 self.builder.position_at_end(incr_bb);
 
-                let i_val2_raw = self
-                    .builder
-                    .build_load(llvm_ty, i_ptr, &binding.name)?;
+                let i_val2_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
                 let i_val2 = match i_val2_raw {
                     BasicValueEnum::IntValue(iv) => iv,
                     _ => return Err(CodegenError::new("for-in range loop requires integer type")),
                 };
                 let one = i_val2.get_type().const_int(1, false);
-                let next = self
-                    .builder
-                    .build_int_add(i_val2, one, "forin.incr")?;
-                self.builder
-                    .build_store(i_ptr, next)?;
+                let next = self.builder.build_int_add(i_val2, one, "forin.incr")?;
+                self.builder.build_store(i_ptr, next)?;
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)?;
+                self.builder.build_unconditional_branch(cond_bb)?;
                 self.loop_stack.pop();
 
                 self.builder.position_at_end(end_bb);
@@ -655,7 +650,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     span: dummy_span,
                 };
                 let iterable_ast_ty = self.require_expr_type(iterable)?;
-                let lends_view = Type::from_ast(&iterable_ast_ty).sequence_element().is_some();
+                let lends_view = Type::from_ast(&iterable_ast_ty)
+                    .sequence_element()
+                    .is_some();
                 let iterator_val = if lends_view {
                     // An array or tuple lends a `Slice` view of itself to
                     // `into_iter`: it is neither copied nor consumed.
@@ -732,8 +729,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let advance_bb = self.context.append_basic_block(function, "forin.next");
                 let end_bb = self.context.append_basic_block(function, "forin.end");
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)?;
+                self.builder.build_unconditional_branch(cond_bb)?;
 
                 self.builder.position_at_end(cond_bb);
 
@@ -744,8 +740,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     BasicValueEnum::StructValue(sv) => sv,
                     _ => return Err(CodegenError::new("next() must return a struct Optional<T>")),
                 };
-                let is_present = self
-                    .extract_field(opt_sv, 0, "forin.present")?;
+                let is_present = self.extract_field(opt_sv, 0, "forin.present")?;
                 let is_present = self.emit_as_bool(&is_present, span)?;
 
                 self.builder
@@ -756,8 +751,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.builder.position_at_end(body_bb);
 
                 self.push_scope();
-                let thing_loaded = self
-                    .extract_field(opt_sv, 1, &binding.name)?;
+                let thing_loaded = self.extract_field(opt_sv, 1, &binding.name)?;
 
                 let Some(ast_ty) = item_type.cloned() else {
                     return Err(CodegenError::with_span(
@@ -800,8 +794,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .is_some();
                 if !body_terminated {
                     self.emit_defers(1)?;
-                    self.builder
-                        .build_unconditional_branch(advance_bb)?;
+                    self.builder.build_unconditional_branch(advance_bb)?;
                 }
                 self.pop_scope();
 
@@ -810,8 +803,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?
                     .ok_or_else(|| CodegenError::new("next() must return Optional<T>"))?;
                 self.store_value(next_ptr, next_val2)?;
-                self.builder
-                    .build_unconditional_branch(cond_bb)?;
+                self.builder.build_unconditional_branch(cond_bb)?;
                 self.loop_defers_base.pop();
                 self.loop_stack.pop();
 
@@ -841,8 +833,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let iterable_val = self.emit_expression_value(iterable)?;
         if by_value {
             if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                if let Some(flag_ptr) =
-                    self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
+                if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
                 {
                     self.builder
                         .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
@@ -996,7 +987,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return Ok(());
                 }
 
-                if let Some(initializer) = &let_stmt.initializer { self.transfer_owner_value(initializer)?; }
+                if let Some(initializer) = &let_stmt.initializer {
+                    self.transfer_owner_value(initializer)?;
+                }
                 self.bind_local_variable(
                     function,
                     identifier,
@@ -1027,7 +1020,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     function,
                     sub_patterns,
                     tuple_val,
-                    let_stmt.type_annotation.as_ref().or(recorded_tuple.as_ref()),
+                    let_stmt
+                        .type_annotation
+                        .as_ref()
+                        .or(recorded_tuple.as_ref()),
                     let_stmt.is_mutable,
                     let_stmt.is_volatile,
                     span,
@@ -1141,18 +1137,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (i, sub_pat) in sub_patterns.iter().enumerate() {
             let elem_val = if tuple_val.is_struct_value() {
                 self.extract_field(
-                        tuple_val.into_struct_value(),
-                        i as u32,
-                        &format!("tuple.ext.{i}"),
-                    )?
+                    tuple_val.into_struct_value(),
+                    i as u32,
+                    &format!("tuple.ext.{i}"),
+                )?
             } else if tuple_val.is_pointer_value() {
                 let ptr = tuple_val.into_pointer_value();
                 let struct_ty = self
                     .lower_basic_type(annotation.unwrap())?
                     .into_struct_type();
-                let elem_ptr = self
-                    .builder
-                    .build_struct_gep(struct_ty, ptr, i as u32, &format!("tuple.gep.{i}"))?;
+                let elem_ptr = self.builder.build_struct_gep(
+                    struct_ty,
+                    ptr,
+                    i as u32,
+                    &format!("tuple.gep.{i}"),
+                )?;
                 let elem_ty = struct_ty.get_field_type_at_index(i as u32).unwrap();
                 self.load_value(elem_ty, elem_ptr, &format!("tuple.load.{i}"))?
             } else {
@@ -1249,7 +1248,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // Enum arms read the scrutinee from one scratch copy, spilled in the
         // first enum arm's test block, which dominates every later test.
-        let mut scrutinee_place: Option<(inkwell::types::StructType<'ctx>, PointerValue<'ctx>)> = None;
+        let mut scrutinee_place: Option<(inkwell::types::StructType<'ctx>, PointerValue<'ctx>)> =
+            None;
         // A guard that runs may write the scrutinee's storage, so a later
         // arm re-reads the copy from that storage instead of binding stale
         // payloads the write already replaced.
@@ -1269,30 +1269,45 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ast::PatternKind::Wildcard
                 | ast::PatternKind::Identifier(_)
                 | ast::PatternKind::Move(_) => {
-                    self.builder
-                        .build_unconditional_branch(arm_bb)?;
+                    self.builder.build_unconditional_branch(arm_bb)?;
                 }
                 ast::PatternKind::Literal(literal) => {
                     let cond = match (&scrutinee, literal) {
                         (BasicValueEnum::IntValue(lhs), ast::Literal::Integer(value)) => {
                             let rhs = lhs.get_type().const_int(*value as u64, true);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.int")?
+                            self.builder.build_int_compare(
+                                IntPredicate::EQ,
+                                *lhs,
+                                rhs,
+                                "match.int",
+                            )?
                         }
                         (BasicValueEnum::IntValue(lhs), ast::Literal::Bool(value)) => {
                             let rhs = lhs.get_type().const_int(u64::from(*value), false);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.bool")?
+                            self.builder.build_int_compare(
+                                IntPredicate::EQ,
+                                *lhs,
+                                rhs,
+                                "match.bool",
+                            )?
                         }
                         (BasicValueEnum::IntValue(lhs), ast::Literal::Char(value)) => {
                             let rhs = lhs.get_type().const_int(*value as u64, false);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.char")?
+                            self.builder.build_int_compare(
+                                IntPredicate::EQ,
+                                *lhs,
+                                rhs,
+                                "match.char",
+                            )?
                         }
                         (BasicValueEnum::FloatValue(lhs), ast::Literal::Float(value)) => {
                             let rhs = lhs.get_type().const_float(*value);
-                            self.builder
-                                .build_float_compare(FloatPredicate::OEQ, *lhs, rhs, "match.f")?
+                            self.builder.build_float_compare(
+                                FloatPredicate::OEQ,
+                                *lhs,
+                                rhs,
+                                "match.f",
+                            )?
                         }
                         (BasicValueEnum::PointerValue(_), ast::Literal::String(s)) => {
                             // String patterns compare via strcmp == 0.
@@ -1351,8 +1366,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         let scrut_ptr = match scrutinee_place {
                             Some((ty, ptr)) if ty == struct_ty => {
                                 if guard_ran && let Some((live, _, _)) = &scrutinee_addr {
-                                    let current = self
-                                        .load_value(scrutinee.get_type(), *live, "match.scrut.reload")?;
+                                    let current = self.load_value(
+                                        scrutinee.get_type(),
+                                        *live,
+                                        "match.scrut.reload",
+                                    )?;
                                     self.store_value(ptr, current)?;
                                 }
                                 ptr
@@ -1374,12 +1392,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 ptr
                             }
                         };
-                        let tag_ptr = self
-                            .builder
-                            .build_struct_gep(struct_ty, scrut_ptr, 0, "match.tag.ptr")?;
-                        let tag_load = self
-                            .builder
-                            .build_load(self.context.i16_type(), tag_ptr, "match.tag")?;
+                        let tag_ptr = self.builder.build_struct_gep(
+                            struct_ty,
+                            scrut_ptr,
+                            0,
+                            "match.tag.ptr",
+                        )?;
+                        let tag_load = self.builder.build_load(
+                            self.context.i16_type(),
+                            tag_ptr,
+                            "match.tag",
+                        )?;
                         let tag_val = match tag_load {
                             BasicValueEnum::IntValue(v) => v,
                             _ => {
@@ -1407,14 +1430,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     arm.pattern.span,
                                 ));
                             };
-                        let cond = self
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::EQ,
-                                tag_val,
-                                expected_tag,
-                                "match.enum.tag",
-                            )?;
+                        let cond = self.builder.build_int_compare(
+                            IntPredicate::EQ,
+                            tag_val,
+                            expected_tag,
+                            "match.enum.tag",
+                        )?;
                         self.builder
                             .build_conditional_branch(cond, arm_bb, next_bb)?;
                         self.builder.position_at_end(arm_bb);
@@ -1440,9 +1461,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             let (bindings, any_move) =
                                 Self::match_payload_bindings(data_pattern, payload_types.len());
                             if !bindings.is_empty() {
-                                let data_ptr = self
-                                    .builder
-                                    .build_struct_gep(struct_ty, scrut_ptr, 1, "match.data.ptr")?;
+                                let data_ptr = self.builder.build_struct_gep(
+                                    struct_ty,
+                                    scrut_ptr,
+                                    1,
+                                    "match.data.ptr",
+                                )?;
                                 let concrete_payload: Vec<ast::Type> = payload_types
                                     .iter()
                                     .map(|pt| Self::substitute_generic_type(pt, &substitutions))
@@ -1467,31 +1491,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     let binding = bindings.get(i).cloned().flatten();
                                     if let Some((binding, is_move)) = binding {
                                         let binding = &binding;
-                                        let field_ptr =
-                                            if byte_offset == 0 {
-                                                data_ptr
-                                            } else {
-                                                unsafe {
-                                                    self.builder.build_gep(
-                                                        self.context.i8_type(),
-                                                        data_ptr,
-                                                        &[self
-                                                            .context
-                                                            .i32_type()
-                                                            .const_int(byte_offset, false)],
-                                                        "match.field.gep",
-                                                    )
-                                                }?
-                                            };
-                                        let cast_ptr = self
-                                            .builder
-                                            .build_pointer_cast(
-                                                field_ptr,
-                                                self.context.ptr_type(AddressSpace::default()),
-                                                "data.cast",
-                                            )?;
-                                        let loaded = self
-                                            .load_value(llvm_ty, cast_ptr, &binding.name)?;
+                                        let field_ptr = if byte_offset == 0 {
+                                            data_ptr
+                                        } else {
+                                            unsafe {
+                                                self.builder.build_gep(
+                                                    self.context.i8_type(),
+                                                    data_ptr,
+                                                    &[self
+                                                        .context
+                                                        .i32_type()
+                                                        .const_int(byte_offset, false)],
+                                                    "match.field.gep",
+                                                )
+                                            }?
+                                        };
+                                        let cast_ptr = self.builder.build_pointer_cast(
+                                            field_ptr,
+                                            self.context.ptr_type(AddressSpace::default()),
+                                            "data.cast",
+                                        )?;
+                                        let loaded =
+                                            self.load_value(llvm_ty, cast_ptr, &binding.name)?;
                                         let alloca = self.create_entry_alloca(
                                             function,
                                             &binding.name,
@@ -1520,26 +1541,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                             );
                                         }
                                         if is_move || any_move {
-                                            if !self.register_owner_state(binding, concrete_pt, alloca, true)? {
-                                                self.register_drop_flag(&binding.name, concrete_pt, alloca)?;
+                                            if !self.register_owner_state(
+                                                binding,
+                                                concrete_pt,
+                                                alloca,
+                                                true,
+                                            )? {
+                                                self.register_drop_flag(
+                                                    &binding.name,
+                                                    concrete_pt,
+                                                    alloca,
+                                                )?;
                                             }
                                         } else {
-                                            self.borrowed_binding_states.insert(
-                                                alloca, self.initialized_reference_state(),
-                                            );
+                                            self.borrowed_binding_states
+                                                .insert(alloca, self.initialized_reference_state());
                                         }
                                         // When any payload moves, the arm owns
                                         // every payload, so each one leaves the
                                         // original storage, not just the moved one.
                                         if let Some(orig_ptr) = orig_ptr {
-                                            let orig_data = self
-                                                .builder
-                                                .build_struct_gep(
-                                                    struct_ty,
-                                                    orig_ptr,
-                                                    1,
-                                                    "match.orig.data",
-                                                )?;
+                                            let orig_data = self.builder.build_struct_gep(
+                                                struct_ty,
+                                                orig_ptr,
+                                                1,
+                                                "match.orig.data",
+                                            )?;
                                             let slot_ptr = if byte_offset == 0 {
                                                 orig_data
                                             } else {
@@ -1564,35 +1591,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     } else {
                         // Unit enum — compare integer discriminant
                         if let BasicValueEnum::IntValue(scrutinee_int) = scrutinee {
-                            let expected =
-                                if self.enum_variants.contains_key(&enum_name) {
-                                    if let Some(value) =
-                                        self.enum_member_constant(&enum_name, &variant.name)
-                                    {
-                                        value.into_int_value()
-                                    } else {
-                                        return Err(CodegenError::with_span(
-                                            format!(
-                                                "unknown variant '{}' in enum '{}'",
-                                                variant.name, enum_name
-                                            ),
-                                            variant.span,
-                                        ));
-                                    }
+                            let expected = if self.enum_variants.contains_key(&enum_name) {
+                                if let Some(value) =
+                                    self.enum_member_constant(&enum_name, &variant.name)
+                                {
+                                    value.into_int_value()
                                 } else {
                                     return Err(CodegenError::with_span(
-                                        format!("unknown enum '{}' in match", enum_name),
-                                        arm.pattern.span,
+                                        format!(
+                                            "unknown variant '{}' in enum '{}'",
+                                            variant.name, enum_name
+                                        ),
+                                        variant.span,
                                     ));
-                                };
-                            let cond = self
-                                .builder
-                                .build_int_compare(
-                                    IntPredicate::EQ,
-                                    scrutinee_int,
-                                    expected,
-                                    "match.enum.disc",
-                                )?;
+                                }
+                            } else {
+                                return Err(CodegenError::with_span(
+                                    format!("unknown enum '{}' in match", enum_name),
+                                    arm.pattern.span,
+                                ));
+                            };
+                            let cond = self.builder.build_int_compare(
+                                IntPredicate::EQ,
+                                scrutinee_int,
+                                expected,
+                                "match.enum.disc",
+                            )?;
                             self.builder
                                 .build_conditional_branch(cond, arm_bb, next_bb)?;
                             self.builder.position_at_end(arm_bb);
@@ -1622,9 +1646,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let function = self.current_fn.ok_or_else(|| {
                     CodegenError::new("no active function for match identifier binding")
                 })?;
-                let bound_value = if guard_ran
-                    && let Some((live, _, _)) = &scrutinee_addr
-                {
+                let bound_value = if guard_ran && let Some((live, _, _)) = &scrutinee_addr {
                     self.load_value(scrutinee.get_type(), *live, "match.ident.reload")?
                 } else {
                     scrutinee
@@ -1683,8 +1705,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 all_arms_terminated = false;
                 // The arm scope holds its `move` bindings; release them here.
                 self.emit_defers(1)?;
-                self.builder
-                    .build_unconditional_branch(end_bb)?;
+                self.builder.build_unconditional_branch(end_bb)?;
             }
             self.pop_scope();
 
@@ -1711,18 +1732,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .is_some();
         if !cond_terminated {
             if all_arms_terminated {
-                self.builder
-                    .build_unreachable()?;
+                self.builder.build_unreachable()?;
             } else {
-                self.builder
-                    .build_unconditional_branch(end_bb)?;
+                self.builder.build_unconditional_branch(end_bb)?;
             }
         }
 
         self.builder.position_at_end(end_bb);
         if all_arms_terminated {
-            self.builder
-                .build_unreachable()?;
+            self.builder.build_unreachable()?;
         }
         Ok(())
     }

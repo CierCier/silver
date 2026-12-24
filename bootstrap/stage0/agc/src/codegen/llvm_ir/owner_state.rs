@@ -600,7 +600,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             "indexed.owner.state",
             self.context.ptr_type(AddressSpace::default()).into(),
         )?;
-        self.builder.build_store(slot, state).map_err(builder_error)?;
+        self.builder
+            .build_store(slot, state)
+            .map_err(builder_error)?;
         self.indexed_owner_states
             .insert((expression.span.into(), function), (slot, place.ty));
         Ok(Some(value))
@@ -624,7 +626,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
         let state = self
             .builder
-            .build_load(self.context.ptr_type(AddressSpace::default()), slot, "indexed.owner.state")
+            .build_load(
+                self.context.ptr_type(AddressSpace::default()),
+                slot,
+                "indexed.owner.state",
+            )
             .map_err(builder_error)?
             .into_pointer_value();
         self.move_borrowed_place(slot, &ty, state, expression.span)?;
