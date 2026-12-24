@@ -3,7 +3,9 @@
 //! `T`, typed from `Dispose`'s signature; a method no bound provides is an
 //! error that names the bounds, never a guess from the call site.
 
-use super::{MethodCallStyle, TypeChecker, TypeError, record_contextual_literal_types};
+use super::{
+    ImplicitMethodReq, MethodCallStyle, TypeChecker, TypeError, record_contextual_literal_types,
+};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -468,15 +470,24 @@ impl TypeChecker {
             return None;
         }
         let index_ty = self.check_expr_with_literal_naturals(index);
-        Some(self.resolve_bound_method(
+        let element = self.resolve_bound_method(
             object_ty,
             &param,
             &method,
             std::slice::from_ref(index),
-            &[index_ty],
+            std::slice::from_ref(&index_ty),
             MethodCallStyle::Instance,
             span,
-        ))
+        );
+        // Each instantiation needs the concrete `__index_get` generated.
+        self.current_implicit_method_reqs.push(ImplicitMethodReq {
+            receiver: object_ty.clone(),
+            name: method.name,
+            args: vec![index_ty],
+            style: MethodCallStyle::Instance,
+            origin_span: span,
+        });
+        Some(element)
     }
 
     /// Types a method call on a bounded type parameter from the one bound

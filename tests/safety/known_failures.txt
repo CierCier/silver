@@ -6,7 +6,6 @@
 # Valid programs that crash when run.
 
 # Valid programs the compiler rejects.
-bound_index_generic_method
 iterate_packed_pointer_ok
 sanitize_static_findings
 
