@@ -10,7 +10,7 @@ use crate::module_loader::{
     ModuleLoader, ResolvedSourceImportKind, import_path_to_string, validate_import_conflicts,
 };
 use crate::parser::ast;
-use crate::parser::visit::{Visit, walk_expression, walk_statement, walk_type};
+use crate::parser::visit::{Visit, walk_expression, walk_statement};
 
 /// Cache keyed by file path: (mtime_nanos, fully-parsed program).
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
@@ -720,17 +720,18 @@ fn uses_type_or_constructor(items: &[ast::Item], names: &[&str]) -> bool {
             _ => false,
         },
         names,
+        true,
     );
     for item in items {
         match &item.kind {
-            ast::ItemKind::Struct(s) => s.fields.iter().for_each(|field| scan.ty(&field.field_type)),
-            ast::ItemKind::GlobalVariable(global) => scan.ty(&global.var_type),
-            ast::ItemKind::Impl(implementation) => scan.ty(&implementation.self_type),
+            ast::ItemKind::Struct(s) => s.fields.iter().for_each(|field| scan.type_name(&field.field_type)),
+            ast::ItemKind::GlobalVariable(global) => scan.type_name(&global.var_type),
+            ast::ItemKind::Impl(implementation) => scan.type_name(&implementation.self_type),
             _ => {}
         }
         for (parameters, return_type, body) in functions(item) {
-            parameters.iter().for_each(|p| scan.ty(&p.param_type));
-            return_type.into_iter().for_each(|ty| scan.ty(ty));
+            parameters.iter().for_each(|p| scan.type_name(&p.param_type));
+            return_type.into_iter().for_each(|ty| scan.type_name(ty));
             scan.block(body);
         }
         if let ast::ItemKind::Macro(definition) = &item.kind {
@@ -754,17 +755,34 @@ fn functions(item: &ast::Item) -> impl Iterator<Item = (&[ast::Parameter], Optio
 }
 
 /// A search for an expression or type that pulls in a std module. It looks at
-/// the positions listed here only: not casts' targets, `for` initializers and
-/// increments, match guards, `asm` or enum variant payloads.
+/// the positions listed here only: not types inside expressions, `for`
+/// initializers and increments, match guards, `asm` or enum variant payloads.
 struct Scan<'n> {
     names: &'n [&'n str],
+    /// Whether a type annotation counts, not only what `hit` accepts.
+    types: bool,
     hit: fn(&[&str], &ast::ExpressionKind) -> bool,
     found: bool,
 }
 
 impl<'n> Scan<'n> {
-    fn new(hit: fn(&[&str], &ast::ExpressionKind) -> bool, names: &'n [&'n str]) -> Self {
-        Self { names, hit, found: false }
+    fn new(hit: fn(&[&str], &ast::ExpressionKind) -> bool, names: &'n [&'n str], types: bool) -> Self {
+        Self { names, types, hit, found: false }
+    }
+
+    fn type_name(&mut self, ty: &ast::Type) {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => {
+                self.found |= named.path.iter().any(|id| self.names.contains(&id.name.as_str()));
+                named.generics.iter().flatten().for_each(|ty| self.type_name(ty));
+            }
+            ast::TypeKind::Reference(reference) => self.type_name(&reference.inner),
+            ast::TypeKind::Pointer(pointer) => self.type_name(&pointer.inner),
+            ast::TypeKind::Slice(slice) => self.type_name(&slice.element_type),
+            ast::TypeKind::Array(array) => self.type_name(&array.element_type),
+            ast::TypeKind::Optional(inner) => self.type_name(inner),
+            _ => {}
+        }
     }
 }
 
@@ -774,6 +792,11 @@ impl<'a> Visit<'a> for Scan<'_> {
             && !matches!(inner.kind, ast::StatementKind::Expression(_) | ast::StatementKind::Block(_))
         {
             return;
+        }
+        if let ast::StatementKind::Let(binding) = &statement.kind
+            && self.types
+        {
+            binding.type_annotation.iter().for_each(|ty| self.type_name(ty));
         }
         walk_statement(self, statement);
     }
@@ -806,15 +829,7 @@ impl<'a> Visit<'a> for Scan<'_> {
         }
     }
 
-    fn ty(&mut self, ty: &'a ast::Type) {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) if named.path.iter().any(|id| self.names.contains(&id.name.as_str())) => {
-                self.found = true;
-            }
-            ast::TypeKind::Generic(_) | ast::TypeKind::Function(_) | ast::TypeKind::Tuple(_) => {}
-            _ => walk_type(self, ty),
-        }
-    }
+    fn ty(&mut self, _: &'a ast::Type) {}
 }
 
 fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
@@ -831,6 +846,7 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
             matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
         },
         macro_names,
+        false,
     );
     for item in items {
         for (_, _, body) in functions(item) {
@@ -841,4 +857,32 @@ fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
         }
     }
     scan.found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn items(source: &str) -> Vec<ast::Item> {
+        crate::parser::parse_source(source, 1).expect("probe should parse").items
+    }
+
+    #[test]
+    fn a_type_named_like_a_builtin_macro_is_not_a_use_of_it() {
+        let local = items("struct vec { i64 n; }\ni64 f(vec v) { vec w = v; return @size(vec) + w.n; }");
+        assert!(!uses_macro(&local, &["vec"]));
+        assert!(uses_macro(&items("void f() { let v = @vec(1); }"), &["vec"]));
+    }
+
+    #[test]
+    fn a_type_annotation_uses_its_type() {
+        for source in [
+            "void f() { Vec<Optional<i64>>* v; }",
+            "struct S { &Optional<i64> field; }",
+            "void f() { let v = None; }",
+        ] {
+            assert!(uses_type_or_constructor(&items(source), &["Optional", "None"]), "{source}");
+        }
+        assert!(!uses_type_or_constructor(&items("void f() { i64 n = 1; }"), &["Optional", "None"]));
+    }
 }
