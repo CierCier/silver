@@ -794,13 +794,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         )
     }
 
-    fn function_item_signature(func: &ast::FunctionItem) -> FunctionSig {
-        let params = func.parameters.iter().map(passed_type).collect();
+    /// The signature a declaration with these parameters is called through.
+    pub(super) fn declared_signature(
+        parameters: &[ast::Parameter],
+        return_type: Option<&ast::Type>,
+        is_variadic: bool,
+    ) -> FunctionSig {
         FunctionSig {
-            params,
-            return_type: func.return_type.clone(),
-            is_variadic: func.is_variadic,
-            is_slice_variadic: func.parameters.iter().any(|p| p.is_variadic),
+            params: parameters.iter().map(passed_type).collect(),
+            return_type: return_type.cloned(),
+            is_variadic,
+            is_slice_variadic: parameters.iter().any(|p| p.is_variadic),
             linkage: None,
         }
     }
@@ -850,7 +854,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             self.keep_items.push(llvm_name.to_string());
         }
 
-        let signature = Self::function_item_signature(func);
+        let signature = Self::declared_signature(
+            &func.parameters,
+            func.return_type.as_ref(),
+            func.is_variadic,
+        );
         self.register_function_signature(llvm_name, signature.clone());
 
         if link_name.is_some() {
@@ -1091,7 +1099,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 if self.module.get_function(&symbol_name).is_some() {
                     continue;
                 }
-                let signature = Self::function_item_signature(function_item);
+                let signature = Self::declared_signature(
+                    &function_item.parameters,
+                    function_item.return_type.as_ref(),
+                    function_item.is_variadic,
+                );
                 self.register_function_signature(&symbol_name, signature.clone());
                 self.register_source_function_symbol(&function_item.name.name, &symbol_name);
                 let fn_ty = self.lower_function_type(
