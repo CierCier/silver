@@ -119,6 +119,17 @@ i64 set_trailing_zeros(i64 mask) {
     ", [mask], []);
 }
 
+/// Drops the keys in buckets `[from, capacity)` and frees both buffers.
+private void set_free_table<K>(K* keys, u8* ctrl, i64 from, i64 capacity) {
+    for (i64 i = from; i < capacity; i = i + 1) {
+        if (ctrl[i] < (u8)0x80) {
+            @drop_in_place(&keys[i], 1);
+        }
+    }
+    free(keys);
+    free(ctrl);
+}
+
 /// A SwissTable hash set that owns its keys. Keys hash with `@hash` and
 /// compare with `==`; iteration order is unspecified. Dropping it drops
 /// every key. `erase` and `remove` drop the removed key; use `take` to
@@ -371,15 +382,7 @@ impl HashSet<K> {
     /// Remove all entries and release backing memory after dropping active keys.
     void clear(&mut self) {
         if (self.ctrl != (u8*)0) {
-            i64 i = 0;
-            while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    @drop_in_place(&self.keys[i], 1);
-                }
-                i = i + 1;
-            }
-            free(self.keys);
-            free(self.ctrl);
+            set_free_table<K>(self.keys, self.ctrl, 0, self.capacity);
             self.keys = (K*)0;
             self.ctrl = (u8*)0;
         }
@@ -415,6 +418,30 @@ impl HashSet<K> {
 
     // -- set algebra (owned returns) --
 
+    /// Inserts the keys of `source` whose presence in `filter` is `present`.
+    private void insert_where(&mut self, &HashSet<K> source, &HashSet<K> filter, bool present) {
+        for (i64 i = 0; i < source.capacity; i = i + 1) {
+            if (source.ctrl[i] < (u8)0x80) {
+                K k = source.keys[i];
+                if (filter.contains(k) == present) {
+                    self.insert(k);
+                }
+            }
+        }
+    }
+
+    /// Returns true when some key's presence in `other` is `present`.
+    private bool any_where(&self, &HashSet<K> other, bool present) {
+        for (i64 i = 0; i < self.capacity; i = i + 1) {
+            if (self.ctrl[i] < (u8)0x80) {
+                if (other.contains(self.keys[i]) == present) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /// self ∪ other — all keys from either set.
     HashSet<K> union(&self, &HashSet<K> other) {
         HashSet<K> out = HashSet<K>.new();
@@ -437,24 +464,10 @@ impl HashSet<K> {
         HashSet<K> out = HashSet<K>.new();
         if (self.len <= other.len) {
             out.reserve(self.len);
-            for (i64 i = 0; i < self.capacity; i = i + 1) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    K k = self.keys[i];
-                    if (other.contains(k)) {
-                        out.insert(k);
-                    }
-                }
-            }
+            out.insert_where(self, other, true);
         } else {
             out.reserve(other.len);
-            for (i64 i = 0; i < other.capacity; i = i + 1) {
-                if (other.ctrl[i] < (u8)0x80) {
-                    K k = other.keys[i];
-                    if (self.contains(k)) {
-                        out.insert(k);
-                    }
-                }
-            }
+            out.insert_where(other, self, true);
         }
         return out;
     }
@@ -463,14 +476,7 @@ impl HashSet<K> {
     HashSet<K> difference(&self, &HashSet<K> other) {
         HashSet<K> out = HashSet<K>.new();
         out.reserve(self.len);
-        for (i64 i = 0; i < self.capacity; i = i + 1) {
-            if (self.ctrl[i] < (u8)0x80) {
-                K k = self.keys[i];
-                if (!other.contains(k)) {
-                    out.insert(k);
-                }
-            }
-        }
+        out.insert_where(self, other, false);
         return out;
     }
 
@@ -478,36 +484,15 @@ impl HashSet<K> {
     HashSet<K> symmetric_difference(&self, &HashSet<K> other) {
         HashSet<K> out = HashSet<K>.new();
         out.reserve(self.len + other.len);
-        for (i64 i = 0; i < self.capacity; i = i + 1) {
-            if (self.ctrl[i] < (u8)0x80) {
-                K k = self.keys[i];
-                if (!other.contains(k)) {
-                    out.insert(k);
-                }
-            }
-        }
-        for (i64 i = 0; i < other.capacity; i = i + 1) {
-            if (other.ctrl[i] < (u8)0x80) {
-                K k = other.keys[i];
-                if (!self.contains(k)) {
-                    out.insert(k);
-                }
-            }
-        }
+        out.insert_where(self, other, false);
+        out.insert_where(other, self, false);
         return out;
     }
 
     /// Returns true when every key in this set is also in `other`.
     bool is_subset(&self, &HashSet<K> other) {
         if (self.len > other.len) { return false; }
-        for (i64 i = 0; i < self.capacity; i = i + 1) {
-            if (self.ctrl[i] < (u8)0x80) {
-                if (!other.contains(self.keys[i])) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        return !self.any_where(other, false);
     }
 
     /// Returns true when every key in `other` is also in this set.
@@ -518,38 +503,16 @@ impl HashSet<K> {
     /// Returns true when the sets share no key.
     bool is_disjoint(&self, &HashSet<K> other) {
         if (self.len <= other.len) {
-            for (i64 i = 0; i < self.capacity; i = i + 1) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    if (other.contains(self.keys[i])) {
-                        return false;
-                    }
-                }
-            }
-        } else {
-            for (i64 i = 0; i < other.capacity; i = i + 1) {
-                if (other.ctrl[i] < (u8)0x80) {
-                    if (self.contains(other.keys[i])) {
-                        return false;
-                    }
-                }
-            }
+            return !self.any_where(other, true);
         }
-        return true;
+        return !other.any_where(self, true);
     }
 }
 impl<K> Drop for HashSet<K> {
     /// Frees backing memory after dropping contained keys.
     void drop(*self) {
         if (self.ctrl != (u8*)0) {
-            i64 i = 0;
-            while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    @drop_in_place(&self.keys[i], 1);
-                }
-                i = i + 1;
-            }
-            free(self.keys);
-            free(self.ctrl);
+            set_free_table<K>(self.keys, self.ctrl, 0, self.capacity);
             self.keys = (K*)0;
             self.ctrl = (u8*)0;
         }
@@ -601,15 +564,7 @@ struct HashSetDrain<K> {
 impl<K> Drop for HashSetDrain<K> {
     void drop(*self) {
         if (self.ctrl != (u8*)0) {
-            i64 i = self.idx;
-            while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    @drop_in_place(&self.keys[i], 1);
-                }
-                i = i + 1;
-            }
-            free(self.keys);
-            free(self.ctrl);
+            set_free_table<K>(self.keys, self.ctrl, self.idx, self.capacity);
             self.keys = (K*)0;
             self.ctrl = (u8*)0;
         }
@@ -675,15 +630,7 @@ impl<K> IntoIterator for HashSet<K> {
 impl<K> Drop for HashSetIntoIter<K> {
     void drop(*self) {
         if (self.ctrl != (u8*)0) {
-            i64 i = self.idx;
-            while (i < self.capacity) {
-                if (self.ctrl[i] < (u8)0x80) {
-                    @drop_in_place(&self.keys[i], 1);
-                }
-                i = i + 1;
-            }
-            free(self.keys);
-            free(self.ctrl);
+            set_free_table<K>(self.keys, self.ctrl, self.idx, self.capacity);
             self.keys = (K*)0;
             self.ctrl = (u8*)0;
         }

@@ -3,6 +3,19 @@
 import std.mem;
 import std.optional;
 import std.iter;
+/// Drops the `count` elements starting at bucket `head`. The ring wraps at
+/// most once, so they are at most two contiguous runs.
+private void deque_drop_ring<T>(T* data, i64 cap, i64 head, i64 count) {
+    i64 first = cap - head;
+    if (first > count) {
+        first = count;
+    }
+    @drop_in_place(&data[head], first);
+    if (first < count) {
+        @drop_in_place(data, count - first);
+    }
+}
+
 /// A double-ended queue backed by a ring buffer.
 struct Deque<T> {
     T* data;
@@ -96,8 +109,9 @@ impl Deque<T> {
         self.cap = new_cap;
     }
 
-    /// Push `value` to the back (O(1) amortized).
-    void push_back(&mut self, T value) {
+    /// Makes room for one more element.
+    #[inline(always)]
+    private void reserve_one(&mut self) {
         if (self.len >= self.cap) {
             i64 min_cap = 8;
             if (self.cap != 0) {
@@ -105,6 +119,11 @@ impl Deque<T> {
             }
             self.grow(min_cap);
         }
+    }
+
+    /// Push `value` to the back (O(1) amortized).
+    void push_back(&mut self, T value) {
+        self.reserve_one();
         i64 tail = (self.head + self.len) & (self.cap - 1);
         self.data[tail] = move value;
         self.len = self.len + 1;
@@ -112,13 +131,7 @@ impl Deque<T> {
 
     /// Push `value` to the front (O(1) amortized).
     void push_front(&mut self, T value) {
-        if (self.len >= self.cap) {
-            i64 min_cap = 8;
-            if (self.cap != 0) {
-                min_cap = self.cap * 2;
-            }
-            self.grow(min_cap);
-        }
+        self.reserve_one();
         self.head = (self.head - 1 + self.cap) & (self.cap - 1);
         self.data[self.head] = move value;
         self.len = self.len + 1;
@@ -170,14 +183,7 @@ impl Deque<T> {
     /// Drops active elements in place across the ring buffer segments.
     void clear(&mut self) {
         if (self.data != (T*)0 && self.len > 0) {
-            i64 first = self.cap - self.head;
-            if (first > self.len) {
-                first = self.len;
-            }
-            @drop_in_place(&self.data[self.head], first);
-            if (first < self.len) {
-                @drop_in_place(self.data, self.len - first);
-            }
+            deque_drop_ring<T>(self.data, self.cap, self.head, self.len);
         }
         self.len = 0;
         self.head = 0;
@@ -226,14 +232,7 @@ impl<T> Drop for Deque<T> {
     void drop(*self) {
         if (self.data != (T*)0) {
             if (self.len > 0) {
-                i64 first = self.cap - self.head;
-                if (first > self.len) {
-                    first = self.len;
-                }
-                @drop_in_place(&self.data[self.head], first);
-                if (first < self.len) {
-                    @drop_in_place(self.data, self.len - first);
-                }
+                deque_drop_ring<T>(self.data, self.cap, self.head, self.len);
             }
             free(self.data);
             self.data = (T*)0;
@@ -326,14 +325,7 @@ impl<T> Drop for DequeIter<T> {
             i64 rem = self.len - self.idx;
             if (rem > 0) {
                 i64 curr_head = (self.head + self.idx) & (self.cap - 1);
-                i64 first = self.cap - curr_head;
-                if (first > rem) {
-                    first = rem;
-                }
-                @drop_in_place(&self.data[curr_head], first);
-                if (first < rem) {
-                    @drop_in_place(self.data, rem - first);
-                }
+                deque_drop_ring<T>(self.data, self.cap, curr_head, rem);
             }
             free(self.data);
             self.data = (T*)0;
