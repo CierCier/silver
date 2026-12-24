@@ -9,7 +9,6 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::parser::ast;
-use crate::symbol_table::SymbolKind;
 use crate::types::Type;
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
@@ -1358,8 +1357,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     is_slice_variadic: has_variadic_param,
                     linkage: None,
                 },
-                Some(func.name.span),
-                SymbolKind::Function,
             );
             self.register_source_function_symbol(&fn_name, &instance);
             let fn_ty = self.lower_function_type(
@@ -1990,8 +1987,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         is_slice_variadic: has_variadic_param,
                         linkage: None,
                     },
-                    Some(func.name.span),
-                    SymbolKind::ImplMethod,
                 );
                 let function = self.module.add_function(&mangled_name, fn_ty, None);
                 self.apply_function_linkage(function, &func.visibility, &func.attributes);
@@ -2553,8 +2548,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             is_slice_variadic: has_variadic_param,
                             linkage: None,
                         },
-                        Some(func.name.span),
-                        SymbolKind::ImplMethod,
                     );
 
                     if self.module.get_function(&mangled_name).is_none() {
@@ -2602,8 +2595,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             is_slice_variadic: false,
                             linkage: None,
                         },
-                        Some(cast.span),
-                        SymbolKind::ImplMethod,
                     );
                     if self.module.get_function(&mangled_name).is_none() {
                         let fn_ty = self.lower_function_type(

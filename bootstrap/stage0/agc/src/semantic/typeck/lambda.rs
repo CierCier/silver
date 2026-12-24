@@ -3,7 +3,7 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::parser::{ast, visit};
 use crate::semantic::type_properties::{TypePropertiesContext, is_copy_with};
-use crate::symbol_table::{CompilerPhase, CompilerSymbolTable, SymbolKind};
+use crate::symbol_table::CompilerSymbolTable;
 use crate::types::{Type, struct_layout};
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
 
@@ -776,12 +776,7 @@ impl TypeChecker {
             generics: None,
             fields,
         };
-        let type_symbol = self.lambdas.symbols.intern_symbol(
-            format!("type::{name}"),
-            SymbolKind::Struct,
-            Some(span),
-            CompilerPhase::TypeCheck,
-        );
+        let type_symbol = self.lambdas.symbols.intern(format!("type::{name}"));
         self.known_types.insert(name.clone(), type_symbol);
         self.known_type_ids.insert(type_symbol);
         self.struct_defs.insert(
@@ -817,12 +812,7 @@ impl TypeChecker {
             .collect();
         let symbol_key =
             self.method_symbol_key(&closure_type, "__call", &method_parameters, &return_type);
-        let symbol = self.lambdas.symbols.intern_symbol(
-            symbol_key,
-            SymbolKind::ImplMethod,
-            Some(span),
-            CompilerPhase::TypeCheck,
-        );
+        let symbol = self.lambdas.symbols.intern(symbol_key);
         self.method_symbols.insert(
             symbol,
             MethodSig {

@@ -8,7 +8,7 @@ use crate::parser::ast;
 use crate::semantic::analyzer::Analyzer;
 use crate::semantic::monomorph::MonomorphRequest;
 use crate::semantic::send_check::{self, DefView};
-use crate::symbol_table::{CompilerPhase, CompilerSymbolTable, SymbolId, SymbolKind};
+use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::traits::validate_traits_with_imports;
 use crate::types::{
     StructAttrError, Type, TypeContext, TypeLayout, choose_enum_backing_type, is_bool, is_integer, is_numeric, is_string,
@@ -466,16 +466,14 @@ impl TypeChecker {
         program: &ast::Program,
         table: &mut CompilerSymbolTable,
     ) -> (Vec<TypeError>, Vec<MonomorphRequest>) {
-        table.touch_phase(CompilerPhase::TypeCheck, "type checking start");
         let mut analyzer = Analyzer::new();
         analyzer.inject_imported_modules(&self.imported_modules);
-        for error in analyzer.analyze_program_with_table(program, table) {
+        for error in analyzer.analyze_program(program) {
             self.errors.push(TypeError {
                 message: error.message,
                 span: error.span,
             });
         }
-        table.record_program_symbols(program, CompilerPhase::TypeCheck);
         for trait_error in validate_traits_with_imports(
             program,
             &self.imported_traits,
@@ -572,10 +570,6 @@ impl TypeChecker {
             }
         }
         *table = std::mem::take(&mut self.lambdas.symbols);
-        table.touch_phase(
-            CompilerPhase::TypeCheck,
-            format!("type checking done (errors={})", self.errors.len()),
-        );
         // Checking a concrete instantiation can resolve a method the generic
         // body only knew through a bound (`v.echo(5)` on `T{Echo}`). Those
         // requests used to be discarded, so codegen never saw `S.echo<i32>`
@@ -959,12 +953,7 @@ impl TypeChecker {
         for (name, sigs) in &self.imported_functions {
             for (index, sig) in sigs.iter().enumerate() {
                 let symbol_key = format!("imported::{name}::{index}");
-                let symbol_id = table.intern_symbol(
-                    symbol_key.clone(),
-                    SymbolKind::Function,
-                    None,
-                    CompilerPhase::TypeCheck,
-                );
+                let symbol_id = table.intern(symbol_key.clone());
                 self.function_symbols.insert(symbol_id, sig.clone());
                 self.functions
                     .entry(name.clone())
@@ -978,12 +967,7 @@ impl TypeChecker {
         for item in &program.items {
             match &item.kind {
                 ast::ItemKind::Struct(struct_item) => {
-                    let type_id = table.intern_symbol(
-                        format!("type::{}", struct_item.name.name),
-                        SymbolKind::Struct,
-                        Some(struct_item.name.span),
-                        CompilerPhase::TypeCheck,
-                    );
+                    let type_id = table.intern(format!("type::{}", struct_item.name.name));
                     self.known_type_ids.insert(type_id);
                     self.known_types
                         .insert(struct_item.name.name.clone(), type_id);
@@ -1069,12 +1053,7 @@ impl TypeChecker {
                         .unwrap_or_default();
                     self.generic_defaults
                         .insert(enum_item.name.name.clone(), defaults);
-                    let type_id = table.intern_symbol(
-                        format!("type::{}", enum_item.name.name),
-                        SymbolKind::Enum,
-                        Some(enum_item.name.span),
-                        CompilerPhase::TypeCheck,
-                    );
+                    let type_id = table.intern(format!("type::{}", enum_item.name.name));
                     self.known_type_ids.insert(type_id);
                     self.known_types
                         .insert(enum_item.name.name.clone(), type_id);
@@ -6216,24 +6195,14 @@ impl TypeChecker {
             match &item.kind {
                 ast::ItemKind::ExternVariable(var) => {
                     let symbol_key = format!("extern_var::{}", var.name.name);
-                    table.intern_symbol(
-                        symbol_key,
-                        SymbolKind::ExternVariable,
-                        Some(var.name.span),
-                        CompilerPhase::TypeCheck,
-                    );
+                    table.intern(symbol_key);
                     self.extern_variables
                         .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
                 }
                 ast::ItemKind::ExternBlock(block) => {
                     for var in &block.variables {
                         let symbol_key = format!("extern_var::{}", var.name.name);
-                        table.intern_symbol(
-                            symbol_key,
-                            SymbolKind::ExternVariable,
-                            Some(var.name.span),
-                            CompilerPhase::TypeCheck,
-                        );
+                        table.intern(symbol_key);
                         self.extern_variables
                             .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
                     }
@@ -6253,12 +6222,7 @@ impl TypeChecker {
                 continue;
             };
             let symbol_key = format!("global_var::{}", var.name.name);
-            table.intern_symbol(
-                symbol_key,
-                SymbolKind::GlobalVariable,
-                Some(var.name.span),
-                CompilerPhase::TypeCheck,
-            );
+            table.intern(symbol_key);
             self.global_variables
                 .insert(var.name.name.clone(), Type::from_ast(&var.var_type));
             if var.is_volatile {
@@ -6317,14 +6281,7 @@ impl TypeChecker {
             .map(Type::from_ast)
             .unwrap_or(Type::Unit);
         let symbol_key = self.function_symbol_key(func, is_variadic);
-        let symbol_id = table.intern_symbol(
-            symbol_key.clone(),
-            SymbolKind::Function,
-            Some(func.name.span),
-            CompilerPhase::TypeCheck,
-        );
-        debug_assert_eq!(table.symbol_id(&symbol_key), Some(symbol_id));
-        debug_assert_eq!(table.symbol_key(symbol_id), Some(symbol_key.as_str()));
+        let symbol_id = table.intern(symbol_key.clone());
         self.function_symbols
             .entry(symbol_id)
             .or_insert_with(|| FunctionSig {
@@ -10155,14 +10112,7 @@ impl TypeChecker {
                             &params,
                             &return_type,
                         );
-                        let symbol_id = table.intern_symbol(
-                            symbol_key.clone(),
-                            SymbolKind::ImplMethod,
-                            Some(func.name.span),
-                            CompilerPhase::TypeCheck,
-                        );
-                        debug_assert_eq!(table.symbol_id(&symbol_key), Some(symbol_id));
-                        debug_assert_eq!(table.symbol_key(symbol_id), Some(symbol_key.as_str()));
+                        let symbol_id = table.intern(symbol_key.clone());
                         let candidates = self
                             .methods
                             .entry((self_key.clone(), func.name.name.clone()))

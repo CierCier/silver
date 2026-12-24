@@ -24,7 +24,6 @@ use crate::codegen::{CodegenError, CodegenResult};
 use crate::debug_info::DebugContext;
 use crate::module_artifact::{ModuleArtifact, ast_type_from_canonical_key};
 use crate::parser::ast;
-use crate::symbol_table::{CompilerSymbolTable, SymbolKind};
 use crate::types::Type;
 impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn is_private(visibility: &ast::Visibility) -> bool {
@@ -115,7 +114,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     fn begin(
         context: &'ctx Context,
         input: &CodegenInput<'_>,
-        table: &CompilerSymbolTable,
     ) -> CodegenResult<(Self, TargetMachine, String)> {
         let options = &input.options;
         let module = context.create_module("silver");
@@ -183,7 +181,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             doc_comments: Vec::new(),
             loop_defers_base: Vec::new(),
             hidden_scopes: Vec::new(),
-            symbol_table: table.clone(),
+            symbol_table: Default::default(),
             debug,
             debug_nested: false,
             fn_source_info: rustc_hash::FxHashMap::default(),
@@ -211,15 +209,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// The program's LLVM IR as text, before any optimization.
-    pub fn generate_ir(input: &CodegenInput<'_>, table: &mut CompilerSymbolTable) -> CodegenResult<String> {
+    pub fn generate_ir(input: &CodegenInput<'_>) -> CodegenResult<String> {
         let context = Context::create();
-        let (mut generator, ..) = LlvmIrGenerator::begin(&context, input, table)?;
+        let (mut generator, ..) = LlvmIrGenerator::begin(&context, input)?;
         generator.generate_program(input.program)?;
         generator.emit_sanitize_entry_thunk();
         generator.apply_sanitize_attributes();
         generator.collect_doc_comments(input.program);
         generator.emit_backtrace_table();
-        table.absorb_from(&generator.symbol_table);
         Ok(generator.finish())
     }
 
@@ -227,14 +224,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// written, in link order; only `split` makes that more than one.
     pub fn emit_file(
         input: &CodegenInput<'_>,
-        table: &mut CompilerSymbolTable,
         file_type: FileType,
         path: &Path,
     ) -> CodegenResult<Vec<PathBuf>> {
         use crate::profiler::phase;
         let options = &input.options;
         let context = Context::create();
-        let (mut generator, machine, triple) = LlvmIrGenerator::begin(&context, input, table)?;
+        let (mut generator, machine, triple) = LlvmIrGenerator::begin(&context, input)?;
         let elf = !crate::codegen::abi::target_is_windows(Some(&triple))
             && !crate::codegen::abi::target_is_wasm(Some(&triple))
             && !triple.contains("apple");
@@ -248,7 +244,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         phase("codegen IR generation", || {
             generator.generate_program(input.program)?;
             generator.emit_sanitize_entry_thunk();
-            table.absorb_from(&generator.symbol_table);
             Ok(())
         })?;
         phase("eliminate dead functions", || generator.eliminate_dead_functions(&machine))?;
@@ -533,8 +528,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 is_slice_variadic: false,
                                 linkage: abi.clone(),
                             },
-                            None,
-                            SymbolKind::ExternFunction,
                         );
                         // Trait-visibility bridge: `impl Display for Owner`
                         // items from cached modules never enter

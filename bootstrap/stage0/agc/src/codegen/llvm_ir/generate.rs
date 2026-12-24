@@ -25,7 +25,6 @@ use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult, SilverGenerator};
 use crate::parser::ast;
 use crate::types::choose_enum_backing_type;
-use crate::symbol_table::{CompilerPhase, SymbolKind};
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
     match opt_level.unwrap_or("0") {
         "0" => OptimizationLevel::None,
@@ -925,8 +924,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 is_slice_variadic: has_variadic_param,
                 linkage: None,
             },
-            Some(func.name.span),
-            SymbolKind::Function,
         );
 
         if link_name.is_some() {
@@ -947,8 +944,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     is_slice_variadic: has_variadic_param,
                     linkage: None,
                 },
-                Some(func.name.span),
-                SymbolKind::Function,
             );
         }
 
@@ -1256,8 +1251,6 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                         is_slice_variadic: has_variadic_param,
                         linkage: None,
                     },
-                    Some(function_item.name.span),
-                    SymbolKind::Function,
                 );
                 self.register_source_function_symbol(&function_item.name.name, &symbol_name);
                 let fn_ty = self.lower_function_type(
@@ -1795,8 +1788,6 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                 is_slice_variadic: false,
                 linkage: Some(item.linkage.clone()),
             },
-            Some(item.name.span),
-            SymbolKind::ExternFunction,
         );
         }
         // Also register under source name so callers using it can resolve, and
@@ -1819,8 +1810,6 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
                     is_slice_variadic: false,
                     linkage: Some(item.linkage.clone()),
                 },
-                Some(item.name.span),
-                SymbolKind::ExternFunction,
             );
         }
 
@@ -1914,12 +1903,7 @@ impl<'ctx> SilverGenerator for LlvmIrGenerator<'ctx> {
         }
         self.extern_globals
             .insert(item.name.name.clone(), item.var_type.clone());
-        self.symbol_table.intern_symbol(
-            format!("codegen::extern_var::{}", item.name.name),
-            SymbolKind::ExternVariable,
-            Some(item.name.span),
-            CompilerPhase::Codegen,
-        );
+        self.symbol_table.intern(format!("codegen::extern_var::{}", item.name.name));
         Ok(())
     }
 

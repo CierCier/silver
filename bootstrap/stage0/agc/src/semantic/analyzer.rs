@@ -4,7 +4,6 @@ use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
 use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::parser::ast;
-use crate::symbol_table::{BindVarResult, CompilerPhase, CompilerSymbolTable, VarRecord};
 
 pub trait SemanticAnalyzerHook {
     fn before_analysis(&mut self, _program: &ast::Program) {}
@@ -33,7 +32,8 @@ pub struct Analyzer {
     errors: Vec<SemanticError>,
     symbols: HashMap<String, SymbolKind>,
     type_params: Vec<HashSet<String>>,
-    table_backend: CompilerSymbolTable,
+    /// The names bound in each enclosing block.
+    scopes: Vec<HashSet<String>>,
     imported_symbols: HashMap<String, SymbolKind>,
     imported_types: HashSet<String>,
     imported_traits: HashSet<String>,
@@ -51,7 +51,7 @@ impl Analyzer {
             errors: Vec::new(),
             symbols: HashMap::default(),
             type_params: Vec::new(),
-            table_backend: CompilerSymbolTable::new(),
+            scopes: Vec::new(),
             imported_symbols: HashMap::default(),
             imported_types: HashSet::default(),
             imported_traits: HashSet::default(),
@@ -96,29 +96,11 @@ impl Analyzer {
     }
 
     pub fn analyze_program(&mut self, program: &ast::Program) -> Vec<SemanticError> {
-        let mut table = CompilerSymbolTable::new();
-        self.analyze_program_with_table(program, &mut table)
-    }
-
-    pub fn analyze_program_with_table(
-        &mut self,
-        program: &ast::Program,
-        table: &mut CompilerSymbolTable,
-    ) -> Vec<SemanticError> {
-        self.table_backend = CompilerSymbolTable::new();
-        self.table_backend
-            .touch_phase(CompilerPhase::SemanticAnalyze, "semantic analysis start");
+        self.scopes.clear();
         self.collect_symbols(program);
-        self.table_backend
-            .record_program_symbols(program, CompilerPhase::SemanticAnalyze);
         for item in &program.items {
             self.check_item(item);
         }
-        self.table_backend.touch_phase(
-            CompilerPhase::SemanticAnalyze,
-            format!("semantic analysis done (errors={})", self.errors.len()),
-        );
-        table.absorb_from(&self.table_backend);
         self.errors.clone()
     }
 
@@ -127,53 +109,22 @@ impl Analyzer {
         program: &mut ast::Program,
         hooks: &mut [&mut dyn SemanticAnalyzerHook],
     ) -> Vec<SemanticError> {
-        let mut table = CompilerSymbolTable::new();
-        self.analyze_program_with_hooks_and_table(program, hooks, &mut table)
-    }
-
-    pub fn analyze_program_with_hooks_and_table(
-        &mut self,
-        program: &mut ast::Program,
-        hooks: &mut [&mut dyn SemanticAnalyzerHook],
-        table: &mut CompilerSymbolTable,
-    ) -> Vec<SemanticError> {
-        self.table_backend = CompilerSymbolTable::new();
+        self.scopes.clear();
         for hook in hooks.iter_mut() {
             hook.before_analysis(program);
         }
-
-        self.table_backend.touch_phase(
-            CompilerPhase::SemanticAnalyze,
-            "semantic analysis with hooks start",
-        );
         self.collect_symbols(program);
-        self.table_backend
-            .record_program_symbols(program, CompilerPhase::SemanticAnalyze);
         for item in &program.items {
             self.check_item(item);
             for hook in hooks.iter_mut() {
                 hook.on_item_analyzed(item);
             }
         }
-
         let errors = self.errors.clone();
         for hook in hooks.iter_mut() {
             hook.after_analysis(program, &errors);
         }
-
-        self.table_backend.touch_phase(
-            CompilerPhase::SemanticAnalyze,
-            format!(
-                "semantic analysis with hooks done (errors={})",
-                errors.len()
-            ),
-        );
-        table.absorb_from(&self.table_backend);
         errors
-    }
-
-    pub fn var_records(&self) -> &[VarRecord] {
-        self.table_backend.var_records()
     }
 
     fn collect_symbols(&mut self, program: &ast::Program) {
@@ -626,7 +577,7 @@ impl Analyzer {
                 ..
             } => {
                 if !matches!(receiver.kind.as_ref(), ast::ExpressionKind::Identifier(ident)
-                    if self.is_type_param(&ident.name) && !self.table_backend.resolve_var(&ident.name))
+                    if self.is_type_param(&ident.name) && !self.is_bound(&ident.name))
                 {
                     self.check_expression(receiver);
                 }
@@ -926,16 +877,19 @@ impl Analyzer {
     }
 
     fn push_var_scope(&mut self) {
-        self.table_backend.push_var_scope();
+        self.scopes.push(HashSet::default());
     }
 
     fn pop_var_scope(&mut self) {
-        self.table_backend.pop_var_scope();
+        self.scopes.pop();
+    }
+
+    fn is_bound(&self, name: &str) -> bool {
+        self.scopes.iter().any(|scope| scope.contains(name))
     }
 
     fn bind_var(&mut self, ident: &ast::Identifier, span: Span) {
-        let bind = self.table_backend.bind_var(&ident.name, span);
-        if bind == BindVarResult::DuplicateInScope {
+        if self.scopes.last_mut().is_some_and(|scope| !scope.insert(ident.name.clone())) {
             self.errors.push(SemanticError {
                 message: msg::duplicate_variable(&ident.name),
                 span,
@@ -972,7 +926,7 @@ impl Analyzer {
     }
 
     fn resolve_var(&mut self, ident: &ast::Identifier) {
-        if self.table_backend.resolve_var(&ident.name) {
+        if self.is_bound(&ident.name) {
             return;
         }
         if crate::intrinsics::is_atomic_intrinsic_name(&ident.name) {
@@ -1001,7 +955,7 @@ impl Analyzer {
 
     fn mark_mutated(&mut self, expr: &ast::Expression) {
         if let Some(name) = self.lvalue_root(expr) {
-            if self.table_backend.mark_var_mutated(&name) {
+            if self.is_bound(&name) {
                 return;
             }
             if matches!(

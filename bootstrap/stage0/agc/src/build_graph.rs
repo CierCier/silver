@@ -1395,7 +1395,7 @@ impl<'a> ParallelGraphExecutor<'a> {
                 split: false,
             },
         };
-        LlvmIrGenerator::emit_file(&input, &mut unit.symbol_table, FileType::Object, &temp_o).map_err(|e| {
+        LlvmIrGenerator::emit_file(&input, FileType::Object, &temp_o).map_err(|e| {
             self.report(&match e.span {
                 Some(span) => crate::diagnostics::render(span, &e.message, crate::diagnostics::Severity::Error),
                 None => format!("error: {}", e.message),

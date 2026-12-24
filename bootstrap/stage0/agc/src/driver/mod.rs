@@ -28,10 +28,7 @@ use crate::module_loader::{ModuleLoader, module_loader_default_dirs};
 use crate::package;
 use crate::semantic::{
     self,
-    analyzer::{Analyzer, SemanticAnalyzerHook},
-    comptime_cast_hook::ComptimeCastHook,
 };
-use crate::symbol_table::{CompilerPhase, CompilerSymbolTable};
 use crate::{codegen, diagnostics, frontend, lexer, parser, profiler};
 use inkwell::targets::FileType;
 use owo_colors::OwoColorize;
@@ -691,7 +688,6 @@ fn compile_input(
         inline_global_owner: None,
         split: false,
     };
-    let mut table = std::mem::take(&mut unit.symbol_table);
     let artifact = is_module.then(|| {
         let code = ModuleCodeArtifacts { has_static_library: !plan.cli.shared, has_shared_library: plan.cli.shared };
         let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
@@ -717,7 +713,7 @@ fn compile_input(
         // Only a shared library is linked here, so only it needs the
         // process-global backtrace tables.
         let input = codegen(CodegenOptions { emit_bt_tables: plan.cli.shared, ..options });
-        LlvmIrGenerator::emit_file(&input, &mut table, FileType::Object, &object)
+        LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
             .unwrap_or_else(|error| fail_codegen(&error));
         if plan.cli.shared {
             link_shared_module(plan, &object, &output, &link.artifacts, &link.native_libs)
@@ -727,12 +723,10 @@ fn compile_input(
         return;
     }
 
-    table.touch_phase(CompilerPhase::Codegen, "LLVM codegen");
-    table.record_program_symbols(&unit.program, CompilerPhase::Codegen);
     profiler::begin_phase("codegen");
     match plan.emit {
         EmitKind::LlvmIr => {
-            let ir = LlvmIrGenerator::generate_ir(&codegen(options), &mut table)
+            let ir = LlvmIrGenerator::generate_ir(&codegen(options))
                 .unwrap_or_else(|error| fail_codegen(&error));
             let ir = apply_llvm_target_metadata(ir, plan.target());
             let written = if plan.output.as_os_str() == "-" {
@@ -745,7 +739,7 @@ fn compile_input(
             }
         }
         EmitKind::Asm => {
-            LlvmIrGenerator::emit_file(&codegen(options), &mut table, FileType::Assembly, &plan.output)
+            LlvmIrGenerator::emit_file(&codegen(options), FileType::Assembly, &plan.output)
                 .unwrap_or_else(|error| fail_codegen(&error));
         }
         _ => {
@@ -770,7 +764,7 @@ fn compile_input(
                 progress.on_start(stem, &elements);
                 let started = std::time::Instant::now();
                 let input = codegen(CodegenOptions { split: is_exe, ..options });
-                let objects = LlvmIrGenerator::emit_file(&input, &mut table, FileType::Object, &object)
+                let objects = LlvmIrGenerator::emit_file(&input, FileType::Object, &object)
                     .unwrap_or_else(|error| {
                         progress.on_fail(stem);
                         fail_codegen(&error)
@@ -790,9 +784,6 @@ fn compile_input(
         }
     }
     profiler::end_phase("codegen");
-    if plan.cli.verbose {
-        eprintln!("agc: symbol table [{}]: {}", input.display(), table.summary_line());
-    }
 }
 
 /// Runs the linked executable and exits with its status.
@@ -837,18 +828,6 @@ fn run_init(cli: &Cli) -> Result<package::InitializedPackage, String> {
         _ => return Err("`init` accepts at most one target directory".to_string()),
     };
     package::initialize_package(&target_dir, cli.init_name.as_deref())
-}
-
-pub(crate) fn run_semantic_hooks(
-    program: &mut parser::Program,
-    symbol_table: &mut CompilerSymbolTable,
-    imported_modules: &[ModuleArtifact],
-) -> Vec<semantic::analyzer::SemanticError> {
-    let mut analyzer = Analyzer::new();
-    analyzer.inject_imported_modules(imported_modules);
-    let mut comptime_cast_hook = ComptimeCastHook::new();
-    let mut hooks: [&mut dyn SemanticAnalyzerHook; 1] = [&mut comptime_cast_hook];
-    analyzer.analyze_program_with_hooks_and_table(program, &mut hooks, symbol_table)
 }
 
 fn apply_llvm_target_metadata(ir: String, target: Option<&str>) -> String {
