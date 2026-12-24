@@ -2901,6 +2901,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             )
                         })?;
                     }
+                } else if items.is_empty() {
+                    // `{}` zeroes every field.
+                    self.store_value(temp, struct_ty.const_zero()).map_err(|e| {
+                        CodegenError::with_span(format!("failed to zero struct: {e}"), *span)
+                    })?;
                 } else {
                     if items.len() != declared_fields.len() {
                         return Err(CodegenError::with_span(

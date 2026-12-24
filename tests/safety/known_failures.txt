@@ -6,6 +6,5 @@
 # Valid programs that crash when run.
 
 # Valid programs the compiler rejects.
-iterate_packed_pointer_ok
 sanitize_static_findings
 
