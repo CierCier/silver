@@ -279,24 +279,6 @@ fn is_place(expr: &ast::Expression) -> bool {
     )
 }
 
-fn is_assignment(operator: &ast::BinaryOperator) -> bool {
-    use ast::BinaryOperator as Op;
-    matches!(
-        operator,
-        Op::Assign
-            | Op::AddAssign
-            | Op::SubtractAssign
-            | Op::MultiplyAssign
-            | Op::DivideAssign
-            | Op::ModuloAssign
-            | Op::BitwiseAndAssign
-            | Op::BitwiseOrAssign
-            | Op::BitwiseXorAssign
-            | Op::LeftShiftAssign
-            | Op::RightShiftAssign
-    )
-}
-
 impl<'a> Walker<'a> {
     fn new(index: &'a Index<'a>, returns: Option<&ast::Type>) -> Self {
         Walker {
@@ -1286,7 +1268,7 @@ impl<'a> Walker<'a> {
                     self.eval_into(state, value, None, out);
                 }
             }
-            E::Binary { left, operator, right } if is_assignment(operator) => {
+            E::Binary { left, operator, right } if operator.is_assignment() => {
                 let compound = *operator != ast::BinaryOperator::Assign;
                 self.assign(state, left, right, compound);
             }
@@ -1745,7 +1727,7 @@ impl<'a> Walker<'a> {
         while let Some(expr) = visit.pop() {
             found |= match expr.kind.as_ref() {
                 ast::ExpressionKind::Binary { left, operator, .. } => {
-                    is_assignment(operator) && root(left) == Some(name)
+                    operator.is_assignment() && root(left) == Some(name)
                 }
                 ast::ExpressionKind::Reference { expression, is_mutable: true } => {
                     root(expression) == Some(name)

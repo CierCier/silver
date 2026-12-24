@@ -431,7 +431,7 @@ impl<'a> FileImportResolverHook<'a> {
                     // Check on-disk module cache (templates, concurrency intrinsics, and mutual-import tests are source-inlined)
                     let is_inlined_module = crate::build_graph::is_inlined_source_module(&resolved.source_path);
                     if !is_inlined_module {
-                        if let Some(cached) = self.loader.get_cached_module(&resolved.source_path, &module_path) {
+                        if let Some(cached) = self.loader.get_cached_module(&resolved.source_path) {
                             if let Ok(artifact) = ModuleArtifact::from_path(&cached.agm_path) {
                                 if crate::profiler::verbose() {
                                     crate::profiler::skip_phase(&format!(

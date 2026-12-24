@@ -143,7 +143,7 @@ impl ModuleLoader {
         Some(builder.finish())
     }
 
-    pub fn get_cached_module(&self, source_path: &Path, _module_path: &str) -> Option<CachedModule> {
+    pub fn get_cached_module(&self, source_path: &Path) -> Option<CachedModule> {
         if self.no_cache {
             return None;
         }
@@ -201,7 +201,7 @@ impl ModuleLoader {
                 })
                 .collect();
             let resolved = self.find_source_import(&idents, None)?;
-            match self.get_cached_module(&resolved.source_path, module_path) {
+            match self.get_cached_module(&resolved.source_path) {
                 Some(cached) => Some(cached.agm_path),
                 None => (resolved.kind == ResolvedSourceImportKind::Module).then_some(resolved.source_path),
             }

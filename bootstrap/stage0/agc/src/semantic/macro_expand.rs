@@ -812,19 +812,7 @@ fn try_eval_const_block(block: &Block, env: &HashMap<String, ConstVal>) -> Optio
                         return None;
                     }
                 } else if let ExpressionKind::Binary { left, operator, right } = expr.kind.as_ref() {
-                    let bin_op = match operator {
-                        BinaryOperator::AddAssign => BinaryOperator::Add,
-                        BinaryOperator::SubtractAssign => BinaryOperator::Subtract,
-                        BinaryOperator::MultiplyAssign => BinaryOperator::Multiply,
-                        BinaryOperator::DivideAssign => BinaryOperator::Divide,
-                        BinaryOperator::ModuloAssign => BinaryOperator::Modulo,
-                        BinaryOperator::BitwiseAndAssign => BinaryOperator::BitwiseAnd,
-                        BinaryOperator::BitwiseOrAssign => BinaryOperator::BitwiseOr,
-                        BinaryOperator::BitwiseXorAssign => BinaryOperator::BitwiseXor,
-                        BinaryOperator::LeftShiftAssign => BinaryOperator::LeftShift,
-                        BinaryOperator::RightShiftAssign => BinaryOperator::RightShift,
-                        _ => return None,
-                    };
+                    let bin_op = operator.compound_base()?;
                     if let ExpressionKind::Identifier(id) = left.kind.as_ref() {
                         let cur = local_env.get(&id.name)?.clone();
                         let rhs = try_eval_const_expr(right, &local_env)?;
