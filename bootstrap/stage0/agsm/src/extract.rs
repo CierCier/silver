@@ -39,6 +39,19 @@ fn unsupported(message: String) -> ExtractError {
     ExtractError::Unsupported(message)
 }
 
+/// The directories that compiler flags add to the include path, in order.
+fn include_dirs(flags: &str) -> Vec<PathBuf> {
+    let mut flags = flags.split_whitespace();
+    let mut dirs = Vec::new();
+    while let Some(flag) = flags.next() {
+        dirs.extend(match flag {
+            "-isystem" | "-I" => flags.next(),
+            _ => flag.strip_prefix("-I"),
+        });
+    }
+    dirs.into_iter().map(PathBuf::from).collect()
+}
+
 static CLANG_MUTEX: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn build_artifact(
@@ -69,17 +82,7 @@ pub fn build_artifact(
         base_dir.display().to_string(),
     ];
     arguments.extend(config_flags(config, base_dir, target));
-    let mut system_dirs = Vec::new();
-    if let Ok(nix_cflags) = std::env::var("NIX_CFLAGS_COMPILE") {
-        let mut flags = nix_cflags.split_whitespace();
-        while let Some(flag) = flags.next() {
-            if flag == "-isystem" || flag == "-I" {
-                system_dirs.extend(flags.next().map(PathBuf::from));
-            } else if let Some(path) = flag.strip_prefix("-I") {
-                arguments.push(format!("-I{path}"));
-            }
-        }
-    }
+    let mut system_dirs = include_dirs(&std::env::var("NIX_CFLAGS_COMPILE").unwrap_or_default());
     for paths in ["C_INCLUDE_PATH", "CPATH"].into_iter().filter_map(|name| std::env::var(name).ok()) {
         system_dirs.extend(std::env::split_paths(&paths));
     }
@@ -1096,6 +1099,12 @@ static inline void repro_free(void* p) { (void)p; }
         assert_eq!(function_link_name(&artifact, "repro_hidden"), None);
         assert_eq!(function_link_name(&artifact, "repro_log_complex"), None);
         assert_eq!(function_link_name(&artifact, "repro_denied_complex"), None);
+    }
+
+    #[test]
+    fn include_flags_keep_their_order() {
+        let dirs = include_dirs("-I /first -O2 -I/second -isystem /third -frandom-seed=1 -I/fourth");
+        assert_eq!(dirs, ["/first", "/second", "/third", "/fourth"].map(PathBuf::from));
     }
 
     #[test]
