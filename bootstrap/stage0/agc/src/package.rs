@@ -197,7 +197,7 @@ struct RawManifest {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a table")]
 struct RawTarget {
     entry: Option<Text>,
     manifest: Option<Text>,
@@ -210,7 +210,7 @@ struct RawTarget {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, expecting = "a table")]
 struct RawDependency {
     manifest: Text,
     branch: Option<Text>,
