@@ -9,6 +9,7 @@ import std.map;
 import std.collections.set;
 import std.mem.box;
 import std.mem.rc;
+import std.optional;
 import std.string;
 
 i64 g_drops = 0;
@@ -380,6 +381,27 @@ void test_owners_and_temporaries() {
         if (i == 1 && plain(6).ok_ref()) { continue; }
     }
     expect(6, "a temporary built in one iteration is dropped once");
+}
+
+void test_fields_of_elements() {
+    test_start("a container drops the fields of its elements");
+    { Vec<Outer> values = Vec<Outer>.new(); values.push(outer(1)); values.push(outer(3)); }
+    expect(912934, "a Vec drops the destructor and the fields of each element");
+    { Box<Outer> boxed = Box<Outer>.new(outer(5)); }
+    expect(956, "a Box drops the fields of its value");
+    {
+        HashMap<i64, Outer> values = HashMap<i64, Outer>.new();
+        values.insert(1, outer(1));
+    }
+    expect(912, "a HashMap drops the fields of its values");
+    { Vec<[Inner, i64]> values = Vec<[Inner, i64]>.new(); Inner item = { .id = 4 }; values.push([move item, 1]); }
+    expect(4, "a Vec drops the owners inside a tuple");
+    {
+        Vec<Optional<Outer>> values = Vec<Optional<Outer>>.new();
+        Optional<Outer> value = Some(outer(1));
+        values.push(move value);
+    }
+    expect(912, "a Vec drops the payload of an enum");
 }
 
 i32 main() {
@@ -1131,6 +1153,7 @@ i32 main() {
     assert_eq_i64(33, diverge_if_else_arm(false, false), "non-diverging arm returns its value");
 
     test_owners_and_temporaries();
+    test_fields_of_elements();
 
     return done();
 }
