@@ -15,6 +15,8 @@ use crate::types::{
     is_void, parse_struct_attributes, struct_layout,
 };
 
+use crate::parser::visit::{Visit, walk_type};
+
 mod access;
 mod aliases;
 mod bounds;
@@ -3311,31 +3313,10 @@ impl TypeChecker {
     }
 
     fn is_concrete_type(&self, ty: &Type) -> bool {
-        match ty {
-            Type::Named { path, generics } => {
-                if path.len() == 1 && !self.known_types.contains_key(&path[0]) {
-                    return false;
-                }
-                generics.iter().all(|inner| self.is_concrete_type(inner))
-            }
-            Type::Reference { inner, .. } | Type::Pointer { inner, .. } => {
-                self.is_concrete_type(inner)
-            }
-            Type::Slice { element } => self.is_concrete_type(element),
-            Type::Task(inner) => self.is_concrete_type(inner),
-            Type::Array { element, .. } => self.is_concrete_type(element),
-            Type::Optional { inner } => self.is_concrete_type(inner),
-            Type::Tuple(items) => items.iter().all(|inner| self.is_concrete_type(inner)),
-            Type::Function {
-                params,
-                return_type,
-            } => {
-                params.iter().all(|inner| self.is_concrete_type(inner))
-                    && self.is_concrete_type(return_type)
-            }
-            Type::Primitive(_) | Type::Unit | Type::Never => true,
-            Type::Unknown => false,
-        }
+        !ty.any(&|part| match part {
+            Type::Named { path, .. } => path.len() == 1 && !self.known_types.contains_key(&path[0]),
+            part => *part == Type::Unknown,
+        })
     }
 
     /// Byte-sized element types. `char` is deliberately absent: it is a
@@ -5543,59 +5524,18 @@ impl TypeChecker {
     /// Uses Vec + contains() for dedup instead of HashSet, so that parameter order
     /// matches the order they appear in the source.
     fn collect_implicit_type_params_ordered(&self, ty: &ast::Type, params: &mut Vec<String>) {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Value(_) => {}
-            ast::TypeKind::Named(named) => {
-                if named.path.len() == 1 {
-                    let name = &named.path[0].name;
-                    if !self.known_types.contains_key(name) && !params.contains(name) {
-                        params.push(name.clone());
-                    }
-                }
-                if let Some(generics) = &named.generics {
-                    for arg in generics {
-                        self.collect_implicit_type_params_ordered(arg, params);
-                    }
-                }
-            }
-            ast::TypeKind::Generic(generic) => {
-                if !self.known_types.contains_key(&generic.name.name)
-                    && !params.contains(&generic.name.name)
-                {
-                    params.push(generic.name.name.clone());
-                }
-                for arg in &generic.args {
-                    self.collect_implicit_type_params_ordered(arg, params);
-                }
-            }
-            ast::TypeKind::Reference(reference) => {
-                self.collect_implicit_type_params_ordered(&reference.inner, params)
-            }
-            ast::TypeKind::Pointer(pointer) => {
-                self.collect_implicit_type_params_ordered(&pointer.inner, params)
-            }
-            ast::TypeKind::Slice(slice) => {
-                self.collect_implicit_type_params_ordered(&slice.element_type, params)
-            }
-            ast::TypeKind::Array(array) => {
-                self.collect_implicit_type_params_ordered(&array.element_type, params)
-            }
-            ast::TypeKind::Optional(inner) => {
-                self.collect_implicit_type_params_ordered(inner, params)
-            }
-            ast::TypeKind::Tuple(items) => {
-                for item in items {
-                    self.collect_implicit_type_params_ordered(item, params);
-                }
-            }
-            ast::TypeKind::Function(func) => {
-                for param in &func.parameters {
-                    self.collect_implicit_type_params_ordered(param, params);
-                }
-                self.collect_implicit_type_params_ordered(&func.return_type, params)
-            }
-            ast::TypeKind::Primitive(_) => {}
+        let name = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) if named.path.len() == 1 => Some(&named.path[0].name),
+            ast::TypeKind::Generic(generic) => Some(&generic.name.name),
+            _ => None,
+        };
+        if let Some(name) = name
+            && !self.known_types.contains_key(name)
+            && !params.contains(name)
+        {
+            params.push(name.clone());
         }
+        walk_type(&mut ImplicitTypeParams { checker: self, params }, ty);
     }
 
     fn method_symbol_key(&self, owner: &Type, method: &str, params: &[Type], return_type: &Type) -> String {
@@ -6245,6 +6185,18 @@ fn placeholder_body() -> ast::Block {
     ast::Block {
         statements: Vec::new(),
         span: Span::default(),
+    }
+}
+
+/// Collects the implicit type parameters inside a type, in source order.
+struct ImplicitTypeParams<'c, 'p> {
+    checker: &'c TypeChecker,
+    params: &'p mut Vec<String>,
+}
+
+impl<'a> Visit<'a> for ImplicitTypeParams<'_, '_> {
+    fn ty(&mut self, ty: &'a ast::Type) {
+        self.checker.collect_implicit_type_params_ordered(ty, self.params);
     }
 }
 
