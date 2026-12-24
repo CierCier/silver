@@ -1519,8 +1519,8 @@ impl Drop for HttpStream {
 
 // --- Redirects ------------------------------------------------------------
 
-/// Internal: what `do` and `do_stream` carry from one redirect hop to the next.
-struct HttpRedirect {
+/// What `do` and `do_stream` carry from one redirect hop to the next.
+private struct HttpRedirect {
     str url;
     str method;
     str body;
@@ -1538,7 +1538,7 @@ struct HttpRedirect {
 
 impl HttpRedirect {
     /// Internal: the first hop of the URL request `request`.
-    HttpRedirect new(HttpRequest* request, i32 limit) {
+    private HttpRedirect new(HttpRequest* request, i32 limit) {
         HttpRedirect hop;
         hop.url = request.url;
         hop.method = request.method;
@@ -1554,7 +1554,7 @@ impl HttpRedirect {
     }
 
     /// Internal: the header block for this hop, plus the jar's cookies.
-    str header_block(*self, CookieJar* jar) {
+    private str header_block(*self, CookieJar* jar) {
         self.hop_headers.clear();
         HttpUrl parsed;
         if (!http_parse_url(self.url, &parsed)) { return self.headers; }
@@ -1569,7 +1569,7 @@ impl HttpRedirect {
 
     /// Internal: stores response cookies against this hop's URL (Go stores
     /// against req.URL, so redirect hops update the jar per hop).
-    void store_cookies(*self, CookieJar* jar, HttpResponse* response) {
+    private void store_cookies(*self, CookieJar* jar, HttpResponse* response) {
         HttpUrl parsed;
         if (http_parse_url(self.url, &parsed)) {
             Vec<Cookie> incoming = response.cookies();
@@ -1580,7 +1580,7 @@ impl HttpRedirect {
 
     /// Internal: moves to the hop `response` redirects to. 0 when it is not a
     /// redirect that can be followed, else 1.
-    Result<i64, Error> follow(*self, HttpResponse* response) {
+    private Result<i64, Error> follow(*self, HttpResponse* response) {
         i32 status = response.status;
         bool preserve = status == (i32)HttpStatus.TemporaryRedirect
             || status == (i32)HttpStatus.PermanentRedirect;
@@ -1786,7 +1786,7 @@ impl HttpClient {
 
     /// Internal: `acquire` with the client timeout applied and, on a fresh
     /// https connection, the TLS handshake done.
-    Result<HttpConnection, Error> open_hop(*self, str host, u16 port, bool https, bool* reused) {
+    private Result<HttpConnection, Error> open_hop(*self, str host, u16 port, bool https, bool* reused) {
         Result<HttpConnection, Error> opened = self.acquire(host, port, https, reused);
         if (opened.failed()) { return Err(opened.get_error()); }
         HttpConnection conn = opened.unwrap();
@@ -1801,7 +1801,7 @@ impl HttpClient {
     }
 
     /// Internal: `conn.send_head` or `conn.send` with the client's limits.
-    Result<HttpResponse, Error> send_on(*self, HttpConnection* conn, HttpRequest* request, bool head_only) {
+    private Result<HttpResponse, Error> send_on(*self, HttpConnection* conn, HttpRequest* request, bool head_only) {
         if (head_only) { return conn.send_head(request, self.max_header_bytes); }
         return conn.send(request, self.max_header_bytes, self.max_body_bytes);
     }
@@ -1809,7 +1809,7 @@ impl HttpClient {
     /// Internal: sends `request` on `conn`. When a pooled connection fails (its
     /// peer closed it while idle, so nothing was sent), discards it and retries
     /// once, leaving the fresh connection in `conn`.
-    Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
+    private Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
                                            str host, u16 port, bool https, bool head_only) {
         Result<HttpResponse, Error> r = self.send_on(conn, request, head_only);
         if (!r.failed() || !reused) { return r; }
@@ -1831,7 +1831,7 @@ impl HttpClient {
     }
 
     /// Internal: completes a full round trip on `conn`, then pools or closes it.
-    Result<HttpResponse, Error> exchange(*self, HttpConnection conn, bool reused, HttpRequest* request,
+    private Result<HttpResponse, Error> exchange(*self, HttpConnection conn, bool reused, HttpRequest* request,
                                          str host, u16 port, bool https) {
         Result<HttpResponse, Error> r = self.send_retry(&conn, reused, request, host, port, https, false);
         if (self.timeout_secs > 0) { conn.clear_timeout(); }
@@ -1999,7 +1999,7 @@ impl HttpClient {
     }
 
     /// Internal: one `do` of `method` with a raw header block (may be null).
-    Result<HttpResponse, Error> send_with(*self, str method, str url, str body, str headers) {
+    private Result<HttpResponse, Error> send_with(*self, str method, str url, str body, str headers) {
         HttpRequest req = HttpRequest.new(method, url, body);
         if (headers != (str)0) { req.headers.push_str(headers); }
         return self.do(&req);
@@ -2512,7 +2512,7 @@ impl ServeMux {
     /// Internal: dispatches `r` among the routes covering `p` (see
     /// `http_route_covers`): the first one accepting `m`, else a GET route for
     /// HEAD, else 405. Returns false when no route covers `p`.
-    bool dispatch(&self, ResponseWriter* w, HttpRequest* r, Slice<u8> p, str m, i64 len) {
+    private bool dispatch(&self, ResponseWriter* w, HttpRequest* r, Slice<u8> p, str m, i64 len) {
         i64 n = self.routes.len();
         bool covered = false;
         for (i64 i = 0; i < n; i = i + 1) {
@@ -2942,13 +2942,13 @@ impl HttpServer {
     }
 
     /// Internal: the mux requests are routed through.
-    ServeMux* active_mux(&self) {
+    private ServeMux* active_mux(&self) {
         if (self.custom_mux != (ServeMux*)0) { return self.custom_mux; }
         return &self.mux;
     }
 
     /// Internal: serves HTTP/1.x requests on `conn` until it should close.
-    void serve_requests(&self, HttpConnection* conn, StreamIo io, bool is_tls) {
+    private void serve_requests(&self, HttpConnection* conn, StreamIo io, bool is_tls) {
         HttpRequest req = HttpRequest.empty();
         ResponseWriter w = ResponseWriter.new(io, HttpVersion.Http11, false);
         i64 req_count = 0;
@@ -3042,7 +3042,7 @@ impl HttpServer {
     }
 
     /// Internal: listens on `addr`, defaulting to `default_port`.
-    Result<TcpListener, Error> bind_listener(&self, u16 default_port) {
+    private Result<TcpListener, Error> bind_listener(&self, u16 default_port) {
         String ip = String.new();
         u16 port = default_port;
         http_parse_host_port(self.addr, &mut ip, &mut port, default_port);
@@ -3061,7 +3061,7 @@ impl HttpServer {
     }
 
     /// Internal: serves connections on the calling thread until the listener breaks.
-    void accept_connections(&self, TcpListener* listener, bool tls, str cert, str key) {
+    private void accept_connections(&self, TcpListener* listener, bool tls, str cert, str key) {
         while (true) {
             Result<i64, Error> a = listener.accept();
             match a {

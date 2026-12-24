@@ -112,7 +112,7 @@ impl BufWriter {
     /// Internal: moves the contents to a heap buffer with room for `n` more
     /// bytes, at least twice `active_cap`. A negative `cap` (stack scratch)
     /// is not freed.
-    void grow(*self, i64 active_cap, i64 n) {
+    private void grow(*self, i64 active_cap, i64 n) {
         i64 new_cap = active_cap * 2;
         if (new_cap < self.len + n) {
             new_cap = self.len + n;
@@ -529,13 +529,13 @@ impl File {
     }
 
     /// Internal: flushes buffered writes before the file position is used.
-    bool sync_writes(*self) {
+    private bool sync_writes(*self) {
         return self.write_buf == (u8*)0 || self.write_len <= 0 || self.flush() >= 0;
     }
 
     /// Internal: writes `len` bytes at `p`, retrying short writes. Returns the
     /// count written; a failed or empty write stops it and sets the error flag.
-    i64 write_all(*self, u8* p, i64 len) {
+    private i64 write_all(*self, u8* p, i64 len) {
         i64 written = 0;
         while (written < len) {
             Result<i64, Error> r = try_write(self.fd, (u8*)((i64)p + written), len - written);
