@@ -146,7 +146,7 @@ flowchart TD
 #### 3. Import Lowering (`parser/import_hook.rs`)
 - Resolves module import directives (`import std.io;`) recursively:
   - **Source File Imports**: The target `.ag` file is parsed, its imports recursively lowered, and its AST items are **fully inlined** into the importing program's item list.
-  - **Precompiled modules** use the [AGM format](agm-format.md). The compiler reads v16 and v17. Modules exporting const generic declarations use the v17 template section. Stage1 reads v12. A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
+  - **Precompiled modules** use the [AGM format](agm-format.md). A module's macro definitions are stored as source with its generic templates, added to the importing program before macro expansion, and expanded in that module's templates when the templates are parsed.
 
 After imports, configuration and macro expansion, [const generic resolution](../bootstrap/stage0/agc/src/semantic/const_generics/mod.rs)
 binds each dependent declaration to a concrete set of types and values.

@@ -697,7 +697,7 @@ therefore tests whether specialization accounts for `N` in the body.
    aggregates constructed by different expressions.
 5. **Preserve module boundaries.** Carry parameter kinds, types, values, and
    dependent expressions through [module exports](../bootstrap/stage0/agc/src/module_artifact.rs)
-   and templates. The [v17 template section](agm-format.md#extended-records)
+   and templates. The [`const_templates` field](agm-format.md#templates)
    retains the source declarations. Verify that a consumer can instantiate an
    imported generic with the source removed.
    Repeat with a warm cache and a changed const argument. Round-trip a
