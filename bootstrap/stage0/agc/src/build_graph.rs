@@ -144,6 +144,43 @@ fn canonical(path: &Path) -> PathBuf {
     std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
 }
 
+/// Tarjan's algorithm: finds the import cycles, dependencies first, and gives
+/// each cycle the layer after its dependencies' layers.
+struct Layering<'a> {
+    graph: &'a DependencyGraph,
+    /// When each module was first visited.
+    visited: HashMap<&'a str, usize>,
+    /// Visited modules whose cycle is not complete yet.
+    open: Vec<&'a ModuleNode>,
+    layer_of: HashMap<&'a str, usize>,
+}
+
+impl<'a> Layering<'a> {
+    /// Returns the earliest visit of an open module that `node` reaches.
+    fn visit(&mut self, node: &'a ModuleNode) -> usize {
+        let graph = self.graph;
+        let (index, start) = (self.visited.len(), self.open.len());
+        self.visited.insert(&node.module_path, index);
+        self.open.push(node);
+        let mut earliest = index;
+        for dep in graph.compiled_dependencies(node) {
+            let name = dep.module_path.as_str();
+            if !self.layer_of.contains_key(name) {
+                let reached = self.visited.get(name).copied().unwrap_or_else(|| self.visit(dep));
+                earliest = earliest.min(reached);
+            }
+        }
+        if earliest == index {
+            let cycle = self.open.split_off(start);
+            let dependencies = cycle.iter().flat_map(|node| graph.compiled_dependencies(node));
+            let layers = dependencies.filter_map(|dep| self.layer_of.get(dep.module_path.as_str()));
+            let layer = layers.max().map_or(0, |layer| layer + 1);
+            self.layer_of.extend(cycle.iter().map(|node| (node.module_path.as_str(), layer)));
+        }
+        earliest
+    }
+}
+
 impl DependencyGraph {
     pub fn total_codegen_elements(&self) -> CodegenElements {
         self.nodes.values().fold(CodegenElements::default(), |total, node| total.add(node.codegen_elements))
@@ -253,32 +290,23 @@ impl DependencyGraph {
         Ok(Some(module_path))
     }
 
+    /// The compiled modules that `node` imports.
+    fn compiled_dependencies<'a>(&'a self, node: &'a ModuleNode) -> impl Iterator<Item = &'a ModuleNode> {
+        node.dependencies.iter().filter_map(|dep| self.nodes.get(dep))
+    }
+
     /// Groups the modules so that each one's dependencies are in earlier
     /// layers; the members of an import cycle share a layer.
     fn topological_layers(&self) -> Vec<Vec<&ModuleNode>> {
-        let edges = |name| {
-            let deps = self.nodes.get(name).into_iter().flat_map(|node| &node.dependencies);
-            deps.filter(|dep| self.nodes.contains_key(*dep))
-        };
-        let reach: HashMap<&str, BTreeSet<&str>> =
-            self.nodes.keys().map(|name| (name.as_str(), reachable(name, edges))).collect();
-        // A dependency outside a module's cycle reaches strictly less than the
-        // module does, so this order visits dependencies first.
-        let mut nodes: Vec<&ModuleNode> = self.nodes.values().collect();
-        nodes.sort_by_key(|node| (reach[node.module_path.as_str()].len(), &node.source_path, &node.module_path));
-        let mut layer_of: HashMap<&str, usize> = HashMap::default();
-        let mut layers: Vec<Vec<&ModuleNode>> = Vec::new();
-        for node in nodes {
-            let name = node.module_path.as_str();
-            let layer = reach[name]
-                .iter()
-                .filter(|&&dep| !reach[dep].contains(name))
-                .map(|dep| layer_of[dep] + 1)
-                .max()
-                .unwrap_or(0);
-            layer_of.insert(name, layer);
-            layers.resize_with(layers.len().max(layer + 1), Vec::new);
-            layers[layer].push(node);
+        let mut layering = Layering { graph: self, visited: HashMap::default(), open: Vec::new(), layer_of: HashMap::default() };
+        for node in self.nodes.values() {
+            if !layering.visited.contains_key(node.module_path.as_str()) {
+                layering.visit(node);
+            }
+        }
+        let mut layers = vec![Vec::new(); layering.layer_of.values().map(|layer| layer + 1).max().unwrap_or(0)];
+        for node in self.nodes.values() {
+            layers[layering.layer_of[node.module_path.as_str()]].push(node);
         }
         for layer in &mut layers {
             layer.sort_by_key(|node| (&node.source_path, &node.module_path));
@@ -896,4 +924,39 @@ fn compile_module(
     let obj_bytes = std::fs::read(&temp_o).map_err(|e| format!("failed to read temp object: {e}"))?;
     let _ = std::fs::remove_file(&temp_o);
     store.put(key, &agm_bytes, &obj_bytes).map_err(|e| format!("failed to write cache: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layers(edges: &[(&str, &[&str])]) -> Vec<Vec<String>> {
+        let mut graph = DependencyGraph::default();
+        for (name, dependencies) in edges {
+            let node = ModuleNode {
+                module_path: name.to_string(),
+                source_path: PathBuf::from(format!("{name}.ag")),
+                dependencies: dependencies.iter().map(|dep| dep.to_string()).collect(),
+                codegen_elements: CodegenElements::default(),
+            };
+            graph.nodes.insert(name.to_string(), node);
+        }
+        let names = |layer: &Vec<&ModuleNode>| layer.iter().map(|node| node.module_path.clone()).collect();
+        graph.topological_layers().iter().map(names).collect()
+    }
+
+    #[test]
+    fn a_module_comes_after_all_it_imports_and_a_cycle_shares_a_layer() {
+        let found = layers(&[
+            ("app", &["x", "leaf", "not_compiled"]),
+            ("x", &["y"]),
+            ("y", &["z", "base"]),
+            ("z", &["x", "z"]),
+            ("base", &["leaf"]),
+            ("leaf", &[]),
+            ("other", &[]),
+        ]);
+        assert_eq!(found, [vec!["leaf", "other"], vec!["base"], vec!["x", "y", "z"], vec!["app"]]);
+        assert!(layers(&[]).is_empty());
+    }
 }
