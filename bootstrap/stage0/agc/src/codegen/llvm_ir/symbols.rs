@@ -96,6 +96,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// What the declared type parameters of `base` stand for in `named`; empty
+    /// for a type that is not an instance of a generic one.
+    pub(crate) fn type_arguments(
+        &self,
+        base: &str,
+        named: &ast::NamedType,
+    ) -> HashMap<String, ast::Type> {
+        match (self.struct_generics.get(base), &named.generics) {
+            (Some(params), Some(args)) if params.len() == args.len() => {
+                params.iter().cloned().zip(args.iter().cloned()).collect()
+            }
+            _ => HashMap::default(),
+        }
+    }
+
     pub(crate) fn ensure_named_struct_type(
         &mut self,
         named: &ast::NamedType,
@@ -803,15 +818,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 else {
                     return;
                 };
-                let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-                    self.struct_generics.get(&enum_name)
-                    && let Some(args) = &named.generics
-                    && params.len() == args.len()
-                {
-                    params.iter().cloned().zip(args.iter().cloned()).collect()
-                } else {
-                    HashMap::default()
-                };
+                let substitutions = self.type_arguments(&enum_name, &named);
                 let payload_types: Vec<ast::Type> = payload_types
                     .iter()
                     .map(|ty| {

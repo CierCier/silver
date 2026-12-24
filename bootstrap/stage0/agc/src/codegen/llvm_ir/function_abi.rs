@@ -121,6 +121,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .transpose()
     }
 
+    pub(crate) fn insertion_block(&self) -> CodegenResult<inkwell::basic_block::BasicBlock<'ctx>> {
+        self.builder
+            .get_insert_block()
+            .ok_or_else(|| CodegenError::new("builder is not positioned in a basic block"))
+    }
+
     /// The function that owns the builder's insertion block. Calls can be
     /// emitted into a helper (a task trampoline) while `current_fn` still
     /// names the function being lowered.

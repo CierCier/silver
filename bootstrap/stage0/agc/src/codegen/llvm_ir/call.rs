@@ -1,4 +1,3 @@
-use crate::codegen::llvm_ir::HashMap;
 use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{
@@ -661,15 +660,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // Has its own Drop impl: the body manages the payload.
             return Ok(false);
         }
-        let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-            self.struct_generics.get(enum_name)
-            && let Some(args) = &named.generics
-            && params.len() == args.len()
-        {
-            params.iter().cloned().zip(args.iter().cloned()).collect()
-        } else {
-            HashMap::default()
-        };
+        let substitutions = self.type_arguments(enum_name, &named);
         let Some(payloads) = self.enum_variant_payload_types.get(enum_name).cloned() else {
             return Ok(false);
         };

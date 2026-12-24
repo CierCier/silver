@@ -776,15 +776,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .get(enum_name)
             .cloned()
             .unwrap_or_default();
-        let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-            self.struct_generics.get(enum_name)
-            && let Some(args) = &named.generics
-            && params.len() == args.len()
-        {
-            params.iter().cloned().zip(args.iter().cloned()).collect()
-        } else {
-            HashMap::default()
-        };
+        let substitutions = self.type_arguments(enum_name, &named);
         let mut drop_variants = Vec::new();
         for (variant_name, tag_value) in &variants {
             let types: Vec<ast::Type> = payload_types
@@ -892,15 +884,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 active.push(key);
                 let base = Self::named_type_name(named);
-                let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-                    self.struct_generics.get(&base)
-                    && let Some(args) = &named.generics
-                    && params.len() == args.len()
-                {
-                    params.iter().cloned().zip(args.iter().cloned()).collect()
-                } else {
-                    HashMap::default()
-                };
+                let substitutions = self.type_arguments(&base, &named);
                 let payload_types = self
                     .enum_variant_payload_types
                     .get(&base)
@@ -962,15 +946,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 return Ok(());
             };
             let struct_ty = self.ensure_named_struct_type(&named)?;
-            let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-                self.struct_generics.get(&base)
-                && let Some(args) = &named.generics
-                && params.len() == args.len()
-            {
-                params.iter().cloned().zip(args.iter().cloned()).collect()
-            } else {
-                HashMap::default()
-            };
+            let substitutions = self.type_arguments(&base, &named);
             for (index, (_, field_ty)) in fields.iter().enumerate() {
                 let field_ptr = self.builder.build_struct_gep(
                     struct_ty,
@@ -1090,15 +1066,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if !self.enum_payload_layouts.contains_key(enum_name) {
             return Ok(());
         }
-        let substitutions: HashMap<String, ast::Type> = if let Some(params) =
-            self.struct_generics.get(enum_name)
-            && let Some(args) = &named.generics
-            && params.len() == args.len()
-        {
-            params.iter().cloned().zip(args.iter().cloned()).collect()
-        } else {
-            HashMap::default()
-        };
+        let substitutions = self.type_arguments(enum_name, &named);
 
         // Any nested payload with owned fields needs the tag-guarded cascade.
         let payload_types = self.enum_variant_payload_types.get(enum_name).cloned();
