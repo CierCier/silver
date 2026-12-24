@@ -273,6 +273,17 @@ bool http_host_eq(str a, str b) {
     return false;
 }
 
+/// Internal: copies at most 254 bytes of `host` into a `u8[255]` pool key.
+void http_copy_host(u8* dst, str host) {
+    u8* src = (u8*)host;
+    i64 k = 0;
+    while (k < 254 && src[k] != (u8)0) {
+        dst[k] = src[k];
+        k = k + 1;
+    }
+    dst[k] = (u8)0;
+}
+
 /// A parsed `http://` or `https://` URL. `path` borrows the input URL.
 struct HttpUrl {
     u8 host[255];
@@ -298,29 +309,70 @@ impl Display for HttpUrl {
 // http_equal_ci, http_parse_i64) live in std/net/cookie.ag
 // so the low-level helpers have a single definition point.
 
+/// Internal: index of the first non-whitespace byte in `data[i..end)`, or `end`.
+i64 http_skip_space(u8* data, i64 i, i64 end) {
+    while (i < end && http_is_space(data[i])) { i = i + 1; }
+    return i;
+}
+
+/// Internal: steps over the CRLF-separated header lines of `data[0..len)`.
+/// Sets the line range and its first `:` (`end` when there is none) and moves
+/// `pos` past the line. Returns false when no line is left.
+bool http_next_header(u8* data, i64 len, i64* pos, i64* start, i64* colon, i64* end) {
+    if (*pos >= len) { return false; }
+    *start = *pos;
+    *end = http_find_crlf(data, len, *pos);
+    if (*end < 0) { *end = len; }
+    *colon = *start;
+    while (*colon < *end && data[*colon] != (u8)':') { *colon = *colon + 1; }
+    *pos = *end + 2;
+    return true;
+}
+
+/// Internal: the value range of the first header called `name`
+/// (case-insensitive) in the block `data[0..len)`.
+bool http_find_header(u8* data, i64 len, str name, i64* value_start, i64* value_end) {
+    i64 pos = 0;
+    i64 start = 0;
+    i64 colon = 0;
+    i64 end = 0;
+    while (http_next_header(data, len, &mut pos, &mut start, &mut colon, &mut end)) {
+        if (colon > start && colon < end && http_equal_ci(data, start, colon, name)) {
+            *value_start = http_skip_space(data, colon + 1, end);
+            *value_end = end;
+            return true;
+        }
+    }
+    return false;
+}
+
+/// Internal: an owned copy of the first `name` value in `block`, or "".
+String http_header_value(String* block, str name) {
+    i64 start = 0;
+    i64 end = 0;
+    if (!http_find_header(block.data, block.len, name, &mut start, &mut end)) { return String.new(); }
+    return block.substr(start, end - start);
+}
+
 /// Append `block` minus Authorization/Cookie/Cookie2/WWW-Authenticate header
 /// lines. Go drops these sensitive headers when a redirect crosses hosts.
 void http_strip_sensitive_headers(str block, String* out) {
     u8* data = (u8*)block;
     i64 len = strlen(block);
     i64 pos = 0;
-    while (pos < len) {
-        i64 end = http_find_crlf(data, len, pos);
-        if (end < 0) { end = len; }
-        i64 colon = pos;
-        while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-        bool sensitive = colon > pos && colon < end
-            && (http_equal_ci(data, pos, colon, "authorization")
-                || http_equal_ci(data, pos, colon, "cookie")
-                || http_equal_ci(data, pos, colon, "cookie2")
-                || http_equal_ci(data, pos, colon, "www-authenticate"));
+    i64 start = 0;
+    i64 colon = 0;
+    i64 end = 0;
+    while (http_next_header(data, len, &mut pos, &mut start, &mut colon, &mut end)) {
+        bool sensitive = colon > start && colon < end
+            && (http_equal_ci(data, start, colon, "authorization")
+                || http_equal_ci(data, start, colon, "cookie")
+                || http_equal_ci(data, start, colon, "cookie2")
+                || http_equal_ci(data, start, colon, "www-authenticate"));
         if (!sensitive) {
-            i64 k = pos;
-            while (k < end) { out.push(data[k]); k = k + 1; }
+            out.push_bytes(&data[start], end - start);
             out.push_str("\r\n");
         }
-        if (end >= len) { break; }
-        pos = end + 2;
     }
 }
 
@@ -330,23 +382,19 @@ i64 http_parse_headers_to_hpack(str raw_headers, HpackField* extra, i64 max_extr
     u8* data = (u8*)raw_headers;
     i64 len = strlen(raw_headers);
     i64 pos = 0;
+    i64 start = 0;
+    i64 colon = 0;
+    i64 end = 0;
     i64 count = 0;
-    while (pos < len && count < max_extra) {
-        i64 end = http_find_crlf(data, len, pos);
-        if (end < 0) { end = len; }
-        i64 colon = pos;
-        while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-        if (colon > pos && colon < end) {
-            i64 value_start = colon + 1;
-            while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
-            extra[count].name = &data[pos];
-            extra[count].name_len = colon - pos;
+    while (count < max_extra && http_next_header(data, len, &mut pos, &mut start, &mut colon, &mut end)) {
+        if (colon > start && colon < end) {
+            i64 value_start = http_skip_space(data, colon + 1, end);
+            extra[count].name = &data[start];
+            extra[count].name_len = colon - start;
             extra[count].value = &data[value_start];
             extra[count].value_len = end - value_start;
             count += 1;
         }
-        if (end >= len) { break; }
-        pos = end + 2;
     }
     return count;
 }
@@ -384,8 +432,7 @@ i64 http_find_crlfcrlf(u8* carry, i64 carry_len, u8* data, i64 len) {
 /// Parse the hexadecimal integer in `data[start..end]`, allowing surrounding
 /// whitespace. Returns false when the range is not a valid integer.
 bool http_parse_hex(u8* data, i64 start, i64 end, i64* out) {
-    i64 i = start;
-    while (i < end && http_is_space(data[i])) { i = i + 1; }
+    i64 i = http_skip_space(data, start, end);
     i64 value = 0;
     i64 digits = 0;
     while (i < end) {
@@ -400,7 +447,7 @@ bool http_parse_hex(u8* data, i64 start, i64 end, i64* out) {
         i = i + 1;
     }
     if (digits == 0) { return false; }
-    while (i < end && http_is_space(data[i])) { i = i + 1; }
+    i = http_skip_space(data, i, end);
     // Chunk extensions (RFC 9112 §7.1.1): ignore unrecognized chunk extensions starting with ';'
     if (i < end && data[i] == (u8)';') {
         i = end;
@@ -495,6 +542,22 @@ String http_resolve_url(str base, str location) {
     return move result;
 }
 
+/// Internal: connects to `addr` within `timeout_secs` (0 = wait indefinitely).
+/// Returns `HTTP_ERR_TIMEOUT` or `HTTP_ERR_CONNECT` on failure.
+Result<HttpConnection, Error> http_connect(SocketAddr* addr, i64 timeout_secs) {
+    Result<TcpStream, Error> connect_result = TcpStream.connect_timeout(addr, timeout_secs);
+    if (connect_result.failed()) {
+        Error e = connect_result.get_error();
+        if (e.code == ETIMEDOUT) {
+            return Err(HTTP_ERR_TIMEOUT, "connection timed out");
+        }
+        return Err(HTTP_ERR_CONNECT, "connection failed");
+    }
+    TcpStream stream = connect_result.unwrap();
+    HttpConnection connection = HttpConnection.from_stream(move stream);
+    return Ok(move connection);
+}
+
 /// Resolve `host` (IP literal or DNS name) and open a fresh connection,
 /// bounding the TCP connect by `timeout_secs` (0 = wait indefinitely).
 Result<HttpConnection, Error> http_open(str host, u16 port, i64 timeout_secs) {
@@ -510,24 +573,7 @@ Result<HttpConnection, Error> http_open(str host, u16 port, i64 timeout_secs) {
         return Err(HTTP_ERR_MALFORMED, "malformed address");
     }
     SocketAddr addr = addr_result.unwrap();
-    Result<TcpStream, Error> connect_result = TcpStream.connect_timeout(&addr, timeout_secs);
-    if (connect_result.failed()) {
-        Error e = connect_result.get_error();
-        if (e.code == ETIMEDOUT) {
-            return Err(HTTP_ERR_TIMEOUT, "connection timed out");
-        }
-        return Err(HTTP_ERR_CONNECT, "connection failed");
-    }
-    TcpStream stream = connect_result.unwrap();
-    HttpConnection connection;
-    connection.stream = move stream;
-    connection.use_tls = false;
-    connection.version = HttpVersion.Http11;
-    connection.is_h2 = false;
-    connection.read_buf = (u8*)malloc(4096);
-    connection.read_buf_len = 0;
-    connection.read_buf_pos = 0;
-    return Ok(move connection);
+    return http_connect(&addr, timeout_secs);
 }
 
 /// Rewind the buffered transport by `n` bytes — bytes already consumed from
@@ -585,66 +631,106 @@ bool http_read_line(StreamIo* io, String* line, i64 max_len) {
     return false;
 }
 
+/// Internal: reads a message head, through its CRLFCRLF, into `raw`. Reads in
+/// 512-byte bulk and rewinds the unconsumed tail (the body start) into the
+/// buffered transport. Returns 1 on success, 0 on EOF before the first byte,
+/// -1 on a read error, -2 on EOF inside the head, -3 above `max_header`.
+i64 http_read_raw_head(StreamIo* io, String* raw, i64 max_header) {
+    u8 chunk[512];
+    u8 carry[3]; // last bytes seen, so a straddling terminator is found
+    i64 carry_len = 0;
+    bool first_read = true;
+    while (true) {
+        Result<i64, Error> r = transport_read(io, &chunk[0], 512);
+        if (r.is_err()) { return -1; }
+        i64 n = r.value();
+        if (n == 0) { return first_read ? 0 : -2; }
+        first_read = false;
+        i64 term = http_find_crlfcrlf(&carry[0], carry_len, &chunk[0], n);
+        i64 consume = n;
+        if (term >= 0) { consume = term + 4 - carry_len; }
+        if (raw.len + consume > max_header) { return -3; }
+        raw.push_bytes(&chunk[0], consume);
+        if (term >= 0) {
+            http_transport_rewind(io, n - consume);
+            return 1;
+        }
+        carry_len = 0;
+        i64 back = consume;
+        if (back > 3) { back = 3; }
+        while (back > 0) {
+            back = back - 1;
+            carry[carry_len] = chunk[consume - 1 - back];
+            carry_len = carry_len + 1;
+        }
+    }
+    // Unreachable — the loop above only exits via `return`.
+    return -1;
+}
+
+/// Internal: consumes the CRLF that ends a chunk.
+bool http_read_crlf(StreamIo* io) {
+    u8 byte[1];
+    Result<i64, Error> r = transport_read(io, &byte[0], 1);
+    if (r.failed() || r.value() != 1 || byte[0] != (u8)'\r') { return false; }
+    r = transport_read(io, &byte[0], 1);
+    return !r.failed() && r.value() == 1 && byte[0] == (u8)'\n';
+}
+
+/// Internal: consumes the trailer lines after a zero-size chunk, up to the
+/// blank line, appending them to `trailers` unless it is null.
+bool http_read_trailers(StreamIo* io, String* line, String* trailers) {
+    while (true) {
+        if (!http_read_line(io, line, HTTP_CHUNK_LINE_MAX)) { return false; }
+        if (line.len == 0) { return true; }
+        if (trailers != (String*)0) {
+            trailers.push_str((str)line.data);
+            trailers.push_str("\r\n");
+        }
+    }
+    // Unreachable — the loop above only exits via `return`.
+    return false;
+}
+
+/// Internal: appends exactly `count` body bytes to `out`; false when the read
+/// fails or ends early.
+bool http_read_into(StreamIo* io, String* out, i64 count) {
+    i64 done = 0;
+    u8 buf[1024];
+    while (done < count) {
+        i64 want = count - done;
+        if (want > 1024) { want = 1024; }
+        Result<i64, Error> r = transport_read(io, &buf[0], want);
+        if (r.is_err() || r.value() == 0) { return false; }
+        out.push_bytes(&buf[0], r.value());
+        done = done + r.value();
+    }
+    return true;
+}
+
 // --- Requests -------------------------------------------------------------
 
 impl HttpRequest {
     /// Go's http.NewRequest: full URL, default HTTP/1.1, body optional.
     /// The URL is parsed when the request is sent via HttpClient.do.
     HttpRequest new(str method, str url, str body) {
-        HttpRequest request;
-        request.version = HttpVersion.Http11;
+        HttpRequest request = HttpRequest.empty();
         request.method = method;
         request.url = url;
-        request.target = (str)0;
-        request.host = (str)0;
-        request.headers = String.new();
         request.body = body;
         request.close = true;
-        request.path_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.method_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.host_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.headers_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.method_str = String.new();
-        request.target_str = String.new();
-        request.host_str = String.new();
-        request.path_str = String.new();
-        request.query_str = String.new();
-        request.body_buf = String.new();
-        request.raw_buf = String.new();
-        request.content_length = -1;
-        request.chunked = false;
-        request.is_tls_req = false;
-        request.tls_version_str = String.new();
         return move request;
     }
 
     /// Manual request: explicit version, request target, and Host header.
     /// Sent via HttpClient.do with a fresh connection to port 80.
     HttpRequest new(HttpVersion version, str method, str target, str host) {
-        HttpRequest request;
+        HttpRequest request = HttpRequest.empty();
         request.version = version;
         request.method = method;
         request.target = target;
         request.host = host;
-        request.headers = String.new();
-        request.body = (str)0;
         request.close = true;
-        request.url = (str)0;
-        request.path_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.method_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.host_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.headers_slice = Slice<u8>.from_raw((u8*)0, 0);
-        request.method_str = String.new();
-        request.target_str = String.new();
-        request.host_str = String.new();
-        request.path_str = String.new();
-        request.query_str = String.new();
-        request.body_buf = String.new();
-        request.raw_buf = String.new();
-        request.content_length = -1;
-        request.chunked = false;
-        request.is_tls_req = false;
-        request.tls_version_str = String.new();
         return move request;
     }
 
@@ -742,30 +828,21 @@ impl HttpRequest {
     /// Go's Request.AddCookie: merge `name=value` into the existing Cookie
     /// header line, or append a new Cookie header when none is set.
     void add_cookie(&mut self, str name, str value) {
-        u8* data = self.headers.data;
-        i64 len = self.headers.len;
-        i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end && http_equal_ci(data, pos, colon, "cookie")) {
-                String head = self.headers.substr(0, end);
-                String tail = self.headers.substr(end, len - end);
-                String updated = String.new();
-                updated.push_str((str)head.data);
-                updated.push_str("; ");
-                updated.push_str(name);
-                updated.push((u8)'=');
-                updated.push_str(value);
-                updated.push_str((str)tail.data);
-                self.headers.drop();
-                self.headers = move updated;
-                return;
-            }
-            if (end >= len) { break; }
-            pos = end + 2;
+        i64 start = 0;
+        i64 end = 0;
+        if (http_find_header(self.headers.data, self.headers.len, "cookie", &mut start, &mut end)) {
+            String head = self.headers.substr(0, end);
+            String tail = self.headers.substr(end, self.headers.len - end);
+            String updated = String.new();
+            updated.push_str((str)head.data);
+            updated.push_str("; ");
+            updated.push_str(name);
+            updated.push((u8)'=');
+            updated.push_str(value);
+            updated.push_str((str)tail.data);
+            self.headers.drop();
+            self.headers = move updated;
+            return;
         }
         self.headers.push_str("Cookie: ");
         self.headers.push_str(name);
@@ -793,21 +870,10 @@ impl HttpRequest {
         } else {
             return Slice<u8>.from_raw((u8*)0, 0);
         }
-        i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end && http_equal_ci(data, pos, colon, name)) {
-                i64 value_start = colon + 1;
-                while (value_start < end && http_is_space(data[value_start])) {
-                    value_start = value_start + 1;
-                }
-                return Slice<u8>.from_raw(&data[value_start], end - value_start);
-            }
-            if (end >= len) { break; }
-            pos = end + 2;
+        i64 start = 0;
+        i64 end = 0;
+        if (http_find_header(data, len, name, &mut start, &mut end)) {
+            return Slice<u8>.from_raw(&data[start], end - start);
         }
         return Slice<u8>.from_raw((u8*)0, 0);
     }
@@ -869,42 +935,11 @@ impl HttpRequest {
     /// - Err: malformed or oversized request
     Result<i64, Error> read_head(*self, StreamIo* io, i64 max_header) {
         self.raw_buf.clear();
-        u8 chunk[512];
-        u8 carry[3];
-        i64 carry_len = 0;
-        bool first_read = true;
-
-        while (true) {
-            Result<i64, Error> r = transport_read(io, &chunk[0], 512);
-            if (r.is_err()) {
-                return Err(HTTP_ERR_IO, "I/O error");
-            }
-            i64 n = r.value();
-            if (n == 0) {
-                if (first_read) { return Ok(0); }
-                return Err(HTTP_ERR_MALFORMED, "malformed request");
-            }
-            first_read = false;
-            i64 term = http_find_crlfcrlf(&carry[0], carry_len, &chunk[0], n);
-            i64 consume = n;
-            if (term >= 0) { consume = term + 4 - carry_len; }
-            if (self.raw_buf.len + consume > max_header) {
-                return Err(HTTP_ERR_LIMIT, "request exceeds size limit");
-            }
-            self.raw_buf.push_bytes(&chunk[0], consume);
-            if (term >= 0) {
-                http_transport_rewind(io, n - consume);
-                break;
-            }
-            carry_len = 0;
-            i64 back = consume;
-            if (back > 3) { back = 3; }
-            while (back > 0) {
-                back = back - 1;
-                carry[carry_len] = chunk[consume - 1 - back];
-                carry_len = carry_len + 1;
-            }
-        }
+        i64 head = http_read_raw_head(io, &self.raw_buf, max_header);
+        if (head == 0) { return Ok(0); }
+        if (head == -1) { return Err(HTTP_ERR_IO, "I/O error"); }
+        if (head == -2) { return Err(HTTP_ERR_MALFORMED, "malformed request"); }
+        if (head == -3) { return Err(HTTP_ERR_LIMIT, "request exceeds size limit"); }
 
         i64 line_end = http_find_crlf(self.raw_buf.data, self.raw_buf.len, 0);
         if (line_end < 0) {
@@ -958,21 +993,17 @@ impl HttpRequest {
         self.chunked = false;
         bool has_content_length = false;
         u8* data = self.raw_buf.data;
-        i64 header_start = line_end + 2;
+        i64 pos = line_end + 2;
+        i64 header_start = 0;
+        i64 colon = 0;
+        i64 end = 0;
         i64 header_end = self.raw_buf.len - 2;
 
-        while (header_start < header_end) {
-            i64 end = http_find_crlf(data, header_end, header_start);
-            if (end < 0) {
-                return Err(HTTP_ERR_MALFORMED, "malformed request headers");
-            }
-            i64 colon = header_start;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
+        while (http_next_header(data, header_end, &mut pos, &mut header_start, &mut colon, &mut end)) {
             if (colon == end || colon == header_start) {
                 return Err(HTTP_ERR_MALFORMED, "malformed request headers");
             }
-            i64 value_start = colon + 1;
-            while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
+            i64 value_start = http_skip_space(data, colon + 1, end);
 
             if (http_equal_ci(data, header_start, colon, "host")) {
                 self.host_slice = Slice<u8>.from_raw(&data[value_start], end - value_start);
@@ -1000,7 +1031,6 @@ impl HttpRequest {
                     self.close = false;
                 }
             }
-            header_start = end + 2;
         }
 
         if (self.chunked) {
@@ -1014,70 +1044,33 @@ impl HttpRequest {
     /// Internal: reads exactly `count` body bytes, failing above `max_body`.
     Result<i64, Error> read_exact(*self, StreamIo* io, i64 count, i64 max_body) {
         if (count < 0 || count > max_body) { return Err(HTTP_ERR_LIMIT, "request body exceeds limit"); }
-        i64 done = 0;
-        u8 buf[1024];
-        while (done < count) {
-            i64 want = count - done;
-            if (want > 1024) { want = 1024; }
-            Result<i64, Error> r = transport_read(io, &buf[0], want);
-            if (r.is_err() || r.value() == 0) { return Err(HTTP_ERR_IO, "I/O error"); }
-            self.body_buf.push_bytes(&buf[0], r.value());
-            done = done + r.value();
-        }
+        if (!http_read_into(io, &self.body_buf, count)) { return Err(HTTP_ERR_IO, "I/O error"); }
         self.body = (str)self.body_buf.data;
-        return Ok(done);
+        return Ok(count);
     }
 
     /// Internal: reads a chunked body (and trailers), failing above `max_body`.
     Result<i64, Error> read_chunked(*self, StreamIo* io, i64 max_body) {
         i64 total = 0;
         String line = String.new();
-        u8 byte[1];
         while (true) {
-            if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) {
-                line.drop();
-                return Err(HTTP_ERR_IO, "I/O error");
-            }
+            if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) { return Err(HTTP_ERR_IO, "I/O error"); }
             i64 size = 0;
             if (!http_parse_hex(line.data, 0, line.len, &mut size)) {
-                line.drop();
                 return Err(HTTP_ERR_MALFORMED, "malformed chunk size");
             }
             if (size == 0) {
-                while (true) {
-                    if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) {
-                        line.drop();
-                        return Err(HTTP_ERR_IO, "I/O error");
-                    }
-                    if (line.len == 0) {
-                        line.drop();
-                        self.body = (str)self.body_buf.data;
-                        return Ok(total);
-                    }
-                }
+                if (!http_read_trailers(io, &line, (String*)0)) { return Err(HTTP_ERR_IO, "I/O error"); }
+                self.body = (str)self.body_buf.data;
+                return Ok(total);
             }
-            if (total + size > max_body) {
-                line.drop();
-                return Err(HTTP_ERR_LIMIT, "chunked body exceeds limit");
-            }
+            if (total + size > max_body) { return Err(HTTP_ERR_LIMIT, "chunked body exceeds limit"); }
             Result<i64, Error> got = self.read_exact(io, size, max_body);
-            if (got.is_err()) {
-                line.drop();
-                return got;
-            }
-            Result<i64, Error> crlf = transport_read(io, &byte[0], 1);
-            if (crlf.is_err() || crlf.value() != 1 || byte[0] != (u8)'\r') {
-                line.drop();
-                return Err(HTTP_ERR_MALFORMED, "malformed chunk ending");
-            }
-            crlf = transport_read(io, &byte[0], 1);
-            if (crlf.is_err() || crlf.value() != 1 || byte[0] != (u8)'\n') {
-                line.drop();
-                return Err(HTTP_ERR_MALFORMED, "malformed chunk ending");
-            }
+            if (got.is_err()) { return got; }
+            if (!http_read_crlf(io)) { return Err(HTTP_ERR_MALFORMED, "malformed chunk ending"); }
             total = total + size;
         }
-        line.drop();
+        // Unreachable — the loop above only exits via `return`.
         return Err(HTTP_ERR_MALFORMED, "malformed request");
     }
 
@@ -1156,41 +1149,11 @@ impl HttpResponse {
     /// Internal: reads one response head (status line and headers), failing
     /// above `max_header` bytes. Unread body bytes stay in the transport buffer.
     Result<i64, Error> read_head(*self, StreamIo* io, i64 max_header) {
-        // Phase 1: accumulate the raw head in 512-byte bulk reads, scanning
-        // for the CRLFCRLF terminator with a plain loop (plus a 3-byte carry
-        // for boundary-straddling terminators). The unconsumed tail — the
-        // body start — is rewound into the buffered transport. The old
-        // per-byte transport_read(1) + push + ends_with loop cost one
-        // buffered call per head byte.
         String raw = String.new();
-        u8 chunk[512];
-        u8 carry[3];
-        i64 carry_len = 0;
-        while (true) {
-            Result<i64, Error> r = transport_read(io, &chunk[0], 512);
-            if (r.is_err()) { return Err(HTTP_ERR_IO, "I/O error"); }
-            i64 n = r.value();
-            if (n == 0) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
-            i64 term = http_find_crlfcrlf(&carry[0], carry_len, &chunk[0], n);
-            i64 consume = n;
-            if (term >= 0) { consume = term + 4 - carry_len; }
-            if (raw.len + consume > max_header) { return Err(HTTP_ERR_LIMIT, "response exceeds size limit"); }
-            raw.push_bytes(&chunk[0], consume);
-            if (term >= 0) {
-                http_transport_rewind(io, n - consume);
-                break;
-            }
-            // Carry the last 3 bytes so a boundary-straddling terminator is
-            // found next time.
-            carry_len = 0;
-            i64 back = consume;
-            if (back > 3) { back = 3; }
-            while (back > 0) {
-                back = back - 1;
-                carry[carry_len] = chunk[consume - 1 - back];
-                carry_len = carry_len + 1;
-            }
-        }
+        i64 got = http_read_raw_head(io, &raw, max_header);
+        if (got == -1) { return Err(HTTP_ERR_IO, "I/O error"); }
+        if (got == 0 || got == -2) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
+        if (got == -3) { return Err(HTTP_ERR_LIMIT, "response exceeds size limit"); }
 
         // Status line: "HTTP/1.x <3-digit status>[ reason]". Parsed in place
         // from the raw head (no intermediate substr allocations).
@@ -1225,16 +1188,14 @@ impl HttpResponse {
         bool has_content_length = false;
 
         u8* data = raw.data;
-        i64 header_start = line_end + 2;
+        i64 pos = line_end + 2;
+        i64 header_start = 0;
+        i64 colon = 0;
+        i64 end = 0;
         i64 header_end = raw.len - 2;
-        while (header_start < header_end) {
-            i64 end = http_find_crlf(data, header_end, header_start);
-            if (end < 0) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
-            i64 colon = header_start;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
+        while (http_next_header(data, header_end, &mut pos, &mut header_start, &mut colon, &mut end)) {
             if (colon == end || colon == header_start) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
-            i64 value_start = colon + 1;
-            while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
+            i64 value_start = http_skip_space(data, colon + 1, end);
             if (http_equal_ci(data, header_start, colon, "content-length")) {
                 i64 cl = 0;
                 if (!http_parse_i64(data, value_start, end, &mut cl)) {
@@ -1250,7 +1211,6 @@ impl HttpResponse {
             } else if (http_equal_ci(data, header_start, colon, "connection")) {
                 if (http_equal_ci(data, value_start, end, "close")) { self.close_delimited = true; }
             }
-            header_start = end + 2;
         }
         // RFC 9112 §6.1: Transfer-Encoding overrides Content-Length to prevent request/response smuggling
         if (self.chunked) {
@@ -1267,28 +1227,16 @@ impl HttpResponse {
     /// Internal: reads exactly `count` body bytes, failing above `max_body`.
     Result<i64, Error> read_exact(*self, StreamIo* io, i64 count, i64 max_body) {
         if (count < 0 || count > max_body) { return Err(HTTP_ERR_LIMIT, "response exceeds size limit"); }
-        i64 done = 0;
-        u8 buf[1024];
-        while (done < count) {
-            i64 want = count - done;
-            if (want > 1024) { want = 1024; }
-            Result<i64, Error> r = transport_read(io, &buf[0], want);
-            if (r.is_err() || r.value() == 0) { return Err(HTTP_ERR_IO, "I/O error"); }
-            self.body.push_bytes(&buf[0], r.value());
-            done = done + r.value();
-        }
-        return Ok(done);
+        if (!http_read_into(io, &self.body, count)) { return Err(HTTP_ERR_IO, "I/O error"); }
+        return Ok(count);
     }
 
     /// Internal: reads a chunked body and trailers, failing above `max_body`.
     Result<i64, Error> read_chunked(*self, StreamIo* io, i64 max_body) {
         i64 total = 0;
         String line = String.new();
-        u8 byte[1];
         while (true) {
-            if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) {
-                return Err(HTTP_ERR_IO, "I/O error");
-            }
+            if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) { return Err(HTTP_ERR_IO, "I/O error"); }
             i64 size = 0;
             if (!http_parse_hex(line.data, 0, line.len, &mut size)) {
                 return Err(HTTP_ERR_MALFORMED, "malformed response");
@@ -1296,26 +1244,13 @@ impl HttpResponse {
             if (size == 0) {
                 // Zero-size chunk: consume trailers until the blank line.
                 self.trailers.clear();
-                while (true) {
-                    if (!http_read_line(io, &line, HTTP_CHUNK_LINE_MAX)) {
-                        return Err(HTTP_ERR_IO, "I/O error");
-                    }
-                    if (line.len == 0) { return Ok(total); }
-                    self.trailers.push_str((str)line.data);
-                    self.trailers.push_str("\r\n");
-                }
+                if (!http_read_trailers(io, &line, &self.trailers)) { return Err(HTTP_ERR_IO, "I/O error"); }
+                return Ok(total);
             }
             if (total + size > max_body) { return Err(HTTP_ERR_LIMIT, "response exceeds size limit"); }
             Result<i64, Error> got = self.read_exact(io, size, max_body);
             if (got.is_err()) { return got; }
-            Result<i64, Error> crlf = transport_read(io, &byte[0], 1);
-            if (crlf.is_err() || crlf.value() != 1 || byte[0] != (u8)'\r') {
-                return Err(HTTP_ERR_MALFORMED, "malformed response");
-            }
-            crlf = transport_read(io, &byte[0], 1);
-            if (crlf.is_err() || crlf.value() != 1 || byte[0] != (u8)'\n') {
-                return Err(HTTP_ERR_MALFORMED, "malformed response");
-            }
+            if (!http_read_crlf(io)) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
             total = total + size;
         }
         // Unreachable — the loop above only exits via `return`.
@@ -1347,24 +1282,7 @@ impl HttpResponse {
     /// The value of `name` (case-insensitive) in the response headers, or
     /// an empty string when absent. Mirrors Go's Header.Get.
     String get_header(*self, str name) {
-        u8* data = self.headers.data;
-        i64 len = self.headers.len;
-        i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end
-                && http_equal_ci(data, pos, colon, name)) {
-                i64 value_start = colon + 1;
-                while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
-                return self.headers.substr(value_start, end - value_start);
-            }
-            if (end >= len) { break; }
-            pos = end + 2;
-        }
-        return String.new();
+        return http_header_value(&self.headers, name);
     }
 
     /// Go's Response.Cookies: every Set-Cookie header, parsed into owned
@@ -1376,19 +1294,13 @@ impl HttpResponse {
         u8* data = self.headers.data;
         i64 len = self.headers.len;
         i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end
-                && http_equal_ci(data, pos, colon, "set-cookie")) {
-                i64 value_start = colon + 1;
-                while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
-                http_parse_set_cookie_value(data, value_start, end, &mut out);
+        i64 start = 0;
+        i64 colon = 0;
+        i64 end = 0;
+        while (http_next_header(data, len, &mut pos, &mut start, &mut colon, &mut end)) {
+            if (colon > start && colon < end && http_equal_ci(data, start, colon, "set-cookie")) {
+                http_parse_set_cookie_value(data, http_skip_space(data, colon + 1, end), end, &mut out);
             }
-            if (end >= len) { break; }
-            pos = end + 2;
         }
         return out;
     }
@@ -1405,48 +1317,14 @@ impl HttpResponse {
 
     /// The Location header value (redirect target), or an empty string.
     String location(*self) {
-        u8* data = self.headers.data;
-        i64 len = self.headers.len;
-        i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end
-                && http_equal_ci(data, pos, colon, "location")) {
-                i64 value_start = colon + 1;
-                while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
-                return self.headers.substr(value_start, end - value_start);
-            }
-            if (end >= len) { break; }
-            pos = end + 2;
-        }
-        return String.new();
+        return http_header_value(&self.headers, "location");
     }
 
     /// The value of the first trailer field with the given name (case-insensitive), or
     /// an empty string when absent. Trailers are only present on chunked responses
     /// that included trailing header fields after the zero chunk.
     String get_trailer(*self, str name) {
-        u8* data = self.trailers.data;
-        i64 len = self.trailers.len;
-        i64 pos = 0;
-        while (pos < len) {
-            i64 end = http_find_crlf(data, len, pos);
-            if (end < 0) { end = len; }
-            i64 colon = pos;
-            while (colon < end && data[colon] != (u8)':') { colon = colon + 1; }
-            if (colon > pos && colon < end
-                && http_equal_ci(data, pos, colon, name)) {
-                i64 value_start = colon + 1;
-                while (value_start < end && http_is_space(data[value_start])) { value_start = value_start + 1; }
-                return self.trailers.substr(value_start, end - value_start);
-            }
-            if (end >= len) { break; }
-            pos = end + 2;
-        }
-        return String.new();
+        return http_header_value(&self.trailers, name);
     }
 
     /// Read the head, skipping interim 1xx responses (100 Continue, 102, 103)
@@ -1511,13 +1389,7 @@ impl HttpStream {
         stream.head = move head;
         stream.conn = move conn;
         stream.pool_owner = owner;
-        u8* src = (u8*)host;
-        i64 k = 0;
-        while (k < 254 && src[k] != (u8)0) {
-            stream.key_host[k] = src[k];
-            k = k + 1;
-        }
-        stream.key_host[k] = (u8)0;
+        http_copy_host(&stream.key_host[0], host);
         stream.key_port = port;
         stream.key_https = https;
         stream.body_remaining = stream.head.content_length;
@@ -1591,17 +1463,11 @@ impl HttpStream {
                 if (size == 0) {
                     // Zero-size chunk: consume trailers until the blank line.
                     self.head.trailers.clear();
-                    while (true) {
-                        if (!http_read_line(io, &self.chunk_line, HTTP_CHUNK_LINE_MAX)) {
-                            return Err(HTTP_ERR_IO, "I/O error");
-                        }
-                        if (self.chunk_line.len == 0) {
-                            self.body_finished = true;
-                            return Ok(0);
-                        }
-                        self.head.trailers.push_str((str)self.chunk_line.data);
-                        self.head.trailers.push_str("\r\n");
+                    if (!http_read_trailers(io, &self.chunk_line, &self.head.trailers)) {
+                        return Err(HTTP_ERR_IO, "I/O error");
                     }
+                    self.body_finished = true;
+                    return Ok(0);
                 }
                 self.chunk_remaining = size;
                 self.chunk_want_size = false;
@@ -1613,15 +1479,7 @@ impl HttpStream {
             self.chunk_remaining = self.chunk_remaining - r.value();
             if (self.chunk_remaining == 0) {
                 // Consume the CRLF after the chunk.
-                u8 byte[2];
-                Result<i64, Error> c1 = transport_read(io, &byte[0], 1);
-                if (c1.failed() || c1.value() != 1 || byte[0] != (u8)'\r') {
-                    return Err(HTTP_ERR_MALFORMED, "malformed response");
-                }
-                Result<i64, Error> c2 = transport_read(io, &byte[1], 1);
-                if (c2.failed() || c2.value() != 1 || byte[1] != (u8)'\n') {
-                    return Err(HTTP_ERR_MALFORMED, "malformed response");
-                }
+                if (!http_read_crlf(io)) { return Err(HTTP_ERR_MALFORMED, "malformed response"); }
                 self.chunk_want_size = true;
             }
             return r;
@@ -1656,6 +1514,124 @@ impl HttpStream {
 impl Drop for HttpStream {
     void drop(*self) {
         self.close();
+    }
+}
+
+// --- Redirects ------------------------------------------------------------
+
+/// Internal: what `do` and `do_stream` carry from one redirect hop to the next.
+struct HttpRedirect {
+    str url;
+    str method;
+    str body;
+    str headers;
+    i32 count;
+    i32 limit;
+    // Origin for sensitive-header scoping (Go: Authorization and Cookie
+    // headers are dropped when a redirect leaves the host:port).
+    HttpUrl origin;
+    bool has_origin;
+    String next_url;
+    String hop_headers;
+    String scrubbed;
+}
+
+impl HttpRedirect {
+    /// Internal: the first hop of the URL request `request`.
+    HttpRedirect new(HttpRequest* request, i32 limit) {
+        HttpRedirect hop;
+        hop.url = request.url;
+        hop.method = request.method;
+        hop.body = request.body;
+        hop.headers = (str)request.headers.data;
+        hop.count = 0;
+        hop.limit = limit;
+        hop.has_origin = http_parse_url(request.url, &hop.origin);
+        hop.next_url = String.new();
+        hop.hop_headers = String.new();
+        hop.scrubbed = String.new();
+        return move hop;
+    }
+
+    /// Internal: the header block for this hop, plus the jar's cookies.
+    str header_block(*self, CookieJar* jar) {
+        self.hop_headers.clear();
+        HttpUrl parsed;
+        if (!http_parse_url(self.url, &parsed)) { return self.headers; }
+        String cookie_block = jar.cookies_for((str)&parsed.host[0], parsed.path, parsed.https);
+        if (cookie_block.len == 0) { return self.headers; }
+        if (self.headers != (str)0) { self.hop_headers.push_str(self.headers); }
+        self.hop_headers.push_str("Cookie: ");
+        self.hop_headers.push_str((str)cookie_block.data);
+        self.hop_headers.push_str("\r\n");
+        return (str)self.hop_headers.data;
+    }
+
+    /// Internal: stores response cookies against this hop's URL (Go stores
+    /// against req.URL, so redirect hops update the jar per hop).
+    void store_cookies(*self, CookieJar* jar, HttpResponse* response) {
+        HttpUrl parsed;
+        if (http_parse_url(self.url, &parsed)) {
+            Vec<Cookie> incoming = response.cookies();
+            jar.set_cookies((str)&parsed.host[0], parsed.path, &mut incoming);
+            incoming.drop();
+        }
+    }
+
+    /// Internal: moves to the hop `response` redirects to. 0 when it is not a
+    /// redirect that can be followed, else 1.
+    Result<i64, Error> follow(*self, HttpResponse* response) {
+        i32 status = response.status;
+        bool preserve = status == (i32)HttpStatus.TemporaryRedirect
+            || status == (i32)HttpStatus.PermanentRedirect;
+        if (!preserve && status != (i32)HttpStatus.MovedPermanently
+            && status != (i32)HttpStatus.Found && status != (i32)HttpStatus.SeeOther) {
+            return Ok(0);
+        }
+        String location = response.location();
+        if (location.len == 0) { return Ok(0); }
+        if (self.count >= self.limit) { return Err(HTTP_ERR_REDIRECT, "too many redirects"); }
+        // `url` may point into `next_url`, so resolve before dropping it.
+        String resolved = http_resolve_url(self.url, (str)location.data);
+        if (resolved.len == 0) { return Ok(0); }
+        self.next_url.drop();
+        self.next_url = move resolved;
+        if (!preserve && self.method != "HEAD") { self.method = "GET"; self.body = (str)0; }
+        self.url = (str)self.next_url.data;
+        // Cross-host redirect: drop sensitive headers (Go's rule).
+        HttpUrl next;
+        if (self.has_origin && http_parse_url(self.url, &next)
+            && (!http_host_eq((str)&next.host[0], (str)&self.origin.host[0])
+                || next.port != self.origin.port)) {
+            String scrubbed = String.new();
+            http_strip_sensitive_headers(self.headers, &scrubbed);
+            self.scrubbed.drop();
+            self.scrubbed = move scrubbed;
+            self.headers = (str)self.scrubbed.data;
+        }
+        self.count = self.count + 1;
+        return Ok(1);
+    }
+}
+
+/// Internal: an HTTP/1.1 request for one client hop. `headers` may be null.
+HttpRequest http_hop_request(str method, str path, str host, str body, str headers, bool keep_alive) {
+    HttpRequest req = HttpRequest.new(HttpVersion.Http11, method, path, host);
+    if (headers != (str)0) { req.headers.push_str(headers); }
+    if (body != (str)0) { req.set_body(body); }
+    if (keep_alive) { req.keep_alive(); }
+    return move req;
+}
+
+/// Internal: appends `count` decoded HTTP/2 fields as `name: value` lines.
+void http_append_fields(String* out, HpackField* fields, i64 count) {
+    i64 i = 0;
+    while (i < count) {
+        out.push_bytes(fields[i].name, fields[i].name_len);
+        out.push_str(": ");
+        out.push_bytes(fields[i].value, fields[i].value_len);
+        out.push_str("\r\n");
+        i += 1;
     }
 }
 
@@ -1715,23 +1691,10 @@ impl HttpClient {
     /// Opens a connection to `addr` without TLS, honoring the client timeout.
     /// Returns `HTTP_ERR_TIMEOUT` or `HTTP_ERR_CONNECT` on failure.
     Result<HttpConnection, Error> connect(*self, SocketAddr* addr, HttpVersion version) {
-        Result<TcpStream, Error> connect_result = TcpStream.connect_timeout(addr, self.timeout_secs);
-        if (connect_result.failed()) {
-            Error e = connect_result.get_error();
-            if (e.code == ETIMEDOUT) {
-                return Err(HTTP_ERR_TIMEOUT, "connection timed out");
-            }
-            return Err(HTTP_ERR_CONNECT, "connection failed");
-        }
-        TcpStream stream = connect_result.unwrap();
-        HttpConnection connection;
-        connection.stream = move stream;
-        connection.use_tls = false;
+        Result<HttpConnection, Error> connected = http_connect(addr, self.timeout_secs);
+        if (connected.failed()) { return connected; }
+        HttpConnection connection = connected.unwrap();
         connection.version = version;
-        connection.is_h2 = false;
-        connection.read_buf = (u8*)malloc(4096);
-        connection.read_buf_len = 0;
-        connection.read_buf_pos = 0;
         return Ok(move connection);
     }
 
@@ -1812,13 +1775,7 @@ impl HttpClient {
         conn.read_buf_pos = 0;
         PoolEntry entry;
         entry.conn = move conn;
-        u8* src = (u8*)host;
-        i64 k = 0;
-        while (k < 254 && src[k] != (u8)0) {
-            entry.host[k] = src[k];
-            k = k + 1;
-        }
-        entry.host[k] = (u8)0;
+        http_copy_host(&entry.host[0], host);
         entry.port = port;
         entry.https = https;
         entry.last_used = g_pool_seq;
@@ -1827,10 +1784,70 @@ impl HttpClient {
         self.pool.lock.unlock();
     }
 
-    /// One round trip: parse the URL, resolve the host, connect, send, and
-    /// read the response. `body` is the request body and `headers` a raw
-    /// CRLF-terminated header block ("Name: value\r\n..."); either may be
-    /// null. Honors the client's configured size limits.
+    /// Internal: `acquire` with the client timeout applied and, on a fresh
+    /// https connection, the TLS handshake done.
+    Result<HttpConnection, Error> open_hop(*self, str host, u16 port, bool https, bool* reused) {
+        Result<HttpConnection, Error> opened = self.acquire(host, port, https, reused);
+        if (opened.failed()) { return Err(opened.get_error()); }
+        HttpConnection conn = opened.unwrap();
+        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
+        if (https && !*reused) {
+            Error err;
+            if (!self.tls_handshake(&conn, host, &mut err)) {
+                return Err(move err);
+            }
+        }
+        return Ok(move conn);
+    }
+
+    /// Internal: `conn.send_head` or `conn.send` with the client's limits.
+    Result<HttpResponse, Error> send_on(*self, HttpConnection* conn, HttpRequest* request, bool head_only) {
+        if (head_only) { return conn.send_head(request, self.max_header_bytes); }
+        return conn.send(request, self.max_header_bytes, self.max_body_bytes);
+    }
+
+    /// Internal: sends `request` on `conn`. When a pooled connection fails (its
+    /// peer closed it while idle, so nothing was sent), discards it and retries
+    /// once, leaving the fresh connection in `conn`.
+    Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
+                                           str host, u16 port, bool https, bool head_only) {
+        Result<HttpResponse, Error> r = self.send_on(conn, request, head_only);
+        if (!r.failed() || !reused) { return r; }
+        conn.close();
+        bool reused2 = false;
+        Result<HttpConnection, Error> reopened = self.acquire(host, port, https, &mut reused2);
+        if (reopened.failed()) { return r; }
+        HttpConnection fresh = reopened.unwrap();
+        if (https) {
+            Error err;
+            if (!self.tls_handshake(&fresh, host, &mut err)) {
+                fresh.close();
+                return Err(move err);
+            }
+        }
+        *conn = move fresh;
+        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
+        return self.send_on(conn, request, head_only);
+    }
+
+    /// Internal: completes a full round trip on `conn`, then pools or closes it.
+    Result<HttpResponse, Error> exchange(*self, HttpConnection conn, bool reused, HttpRequest* request,
+                                         str host, u16 port, bool https) {
+        Result<HttpResponse, Error> r = self.send_retry(&conn, reused, request, host, port, https, false);
+        if (self.timeout_secs > 0) { conn.clear_timeout(); }
+        if (r.failed()) {
+            conn.close();
+            return Err(r.get_error());
+        }
+        HttpResponse response = r.unwrap();
+        if (self.use_pool && !request.close && !response.close_delimited) {
+            self.release(host, port, https, move conn);
+        } else {
+            conn.close();
+        }
+        return Ok(move response);
+    }
+
     /// One round trip: parse the URL, acquire a connection (pooled or fresh),
     /// send, and read the response. `body` is the request body and `headers`
     /// a raw CRLF-terminated header block ("Name: value\r\n..."); either may
@@ -1844,16 +1861,9 @@ impl HttpClient {
         }
         str host = (str)&parsed.host[0];
         bool reused = false;
-        Result<HttpConnection, Error> opened = self.acquire(host, parsed.port, parsed.https, &mut reused);
+        Result<HttpConnection, Error> opened = self.open_hop(host, parsed.port, parsed.https, &mut reused);
         if (opened.failed()) { return Err(opened.get_error()); }
         HttpConnection conn = opened.unwrap();
-        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-        if (parsed.https && !reused) {
-            Error err;
-            if (!self.tls_handshake(&conn, host, &mut err)) {
-                return Err(move err);
-            }
-        }
         if (conn.is_http2()) {
             StreamIo io = http_transport_io(&conn);
             H2Connection h2c;
@@ -1881,22 +1891,8 @@ impl HttpClient {
             response.version = HttpVersion.Http20;
             response.status = (i32)h2resp.status;
             response.reason.push_str(http_status_reason(response.status));
-            i64 hi = 0;
-            while (hi < h2resp.header_count) {
-                response.headers.push_bytes(h2resp.headers[hi].name, h2resp.headers[hi].name_len);
-                response.headers.push_str(": ");
-                response.headers.push_bytes(h2resp.headers[hi].value, h2resp.headers[hi].value_len);
-                response.headers.push_str("\r\n");
-                hi += 1;
-            }
-            i64 ti = 0;
-            while (ti < h2resp.trailer_count) {
-                response.trailers.push_bytes(h2resp.trailers[ti].name, h2resp.trailers[ti].name_len);
-                response.trailers.push_str(": ");
-                response.trailers.push_bytes(h2resp.trailers[ti].value, h2resp.trailers[ti].value_len);
-                response.trailers.push_str("\r\n");
-                ti += 1;
-            }
+            http_append_fields(&response.headers, &h2resp.headers[0], h2resp.header_count);
+            http_append_fields(&response.trailers, &h2resp.trailers[0], h2resp.trailer_count);
             if (h2resp.body != (u8*)0 && h2resp.body_len > 0) {
                 response.body.push_bytes(h2resp.body, h2resp.body_len);
                 response.content_length = h2resp.body_len;
@@ -1907,54 +1903,11 @@ impl HttpClient {
             conn.close();
             return Ok(move response);
         }
-        HttpRequest req = HttpRequest.new(HttpVersion.Http11, method, parsed.path, host);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        if (body != (str)0) { req.set_body(body); }
-        if (self.use_pool) { req.keep_alive(); }
-        Result<HttpResponse, Error> r = conn.send(&req, self.max_header_bytes, self.max_body_bytes);
-        if (r.failed() && reused) {
-
-            // The pooled connection's peer closed it while idle; discard and
-            // retry once on a fresh connection (nothing was sent).
-            conn.close();
-            bool reused2 = false;
-            Result<HttpConnection, Error> reopened = self.acquire(host, parsed.port, parsed.https, &mut reused2);
-            if (!reopened.failed()) {
-                HttpConnection fresh = reopened.unwrap();
-                bool ok = true;
-                if (parsed.https) {
-                    Error err;
-                    ok = self.tls_handshake(&fresh, host, &mut err);
-                    if (!ok) {
-                        fresh.close();
-                        return Err(move err);
-                    }
-                }
-                if (ok) {
-                    conn = move fresh;
-                    if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-                    r = conn.send(&req, self.max_header_bytes, self.max_body_bytes);
-                }
-            }
-        }
-        if (r.failed()) {
-            if (self.timeout_secs > 0) { conn.clear_timeout(); }
-            conn.close();
-            return Err(r.get_error());
-        }
-        HttpResponse response = r.unwrap();
-        if (self.timeout_secs > 0) { conn.clear_timeout(); }
-        if (self.use_pool && !response.close_delimited) {
-            self.release(host, parsed.port, parsed.https, move conn);
-        } else {
-            conn.close();
-        }
-        return Ok(move response);
+        HttpRequest req = http_hop_request(method, parsed.path, host, body, headers, self.use_pool);
+        // `req.close` is false exactly when pooling is on.
+        return self.exchange(move conn, reused, &req, host, parsed.port, parsed.https);
     }
 
-    /// One streaming round trip: like `request`, but only the response head
-    /// is read; the caller streams the body via HttpStream.read() and closes
-    /// it (returning the connection to the pool).
     /// One streaming round trip: like `request`, but only the response head
     /// is read; the caller streams the body via HttpStream.read() and closes
     /// it (returning the connection to the pool).
@@ -1965,44 +1918,11 @@ impl HttpClient {
         }
         str host = (str)&parsed.host[0];
         bool reused = false;
-        Result<HttpConnection, Error> opened = self.acquire(host, parsed.port, parsed.https, &mut reused);
+        Result<HttpConnection, Error> opened = self.open_hop(host, parsed.port, parsed.https, &mut reused);
         if (opened.failed()) { return Err(opened.get_error()); }
         HttpConnection conn = opened.unwrap();
-        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-        if (parsed.https && !reused) {
-            Error err;
-            if (!self.tls_handshake(&conn, host, &mut err)) {
-                return Err(move err);
-            }
-        }
-        HttpRequest req = HttpRequest.new(HttpVersion.Http11, method, parsed.path, host);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        if (body != (str)0) { req.set_body(body); }
-        if (self.use_pool) { req.keep_alive(); }
-        Result<HttpResponse, Error> h = conn.send_head(&req, self.max_header_bytes);
-        if (h.failed() && reused) {
-            // The pooled connection's peer closed it while idle; retry once.
-            conn.close();
-            bool reused2 = false;
-            Result<HttpConnection, Error> reopened = self.acquire(host, parsed.port, parsed.https, &mut reused2);
-            if (!reopened.failed()) {
-                HttpConnection fresh = reopened.unwrap();
-                bool ok = true;
-                if (parsed.https) {
-                    Error err;
-                    ok = self.tls_handshake(&fresh, host, &mut err);
-                    if (!ok) {
-                        fresh.close();
-                        return Err(move err);
-                    }
-                }
-                if (ok) {
-                    conn = move fresh;
-                    if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-                    h = conn.send_head(&req, self.max_header_bytes);
-                }
-            }
-        }
+        HttpRequest req = http_hop_request(method, parsed.path, host, body, headers, self.use_pool);
+        Result<HttpResponse, Error> h = self.send_retry(&conn, reused, &req, host, parsed.port, parsed.https, true);
         if (h.failed()) {
             conn.close();
             return Err(h.get_error());
@@ -2023,117 +1943,22 @@ impl HttpClient {
     Result<HttpResponse, Error> do(*self, HttpRequest* request) {
         if (request.url == (str)0) {
             bool reused = false;
-            Result<HttpConnection, Error> opened = self.acquire(request.host, 80, false, &mut reused);
+            Result<HttpConnection, Error> opened = self.open_hop(request.host, 80, false, &mut reused);
             if (opened.failed()) { return Err(opened.get_error()); }
             HttpConnection conn = opened.unwrap();
-            if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-            Result<HttpResponse, Error> r = conn.send(request, self.max_header_bytes, self.max_body_bytes);
-            if (r.failed() && reused) {
-                conn.close();
-                bool reused2 = false;
-                Result<HttpConnection, Error> reopened = self.acquire(request.host, 80, false, &mut reused2);
-                if (!reopened.failed()) {
-                    conn = reopened.unwrap();
-                    if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-                    r = conn.send(request, self.max_header_bytes, self.max_body_bytes);
-                }
-            }
-            if (r.failed()) {
-                if (self.timeout_secs > 0) { conn.clear_timeout(); }
-                conn.close();
-                return Err(r.get_error());
-            }
-            HttpResponse response = r.unwrap();
-            if (self.timeout_secs > 0) { conn.clear_timeout(); }
-            if (self.use_pool && !request.close && !response.close_delimited) {
-                self.release(request.host, 80, false, move conn);
-            } else {
-                conn.close();
-            }
-            return Ok(move response);
+            return self.exchange(move conn, reused, request, request.host, 80, false);
         }
-        str url = request.url;
-        str method = request.method;
-        str body = request.body;
-        str headers = (str)request.headers.data;
-        i32 redirects = 0;
-        String next_url = String.new();
-        String hop_headers = String.new();
-        String scrubbed = String.new();
-        // Origin for sensitive-header scoping (Go: Authorization and Cookie
-        // headers are dropped when a redirect leaves the host:port).
-        str origin_host = (str)0;
-        u16 origin_port = 0;
-        {
-            HttpUrl parsed0;
-            if (http_parse_url(request.url, &parsed0)) {
-                origin_host = (str)&parsed0.host[0];
-                origin_port = parsed0.port;
-            }
-        }
+        HttpRedirect hop = HttpRedirect.new(request, self.max_redirects);
         while (true) {
-            str hop_block = headers;
-            if (self.use_jar) {
-                hop_headers.clear();
-                HttpUrl parsed;
-                if (http_parse_url(url, &parsed)) {
-                    str host = (str)&parsed.host[0];
-                    String cookie_block = self.jar.cookies_for(host, parsed.path, parsed.https);
-                    if (cookie_block.len > 0) {
-                        if (headers != (str)0) { hop_headers.push_str(headers); }
-                        hop_headers.push_str("Cookie: ");
-                        hop_headers.push_str((str)cookie_block.data);
-                        hop_headers.push_str("\r\n");
-                        hop_block = (str)hop_headers.data;
-                    }
-                    cookie_block.drop();
-                }
-            }
-            Result<HttpResponse, Error> r = self.request(method, url, body, hop_block);
+            str block = hop.headers;
+            if (self.use_jar) { block = hop.header_block(&self.jar); }
+            Result<HttpResponse, Error> r = self.request(hop.method, hop.url, hop.body, block);
             if (r.failed()) { return r; }
             HttpResponse response = r.unwrap();
-            if (self.use_jar) {
-                // Store response cookies against the request URL (Go stores
-                // against req.URL, so redirect hops update the jar per hop).
-                HttpUrl parsed;
-                if (http_parse_url(url, &parsed)) {
-                    str host = (str)&parsed.host[0];
-                    Vec<Cookie> incoming = response.cookies();
-                    self.jar.set_cookies(host, parsed.path, &mut incoming);
-                    incoming.drop();
-                }
-            }
-            bool follow = false;
-            bool redirect_status = response.status == (i32)HttpStatus.MovedPermanently
-                || response.status == (i32)HttpStatus.Found
-                || response.status == (i32)HttpStatus.SeeOther
-                || response.status == (i32)HttpStatus.TemporaryRedirect
-                || response.status == (i32)HttpStatus.PermanentRedirect;
-            if (redirect_status) {
-                String location = response.location();
-                if (location.len > 0) {
-                    if (redirects >= self.max_redirects) {
-                        return Err(HTTP_ERR_REDIRECT, "too many redirects");
-                    }
-                    next_url = http_resolve_url(url, (str)location.data);
-                    if (next_url.len > 0) { follow = true; }
-                }
-            }
-            if (!follow) { return Ok(move response); }
-            bool preserve = response.status == (i32)HttpStatus.TemporaryRedirect
-                || response.status == (i32)HttpStatus.PermanentRedirect;
-            if (!preserve && method != "HEAD") { method = "GET"; body = (str)0; }
-            url = (str)next_url.data;
-            // Cross-host redirect: drop sensitive headers (Go's rule).
-            HttpUrl hop_parsed;
-            if (origin_host != (str)0 && http_parse_url(url, &hop_parsed)
-                && (!http_host_eq((str)&hop_parsed.host[0], origin_host)
-                    || hop_parsed.port != origin_port)) {
-                scrubbed.clear();
-                http_strip_sensitive_headers(headers, &scrubbed);
-                headers = (str)scrubbed.data;
-            }
-            redirects = redirects + 1;
+            if (self.use_jar) { hop.store_cookies(&self.jar, &response); }
+            Result<i64, Error> follow = hop.follow(&response);
+            if (follow.failed()) { return Err(follow.get_error()); }
+            if (follow.value() == 0) { return Ok(move response); }
             // The intermediate response drops at loop scope end; the next
             // iteration sends the follow-up request.
         }
@@ -2149,86 +1974,17 @@ impl HttpClient {
         if (request.url == (str)0) {
             return Err(HTTP_ERR_MALFORMED, "streaming requires a URL");
         }
-        str url = request.url;
-        str method = request.method;
-        str body = request.body;
-        str headers = (str)request.headers.data;
-        i32 redirects = 0;
-        String next_url = String.new();
-        String hop_headers = String.new();
-        String scrubbed = String.new();
-        // Origin for sensitive-header scoping (Go: Authorization and Cookie
-        // headers are dropped when a redirect leaves the host:port).
-        str origin_host = (str)0;
-        u16 origin_port = 0;
-        {
-            HttpUrl parsed0;
-            if (http_parse_url(request.url, &parsed0)) {
-                origin_host = (str)&parsed0.host[0];
-                origin_port = parsed0.port;
-            }
-        }
+        HttpRedirect hop = HttpRedirect.new(request, self.max_redirects);
         while (true) {
-            str hop_block = headers;
-            if (self.use_jar) {
-                hop_headers.clear();
-                HttpUrl parsed;
-                if (http_parse_url(url, &parsed)) {
-                    str host = (str)&parsed.host[0];
-                    String cookie_block = self.jar.cookies_for(host, parsed.path, parsed.https);
-                    if (cookie_block.len > 0) {
-                        if (headers != (str)0) { hop_headers.push_str(headers); }
-                        hop_headers.push_str("Cookie: ");
-                        hop_headers.push_str((str)cookie_block.data);
-                        hop_headers.push_str("\r\n");
-                        hop_block = (str)hop_headers.data;
-                    }
-                    cookie_block.drop();
-                }
-            }
-            Result<HttpStream, Error> s = self.request_stream(method, url, body, hop_block);
+            str block = hop.headers;
+            if (self.use_jar) { block = hop.header_block(&self.jar); }
+            Result<HttpStream, Error> s = self.request_stream(hop.method, hop.url, hop.body, block);
             if (s.failed()) { return s; }
             HttpStream stream = s.unwrap();
-            if (self.use_jar) {
-                HttpUrl parsed;
-                if (http_parse_url(url, &parsed)) {
-                    str host = (str)&parsed.host[0];
-                    Vec<Cookie> incoming = stream.head.cookies();
-                    self.jar.set_cookies(host, parsed.path, &mut incoming);
-                    incoming.drop();
-                }
-            }
-            bool follow = false;
-            bool redirect_status = stream.head.status == (i32)HttpStatus.MovedPermanently
-                || stream.head.status == (i32)HttpStatus.Found
-                || stream.head.status == (i32)HttpStatus.SeeOther
-                || stream.head.status == (i32)HttpStatus.TemporaryRedirect
-                || stream.head.status == (i32)HttpStatus.PermanentRedirect;
-            if (redirect_status) {
-                String location = stream.head.location();
-                if (location.len > 0) {
-                    if (redirects >= self.max_redirects) {
-                        return Err(HTTP_ERR_REDIRECT, "too many redirects");
-                    }
-                    next_url = http_resolve_url(url, (str)location.data);
-                    if (next_url.len > 0) { follow = true; }
-                }
-            }
-            if (!follow) { return Ok(move stream); }
-            bool preserve = stream.head.status == (i32)HttpStatus.TemporaryRedirect
-                || stream.head.status == (i32)HttpStatus.PermanentRedirect;
-            if (!preserve && method != "HEAD") { method = "GET"; body = (str)0; }
-            url = (str)next_url.data;
-            // Cross-host redirect: drop sensitive headers (Go's rule).
-            HttpUrl hop_parsed;
-            if (origin_host != (str)0 && http_parse_url(url, &hop_parsed)
-                && (!http_host_eq((str)&hop_parsed.host[0], origin_host)
-                    || hop_parsed.port != origin_port)) {
-                scrubbed.clear();
-                http_strip_sensitive_headers(headers, &scrubbed);
-                headers = (str)scrubbed.data;
-            }
-            redirects = redirects + 1;
+            if (self.use_jar) { hop.store_cookies(&self.jar, &stream.head); }
+            Result<i64, Error> follow = hop.follow(&stream.head);
+            if (follow.failed()) { return Err(follow.get_error()); }
+            if (follow.value() == 0) { return Ok(move stream); }
             stream.close(); // discard the 3xx hop (its body is unread)
         }
         // Unreachable — the loop above only exits via `return`.
@@ -2242,24 +1998,27 @@ impl HttpClient {
         return self.do_stream(&req);
     }
 
+    /// Internal: one `do` of `method` with a raw header block (may be null).
+    Result<HttpResponse, Error> send_with(*self, str method, str url, str body, str headers) {
+        HttpRequest req = HttpRequest.new(method, url, body);
+        if (headers != (str)0) { req.headers.push_str(headers); }
+        return self.do(&req);
+    }
+
     /// Sends GET `url` and reads the full response. Blocks; follows redirects.
     Result<HttpResponse, Error> get(*self, str url) {
-        HttpRequest req = HttpRequest.new("GET", url, (str)0);
-        return self.do(&req);
+        return self.send_with("GET", url, (str)0, (str)0);
     }
 
     /// Sends GET `url` with `body` and reads the full response.
     Result<HttpResponse, Error> get(*self, str url, str body) {
-        HttpRequest req = HttpRequest.new("GET", url, body);
-        return self.do(&req);
+        return self.send_with("GET", url, body, (str)0);
     }
 
     /// Sends GET `url` with `body` and raw `headers` (`Name: value\r\n` lines,
     /// appended verbatim).
     Result<HttpResponse, Error> get(*self, str url, str body, str headers) {
-        HttpRequest req = HttpRequest.new("GET", url, body);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        return self.do(&req);
+        return self.send_with("GET", url, body, headers);
     }
 
     /// Sends POST `url` with no body or content type.
@@ -2287,9 +2046,7 @@ impl HttpClient {
 
     /// Sends PUT `url` with `body` and raw `headers` (`Name: value\r\n` lines).
     Result<HttpResponse, Error> put(*self, str url, str body, str headers) {
-        HttpRequest req = HttpRequest.new("PUT", url, body);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        return self.do(&req);
+        return self.send_with("PUT", url, body, headers);
     }
 
     /// Sends DELETE `url` with no body.
@@ -2304,9 +2061,7 @@ impl HttpClient {
 
     /// Sends DELETE `url` with `body` and raw `headers` (`Name: value\r\n` lines).
     Result<HttpResponse, Error> delete(*self, str url, str body, str headers) {
-        HttpRequest req = HttpRequest.new("DELETE", url, body);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        return self.do(&req);
+        return self.send_with("DELETE", url, body, headers);
     }
 
     /// Sends HEAD `url`; the response has no body.
@@ -2321,9 +2076,7 @@ impl HttpClient {
 
     /// Sends HEAD `url` with `body` and raw `headers` (`Name: value\r\n` lines).
     Result<HttpResponse, Error> head(*self, str url, str body, str headers) {
-        HttpRequest req = HttpRequest.new("HEAD", url, body);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        return self.do(&req);
+        return self.send_with("HEAD", url, body, headers);
     }
 
     /// Sends PATCH `url` with no body.
@@ -2338,9 +2091,7 @@ impl HttpClient {
 
     /// Sends PATCH `url` with `body` and raw `headers` (`Name: value\r\n` lines).
     Result<HttpResponse, Error> patch(*self, str url, str body, str headers) {
-        HttpRequest req = HttpRequest.new("PATCH", url, body);
-        if (headers != (str)0) { req.headers.push_str(headers); }
-        return self.do(&req);
+        return self.send_with("PATCH", url, body, headers);
     }
 }
 
@@ -2527,17 +2278,9 @@ impl ResponseWriter {
     ResponseWriter new(StreamIo io, HttpVersion version, bool close_conn) {
         ResponseWriter w;
         w.io = io;
-        w.version = version;
-        w.status_code = 200;
         w.headers = String.new();
         w.wire_buf = String.new();
-        w.header_written = false;
-        w.chunked = false;
-        w.close_connection = close_conn;
-        w.has_content_length = false;
-        w.is_h2 = false;
-        w.h2_stream_id = 0;
-        w.h2_conn_ptr = (void*)0;
+        w.reset(version, close_conn);
         return move w;
     }
 
@@ -2699,6 +2442,18 @@ struct RouteEntry {
     void(ResponseWriter*, HttpRequest*) handler;
 }
 
+/// Internal: a route method that accepts every request method.
+bool http_any_method(str method) {
+    return method == (str)0 || strlen(method) == 0 || strcmp(method, "*") == 0;
+}
+
+/// Internal: whether `e` covers path `p`: exactly when `len` < 0, else as its
+/// prefix of length `len`.
+bool http_route_covers(RouteEntry* e, Slice<u8> p, i64 len) {
+    if (len < 0) { return p == e.pattern; }
+    return strlen(e.pattern) == len && p.starts_with(e.pattern);
+}
+
 /// A request router (Go's ServeMux). Exact paths win; otherwise the longest
 /// registered prefix matches as a plain string prefix (so `/api` also
 /// matches `/apiary`). HEAD falls back to GET handlers. A path match with no
@@ -2754,6 +2509,58 @@ impl ServeMux {
         self.handle_func("OPTIONS", pattern, handler);
     }
 
+    /// Internal: dispatches `r` among the routes covering `p` (see
+    /// `http_route_covers`): the first one accepting `m`, else a GET route for
+    /// HEAD, else 405. Returns false when no route covers `p`.
+    bool dispatch(&self, ResponseWriter* w, HttpRequest* r, Slice<u8> p, str m, i64 len) {
+        i64 n = self.routes.len();
+        bool covered = false;
+        for (i64 i = 0; i < n; i = i + 1) {
+            RouteEntry* e = self.routes.get_ptr(i);
+            if (!http_route_covers(e, p, len)) { continue; }
+            covered = true;
+            if (http_any_method(e.method) || strcmp(e.method, m) == 0) {
+                void(ResponseWriter*, HttpRequest*) h = e.handler;
+                h(w, r);
+                return true;
+            }
+        }
+        if (!covered) { return false; }
+
+        if (strcmp(m, "HEAD") == 0) {
+            for (i64 i = 0; i < n; i = i + 1) {
+                RouteEntry* e = self.routes.get_ptr(i);
+                if (http_route_covers(e, p, len) && strcmp(e.method, "GET") == 0) {
+                    void(ResponseWriter*, HttpRequest*) h = e.handler;
+                    h(w, r);
+                    return true;
+                }
+            }
+        }
+
+        String allow = String.new();
+        bool first = true;
+        for (i64 i = 0; i < n; i = i + 1) {
+            RouteEntry* e = self.routes.get_ptr(i);
+            if (http_route_covers(e, p, len)) {
+                str em = e.method;
+                if (http_any_method(em)) {
+                    em = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
+                }
+                if (!allow.contains(em)) {
+                    if (!first) { allow.push_str(", "); }
+                    allow.push_str(em);
+                    first = false;
+                }
+            }
+        }
+        w.set_header("Allow", (str)allow.data);
+        w.set_header("Content-Type", "text/plain; charset=utf-8");
+        w.write_header(405);
+        w.write_str("405 Method Not Allowed\n");
+        return true;
+    }
+
     /// Dispatches `r` to the matching route, or writes a 404/405 response.
     /// Thread-safe: it only reads the route table, so worker threads share
     /// one mux. Handlers run concurrently and must synchronize any state.
@@ -2761,63 +2568,12 @@ impl ServeMux {
         Slice<u8> p = r.path_slice();
         str m = r.method;
         if (m == (str)0) { m = "GET"; }
-        let any_method = (str method) => method == (str)0 || strlen(method) == 0 || strcmp(method, "*") == 0;
-        let matches_method = (str method) => any_method(method) || strcmp(method, m) == 0;
-        i64 n = self.routes.len();
 
         // 1. Exact path matches
-        bool has_exact_path = false;
-        for (i64 i = 0; i < n; i = i + 1) {
-            RouteEntry* e = self.routes.get_ptr(i);
-            if (p == e.pattern) {
-                has_exact_path = true;
-                if (matches_method(e.method)) {
-                    void(ResponseWriter*, HttpRequest*) h = e.handler;
-                    h(w, r);
-                    return;
-                }
-            }
-        }
-
-        // Exact path: if request is HEAD, allow GET handler as fallback
-        if (has_exact_path && strcmp(m, "HEAD") == 0) {
-            for (i64 i = 0; i < n; i = i + 1) {
-                RouteEntry* e = self.routes.get_ptr(i);
-                if (p == e.pattern && strcmp(e.method, "GET") == 0) {
-                    void(ResponseWriter*, HttpRequest*) h = e.handler;
-                    h(w, r);
-                    return;
-                }
-            }
-        }
-
-        // Exact path matched but method did not: 405 Method Not Allowed
-        if (has_exact_path) {
-            String allow = String.new();
-            bool first = true;
-            for (i64 i = 0; i < n; i = i + 1) {
-                RouteEntry* e = self.routes.get_ptr(i);
-                if (p == e.pattern) {
-                    str em = e.method;
-                    if (any_method(em)) {
-                        em = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
-                    }
-                    if (!allow.contains(em)) {
-                        if (!first) { allow.push_str(", "); }
-                        allow.push_str(em);
-                        first = false;
-                    }
-                }
-            }
-            w.set_header("Allow", (str)allow.data);
-            w.set_header("Content-Type", "text/plain; charset=utf-8");
-            w.write_header(405);
-            w.write_str("405 Method Not Allowed\n");
-            allow.drop();
-            return;
-        }
+        if (self.dispatch(w, r, p, m, -1)) { return; }
 
         // 2. Prefix matches (find longest matching prefix)
+        i64 n = self.routes.len();
         i64 best_len = -1;
         for (i64 i = 0; i < n; i = i + 1) {
             RouteEntry* e = self.routes.get_ptr(i);
@@ -2826,59 +2582,7 @@ impl ServeMux {
                 best_len = elen;
             }
         }
-
-        if (best_len >= 0) {
-            // Check matching method on best prefix
-            for (i64 i = 0; i < n; i = i + 1) {
-                RouteEntry* e = self.routes.get_ptr(i);
-                i64 elen = strlen(e.pattern);
-                if (elen == best_len && p.starts_with(e.pattern)) {
-                    if (matches_method(e.method)) {
-                        void(ResponseWriter*, HttpRequest*) h = e.handler;
-                        h(w, r);
-                        return;
-                    }
-                }
-            }
-
-            // Prefix: if HEAD, allow GET handler as fallback
-            if (strcmp(m, "HEAD") == 0) {
-                for (i64 i = 0; i < n; i = i + 1) {
-                    RouteEntry* e = self.routes.get_ptr(i);
-                    i64 elen = strlen(e.pattern);
-                    if (elen == best_len && p.starts_with(e.pattern) && strcmp(e.method, "GET") == 0) {
-                        void(ResponseWriter*, HttpRequest*) h = e.handler;
-                        h(w, r);
-                        return;
-                    }
-                }
-            }
-
-            // Prefix matched but method did not: 405 Method Not Allowed
-            String allow = String.new();
-            bool first = true;
-            for (i64 i = 0; i < n; i = i + 1) {
-                RouteEntry* e = self.routes.get_ptr(i);
-                i64 elen = strlen(e.pattern);
-                if (elen == best_len && p.starts_with(e.pattern)) {
-                    str em = e.method;
-                    if (any_method(em)) {
-                        em = "GET, POST, PUT, DELETE, HEAD, OPTIONS";
-                    }
-                    if (!allow.contains(em)) {
-                        if (!first) { allow.push_str(", "); }
-                        allow.push_str(em);
-                        first = false;
-                    }
-                }
-            }
-            w.set_header("Allow", (str)allow.data);
-            w.set_header("Content-Type", "text/plain; charset=utf-8");
-            w.write_header(405);
-            w.write_str("405 Method Not Allowed\n");
-            allow.drop();
-            return;
-        }
+        if (best_len >= 0 && self.dispatch(w, r, p, m, best_len)) { return; }
 
         // 3. Fallback: 404 page not found
         w.set_header("Content-Type", "text/plain; charset=utf-8");
@@ -3107,11 +2811,22 @@ struct HttpWorkerContext {
     i32 lfd;
 }
 
-/// Internal: accept loop for an extra worker thread; runs until the listener
+/// Internal: applies the server's socket options to an accepted connection.
+TcpStream http_accepted_stream(HttpServer* s, i32 fd) {
+    TcpStream stream = TcpStream.from_fd(fd);
+    stream.set_nodelay(true);
+    if (s.read_timeout_secs > 0) {
+        stream.sock.set_recv_timeout(s.read_timeout_secs);
+    }
+    if (s.write_timeout_secs > 0) {
+        stream.sock.set_send_timeout(s.write_timeout_secs);
+    }
+    return move stream;
+}
+
+/// Internal: the accept loop of an extra worker thread; runs until the listener
 /// fails with EBADF or EINVAL.
-void http_acceptor_worker(HttpWorkerContext ctx) {
-    HttpServer* s = ctx.server;
-    i32 lfd = ctx.lfd;
+void http_accept_loop(HttpServer* s, i32 lfd, bool tls, str cert, str key) {
     while (true) {
         Result<i64, Error> a = try_accept4(lfd, (void*)0, (u32*)0, SOCK_CLOEXEC);
         if (a.err_is(EINTR)) {
@@ -3119,15 +2834,12 @@ void http_acceptor_worker(HttpWorkerContext ctx) {
         }
         match a {
             Ok(fd) : {
-                TcpStream stream = TcpStream.from_fd((i32)fd);
-                stream.set_nodelay(true);
-                if (s.read_timeout_secs > 0) {
-                    stream.sock.set_recv_timeout(s.read_timeout_secs);
+                TcpStream stream = http_accepted_stream(s, (i32)fd);
+                if (tls) {
+                    s.serve_tls_conn(move stream, cert, key);
+                } else {
+                    s.serve_conn(move stream);
                 }
-                if (s.write_timeout_secs > 0) {
-                    stream.sock.set_send_timeout(s.write_timeout_secs);
-                }
-                s.serve_conn(move stream);
             },
             Err(e) : {
                 if (a.err_is(EBADF) || a.err_is(EINVAL)) {
@@ -3137,6 +2849,12 @@ void http_acceptor_worker(HttpWorkerContext ctx) {
             },
         };
     }
+}
+
+/// Internal: accept loop for an extra worker thread; runs until the listener
+/// fails with EBADF or EINVAL.
+void http_acceptor_worker(HttpWorkerContext ctx) {
+    http_accept_loop(ctx.server, ctx.lfd, false, "", "");
 }
 
 /// Internal: the server, listening fd, and certificate paths for TLS workers.
@@ -3151,35 +2869,7 @@ struct HttpTlsWorkerContext {
 
 /// Internal: TLS accept loop for an extra worker thread.
 void http_tls_acceptor_worker(HttpTlsWorkerContext ctx) {
-    HttpServer* s = ctx.server;
-    i32 lfd = ctx.lfd;
-    str cert = ctx.cert_file;
-    str key = ctx.key_file;
-    while (true) {
-        Result<i64, Error> a = try_accept4(lfd, (void*)0, (u32*)0, SOCK_CLOEXEC);
-        if (a.err_is(EINTR)) {
-            a = try_accept4(lfd, (void*)0, (u32*)0, SOCK_CLOEXEC);
-        }
-        match a {
-            Ok(fd) : {
-                TcpStream stream = TcpStream.from_fd((i32)fd);
-                stream.set_nodelay(true);
-                if (s.read_timeout_secs > 0) {
-                    stream.sock.set_recv_timeout(s.read_timeout_secs);
-                }
-                if (s.write_timeout_secs > 0) {
-                    stream.sock.set_send_timeout(s.write_timeout_secs);
-                }
-                s.serve_tls_conn(move stream, cert, key);
-            },
-            Err(e) : {
-                if (a.err_is(EBADF) || a.err_is(EINVAL)) {
-                    break;
-                }
-                continue;
-            },
-        };
-    }
+    http_accept_loop(ctx.server, ctx.lfd, true, ctx.cert_file, ctx.key_file);
 }
 
 impl HttpServer {
@@ -3251,34 +2941,14 @@ impl HttpServer {
         self.custom_mux = mux;
     }
 
-    /// Serves one plain connection (HTTP/1.x with keep-alive, or h2c prior
-    /// knowledge) until it closes. Blocks; takes ownership of `stream`.
-    /// Thread-safe: worker threads serve connections on one shared server.
-    void serve_conn(&self, TcpStream stream) {
-        HttpConnection conn = HttpConnection.from_stream(move stream);
-        StreamIo io = http_transport_io(&conn);
+    /// Internal: the mux requests are routed through.
+    ServeMux* active_mux(&self) {
+        if (self.custom_mux != (ServeMux*)0) { return self.custom_mux; }
+        return &self.mux;
+    }
 
-        // Transparent HTTP/2 prior-knowledge (h2c) detection
-        if (self.enable_h2) {
-            u8 magic[24];
-            Result<i64, Error> mr = transport_read(&io, &magic[0], H2_CLIENT_PREFACE_LEN);
-            if (mr.success() && mr.value() == H2_CLIENT_PREFACE_LEN) {
-                if (memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0) {
-                    if (self.custom_mux != (ServeMux*)0) {
-                        h2_serve_conn(&io, self.custom_mux, self.max_body_bytes);
-                    } else {
-                        h2_serve_conn(&io, &self.mux, self.max_body_bytes);
-                    }
-                    conn.close();
-                    conn.drop();
-                    return;
-                }
-            }
-            if (mr.success() && mr.value() > 0) {
-                http_transport_rewind(&io, mr.value());
-            }
-        }
-
+    /// Internal: serves HTTP/1.x requests on `conn` until it should close.
+    void serve_requests(&self, HttpConnection* conn, StreamIo io, bool is_tls) {
         HttpRequest req = HttpRequest.empty();
         ResponseWriter w = ResponseWriter.new(io, HttpVersion.Http11, false);
         i64 req_count = 0;
@@ -3297,8 +2967,17 @@ impl HttpServer {
                 conn.stream.sock.set_recv_timeout(self.read_timeout_secs);
             }
 
+            if (is_tls) {
+                req.is_tls_req = true;
+                str tls_ver = transport_tls_version((void*)&conn.tls_state[0]);
+                if (tls_ver != (str)0 && strlen(tls_ver) > 0) {
+                    req.tls_version_str.push_str(tls_ver);
+                }
+            }
+
             // HTTP/1.1 mandatory Host header check (RFC 9112 §3.2)
-            if (req.version == HttpVersion.Http11 && req.host_slice.len == 0 && (req.host == (str)0 || strlen(req.host) == 0)) {
+            if (req.version == HttpVersion.Http11 && req.host_slice.len == 0
+                && (req.host == (str)0 || strlen(req.host) == 0)) {
                 ResponseWriter bad_w = ResponseWriter.new(io, req.version, true);
                 bad_w.set_header("Content-Type", "text/plain; charset=utf-8");
                 bad_w.set_header("Connection", "close");
@@ -3322,11 +3001,7 @@ impl HttpServer {
 
             bool close_conn = req.close;
             w.reset(req.version, close_conn);
-            if (self.custom_mux != (ServeMux*)0) {
-                self.custom_mux.serve_http(&mut w, &mut req);
-            } else {
-                self.mux.serve_http(&mut w, &mut req);
-            }
+            self.active_mux().serve_http(&mut w, &mut req);
             w.finish();
 
             if (close_conn) {
@@ -3335,16 +3010,42 @@ impl HttpServer {
         }
         w.drop();
         req.drop();
+    }
+
+    /// Serves one plain connection (HTTP/1.x with keep-alive, or h2c prior
+    /// knowledge) until it closes. Blocks; takes ownership of `stream`.
+    /// Thread-safe: worker threads serve connections on one shared server.
+    void serve_conn(&self, TcpStream stream) {
+        HttpConnection conn = HttpConnection.from_stream(move stream);
+        StreamIo io = http_transport_io(&conn);
+
+        // Transparent HTTP/2 prior-knowledge (h2c) detection
+        if (self.enable_h2) {
+            u8 magic[24];
+            Result<i64, Error> mr = transport_read(&io, &magic[0], H2_CLIENT_PREFACE_LEN);
+            if (mr.success() && mr.value() == H2_CLIENT_PREFACE_LEN) {
+                if (memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0) {
+                    h2_serve_conn(&io, self.active_mux(), self.max_body_bytes);
+                    conn.close();
+                    conn.drop();
+                    return;
+                }
+            }
+            if (mr.success() && mr.value() > 0) {
+                http_transport_rewind(&io, mr.value());
+            }
+        }
+
+        self.serve_requests(&conn, io, false);
         conn.close();
         conn.drop();
     }
 
-    /// Binds `addr`, starts the extra worker threads, and serves forever on the
-    /// calling thread. Returns only when binding fails or the listener breaks.
-    Result<i64, Error> listen_and_serve(&mut self) {
+    /// Internal: listens on `addr`, defaulting to `default_port`.
+    Result<TcpListener, Error> bind_listener(&self, u16 default_port) {
         String ip = String.new();
-        u16 port = 80;
-        http_parse_host_port(self.addr, &mut ip, &mut port);
+        u16 port = default_port;
+        http_parse_host_port(self.addr, &mut ip, &mut port, default_port);
 
         Result<SocketAddr, AddrError> ar = SocketAddr.v4((str)ip.data, port);
         ip.drop();
@@ -3356,6 +3057,38 @@ impl HttpServer {
         if (!listener.valid()) {
             return Err(HTTP_ERR_CONNECT, "failed to bind socket");
         }
+        return Ok(move listener);
+    }
+
+    /// Internal: serves connections on the calling thread until the listener breaks.
+    void accept_connections(&self, TcpListener* listener, bool tls, str cert, str key) {
+        while (true) {
+            Result<i64, Error> a = listener.accept();
+            match a {
+                Ok(fd) : {
+                    TcpStream stream = http_accepted_stream(self, (i32)fd);
+                    if (tls) {
+                        self.serve_tls_conn(move stream, cert, key);
+                    } else {
+                        self.serve_conn(move stream);
+                    }
+                },
+                Err(e) : {
+                    if (a.err_is(EBADF) || a.err_is(EINVAL)) {
+                        break;
+                    }
+                    continue;
+                },
+            };
+        }
+    }
+
+    /// Binds `addr`, starts the extra worker threads, and serves forever on the
+    /// calling thread. Returns only when binding fails or the listener breaks.
+    Result<i64, Error> listen_and_serve(&mut self) {
+        Result<TcpListener, Error> bound = self.bind_listener((u16)80);
+        if (bound.failed()) { return Err(bound.get_error()); }
+        TcpListener listener = bound.unwrap();
 
         // Extra acceptors are detached: like the loop below, they serve
         // until the listener breaks.
@@ -3369,29 +3102,7 @@ impl HttpServer {
             spawned = spawned + 1;
         }
 
-        while (true) {
-            Result<i64, Error> a = listener.accept();
-            match a {
-                Ok(fd) : {
-                    TcpStream stream = TcpStream.from_fd((i32)fd);
-                    stream.set_nodelay(true);
-                    if (self.read_timeout_secs > 0) {
-                        stream.sock.set_recv_timeout(self.read_timeout_secs);
-                    }
-                    if (self.write_timeout_secs > 0) {
-                        stream.sock.set_send_timeout(self.write_timeout_secs);
-                    }
-
-                    self.serve_conn(move stream);
-                },
-                Err(e) : {
-                    if (a.err_is(EBADF) || a.err_is(EINVAL)) {
-                        break;
-                    }
-                    continue;
-                },
-            };
-        }
+        self.accept_connections(&listener, false, "", "");
         return Ok(0);
     }
 
@@ -3417,79 +3128,14 @@ impl HttpServer {
             if (mr.success() && mr.value() == H2_CLIENT_PREFACE_LEN) {
                 if (memcmp((const void*)&magic[0], (const void*)H2_CLIENT_PREFACE, H2_CLIENT_PREFACE_LEN) == 0) {
                     str tls_ver = transport_tls_version((void*)&conn.tls_state[0]);
-                    if (self.custom_mux != (ServeMux*)0) {
-                        h2_serve_conn(&io, self.custom_mux, self.max_body_bytes, true, tls_ver);
-                    } else {
-                        h2_serve_conn(&io, &self.mux, self.max_body_bytes, true, tls_ver);
-                    }
+                    h2_serve_conn(&io, self.active_mux(), self.max_body_bytes, true, tls_ver);
                 }
             }
             conn.close();
             conn.drop();
             return;
         }
-        HttpRequest req = HttpRequest.empty();
-        ResponseWriter w = ResponseWriter.new(io, HttpVersion.Http11, false);
-        i64 req_count = 0;
-
-        while (true) {
-            req.reset();
-            if (req_count > 0 && self.keep_alive_timeout_ms > 0) {
-                conn.stream.sock.set_recv_timeout_ms(self.keep_alive_timeout_ms);
-            }
-            Result<i64, Error> hr = req.read_head(&io, self.max_header_bytes);
-            if (hr.failed() || hr.value() == 0) {
-                break;
-            }
-            req_count = req_count + 1;
-            if (self.read_timeout_secs > 0) {
-                conn.stream.sock.set_recv_timeout(self.read_timeout_secs);
-            }
-
-            req.is_tls_req = true;
-            str tls_ver = transport_tls_version((void*)&conn.tls_state[0]);
-            if (tls_ver != (str)0 && strlen(tls_ver) > 0) {
-                req.tls_version_str.push_str(tls_ver);
-            }
-
-            // HTTP/1.1 mandatory Host header check (RFC 9112 §3.2)
-            if (req.version == HttpVersion.Http11 && req.host_slice.len == 0 && (req.host == (str)0 || strlen(req.host) == 0)) {
-                ResponseWriter bad_w = ResponseWriter.new(io, req.version, true);
-                bad_w.set_header("Content-Type", "text/plain; charset=utf-8");
-                bad_w.set_header("Connection", "close");
-                bad_w.write_header(400);
-                bad_w.write_str("400 Bad Request: missing required Host header\n");
-                bad_w.finish();
-                bad_w.drop();
-                break;
-            }
-
-            // Expect: 100-continue handling (RFC 9110 §10.1.1)
-            Slice<u8> expect = req.header_slice("expect");
-            if (expect.len > 0 && expect.equals_str("100-continue")) {
-                transport_write(&io, (u8*)"HTTP/1.1 100 Continue\r\n\r\n", 25);
-            }
-
-            Result<i64, Error> br = req.read_body(&io, self.max_body_bytes);
-            if (br.failed()) {
-                break;
-            }
-
-            bool close_conn = req.close;
-            w.reset(req.version, close_conn);
-            if (self.custom_mux != (ServeMux*)0) {
-                self.custom_mux.serve_http(&mut w, &mut req);
-            } else {
-                self.mux.serve_http(&mut w, &mut req);
-            }
-            w.finish();
-
-            if (close_conn) {
-                break;
-            }
-        }
-        w.drop();
-        req.drop();
+        self.serve_requests(&conn, io, true);
         conn.close();
         conn.drop();
     }
@@ -3497,21 +3143,9 @@ impl HttpServer {
     /// Like `listen_and_serve`, over TLS with the given PEM files. Requires
     /// `tls_init()`. The first certificate loaded is reused process-wide.
     Result<i64, Error> listen_and_serve_tls(&mut self, str cert_file, str key_file) {
-        String ip = String.new();
-        u16 port = 443;
-        http_parse_host_port(self.addr, &mut ip, &mut port, (u16)443);
-
-        Result<SocketAddr, AddrError> ar = SocketAddr.v4((str)ip.data, port);
-        ip.drop();
-        if (ar.failed()) {
-            return Err(HTTP_ERR_CONNECT, "invalid bind address");
-        }
-        SocketAddr sa = ar.unwrap();
-        TcpListener listener = TcpListener.bind(&sa, 128);
-        if (!listener.valid()) {
-            return Err(HTTP_ERR_CONNECT, "failed to bind socket");
-        }
-
+        Result<TcpListener, Error> bound = self.bind_listener((u16)443);
+        if (bound.failed()) { return Err(bound.get_error()); }
+        TcpListener listener = bound.unwrap();
 
         // Extra acceptors are detached: like the loop below, they serve
         // until the listener breaks.
@@ -3526,29 +3160,7 @@ impl HttpServer {
             if (!worker.started()) { break; }
             spawned = spawned + 1;
         }
-        while (true) {
-            Result<i64, Error> a = listener.accept();
-            match a {
-                Ok(fd) : {
-                    TcpStream stream = TcpStream.from_fd((i32)fd);
-                    stream.set_nodelay(true);
-                    if (self.read_timeout_secs > 0) {
-                        stream.sock.set_recv_timeout(self.read_timeout_secs);
-                    }
-                    if (self.write_timeout_secs > 0) {
-                        stream.sock.set_send_timeout(self.write_timeout_secs);
-                    }
-
-                    self.serve_tls_conn(move stream, cert_file, key_file);
-                },
-                Err(e) : {
-                    if (a.err_is(EBADF) || a.err_is(EINVAL)) {
-                        break;
-                    }
-                    continue;
-                },
-            };
-        }
+        self.accept_connections(&listener, true, cert_file, key_file);
         return Ok(0);
     }
 
