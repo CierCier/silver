@@ -551,6 +551,21 @@ fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
             assert_eq!(parse(&blocks(100_000)).expect_err("too deep").message, "nesting exceeds maximum depth (2000)");
             let generic = format!("void f({}i32{} a) {{}}", "B<".repeat(100_000), ">".repeat(100_000));
             assert_eq!(parse(&generic).expect_err("too deep").message, "nesting exceeds maximum depth (2000)");
+            // The levels of an operand or an element count in what wraps it.
+            let twice = |n: usize| {
+                [
+                    body(format!("let a = {}1{};", "- ".repeat(n), " + 1".repeat(n))),
+                    body(format!("let a = (b{0}){0};", ".c".repeat(n))),
+                    body(format!("B<i32{0}>{0} a;", "*".repeat(n))),
+                    body(format!("i32{} a{};", "*".repeat(n), "[1]".repeat(n))),
+                    body(format!("let a = f<B<i32{0}>{0}>();", "*".repeat(n))),
+                    format!("i32{} a{};", "*".repeat(n), "[1]".repeat(n)),
+                ]
+            };
+            for (shallow, deep) in twice(900).iter().zip(twice(1500)) {
+                assert!(parse(shallow).is_ok(), "{:.60}: {:?}", shallow, parse(shallow).err());
+                assert_eq!(parse(&deep).expect_err("too deep").message, "nesting exceeds maximum depth (2000)", "{deep:.60}");
+            }
         })
         .unwrap()
         .join()

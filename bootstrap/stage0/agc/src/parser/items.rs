@@ -608,10 +608,11 @@ impl<'t> Parser<'t> {
             return self.error(MUT_QUALIFIER);
         }
         let base = self.require_ty("expected declaration type")?;
+        let height = self.type_height;
         let mut declarators = Vec::new();
         loop {
             let name = self.ident("expected declaration name")?;
-            let ty = self.declared_array(base.clone())?;
+            let ty = self.declared_array(base.clone(), height)?;
             let tags = if allow_tags { self.tags()? } else { Default::default() };
             let mut end = self.prev().end;
             let mut initializer = None;
@@ -652,10 +653,11 @@ impl<'t> Parser<'t> {
         };
         self.through_semicolon("expected a function, or a global variable ending in ';'", |p| {
             let mut var_type = p.require_ty("expected global variable type")?;
+            let height = p.type_height;
             let name = p.ident("expected global variable name")?;
             let is_volatile = volatile_binding(&mut var_type, qualifiers.is_volatile);
             if p.at(&Token::LeftBracket) && p.nth(1).is_some() {
-                var_type = p.declared_array(var_type)?;
+                var_type = p.declared_array(var_type, height)?;
                 // Concrete dimensions of a global span its qualifiers too.
                 let full = p.span_from(start);
                 let mut dimension = &mut var_type;

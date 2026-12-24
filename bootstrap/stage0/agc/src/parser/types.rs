@@ -120,9 +120,10 @@ fn wrap_array_dims(element: Type, bounds: Vec<(ast::Expression, Span)>) -> Type 
 impl<'t> Parser<'t> {
     /// A type at the cursor, or `None` with the cursor unmoved.
     pub(super) fn ty(&mut self, grammar: Grammar) -> Option<Type> {
-        let outer = self.nesting;
-        let ty = self.speculate(|p| p.deepen(1).ok().and_then(|()| p.type_parts(grammar)));
-        self.nesting = outer;
+        let siblings = std::mem::take(&mut self.deepest);
+        let ty = self.speculate(|p| p.nested(|p| Ok(p.type_parts(grammar))).ok().flatten());
+        self.type_height = self.deepest.saturating_sub(self.nesting);
+        self.deepest = if ty.is_some() { self.deepest.max(siblings) } else { siblings };
         ty
     }
 
@@ -156,7 +157,7 @@ impl<'t> Parser<'t> {
         loop {
             match self.peek() {
                 Some(Token::Star) => {
-                    self.deepen(1).ok()?;
+                    self.wrap(1).ok()?;
                     self.pos += 1;
                     let pointer = ast::PointerType {
                         is_mutable: !is_const,
@@ -168,7 +169,7 @@ impl<'t> Parser<'t> {
                 }
                 Some(Token::LeftBracket) if grammar != Grammar::ExpressionHead => {
                     let bounds = self.array_bounds().ok()?;
-                    self.deepen(bounds.len()).ok()?;
+                    self.wrap(bounds.len()).ok()?;
                     ty = wrap_array_dims(ty, bounds);
                 }
                 _ => break,
@@ -311,6 +312,7 @@ impl<'t> Parser<'t> {
         } else {
             Span::new(return_type.span.start, self.prev().end)
         };
+        self.wrap(1).ok()?;
         let function = ast::FunctionType {
             parameters,
             return_type: Box::new(return_type),
@@ -318,13 +320,14 @@ impl<'t> Parser<'t> {
         Some(ty_of(TypeKind::Function(function), span))
     }
 
-    /// `element` with the array suffixes after a declared name.
-    pub(super) fn declared_array(&mut self, element: Type) -> Result<Type, ParseError> {
+    /// `element`, which has `height` levels, with the array suffixes after a
+    /// declared name.
+    pub(super) fn declared_array(&mut self, element: Type, height: usize) -> Result<Type, ParseError> {
         let bounds = self.array_bounds().map_err(|span| ParseError {
             message: "expected array size expression".to_string(),
             span,
         })?;
-        self.nested(|p| p.deepen(bounds.len()))?;
+        self.nested(|p| p.wrap(height + bounds.len()))?;
         Ok(wrap_array_dims(element, bounds))
     }
 
@@ -352,16 +355,20 @@ impl<'t> Parser<'t> {
     /// name resolution. Any other slot is a value expression.
     pub(super) fn generic_args(&mut self, grammar: Grammar) -> GenericArgs {
         let key = (self.pos, self.end, grammar.in_expression());
-        if let Some((parsed, next)) = self.generic_args.get(&key) {
-            self.pos = *next;
-            return parsed.clone();
+        if let Some((parsed, next, height)) = self.generic_args.get(&key).cloned() {
+            self.pos = next;
+            self.deepest = self.deepest.max(self.nesting + height);
+            return self.wrap(0).map_err(|_| ArgsError::NotArguments).and(parsed);
         }
         let open = self.pos;
+        let siblings = std::mem::replace(&mut self.deepest, self.nesting);
         let parsed = self.generic_slots(grammar.nested());
+        let height = self.deepest - self.nesting;
+        self.deepest = self.deepest.max(siblings);
         if parsed.is_err() {
             self.pos = open;
         }
-        self.generic_args.insert(key, (parsed.clone(), self.pos));
+        self.generic_args.insert(key, (parsed.clone(), self.pos, height));
         parsed
     }
 

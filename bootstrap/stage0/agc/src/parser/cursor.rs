@@ -47,6 +47,11 @@ pub(crate) struct Parser<'t> {
     pub depth: usize,
     /// Levels the current construct is inside of.
     pub nesting: usize,
+    /// The deepest level read in the innermost `nested`, which a node that
+    /// wraps what was read moves down.
+    pub deepest: usize,
+    /// How many levels the last type read has.
+    pub type_height: usize,
     /// The error for exceeding `MAX_NESTING`. It ends the parse: no other
     /// reading of the source is tried after it.
     pub too_deep: Option<ParseError>,
@@ -55,8 +60,9 @@ pub(crate) struct Parser<'t> {
     pub type_error: Option<ParseError>,
     /// Generic argument lists already read. A slot is tried as a type and then
     /// as a value, and both parse the lists nested in it, so without this the
-    /// work doubles with each level of `f<f<1>() * n>()`.
-    pub generic_args: FxHashMap<(usize, usize, bool), (GenericArgs, usize)>,
+    /// work doubles with each level of `f<f<1>() * n>()`. Each entry has the
+    /// list, the index after it and its levels.
+    pub generic_args: FxHashMap<(usize, usize, bool), (GenericArgs, usize, usize)>,
 }
 
 pub(super) fn expr(kind: ExpressionKind, span: Span) -> Expression {
@@ -112,6 +118,8 @@ impl<'t> Parser<'t> {
             names,
             depth: 0,
             nesting: 0,
+            deepest: 0,
+            type_height: 0,
             too_deep: None,
             type_error: None,
             generic_args: Default::default(),
@@ -171,18 +179,21 @@ impl<'t> Parser<'t> {
         self.error_at(self.here(), message)
     }
 
-    /// Runs `parse` one level deeper. Levels it adds with `deepen` end with it.
+    /// Runs `parse` one level deeper.
     pub fn nested<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T, ParseError>) -> Result<T, ParseError> {
-        let outer = self.nesting;
-        let result = self.deepen(1).and_then(|()| parse(self));
-        self.nesting = outer;
+        let siblings = self.deepest;
+        self.nesting += 1;
+        self.deepest = self.nesting;
+        let result = self.wrap(0).and_then(|()| parse(self));
+        self.nesting -= 1;
+        self.deepest = self.deepest.max(siblings);
         result
     }
 
-    /// Adds levels for what already is, or will be, wrapped `levels` times.
-    pub fn deepen(&mut self, levels: usize) -> Result<(), ParseError> {
-        self.nesting += levels;
-        if self.nesting > MAX_NESTING && self.too_deep.is_none() {
+    /// Counts `levels` nodes around all that the innermost `nested` has read.
+    pub fn wrap(&mut self, levels: usize) -> Result<(), ParseError> {
+        self.deepest += levels;
+        if self.deepest > MAX_NESTING && self.too_deep.is_none() {
             let message = format!("nesting exceeds maximum depth ({MAX_NESTING})");
             self.too_deep = self.error::<()>(message).err();
         }

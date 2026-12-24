@@ -140,7 +140,7 @@ impl<'t> Parser<'t> {
         while let Some((operator, strength, width)) = self.operator()
             && strength >= minimum
         {
-            self.deepen(1)?;
+            self.wrap(1)?;
             self.pos += width;
             let right = self.binary(strength + 1)?;
             left = binary(left, operator, right);
@@ -210,7 +210,7 @@ impl<'t> Parser<'t> {
     fn postfix(&mut self) -> Result<Expression, ParseError> {
         let mut value = self.primary()?;
         loop {
-            self.deepen(1)?;
+            self.wrap(1)?;
             let token = self.here();
             let start = value.span;
             value = match self.peek() {
