@@ -4664,7 +4664,8 @@ class NativeLsp(unittest.TestCase):
             }})
             self.assertTrue(initialized["capabilities"]["diagnosticProvider"]["interFileDependencies"])
             session.send("initialized", {})
-            text = "import helper;\ni32 main() { return answer(1); }\n"
+            # A slow check, so that a pull sent right after an edit is read before the check ends.
+            text = "import helper;\n" + self.heavy_text(None) + "i32 main() { return answer(1); }\n"
             uri = self.uri("pull.ag")
             document = {"textDocument": {"uri": uri}, "identifier": "silver"}
             session.open(uri, text)
