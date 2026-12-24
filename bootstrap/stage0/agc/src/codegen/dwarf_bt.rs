@@ -642,7 +642,9 @@ pub fn parse_object_debug_lines(obj: &[u8]) -> Vec<BtFnDebug> {
             .filter_map(|s| {
                 let section = elf.sections.get(usize::from(s.section as u16))?;
                 let start = section.offset.checked_add(usize::try_from(s.value).ok()?)?;
-                let code = elf.data.get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
+                let code = elf
+                    .data
+                    .get(start..start.checked_add(usize::try_from(s.size).ok()?)?)?;
                 Some((s.name.clone(), aarch64_fp_above_sp(code)?))
             })
             .collect()
@@ -850,7 +852,8 @@ fn aarch64_fp_above_sp(code: &[u8]) -> Option<i64> {
         .chunks_exact(4)
         .map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]))
         .collect();
-    let add_imm = |word: u32| i64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
+    let add_imm =
+        |word: u32| i64::from((word >> 10) & 0xfff) << if word & (1 << 22) != 0 { 12 } else { 0 };
     let fp_setup = words
         .iter()
         .take(MAX_BEFORE_FP)
@@ -1223,12 +1226,21 @@ mod tests {
         let combined = code(&[0xd100_83ff, 0xa901_7bfd, 0x9100_43fd, 0xf900_03e0]);
         assert_eq!(aarch64_fp_above_sp(&combined), Some(0x10));
         // stp x29, x30, [sp, #-0x10]!; mov x29, sp; sub sp, sp, #0x1, lsl #12; sub sp, sp, #0x30
-        let separate = code(&[0xa9bf_7bfd, 0x9100_03fd, 0xd140_07ff, 0xd100_c3ff, 0xf900_03e0]);
+        let separate = code(&[
+            0xa9bf_7bfd,
+            0x9100_03fd,
+            0xd140_07ff,
+            0xd100_c3ff,
+            0xf900_03e0,
+        ]);
         assert_eq!(aarch64_fp_above_sp(&separate), Some(0x1030));
         // stp x29, x30, [sp, #-0x10]!; mov x29, sp; sub x9, sp, #0x40; and sp, x9, #~0x1f
         let realigned = code(&[0xa9bf_7bfd, 0x9100_03fd, 0xd101_03e9, 0x927b_e93f]);
         assert_eq!(aarch64_fp_above_sp(&realigned), None);
         // No frame pointer setup.
-        assert_eq!(aarch64_fp_above_sp(&code(&[0xd100_83ff, 0xd65f_03c0])), None);
+        assert_eq!(
+            aarch64_fp_above_sp(&code(&[0xd100_83ff, 0xd65f_03c0])),
+            None
+        );
     }
 }

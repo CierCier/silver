@@ -1,17 +1,11 @@
-use rustc_hash::FxHashMap as HashMap;
-
-use inkwell::AddressSpace;
-use inkwell::FloatPredicate;
-use inkwell::IntPredicate;
 use inkwell::module::Linkage;
 use inkwell::targets::TargetData;
-use inkwell::types::{AnyType, BasicType, BasicTypeEnum};
-use inkwell::values::{BasicValueEnum, FunctionValue, PointerValue};
+use inkwell::types::{AnyType, BasicTypeEnum};
+use inkwell::values::{BasicValueEnum, FunctionValue};
 
-use crate::codegen::SilverGenerator;
 use crate::codegen::llvm_ir::LlvmIrGenerator;
-use crate::codegen::llvm_ir::{FnSourceInfo, VarInfo};
 use crate::codegen::llvm_ir::function_abi::PassMode;
+use crate::codegen::llvm_ir::{FnSourceInfo, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -71,7 +65,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if function.count_basic_blocks() > 0 {
             return Ok(());
         }
-        self.ownership.ensure_function(parameters, return_type, body).map_err(CodegenError::new)?;
+        self.ownership
+            .ensure_function(parameters, return_type, body)
+            .map_err(CodegenError::new)?;
 
         // Keep a frame pointer in every function so the runtime backtrace
         // walker can follow the rbp chain at any opt level.
@@ -134,7 +130,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.set_debug_location(fn_span);
 
         let saved_return_type = self.current_return_type.clone();
-        let saved_owner_function = self.owner_function.replace(crate::semantic::init_plan::FunctionId::for_body(parameters, return_type, body));
+        let saved_owner_function =
+            self.owner_function
+                .replace(crate::semantic::init_plan::FunctionId::for_body(
+                    parameters,
+                    return_type,
+                    body,
+                ));
         self.current_fn = Some(function);
         self.current_return_type = return_type.cloned();
         self.push_scope();
@@ -159,7 +161,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .map(|ty| self.lower_basic_type(ty))
             .collect::<CodegenResult<Vec<_>>>()?;
         let target_data = self.target_data();
-        let param_sizes = param_types.iter().map(|ty| target_data.get_abi_size(ty)).collect();
+        let param_sizes = param_types
+            .iter()
+            .map(|ty| target_data.get_abi_size(ty))
+            .collect();
         self.fn_source_info.insert(
             fn_name.to_string(),
             FnSourceInfo {
@@ -180,12 +185,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .enumerate()
         {
             let alloca = self.create_entry_alloca(function, &param.name.name, param_type)?;
-            self.store_operand(alloca, param_type, param_value).map_err(|e| {
-                CodegenError::with_span(
-                    format!("failed to store parameter `{}`: {e}", param.name.name),
-                    param.span,
-                )
-            })?;
+            self.store_operand(alloca, param_type, param_value)?;
             if let Some(scope) = self.variables.last_mut() {
                 scope.insert(
                     param.name.name.clone(),
@@ -249,13 +249,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(var) = self.lookup_variable(&param.name.name) {
                 for (_, flag) in var.field_flags {
                     self.builder
-                        .build_store(flag, self.context.bool_type().const_int(1, false))
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to mark param fields: {e}"),
-                                param.name.span,
-                            )
-                        })?;
+                        .build_store(flag, self.context.bool_type().const_int(1, false))?;
                 }
             }
         }
@@ -286,9 +280,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     *fn_span,
                 ));
             }
-            self.builder
-                .build_return(None)
-                .map_err(|e| CodegenError::new(format!("failed to emit return: {e}")))?;
+            self.builder.build_return(None)?;
         }
 
         self.pop_scope();
@@ -320,8 +312,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let cond_value = self.emit_expression_value(condition)?;
         let cond_bool = self.emit_as_bool(&cond_value, &condition.span)?;
         self.builder
-            .build_conditional_branch(cond_bool, then_bb, else_bb)
-            .map_err(|e| CodegenError::new(format!("failed to branch for if: {e}")))?;
+            .build_conditional_branch(cond_bool, then_bb, else_bb)?;
 
         self.builder.position_at_end(then_bb);
         self.generate_block(then_branch)?;
@@ -331,9 +322,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !then_terminated {
-            self.builder
-                .build_unconditional_branch(cont_bb)
-                .map_err(|e| CodegenError::new(format!("failed to branch from then: {e}")))?;
+            self.builder.build_unconditional_branch(cont_bb)?;
         }
 
         self.builder.position_at_end(else_bb);
@@ -346,18 +335,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !else_terminated {
-            self.builder
-                .build_unconditional_branch(cont_bb)
-                .map_err(|e| CodegenError::new(format!("failed to branch from else: {e}")))?;
+            self.builder.build_unconditional_branch(cont_bb)?;
         }
         // When both branches are terminated (e.g., both contain `return`),
         // `cont_bb` is unreachable.  Insert an `unreachable` terminator so
         // the parent's terminator check sees a terminated block.
         self.builder.position_at_end(cont_bb);
         if then_terminated && else_terminated {
-            self.builder
-                .build_unreachable()
-                .map_err(|e| CodegenError::new(format!("failed to emit unreachable: {e}")))?;
+            self.builder.build_unreachable()?;
         }
         Ok(())
     }
@@ -386,7 +371,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .get_insert_block()
             .and_then(|bb| bb.get_terminator())
             .is_some();
-        if terminated { Ok(()) } else { self.emit_defers(1) }
+        if terminated {
+            Ok(())
+        } else {
+            self.emit_defers(1)
+        }
     }
 
     pub(crate) fn emit_while_statement(
@@ -402,15 +391,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let body_bb = self.context.append_basic_block(function, "while.body");
         let end_bb = self.context.append_basic_block(function, "while.end");
 
-        self.builder
-            .build_unconditional_branch(cond_bb)
-            .map_err(|e| CodegenError::new(format!("failed to enter while condition: {e}")))?;
+        self.builder.build_unconditional_branch(cond_bb)?;
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
         self.builder
-            .build_conditional_branch(cond_bool, body_bb, end_bb)
-            .map_err(|e| CodegenError::new(format!("failed while condition branch: {e}")))?;
+            .build_conditional_branch(cond_bool, body_bb, end_bb)?;
 
         self.loop_stack.push((end_bb, cond_bb));
         self.loop_defers_base.push(self.defers.len());
@@ -423,9 +409,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !body_terminated {
-            self.builder
-                .build_unconditional_branch(cond_bb)
-                .map_err(|e| CodegenError::new(format!("failed to loop while body: {e}")))?;
+            self.builder.build_unconditional_branch(cond_bb)?;
         }
         self.loop_stack.pop();
 
@@ -454,15 +438,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let incr_bb = self.context.append_basic_block(function, "for.incr");
         let end_bb = self.context.append_basic_block(function, "for.end");
 
-        self.builder
-            .build_unconditional_branch(cond_bb)
-            .map_err(|e| CodegenError::new(format!("failed to enter for condition: {e}")))?;
+        self.builder.build_unconditional_branch(cond_bb)?;
 
         self.builder.position_at_end(cond_bb);
         let cond_bool = self.emit_loop_condition(condition)?;
         self.builder
-            .build_conditional_branch(cond_bool, body_bb, end_bb)
-            .map_err(|e| CodegenError::new(format!("failed for condition branch: {e}")))?;
+            .build_conditional_branch(cond_bool, body_bb, end_bb)?;
 
         self.loop_stack.push((end_bb, incr_bb));
         self.loop_defers_base.push(self.defers.len());
@@ -475,9 +456,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !body_terminated {
-            self.builder
-                .build_unconditional_branch(incr_bb)
-                .map_err(|e| CodegenError::new(format!("failed to advance for loop: {e}")))?;
+            self.builder.build_unconditional_branch(incr_bb)?;
         }
 
         self.builder.position_at_end(incr_bb);
@@ -494,9 +473,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .and_then(|bb| bb.get_terminator())
             .is_some();
         if !incr_terminated {
-            self.builder
-                .build_unconditional_branch(cond_bb)
-                .map_err(|e| CodegenError::new(format!("failed to close for loop: {e}")))?;
+            self.builder.build_unconditional_branch(cond_bb)?;
         }
         self.loop_stack.pop();
 
@@ -555,9 +532,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let llvm_ty = start_val.get_type();
                 let i_ptr = self.create_entry_alloca(function, &binding.name, llvm_ty)?;
-                self.builder
-                    .build_store(i_ptr, start_val)
-                    .map_err(|e| CodegenError::new(format!("failed to init loop var: {e}")))?;
+                self.builder.build_store(i_ptr, start_val)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),
@@ -578,15 +553,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let incr_bb = self.context.append_basic_block(function, "forin.incr");
                 let end_bb = self.context.append_basic_block(function, "forin.end");
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)
-                    .map_err(|e| CodegenError::new(format!("failed to enter for-in cond: {e}")))?;
+                self.builder.build_unconditional_branch(cond_bb)?;
 
                 self.builder.position_at_end(cond_bb);
-                let i_val_raw = self
-                    .builder
-                    .build_load(llvm_ty, i_ptr, &binding.name)
-                    .map_err(|e| CodegenError::new(format!("failed to load loop var: {e}")))?;
+                let i_val_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
                 let unsigned_range = range_is_unsigned(&ast_ty);
                 let (i_val, end_val) = match (i_val_raw, end_val) {
                     (BasicValueEnum::IntValue(iv), BasicValueEnum::IntValue(ev)) => {
@@ -600,15 +570,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             } else {
                                 self.builder.build_int_s_extend(ev, iv_ty, "forin.end.cast")
                             };
-                            extended.map_err(|e| {
-                                CodegenError::new(format!("failed to extend end bound: {e}"))
-                            })?
+                            extended?
                         } else if iv_width < ev_width {
                             self.builder
-                                .build_int_truncate(ev, iv_ty, "forin.end.cast")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed to truncate end bound: {e}"))
-                                })?
+                                .build_int_truncate(ev, iv_ty, "forin.end.cast")?
                         } else {
                             ev
                         };
@@ -624,13 +589,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 } else {
                     inkwell::IntPredicate::SLT
                 };
-                let is_slt = self
-                    .builder
-                    .build_int_compare(predicate, i_val, end_val, "forin.cmp")
-                    .map_err(|e| CodegenError::new(format!("failed for-in cmp: {e}")))?;
+                let is_slt =
+                    self.builder
+                        .build_int_compare(predicate, i_val, end_val, "forin.cmp")?;
                 self.builder
-                    .build_conditional_branch(is_slt, body_bb, end_bb)
-                    .map_err(|e| CodegenError::new(format!("failed for-in branch: {e}")))?;
+                    .build_conditional_branch(is_slt, body_bb, end_bb)?;
 
                 self.loop_stack.push((end_bb, incr_bb));
                 self.loop_defers_base.push(self.defers.len());
@@ -644,32 +607,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .and_then(|bb| bb.get_terminator())
                     .is_some();
                 if !body_terminated {
-                    self.builder
-                        .build_unconditional_branch(incr_bb)
-                        .map_err(|e| CodegenError::new(format!("failed to advance for-in: {e}")))?;
+                    self.builder.build_unconditional_branch(incr_bb)?;
                 }
                 self.builder.position_at_end(incr_bb);
 
-                let i_val2_raw = self
-                    .builder
-                    .build_load(llvm_ty, i_ptr, &binding.name)
-                    .map_err(|e| CodegenError::new(format!("failed to load loop var: {e}")))?;
+                let i_val2_raw = self.builder.build_load(llvm_ty, i_ptr, &binding.name)?;
                 let i_val2 = match i_val2_raw {
                     BasicValueEnum::IntValue(iv) => iv,
                     _ => return Err(CodegenError::new("for-in range loop requires integer type")),
                 };
                 let one = i_val2.get_type().const_int(1, false);
-                let next = self
-                    .builder
-                    .build_int_add(i_val2, one, "forin.incr")
-                    .map_err(|e| CodegenError::new(format!("failed for-in incr: {e}")))?;
-                self.builder
-                    .build_store(i_ptr, next)
-                    .map_err(|e| CodegenError::new(format!("failed to store incr: {e}")))?;
+                let next = self.builder.build_int_add(i_val2, one, "forin.incr")?;
+                self.builder.build_store(i_ptr, next)?;
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)
-                    .map_err(|e| CodegenError::new(format!("failed to loop for-in: {e}")))?;
+                self.builder.build_unconditional_branch(cond_bb)?;
                 self.loop_stack.pop();
 
                 self.builder.position_at_end(end_bb);
@@ -694,7 +645,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     span: dummy_span,
                 };
                 let iterable_ast_ty = self.require_expr_type(iterable)?;
-                let lends_view = Type::from_ast(&iterable_ast_ty).sequence_element().is_some();
+                let lends_view = Type::from_ast(&iterable_ast_ty)
+                    .sequence_element()
+                    .is_some();
                 let iterator_val = if lends_view {
                     // An array or tuple lends a `Slice` view of itself to
                     // `into_iter`: it is neither copied nor consumed.
@@ -727,8 +680,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     ));
                 };
                 let iter_ptr = self.create_entry_alloca(function, iter_name, iter_llvm_ty)?;
-                self.store_value(iter_ptr, iterator_val)
-                    .map_err(|e| CodegenError::new(format!("failed to store iterator: {e}")))?;
+                self.store_value(iter_ptr, iterator_val)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         iter_name.to_string(),
@@ -765,45 +717,36 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
                 let next_llvm_ty = next_val.get_type();
                 let next_ptr = self.create_entry_alloca(function, next_name, next_llvm_ty)?;
-                self.store_value(next_ptr, next_val)
-                    .map_err(|e| CodegenError::new(format!("failed to store next result: {e}")))?;
+                self.store_value(next_ptr, next_val)?;
 
                 let cond_bb = self.context.append_basic_block(function, "forin.cond");
                 let body_bb = self.context.append_basic_block(function, "forin.body");
                 let advance_bb = self.context.append_basic_block(function, "forin.next");
                 let end_bb = self.context.append_basic_block(function, "forin.end");
 
-                self.builder
-                    .build_unconditional_branch(cond_bb)
-                    .map_err(|e| CodegenError::new(format!("failed to enter for-in cond: {e}")))?;
+                self.builder.build_unconditional_branch(cond_bb)?;
 
                 self.builder.position_at_end(cond_bb);
 
                 let opt_struct = self
                     .builder
-                    .build_load(next_llvm_ty, next_ptr, "forin.opt")
-                    .map_err(|e| CodegenError::new(format!("failed to load optional: {e}")))?;
+                    .build_load(next_llvm_ty, next_ptr, "forin.opt")?;
                 let opt_sv = match opt_struct {
                     BasicValueEnum::StructValue(sv) => sv,
                     _ => return Err(CodegenError::new("next() must return a struct Optional<T>")),
                 };
-                let is_present = self
-                    .extract_field(opt_sv, 0, "forin.present")
-                    .map_err(|e| CodegenError::new(format!("failed to extract present: {e}")))?;
+                let is_present = self.extract_field(opt_sv, 0, "forin.present")?;
                 let is_present = self.emit_as_bool(&is_present, span)?;
 
                 self.builder
-                    .build_conditional_branch(is_present, body_bb, end_bb)
-                    .map_err(|e| CodegenError::new(format!("failed for-in branch: {e}")))?;
+                    .build_conditional_branch(is_present, body_bb, end_bb)?;
 
                 self.loop_stack.push((end_bb, advance_bb));
                 self.loop_defers_base.push(self.defers.len());
                 self.builder.position_at_end(body_bb);
 
                 self.push_scope();
-                let thing_loaded = self
-                    .extract_field(opt_sv, 1, &binding.name)
-                    .map_err(|e| CodegenError::new(format!("failed to extract thing: {e}")))?;
+                let thing_loaded = self.extract_field(opt_sv, 1, &binding.name)?;
 
                 let Some(ast_ty) = item_type.cloned() else {
                     return Err(CodegenError::with_span(
@@ -818,8 +761,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let debug_ty = ast_ty.clone();
                 let var_ptr =
                     self.create_entry_alloca(function, &binding.name, thing_loaded.get_type())?;
-                self.store_value(var_ptr, thing_loaded)
-                    .map_err(|e| CodegenError::new(format!("failed to store loop var: {e}")))?;
+                self.store_value(var_ptr, thing_loaded)?;
                 if let Some(scope) = self.variables.last_mut() {
                     scope.insert(
                         binding.name.clone(),
@@ -847,9 +789,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .is_some();
                 if !body_terminated {
                     self.emit_defers(1)?;
-                    self.builder
-                        .build_unconditional_branch(advance_bb)
-                        .map_err(|e| CodegenError::new(format!("failed to advance for-in: {e}")))?;
+                    self.builder.build_unconditional_branch(advance_bb)?;
                 }
                 self.pop_scope();
 
@@ -857,11 +797,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 let next_val2 = self
                     .emit_method_call_expression(&iter_expr, &next_ident, &[], false, span)?
                     .ok_or_else(|| CodegenError::new("next() must return Optional<T>"))?;
-                self.store_value(next_ptr, next_val2)
-                    .map_err(|e| CodegenError::new(format!("failed to store next result: {e}")))?;
-                self.builder
-                    .build_unconditional_branch(cond_bb)
-                    .map_err(|e| CodegenError::new(format!("failed to loop for-in: {e}")))?;
+                self.store_value(next_ptr, next_val2)?;
+                self.builder.build_unconditional_branch(cond_bb)?;
                 self.loop_defers_base.pop();
                 self.loop_stack.pop();
 
@@ -891,14 +828,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let iterable_val = self.emit_expression_value(iterable)?;
         if by_value {
             if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
-                if let Some(flag_ptr) =
-                    self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
+                if let Some(flag_ptr) = self.lookup_variable(&ident.name).and_then(|v| v.drop_flag)
                 {
                     self.builder
-                        .build_store(flag_ptr, self.context.bool_type().const_int(0, false))
-                        .map_err(|e| {
-                            CodegenError::new(format!("failed to clear drop flag: {e}"))
-                        })?;
+                        .build_store(flag_ptr, self.context.bool_type().const_int(0, false))?;
                 }
                 self.clear_field_flags(&ident.name)?;
             }
@@ -909,8 +842,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
         );
         let iterable_ptr = self.create_entry_alloca(function, iterable_name, iterable_llvm_ty)?;
-        self.store_value(iterable_ptr, iterable_val)
-            .map_err(|e| CodegenError::new(format!("failed to store iterable: {e}")))?;
+        self.store_value(iterable_ptr, iterable_val)?;
         if let Some(scope) = self.variables.last_mut() {
             scope.insert(
                 iterable_name.to_string(),
@@ -943,9 +875,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let ast::ExpressionKind::Identifier(ident) = iterable.kind.as_ref() {
                 if let Some(orig_ptr) = self.lookup_variable(&ident.name).map(|v| v.ptr) {
                     let zero = iterable_llvm_ty.const_zero();
-                    self.store_value(orig_ptr, zero).map_err(|e| {
-                        CodegenError::new(format!("failed to zero consumed iterable: {e}"))
-                    })?;
+                    self.store_value(orig_ptr, zero)?;
                 }
             }
         }
@@ -1052,7 +982,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return Ok(());
                 }
 
-                if let Some(initializer) = &let_stmt.initializer { self.transfer_owner_value(initializer)?; }
+                if let Some(initializer) = &let_stmt.initializer {
+                    self.transfer_owner_value(initializer)?;
+                }
                 self.bind_local_variable(
                     function,
                     identifier,
@@ -1083,7 +1015,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     function,
                     sub_patterns,
                     tuple_val,
-                    let_stmt.type_annotation.as_ref().or(recorded_tuple.as_ref()),
+                    let_stmt
+                        .type_annotation
+                        .as_ref()
+                        .or(recorded_tuple.as_ref()),
                     let_stmt.is_mutable,
                     let_stmt.is_volatile,
                     span,
@@ -1123,12 +1058,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         } else if is_volatile {
             self.emit_volatile_store(alloca, init_value)?;
         } else {
-            self.store_value(alloca, init_value).map_err(|e| {
-                CodegenError::with_span(
-                    format!("failed to store local `{}`: {e}", identifier.name),
-                    identifier.span,
-                )
-            })?;
+            self.store_value(alloca, init_value)?;
         }
 
         let init_identifier = identifier.name.clone();
@@ -1171,23 +1101,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if has_initializer {
                 for (_, flag) in var.field_flags {
                     self.builder
-                        .build_store(flag, self.context.bool_type().const_int(1, false))
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("failed to mark initialized fields: {e}"),
-                                identifier.span,
-                            )
-                        })?;
+                        .build_store(flag, self.context.bool_type().const_int(1, false))?;
                 }
             } else if let Some(flag) = var.drop_flag {
                 self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to clear uninitialized drop flag: {e}"),
-                            identifier.span,
-                        )
-                    })?;
+                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
             }
         }
         Ok(())
@@ -1214,38 +1132,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for (i, sub_pat) in sub_patterns.iter().enumerate() {
             let elem_val = if tuple_val.is_struct_value() {
                 self.extract_field(
-                        tuple_val.into_struct_value(),
-                        i as u32,
-                        &format!("tuple.ext.{i}"),
-                    )
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to extract tuple element {i}: {e}"),
-                            *span,
-                        )
-                    })?
+                    tuple_val.into_struct_value(),
+                    i as u32,
+                    &format!("tuple.ext.{i}"),
+                )?
             } else if tuple_val.is_pointer_value() {
                 let ptr = tuple_val.into_pointer_value();
                 let struct_ty = self
                     .lower_basic_type(annotation.unwrap())?
                     .into_struct_type();
-                let elem_ptr = self
-                    .builder
-                    .build_struct_gep(struct_ty, ptr, i as u32, &format!("tuple.gep.{i}"))
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to GEP tuple element {i}: {e}"),
-                            *span,
-                        )
-                    })?;
+                let elem_ptr = self.builder.build_struct_gep(
+                    struct_ty,
+                    ptr,
+                    i as u32,
+                    &format!("tuple.gep.{i}"),
+                )?;
                 let elem_ty = struct_ty.get_field_type_at_index(i as u32).unwrap();
-                self.load_value(elem_ty, elem_ptr, &format!("tuple.load.{i}"))
-                    .map_err(|e| {
-                        CodegenError::with_span(
-                            format!("failed to load tuple element {i}: {e}"),
-                            *span,
-                        )
-                    })?
+                self.load_value(elem_ty, elem_ptr, &format!("tuple.load.{i}"))?
             } else {
                 return Err(CodegenError::with_span(
                     "cannot destructure non-aggregate value",
@@ -1327,571 +1230,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         expression: &ast::Expression,
         arms: &[ast::MatchArm],
     ) -> CodegenResult<()> {
-        let function = self
-            .current_fn
-            .ok_or_else(|| CodegenError::new("no active function for match expression"))?;
-        let (scrutinee, scrutinee_addr, scrutinee_temp) =
-            self.emit_match_scrutinee(expression, arms)?;
-        let end_bb = self.context.append_basic_block(function, "match.end");
-        let mut cond_bb = self
-            .builder
-            .get_insert_block()
-            .ok_or_else(|| CodegenError::new("builder is not positioned in a basic block"))?;
-
-        // Enum arms read the scrutinee from one scratch copy, spilled in the
-        // first enum arm's test block, which dominates every later test.
-        let mut scrutinee_place: Option<(inkwell::types::StructType<'ctx>, PointerValue<'ctx>)> = None;
-        // A guard that runs may write the scrutinee's storage, so a later
-        // arm re-reads the copy from that storage instead of binding stale
-        // payloads the write already replaced.
-        let mut guard_ran = false;
         let mut all_arms_terminated = !arms.is_empty();
-        for (arm_index, arm) in arms.iter().enumerate() {
-            let arm_bb = self
-                .context
-                .append_basic_block(function, &format!("match.arm.{arm_index}"));
-            let next_bb = self
-                .context
-                .append_basic_block(function, &format!("match.next.{arm_index}"));
-
-            self.builder.position_at_end(cond_bb);
-
-            match &arm.pattern.kind {
-                ast::PatternKind::Wildcard
-                | ast::PatternKind::Identifier(_)
-                | ast::PatternKind::Move(_) => {
-                    self.builder
-                        .build_unconditional_branch(arm_bb)
-                        .map_err(|e| CodegenError::new(format!("failed match branch: {e}")))?;
+        let (end_bb, unmatched_bb) =
+            self.emit_match_arms(expression, arms, "match", |generator, arm, end_bb| {
+                generator.emit_expression_statement(&arm.body)?;
+                if generator.insertion_block()?.get_terminator().is_none() {
+                    all_arms_terminated = false;
+                    // The arm scope holds its `move` bindings; release them here.
+                    generator.emit_defers(1)?;
+                    generator.builder.build_unconditional_branch(end_bb)?;
                 }
-                ast::PatternKind::Literal(literal) => {
-                    let cond = match (&scrutinee, literal) {
-                        (BasicValueEnum::IntValue(lhs), ast::Literal::Integer(value)) => {
-                            let rhs = lhs.get_type().const_int(*value as u64, true);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.int")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed match int compare: {e}"))
-                                })?
-                        }
-                        (BasicValueEnum::IntValue(lhs), ast::Literal::Bool(value)) => {
-                            let rhs = lhs.get_type().const_int(u64::from(*value), false);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.bool")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed match bool compare: {e}"))
-                                })?
-                        }
-                        (BasicValueEnum::IntValue(lhs), ast::Literal::Char(value)) => {
-                            let rhs = lhs.get_type().const_int(*value as u64, false);
-                            self.builder
-                                .build_int_compare(IntPredicate::EQ, *lhs, rhs, "match.char")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed match char compare: {e}"))
-                                })?
-                        }
-                        (BasicValueEnum::FloatValue(lhs), ast::Literal::Float(value)) => {
-                            let rhs = lhs.get_type().const_float(*value);
-                            self.builder
-                                .build_float_compare(FloatPredicate::OEQ, *lhs, rhs, "match.f")
-                                .map_err(|e| {
-                                    CodegenError::new(format!("failed match float compare: {e}"))
-                                })?
-                        }
-                        (BasicValueEnum::PointerValue(_), ast::Literal::String(s)) => {
-                            // String patterns compare via strcmp == 0.
-                            let rhs = BasicValueEnum::PointerValue(self.intern_string_literal(s)?);
-                            let cmp = self.emit_strcmp_comparison(
-                                scrutinee,
-                                &ast::BinaryOperator::Equal,
-                                rhs,
-                                &arm.pattern.span,
-                            )?;
-                            cmp.into_int_value()
-                        }
-                        (BasicValueEnum::StructValue(_), ast::Literal::String(s)) => self
-                            .emit_match_str_eq(
-                                expression,
-                                scrutinee,
-                                &scrutinee_addr,
-                                s,
-                                arm.pattern.span,
-                            )?,
-                        _ => {
-                            return Err(CodegenError::with_span(
-                                "unsupported match literal for scrutinee type",
-                                arm.pattern.span,
-                            ));
-                        }
-                    };
-
-                    self.builder
-                        .build_conditional_branch(cond, arm_bb, next_bb)
-                        .map_err(|e| CodegenError::new(format!("failed match branch: {e}")))?;
-                }
-                ast::PatternKind::Enum {
-                    path,
-                    variant,
-                    data,
-                } => {
-                    // Resolve the enum name: either the explicit `Enum.Variant`
-                    // path, or (for bare `Variant` patterns) the scrutinee's
-                    // enum type, which typeck already validated.
-                    let enum_name = if path.len() == 1 {
-                        path[0].name.clone()
-                    } else if let Some(ty) = self.resolve_receiver_type(expression)
-                        && let Some(named) = Self::extract_named_type_owned(&ty)
-                        && named.path.len() == 1
-                    {
-                        named.path[0].name.clone()
-                    } else {
-                        return Err(CodegenError::with_span(
-                            "enum type path must be a single name in match".to_string(),
-                            arm.pattern.span,
-                        ));
-                    };
-                    let concrete_name = self.concrete_enum_name(&enum_name, expression);
-                    if let Some(struct_ty) = self.enum_payload_layouts.get(&concrete_name).cloned()
-                    {
-                        let scrut_ptr = match scrutinee_place {
-                            Some((ty, ptr)) if ty == struct_ty => {
-                                if guard_ran && let Some((live, _, _)) = &scrutinee_addr {
-                                    let current = self
-                                        .load_value(scrutinee.get_type(), *live, "match.scrut.reload")
-                                        .map_err(|e| {
-                                            CodegenError::new(format!("reload match scrutinee: {e}"))
-                                        })?;
-                                    self.store_value(ptr, current).map_err(|e| {
-                                        CodegenError::new(format!("store match scrutinee: {e}"))
-                                    })?;
-                                }
-                                ptr
-                            }
-                            _ => {
-                                let function = self.insertion_function()?;
-                                let ptr = self.create_entry_alloca(
-                                    function,
-                                    "match.scrut.ptr",
-                                    struct_ty.as_basic_type_enum(),
-                                )?;
-                                // A scrutinee of another layout leaves the
-                                // rest of the copy zeroed rather than undefined.
-                                if scrutinee.get_type() != struct_ty.as_basic_type_enum() {
-                                    self.store_value(ptr, struct_ty.const_zero()).map_err(|e| {
-                                        CodegenError::new(format!("zero init match scrutinee: {e}"))
-                                    })?;
-                                }
-                                self.store_value(ptr, scrutinee).map_err(|e| {
-                                    CodegenError::new(format!("store match scrutinee: {e}"))
-                                })?;
-                                scrutinee_place = Some((struct_ty, ptr));
-                                ptr
-                            }
-                        };
-                        let tag_ptr = self
-                            .builder
-                            .build_struct_gep(struct_ty, scrut_ptr, 0, "match.tag.ptr")
-                            .map_err(|e| CodegenError::new(format!("match tag GEP: {e}")))?;
-                        let tag_load = self
-                            .builder
-                            .build_load(self.context.i16_type(), tag_ptr, "match.tag")
-                            .map_err(|e| CodegenError::new(format!("match tag load: {e}")))?;
-                        let tag_val = match tag_load {
-                            BasicValueEnum::IntValue(v) => v,
-                            _ => {
-                                return Err(CodegenError::new(
-                                    "enum tag is not an i16 value".to_string(),
-                                ));
-                            }
-                        };
-                        let expected_tag =
-                            if let Some(variants) = self.enum_variants.get(&enum_name) {
-                                if let Some(val) = variants.get(&variant.name) {
-                                    self.context.i16_type().const_int(*val as u64, false)
-                                } else {
-                                    return Err(CodegenError::with_span(
-                                        format!(
-                                            "unknown variant '{}' in enum '{}'",
-                                            variant.name, enum_name
-                                        ),
-                                        variant.span,
-                                    ));
-                                }
-                            } else {
-                                return Err(CodegenError::with_span(
-                                    format!("unknown enum '{}' in match", enum_name),
-                                    arm.pattern.span,
-                                ));
-                            };
-                        let cond = self
-                            .builder
-                            .build_int_compare(
-                                IntPredicate::EQ,
-                                tag_val,
-                                expected_tag,
-                                "match.enum.tag",
-                            )
-                            .map_err(|e| {
-                                CodegenError::new(format!("match enum tag compare: {e}"))
-                            })?;
-                        self.builder
-                            .build_conditional_branch(cond, arm_bb, next_bb)
-                            .map_err(|e| CodegenError::new(format!("match enum branch: {e}")))?;
-                        self.builder.position_at_end(arm_bb);
-                        self.push_scope();
-                        if let Some(data_pattern) = data {
-                            let payload_types = self
-                                .enum_variant_payload_types
-                                .get(&concrete_name)
-                                .and_then(|m| m.get(&variant.name))
-                                .cloned()
-                                .unwrap_or_default();
-                            let substitutions: HashMap<String, ast::Type> = if let Some(ty) =
-                                self.resolve_receiver_type(expression)
-                                && let Some(named) = Self::extract_named_type_owned(&ty)
-                                && let Some(params) = self.struct_generics.get(&enum_name)
-                                && let Some(args) = &named.generics
-                                && params.len() == args.len()
-                            {
-                                params.iter().cloned().zip(args.iter().cloned()).collect()
-                            } else {
-                                HashMap::default()
-                            };
-                            let (bindings, any_move) =
-                                Self::match_payload_bindings(data_pattern, payload_types.len());
-                            if !bindings.is_empty() {
-                                let data_ptr = self
-                                    .builder
-                                    .build_struct_gep(struct_ty, scrut_ptr, 1, "match.data.ptr")
-                                    .map_err(|e| {
-                                        CodegenError::new(format!("match data GEP: {e}"))
-                                    })?;
-                                let concrete_payload: Vec<ast::Type> = payload_types
-                                    .iter()
-                                    .map(|pt| Self::substitute_generic_type(pt, &substitutions))
-                                    .collect();
-                                let offsets = self.enum_payload_field_offsets(&concrete_payload)?;
-                                // Resolve the scrutinee's storage and release its drop state
-                                // before any arm binding can shadow its name.
-                                let orig_ptr = if any_move {
-                                    scrutinee_addr.as_ref().map(|(ptr, _, _)| *ptr)
-                                } else {
-                                    None
-                                };
-                                self.release_match_scrutinee_ownership(
-                                    expression,
-                                    any_move,
-                                    &scrutinee_addr,
-                                    scrutinee_temp,
-                                )?;
-                                for (i, concrete_pt) in concrete_payload.iter().enumerate() {
-                                    let llvm_ty = self.lower_basic_type(concrete_pt)?;
-                                    let byte_offset = offsets[i];
-                                    let binding = bindings.get(i).cloned().flatten();
-                                    if let Some((binding, is_move)) = binding {
-                                        let binding = &binding;
-                                        let field_ptr =
-                                            if byte_offset == 0 {
-                                                data_ptr
-                                            } else {
-                                                unsafe {
-                                                    self.builder.build_gep(
-                                                        self.context.i8_type(),
-                                                        data_ptr,
-                                                        &[self
-                                                            .context
-                                                            .i32_type()
-                                                            .const_int(byte_offset, false)],
-                                                        "match.field.gep",
-                                                    )
-                                                }
-                                                .map_err(|e| {
-                                                    CodegenError::new(format!(
-                                                        "GEP match field: {e}"
-                                                    ))
-                                                })?
-                                            };
-                                        let cast_ptr = self
-                                            .builder
-                                            .build_pointer_cast(
-                                                field_ptr,
-                                                self.context.ptr_type(AddressSpace::default()),
-                                                "data.cast",
-                                            )
-                                            .map_err(|e| {
-                                                CodegenError::new(format!("pointer cast: {e}"))
-                                            })?;
-                                        let loaded = self
-                                            .load_value(llvm_ty, cast_ptr, &binding.name)
-                                            .map_err(|e| {
-                                                CodegenError::new(format!("load data payload: {e}"))
-                                            })?;
-                                        let alloca = self.create_entry_alloca(
-                                            function,
-                                            &binding.name,
-                                            llvm_ty,
-                                        )?;
-                                        self.store_value(alloca, loaded).map_err(|e| {
-                                            CodegenError::new(format!("store data binding: {e}"))
-                                        })?;
-                                        self.emit_debug_variable(
-                                            &binding.name,
-                                            concrete_pt,
-                                            &binding.span,
-                                            alloca,
-                                            None,
-                                        )?;
-                                        if let Some(scope) = self.variables.last_mut() {
-                                            scope.insert(
-                                                binding.name.clone(),
-                                                VarInfo {
-                                                    ptr: alloca,
-                                                    ty: concrete_pt.clone(),
-                                                    // An owned binding is mutable, as typeck binds it.
-                                                    is_mutable: is_move || any_move,
-                                                    is_volatile: false,
-                                                    drop_flag: None,
-                                                    field_flags: Vec::new(),
-                                                },
-                                            );
-                                        }
-                                        if is_move || any_move {
-                                            if !self.register_owner_state(binding, concrete_pt, alloca, true)? {
-                                                self.register_drop_flag(&binding.name, concrete_pt, alloca)?;
-                                            }
-                                        } else {
-                                            self.borrowed_binding_states.insert(
-                                                alloca, self.initialized_reference_state(),
-                                            );
-                                        }
-                                        // When any payload moves, the arm owns
-                                        // every payload, so each one leaves the
-                                        // original storage, not just the moved one.
-                                        if let Some(orig_ptr) = orig_ptr {
-                                            let orig_data = self
-                                                .builder
-                                                .build_struct_gep(
-                                                    struct_ty,
-                                                    orig_ptr,
-                                                    1,
-                                                    "match.orig.data",
-                                                )
-                                                .map_err(|e| {
-                                                    CodegenError::new(format!("orig data GEP: {e}"))
-                                                })?;
-                                            let slot_ptr = if byte_offset == 0 {
-                                                orig_data
-                                            } else {
-                                                unsafe {
-                                                    self.builder.build_gep(
-                                                        self.context.i8_type(),
-                                                        orig_data,
-                                                        &[self
-                                                            .context
-                                                            .i32_type()
-                                                            .const_int(byte_offset, false)],
-                                                        "match.orig.slot",
-                                                    )
-                                                }
-                                                .map_err(|e| {
-                                                    CodegenError::new(format!("orig slot GEP: {e}"))
-                                                })?
-                                            };
-                                            self.store_value(slot_ptr, llvm_ty.const_zero())
-                                                .map_err(|e| {
-                                                    CodegenError::new(format!(
-                                                        "zero orig payload: {e}"
-                                                    ))
-                                                })?;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        // Unit enum — compare integer discriminant
-                        if let BasicValueEnum::IntValue(scrutinee_int) = scrutinee {
-                            let expected =
-                                if self.enum_variants.contains_key(&enum_name) {
-                                    if let Some(value) =
-                                        self.enum_member_constant(&enum_name, &variant.name)
-                                    {
-                                        value.into_int_value()
-                                    } else {
-                                        return Err(CodegenError::with_span(
-                                            format!(
-                                                "unknown variant '{}' in enum '{}'",
-                                                variant.name, enum_name
-                                            ),
-                                            variant.span,
-                                        ));
-                                    }
-                                } else {
-                                    return Err(CodegenError::with_span(
-                                        format!("unknown enum '{}' in match", enum_name),
-                                        arm.pattern.span,
-                                    ));
-                                };
-                            let cond = self
-                                .builder
-                                .build_int_compare(
-                                    IntPredicate::EQ,
-                                    scrutinee_int,
-                                    expected,
-                                    "match.enum.disc",
-                                )
-                                .map_err(|e| {
-                                    CodegenError::new(format!("match enum disc compare: {e}"))
-                                })?;
-                            self.builder
-                                .build_conditional_branch(cond, arm_bb, next_bb)
-                                .map_err(|e| {
-                                    CodegenError::new(format!("match enum branch: {e}"))
-                                })?;
-                            self.builder.position_at_end(arm_bb);
-                            self.push_scope();
-                        } else {
-                            return Err(CodegenError::with_span(
-                                "unit enum match requires integer scrutinee".to_string(),
-                                arm.pattern.span,
-                            ));
-                        }
-                    }
-                }
-                _ => {
-                    return Err(CodegenError::with_span(
-                        "match pattern kind is not supported in LLVM IR codegen yet",
-                        arm.pattern.span,
-                    ));
-                }
-            }
-
-            if !matches!(arm.pattern.kind, ast::PatternKind::Enum { .. }) {
-                self.builder.position_at_end(arm_bb);
-                self.push_scope();
-            }
-
-            if let ast::PatternKind::Identifier(identifier) = &arm.pattern.kind {
-                let function = self.current_fn.ok_or_else(|| {
-                    CodegenError::new("no active function for match identifier binding")
-                })?;
-                let bound_value = if guard_ran
-                    && let Some((live, _, _)) = &scrutinee_addr
-                {
-                    self.load_value(scrutinee.get_type(), *live, "match.ident.reload")
-                        .map_err(|e| {
-                            CodegenError::with_span(
-                                format!("reload match scrutinee: {e}"),
-                                identifier.span,
-                            )
-                        })?
-                } else {
-                    scrutinee
-                };
-                let alloca =
-                    self.create_entry_alloca(function, &identifier.name, bound_value.get_type())?;
-                self.store_value(alloca, bound_value).map_err(|e| {
-                    CodegenError::with_span(
-                        format!("failed to bind match identifier `{}`: {e}", identifier.name),
-                        identifier.span,
-                    )
-                })?;
-
-                let inferred = self.require_expr_type(expression)?;
-                if let Some(scope) = self.variables.last_mut() {
-                    scope.insert(
-                        identifier.name.clone(),
-                        VarInfo {
-                            ptr: alloca,
-                            ty: inferred,
-                            is_mutable: false,
-                            is_volatile: false,
-                            drop_flag: None,
-                            field_flags: Vec::new(),
-                        },
-                    );
-                }
-            }
-
-            if let Some(guard) = &arm.guard {
-                guard_ran = true;
-                let guard_val = self.emit_expression_value(guard)?;
-                let guard_cond = match guard_val {
-                    BasicValueEnum::IntValue(v) => v,
-                    _ => {
-                        return Err(CodegenError::with_span(
-                            "match guard must evaluate to a boolean condition",
-                            guard.span,
-                        ));
-                    }
-                };
-                let function = self
-                    .current_fn
-                    .ok_or_else(|| CodegenError::new("no active function for match guard"))?;
-                let body_bb = self
-                    .context
-                    .append_basic_block(function, &format!("match.body.{arm_index}"));
-                self.builder
-                    .build_conditional_branch(guard_cond, body_bb, next_bb)
-                    .map_err(|e| CodegenError::new(format!("failed match guard branch: {e}")))?;
-                self.builder.position_at_end(body_bb);
-            }
-
-            self.emit_expression_statement(&arm.body)?;
-
-            let arm_terminated = self
-                .builder
-                .get_insert_block()
-                .and_then(|bb| bb.get_terminator())
-                .is_some();
-            if !arm_terminated {
-                all_arms_terminated = false;
-                // The arm scope holds its `move` bindings; release them here.
-                self.emit_defers(1)?;
-                self.builder
-                    .build_unconditional_branch(end_bb)
-                    .map_err(|e| CodegenError::new(format!("failed match arm end branch: {e}")))?;
-            }
-            self.pop_scope();
-
-            match arm.pattern.kind {
-                ast::PatternKind::Wildcard
-                | ast::PatternKind::Identifier(_)
-                | ast::PatternKind::Move(_) => {
-                    cond_bb = next_bb;
-                    if arm.guard.is_none() {
-                        break;
-                    }
-                }
-                _ => {
-                    cond_bb = next_bb;
-                }
-            }
-        }
-
-        self.builder.position_at_end(cond_bb);
-        let cond_terminated = self
-            .builder
-            .get_insert_block()
-            .and_then(|bb| bb.get_terminator())
-            .is_some();
-        if !cond_terminated {
+                Ok(())
+            })?;
+        self.builder.position_at_end(unmatched_bb);
+        if unmatched_bb.get_terminator().is_none() {
             if all_arms_terminated {
-                self.builder
-                    .build_unreachable()
-                    .map_err(|e| CodegenError::new(format!("failed final match branch: {e}")))?;
+                self.builder.build_unreachable()?;
             } else {
-                self.builder
-                    .build_unconditional_branch(end_bb)
-                    .map_err(|e| CodegenError::new(format!("failed final match branch: {e}")))?;
+                self.builder.build_unconditional_branch(end_bb)?;
             }
         }
-
         self.builder.position_at_end(end_bb);
         if all_arms_terminated {
-            self.builder
-                .build_unreachable()
-                .map_err(|e| CodegenError::new(format!("failed match end unreachable: {e}")))?;
+            self.builder.build_unreachable()?;
         }
         Ok(())
     }

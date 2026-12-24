@@ -124,8 +124,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .current_fn
             .ok_or_else(|| CodegenError::with_span("@json requires an active function", *span))?;
         let ptr = self.create_entry_alloca(function, "json.writer", value.get_type())?;
-        self.store_value(ptr, value)
-            .map_err(|e| CodegenError::with_span(format!("JsonWriter store failed: {e}"), *span))?;
+        self.store_value(ptr, value)?;
         self.insert_json_variable("__json_writer", ptr, "JsonWriter", *span)?;
         Ok((
             Self::json_identifier_expression("__json_writer", *span),
@@ -153,8 +152,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             CodegenError::with_span("@from_json requires an active function", *span)
         })?;
         let ptr = self.create_entry_alloca(function, "json.reader", value.get_type())?;
-        self.store_value(ptr, value)
-            .map_err(|e| CodegenError::with_span(format!("JsonReader store failed: {e}"), *span))?;
+        self.store_value(ptr, value)?;
         self.insert_json_variable("__json_reader", ptr, "JsonReader", *span)?;
         Ok((
             Self::json_identifier_expression("__json_reader", *span),
@@ -193,7 +191,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             );
         }
         self.register_owner_state(
-            &Self::json_identifier(name, span), &Self::json_type(type_name, span), ptr, true,
+            &Self::json_identifier(name, span),
+            &Self::json_type(type_name, span),
+            ptr,
+            true,
         )?;
         Ok(())
     }
