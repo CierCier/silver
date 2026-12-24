@@ -9,6 +9,7 @@ import std.map;
 import std.collections.set;
 import std.mem.box;
 import std.mem.rc;
+import std.string;
 
 i64 g_drops = 0;
 
@@ -212,6 +213,142 @@ void bump_unless_zero(i64 mode, bool flag) {
         1: { if (flag) { add_drops(10); } },
         _: { add_drops(1); },
     }
+}
+
+// Each destructor appends its digit, so the log shows what ran and in what order.
+i64 g_log = 0;
+
+struct Inner { i64 id; }
+impl Drop for Inner {
+    void drop(*self) { g_log = g_log * 10 + self.id; }
+}
+
+struct Outer { Inner a; Inner b; }
+impl Drop for Outer {
+    void drop(*self) { g_log = g_log * 10 + 9; }
+}
+impl Outer {
+    bool ok(*self) { return self.a.id > 0; }
+    Outer next(*self) { return outer(self.a.id + 2); }
+}
+
+// No destructor of its own, but a field with one.
+struct Plain { Inner a; i64 n; }
+impl Plain {
+    bool ok(*self) { return self.n > 0; }
+    bool ok_ref(&self) { return self.n > 0; }
+}
+
+struct Handler { void(Inner) run; }
+
+Outer outer(i64 id) {
+    Outer value = { .a = { .id = id }, .b = { .id = id + 1 } };
+    return move value;
+}
+
+Plain plain(i64 id) {
+    Plain value = { .a = { .id = id }, .n = id };
+    return move value;
+}
+
+void consume(Inner _value) {}
+i64 length(String text) { return text.len(); }
+void call<F{void(Inner)}>(F run, i64 id) {
+    Inner value = { .id = id };
+    run(value);
+}
+
+void expect(i64 log, str what) {
+    assert_eq_i64(log, g_log, what);
+    g_log = 0;
+}
+
+void drop_by_hand(Outer value) {
+    value.drop();
+    expect(912, "a parameter dropped by hand drops its fields at once");
+}
+
+// Fills the stack with bytes that read as a live owner state.
+void dirty_stack() {
+    i64 bytes[600];
+    for (i64 i = 0; i < 600; i += 1) { bytes[i] = 0x0202020202020202; }
+    if (bytes[7] == 3) { @println("unreachable"); }
+}
+
+bool skipped(bool run) {
+    i64 pad[40];
+    pad[3] = 1;
+    bool result = run && plain(1).ok_ref();
+    return result;
+}
+
+bool skipped_field(bool run) {
+    i64 pad[40];
+    pad[3] = 1;
+    bool result = run && plain(1).a.id > 0;
+    return result;
+}
+
+void test_owners_and_temporaries() {
+    // As in a direct call, the callee owns the argument.
+    test_start("the callee of an indirect call drops its argument");
+    {
+        void(Inner) run = consume;
+        Inner value = { .id = 1 };
+        run(value);
+    }
+    expect(1, "a function pointer call drops its argument once");
+    {
+        Handler handler = { .run = consume };
+        Inner value = { .id = 2 };
+        (handler.run)(value);
+    }
+    expect(2, "a function field call drops its argument once");
+    call(consume, 3);
+    expect(3, "a generic callable drops its argument once");
+    {
+        i64(String) run = length;
+        String text = String.from_str("heap text that is freed once");
+        assert_eq_i64(28, run(text), "an owned string through a function pointer");
+    }
+
+    test_start("drop() called by hand does all that the end of the scope would");
+    {
+        Outer value = outer(1);
+        value.drop();
+        expect(912, "a local dropped by hand drops its fields at once");
+        value = outer(3);
+    }
+    expect(934, "a local filled again is dropped again");
+    drop_by_hand(outer(1));
+    expect(0, "a parameter dropped by hand is not dropped again");
+    { outer(5).drop(); }
+    expect(956, "a temporary dropped by hand drops its fields once");
+    {
+        Outer pair[2] = { outer(1), outer(3) };
+        pair[1].drop();
+        expect(934, "an element dropped by hand drops its fields at once");
+    }
+    expect(912, "the other element is dropped at the end of the scope");
+
+    test_start("a temporary receiver is dropped with its fields");
+    { assert_true(outer(1).next().ok(), "chained call"); }
+    expect(934912, "every step of a chain drops its fields");
+    { assert_true(plain(4).ok(), "pointer receiver"); }
+    expect(4, "a receiver without a destructor drops its fields");
+    { assert_true(plain(5).ok_ref(), "reference receiver"); }
+    expect(5, "a borrowed receiver drops its fields");
+
+    test_start("a temporary that was never built is not dropped");
+    dirty_stack();
+    assert_true(!skipped(false), "skipped receiver");
+    dirty_stack();
+    assert_true(!skipped_field(false), "skipped field");
+    expect(0, "a skipped temporary runs no destructor");
+    for (i64 i = 0; i < 3; i += 1) {
+        if (i == 1 && plain(6).ok_ref()) { continue; }
+    }
+    expect(6, "a temporary built in one iteration is dropped once");
 }
 
 i32 main() {
@@ -961,6 +1098,8 @@ i32 main() {
     assert_eq_i64(11, diverge_if_else_arm(true, true), "diverging if/else arm returns then branch");
     assert_eq_i64(22, diverge_if_else_arm(true, false), "diverging if/else arm returns else branch");
     assert_eq_i64(33, diverge_if_else_arm(false, false), "non-diverging arm returns its value");
+
+    test_owners_and_temporaries();
 
     return done();
 }

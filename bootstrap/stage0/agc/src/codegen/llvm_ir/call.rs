@@ -11,7 +11,7 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::operators::built;
-use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig};
+use crate::codegen::llvm_ir::FunctionSig;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -51,7 +51,7 @@ impl<'s> CalleeShape<'s> {
     }
 }
 
-fn is_address_type(ty: &ast::Type) -> bool {
+pub(super) fn is_address_type(ty: &ast::Type) -> bool {
     matches!(
         ty.kind.as_ref(),
         ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
@@ -1232,8 +1232,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         let mut args = Vec::with_capacity(arguments.len() + usize::from(inject_receiver));
-        // The drop flag of a spilled receiver temporary, cleared by an explicit `drop()`.
-        let mut receiver_temporary_flag = None;
+        // A spilled receiver temporary, emptied by an explicit `drop()`.
+        let mut receiver_temporary = None;
         if inject_receiver {
             fn indirection_depth(mut ty: &ast::Type) -> usize {
                 let mut depth = 0;
@@ -1321,9 +1321,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // from a place or returned by value, and drops its
                     // elements through its owner state, also for `*self`.
                     self.load_moved_array(&mut value, receiver_ty.as_ref())?;
-                    let owned_array = receiver_ty
-                        .as_ref()
-                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
+                    // Any other owning temporary is dropped with its fields at
+                    // the end of the scope, so a chain of calls frees each step.
+                    let owned = match &receiver_ty {
+                        Some(ty) => {
+                            !receiver_is_pointer && self.type_needs_drop_glue(ty, &mut Vec::new())?
+                        }
+                        None => false,
+                    };
                     let temp = self.create_entry_alloca(
                         function_ctx,
                         "method.recv.tmp",
@@ -1331,33 +1336,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )?;
                     self.store_value(temp, value)?;
 
-                    // If the spilled temporary owns heap memory (implements Drop),
-                    // register a deferred cleanup so it doesn't leak.  Without this,
-                    // chained calls like s.trim().replace(...).split(...) leak the
-                    // intermediate String buffers.
-                    if let Some(ref receiver_ty) = receiver_ty
-                        && !receiver_is_pointer
-                        && !semantic_reference
-                        && !owned_array
-                        && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
-                    {
-                        let flag_name = format!("method.recv.tmp.{}.drop", self.temp_counter);
-                        self.temp_counter += 1;
-                        let flag_alloca = self.create_entry_drop_flag(function_ctx, &flag_name)?;
-                        self.builder.build_store(
-                            flag_alloca,
-                            self.context.bool_type().const_int(1, false),
-                        )?;
-                        if let Some(scope) = self.defers.last_mut() {
-                            scope.push(DeferredEntry {
-                                action: DeferAction::DropCall(drop_fn_name, temp),
-                                flag: Some(flag_alloca),
-                            });
-                        }
-                        receiver_temporary_flag = Some(flag_alloca);
-                    }
-
-                    if semantic_reference || owned_array {
+                    if semantic_reference || owned {
                         let ty = receiver_ty.as_ref().ok_or_else(|| {
                             CodegenError::with_span(
                                 crate::diagnostics::messages::reference_state_unavailable(),
@@ -1370,8 +1349,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             name,
                             span: receiver.span,
                         };
-                        self.register_owner_state(&identifier, ty, temp, true)?;
+                        self.register_temporary_owner(&identifier, ty, temp)?;
                     }
+                    receiver_temporary = Some(temp);
                     if semantic_reference {
                         let state = self
                             .owner_node_for_storage(temp)
@@ -1447,14 +1427,19 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let name = format!("call.{call_name}");
         let (_, value) = self.build_resolved_call(function, &shape, args, &name)?;
-        // If this is an explicit drop() call, clear the drop flag so
-        // the implicit destructor at scope exit doesn't double-free.
+        // After an explicit drop() the scope exit must not drop the value again.
         if method.name == "drop" {
-            self.clear_drop_flag_of(receiver)?;
-            if let Some(flag) = receiver_temporary_flag {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
+            let owner = match receiver_temporary {
+                Some(temp) => self
+                    .owner_states
+                    .get(&temp)
+                    .map(|owner| (owner.clone(), 0)),
+                None => self.owner_place(receiver)?,
+            };
+            if let Some((owner, node)) = owner {
+                self.drop_remaining_fields(&owner, node)?;
             }
+            self.clear_drop_flag_of(receiver)?;
         }
 
         call_result(value, allow_void, "method", span)

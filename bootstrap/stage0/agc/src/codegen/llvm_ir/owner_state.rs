@@ -18,6 +18,7 @@ use inkwell::module::Linkage;
 use inkwell::types::StructType;
 use inkwell::values::{FunctionValue, IntValue, PointerValue};
 
+use super::call::is_address_type;
 use super::{DeferAction, DeferredEntry, LlvmIrGenerator};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::parser::ast;
@@ -255,6 +256,31 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 action: DeferAction::OwnerCleanup(owner),
                 flag: None,
             });
+        Ok(true)
+    }
+
+    /// Registers a temporary that owns its value. It may be built on only some
+    /// paths, as in the right operand of `&&`, so its block-exit cleanup is
+    /// guarded by a flag set here. Cleanup clears the owner state, so a loop
+    /// that later skips the temporary does not drop it again.
+    pub(crate) fn register_temporary_owner(
+        &mut self,
+        identifier: &ast::Identifier,
+        ty: &ast::Type,
+        data: PointerValue<'ctx>,
+    ) -> CodegenResult<bool> {
+        if !self.register_owner_state(identifier, ty, data, true)? {
+            return Ok(false);
+        }
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("owning temporary outside a function"))?;
+        let flag = self.create_entry_drop_flag(function, &format!("{}.built", identifier.name))?;
+        self.builder
+            .build_store(flag, self.context.bool_type().const_int(1, false))?;
+        if let Some(entry) = self.defers.last_mut().and_then(|scope| scope.last_mut()) {
+            entry.flag = Some(flag);
+        }
         Ok(true)
     }
 
@@ -785,6 +811,24 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     ) -> CodegenResult<()> {
         let value = self.owner_value_ptr(owner, node)?;
         self.emit_owner_cleanup_at(owner, node, value)
+    }
+
+    /// Drops the fields of an owner whose destructor was called by hand. A
+    /// destructor leaves them to the compiler, as at the end of a scope.
+    pub(crate) fn drop_remaining_fields(
+        &mut self,
+        owner: &RuntimeOwner<'ctx>,
+        node: usize,
+    ) -> CodegenResult<()> {
+        let plan = &owner.plan.nodes[node];
+        if is_address_type(&plan.ty) || self.get_drop_function_name(&plan.ty)?.is_none() {
+            return Ok(());
+        }
+        let left = if plan.child_count == 0 { UNINIT } else { PARTIAL };
+        let state = self.owner_state_ptr(owner, node)?;
+        self.builder
+            .build_store(state, self.context.i8_type().const_int(left, false))?;
+        self.emit_owner_cleanup(owner, node)
     }
 
     fn emit_owner_cleanup_at(

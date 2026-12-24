@@ -1563,7 +1563,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
         self.declare_local(&name, tmp, ast_ty.clone(), false, false);
-        self.register_owner_state(&identifier(&name, *span), &ast_ty, tmp, true)?;
+        self.register_temporary_owner(&identifier(&name, *span), &ast_ty, tmp)?;
         Ok(identifier_expression(&name, *span))
     }
 
