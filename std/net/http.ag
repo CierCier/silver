@@ -274,7 +274,7 @@ bool http_host_eq(str a, str b) {
 }
 
 /// Internal: copies at most 254 bytes of `host` into a `u8[255]` pool key.
-void http_copy_host(u8* dst, str host) {
+private void http_copy_host(u8* dst, str host) {
     u8* src = (u8*)host;
     i64 k = 0;
     while (k < 254 && src[k] != (u8)0) {
@@ -310,7 +310,7 @@ impl Display for HttpUrl {
 // so the low-level helpers have a single definition point.
 
 /// Internal: index of the first non-whitespace byte in `data[i..end)`, or `end`.
-i64 http_skip_space(u8* data, i64 i, i64 end) {
+private i64 http_skip_space(u8* data, i64 i, i64 end) {
     while (i < end && http_is_space(data[i])) { i = i + 1; }
     return i;
 }
@@ -318,7 +318,7 @@ i64 http_skip_space(u8* data, i64 i, i64 end) {
 /// Internal: steps over the CRLF-separated header lines of `data[0..len)`.
 /// Sets the line range and its first `:` (`end` when there is none) and moves
 /// `pos` past the line. Returns false when no line is left.
-bool http_next_header(u8* data, i64 len, i64* pos, i64* start, i64* colon, i64* end) {
+private bool http_next_header(u8* data, i64 len, i64* pos, i64* start, i64* colon, i64* end) {
     if (*pos >= len) { return false; }
     *start = *pos;
     *end = http_find_crlf(data, len, *pos);
@@ -331,7 +331,7 @@ bool http_next_header(u8* data, i64 len, i64* pos, i64* start, i64* colon, i64* 
 
 /// Internal: the value range of the first header called `name`
 /// (case-insensitive) in the block `data[0..len)`.
-bool http_find_header(u8* data, i64 len, str name, i64* value_start, i64* value_end) {
+private bool http_find_header(u8* data, i64 len, str name, i64* value_start, i64* value_end) {
     i64 pos = 0;
     i64 start = 0;
     i64 colon = 0;
@@ -347,7 +347,7 @@ bool http_find_header(u8* data, i64 len, str name, i64* value_start, i64* value_
 }
 
 /// Internal: an owned copy of the first `name` value in `block`, or "".
-String http_header_value(String* block, str name) {
+private String http_header_value(String* block, str name) {
     i64 start = 0;
     i64 end = 0;
     if (!http_find_header(block.data, block.len, name, &mut start, &mut end)) { return String.new(); }
@@ -544,7 +544,7 @@ String http_resolve_url(str base, str location) {
 
 /// Internal: connects to `addr` within `timeout_secs` (0 = wait indefinitely).
 /// Returns `HTTP_ERR_TIMEOUT` or `HTTP_ERR_CONNECT` on failure.
-Result<HttpConnection, Error> http_connect(SocketAddr* addr, i64 timeout_secs) {
+private Result<HttpConnection, Error> http_connect(SocketAddr* addr, i64 timeout_secs) {
     Result<TcpStream, Error> connect_result = TcpStream.connect_timeout(addr, timeout_secs);
     if (connect_result.failed()) {
         Error e = connect_result.get_error();
@@ -635,7 +635,7 @@ bool http_read_line(StreamIo* io, String* line, i64 max_len) {
 /// 512-byte bulk and rewinds the unconsumed tail (the body start) into the
 /// buffered transport. Returns 1 on success, 0 on EOF before the first byte,
 /// -1 on a read error, -2 on EOF inside the head, -3 above `max_header`.
-i64 http_read_raw_head(StreamIo* io, String* raw, i64 max_header) {
+private i64 http_read_raw_head(StreamIo* io, String* raw, i64 max_header) {
     u8 chunk[512];
     u8 carry[3]; // last bytes seen, so a straddling terminator is found
     i64 carry_len = 0;
@@ -669,7 +669,7 @@ i64 http_read_raw_head(StreamIo* io, String* raw, i64 max_header) {
 }
 
 /// Internal: consumes the CRLF that ends a chunk.
-bool http_read_crlf(StreamIo* io) {
+private bool http_read_crlf(StreamIo* io) {
     u8 byte[1];
     Result<i64, Error> r = transport_read(io, &byte[0], 1);
     if (r.failed() || r.value() != 1 || byte[0] != (u8)'\r') { return false; }
@@ -679,7 +679,7 @@ bool http_read_crlf(StreamIo* io) {
 
 /// Internal: consumes the trailer lines after a zero-size chunk, up to the
 /// blank line, appending them to `trailers` unless it is null.
-bool http_read_trailers(StreamIo* io, String* line, String* trailers) {
+private bool http_read_trailers(StreamIo* io, String* line, String* trailers) {
     while (true) {
         if (!http_read_line(io, line, HTTP_CHUNK_LINE_MAX)) { return false; }
         if (line.len == 0) { return true; }
@@ -694,7 +694,7 @@ bool http_read_trailers(StreamIo* io, String* line, String* trailers) {
 
 /// Internal: appends exactly `count` body bytes to `out`; false when the read
 /// fails or ends early.
-bool http_read_into(StreamIo* io, String* out, i64 count) {
+private bool http_read_into(StreamIo* io, String* out, i64 count) {
     i64 done = 0;
     u8 buf[1024];
     while (done < count) {
@@ -1615,7 +1615,7 @@ impl HttpRedirect {
 }
 
 /// Internal: an HTTP/1.1 request for one client hop. `headers` may be null.
-HttpRequest http_hop_request(str method, str path, str host, str body, str headers, bool keep_alive) {
+private HttpRequest http_hop_request(str method, str path, str host, str body, str headers, bool keep_alive) {
     HttpRequest req = HttpRequest.new(HttpVersion.Http11, method, path, host);
     if (headers != (str)0) { req.headers.push_str(headers); }
     if (body != (str)0) { req.set_body(body); }
@@ -1624,7 +1624,7 @@ HttpRequest http_hop_request(str method, str path, str host, str body, str heade
 }
 
 /// Internal: appends `count` decoded HTTP/2 fields as `name: value` lines.
-void http_append_fields(String* out, HpackField* fields, i64 count) {
+private void http_append_fields(String* out, HpackField* fields, i64 count) {
     i64 i = 0;
     while (i < count) {
         out.push_bytes(fields[i].name, fields[i].name_len);
@@ -2443,13 +2443,13 @@ struct RouteEntry {
 }
 
 /// Internal: a route method that accepts every request method.
-bool http_any_method(str method) {
+private bool http_any_method(str method) {
     return method == (str)0 || strlen(method) == 0 || strcmp(method, "*") == 0;
 }
 
 /// Internal: whether `e` covers path `p`: exactly when `len` < 0, else as its
 /// prefix of length `len`.
-bool http_route_covers(RouteEntry* e, Slice<u8> p, i64 len) {
+private bool http_route_covers(RouteEntry* e, Slice<u8> p, i64 len) {
     if (len < 0) { return p == e.pattern; }
     return strlen(e.pattern) == len && p.starts_with(e.pattern);
 }
@@ -2812,7 +2812,7 @@ struct HttpWorkerContext {
 }
 
 /// Internal: applies the server's socket options to an accepted connection.
-TcpStream http_accepted_stream(HttpServer* s, i32 fd) {
+private TcpStream http_accepted_stream(HttpServer* s, i32 fd) {
     TcpStream stream = TcpStream.from_fd(fd);
     stream.set_nodelay(true);
     if (s.read_timeout_secs > 0) {
@@ -2826,7 +2826,7 @@ TcpStream http_accepted_stream(HttpServer* s, i32 fd) {
 
 /// Internal: the accept loop of an extra worker thread; runs until the listener
 /// fails with EBADF or EINVAL.
-void http_accept_loop(HttpServer* s, i32 lfd, bool tls, str cert, str key) {
+private void http_accept_loop(HttpServer* s, i32 lfd, bool tls, str cert, str key) {
     while (true) {
         Result<i64, Error> a = try_accept4(lfd, (void*)0, (u32*)0, SOCK_CLOEXEC);
         if (a.err_is(EINTR)) {

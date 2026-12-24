@@ -1041,7 +1041,7 @@ impl<T{ToJson}> ToJson for Optional<T> {
 
 
 /// Internal: `value` when `ok`, else the error at the reader's position.
-Result<T, JsonError> json_checked<T>(JsonReader* input, bool ok, T value) {
+private Result<T, JsonError> json_checked<T>(JsonReader* input, bool ok, T value) {
     if (!ok) {
         JsonError error = JsonError.at_index(input.index);
         return Err(move error);
