@@ -559,24 +559,27 @@ impl Type {
     }
 
     pub fn substitute(&self, mapping: &HashMap<String, Type>) -> Type {
+        self.rewrite(&mut |ty| match ty {
+            Type::Named { path, .. } if path.len() == 1 => mapping.get(&path[0]).cloned(),
+            _ => None,
+        })
+    }
+
+    /// Rebuilds the type from the root down: `replace` answers for a whole
+    /// subtree, or `None` to keep the node and rewrite its parts.
+    pub fn rewrite(&self, replace: &mut impl FnMut(&Type) -> Option<Type>) -> Type {
+        if let Some(replaced) = replace(self) {
+            return replaced;
+        }
+        let mut boxed = |inner: &Type| Box::new(inner.rewrite(replace));
         match self {
-            Type::Named { path, generics } => {
-                if path.len() == 1
-                    && let Some(mapped) = mapping.get(&path[0])
-                {
-                    return mapped.clone();
-                }
-                Type::Named {
-                    path: path.clone(),
-                    generics: generics
-                        .iter()
-                        .map(|inner| inner.substitute(mapping))
-                        .collect(),
-                }
-            }
+            Type::Named { path, generics } => Type::Named {
+                path: path.clone(),
+                generics: generics.iter().map(|inner| *boxed(inner)).collect(),
+            },
             Type::Reference { is_mutable, inner } => Type::Reference {
                 is_mutable: *is_mutable,
-                inner: Box::new(inner.substitute(mapping)),
+                inner: boxed(inner),
             },
             Type::Pointer {
                 is_mutable,
@@ -585,34 +588,19 @@ impl Type {
             } => Type::Pointer {
                 is_mutable: *is_mutable,
                 is_volatile: *is_volatile,
-                inner: Box::new(inner.substitute(mapping)),
+                inner: boxed(inner),
             },
-            Type::Slice { element } => Type::Slice {
-                element: Box::new(element.substitute(mapping)),
-            },
-            Type::Task(inner) => Type::Task(Box::new(inner.substitute(mapping))),
+            Type::Slice { element } => Type::Slice { element: boxed(element) },
+            Type::Task(inner) => Type::Task(boxed(inner)),
             Type::Array { element, size } => Type::Array {
-                element: Box::new(element.substitute(mapping)),
+                element: boxed(element),
                 size: *size,
             },
-            Type::Optional { inner } => Type::Optional {
-                inner: Box::new(inner.substitute(mapping)),
-            },
-            Type::Tuple(items) => Type::Tuple(
-                items
-                    .iter()
-                    .map(|inner| inner.substitute(mapping))
-                    .collect(),
-            ),
-            Type::Function {
-                params,
-                return_type,
-            } => Type::Function {
-                params: params
-                    .iter()
-                    .map(|inner| inner.substitute(mapping))
-                    .collect(),
-                return_type: Box::new(return_type.substitute(mapping)),
+            Type::Optional { inner } => Type::Optional { inner: boxed(inner) },
+            Type::Tuple(items) => Type::Tuple(items.iter().map(|inner| *boxed(inner)).collect()),
+            Type::Function { params, return_type } => Type::Function {
+                params: params.iter().map(|inner| *boxed(inner)).collect(),
+                return_type: boxed(return_type),
             },
             Type::Primitive(_) | Type::Unit | Type::Never | Type::Unknown => self.clone(),
         }

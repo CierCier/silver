@@ -1,0 +1,197 @@
+//! What typeck writes back into the AST, so later passes see it spelled out.
+
+use super::*;
+use crate::parser::visit::{VisitMut, walk_expression, walk_item, walk_statement};
+
+/// Gives each for-in loop the iterator and item types typeck resolved (#172).
+pub fn populate_for_in_iterator_types(program: &mut ast::Program, resolved: &IterationTypes) {
+    ForInTypes(resolved).program(program);
+}
+
+struct ForInTypes<'a>(&'a IterationTypes);
+
+impl VisitMut for ForInTypes<'_> {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        if let ast::ExpressionKind::ForIn {
+            iterator_type,
+            item_type,
+            ..
+        } = expr.kind.as_mut()
+            && let Some(types) = self
+                .0
+                .get(&(expr.span.file, expr.span.start, expr.span.end))
+        {
+            *iterator_type = Some(Box::new(types.iterator.clone()));
+            if item_type.is_none() {
+                *item_type = types.item.clone().map(Box::new);
+            }
+        }
+        walk_expression(self, expr);
+    }
+}
+
+/// Materializes inferred `let x = expr;` bindings as annotated lets, so
+/// escape, move and borrow checks, monomorphization and codegen need no
+/// inference of their own.
+pub fn populate_inferred_let_types(
+    program: &mut ast::Program,
+    inferred: &HashMap<InferredLetKey, (Type, Span)>,
+) {
+    InferredLets(inferred).program(program);
+}
+
+struct InferredLets<'a>(&'a HashMap<InferredLetKey, (Type, Span)>);
+
+impl InferredLets<'_> {
+    fn annotate(&self, binding: &mut ast::LetStatement, span: Span) {
+        if binding.type_annotation.is_none()
+            && let Some((ty, _)) = self.0.get(&inferred_let_key(span))
+        {
+            binding.type_annotation = Some(ty.to_ast());
+        }
+    }
+}
+
+impl VisitMut for InferredLets<'_> {
+    fn statement(&mut self, statement: &mut ast::Statement) {
+        if let ast::StatementKind::Let(binding) = &mut statement.kind {
+            self.annotate(binding, statement.span);
+        }
+        walk_statement(self, statement);
+    }
+
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        // `check_let` keys a loop counter by its pattern span: the loop's
+        // initializer has no statement span of its own.
+        if let ast::ExpressionKind::For { init, .. } = expr.kind.as_mut() {
+            self.annotate(init, init.pattern.span);
+        }
+        walk_expression(self, expr);
+    }
+}
+
+/// Rewrites bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) into
+/// the `Enum<V>.Variant(...)` constructions their expected types selected.
+pub fn rewrite_bare_constructors(
+    program: &mut ast::Program,
+    rewrites: &HashMap<(u32, usize, usize), BareConstructorRewrite>,
+) {
+    BareConstructors(rewrites).program(program);
+}
+
+struct BareConstructors<'a>(&'a HashMap<(u32, usize, usize), BareConstructorRewrite>);
+
+/// A node typeck synthesizes, carrying the type it already resolved.
+fn typed(kind: ast::ExpressionKind, ty: ast::Type) -> ast::Expression {
+    let expr = ast::Expression {
+        span: ty.span,
+        kind: Box::new(kind),
+        ty: Default::default(),
+    };
+    expr.ty.set(ty);
+    expr
+}
+
+fn named_type(name: &str, generics: Vec<ast::Type>, span: Span) -> ast::Type {
+    ast::Type {
+        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+            path: vec![ast::Identifier {
+                name: name.to_string(),
+                span,
+            }],
+            generics: (!generics.is_empty()).then_some(generics),
+        })),
+        span,
+    }
+}
+
+/// `Err(code, msg)` is `Err(Error.new((i64)code, msg))`; literal operands
+/// take those parameter types.
+fn error_value(code: ast::Expression, message: ast::Expression, span: Span) -> ast::Expression {
+    record_literal_type(&code, &Type::Primitive(ast::PrimitiveType::I64));
+    record_literal_type(&message, &Type::Primitive(ast::PrimitiveType::Str));
+    let i64_type = ast::Type {
+        kind: Box::new(ast::TypeKind::Primitive(ast::PrimitiveType::I64)),
+        span,
+    };
+    let code = typed(
+        ast::ExpressionKind::Cast {
+            expression: Box::new(code),
+            target_type: Box::new(i64_type.clone()),
+        },
+        i64_type,
+    );
+    let error_type = named_type("Error", Vec::new(), span);
+    let receiver = typed(
+        ast::ExpressionKind::TypeName(error_type.clone()),
+        error_type.clone(),
+    );
+    typed(
+        ast::ExpressionKind::MethodCall {
+            receiver: Box::new(receiver),
+            method: ast::Identifier {
+                name: "new".to_string(),
+                span,
+            },
+            arguments: vec![code, message],
+        },
+        error_type,
+    )
+}
+
+impl VisitMut for BareConstructors<'_> {
+    fn item(&mut self, item: &mut ast::Item) {
+        // Trait default bodies are checked as the impl methods they become.
+        if !matches!(item.kind, ast::ItemKind::Trait(_)) {
+            walk_item(self, item);
+        }
+    }
+
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        let span = expr.span;
+        let Some(rewrite) = self.0.get(&(span.file, span.start, span.end)) else {
+            return walk_expression(self, expr);
+        };
+        // Prefer the type recorded on the expression itself: rewrites are
+        // keyed by span, which a generic body and its instances share, and
+        // the recorded type is the one substituted for this instance (#179).
+        let recorded = expr.ty.get().filter(|ty| {
+            matches!(ty.kind.as_ref(), ast::TypeKind::Named(named)
+                if named.path.last().is_some_and(|last| last.name == rewrite.enum_name))
+        });
+        let enum_type = recorded
+            .unwrap_or_else(|| named_type(&rewrite.enum_name, rewrite.generics.clone(), span));
+        let receiver = typed(ast::ExpressionKind::TypeName(enum_type.clone()), enum_type);
+        let mut arguments = match expr.kind.as_ref() {
+            ast::ExpressionKind::Call { arguments, .. }
+            | ast::ExpressionKind::MethodCall { arguments, .. } => arguments.clone(),
+            _ => Vec::new(),
+        };
+        for argument in &mut arguments {
+            self.expression(argument);
+        }
+        if rewrite.variant == "Err" && arguments.len() == 2 {
+            let message = arguments.pop().expect("two arguments");
+            let code = arguments.pop().expect("two arguments");
+            arguments.push(error_value(code, message, span));
+        }
+        let name = ast::Identifier {
+            name: rewrite.variant.clone(),
+            span,
+        };
+        *expr.kind = if arguments.is_empty()
+            && matches!(expr.kind.as_ref(), ast::ExpressionKind::Identifier(_))
+        {
+            ast::ExpressionKind::FieldAccess {
+                object: Box::new(receiver),
+                field: name,
+            }
+        } else {
+            ast::ExpressionKind::MethodCall {
+                receiver: Box::new(receiver),
+                method: name,
+                arguments,
+            }
+        };
+    }
+}
