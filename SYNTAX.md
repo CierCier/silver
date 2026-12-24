@@ -3,8 +3,7 @@
 This reference describes Silver syntax and behavior implemented by the compiler
 and standard library. The notes below identify known limits, and the evidence
 index links the compiler source, standard-library modules, and representative
-fixtures. A few safety rules are described here but not enforced yet; each has a
-case in [`tests/safety/known_failures.txt`](tests/safety/known_failures.txt).
+fixtures.
 
 ---
 

@@ -1,9 +1,0 @@
-# Safety cases the compiler does not handle yet; see README.md.
-# Remove a name when its case passes: the runner fails on a listed case that passes.
-
-# Unsafe or invalid programs the compiler accepts.
-
-# Valid programs that crash when run.
-
-# Valid programs the compiler rejects.
-

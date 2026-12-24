@@ -177,9 +177,6 @@ What this means in practice:
 ### Cons
 
 - **Pre-1.0.** Expect breaking changes to syntax and standard library APIs.
-- **Safety checks still being ported.** Some checks that the archived Silver
-  compiler made are not in the definitive compiler yet. They are listed in
-  [`tests/safety/known_failures.txt`](tests/safety/known_failures.txt).
 - **Weaker guarantees than Rust.** Borrow checking is limited to the borrow-origin
   rules. Raw pointers are unchecked; their use only draws an inferred-unsafe
   warning. Taking two locks in

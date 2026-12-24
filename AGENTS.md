@@ -98,9 +98,6 @@ in Silver, and the language server written in Silver are archived in
 - A new safety or soundness rule (unsafe boundaries, casts, exhaustiveness,
   definite initialization, traits, Send/Sync, borrows and ownership) goes into
   `bootstrap/stage0/agc/src/semantic/` with a case in `tests/safety/`.
-- `tests/safety/known_failures.txt` lists cases that stage1 handled and this
-  compiler does not yet. Port the rule and remove the case from the list. Do not
-  add a case to the list to get a change through.
 - `agc check --target <triple> file.ag` accepts any target.
 
 ## Builds and verification

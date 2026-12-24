@@ -27,9 +27,7 @@ Silver is a statically typed, LLVM-backed systems programming language exploring
 ### Safety rules
 
 A safety or soundness rule goes into `bootstrap/stage0/agc/src/semantic/` with a
-case in `tests/safety/`. Stage1 used to be the strict checker, so some of its
-rules are still missing here. [`tests/safety/known_failures.txt`](../tests/safety/known_failures.txt)
-lists each case the compiler does not handle yet.
+case in `tests/safety/`.
 
 `agc check --target <triple>` applies the target's `cfg` keys (`os.wasi`,
 `arch.wasm32`, ...) and runs the full checker without code generation.
