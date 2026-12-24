@@ -466,13 +466,7 @@ fn target_is_darwin(triple: &str) -> bool {
 /// Shared by codegen/link/driver passes that must branch on the architecture
 /// component of the triple rather than the host OS.
 pub fn target_is_wasm(target_triple: Option<&str>) -> bool {
-    match target_triple {
-        Some(triple) => {
-            let t = triple.to_ascii_lowercase();
-            t.starts_with("wasm32") || t.starts_with("wasm64") || t.contains("wasm")
-        }
-        None => false,
-    }
+    target_triple.is_some_and(|triple| triple.to_ascii_lowercase().contains("wasm"))
 }
 
 /// Returns true when the target triple denotes a Windows target.
