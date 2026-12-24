@@ -135,11 +135,12 @@ manifest context.
 Repositories are cached by canonical URL under:
 
 ```text
-$XDG_CACHE_HOME/silver/git/<url-hash>/repo.git
+<cache-dir>/git/<url-hash>/repo.git
 ```
 
-When `XDG_CACHE_HOME` is unset, the fallback is
-`$HOME/.local/cache/silver/git/<url-hash>/repo.git`. Selected commits are materialized
+`<cache-dir>` is the build cache directory: `--cache-dir`, else
+`$SILVER_CACHE_DIR`, else `$XDG_CACHE_HOME/silver`, else the platform default
+(`~/.cache/silver` on Linux). Selected commits are materialized
 under the same cache entry, so different selectors can share a repository
 clone while retaining immutable commit trees. Credentials and URL userinfo
 are not printed in diagnostics.
