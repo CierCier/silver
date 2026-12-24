@@ -11,20 +11,7 @@ fn root(e: &Expression) -> Option<&str> {
 }
 /// The operator an assignment applies to its target, `Assign` for `=`.
 pub(in crate::semantic) fn assignment(op: &B) -> Option<B> {
-    Some(match op {
-        B::Assign => B::Assign,
-        B::AddAssign => B::Add,
-        B::SubtractAssign => B::Subtract,
-        B::MultiplyAssign => B::Multiply,
-        B::DivideAssign => B::Divide,
-        B::ModuloAssign => B::Modulo,
-        B::BitwiseAndAssign => B::BitwiseAnd,
-        B::BitwiseOrAssign => B::BitwiseOr,
-        B::BitwiseXorAssign => B::BitwiseXor,
-        B::LeftShiftAssign => B::LeftShift,
-        B::RightShiftAssign => B::RightShift,
-        _ => return None,
-    })
+    if *op == B::Assign { Some(B::Assign) } else { op.compound_base() }
 }
 /// The root local a node may write: an assignment, increment, mutable
 /// borrow or method receiver.

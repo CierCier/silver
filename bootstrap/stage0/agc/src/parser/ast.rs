@@ -1011,26 +1011,30 @@ pub enum BinaryOperator {
 }
 
 impl BinaryOperator {
+    /// The operator a compound assignment applies to its target, `+` for `+=`.
+    pub fn compound_base(&self) -> Option<Self> {
+        Some(match self {
+            Self::AddAssign => Self::Add,
+            Self::SubtractAssign => Self::Subtract,
+            Self::MultiplyAssign => Self::Multiply,
+            Self::DivideAssign => Self::Divide,
+            Self::ModuloAssign => Self::Modulo,
+            Self::BitwiseAndAssign => Self::BitwiseAnd,
+            Self::BitwiseOrAssign => Self::BitwiseOr,
+            Self::BitwiseXorAssign => Self::BitwiseXor,
+            Self::LeftShiftAssign => Self::LeftShift,
+            Self::RightShiftAssign => Self::RightShift,
+            _ => return None,
+        })
+    }
+
     /// `+=` and the other operators that read the target and store into it.
     pub fn is_compound_assignment(&self) -> bool {
-        self.is_assignment() && *self != Self::Assign
+        self.compound_base().is_some()
     }
 
     pub fn is_assignment(&self) -> bool {
-        matches!(
-            self,
-            Self::Assign
-                | Self::AddAssign
-                | Self::SubtractAssign
-                | Self::MultiplyAssign
-                | Self::DivideAssign
-                | Self::ModuloAssign
-                | Self::BitwiseAndAssign
-                | Self::BitwiseOrAssign
-                | Self::BitwiseXorAssign
-                | Self::LeftShiftAssign
-                | Self::RightShiftAssign
-        )
+        *self == Self::Assign || self.is_compound_assignment()
     }
 }
 
