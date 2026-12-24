@@ -11,10 +11,10 @@ Selecting names does not hide the module's other items.
 **`decl.visibility`** Items, fields and methods are public. `private` limits one to
 the file that declares it. There is no `pub`.
 
-**`decl.unique`** One module cannot declare two types, two globals, two enum
-variants, two fields, two parameters or two functions with the same name. The
-exception is functions whose parameter types differ: those are overloads
-(`call.overload`).
+**`decl.unique`** Two types, two globals or two functions of one module cannot
+have the same name. Nor can two fields of one struct, two variants of one enum or
+two parameters of one function. The exception is functions whose parameter types
+differ: those are overloads (`call.overload`).
 
 **`decl.scope`** A local is visible from its declaration to the end of its block.
 An inner block can declare the name again. The same block cannot. A function's

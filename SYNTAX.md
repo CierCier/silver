@@ -1548,7 +1548,7 @@ control cleanup of local owned values.
 `TypeProperties {is_copy, needs_drop}` is the single source of truth:
 
 - **Copy** (bitwise, `copy_from` — no invalidation): primitives (`bool`, `i8`/`i16`/`i32`/`i64`/`u8`…/`f32`/`f64`/`char`), raw pointers (`T*`), and structs/enums without a `Drop` implementation whose every field/variant payload is Copy. `T x = y` copies.
-- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y`. Leaving the word out is an error in the [specification](docs/spec/ownership.md), but the compiler does not check it yet and moves. LSP shows implicit `move`/`copy` inlay hints before the source place.
+- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y` if its type has a `clone` method (`Vec<T>` has none: borrow it). Leaving the word out is an error in the [specification](docs/spec/ownership.md), but the compiler does not check it yet and moves. LSP shows implicit `move`/`copy` inlay hints before the source place.
 
 ```silver
 String a = String.from_str("hello");

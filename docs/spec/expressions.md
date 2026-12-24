@@ -13,7 +13,7 @@ i32 add(i32 a, i32 b) { return a + b; }
 i32 main() {
     add(show(1), show(2));
     i32 mixed = show(3) - show(4) * show(5);
-    i32 cells[3];
+    i32 cells[3] = { 0, 0, 0 };
     cells[show(1)] += show(2);
     return 0;
 }
