@@ -2564,9 +2564,13 @@ impl TypeChecker {
                             }
                             _ => unreachable!(),
                         };
-                        if let Some(res_ty) =
+                        // `p += n` steps a raw pointer, as `p + n` does.
+                        let stepped = matches!(left_ty, Type::Pointer { .. })
+                            .then(|| self.pointer_arith_result(&left_ty, &right_ty, &bin_op))
+                            .flatten();
+                        if let Some(res_ty) = stepped.or_else(|| {
                             self.resolve_operator_overload(&left_ty, &right_ty, &bin_op, expr)
-                        {
+                        }) {
                             if res_ty != left_ty && !self.is_implicitly_castable(&res_ty, &left_ty)
                             {
                                 self.error(

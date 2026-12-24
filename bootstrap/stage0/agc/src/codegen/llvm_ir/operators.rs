@@ -613,9 +613,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 } else {
                     let rhs = self.emit_expression_value(right)?;
-                    let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
                     let is_unsigned = type_is_unsigned(&target_ty);
-                    self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
+                    // A pointer steps by an integer count, which keeps its type.
+                    if lhs.is_pointer_value() {
+                        self.emit_arith_values(&lhs, &bin_op, &rhs, whole_expr, is_unsigned)?
+                    } else {
+                        let rhs = self.cast_value_to_basic_type(rhs, llvm_ty, &right.span)?;
+                        self.emit_arith_values(&lhs, operator, &rhs, whole_expr, is_unsigned)?
+                    }
                 };
                 self.emit_assignment_pre_drop(left, target_ptr, &target_ty)?;
                 if self.lvalue_is_volatile(left) {

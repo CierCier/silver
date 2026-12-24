@@ -1,0 +1,15 @@
+// safety: run-pass
+//
+// `p += n` and `p -= n` step a raw pointer by elements, as `p + n` does.
+import std.mem.alloc;
+
+i32 main() {
+    i32* items = alloc<i32>(4);
+    items[2] = 7;
+    i32* at = items;
+    at += 3;
+    at -= 1;
+    i32 found = *at;
+    free(items);
+    return found - 7;
+}
