@@ -1,4 +1,4 @@
-use super::const_generics::flow::assignment;
+use super::const_generics::flow::{assignment, pattern_names};
 use std::sync::Arc;
 
 use rustc_hash::{FxHashMap as HashMap, FxHashSet as HashSet};
@@ -2378,20 +2378,12 @@ fn bind_pattern(pattern: &ast::Pattern, ty: Option<Type>, scope: &mut BareCallSc
         ast::PatternKind::Identifier(id) | ast::PatternKind::Move(id) => {
             scope.insert(id.name.clone(), ty);
         }
-        ast::PatternKind::Tuple(items) => {
-            items.iter().for_each(|item| bind_pattern(item, None, scope));
+        _ => {
+            // The type of a destructured part is not known here.
+            let mut names = Vec::new();
+            pattern_names(pattern, &mut names);
+            scope.extend(names.into_iter().map(|id| (id.name.clone(), None)));
         }
-        ast::PatternKind::Struct { fields, .. } => {
-            for field in fields {
-                if let Some(pattern) = &field.pattern {
-                    bind_pattern(pattern, None, scope);
-                } else {
-                    scope.insert(field.name.name.clone(), None);
-                }
-            }
-        }
-        ast::PatternKind::Enum { data: Some(data), .. } => bind_pattern(data, None, scope),
-        _ => {}
     }
 }
 
