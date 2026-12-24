@@ -1,6 +1,7 @@
 // Abstract Syntax Tree node definitions for Silver language
 
 use crate::lexer::{CommentKind, Span, Token};
+use crate::parser::visit::{Visit, walk_expression};
 use rustc_hash::FxHashMap;
 
 /// Top-level AST node representing a complete Silver program
@@ -1087,187 +1088,26 @@ pub enum MacroArg {
     Identifier(Identifier),
 }
 
+/// The expressions directly below a node, in source order.
+struct Children<'a, 'f>(&'f mut dyn FnMut(&'a Expression));
+
+impl<'a> Visit<'a> for Children<'a, '_> {
+    fn expression(&mut self, expression: &'a Expression) {
+        (self.0)(expression)
+    }
+}
+
 impl Expression {
     /// Calls `f` on each direct child expression, including those inside
-    /// nested blocks, statements, match arms and initializers. The match has
-    /// no wildcard arm on purpose: a new expression kind must say what its
-    /// children are, so no pass built on this can skip one (#172).
+    /// nested blocks, statements, match arms and initializers.
     pub fn for_each_child<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
-        match self.kind.as_ref() {
-            ExpressionKind::Lambda { body, .. } | ExpressionKind::Block(body) => {
-                body.for_each_expression(f)
-            }
-            ExpressionKind::Literal(_)
-            | ExpressionKind::Identifier(_)
-            | ExpressionKind::TypeName(_) => {}
-            ExpressionKind::Binary { left, right, .. } => {
-                f(left);
-                f(right);
-            }
-            ExpressionKind::Unary { operand, .. }
-            | ExpressionKind::Postfix { operand, .. }
-            | ExpressionKind::Cast {
-                expression: operand,
-                ..
-            }
-            | ExpressionKind::Move(operand)
-            | ExpressionKind::Reference {
-                expression: operand,
-                ..
-            }
-            | ExpressionKind::Launch(operand)
-            | ExpressionKind::Wait(operand)
-            | ExpressionKind::Comptime(operand)
-            | ExpressionKind::FieldAccess { object: operand, .. } => f(operand),
-            ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                f(function);
-                arguments.iter().for_each(|argument| f(argument));
-            }
-            ExpressionKind::MethodCall {
-                receiver,
-                arguments,
-                ..
-            } => {
-                f(receiver);
-                arguments.iter().for_each(|argument| f(argument));
-            }
-            ExpressionKind::Index { object, index } => {
-                f(object);
-                f(index);
-            }
-            ExpressionKind::Slice {
-                object,
-                start,
-                end,
-                step,
-            } => {
-                f(object);
-                for part in [start, end, step].into_iter().flatten() {
-                    f(part);
-                }
-            }
-            ExpressionKind::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                f(condition);
-                then_branch.for_each_expression(f);
-                if let Some(else_branch) = else_branch {
-                    else_branch.for_each_expression(f);
-                }
-            }
-            ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                f(condition);
-                f(then_expr);
-                f(else_expr);
-            }
-            ExpressionKind::UnwrapOr { value, fallback } => {
-                f(value);
-                f(fallback);
-            }
-            ExpressionKind::While { condition, body } => {
-                f(condition);
-                body.for_each_expression(f);
-            }
-            ExpressionKind::ForIn { iterable, body, .. } => {
-                f(iterable);
-                body.for_each_expression(f);
-            }
-            ExpressionKind::For {
-                init,
-                condition,
-                increment,
-                body,
-            } => {
-                if let Some(initializer) = &init.initializer {
-                    f(initializer);
-                }
-                f(condition);
-                f(increment);
-                body.for_each_expression(f);
-            }
-            ExpressionKind::Match { expression, arms } => {
-                f(expression);
-                for arm in arms {
-                    if let Some(guard) = &arm.guard {
-                        f(guard);
-                    }
-                    f(&arm.body);
-                }
-            }
-            ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        InitializerItem::Positional(value)
-                        | InitializerItem::Field { value, .. } => f(value),
-                        InitializerItem::Index { index, value } => {
-                            f(index);
-                            f(value);
-                        }
-                    }
-                }
-            }
-            ExpressionKind::Asm { inputs, .. }
-            | ExpressionKind::Array(inputs)
-            | ExpressionKind::Tuple(inputs)
-            | ExpressionKind::EnumVariant { fields: inputs, .. } => {
-                inputs.iter().for_each(|input| f(input));
-            }
-            ExpressionKind::StructLiteral { fields, .. } => {
-                fields.iter().for_each(|field| f(&field.value));
-            }
-            ExpressionKind::MacroCall { args, .. } => {
-                for arg in args {
-                    match arg {
-                        MacroArg::Expression(expression) => f(expression),
-                        MacroArg::Statement(statement) => statement.for_each_expression(f),
-                        MacroArg::Type(_)
-                        | MacroArg::Pattern(_)
-                        | MacroArg::Item(_)
-                        | MacroArg::Literal(_)
-                        | MacroArg::Identifier(_) => {}
-                    }
-                }
-            }
-        }
+        walk_expression(&mut Children(f), self)
     }
 }
 
 impl Block {
     /// Calls `f` on each top-level expression of the block's statements.
     pub fn for_each_expression<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
-        for statement in &self.statements {
-            statement.for_each_expression(f);
-        }
-    }
-}
-
-impl Statement {
-    /// Calls `f` on each top-level expression of the statement.
-    pub fn for_each_expression<'a>(&'a self, f: &mut dyn FnMut(&'a Expression)) {
-        match &self.kind {
-            StatementKind::Block(block) => block.for_each_expression(f),
-            StatementKind::Expression(expression) => f(expression),
-            StatementKind::Let(let_statement) => {
-                if let Some(initializer) = &let_statement.initializer {
-                    f(initializer);
-                }
-            }
-            StatementKind::Return(value) | StatementKind::Break(value) => {
-                if let Some(value) = value {
-                    f(value);
-                }
-            }
-            StatementKind::Continue => {}
-            StatementKind::Defer(inner) => inner.for_each_expression(f),
-        }
+        Children(f).block(self)
     }
 }
