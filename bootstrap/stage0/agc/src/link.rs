@@ -76,63 +76,42 @@ fn find_lld_link() -> Result<Command, String> {
     )
 }
 
-/// Best-effort location of VS `link.exe` via vswhere.exe.
-fn locate_msvc_link_exe() -> Option<PathBuf> {
-    let program_files_x86 = std::env::var("ProgramFiles(x86)")
-        .unwrap_or_else(|_| "C:\\Program Files (x86)".to_string());
-    let vswhere = PathBuf::from(&program_files_x86)
-        .join("Microsoft Visual Studio")
-        .join("Installer")
-        .join("vswhere.exe");
-    if !vswhere.is_file() {
-        return None;
-    }
-    let output = Command::new(&vswhere)
-        .args([
-            "-latest",
-            "-products",
-            "*",
-            "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-            "-property",
-            "installationPath",
-        ])
+fn program_files_x86() -> PathBuf {
+    std::env::var("ProgramFiles(x86)")
+        .unwrap_or_else(|_| "C:\\Program Files (x86)".to_string())
+        .into()
+}
+
+/// The `VC\Tools\MSVC` toolset directory of the newest VS installation, found
+/// by vswhere.exe.
+fn msvc_tools_dir() -> Option<PathBuf> {
+    let vswhere = program_files_x86().join("Microsoft Visual Studio/Installer/vswhere.exe");
+    let output = Command::new(vswhere)
+        .args(["-latest", "-products", "*"])
+        .args(["-requires", "Microsoft.VisualStudio.Component.VC.Tools.x86.x64"])
+        .args(["-property", "installationPath"])
         .output()
         .ok()?;
-    if !output.status.success() {
-        return None;
-    }
     let install_root = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if install_root.is_empty() {
-        return None;
-    }
-    // Pick the highest-versioned MSVC toolset directory.
-    let vc_tools = PathBuf::from(&install_root)
-        .join("VC")
-        .join("Tools")
-        .join("MSVC");
-    let mut versions: Vec<_> = std::fs::read_dir(&vc_tools)
+    (output.status.success() && !install_root.is_empty())
+        .then(|| PathBuf::from(install_root).join("VC").join("Tools").join("MSVC"))
+}
+
+/// The highest-named entry of `dir` that `keep` accepts.
+fn latest_entry(dir: &Path, keep: impl Fn(&Path) -> bool) -> Option<PathBuf> {
+    std::fs::read_dir(dir)
         .ok()?
         .filter_map(|entry| entry.ok())
-        .filter(|entry| {
-            entry
-                .path()
-                .join("bin")
-                .join("Hostx64")
-                .join("x64")
-                .is_dir()
-        })
+        .filter(|entry| keep(&entry.path()))
         .map(|entry| entry.file_name())
-        .collect();
-    versions.sort();
-    let link = versions.last()?.to_str().map(|ver| {
-        vc_tools
-            .join(ver)
-            .join("bin")
-            .join("Hostx64")
-            .join("x64")
-            .join("link.exe")
-    })?;
+        .max()
+        .map(|name| dir.join(name))
+}
+
+/// Best-effort location of VS `link.exe`.
+fn locate_msvc_link_exe() -> Option<PathBuf> {
+    let bin = |toolset: &Path| toolset.join("bin").join("Hostx64").join("x64");
+    let link = bin(&latest_entry(&msvc_tools_dir()?, |toolset| bin(toolset).is_dir())?).join("link.exe");
     link.is_file().then_some(link)
 }
 
@@ -142,71 +121,16 @@ fn msvc_library_dirs() -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = std::env::split_paths(&std::env::var("LIB").unwrap_or_default())
         .filter(|p| !p.as_os_str().is_empty())
         .collect();
-
-    let program_files_x86 = std::env::var("ProgramFiles(x86)")
-        .unwrap_or_else(|_| "C:\\Program Files (x86)".to_string());
-    let vswhere = PathBuf::from(&program_files_x86)
-        .join("Microsoft Visual Studio")
-        .join("Installer")
-        .join("vswhere.exe");
-    let Ok(output) = Command::new(&vswhere)
-        .args([
-            "-latest",
-            "-products",
-            "*",
-            "-requires",
-            "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
-            "-property",
-            "installationPath",
-        ])
-        .output()
-    else {
+    let Some(vc_tools) = msvc_tools_dir() else {
         return dirs;
     };
-    if !output.status.success() {
-        return dirs;
-    }
-    let install_root = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    if install_root.is_empty() {
-        return dirs;
-    }
-    let vc_tools = PathBuf::from(&install_root)
-        .join("VC")
-        .join("Tools")
-        .join("MSVC");
-    if let Ok(entries) = std::fs::read_dir(&vc_tools) {
-        let mut versions: Vec<_> = entries
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name())
-            .collect();
-        versions.sort();
-        if let Some(ver) = versions.last().and_then(|v| v.to_str()) {
-            let crt_dir = vc_tools.join(ver).join("lib").join("x64");
-            if crt_dir.is_dir() {
-                dirs.push(crt_dir);
-            }
-        }
-    }
+    let crt = latest_entry(&vc_tools, |_| true).map(|toolset| toolset.join("lib").join("x64"));
     // Windows SDK: Windows Kits\10\Lib\<version>\{um,ucrt}\x64
-    let kits = PathBuf::from(&program_files_x86)
-        .join("Windows Kits")
-        .join("10")
-        .join("Lib");
-    if let Ok(entries) = std::fs::read_dir(&kits) {
-        let mut versions: Vec<_> = entries
-            .filter_map(|entry| entry.ok())
-            .map(|entry| entry.file_name())
-            .collect();
-        versions.sort();
-        if let Some(ver) = versions.last().and_then(|v| v.to_str()) {
-            for sub in ["um", "ucrt"] {
-                let dir = kits.join(ver).join(sub).join("x64");
-                if dir.is_dir() {
-                    dirs.push(dir);
-                }
-            }
-        }
-    }
+    let kits = program_files_x86().join("Windows Kits").join("10").join("Lib");
+    let sdk = latest_entry(&kits, |_| true)
+        .into_iter()
+        .flat_map(|version| ["um", "ucrt"].map(|sub| version.join(sub).join("x64")));
+    dirs.extend(crt.into_iter().chain(sdk).filter(|dir| dir.is_dir()));
     dirs
 }
 
@@ -217,52 +141,58 @@ fn msvc_library_dirs() -> Vec<PathBuf> {
 /// `userenv` and `dbghelp` complete the native set Rust staticlibs (the
 /// silver_ffi bridge) declare. Import libraries only contribute what a link
 /// references, so unused entries cost nothing.
-fn msvc_default_libs(static_crt: bool) -> &'static [&'static str] {
-    if static_crt {
-        &[
-            "libcmt.lib",
-            "libvcruntime.lib",
-            "libucrt.lib",
-            "kernel32.lib",
-            "ntdll.lib",
-            "shell32.lib",
-            "bcrypt.lib",
-            "synchronization.lib",
-            "ws2_32.lib",
-            "iphlpapi.lib",
-            "userenv.lib",
-            "dbghelp.lib",
-        ]
+fn msvc_default_libs(static_crt: bool) -> impl Iterator<Item = &'static str> {
+    let crt = if static_crt {
+        ["libcmt.lib", "libvcruntime.lib", "libucrt.lib"]
     } else {
-        &[
-            "msvcrt.lib",
-            "vcruntime.lib",
-            "ucrt.lib",
-            "kernel32.lib",
-            "ntdll.lib",
-            "shell32.lib",
-            "bcrypt.lib",
-            "synchronization.lib",
-            "ws2_32.lib",
-            "iphlpapi.lib",
-            "userenv.lib",
-            "dbghelp.lib",
-        ]
-    }
+        ["msvcrt.lib", "vcruntime.lib", "ucrt.lib"]
+    };
+    crt.into_iter().chain([
+        "kernel32.lib",
+        "ntdll.lib",
+        "shell32.lib",
+        "bcrypt.lib",
+        "synchronization.lib",
+        "ws2_32.lib",
+        "iphlpapi.lib",
+        "userenv.lib",
+        "dbghelp.lib",
+    ])
 }
 
-/// Every directory the COFF link searches (`-L`, dependency, `LIB`, and
-/// the discovered MSVC/SDK dirs), in its order, for probing which library
-/// file a bare `#[link]` name resolves to.
-fn native_search_dirs_win(
+/// Appends everything a COFF link takes after its own flags and objects:
+/// module dependencies, search paths, the CRT set and `#[link]` libraries.
+/// `#[link(name = "foo")]` resolves against the same paths as `foo.lib`.
+fn finish_coff_link(
+    mut link: Command,
+    label: &str,
+    plan: &CompilePlan,
     dependency_paths: &[PathBuf],
-    msvc_dirs: &[PathBuf],
+    native_libs: &[String],
     lib_dirs: &[PathBuf],
-) -> Vec<PathBuf> {
-    let mut dirs = msvc_dirs.to_vec();
-    dirs.extend(dependency_library_dirs(dependency_paths));
-    dirs.extend(lib_dirs.iter().cloned());
-    dirs
+) -> Result<(), String> {
+    // Static .agm module objects pass through as inputs; dynamic (.dll)
+    // module dependencies need import-lib support and are rejected for now.
+    for dep in dependency_paths {
+        if dep.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+            return Err(format!(
+                "dynamic module dependencies ({}) are not yet supported for Windows targets; build modules without --shared",
+                dep.display()
+            ));
+        }
+        link.arg(dep);
+    }
+    let mut search_dirs = msvc_library_dirs();
+    search_dirs.extend(dependency_library_dirs(dependency_paths));
+    search_dirs.extend(lib_dirs.iter().cloned());
+    for dir in &search_dirs {
+        link.arg(format!("/LIBPATH:{}", dir.display()));
+    }
+    link.args(msvc_default_libs(plan.cli.static_link));
+    for lib in native_libs {
+        add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
+    }
+    run_tool(link, label)
 }
 
 /// MSVC stand-ins for POSIX libc component libraries, used when no library
@@ -292,26 +222,21 @@ fn add_native_library_win(
     static_link: bool,
 ) {
     let path = Path::new(library);
-    if path.is_absolute() {
+    if path.is_absolute() || path.extension().is_some_and(|e| e.eq_ignore_ascii_case("lib")) {
         command.arg(library);
-    } else if path
-        .extension()
-        .is_some_and(|e| e.eq_ignore_ascii_case("lib"))
-    {
-        command.arg(library);
+        return;
+    }
+    let installed = |file: &str| search_dirs.iter().any(|dir| dir.join(file).is_file());
+    let import_lib = format!("{library}.dll.lib");
+    let lib = format!("{library}.lib");
+    if !static_link && installed(&import_lib) {
+        command.arg(import_lib);
+    } else if installed(&lib) {
+        command.arg(lib);
+    } else if let Some(replacements) = posix_library_win(library) {
+        command.args(replacements);
     } else {
-        let installed = |file: &str| search_dirs.iter().any(|dir| dir.join(file).is_file());
-        let import_lib = format!("{library}.dll.lib");
-        let lib = format!("{library}.lib");
-        if !static_link && installed(&import_lib) {
-            command.arg(import_lib);
-        } else if installed(&lib) {
-            command.arg(lib);
-        } else if let Some(replacements) = posix_library_win(library) {
-            command.args(replacements);
-        } else {
-            command.arg(lib);
-        }
+        command.arg(lib);
     }
 }
 
@@ -324,19 +249,8 @@ pub(crate) fn run_tool(mut command: Command, label: &str) -> Result<(), String> 
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
     let stdout = String::from_utf8_lossy(&output.stdout);
-    let details = if !stderr.trim().is_empty() {
-        stderr.trim().to_string()
-    } else {
-        stdout.trim().to_string()
-    };
-    Err(format!(
-        "{label} failed: {}",
-        if details.is_empty() {
-            "<no tool output>".to_string()
-        } else {
-            details
-        }
-    ))
+    let details = [stderr.trim(), stdout.trim()].into_iter().find(|text| !text.is_empty());
+    Err(format!("{label} failed: {}", details.unwrap_or("<no tool output>")))
 }
 
 fn add_native_library(command: &mut Command, library: &str) {
@@ -541,12 +455,7 @@ pub(crate) fn link_exe_with_wasm_ld(
     link.arg("-z").arg("stack-size=1048576");
     link.arg("--stack-first");
     link.arg("--gc-sections");
-    for obj in object_paths {
-        link.arg(obj);
-    }
-    for dep in dependency_paths {
-        link.arg(dep);
-    }
+    link.args(object_paths).args(dependency_paths);
     run_tool(link, "wasm linker")
 }
 
@@ -563,55 +472,14 @@ pub(crate) fn link_exe_with_lld_link(
     native_libs: &[String],
 ) -> Result<(), String> {
     let mut link = find_lld_link()?;
-    let tool_name = "COFF linker";
-
     link.arg(format!("/OUT:{}", plan.output.display()));
     link.arg("/MACHINE:X64");
     link.arg("/SUBSYSTEM:CONSOLE");
     // std.sys.entry defines _start (argv setup, thread join, flush, exit);
     // the CRT's mainCRTStartup is bypassed.
     link.arg("/ENTRY:_start");
-
-    for obj in object_paths {
-        link.arg(obj);
-    }
-
-    // Static .agm module objects pass through as inputs; dynamic (.dll)
-    // module dependencies need import-lib support and are rejected for now.
-    for dep in dependency_paths {
-        if dep
-            .extension()
-            .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
-        {
-            return Err(format!(
-                "dynamic module dependencies ({}) are not yet supported for Windows targets; build modules without --shared",
-                dep.display()
-            ));
-        }
-        link.arg(dep);
-    }
-
-    let msvc_dirs = msvc_library_dirs();
-    for dir in &msvc_dirs {
-        link.arg(format!("/LIBPATH:{}", dir.display()));
-    }
-    for dir in dependency_library_dirs(dependency_paths) {
-        link.arg(format!("/LIBPATH:{}", dir.display()));
-    }
-    for dir in &plan.cli.lib_dirs {
-        link.arg(format!("/LIBPATH:{}", dir.display()));
-    }
-
-    for lib in msvc_default_libs(plan.cli.static_link) {
-        link.arg(lib);
-    }
-    // `#[link(name = "foo")]` native deps resolve against the SDK/libpath as foo.lib.
-    let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, &plan.cli.lib_dirs);
-    for lib in native_libs {
-        add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
-    }
-
-    run_tool(link, tool_name)
+    link.args(object_paths);
+    finish_coff_link(link, "COFF linker", plan, dependency_paths, native_libs, &plan.cli.lib_dirs)
 }
 
 pub(crate) fn should_force_non_pie(target: Option<&str>) -> bool {
@@ -627,9 +495,11 @@ pub(crate) fn should_force_non_pie(target: Option<&str>) -> bool {
 /// without a dynamic section makes ld-linux crash in `dl_main`.
 fn link_has_shared_libraries(
     native_libs: &[String],
-    search_dirs: &[PathBuf],
+    plan: &CompilePlan,
     dependency_paths: &[PathBuf],
 ) -> bool {
+    let mut search_dirs = cc_library_dirs();
+    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
     if dependency_paths
         .iter()
         .any(|p| p.extension().is_some_and(|e| e == "so"))
@@ -696,11 +566,10 @@ pub(crate) fn link_exe_with_ld_lld(
     // by default, so the linker adds PT_INTERP and DT_NEEDED entries when
     // external shared libraries (e.g. raylib) are linked. `--static` restores
     // the fully static executable.
-    let mut search_dirs = cc_library_dirs();
-    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
+    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
     if plan.cli.static_link {
         link.arg("-static");
-    } else if link_has_shared_libraries(native_libs, &search_dirs, dependency_paths) {
+    } else if has_shared {
         link.arg("--dynamic-linker").arg(dynamic_linker(plan.target()));
     }
 
@@ -710,34 +579,41 @@ pub(crate) fn link_exe_with_ld_lld(
         link.arg("--sysroot").arg(sysroot);
     }
 
-    for obj in object_paths {
-        link.arg(obj);
-    }
-    for dep in dependency_paths {
-        link.arg(dep);
-    }
-
-    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
-    for dir in cc_library_dirs() {
-        link.arg("-L").arg(&dir);
-        if has_shared {
-            link.arg("-rpath").arg(&dir);
-        }
-    }
-    for dir in &plan.cli.lib_dirs {
-        link.arg("-L").arg(dir);
+    link.args(object_paths).args(dependency_paths);
+    add_search_dirs(&mut link, plan, has_shared, dependency_paths, |link, dir| {
         link.arg("-rpath").arg(dir);
-    }
-    for dir in dependency_library_dirs(dependency_paths) {
-        link.arg("-L").arg(&dir);
-        link.arg("-rpath").arg(&dir);
-    }
-
+    });
     for lib in native_libs {
         add_native_library(&mut link, lib);
     }
 
     run_tool(link, lld_name)
+}
+
+fn cc_rpath(link: &mut Command, dir: &Path) {
+    link.arg(format!("-Wl,-rpath,{}", dir.display()));
+}
+
+/// `-L` for the C compiler's directories, `-L` directories and those of the
+/// module dependencies, each with an rpath; the compiler's own only when a
+/// shared library is linked.
+fn add_search_dirs(
+    link: &mut Command,
+    plan: &CompilePlan,
+    has_shared: bool,
+    dependency_paths: &[PathBuf],
+    rpath: fn(&mut Command, &Path),
+) {
+    for dir in cc_library_dirs() {
+        link.arg("-L").arg(&dir);
+        if has_shared {
+            rpath(link, &dir);
+        }
+    }
+    for dir in plan.cli.lib_dirs.iter().cloned().chain(dependency_library_dirs(dependency_paths)) {
+        link.arg("-L").arg(&dir);
+        rpath(link, &dir);
+    }
 }
 
 pub(crate) fn link_exe_with_cc(
@@ -748,12 +624,7 @@ pub(crate) fn link_exe_with_cc(
 ) -> Result<(), String> {
     let mut link = Command::new("cc");
     link.arg("-o").arg(&plan.output);
-    for obj in object_paths {
-        link.arg(obj);
-    }
-    for dep in dependency_paths {
-        link.arg(dep);
-    }
+    link.args(object_paths).args(dependency_paths);
     // Non-PIC objects require an ET_EXEC executable; when shared libraries
     // are linked the driver adds PT_INTERP/DYNAMIC itself.
     if should_force_non_pie(plan.target()) {
@@ -775,8 +646,7 @@ pub(crate) fn link_exe_with_cc(
         // Silver never links libc: no CRT startup, no libc/libgcc.
         link.arg("-nostdlib");
     }
-    let mut search_dirs = cc_library_dirs();
-    search_dirs.extend(plan.cli.lib_dirs.iter().cloned());
+    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, plan, dependency_paths);
     if plan.cli.static_link {
         link.arg("-static");
     } else if !sanitizing {
@@ -784,25 +654,11 @@ pub(crate) fn link_exe_with_cc(
         // ld resolve them at runtime instead of demanding them at link time
         // (the `-nostdlib` above leaves them out of the link).
         link.arg("-Wl,--allow-shlib-undefined");
-        if link_has_shared_libraries(native_libs, &search_dirs, dependency_paths) {
+        if has_shared {
             link.arg(format!("-Wl,-dynamic-linker,{}", dynamic_linker(plan.target())));
         }
     }
-    let has_shared = !plan.cli.static_link && link_has_shared_libraries(native_libs, &search_dirs, dependency_paths);
-    for dir in cc_library_dirs() {
-        link.arg("-L").arg(&dir);
-        if has_shared {
-            link.arg(format!("-Wl,-rpath,{}", dir.display()));
-        }
-    }
-    for dir in &plan.cli.lib_dirs {
-        link.arg("-L").arg(dir);
-        link.arg(format!("-Wl,-rpath,{}", dir.display()));
-    }
-    for dir in dependency_library_dirs(dependency_paths) {
-        link.arg("-L").arg(&dir);
-        link.arg(format!("-Wl,-rpath,{}", dir.display()));
-    }
+    add_search_dirs(&mut link, plan, has_shared, dependency_paths, cc_rpath);
     for lib in native_libs {
         add_native_library(&mut link, lib);
     }
@@ -832,38 +688,7 @@ pub(crate) fn link_shared_module(
         link.arg(format!("/OUT:{}", output_path.display()));
         link.arg("/MACHINE:X64");
         link.arg(object_path);
-        // Static module objects pass through as inputs; dynamic (.dll) module
-        // dependencies need import-lib support and are rejected for now.
-        for dep in dependency_paths {
-            if dep
-                .extension()
-                .is_some_and(|e| e.eq_ignore_ascii_case("dll"))
-            {
-                return Err(format!(
-                    "dynamic module dependencies ({}) are not yet supported for Windows targets; build modules without --shared",
-                    dep.display()
-                ));
-            }
-            link.arg(dep);
-        }
-        let msvc_dirs = msvc_library_dirs();
-        for dir in &msvc_dirs {
-            link.arg(format!("/LIBPATH:{}", dir.display()));
-        }
-        for dir in dependency_library_dirs(dependency_paths) {
-            link.arg(format!("/LIBPATH:{}", dir.display()));
-        }
-        for dir in lib_dirs {
-            link.arg(format!("/LIBPATH:{}", dir.display()));
-        }
-        for lib in msvc_default_libs(plan.cli.static_link) {
-            link.arg(lib);
-        }
-        let search_dirs = native_search_dirs_win(dependency_paths, &msvc_dirs, lib_dirs);
-        for lib in native_libs {
-            add_native_library_win(&mut link, lib, &search_dirs, plan.cli.static_link);
-        }
-        return run_tool(link, "COFF shared linker");
+        return finish_coff_link(link, "COFF shared linker", plan, dependency_paths, native_libs, lib_dirs);
     }
     let mut link = Command::new("cc");
     link.arg("-shared")
@@ -873,15 +698,13 @@ pub(crate) fn link_shared_module(
     if let Some(sysroot) = &plan.cli.sysroot {
         link.arg("--sysroot").arg(sysroot);
     }
-    for dep in dependency_paths {
-        link.arg(dep);
-    }
+    link.args(dependency_paths);
     for dir in lib_dirs {
         link.arg("-L").arg(dir);
     }
     for dir in dependency_library_dirs(dependency_paths) {
         link.arg("-L").arg(&dir);
-        link.arg(format!("-Wl,-rpath,{}", dir.display()));
+        cc_rpath(&mut link, &dir);
     }
     for lib in native_libs {
         add_native_library(&mut link, lib);
