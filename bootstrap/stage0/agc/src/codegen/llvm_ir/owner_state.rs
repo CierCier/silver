@@ -831,6 +831,39 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.emit_owner_cleanup(owner, node)
     }
 
+    /// Like `drop_remaining_fields` for a place reached through a reference or
+    /// a computed index. Storage without an owner tree keeps its own rules.
+    pub(crate) fn finish_borrowed_drop(
+        &mut self,
+        data: PointerValue<'ctx>,
+        ty: &ast::Type,
+        state: PointerValue<'ctx>,
+        span: crate::lexer::Span,
+    ) -> CodegenResult<()> {
+        if state == self.initialized_reference_state()
+            || !self.type_needs_drop_glue(ty, &mut Vec::new())?
+        {
+            return Ok(());
+        }
+        let function = self
+            .current_fn
+            .ok_or_else(|| CodegenError::new("borrowed drop outside a function"))?;
+        let tracked = self
+            .context
+            .append_basic_block(function, "borrowed.dropped");
+        let done = self
+            .context
+            .append_basic_block(function, "borrowed.dropped.done");
+        self.branch_if_external(state, done, tracked, "borrowed.dropped.external")?;
+        self.builder.position_at_end(tracked);
+        let owner = self.borrowed_owner(data, ty, state, span)?;
+        self.drop_remaining_fields(&owner, 0)?;
+        self.emit_owner_transition(state, false)?;
+        self.builder.build_unconditional_branch(done)?;
+        self.builder.position_at_end(done);
+        Ok(())
+    }
+
     fn emit_owner_cleanup_at(
         &mut self,
         owner: &RuntimeOwner<'ctx>,

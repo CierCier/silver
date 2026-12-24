@@ -51,6 +51,12 @@ impl<'s> CalleeShape<'s> {
     }
 }
 
+/// Whether a function drops its by-value parameters, as every Silver function
+/// does, also one linked from another module. Foreign functions never do.
+fn callee_drops_parameters(signature: &FunctionSig) -> bool {
+    matches!(signature.linkage, None | Some(ast::ExternLinkage::Silver))
+}
+
 pub(super) fn is_address_type(ty: &ast::Type) -> bool {
     matches!(
         ty.kind.as_ref(),
@@ -429,6 +435,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         parameter: &ast::Type,
         linkage: Option<&ast::ExternLinkage>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if self.user_cast(argument, parameter).is_some() {
+            self.own_cast_temporary(value, argument)?;
+        }
         let value = match self.try_apply_user_cast(value, argument, parameter, &argument.span)? {
             Some(casted) => casted,
             None => self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?,
@@ -437,6 +446,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Some(linkage) => self.coerce_value_to_abi(value, parameter, linkage, AbiSlot::Argument),
             None => Ok(value),
         }
+    }
+
+    /// Keeps a temporary `argument` that a user-defined cast only borrows until
+    /// the end of the scope, which drops it. A place keeps its own owner.
+    fn own_cast_temporary(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        argument: &ast::Expression,
+    ) -> CodegenResult<()> {
+        use ast::ExpressionKind::{FieldAccess, Identifier, Index};
+        if matches!(
+            argument.kind.as_ref(),
+            Identifier(_) | FieldAccess { .. } | Index { .. }
+        ) {
+            return Ok(());
+        }
+        let Some(ty) = self.resolve_argument_type(argument) else {
+            return Ok(());
+        };
+        if !is_address_type(&ty) && self.type_needs_drop_glue(&ty, &mut Vec::new())? {
+            self.spill_owned_value(value, &ty, argument.span)?;
+        }
+        Ok(())
     }
 
     /// Lowers the argument for parameter `index` of a direct call. With
@@ -477,14 +509,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(signature) = shape.signature {
                 // By-value argument of a Drop type: the callee's parameter
                 // destructor runs on exit, transferring ownership. Clear the
-                // caller's flag to avoid a double free; extern functions never
-                // drop params.
+                // caller's flag to avoid a double free.
                 let borrowed = if auto_borrow {
                     by_address
                 } else {
                     semantic_reference
                 };
-                if signature.linkage.is_none()
+                if callee_drops_parameters(signature)
                     && !borrowed
                     && self.argument_moves_to_callee(argument, signature.params.get(index))
                 {
@@ -660,7 +691,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a by-value `argument` for parameter `param` passes ownership
     /// to the callee, which drops it. A `Slice` parameter only views a `Vec`
-    /// or array argument, which keeps its owner.
+    /// or array argument, which keeps its owner, and so does an argument that a
+    /// user-defined cast borrows to make the parameter's value.
     fn argument_moves_to_callee(
         &mut self,
         argument: &ast::Expression,
@@ -669,7 +701,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if param.is_some_and(|param| match param.kind.as_ref() {
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
-        }) {
+        }) || param.is_some_and(|param| self.user_cast(argument, param).is_some())
+        {
             return false;
         }
         match self.resolve_argument_type(argument) {
@@ -1234,6 +1267,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let mut args = Vec::with_capacity(arguments.len() + usize::from(inject_receiver));
         // A spilled receiver temporary, emptied by an explicit `drop()`.
         let mut receiver_temporary = None;
+        // The storage and owner state of a receiver that is not a local's own
+        // place, such as `items[i]` or `*reference`.
+        let mut receiver_place = None;
         if inject_receiver {
             fn indirection_depth(mut ty: &ast::Type) -> usize {
                 let mut depth = 0;
@@ -1275,8 +1311,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Some(param) if deref_receiver => Some(self.lower_basic_type(param)?),
                 _ => None,
             };
-            // Extern functions never drop their parameters.
-            let callee_drops = signature.as_ref().is_none_or(|sig| sig.linkage.is_none());
+            let callee_drops = signature.as_ref().is_none_or(callee_drops_parameters);
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
@@ -1311,6 +1346,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?
             } else if borrow_receiver {
                 if let Ok(place) = self.resolve_lvalue_place(receiver) {
+                    if !place.raw {
+                        receiver_place =
+                            place.state.map(|state| (place.ptr, state, place.ty.clone()));
+                    }
                     self.receiver_address(place, semantic_reference, receiver)?
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
@@ -1361,6 +1400,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         temp.as_basic_value_enum()
                     }
                 }
+            } else if method.name == "drop"
+                && let Some(ast::TypeKind::Reference(reference)) =
+                    receiver_ty.as_ref().map(|ty| ty.kind.as_ref())
+            {
+                let value = self.emit_expression_value(receiver)?;
+                let data = self.reference_data(value, receiver.span)?;
+                let state = self.reference_state(value, receiver.span)?;
+                receiver_place = Some((data, state, (*reference.inner).clone()));
+                data.as_basic_value_enum()
             } else if expects_ref {
                 let value = self.emit_expression_value(receiver)?;
                 self.receiver_reference(value, semantic_reference)?
@@ -1438,6 +1486,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             };
             if let Some((owner, node)) = owner {
                 self.drop_remaining_fields(&owner, node)?;
+            } else if let Some((data, state, ty)) = &receiver_place {
+                self.finish_borrowed_drop(*data, ty, *state, receiver.span)?;
             }
             self.clear_drop_flag_of(receiver)?;
         }

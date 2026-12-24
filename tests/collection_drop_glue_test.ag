@@ -239,6 +239,12 @@ impl Plain {
     bool ok_ref(&self) { return self.n > 0; }
 }
 
+// The casts only borrow the value they convert.
+impl Plain {
+    cast i64(Plain self) { return self.n; }
+    cast Inner(Plain self) { Inner made = { .id = 7 }; return move made; }
+}
+
 struct Handler { void(Inner) run; }
 
 Outer outer(i64 id) {
@@ -252,6 +258,8 @@ Plain plain(i64 id) {
 }
 
 void consume(Inner _value) {}
+void number(i64 _n) {}
+void drop_borrowed(&mut Outer value) { value.drop(); }
 i64 length(String text) { return text.len(); }
 void call<F{void(Inner)}>(F run, i64 id) {
     Inner value = { .id = id };
@@ -312,6 +320,16 @@ void test_owners_and_temporaries() {
         assert_eq_i64(28, run(text), "an owned string through a function pointer");
     }
 
+    test_start("an argument converted by a cast keeps its owner");
+    { Plain value = plain(1); number(value); }
+    expect(1, "a local converted to a number is dropped once");
+    { number(plain(2)); }
+    expect(2, "a temporary converted to a number is dropped once");
+    { Plain value = plain(3); consume(value); }
+    expect(73, "the made value and the local are each dropped once");
+    { void(i64) run = number; Plain value = plain(4); run(value); }
+    expect(4, "an indirect call keeps the owner as well");
+
     test_start("drop() called by hand does all that the end of the scope would");
     {
         Outer value = outer(1);
@@ -330,6 +348,19 @@ void test_owners_and_temporaries() {
         expect(934, "an element dropped by hand drops its fields at once");
     }
     expect(912, "the other element is dropped at the end of the scope");
+    {
+        Outer pair[2] = { outer(1), outer(3) };
+        i64 index = 1;
+        pair[index].drop();
+        expect(934, "an element at a computed index drops its fields at once");
+    }
+    expect(912, "and is not dropped again");
+    {
+        Outer value = outer(1);
+        drop_borrowed(&mut value);
+        expect(912, "a borrowed value drops its fields at once");
+    }
+    expect(0, "and its owner does not drop it again");
 
     test_start("a temporary receiver is dropped with its fields");
     { assert_true(outer(1).next().ok(), "chained call"); }

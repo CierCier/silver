@@ -764,6 +764,8 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
         "import std.mem;\n\
          struct Loud { i32* log; i32 id; }\n\
          impl Drop for Loud { void drop(*self) { *self.log = *self.log * 10 + self.id; } }\n\
+         void eat(Loud _l) {}\n\
+         impl Loud { void done(self) {} void take(*self, Loud _l) {} }\n\
          Loud loud(i32* log, i32 id) { Loud l = { .log = log, .id = id }; return move l; }\n",
     );
     project.write(
@@ -776,13 +778,25 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
          Loud local = loud(&log, 1);\n        \
          Holder holder = { .inner = loud(&log, 2) };\n    \
          }\n    \
-         return log;\n}\n",
+         if (log != 21) { return 1; }\n    \
+         log = 0;\n    \
+         {\n        \
+         Loud a = loud(&log, 1);\n        \
+         eat(a);\n        \
+         Loud b = loud(&log, 2);\n        \
+         b.done();\n        \
+         Loud c = loud(&log, 3);\n        \
+         Loud d = loud(&log, 4);\n        \
+         c.take(d);\n    \
+         }\n    \
+         if (log != 1243) { return 2; }\n    \
+         return 0;\n}\n",
     );
     for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
         let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
         assert_success(&build, &format!("{cache:?}"));
-        // The later local is dropped first.
-        assert_exit(&program, 21, &format!("{cache:?}"));
+        // The later local is dropped first, and an owned argument once.
+        assert_exit(&program, 0, &format!("{cache:?}"));
     }
 }
 
