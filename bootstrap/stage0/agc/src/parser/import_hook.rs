@@ -748,8 +748,19 @@ impl<'a> Visit<'a> for Scan<'_> {
             ast::ItemKind::TypeAlias(alias) => self.ty(&alias.type_def),
             ast::ItemKind::Trait(item) => {
                 for member in &item.items {
-                    if let ast::TraitItemKind::Function(f) = member {
-                        f.default_body.iter().for_each(|body| self.block(body));
+                    match member {
+                        ast::TraitItemKind::Function(f) => f.default_body.iter().for_each(|body| self.block(body)),
+                        ast::TraitItemKind::AssociatedType(associated) => {
+                            associated.default.iter().for_each(|ty| self.ty(ty));
+                        }
+                        ast::TraitItemKind::AssociatedFunctionValue(_) => {}
+                    }
+                }
+            }
+            ast::ItemKind::Impl(item) => {
+                for member in &item.items {
+                    if let ast::ImplItemKind::AssociatedType(associated) = member {
+                        self.ty(&associated.type_def);
                     }
                 }
             }
@@ -814,6 +825,7 @@ mod tests {
             "type O = Optional<i64>;",
             "trait T { Optional<i64> g(&self); }",
             "trait T { i64 g(&self) { return Some(3).unwrap(); } }",
+            "impl T for S { type Item = Optional<i64>; }",
             "void f([Optional<i64>, i64] a) {}",
             "i64 f(i64 a) { return match (a) { 1, a == Some(1).unwrap(): 1, _: 2 }; }",
         ] {
