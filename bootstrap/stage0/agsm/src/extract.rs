@@ -187,11 +187,15 @@ pub fn build_artifact(
                 stub.name,
             ));
         }
+        let compiler = c_compiler();
+        let target_flag = match target {
+            Some(target) => stub_target_flag(&compiler, target)?,
+            None => None,
+        };
         std::fs::write(&stub_c_path, &c_source)
             .map_err(|e| ExtractError::Io(e.to_string()))?;
         let obj_path = base_dir.join(format!("{}.o", config.name));
 
-        let compiler = c_compiler();
         let compiler_name = compiler.to_string_lossy().into_owned();
         let mut cmd = std::process::Command::new(&compiler);
         cmd.arg("-c");
@@ -209,9 +213,7 @@ pub fn build_artifact(
             .arg("-I")
             .arg(base_dir);
         cmd.args(config_flags(config, base_dir));
-        if let Some(target) = target {
-            cmd.args(stub_target_flag(&compiler, target)?);
-        }
+        cmd.args(target_flag);
 
         let output = cmd.output().map_err(|err| {
             ExtractError::Unsupported(format!("failed to run {compiler_name} for stubs: {err}"))
