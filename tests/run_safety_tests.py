@@ -51,6 +51,7 @@ listed case that passes does fail it, so the list only shrinks.
 import argparse
 import dataclasses
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -158,7 +159,8 @@ def run_case(case: Case, agc: Path, workdir: Path, timeout: int) -> Result:
         cp = subprocess.run(cmd, cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=timeout)
     except subprocess.TimeoutExpired:
         return Result(name, "FAIL", f"compile timeout ({timeout}s)")
-    compile_out = cp.stdout + cp.stderr
+    # Expected lines are matched as text; diagnostics are always colored.
+    compile_out = re.sub(r"\x1b\[[0-9;]*m", "", cp.stdout + cp.stderr)
 
     if case.kind == "compile-fail":
         if cp.returncode == 0:
