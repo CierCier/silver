@@ -16,6 +16,7 @@ macro unsigned(k) { u32 n = k; n += 1; return n; }
 macro letter(k) { char c = 'a'; if (k > 2 && c != 'b') { c = 'z'; } return c; }
 macro after(c) { i64 n = 0; if (c) { return 1; } else { defer n = 5; } return n; }
 macro pair(v) { let [a, b] = [1, 2]; return v * 100 + a * 10 + b; }
+macro nested_pair(v, w) { let [[a, w], b] = [[1, 2], 3]; return v * 1000 + a * 100 + w * 10 + b; }
 macro same_value(v) { return v; }
 macro bump(n) { n += 1; true; }
 macro skipped(c) { i64 n = 0; bool b = c && @bump(n); return b ? 9 : n; }
@@ -115,6 +116,7 @@ i32 main() {
     i64 a = 7;
     check("after", @after(no) * 10 + @after(false), 55);
     check("pair", @pair(a), 712);
+    check("nested pair", @nested_pair(a, 9), 7123);
     check("skipped", @skipped(no) * 10 + @same_value(@skipped(false)), 0);
     check("once", @once(true) * 100 + @same_value(@once(true)), 1111);
     check("cfg", @chosen_by_cfg(four), 1);

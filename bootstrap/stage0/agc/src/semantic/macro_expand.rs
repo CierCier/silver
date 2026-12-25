@@ -697,6 +697,15 @@ impl Substitution<'_> {
         self.names.insert(original, Named::Local(renamed));
     }
 
+    /// Renames the locals a `let` declares.
+    fn declare_pattern(&mut self, pattern: &mut ast::Pattern) {
+        match &mut pattern.kind {
+            PatternKind::Identifier(name) | PatternKind::Move(name) => self.declare(name),
+            PatternKind::Tuple(items) => items.iter_mut().for_each(|item| self.declare_pattern(item)),
+            _ => self.bind_pattern(pattern),
+        }
+    }
+
     /// Leaves the names a pattern binds alone. They cannot be renamed: a name
     /// in a pattern may also be a variant.
     fn bind_pattern(&mut self, pattern: &ast::Pattern) {
@@ -800,17 +809,7 @@ impl VisitMut for Substitution<'_> {
 
     fn local(&mut self, local: &mut ast::LetStatement) {
         walk_local_mut(self, local);
-        match &mut local.pattern.kind {
-            PatternKind::Identifier(name) => self.declare(name),
-            PatternKind::Tuple(items) => {
-                for item in items {
-                    if let PatternKind::Identifier(name) = &mut item.kind {
-                        self.declare(name);
-                    }
-                }
-            }
-            _ => self.bind_pattern(&local.pattern),
-        }
+        self.declare_pattern(&mut local.pattern);
     }
 
     fn expression(&mut self, expr: &mut Expression) {
