@@ -2204,6 +2204,7 @@ impl HttpConnection {
     /// What a read would find now, without blocking or consuming it: 1 for data,
     /// 0 for the end of the stream or a failed connection, -1 for nothing yet.
     i64 pending(*self) {
+        if (self.read_buf_pos < self.read_buf_len) { return 1; }
         i64 found = self.stream.pending();
         // Under TLS, what arrived may be a session ticket or the end of the session.
         if (found <= 0 || !self.use_tls) { return found; }
