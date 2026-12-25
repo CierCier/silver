@@ -57,6 +57,29 @@ i64 word_len(String s) {
     return s.len();
 }
 
+Optional<String> keep_long(String s) {
+    if (s.len() > 3) { return Some(move s); }
+    return None;
+}
+
+String join(String a, String b) {
+    String joined = String.from_str(a.to_str());
+    joined.push_str(b.to_str());
+    return joined;
+}
+
+bool is_long(String s) {
+    return s.len() > 3;
+}
+
+Vec<String> three_words() {
+    Vec<String> words = Vec<String>.new();
+    words.push(String.from_str("ag"));
+    words.push(String.from_str("iron"));
+    words.push(String.from_str("silver"));
+    return words;
+}
+
 Vec<i64> numbers(i64 n) {
     Vec<i64> v = Vec<i64>.new();
     i64 i = 1;
@@ -213,6 +236,19 @@ i32 main() {
     words.push(String.from_str("silver"));
     assert_eq_i64(10, words.into_iter().filter(long_word).map(word_len).sum(),
         "long words have 4+6 letters");
+    assert_eq_i64(12, three_words().into_iter().map(word_len).sum(), "map hands each word over");
+    assert_eq_i64(2, three_words().into_iter().filter_map(keep_long).count(), "filter_map hands each word over");
+    let to_fold = three_words().into_iter();
+    String folded = iter_fold(&to_fold, String.from_str("+"), join);
+    assert_true(folded.to_str() == "+agironsilver", "iter_fold hands the result and each word over");
+    let to_reduce = three_words().into_iter();
+    String reduced = iter_reduce(&to_reduce, join);
+    assert_true(reduced.to_str() == "agironsilver", "iter_reduce hands the result and each word over");
+    let to_find = three_words().into_iter();
+    assert_eq_i64(1, iter_position(&to_find, is_long), "iter_position stops at iron");
+    assert_true(iter_any(&to_find, is_long), "silver is left");
+    let to_check = three_words().into_iter();
+    assert_true(!iter_all(&to_check, is_long), "ag is short");
 
     w.drop();
     Tally tally = { .base = 10 };
