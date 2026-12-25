@@ -62,7 +62,7 @@ impl Optional<T> {
     /// Consumes the optional and returns its value, or `fallback` when absent.
     /// `fallback` is evaluated (and moved in) even when a value is present.
     T unwrap_or(self, T fallback) {
-        return match self { Some(move v) : v, None : fallback };
+        return match self { Some(move v) : move v, None : move fallback };
     }
 
     /// Consume this optional, transforming its payload when present.

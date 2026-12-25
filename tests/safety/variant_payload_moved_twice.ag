@@ -8,7 +8,7 @@ impl Drop for Owner { void drop(*self) {} }
 
 i32 main() {
     Owner owner = { .id = 1 };
-    Optional<Owner> _first = Some(owner);
-    Optional<Owner> _second = Some(owner);
+    Optional<Owner> _first = Some(move owner);
+    Optional<Owner> _second = Some(move owner);
     return 0;
 }

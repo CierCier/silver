@@ -29,7 +29,7 @@ void converted(&Owner view) {
     Optional<i64> _whole = Optional<i64>.Some(*view);
 }
 // Raw pointers stay the programmer's responsibility.
-void raw(Owner* pointer) { take(*pointer); }
+void raw(Owner* pointer) { take(move *pointer); }
 // A generic body may copy a value that owns nothing.
 Optional<T> wrapped<T>(&T view) { return Some(*view); }
 

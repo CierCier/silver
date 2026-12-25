@@ -336,7 +336,7 @@ i32 main() {
     {
         DropSpy spy = { .val = 9 };
         [DropSpy, i64] owned_pair = [move spy, 42];
-        let [_, n] = owned_pair;
+        let [_, n] = move owned_pair;
         assert_eq_i64(42, n, "wildcard destructuring keeps named sibling");
         assert_eq_i64(0, g_spy_drops, "wildcard element stays live until scope exit");
     }

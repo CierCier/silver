@@ -15,18 +15,18 @@ impl Sink {
 Sink sink() { return { .id = 0 }; }
 
 void borrowed(&Sink sink, Owner first) {
-    sink.accept(first);
-    sink.accept(first);
+    sink.accept(move first);
+    sink.accept(move first);
 }
 
 void temporary(Owner second) {
-    sink().accept(second);
-    sink().accept(second);
+    sink().accept(move second);
+    sink().accept(move second);
 }
 
 void named(Owner third) {
-    Sink.make(third);
-    Sink.make(third);
+    Sink.make(move third);
+    Sink.make(move third);
 }
 
 i32 main() { return 0; }

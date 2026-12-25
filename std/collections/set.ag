@@ -325,12 +325,12 @@ impl HashSet<K> {
 
     /// Returns true when `key` is in the set.
     bool contains(&self, K key) {
-        return self.find_slot(key) >= 0;
+        return self.find_slot(move key) >= 0;
     }
 
     /// Remove key. Returns true if present (tombstones slot).
     bool erase(&mut self, K key) {
-        i64 idx = self.find_slot(key);
+        i64 idx = self.find_slot(move key);
         if (idx >= 0) {
             @drop_in_place(&self.keys[idx], 1);
             self.set_ctrl(idx, SET_CTRL_DELETED);
@@ -342,19 +342,19 @@ impl HashSet<K> {
 
     /// Alias for erase — requested API name.
     bool remove(&mut self, K key) {
-        return self.erase(key);
+        return self.erase(move key);
     }
 
     /// Remove and return owned K, or none if absent.
     Optional<K> take(&mut self, K key) {
-        i64 idx = self.find_slot(key);
+        i64 idx = self.find_slot(move key);
         if (idx < 0) {
             return None;
         }
-        K k = self.keys[idx];
+        K k = move self.keys[idx];
         self.set_ctrl(idx, SET_CTRL_DELETED);
         self.len = self.len - 1;
-        return Some(k);
+        return Some(move k);
     }
     /// Grows the table so `additional` more keys fit without rehashing.
     void reserve(&mut self, i64 additional) {

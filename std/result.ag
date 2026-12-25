@@ -70,7 +70,7 @@ impl Result<T, E> {
     /// Consumes the result and returns its value, or `fallback` on `Err`. The
     /// error payload is dropped. `fallback` is evaluated even on `Ok`.
     T unwrap_or(self, T fallback) {
-        return match self { Ok(move v) : v, Err(e) : fallback };
+        return match self { Ok(move v) : move v, Err(e) : move fallback };
     }
 
     /// Consume this result, transforming only its success payload.

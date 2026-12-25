@@ -351,7 +351,7 @@ impl<T> Iterator for DequeIter<T> {
     Optional<T> next(*self) {
         if (self.idx < self.len) {
             i64 pos = (self.head + self.idx) & (self.cap - 1);
-            T tmp = self.data[pos];
+            T tmp = move self.data[pos];
             T value = move tmp;
             self.idx = self.idx + 1;
             return Some(move value);

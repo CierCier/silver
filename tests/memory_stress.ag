@@ -351,7 +351,7 @@ void stress_owner_moves_and_params() {
     {
         OwnedLeaf a = OwnedLeaf.new(2, 4);
         OwnedLeaf b = OwnedLeaf.new(3, 16);
-        b = a;
+        b = move a;
         assert_eq_i32(b.first(), 2, "assigned leaf holds the source bytes");
     }
     assert_eq_i32(leaf_drop_count, 2, "assignment drops the old value and the moved one");
@@ -361,7 +361,7 @@ void stress_owner_moves_and_params() {
     {
         OwnedLeaf l = OwnedLeaf.new(4, 2);
         OwnedLeaf r = OwnedLeaf.new(5, 3);
-        PairOwner p = { .id = 6, .left = l, .right = r, .peer = (PairOwner*)0 };
+        PairOwner p = { .id = 6, .left = move l, .right = move r, .peer = (PairOwner*)0 };
         assert_eq_i32(p.sum(), 15, "initializer took both leaves");
     }
     assert_eq_i32(pair_drop_count, 1, "initializer-built pair dropped once");
@@ -646,7 +646,7 @@ void stress_conditional_and_borrowed_transfers() {
     {
         OwnedLeaf a = OwnedLeaf.new(20, 4);
         bool pick = leaf_drop_count == 0;
-        OwnedLeaf b = pick ? a : OwnedLeaf.new(19, 2);
+        OwnedLeaf b = pick ? move a : OwnedLeaf.new(19, 2);
         assert_eq_i32(b.first(), 20, "conditional took the leaf");
     }
     assert_eq_i32(leaf_drop_count, 1, "conditional transfer drops once");
@@ -656,7 +656,7 @@ void stress_conditional_and_borrowed_transfers() {
     {
         OwnedLeaf a = OwnedLeaf.new(20, 4);
         bool pick = leaf_drop_count != 0;
-        OwnedLeaf b = pick ? a : OwnedLeaf.new(19, 2);
+        OwnedLeaf b = pick ? move a : OwnedLeaf.new(19, 2);
         assert_eq_i32(b.first(), 19, "conditional built the other leaf");
     }
     assert_eq_i32(leaf_drop_count, 2, "both leaves drop once when the other arm runs");
@@ -665,7 +665,7 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         OwnedLeaf a = OwnedLeaf.new(25, 4);
-        keep_leaf(leaf_drop_count == 0 ? a : OwnedLeaf.new(25, 2));
+        keep_leaf(leaf_drop_count == 0 ? move a : OwnedLeaf.new(25, 2));
     }
     assert_eq_i32(leaf_drop_count, 1, "a conditional argument moves its leaf into the callee");
     assert_eq_i64(leaf_bytes_freed, 4, "a conditional argument frees its leaf once");
@@ -673,7 +673,7 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         OwnedLeaf a = OwnedLeaf.new(25, 4);
-        keep_leaf(leaf_drop_count != 0 ? a : OwnedLeaf.new(25, 2));
+        keep_leaf(leaf_drop_count != 0 ? move a : OwnedLeaf.new(25, 2));
     }
     assert_eq_i32(leaf_drop_count, 2, "the unused leaf drops at scope exit");
     assert_eq_i64(leaf_bytes_freed, 6, "both conditional-argument leaves free once");
@@ -725,7 +725,7 @@ void stress_conditional_and_borrowed_transfers() {
         OwnedLeaf a = OwnedLeaf.new(29, 4);
         bool outer = leaf_drop_count == 0;
         bool inner = leaf_drop_count != 0;
-        OwnedLeaf b = outer ? (inner ? a : OwnedLeaf.new(30, 2)) : OwnedLeaf.new(31, 1);
+        OwnedLeaf b = outer ? (inner ? move a : OwnedLeaf.new(30, 2)) : OwnedLeaf.new(31, 1);
         assert_eq_i32(b.first(), 30, "nested conditional built the inner leaf");
     }
     assert_eq_i32(leaf_drop_count, 2, "nested conditional drops each leaf once");
@@ -748,7 +748,7 @@ void stress_conditional_and_borrowed_transfers() {
     {
         Optional<OwnedLeaf> maybe = Optional<OwnedLeaf>.Some(OwnedLeaf.new(32, 2));
         match maybe {
-            Some(move leaf): { OwnedLeaf kept = leaf; },
+            Some(move leaf): { OwnedLeaf kept = move leaf; },
             None: {},
         };
         Optional<OwnedLeaf> other = Optional<OwnedLeaf>.Some(OwnedLeaf.new(33, 3));
@@ -775,7 +775,7 @@ void stress_conditional_and_borrowed_transfers() {
         EventHolder copied;
         copied.event = LeafEvent.Held(OwnedLeaf.new(38, 4));
         copied.serial = 2;
-        LeafEvent implicit = copied.event;
+        LeafEvent implicit = move copied.event;
         EventHolder matched;
         matched.event = LeafEvent.Held(OwnedLeaf.new(39, 5));
         matched.serial = 3;
@@ -793,7 +793,7 @@ void stress_conditional_and_borrowed_transfers() {
         leaves[0] = OwnedLeaf.new(41, 1);
         leaves[1] = OwnedLeaf.new(42, 1);
         OwnedLeaf probe = OwnedLeaf.new(40, 1);
-        assert_eq_i32(leaves[first_of(probe) - 39].first(), 42, "a receiver's index moves its argument once");
+        assert_eq_i32(leaves[first_of(move probe) - 39].first(), 42, "a receiver's index moves its argument once");
     }
     assert_eq_i32(leaf_drop_count, 3, "a receiver's moved index argument drops once");
 
@@ -803,25 +803,25 @@ void stress_conditional_and_borrowed_transfers() {
         EventHolder holder;
         holder.event = LeafEvent.Held(OwnedLeaf.new(38, 1));
         holder.serial = 1;
-        LeafEvent taken = holder.event;
+        LeafEvent taken = move holder.event;
         EventHolder other;
         other.event = LeafEvent.Held(OwnedLeaf.new(39, 2));
         other.serial = 2;
-        consume_event(other.event);
+        consume_event(move other.event);
         LeafEvent returned = event_of(40);
         EventHolder third;
         third.event = LeafEvent.Held(OwnedLeaf.new(41, 4));
         third.serial = 3;
         bool pick = third.serial == 3;
-        LeafEvent picked = pick ? third.event : LeafEvent.Idle;
+        LeafEvent picked = pick ? move third.event : LeafEvent.Idle;
         EventHolder fourth;
         fourth.event = LeafEvent.Held(OwnedLeaf.new(42, 8));
         fourth.serial = 4;
-        EventHolder rebuilt = { .event = fourth.event, .serial = 5 };
+        EventHolder rebuilt = { .event = move fourth.event, .serial = 5 };
         EventHolder fifth;
         fifth.event = LeafEvent.Held(OwnedLeaf.new(43, 16));
         fifth.serial = 6;
-        [LeafEvent, i64] paired = [fifth.event, 7];
+        [LeafEvent, i64] paired = [move fifth.event, 7];
         assert_eq_i32(leaf_drop_count, 1, "only the consumed event dropped early");
     }
     assert_eq_i32(leaf_drop_count, 6, "an enum field used by value drops its payload once");
@@ -832,9 +832,9 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         LeafPair pair = leaf_pair(44);
-        [OwnedLeaf, i32] first = [pair.left, @refill_leaf(pair.left, 46)];
+        [OwnedLeaf, i32] first = [move pair.left, @refill_leaf(pair.left, 46)];
         OwnedLeaf solo = OwnedLeaf.new(47, 4);
-        [OwnedLeaf, i32] second = [solo, @refill_leaf(solo, 48)];
+        [OwnedLeaf, i32] second = [move solo, @refill_leaf(solo, 48)];
         assert_eq_i32(first[0].first(), 44, "the tuple kept the moved leaf");
         assert_eq_i32(pair.left.first(), 46, "the refilled field holds the new leaf");
         assert_eq_i32(solo.first(), 48, "the refilled local holds the new leaf");
@@ -848,7 +848,7 @@ void stress_conditional_and_borrowed_transfers() {
     {
         LeafTwin named = LeafTwin.Both(OwnedLeaf.new(49, 1), OwnedLeaf.new(50, 2));
         match named {
-            Both(move left, right): { OwnedLeaf kept = move left; OwnedLeaf other = right; },
+            Both(move left, right): { OwnedLeaf kept = move left; OwnedLeaf other = move right; },
             Neither: {},
         };
         assert_eq_i32(leaf_drop_count, 2, "a named sibling of a moved payload drops in its arm");
@@ -906,11 +906,11 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         match make_leaf_twin(77, 78) {
-            Both(move left, right): { OwnedLeaf kept = right; keep_leaf_id(move left); },
+            Both(move left, right): { OwnedLeaf kept = move right; keep_leaf_id(move left); },
             Neither: {},
         };
         match make_twin_holder(79, 80).twin {
-            Both(move left, right): { OwnedLeaf kept = right; },
+            Both(move left, right): { OwnedLeaf kept = move right; },
             Neither: {},
         };
     }
@@ -1006,7 +1006,7 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         OwnedLeaf a = OwnedLeaf.new(26, 7);
-        LeafSlot slot = { .pair = [a, 1] };
+        LeafSlot slot = { .pair = [move a, 1] };
         assert_eq_i32(slot.pair[0].first(), 26, "tuple field took the leaf");
     }
     assert_eq_i32(leaf_drop_count, 1, "tuple element in an initializer drops once");
@@ -1068,12 +1068,12 @@ void stress_conditional_and_borrowed_transfers() {
     reset_owner_counters();
     {
         Optional<OwnedLeaf> first = Optional<OwnedLeaf>.Some(OwnedLeaf.new(40, 2));
-        Optional<OwnedLeaf> second = first;
+        Optional<OwnedLeaf> second = move first;
         OwnedLeaf kept = OwnedLeaf.new(41, 3);
-        OwnedLeaf taken = second ? kept;
+        OwnedLeaf taken = second ? move kept;
         OwnedLeaf named = OwnedLeaf.new(42, 4);
         Optional<OwnedLeaf> missing = Optional<OwnedLeaf>.None;
-        OwnedLeaf used = missing ? named;
+        OwnedLeaf used = missing ? move named;
         assert_eq_i32(taken.first() + used.first(), 82, "a payload and a named fallback were taken");
         assert_eq_i32(leaf_drop_count, 0, "a moved Optional and its fallbacks are still owned");
     }
@@ -1104,7 +1104,7 @@ void stress_conditional_and_borrowed_transfers() {
     {
         OwnedLeaf leaf = OwnedLeaf.new(61, 2);
         {
-            OwnedLeaf leaf = leaf;
+            OwnedLeaf leaf = move leaf;
             assert_eq_i32(leaf.first(), 61, "a shadowing local read the outer value");
         }
         assert_eq_i32(leaf_drop_count, 1, "a shadowing local drops the value it took");
@@ -1137,7 +1137,7 @@ void stress_defer_and_break_continue() {
             Some(n): {
                 OwnedLeaf inner = OwnedLeaf.new(53, 4);
                 defer { defer_marker = defer_marker + 1; }
-                outer_leaf;
+                move outer_leaf;
             },
             None: OwnedLeaf.new(54, 5),
         };
@@ -1314,7 +1314,7 @@ void stress_match_move_ownership() {
         bool take = leaf_drop_count == 0;
         OwnedLeaf fallback = OwnedLeaf.new(89, 11);
         OwnedLeaf res = match slot {
-            Some(move leaf): take ? leaf : fallback,
+            Some(move leaf): take ? move leaf : move fallback,
             None: OwnedLeaf.new(90, 13),
         };
         assert_eq_i32(leaf_drop_count, 0, "yielding move binding via true ternary keeps it live");
@@ -1383,8 +1383,8 @@ void stress_match_move_ownership() {
         Optional<OwnedLeaf> s3 = Optional<OwnedLeaf>.Some(OwnedLeaf.new(101, 5));
         OwnedLeaf fb1 = OwnedLeaf.new(102, 10);
         OwnedLeaf fb2 = OwnedLeaf.new(103, 20);
-        match s1 { Some(move leaf): leaf, None: fb1 };
-        match s2 { Some(move leaf): move leaf, None: fb2 };
+        match s1 { Some(move leaf): move leaf, None: move fb1 };
+        match s2 { Some(move leaf): move leaf, None: move fb2 };
         match s3 { Some(move _): {}, None: {} };
         assert_eq_i32(leaf_drop_count, 3, "statement match ident, move, and wildcard drop once immediately");
     }
@@ -1408,7 +1408,7 @@ void stress_match_move_ownership() {
     {
         Optional<OwnedLeaf> slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(106, 6));
         match slot {
-            Some(move leaf): { OwnedLeaf taken = leaf; assert_eq_i32(taken.id, 106, "arm local sees moved payload"); },
+            Some(move leaf): { OwnedLeaf taken = move leaf; assert_eq_i32(taken.id, 106, "arm local sees moved payload"); },
             None: {},
         };
         assert_eq_i32(leaf_drop_count, 1, "moved arm local drops before enclosing scope exits");
@@ -1505,7 +1505,7 @@ void stress_match_move_ownership() {
         Optional<OwnedLeaf> items[2];
         items[0] = some_owned_leaf(117, 3);
         items[1] = some_owned_leaf(118, 5);
-        Optional<OwnedLeaf> taken = items[picked_index(0)];
+        Optional<OwnedLeaf> taken = move items[picked_index(0)];
         assert_eq_i32(leaf_drop_count, 0, "computed index copy keeps both payloads live");
     }
     assert_eq_i32(leaf_drop_count, 2, "computed index copy drops each element once");
@@ -1566,7 +1566,7 @@ void stress_match_move_ownership() {
         Optional<OwnedLeaf> items[2];
         items[0] = some_owned_leaf(123, 3);
         items[1] = some_owned_leaf(124, 5);
-        Optional<OwnedLeaf> taken = items[counted_index(0)];
+        Optional<OwnedLeaf> taken = move items[counted_index(0)];
         assert_eq_i64(counted_index_calls, 1, "computed index into an owning array runs once");
     }
     assert_eq_i32(leaf_drop_count, 2, "counted computed index copy drops each element once");
@@ -1623,7 +1623,7 @@ void stress_match_move_ownership() {
         LeafSlot slots[2];
         slots[0].pair = [OwnedLeaf.new(144, 3), (i64)4];
         slots[1].pair = [OwnedLeaf.new(145, 5), (i64)6];
-        OwnedLeaf taken = slots[picked_index(1)].pair[0];
+        OwnedLeaf taken = move slots[picked_index(1)].pair[0];
         assert_eq_i32(leaf_drop_count, 0, "copying a tuple element at a computed index drops nothing");
     }
     assert_eq_i32(leaf_drop_count, 2, "copying a tuple element at a computed index drops each leaf once");
@@ -1669,7 +1669,7 @@ void stress_match_move_ownership() {
         LeafEvent event = LeafEvent.Held(OwnedLeaf.new(133, 3));
         match event {
             Held(move leaf): match event_of(134) {
-                Held(move inner): inner,
+                Held(move inner): move inner,
                 Idle: OwnedLeaf.new(135, 4),
             },
             Idle: OwnedLeaf.new(136, 4),

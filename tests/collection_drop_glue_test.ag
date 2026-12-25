@@ -97,15 +97,15 @@ enum SignedPayload { Low(DropSpy) = -32768; High(DropSpy) = 32767; }
 
 DropSpy unwrap_boundary_payload(BoundaryPayload<DropSpy> payload) {
     return match payload {
-        Empty: { DropSpy empty; empty.val = -1; empty; },
-        Value(move spy): spy,
+        Empty: { DropSpy empty; empty.val = -1; move empty; },
+        Value(move spy): move spy,
     };
 }
 
 Vec<DropSpy> unwrap_vec(WrappedVec wrapped) {
     return match wrapped {
         Payload(move payload): match payload {
-            Values(move values): { values; },
+            Values(move values): { move values; },
         },
     };
 }
@@ -114,7 +114,7 @@ Vec<DropSpy> unwrap_vec(WrappedVec wrapped) {
     return match wrapped {
         Payload(move envelope): match envelope {
             Value(move payload): match payload {
-                Values(move values): [values, 7],
+                Values(move values): [move values, 7],
             },
         },
     };
@@ -187,7 +187,7 @@ DropSpy pick_arm_spy(bool first) {
         true: {
             DropSpy kept = new_drop_spy(1);
             DropSpy discarded = new_drop_spy(2);
-            kept
+            move kept
         },
         false: new_drop_spy(3),
     };
@@ -200,7 +200,7 @@ Vec<DropSpy> build_arm_vec(bool filled) {
             values.push(new_drop_spy(4));
             Vec<DropSpy> scratch = Vec<DropSpy>.new();
             scratch.push(new_drop_spy(5));
-            values
+            move values
         },
         false: Vec<DropSpy>.new(),
     };
@@ -251,9 +251,9 @@ struct Stepped { i64 n; }
 impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
 struct Tagged<T> { T value; i64 n; }
 impl Tagged<i64> { cast Tagged<i64>(Tagged<i64> self) { return { .value = self.value, .n = self.n + 1 }; } }
-T recast<T>(T value) { T result = (T)value; return result; }
+T recast<T>(T value) { T result = (T)move value; return result; }
 U pass<U>(U value) { return value; }
-T pass_recast<T>(T value) { return pass((T)value); }
+T pass_recast<T>(T value) { return pass((T)move value); }
 
 struct Handler { void(Inner) run; }
 
@@ -282,7 +282,7 @@ void drop_borrowed(&mut Outer value) { value.drop(); }
 i64 length(String text) { return text.len(); }
 void call<F{void(Inner)}>(F run, i64 id) {
     Inner value = { .id = id };
-    run(value);
+    run(move value);
 }
 
 void expect(i64 log, str what) {
@@ -322,7 +322,7 @@ void test_owners_and_temporaries() {
     {
         void(Inner) run = consume;
         Inner value = { .id = 1 };
-        run(value);
+        run(move value);
     }
     expect(1, "a function pointer call drops its argument once");
     {
@@ -336,7 +336,7 @@ void test_owners_and_temporaries() {
     {
         i64(String) run = length;
         String text = String.from_str("heap text that is freed once");
-        assert_eq_i64(28, run(text), "an owned string through a function pointer");
+        assert_eq_i64(28, run(move text), "an owned string through a function pointer");
     }
 
     test_start("an argument converted by a cast keeps its owner");
@@ -355,7 +355,7 @@ void test_owners_and_temporaries() {
     expect(4, "a cast to the same type makes no second owner");
     { Plain value = plain(5); assert_true(((Plain)value).ok_ref(), "a receiver cast to its own type"); }
     expect(5, "it is dropped once");
-    { Plain value = plain(6); Plain other = (Plain)value; assert_true(other.ok(), "a value cast to its own type"); }
+    { Plain value = plain(6); Plain other = (Plain)move value; assert_true(other.ok(), "a value cast to its own type"); }
     expect(6, "the cast moves its operand");
     { number((Plain)plain(3)); }
     expect(3, "a temporary cast to its own type is dropped once");
@@ -815,9 +815,9 @@ i32 main() {
                 DropSpy element;
                 element.val = 7;
                 values.push(move element);
-                values;
+                move values;
             },
-            false: { Vec<DropSpy> values = Vec<DropSpy>.new(); values; },
+            false: { Vec<DropSpy> values = Vec<DropSpy>.new(); move values; },
         };
         Vec<DropSpy> first = build(true);
         Vec<DropSpy> second = build(false);

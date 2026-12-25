@@ -112,8 +112,8 @@ impl BinaryHeap<T> {
             if (!(self.data[parent] < self.data[child])) {
                 break;
             }
-            T tmp_p = self.data[parent];
-            T tmp_c = self.data[child];
+            T tmp_p = move self.data[parent];
+            T tmp_c = move self.data[child];
             self.data[parent] = move tmp_c;
             self.data[child] = move tmp_p;
             child = parent;
@@ -125,10 +125,10 @@ impl BinaryHeap<T> {
         if (self.len == 0) {
             abort();
         }
-        T result = self.data[0];
+        T result = move self.data[0];
         self.len = self.len - 1;
         if (self.len > 0) {
-            T last = self.data[self.len];
+            T last = move self.data[self.len];
             self.data[0] = move last;
             self.sift_down(0);
         }
@@ -149,8 +149,8 @@ impl BinaryHeap<T> {
             if (!(self.data[root] < self.data[child])) {
                 break;
             }
-            T tmp_r = self.data[root];
-            T tmp_c = self.data[child];
+            T tmp_r = move self.data[root];
+            T tmp_c = move self.data[child];
             self.data[root] = move tmp_c;
             self.data[child] = move tmp_r;
             root = child;

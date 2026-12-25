@@ -109,7 +109,7 @@ impl Vec<T> {
     /// non-Copy T transfers without duplication.
     T pop(&mut self) {
         self.len = self.len - 1;
-        T tmp = self.data[self.len];
+        T tmp = move self.data[self.len];
         T result = move tmp;
         return move result;
     }
@@ -120,7 +120,7 @@ impl Vec<T> {
     /// instead of a per-element move loop; the trailing slot beyond `len`
     /// is ignored exactly as before.
     T take(&mut self, i64 index) {
-        T tmp0 = self.data[index];
+        T tmp0 = move self.data[index];
         T result = move tmp0;
         i64 tail = self.len - index - 1;
         if (tail > 0) {
@@ -136,7 +136,7 @@ impl Vec<T> {
         if (index == self.len - 1) {
             return self.pop();
         }
-        T tmp_idx = self.data[index];
+        T tmp_idx = move self.data[index];
         T result = move tmp_idx;
         T last = self.pop();
         self.data[index] = move last;
@@ -147,8 +147,8 @@ impl Vec<T> {
     void swap(&mut self, i64 a, i64 b) {
         if (a < 0 || a >= self.len || b < 0 || b >= self.len) { abort(); }
         if (a == b) { return; }
-        T tmp_a = self.data[a];
-        T tmp_b = self.data[b];
+        T tmp_a = move self.data[a];
+        T tmp_b = move self.data[b];
         self.data[a] = move tmp_b;
         self.data[b] = move tmp_a;
     }
@@ -549,7 +549,7 @@ impl<T> Iterator for VecIter<T> {
     /// un-drained tail is leaked on `VecIter::drop` (frees buffer only).
     Optional<T> next(*self) {
         if (self.idx < self.len) {
-            T tmp = self.data[self.idx];
+            T tmp = move self.data[self.idx];
             T value = move tmp;
             self.idx = self.idx + 1;
             return Some(move value);
