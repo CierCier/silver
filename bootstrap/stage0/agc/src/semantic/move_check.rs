@@ -2673,9 +2673,11 @@ impl MoveChecker {
                 let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, first + i, arg, state);
-                    let by_value = self.method_has_value_argument(receiver, &method.name, i, var_types)
-                        || self.takes_payload(expr, &method.name, i, arg);
                     let target = self.parameter_type(expr.span, first + i, None);
+                    let by_value = target.as_ref().map_or_else(
+                        || self.method_has_value_argument(receiver, &method.name, i, var_types),
+                        |target| !Facts::is_view_type(target),
+                    ) || self.takes_payload(expr, &method.name, i, arg);
                     self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
@@ -2701,7 +2703,7 @@ impl MoveChecker {
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
                     let target = self.parameter_type(expr.span, i, function.ty.get());
-                    // Functions share names, so the resolved one decides.
+                    // Functions and overloads share names, so the resolved one decides.
                     let by_value = target.as_ref().map_or_else(
                         || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
                         |target| !Facts::is_view_type(target),
@@ -3156,14 +3158,14 @@ impl MoveChecker {
         }
     }
 
-    /// The declared type of argument `index` of the call at `call`, where a
+    /// The parameter type of argument `index` of the call at `call`, where a
     /// method's receiver is argument 0. `callee` is the type of a called value.
     fn parameter_type(&self, call: Span, index: usize, callee: Option<ast::Type>) -> Option<ast::Type> {
         if let Some(ast::TypeKind::Function(function)) = callee.map(|ty| *ty.kind) {
             return function.parameters.get(index).cloned();
         }
         let site = (call.file, call.start, call.end, call.expansion);
-        let parameter = self.facts.resolved_callables.get(&site)?.parameters.get(index)?;
+        let parameter = self.facts.resolved_callables.get(&site)?.argument_types.get(index)?;
         Some(parameter.to_ast())
     }
 
