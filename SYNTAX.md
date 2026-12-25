@@ -1655,6 +1655,13 @@ method that takes `*self` or `&mut self`, and `&mut x` or `&x` passed to a `T*`
 parameter, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
 is accepted. Such a borrow of a value that was moved out is still rejected.
 
+A reference does not own its value, so a bare `*view` or `view.field` that owns
+a resource cannot be passed by value, stored, returned or matched with a `move`
+binding: the owner would drop it again. Through `&mut`, `move *view` takes the
+value and leaves the owner's place empty; through `&`, clone it or pass the
+reference on. A user-defined cast of an argument only reads the value. Raw
+pointers are not checked.
+
 Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move x.b` is allowed (disjoint fields); `&mut x.a` vs `move x.a` conflicts.
 
 Direct assignment to a local owned place drops its initialized old value before
