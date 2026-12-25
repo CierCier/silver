@@ -34,6 +34,25 @@ String b = move a;
 @println("{}", a);
 ```
 
+**`own.move-reference`** A reference does not own what it refers to, so the owner
+still destroys it. Storing or passing a bare `*r`, or a field reached through `r`, is
+an error if the value has to be moved. `move *r` takes the value through a `&mut`
+reference and leaves the owner's place empty (`D22` in [Open
+questions](open-questions.md)). Through a `&` reference it is an error.
+
+```silver error="cannot take a 'String' out of a shared reference"
+import std.string;
+void eat(String s) { }
+void read(&String view) { eat(*view); }
+i32 main() {
+    String a = String.from_str("text");
+    read(&a);
+    return 0;
+}
+```
+
+Tests: `shared_reference_move`, `mut_reference_bare_move`, `reference_move_ok`
+
 **`own.clone`** `Clone` is a trait, and `x.clone()` makes a second value, in the way the type
 defines. The compiler never adds the call: a program that duplicates such a value says so.
 

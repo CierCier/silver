@@ -1,0 +1,41 @@
+// safety: run-pass
+// The function that a call resolves to decides whether an argument is moved,
+// not another function or overload of the same name.
+import std.collections;
+
+i64 drops;
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { drops += 1; } }
+impl Owner { cast i64(Owner self) { return self.id; } }
+
+struct Sink { i64 base; }
+impl Sink {
+    i64 accept(&self, &Owner value) { return self.base + value.id; }
+    i64 accept(&self, Owner value, i64 extra) { return value.id + extra; }
+}
+
+// The parameter is an `i64` here, so a cast only reads the argument.
+struct Cell<T> { T held; }
+impl<T> Cell<T> {
+    bool holds(&self, T value) { return self.held == value; }
+}
+
+i64 view(&Sink sink, &Owner owner) { return sink.accept(*owner); }
+bool compare(&Cell<i64> cell, &Owner owner) { return cell.holds(*owner) && cell.holds(*owner); }
+
+// std has functions named `count` as well; this one only views the vector.
+i64 count(Slice<i32> items) { return (i64)items.len; }
+
+i32 main() {
+    Sink sink = { .base = 1 };
+    Owner owner = { .id = 2 };
+    if (view(&sink, &owner) != 3 || sink.accept(&owner) != 3) { return 1; }
+    Cell<i64> cell = { .held = 2 };
+    if (!compare(&cell, &owner) || !cell.holds(owner) || !cell.holds(owner)) { return 2; }
+    if (drops != 0 || sink.accept(owner, 5) != 7 || drops != 1) { return 3; }
+
+    Vec<i32> items = Vec<i32>.new();
+    items.push(4);
+    if (count(items) != 1 || count(items) != 1) { return 4; }
+    return 0;
+}

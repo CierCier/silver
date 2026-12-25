@@ -1101,8 +1101,9 @@ there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
 error until one operand is cast, so `-1 < 1u` never becomes an unsigned
 comparison. A shift has its left operand's type and signedness, whatever the
 amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
-A user `cast` block also converts implicitly, in one step: conversions never
-chain.
+A user `cast` block also converts implicitly, in one step:
+conversions never chain. A value that has the parameter's type already is
+passed as it is: a cast of a type to itself runs only where it is written.
 
 ### Compile-Time (`comptime`) Expressions
 
@@ -1653,6 +1654,13 @@ is unaffected. A
 method that takes `*self` or `&mut self`, and `&mut x` or `&x` passed to a `T*`
 parameter, may initialize the storage in place, so `Vec<i64> v; v.push(1);`
 is accepted. Such a borrow of a value that was moved out is still rejected.
+
+A reference does not own its value, so a bare `*view` or `view.field` that owns
+a resource cannot be passed by value, stored, returned or matched with a `move`
+binding: the owner would drop it again. Through `&mut`, `move *view` takes the
+value and leaves the owner's place empty; through `&`, clone it or pass the
+reference on. A user-defined cast of an argument only reads the value. Raw
+pointers are not checked.
 
 Borrow origins interact with places: `&x` vs `move x` conflicts; `&x.a` vs `move x.b` is allowed (disjoint fields); `&mut x.a` vs `move x.a` conflicts.
 

@@ -225,6 +225,31 @@ fn expr_root_and_path(expr: &ast::Expression) -> Option<(String, String)> {
     }
 }
 
+/// Whether the place `expr` lies behind a reference: `Some(true)` if every
+/// reference on the way to it is a `&mut`, `None` if there is none.
+fn borrowed_exclusively(expr: &ast::Expression) -> Option<bool> {
+    let (base, indexed) = match expr.kind.as_ref() {
+        ast::ExpressionKind::FieldAccess { object, .. } => (object, false),
+        ast::ExpressionKind::Index { object, .. } => (object, true),
+        ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => (operand, false),
+        _ => return None,
+    };
+    let outer = borrowed_exclusively(base);
+    let ty = base.ty.get()?;
+    let (place, borrowed) = match ty.kind.as_ref() {
+        ast::TypeKind::Reference(reference) => {
+            (reference.inner.as_ref(), Some(reference.is_mutable && outer.unwrap_or(true)))
+        }
+        _ => (&ty, outer),
+    };
+    match place.kind.as_ref() {
+        ast::TypeKind::Pointer(_) => None,
+        // A container has its own rule, `reject_container_element_move`.
+        ast::TypeKind::Named(_) if indexed => None,
+        _ => borrowed,
+    }
+}
+
 fn place_from_root_and_path(root: &str, path: &str) -> Place {
     let fields: Vec<&str> = path.split('.').filter(|field| !field.is_empty()).collect();
     Place::from_slice(root, &fields)
@@ -318,6 +343,8 @@ pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
     /// Base type names that implement `Drop`.
     drop_owners: FxHashSet<String>,
+    /// The (source, target) types of user-defined casts.
+    casts: FxHashSet<(String, String)>,
     /// By-value (`InstanceValue`) overloads of each (owner, method): the
     /// fewest explicit arguments it takes and whether it takes more, through a
     /// bare `...` or a typed rest parameter. A borrowing overload of another
@@ -404,6 +431,9 @@ impl Facts {
                     self.drop_owners.insert(owner.clone());
                 }
                 for member in &imp.items {
+                    if let ast::ImplItemKind::Cast(cast) = member {
+                        self.casts.insert(Self::cast_key(&imp.self_type, &cast.target_type));
+                    }
                     if let ast::ImplItemKind::Function(func) = member {
                         if func.method_kind == ast::MethodKind::InstanceValue {
                             // A typed rest parameter takes zero or more
@@ -535,7 +565,7 @@ impl Facts {
     /// views a `Vec` or array argument, which keeps its owner.
     fn is_view_type(ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
-            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_) => true,
+            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_) | ast::TypeKind::Slice(_) => true,
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
         }
@@ -551,6 +581,18 @@ impl Facts {
                 .unwrap_or_default(),
             _ => String::new(),
         }
+    }
+
+    /// Whether a `source` becomes a `target` of another type through a
+    /// user-defined cast.
+    fn casts(&self, source: &ast::Type, target: &ast::Type) -> bool {
+        let key = Self::cast_key(source, target);
+        key.0 != key.1 && self.casts.contains(&key)
+    }
+
+    fn cast_key(source: &ast::Type, target: &ast::Type) -> (String, String) {
+        let key = |ty| crate::types::Type::from_ast(ty).canonical_key();
+        (key(source), key(target))
     }
 
     /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
@@ -1015,6 +1057,28 @@ impl MoveChecker {
         function_name.is_some_and(|name| self.facts.value_args.contains(&(name.to_string(), index)))
     }
 
+    /// Whether `call`, to `name`, builds that variant of an enum and so takes
+    /// `arg`, its payload `index`, by value. A user-defined cast to the payload's
+    /// type only reads `arg`.
+    fn takes_payload(&self, call: &ast::Expression, name: &str, index: usize, arg: &ast::Expression) -> bool {
+        let span = call.span;
+        // A constructor resolves to no callable, unlike a function or method.
+        if self.facts.resolved_callables.contains_key(&(span.file, span.start, span.end, span.expansion)) {
+            return false;
+        }
+        let payload = call.ty.get().and_then(|ty| self.payload_types(&ty, name)?.into_iter().nth(index));
+        payload.is_some_and(|payload| !arg.ty.get().is_some_and(|ty| self.facts.casts(&ty, &payload)))
+    }
+
+    /// The payload types of `variant`, a tuple variant of the enum type `ty`.
+    fn payload_types(&self, ty: &ast::Type, variant: &str) -> Option<Vec<ast::Type>> {
+        let owner = Facts::owner_key(ty);
+        let payloads = self.facts.variant_payloads.get(&(owner.clone(), variant.to_string()))?;
+        let info = self.facts.struct_fields.get(&owner);
+        let substitutions = info.map(|info| Self::generic_substitutions(ty, info)).unwrap_or_default();
+        Some(payloads.iter().map(|payload| Self::substitute_type(payload, &substitutions)).collect())
+    }
+
     fn method_has_value_argument(
         &self,
         receiver: &ast::Expression,
@@ -1022,13 +1086,36 @@ impl MoveChecker {
         index: usize,
         var_types: &FxHashMap<String, ast::Type>,
     ) -> bool {
-        self.receiver_type(receiver, var_types).is_some_and(|ty| {
-            self.facts.value_method_args.contains(&(
-                Facts::owner_key(&ty),
-                method.to_string(),
-                index,
-            ))
-        })
+        let owner = self.named_type(receiver, var_types).or_else(|| {
+            let ty = self.receiver_type(receiver, var_types).or_else(|| receiver.ty.get())?;
+            Some(Facts::owner_key(Self::strip_view(&ty)))
+        });
+        owner.is_some_and(|owner| self.facts.value_method_args.contains(&(owner, method.to_string(), index)))
+    }
+
+    /// The type that `receiver` names, as in `Sink.make(value)`: such a call
+    /// has no receiver argument.
+    fn named_type(&self, receiver: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) -> Option<String> {
+        match receiver.kind.as_ref() {
+            ast::ExpressionKind::TypeName(ty) => Some(Facts::owner_key(ty)),
+            // Typeck gives a type's name that type.
+            ast::ExpressionKind::Identifier(name)
+                if self.receiver_type(receiver, var_types).is_none()
+                    && receiver.ty.get().is_none_or(|ty| Facts::owner_key(&ty) == name.name) =>
+            {
+                Some(name.name.clone())
+            }
+            _ => None,
+        }
+    }
+
+    /// The type `ty` refers or points to, or `ty` itself.
+    fn strip_view(ty: &ast::Type) -> &ast::Type {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(reference) => Self::strip_view(&reference.inner),
+            ast::TypeKind::Pointer(pointer) => Self::strip_view(&pointer.inner),
+            _ => ty,
+        }
     }
 
     fn receiver_type(
@@ -1092,6 +1179,7 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        self.reject_reference_move(value, false);
         self.transfer_place(value, state, scopes, var_types, true);
     }
 
@@ -1166,9 +1254,14 @@ impl MoveChecker {
         let ast::ExpressionKind::Index { object, index } = element.kind.as_ref() else {
             return false;
         };
-        let Some(container) = self.receiver_type(object, var_types) else {
+        let Some(mut container) = self.receiver_type(object, var_types).or_else(|| object.ty.get()) else {
             return false;
         };
+        // Indexing a reference reaches the container, while indexing a raw
+        // pointer reaches the values it points to.
+        while let ast::TypeKind::Reference(reference) = container.kind.as_ref() {
+            container = reference.inner.as_ref().clone();
+        }
         if !matches!(container.kind.as_ref(), ast::TypeKind::Named(_)) {
             return false;
         }
@@ -1187,6 +1280,29 @@ impl MoveChecker {
         let name = crate::types::Type::from_ast(&container).to_string();
         self.error(msg::cannot_move_out_of_indexed_element(&name), value.span);
         true
+    }
+
+    /// Rejects taking an owned value out of a reference: the bytes would be
+    /// copied while the referenced owner keeps the value, and both would drop
+    /// it. An `explicit` move through `&mut` is allowed, since it empties the
+    /// owner. Raw pointers are not checked.
+    fn reject_reference_move(&mut self, value: &ast::Expression, explicit: bool) {
+        // Either result of a conditional is the value taken.
+        if let ast::ExpressionKind::Ternary { then_expr, else_expr, .. } = value.kind.as_ref() {
+            self.reject_reference_move(then_expr, explicit);
+            self.reject_reference_move(else_expr, explicit);
+            return;
+        }
+        let Some(ty) = value.ty.get().filter(|ty| self.facts.is_tracked(ty)) else {
+            return;
+        };
+        let Some(exclusive) = borrowed_exclusively(value) else {
+            return;
+        };
+        if !(explicit && exclusive) {
+            let name = crate::types::Type::from_ast(&ty).to_string();
+            self.error(msg::cannot_move_out_of_reference(&name, exclusive), value.span);
+        }
     }
 
     /// Rejects moving a non-Copy field out of a temporary when the
@@ -2292,6 +2408,7 @@ impl MoveChecker {
         // dead afterwards. A heap container keeps its elements.
         self.reject_locked_move(expr, var_types);
         self.reject_borrowed_payload_consume(expr, var_types);
+        self.reject_reference_move(expr, false);
         if self.reject_container_element_move(expr, var_types) {
             return;
         }
@@ -2469,6 +2586,7 @@ impl MoveChecker {
             ast::ExpressionKind::Move(inner) => {
                 self.reject_locked_move(inner, var_types);
                 self.reject_borrowed_payload_consume(inner, var_types);
+                self.reject_reference_move(inner, true);
                 if self.reject_container_element_move(inner, var_types)
                     || self.reject_rvalue_drop_field_move(inner)
                 {
@@ -2535,6 +2653,10 @@ impl MoveChecker {
                 let is_consuming = method.name == "drop"
                     || self.consuming_receiver(expr.span, receiver, &method.name, arguments.len(), var_types);
                 if is_consuming {
+                    // `drop` called by hand empties the place it names.
+                    if method.name != "drop" {
+                        self.reject_reference_move(receiver, false);
+                    }
                     self.move_value_argument(
                         receiver,
                         msg::NOTE_VALUE_CONSUMED_BY_METHOD,
@@ -2548,10 +2670,15 @@ impl MoveChecker {
                     }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
+                let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
-                    self.assign_through_argument(expr.span, i + 1, arg, state);
-                    let by_value = self.method_has_value_argument(receiver, &method.name, i, var_types);
-                    self.check_argument(arg, by_value, state, scopes, var_types);
+                    self.assign_through_argument(expr.span, first + i, arg, state);
+                    let target = self.parameter_type(expr.span, first + i, None);
+                    let by_value = target.as_ref().map_or_else(
+                        || self.method_has_value_argument(receiver, &method.name, i, var_types),
+                        |target| !Facts::is_view_type(target),
+                    ) || self.takes_payload(expr, &method.name, i, arg);
+                    self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
                 // A computed index such as `slot(t)` in `items[slot(t)]`
@@ -2575,9 +2702,15 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    let by_value =
-                        self.is_value_call_argument(function, fn_name.as_deref(), i, var_types);
-                    self.check_argument(arg, by_value, state, scopes, var_types);
+                    let target = self.parameter_type(expr.span, i, function.ty.get());
+                    // Functions and overloads share names, so the resolved one decides.
+                    let by_value = target.as_ref().map_or_else(
+                        || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
+                        |target| !Facts::is_view_type(target),
+                    ) || fn_name.as_deref().is_some_and(|name| {
+                            !var_types.contains_key(name) && self.takes_payload(expr, name, i, arg)
+                        });
+                    self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
                 self.check_expr(function, state, scopes, var_types);
@@ -2592,6 +2725,7 @@ impl MoveChecker {
                         for arg in arguments {
                             self.reject_locked_move(arg, var_types);
                             self.reject_borrowed_payload_consume(arg, var_types);
+                            self.reject_reference_move(arg, false);
                             if self.reject_rvalue_drop_field_move_in(arg) {
                                 self.check_expr(arg, state, scopes, var_types);
                                 continue;
@@ -2640,9 +2774,6 @@ impl MoveChecker {
                 if let Some(place) = place_from_expr(expr) {
                     self.check_place_operands(expr, state, scopes, var_types);
                     self.require(&place, expr.span, state, var_types);
-                } else if matches!(object.kind.as_ref(), ast::ExpressionKind::Ternary { .. }) {
-                    // The conditional's temporary takes the arm it picks.
-                    self.transfer_place(object, state, scopes, var_types, false);
                 } else {
                     self.check_expr(object, state, scopes, var_types);
                 }
@@ -2735,21 +2866,18 @@ impl MoveChecker {
             | ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
             }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.check_expr(condition, state, scopes, var_types);
-                let mut other = state.clone();
-                self.check_expr(then_expr, state, scopes, var_types);
-                self.check_expr(else_expr, &mut other, scopes, var_types);
-                join_changed(state, &other);
+            // The result of a conditional is a new value, so it takes the arm
+            // that runs even where it is only read.
+            ast::ExpressionKind::Ternary { .. } => {
+                self.reject_reference_move(expr, false);
+                self.transfer_place(expr, state, scopes, var_types, false);
             }
             // `value ? fallback` consumes an owned value; codegen releases it.
             // The fallback runs, and moves into the result, only when the
             // value is absent.
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
+                self.reject_reference_move(value, false);
+                self.reject_reference_move(fallback, false);
                 self.transfer_place(value, state, scopes, var_types, false);
                 let mut absent = state.clone();
                 self.transfer_place(fallback, &mut absent, scopes, var_types, false);
@@ -2849,6 +2977,7 @@ impl MoveChecker {
                 let container_move = moves && self.reject_container_element_move(expression, var_types);
                 if moves && !container_move {
                     self.reject_borrowed_scrutinee_move(expression);
+                    self.reject_reference_move(expression, true);
                     // A field whose holder has its own destructor stays whole.
                     if let Some((root, path)) = expr_root_and_path(expression)
                         && !path.is_empty()
@@ -2953,6 +3082,7 @@ impl MoveChecker {
                     // The arm's result is consumed even when the match is a
                     // statement: codegen moves it out, as it does a block's
                     // result, and it cannot hold the arm's locked payloads.
+                    self.reject_reference_move(&arm.body, false);
                     self.transfer_place(&arm.body, &mut arm_state, &mut arm_scopes, var_types, false);
                     self.pop_scope(&mut arm_state, &mut arm_scopes, var_types);
                     self.reject_locked_move(&arm.body, var_types);
@@ -3013,6 +3143,7 @@ impl MoveChecker {
             ast::ExpressionKind::EnumVariant { fields: values, .. }
             | ast::ExpressionKind::Asm { inputs: values, .. } => {
                 for value in values {
+                    self.reject_reference_move(value, false);
                     self.check_expr(value, state, scopes, var_types);
                 }
             }
@@ -3027,16 +3158,33 @@ impl MoveChecker {
         }
     }
 
+    /// The parameter type of argument `index` of the call at `call`, where a
+    /// method's receiver is argument 0. `callee` is the type of a called value.
+    fn parameter_type(&self, call: Span, index: usize, callee: Option<ast::Type>) -> Option<ast::Type> {
+        if let Some(ast::TypeKind::Function(function)) = callee.map(|ty| *ty.kind) {
+            return function.parameters.get(index).cloned();
+        }
+        let site = (call.file, call.start, call.end, call.expansion);
+        let parameter = self.facts.resolved_callables.get(&site)?.argument_types.get(index)?;
+        Some(parameter.to_ast())
+    }
+
     /// Checks a call argument, moving it when the parameter takes it by value.
+    /// A user-defined cast to the parameter's type only reads it.
     fn check_argument(
         &mut self,
         arg: &ast::Expression,
+        target: Option<&ast::Type>,
         by_value: bool,
         state: &mut State,
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        if by_value {
+        let converted = target
+            .zip(arg.ty.get())
+            .is_some_and(|(target, ty)| self.facts.casts(&ty, target));
+        if by_value && !converted {
+            self.reject_reference_move(arg, false);
             let note = msg::NOTE_VALUE_MOVED_INTO_PARAM;
             self.move_value_argument(arg, note, state, scopes, var_types);
         } else {
@@ -3198,26 +3346,13 @@ impl MoveChecker {
         let Some(scrutinee) = scrutinee else {
             return Vec::new();
         };
-        let owner = Facts::owner_key(scrutinee);
-        let Some(payloads) = self
-            .facts
-            .variant_payloads
-            .get(&(owner.clone(), variant.name.clone()))
-        else {
+        let Some(payloads) = self.payload_types(scrutinee, &variant.name) else {
             return Vec::new();
         };
-        let substitutions = self
-            .facts
-            .struct_fields
-            .get(&owner)
-            .map(|info| Self::generic_substitutions(scrutinee, info))
-            .unwrap_or_default();
         bindings
             .into_iter()
             .zip(payloads)
-            .filter_map(|(binding, payload)| {
-                Some((binding?.clone(), Self::substitute_type(payload, &substitutions)))
-            })
+            .filter_map(|(binding, payload)| Some((binding?.clone(), payload)))
             .collect()
     }
 

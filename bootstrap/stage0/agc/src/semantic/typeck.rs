@@ -147,6 +147,8 @@ pub struct ResolvedCallable {
     pub mutable_parameters: Vec<usize>,
     /// As declared: this tells overloads apart that have no source here.
     pub parameters: Vec<Type>,
+    /// The parameters with the type arguments of this call.
+    pub argument_types: Vec<Type>,
 }
 
 /// An instance method call's source span and method name. A `for` loop's

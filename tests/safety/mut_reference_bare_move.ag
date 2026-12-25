@@ -1,0 +1,11 @@
+// safety: compile-fail
+// error: cannot take a 'Owner' out of a '&mut' reference
+// error: write 'move' to take it and leave that place empty
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+
+void take(Owner _value) {}
+
+void bad(&mut Owner view) { take(*view); }
+
+i32 main() { return 0; }

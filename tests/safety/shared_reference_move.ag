@@ -1,0 +1,84 @@
+// safety: compile-fail
+// error: cannot take a 'Argument' out of a shared reference
+// error: cannot take a 'Payload' out of a shared reference
+// error: cannot take a 'Local' out of a shared reference
+// error: cannot take a 'Assigned' out of a shared reference
+// error: cannot take a 'Field' out of a shared reference
+// error: cannot take a 'Element' out of a shared reference
+// error: cannot take a 'Returned' out of a shared reference
+// error: cannot take a 'Receiver' out of a shared reference
+// error: cannot take a 'Fallback' out of a shared reference
+// error: cannot take a 'Chosen' out of a shared reference
+// error: cannot take a 'Nested' out of a shared reference
+// error: cannot take a 'Passed' out of a shared reference
+// error: cannot take a 'Made' out of a shared reference
+// error: cannot move an element out of 'Vec<Indexed>' by indexing
+// error: cannot take a 'Optional<Matched>' out of a shared reference
+// A reference does not own its value, so taking the value by copying its bytes
+// would drop it twice.
+import std.mem.vec;
+import std.optional;
+
+struct Argument { i64 id; }
+impl Drop for Argument { void drop(*self) {} }
+struct Payload { i64 id; }
+impl Drop for Payload { void drop(*self) {} }
+struct Local { i64 id; }
+impl Drop for Local { void drop(*self) {} }
+struct Assigned { i64 id; }
+impl Drop for Assigned { void drop(*self) {} }
+struct Field { i64 id; }
+impl Drop for Field { void drop(*self) {} }
+struct Element { i64 id; }
+impl Drop for Element { void drop(*self) {} }
+struct Returned { i64 id; }
+impl Drop for Returned { void drop(*self) {} }
+struct Receiver { i64 id; }
+impl Drop for Receiver { void drop(*self) {} }
+struct Fallback { i64 id; }
+impl Drop for Fallback { void drop(*self) {} }
+struct Chosen { i64 id; }
+impl Drop for Chosen { void drop(*self) {} }
+struct Nested { i64 id; }
+impl Drop for Nested { void drop(*self) {} }
+struct Matched { i64 id; }
+impl Drop for Matched { void drop(*self) {} }
+struct Passed { i64 id; }
+impl Drop for Passed { void drop(*self) {} }
+struct Made { i64 id; }
+impl Drop for Made { void drop(*self) {} }
+struct Indexed { i64 id; }
+impl Drop for Indexed { void drop(*self) {} }
+struct Holder { Field value; }
+struct Outer { Nested inner; }
+struct Sink { i64 id; }
+impl Sink {
+    void accept(&self, Passed _value) {}
+    void make(Made _value) {}
+}
+impl Receiver { void consume(self) {} }
+
+void take<T>(T _value) {}
+
+void argument(&Argument view) { take(*view); }
+void payload(&Payload view) { Optional<Payload> _taken = Some(*view); }
+void local(&Local view) { Local _taken = *view; }
+void assigned(&Assigned view) { Assigned taken; taken = *view; }
+void field(&Field view) { Holder _taken = { .value = *view }; }
+void element(&Element view) { Element _taken[1] = { *view }; }
+Returned returned(&Returned view) { return *view; }
+void receiver(&Receiver view) { (*view).consume(); }
+void fallback(Optional<Fallback> value, &Fallback view) { Fallback _taken = (move value) ? *view; }
+void chosen(&Chosen view, bool first) { take(first ? *view : *view); }
+void nested(&Outer view) { take(view.inner); }
+void passed(&Sink sink, &Passed view) { sink.accept(*view); }
+void made(&Made view) { Sink.make(*view); }
+void indexed(&Vec<Indexed> view) { take(view[0]); }
+void matched(&Optional<Matched> view) {
+    match *view {
+        Some(move value) : { take(move value); }
+        None : {}
+    };
+}
+
+i32 main() { return 0; }

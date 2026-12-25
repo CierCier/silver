@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: use of uninitialized value 'text'
+// A method called on its type has no receiver, so `&text` is its first
+// parameter: a shared reference, which cannot initialize the variable.
+import std.string;
+
+struct Reader { i64 n; }
+impl Reader { i64 size(&String text) { return text.len(); } }
+
+i32 main() {
+    String text;
+    return (i32)Reader.size(&text);
+}

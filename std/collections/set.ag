@@ -228,11 +228,21 @@ impl HashSet<K> {
         }
         i64 h = @hash(key);
         if (h < 0) { h = -h; }
-        return self.find_slot_with_hash(key, h);
+        return self.find_slot_with_hash(&key, h);
+    }
+
+    /// Whether the set holds `key`, which stays with its owner.
+    private bool holds(&self, &K key) {
+        if (self.capacity == 0 || self.len == 0) {
+            return false;
+        }
+        i64 h = @hash(*key);
+        if (h < 0) { h = -h; }
+        return self.find_slot_with_hash(key, h) >= 0;
     }
 
     /// Internal: `find_slot` with a precomputed non-negative hash.
-    i64 find_slot_with_hash(&self, K key, i64 h) {
+    i64 find_slot_with_hash(&self, &K key, i64 h) {
         u8 h2 = set_h2(h);
         i64 mask = self.capacity - 1;
         i64 idx = h & mask;
@@ -242,7 +252,7 @@ impl HashSet<K> {
             while (matches != 0) {
                 i64 bit = set_trailing_zeros(matches);
                 i64 slot = (idx + bit) & mask;
-                if (self.keys[slot] == key) {
+                if (self.keys[slot] == *key) {
                     return slot;
                 }
                 matches = matches & (matches - 1);
@@ -422,9 +432,8 @@ impl HashSet<K> {
     private void insert_where(&mut self, &HashSet<K> source, &HashSet<K> filter, bool present) {
         for (i64 i = 0; i < source.capacity; i = i + 1) {
             if (source.ctrl[i] < (u8)0x80) {
-                K k = source.keys[i];
-                if (filter.contains(k) == present) {
-                    self.insert(k);
+                if (filter.holds(&source.keys[i]) == present) {
+                    self.insert(source.keys[i]);
                 }
             }
         }
@@ -434,7 +443,7 @@ impl HashSet<K> {
     private bool any_where(&self, &HashSet<K> other, bool present) {
         for (i64 i = 0; i < self.capacity; i = i + 1) {
             if (self.ctrl[i] < (u8)0x80) {
-                if (other.contains(self.keys[i]) == present) {
+                if (other.holds(&self.keys[i]) == present) {
                     return true;
                 }
             }

@@ -1,0 +1,14 @@
+// safety: compile-fail
+// error: use of moved value 'owner'
+// A variant constructor takes its payload like any by-value argument.
+import std.optional;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+
+i32 main() {
+    Owner owner = { .id = 1 };
+    Optional<Owner> _first = Some(owner);
+    Optional<Owner> _second = Some(owner);
+    return 0;
+}

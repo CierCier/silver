@@ -365,7 +365,7 @@ void test_owners_and_temporaries() {
         Stepped value = { .n = 1 };
         Stepped next = (Stepped)value;
         assert_eq_i64(2, next.n, "a user-defined cast to the same type runs");
-        assert_eq_i64(3, recast(value).n, "also in a generic function, after the one on the argument");
+        assert_eq_i64(2, recast(value).n, "also in a generic function, but not for passing the argument");
     }
     { Plain value = recast(plain(6)); assert_true(value.ok(), "a cast to a type parameter"); }
     expect(6, "keeps one owner in a generic function");
@@ -373,7 +373,7 @@ void test_owners_and_temporaries() {
     expect(5, "keeps one owner and tells the type of the call");
     {
         Tagged<i64> number = { .value = 1, .n = 1 };
-        assert_eq_i64(3, recast(number).n, "a cast defined for one instance of a generic type runs");
+        assert_eq_i64(2, recast(number).n, "a cast defined for one instance of a generic type runs");
         Tagged<Inner> value = { .value = { .id = 4 }, .n = 1 };
         assert_eq_i64(1, recast(move value).n, "and not for another");
     }
@@ -939,6 +939,27 @@ i32 main() {
             }
         }
         assert_eq_i64(6, g_drops, "HashSet dropped 6 keys");
+    }
+
+    test_start("comparing HashSets keeps their keys");
+    {
+        g_drops = 0;
+        {
+            HashSet<DropSpy> few = HashSet<DropSpy>.new();
+            HashSet<DropSpy> many = HashSet<DropSpy>.new();
+            for (i64 i = 0; i < 4; i = i + 1) {
+                DropSpy d;
+                d.val = i;
+                many.insert(move d);
+            }
+            DropSpy one;
+            one.val = 2;
+            few.insert(move one);
+            assert_true(few.is_subset(&many) && many.is_superset(&few), "one set holds the other");
+            assert_true(!few.is_disjoint(&many), "they share a key");
+            assert_eq_i64(0, g_drops, "the comparisons drop no key");
+        }
+        assert_eq_i64(5, g_drops, "each key is dropped once");
     }
 
     test_start("HashSet for-in drops yielded and remaining keys once");

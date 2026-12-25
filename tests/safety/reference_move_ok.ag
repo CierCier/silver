@@ -1,0 +1,60 @@
+// safety: run-pass
+// Taking a value out of a reference is accepted when nothing drops it twice.
+import std.optional;
+
+i64 dropped;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+impl Owner {
+    Owner twin(&self) { return { .id = self.id + 1 }; }
+    cast i64(Owner self) { return self.id; }
+}
+enum Count { Some(i64); Zero; }
+
+void take(Owner _value) {}
+void number(i64 _value) {}
+struct Sink { i64 n; }
+impl Sink { void make(i64 _value) {} }
+
+// An explicit move leaves the caller's place empty.
+void moved(&mut Owner view) { take(move *view); }
+// A method makes the second owner.
+void copied(&Owner view) { take(view.twin()); }
+// A user-defined cast only reads the value.
+void converted(&Owner view) {
+    number(*view);
+    Sink.make(*view);
+    Count _count = Count.Some(*view);
+    Optional<i64> _whole = Optional<i64>.Some(*view);
+}
+// Raw pointers stay the programmer's responsibility.
+void raw(Owner* pointer) { take(*pointer); }
+// A generic body may copy a value that owns nothing.
+Optional<T> wrapped<T>(&T view) { return Some(*view); }
+
+i32 main() {
+    {
+        Owner a = { .id = 1 };
+        moved(&mut a);
+        if (dropped != 1) { return 1; }
+    }
+    if (dropped != 1) { return 2; }
+    dropped = 0;
+    {
+        Owner b = { .id = 2 };
+        copied(&b);
+        converted(&b);
+        if (dropped != 3) { return 3; }
+    }
+    if (dropped != 32) { return 4; }
+    dropped = 0;
+    {
+        Owner c = { .id = 5 };
+        raw(&c);
+    }
+    if (dropped != 55) { return 5; }
+    i64 n = 7;
+    Optional<i64> value = wrapped(&n);
+    return value.is_some() ? 0 : 6;
+}

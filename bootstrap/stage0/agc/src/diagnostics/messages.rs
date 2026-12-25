@@ -324,6 +324,15 @@ pub fn cannot_move_out_of_indexed_element(container: &str) -> String {
     )
 }
 
+pub fn cannot_move_out_of_reference(ty: &str, exclusive: bool) -> String {
+    let (kind, instead) = if exclusive {
+        ("a '&mut'", "write 'move' to take it and leave that place empty, clone it, or pass the reference on")
+    } else {
+        ("a shared", "clone it or pass the reference on")
+    };
+    format!("cannot take a '{ty}' out of {kind} reference: its owner would drop it a second time; {instead}")
+}
+
 pub fn use_of_moved_value(name: &str) -> String {
     format!("use of moved value '{name}'")
 }

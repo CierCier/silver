@@ -1,0 +1,33 @@
+// safety: compile-fail
+// error: use of possibly moved value 'first'
+// error: use of possibly moved value 'second'
+// error: cannot take a 'Owner' out of a shared reference
+// A conditional takes the value of the arm that runs, also where its result is
+// only read: by a cast, a method or a field access.
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { } }
+impl Owner {
+    cast i64(Owner self) { return self.id; }
+    i64 get(&self) { return self.id; }
+}
+
+i64 number(i64 n) { return n; }
+void take(Owner owner) { }
+
+i64 converted(bool flag, Owner first, Owner second) {
+    i64 n = number(flag ? first : second);
+    take(first);
+    return n;
+}
+
+i64 receiver(bool flag, Owner first, Owner second) {
+    i64 n = (flag ? first : second).get();
+    take(second);
+    return n;
+}
+
+i64 viewed(bool flag, &Owner view, Owner other) {
+    return (flag ? *view : other).get();
+}
+
+i32 main() { return 0; }

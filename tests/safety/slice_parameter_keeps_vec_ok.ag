@@ -1,0 +1,22 @@
+// safety: run-pass
+// A `[T]` parameter views a `Vec` argument, as a `Slice<T>` one does: the caller
+// can use the vector again, and drops it once.
+import std.collections;
+
+i64 dropped;
+struct Own { i32 id; }
+impl Drop for Own { void drop(*self) { dropped = dropped * 10 + (i64)self.id; } }
+
+i64 bracket([Own] items) { return items.len; }
+i64 named(Slice<Own> items) { return items.len; }
+
+i32 main() {
+    {
+        Vec<Own> items = Vec<Own>.new();
+        Own item = { .id = 1 };
+        items.push(move item);
+        if (bracket(items) != 1 || named(items) != 1 || bracket(items) != 1) { return 1; }
+        if (dropped != 0) { return 2; }
+    }
+    return dropped == 1 ? 0 : 3;
+}
