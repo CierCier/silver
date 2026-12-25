@@ -941,9 +941,23 @@ impl<T> Box<T> {
     i64 direct(&self) { return self.pick(true); }
     i64 chained(&self) { return self.me().pick(true); }
     i64 stored(&self) { let me = self.me(); return me.pick(true); }
+    i64 static_pick(&self) { return Box<T>.of(1); }
+    i64 nested(&self) { let me = self.me(); i64 a = me.helped(true); i64 b = 6; return a + b; }
+    i64 summed(&self) { return self.me().sum(1, 2, 3); }
     i64 widened(&self, i32 n) { return self.wide(n) + 10 * self.wide(true); }
 }
+i64 five<T>(&T _v) { i64 five = 5; return five; }
 impl<T> Box<T> {
+    T of(&self, i32 _n) { return self.value + self.value; }
+    i64 helped(&self, bool _b) { i64 five = five<T>(&self.value); return five; }
+    i64 sum(&self, i64... all) {
+        i64 total = 0;
+        for (i64 i = 0; i < (i64)all.len; i = i + 1) { total = total + all[i]; }
+        return total;
+    }
+}
+impl<T> Box<T> {
+    i64 of(i32 _n) { return 7; }
     &Box<T> me(&self) { return self; }
     // Has no instance for a type without `+`.
     T pick(&self, i32 _n) { return self.value + self.value; }
@@ -953,10 +967,18 @@ impl<T> Box<T> {
 }
 "#,
     );
+    // Instantiates the same methods as the main module.
+    project.write(
+        "other.ag",
+        r#"import helper;
+i64 other() { Box<Plain> plain = { .value = { .a = 1 } }; return plain.nested() + plain.summed(); }
+"#,
+    );
     project.write(
         "main.ag",
         r#"import std.io;
 import helper;
+import other;
 i32 main() {
     {
         Box<Item> item = { .value = { .n = 3 } };
@@ -968,6 +990,7 @@ i32 main() {
         if (item.direct() != 5 || item.pick((i64)1) != 3) { return 4; }
         if (plain.direct() != 5 || plain.chained() != 5 || plain.stored() != 5) { return 1; }
         if (plain.widened(4) != 34) { return 2; }
+        if (plain.static_pick() != 7 || plain.nested() != 11 || plain.summed() != 6 || other() != 17) { return 6; }
     }
     return log() == 3 ? 0 : 3;
 }

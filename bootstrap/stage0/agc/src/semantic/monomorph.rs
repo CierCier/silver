@@ -2549,9 +2549,15 @@ impl<'a> BareCallDiscoverer<'a> {
         let Type::Named { path, generics: args } = &owner else { return };
         let Some(base) = path.last().filter(|_| !args.is_empty() && is_concrete(&owner)) else { return };
         let methods = self.methods;
+        // `Box<T>.new(..)` names a type, and passes no receiver.
+        let is_static = matches!(receiver.kind.as_ref(), ast::ExpressionKind::TypeName(_));
+        let skip = usize::from(!is_static);
         let overloads = methods.get(&(base.clone(), name.to_string())).into_iter().flatten();
         let mut found: Vec<_> = overloads
-            .filter(|(_, method)| method.parameters.len() == arguments.len() + 1)
+            .filter(|(_, method)| {
+                (method.method_kind == ast::MethodKind::Static) == is_static
+                    && method.parameters.len() == arguments.len() + skip
+            })
             .filter_map(|(item, method)| {
                 // An impl for one concrete type is no instance of a template.
                 let (_, params) = impl_self_owner(&item.self_type);
@@ -2569,7 +2575,7 @@ impl<'a> BareCallDiscoverer<'a> {
             let types = self.argument_types(arguments);
             let fits = |method: &ast::ImplFunction, mapping: &HashMap<String, Type>| {
                 types.as_ref().is_some_and(|types| {
-                    let parameters: Vec<Type> = method.parameters[1..]
+                    let parameters: Vec<Type> = method.parameters[skip..]
                         .iter()
                         .map(|param| Type::from_ast(&param.param_type).substitute(mapping))
                         .collect();

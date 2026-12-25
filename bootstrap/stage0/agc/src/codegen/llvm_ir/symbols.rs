@@ -3,7 +3,7 @@ use rustc_hash::FxHashSet;
 
 use inkwell::targets::TargetData;
 use inkwell::types::{BasicType, StructType};
-use inkwell::values::{BasicValue, BasicValueEnum};
+use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 
 use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
@@ -1171,40 +1171,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             bodies.push((func, instance));
         }
         // Second phase: rewrite + emit every declared body (all instances
-        // exist now, so call-site rewriting resolves them). Save/restore the
-        // builder position around each nested emission: emit_function_body
-        // leaves the builder in the emitted function, which would truncate
-        // the caller's body.
+        // exist now, so call-site rewriting resolves them).
         for (mut func, instance) in bodies {
             self.rewrite_call_sites_in_block(&mut func.body);
             let function = self
                 .module
                 .get_function(&instance)
                 .ok_or_else(|| CodegenError::new(format!("missing instance {instance}")))?;
-            let saved_block = self.builder.get_insert_block();
-            let saved_debug = self.debug.as_mut().map(|d| {
-                (
-                    d.current_subprogram,
-                    std::mem::take(&mut d.current_lexical_blocks),
-                )
-            });
-            self.emit_function_body(
+            self.emit_nested_function(
                 function,
                 &func.parameters,
                 func.return_type.as_ref(),
                 &func.body,
                 &instance,
                 &func.name.span,
-                false,
             )?;
-            if let Some((saved_subprogram, saved_blocks)) = saved_debug {
-                let debug = self.debug.as_mut().expect("saved debug state");
-                debug.current_subprogram = saved_subprogram;
-                debug.current_lexical_blocks = saved_blocks;
-            }
-            if let Some(saved_block) = saved_block {
-                self.builder.position_at_end(saved_block);
-            }
         }
         // Re-rewrite the outer body now that its callees exist: the earlier
         // rewrite (before declaration) left concrete generic calls in
@@ -1557,10 +1538,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // The semantic monomorph pass never saw this method body;
         // emit generic free-function instances it calls (e.g.
         // realloc<i64> in Vec<i64>.push) before emitting the body.
-        let saved_nested = self.debug_nested;
-        self.debug_nested = true;
         self.emit_missing_generic_free_instances(&mut func.body)?;
-        self.debug_nested = saved_nested;
 
         // If the owner is a generic enum being instantiated on the fly
         // (method call reached before monomorph registered the concrete
@@ -1610,30 +1588,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
 
-        let fn_ty = self.lower_function_type(
-            &func
-                .parameters
-                .iter()
-                .map(|param| param.param_type.clone())
-                .collect::<Vec<_>>(),
-            func.return_type.as_ref(),
-            false,
-            None,
-        )?;
-        // Register the signature under the mangled name, mirroring
-        // the declare pass for monomorphized impls. Without this,
-        // call sites find the function in the module but miss the
-        // signature, silently skipping argument conversion, drop-flag
-        // clearing, user casts, and ABI coercion. Native targets
-        // tolerate int-width mismatches; wasm validation rejects them.
+        // Other modules can hold the same instance.
+        func.attributes.push(crate::semantic::monomorph::monomorph_instance_attr());
         let signature = Self::declared_signature(
             &func.parameters,
             func.return_type.as_ref(),
             func.is_variadic,
         );
-        self.register_function_signature(&mangled_name, signature);
-        let function = self.module.add_function(&mangled_name, fn_ty, None);
-        self.apply_function_linkage(function, &func.visibility, &func.attributes);
+        let function = self.declare_method(&mangled_name, signature, &func.visibility, &func.attributes)?;
         if self.sanitize.address
             && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
         {
@@ -1644,45 +1606,60 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.method_receivers
             .insert((owner.clone(), func.name.name.clone()), expects_ref);
 
-        let saved_fn = self.current_fn;
-        let saved_block = self.builder.get_insert_block();
-        let saved_defers = std::mem::take(&mut self.defers);
-        let saved_variables = std::mem::take(&mut self.variables);
-        let saved_hidden = std::mem::take(&mut self.hidden_scopes);
-        let saved_subprogram = self.debug.as_mut().and_then(|d| d.current_subprogram);
-
-        self.defers.push(Vec::new());
-        self.variables.push(HashMap::default());
-        // Save/restore: nested emissions must not clobber an outer
-        // lazy emission's suppression flag (their bodies interleave).
-        let saved_nested = self.debug_nested;
-        self.debug_nested = true;
-
-        self.emit_function_body(
+        self.emit_nested_function(
             function,
             &func.parameters,
             func.return_type.as_ref(),
             &func.body,
             &mangled_name,
             &func.name.span,
-            false,
-        )?;
+        )
+    }
 
+    /// Emits a function in the middle of another, whose state it keeps.
+    fn emit_nested_function(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        parameters: &[ast::Parameter],
+        return_type: Option<&ast::Type>,
+        body: &ast::Block,
+        name: &str,
+        span: &Span,
+    ) -> CodegenResult<()> {
+        let saved_fn = self.current_fn;
+        let saved_block = self.builder.get_insert_block();
+        let saved_defers = std::mem::replace(&mut self.defers, vec![Vec::new()]);
+        let saved_variables = std::mem::replace(&mut self.variables, vec![HashMap::default()]);
+        let saved_argument_types = std::mem::take(&mut self.argument_type_scopes);
+        let saved_hidden = std::mem::take(&mut self.hidden_scopes);
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        let saved_loop_defers = std::mem::take(&mut self.loop_defers_base);
+        let saved_temporaries = std::mem::take(&mut self.rvalue_temporaries);
+        let saved_statics = self.static_local_counter;
+        let saved_nested = std::mem::replace(&mut self.debug_nested, true);
+        let saved_debug = self
+            .debug
+            .as_mut()
+            .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
+
+        self.emit_function_body(function, parameters, return_type, body, name, span, false)?;
+
+        self.current_fn = saved_fn;
         self.defers = saved_defers;
         self.variables = saved_variables;
+        self.argument_type_scopes = saved_argument_types;
         self.hidden_scopes = saved_hidden;
-        self.current_fn = saved_fn;
+        self.loop_stack = saved_loops;
+        self.loop_defers_base = saved_loop_defers;
+        self.rvalue_temporaries = saved_temporaries;
+        self.static_local_counter = saved_statics;
         self.debug_nested = saved_nested;
-        // The nested emission reset current_subprogram to None;
-        // restore the enclosing function's so its remaining
-        // variables keep correct scopes.
-        if let Some(sub) = saved_subprogram
-            && let Some(debug) = self.debug.as_mut()
-        {
-            debug.current_subprogram = Some(sub);
+        if let (Some(debug), Some((subprogram, blocks))) = (self.debug.as_mut(), saved_debug) {
+            debug.current_subprogram = subprogram;
+            debug.current_lexical_blocks = blocks;
         }
-        if let Some(saved_block) = saved_block {
-            self.builder.position_at_end(saved_block);
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
         }
         Ok(())
     }
@@ -2116,7 +2093,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         signature: FunctionSig,
         visibility: &ast::Visibility,
         attributes: &[ast::Attribute],
-    ) -> CodegenResult<()> {
+    ) -> CodegenResult<FunctionValue<'ctx>> {
         self.register_function_signature(symbol, signature.clone());
         let function = match self.module.get_function(symbol) {
             Some(function) => function,
@@ -2131,7 +2108,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         };
         self.apply_function_linkage(function, visibility, attributes);
-        Ok(())
+        Ok(function)
     }
 }
 
