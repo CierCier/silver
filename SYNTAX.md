@@ -1050,6 +1050,12 @@ qualified/function type, or an implemented `cast` block when the parser cannot
 disambiguate it. The `cast` declaration form defines a user conversion; it is
 not a prefix cast operator.
 
+A `cast` block takes one operand of its impl's type by value and only borrows
+it: the operand's owner still drops it, so the block cannot move out of it. A
+temporary operand is dropped with the scope. `(Type)view` converts the value a
+reference refers to, while a raw pointer converts as an address. Casts of a
+generic type may use its parameters, and importing a module brings its casts.
+
 #### Implicit conversions
 
 A scalar converts implicitly only when no value can change (#214), as in Zig:

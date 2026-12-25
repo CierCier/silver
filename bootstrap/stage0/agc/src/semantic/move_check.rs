@@ -343,7 +343,7 @@ pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
     /// Base type names that implement `Drop`.
     drop_owners: FxHashSet<String>,
-    /// The (source, target) types of user-defined casts.
+    /// The source type and method name of each user-defined cast.
     casts: FxHashSet<(String, String)>,
     /// By-value (`InstanceValue`) overloads of each (owner, method): the
     /// fewest explicit arguments it takes and whether it takes more, through a
@@ -529,7 +529,11 @@ impl Facts {
                     let ast::TypeKind::Function(function) = ty.to_ast().kind.as_ref().clone() else {
                         continue;
                     };
-                    if let Some((owner, method)) = method {
+                    if let Some((owner, method)) = method
+                        && crate::mangling::is_cast_method(method)
+                    {
+                        self.casts.insert((owner.to_string(), method.to_string()));
+                    } else if let Some((owner, method)) = method {
                         let owner = base_name(owner);
                         if function.parameters.first().is_some_and(|receiver| !Self::is_view_type(receiver)) {
                             self.value_receivers
@@ -586,13 +590,13 @@ impl Facts {
     /// Whether a `source` becomes a `target` of another type through a
     /// user-defined cast.
     fn casts(&self, source: &ast::Type, target: &ast::Type) -> bool {
-        let key = Self::cast_key(source, target);
-        key.0 != key.1 && self.casts.contains(&key)
+        let [from, to] = [source, target].map(crate::types::Type::from_ast);
+        from != to && self.casts.contains(&Self::cast_key(source, target))
     }
 
     fn cast_key(source: &ast::Type, target: &ast::Type) -> (String, String) {
-        let key = |ty| crate::types::Type::from_ast(ty).canonical_key();
-        (key(source), key(target))
+        let [source, target] = [source, target].map(crate::types::Type::from_ast);
+        (source.canonical_key(), crate::mangling::cast_method(&target))
     }
 
     /// Tracked if Drop-owned (or `Task` handle). TODO(Phase 5): `type_properties::{is_copy,needs_drop}`.
@@ -753,6 +757,7 @@ pub fn analyze_program_with_imports(
         owner_bindings: FxHashMap::default(),
         locked_bindings: FxHashMap::default(),
         borrowed_payloads: FxHashSet::default(),
+        cast_operand: None,
         loops: Vec::new(),
         defers: Vec::new(),
     };
@@ -772,11 +777,17 @@ pub fn analyze_program_with_imports(
                             );
                         }
                         ast::ImplItemKind::Cast(cast) => {
+                            let operand = cast.parameters.first().filter(|operand| {
+                                !Facts::is_view_type(&operand.param_type)
+                            });
+                            checker.cast_operand = operand.map(|operand| operand.name.name.clone());
                             checker.check_function(
                                 &cast.parameters,
                                 Some(&cast.target_type),
                                 &cast.body,
                             );
+                            checker.cast_operand = None;
+                            checker.borrowed_payloads.clear();
                         }
                         ast::ImplItemKind::AssociatedType(_) => {}
                     }
@@ -809,6 +820,9 @@ struct MoveChecker {
     /// Payload bindings of the enclosing match arms that borrow their
     /// payload: the matched enum still owns it.
     borrowed_payloads: FxHashSet<String>,
+    /// The parameter of the user-defined cast being checked. The value stays
+    /// with its owner, so it is in `borrowed_payloads` too.
+    cast_operand: Option<String>,
     /// Enclosing loops of the statement being checked, innermost last.
     loops: Vec<LoopFrame>,
     /// Registered `defer` statements with the scope depth that owns them.
@@ -845,6 +859,7 @@ impl OwnerLayouts {
             owner_bindings: FxHashMap::default(),
             locked_bindings: FxHashMap::default(),
             borrowed_payloads: FxHashSet::default(),
+            cast_operand: None,
             loops: Vec::new(),
             defers: Vec::new(),
             current_function: None,
@@ -1709,6 +1724,7 @@ impl MoveChecker {
                 &mut var_types,
             );
         }
+        self.borrowed_payloads.extend(self.cast_operand.clone());
         self.check_block(body, &mut state, &mut scopes, &mut var_types);
         self.functions
             .insert(id, std::mem::take(&mut self.current_plan));
@@ -3347,13 +3363,21 @@ impl MoveChecker {
             .collect()
     }
 
+    fn reject_borrowed_move(&mut self, name: &str, span: Span) {
+        let message = match &self.cast_operand {
+            Some(operand) if operand == name => msg::cannot_move_out_of_cast_operand(name),
+            _ => msg::cannot_move_out_of_borrowed_payload(name),
+        };
+        self.error(message, span);
+    }
+
     /// Rejects an arm that moves payloads out of an enclosing arm's borrowed
     /// payload binding: the outer enum still owns them and drops them.
     fn reject_borrowed_scrutinee_move(&mut self, expression: &ast::Expression) {
         if let Some(place) = place_from_expr(expression)
             && self.borrowed_payloads.contains(&place.local)
         {
-            self.error(msg::cannot_move_out_of_borrowed_payload(&place.local), expression.span);
+            self.reject_borrowed_move(&place.local, expression.span);
         }
     }
 
@@ -3404,7 +3428,7 @@ impl MoveChecker {
                 .receiver_type(expression, var_types)
                 .is_some_and(|ty| self.facts.is_tracked(&ty))
         {
-            self.error(msg::cannot_move_out_of_borrowed_payload(&root.name), expression.span);
+            self.reject_borrowed_move(&root.name, expression.span);
             return;
         }
         // A locked payload is reported as a move out of its lock.
@@ -3414,7 +3438,7 @@ impl MoveChecker {
             && var_types.get(&root).is_some_and(|ty| self.facts.is_tracked(ty))
             && self.is_path_tracked(&root, &path, var_types)
         {
-            self.error(msg::cannot_move_out_of_borrowed_payload(&root), expression.span);
+            self.reject_borrowed_move(&root, expression.span);
         }
     }
 

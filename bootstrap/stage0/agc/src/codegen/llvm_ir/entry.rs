@@ -530,6 +530,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
+                        if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && crate::mangling::is_cast_method(method)
+                            && let Ok(owner) = Type::from_canonical_key(owner)
+                            && let Some(owner) = Self::owner_name_from_type(&owner.to_ast())
+                        {
+                            self.method_overload_signatures
+                                .entry((owner, method.to_string()))
+                                .or_default()
+                                .push(super::FreeFunctionSig {
+                                    params: param_ast.iter().map(|ty| Type::from_ast(ty).canonical_key()).collect(),
+                                    return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
+                                    is_variadic: false,
+                                });
+                        }
                         let signature = FunctionSig {
                             params: param_ast.clone(),
                             return_type: return_ast.clone(),

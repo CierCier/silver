@@ -1315,26 +1315,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 target_type,
             } => {
                 let source = self.emit_expression_value(expression)?;
-
-                let cast_method_name = Self::cast_method_name(target_type);
-                let owners = self.receiver_owner_candidates(expression);
-                let found = owners.iter().find_map(|owner| {
-                    self.overloaded_method_candidates(owner, &cast_method_name)
-                        .iter()
-                        .find_map(|name| self.module.get_function(name))
-                });
-
-                if let Some(cast_fn) = found {
-                    self.call_function(cast_fn, &[source], "cast.result")?
-                        .ok_or_else(|| {
-                            CodegenError::with_span(
-                                "user-defined cast returned void".to_string(),
-                                expr.span,
-                            )
-                        })
-                } else {
-                    self.cast_expr_to_ast_type(source, Some(expression), target_type, &expr.span)
+                if self.user_cast(expression, target_type).is_none() {
+                    return self.cast_expr_to_ast_type(source, Some(expression), target_type, &expr.span);
                 }
+                self.apply_user_cast(source, expression, target_type, &expr.span)
             }
             ast::ExpressionKind::If {
                 condition,

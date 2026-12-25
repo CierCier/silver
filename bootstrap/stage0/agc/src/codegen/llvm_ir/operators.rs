@@ -1994,11 +1994,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// The `cast Target(...)` method for the source expression's type, if any.
+    /// A raw pointer converts as an address, not as what it points to.
     pub(crate) fn user_cast(
         &mut self,
         source_expr: &ast::Expression,
         target_type: &ast::Type,
     ) -> Option<inkwell::values::FunctionValue<'ctx>> {
+        let source_type = self.resolve_argument_type(source_expr);
+        if source_type.is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_))) {
+            return None;
+        }
         let cast_method_name = Self::cast_method_name(target_type);
         let owners = self.receiver_owner_candidates(source_expr);
         owners.iter().find_map(|owner| {
@@ -2008,25 +2013,27 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         })
     }
 
-    /// Apply a user-defined `cast Target(...)` impl method if one exists for
-    /// the source expression's type; otherwise return `None` so the caller can
-    /// fall back to builtin casts.
-    pub(crate) fn try_apply_user_cast(
+    /// Converts `value`, of `source_expr`, with the `user_cast` that exists for
+    /// it. The cast borrows its operand, so a temporary one is dropped with the
+    /// scope.
+    pub(crate) fn apply_user_cast(
         &mut self,
         value: BasicValueEnum<'ctx>,
         source_expr: &ast::Expression,
         target_type: &ast::Type,
         span: &Span,
-    ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        let Some(cast_fn) = self.user_cast(source_expr, target_type) else {
-            return Ok(None);
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        self.own_cast_temporary(value, source_expr)?;
+        let value = match self.resolve_argument_type(source_expr) {
+            Some(ty) => self.load_reference_value(value, ty, *span)?,
+            None => value,
         };
-        let result = self
-            .call_function(cast_fn, &[value], "cast.arg")?
-            .ok_or_else(|| {
-                CodegenError::with_span("user-defined cast returned void".to_string(), *span)
-            })?;
-        Ok(Some(result))
+        let failed = |message: &str| CodegenError::with_span(message, *span);
+        let cast_fn = self
+            .user_cast(source_expr, target_type)
+            .ok_or_else(|| failed("no user-defined cast for this type"))?;
+        self.call_function(cast_fn, &[value], "cast.arg")?
+            .ok_or_else(|| failed("user-defined cast returned void"))
     }
 
     /// The root variable behind a possibly-nested lvalue (`a.b.c` -> `a`),

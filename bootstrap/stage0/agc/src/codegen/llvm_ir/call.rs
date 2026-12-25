@@ -436,8 +436,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         linkage: Option<&ast::ExternLinkage>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let value = if self.is_cast_to_parameter(argument, parameter) {
-            self.own_cast_temporary(value, argument)?;
-            self.try_apply_user_cast(value, argument, parameter, &argument.span)?.unwrap_or(value)
+            self.apply_user_cast(value, argument, parameter, &argument.span)?
         } else {
             self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?
         };
@@ -458,7 +457,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Keeps a temporary `argument` that a user-defined cast only borrows until
     /// the end of the scope, which drops it. A place keeps its own owner.
-    fn own_cast_temporary(
+    pub(crate) fn own_cast_temporary(
         &mut self,
         value: BasicValueEnum<'ctx>,
         argument: &ast::Expression,

@@ -1,0 +1,13 @@
+// safety: compile-fail
+// error: cannot move out of 'self': a cast borrows its operand
+// error: cannot move out of 'whole': a cast borrows its operand
+// The operand's owner drops it after the cast.
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+struct Holder { Owner owner; }
+struct Parts { Owner owner; }
+
+impl Owner { cast Holder(Owner self) { return { .owner = self }; } }
+impl Parts { cast Owner(Parts whole) { return move whole.owner; } }
+
+i32 main() { return 0; }

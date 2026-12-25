@@ -951,16 +951,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn cast_method_name(target_type: &ast::Type) -> String {
-        match target_type.kind.as_ref() {
-            ast::TypeKind::Primitive(prim) => format!("cast_{:?}", prim).to_lowercase(),
-            ast::TypeKind::Named(named) => {
-                format!("cast_{}", Self::named_type_name(named))
-            }
-            ast::TypeKind::Pointer(ptr) => {
-                format!("cast_ptr_{}", Self::cast_method_name(&ptr.inner))
-            }
-            _ => "cast_custom".to_string(),
-        }
+        crate::mangling::cast_method(&Type::from_ast(target_type))
     }
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
@@ -2118,22 +2109,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         Some(&cast.target_type),
                         false,
                     );
-                    let effective_visibility = Self::method_effective_visibility(
-                        impl_visibility,
-                        &ast::Visibility::Private,
-                    );
-                    let signature = FunctionSig {
-                        params: cast
-                            .parameters
-                            .iter()
-                            .map(|param| param.param_type.clone())
-                            .collect(),
-                        return_type: Some(cast.target_type.clone()),
-                        is_variadic: false,
-                        is_slice_variadic: false,
-                        linkage: None,
-                    };
-                    self.declare_method(&mangled_name, signature, &effective_visibility, &[])?;
+                    let signature = Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
+                    self.declare_method(&mangled_name, signature, impl_visibility, &[])?;
                 }
                 _ => {}
             }

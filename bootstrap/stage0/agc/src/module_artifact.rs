@@ -753,32 +753,40 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
     let mut owner_params = Vec::new();
     collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in &impl_item.items {
-        let ast::ImplItemKind::Function(func) = member else {
-            continue;
+        let (name, parameters, return_type) = match member {
+            ast::ImplItemKind::Function(func) if !matches!(func.visibility, ast::Visibility::Private) => {
+                (func.name.name.clone(), &func.parameters, func.return_type.as_ref())
+            }
+            ast::ImplItemKind::Cast(cast) => {
+                let name = crate::mangling::cast_method(&Type::from_ast(&cast.target_type));
+                (name, &cast.parameters, Some(&cast.target_type))
+            }
+            _ => continue,
         };
-        if matches!(func.visibility, ast::Visibility::Private) {
-            continue;
-        }
-        let method_name = &func.name.name;
-        let params = param_keys(&func.parameters);
-        let ret = return_key(func.return_type.as_ref());
+        let func = match member {
+            ast::ImplItemKind::Function(func) => Some(func),
+            _ => None,
+        };
+        let is_variadic = func.is_some_and(|func| func.is_variadic);
+        let params = param_keys(parameters);
+        let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
-        let link_name = function_link_name(&func.attributes).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, method_name, &params, ret, func.is_variadic),
+        let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic),
             str::to_string,
         );
         let mut type_params_of_method = owner_params.clone();
-        type_params_of_method.extend(type_params(func.generics.as_ref()));
+        type_params_of_method.extend(type_params(func.and_then(|func| func.generics.as_ref())));
         exports.push(ModuleExport {
             type_params: type_params_of_method,
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
-            is_variadic: func.is_variadic,
+            is_variadic,
             impl_trait: impl_trait.clone(),
             ..ModuleExport::new(
                 ExportKind::Function,
-                format!("{self_type_name}::{method_name}"),
-                function_signature(&func.parameters, func.return_type.as_ref()),
+                format!("{self_type_name}::{name}"),
+                function_signature(parameters, return_type),
             )
         });
     }

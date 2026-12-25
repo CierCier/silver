@@ -251,7 +251,7 @@ pub struct TypeChecker {
     imported_traits: HashSet<String>,
     imported_modules: Vec<ModuleArtifact>,
     imported_source_hashes: HashSet<u64>,
-    casts: HashSet<(String, String)>,
+    casts: Vec<UserCast>,
     type_aliases: HashMap<String, ast::Type>,
     /// Expression type cache for LSP hover support.
     /// Maps (start_byte, end_byte) → type string.
@@ -338,6 +338,15 @@ pub struct BareConstructorRewrite {
     pub variant: String,
     /// Concrete generic arguments (e.g. [i32] for `Optional<i32>`).
     pub generics: Vec<ast::Type>,
+}
+
+/// A user-defined cast `cast to(from self)`, of a generic impl if it has
+/// `type_params`.
+#[derive(Debug, Clone)]
+struct UserCast {
+    type_params: Vec<String>,
+    from: Type,
+    to: Type,
 }
 
 #[derive(Debug, Clone)]
@@ -743,6 +752,14 @@ impl TypeChecker {
             path: vec![owner_name.to_string()],
             generics: Vec::new(),
         });
+        if crate::mangling::is_cast_method(method_name) {
+            self.casts.push(UserCast {
+                type_params: export.type_params.clone(),
+                from: owner_ty,
+                to: return_type,
+            });
+            return;
+        }
         let owner_key = self.method_key(&owner_ty);
         let method_sig = MethodSig {
             type_params: export.type_params.clone(),
@@ -1220,6 +1237,13 @@ impl TypeChecker {
 
     fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
                        impl_type_params: &HashSet<String>) {
+        let operand = match cast.parameters.as_slice() {
+            [operand] => self.substitute_self_type(&Type::from_ast(&operand.param_type), self_ty),
+            _ => Type::Unknown,
+        };
+        if operand != *self_ty {
+            self.error(msg::cast_operand_mismatch(self_ty), cast.span);
+        }
         self.current_type_params = impl_type_params.clone();
         let impl_generics = self.current_impl_generics.clone();
         self.set_current_bounds(impl_type_params, &[impl_generics.as_ref()]);
@@ -3622,8 +3646,22 @@ impl TypeChecker {
         if self.enum_backing_type(from).is_some() && self.enum_backing_type(to).is_some() {
             return true;
         }
-        self.casts
-            .contains(&(self.method_key(from), self.method_key(to)))
+        self.has_user_cast(from, to)
+    }
+
+    /// Whether a user-defined cast converts `from`, or the value it refers
+    /// to, into `to`.
+    fn has_user_cast(&self, from: &Type, to: &Type) -> bool {
+        let mut from = from;
+        while let Type::Reference { inner, .. } = from {
+            from = inner.as_ref();
+        }
+        self.casts.iter().any(|cast| {
+            let mut mapping = HashMap::default();
+            self.infer_type_params(&cast.from, from, &cast.type_params, &mut mapping)
+                && cast.from.substitute(&mapping) == *from
+                && cast.to.substitute(&mapping) == *to
+        })
     }
 
     pub(crate) fn validate_kernel_entry_call(&mut self, span: Span, inner: &ast::Expression) {
@@ -4281,11 +4319,8 @@ impl TypeChecker {
         {
             return loss.is_none();
         }
-        // User-defined casts
-        if self
-            .casts
-            .contains(&(self.method_key(from), self.method_key(to)))
-        {
+        // User-defined casts. One of a type to itself has to be written.
+        if from.strip_refs() != to && self.has_user_cast(from, to) {
             return true;
         }
 
@@ -5338,11 +5373,11 @@ impl TypeChecker {
                         );
                     }
                     ast::ImplItemKind::Cast(cast) => {
-                        let from_ty = Type::from_ast(&impl_item.self_type);
-                        let to_ty = Type::from_ast(&cast.target_type);
-                        let from_key = self.method_key(&from_ty);
-                        let to_key = self.method_key(&to_ty);
-                        self.casts.insert((from_key, to_key));
+                        self.casts.push(UserCast {
+                            type_params: impl_type_params.clone(),
+                            from: self_ty.clone(),
+                            to: Type::from_ast(&cast.target_type),
+                        });
                     }
                     _ => {}
                 }

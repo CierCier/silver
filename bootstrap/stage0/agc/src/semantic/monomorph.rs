@@ -245,7 +245,10 @@ pub fn append_monomorphs(
             program.items.push(inst.item.clone());
         }
     }
-    let impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated);
+    // Nothing requests a cast or what it calls, so each instance of its type
+    // gets all impls, also one that only a generic body below brings up.
+    let cast_owners = take_cast_owners(&mut generic_impls);
+    let impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false);
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
     for item in &impl_items {
@@ -257,14 +260,15 @@ pub fn append_monomorphs(
     let mut current_requests: Vec<MonomorphRequest> = requests.to_vec();
     normalize_requests_defaults(&mut current_requests, &defaults);
     let mut generation = 0usize;
-    while !current_requests.is_empty() {
+    loop {
+        let casts = instantiate_impls(&cast_owners, &instantiations, &mut generated, true);
+        if current_requests.is_empty() && casts.is_empty() {
+            break;
+        }
         generation += 1;
         if generation > MAX_FIXPOINT_GENERATIONS {
-            report_nonconvergence(
-                "function instances",
-                generation,
-                current_requests[0].call_span(),
-            );
+            let span = current_requests.first().map(MonomorphRequest::call_span);
+            report_nonconvergence("function instances", generation, span.unwrap_or_default());
             break;
         }
         let mut new_items = instantiate_requests(
@@ -274,6 +278,7 @@ pub fn append_monomorphs(
             &imported_fn_templates,
             &imported_fn_no_sanitize,
         );
+        new_items.extend(casts);
         // Bare-Identifier calls to generic functions carry no explicit type
         // arguments, so the span-based passes below cannot see them. Resolve
         // them against the substituted instance bodies here, rewriting each
@@ -299,6 +304,9 @@ pub fn append_monomorphs(
             &generated,
         );
         current_requests.append(&mut bare_requests);
+        if !cast_owners.is_empty() {
+            collect_struct_instantiations(program, &generic_types, &mut instantiations);
+        }
     }
     all_new_items
 }
@@ -680,18 +688,39 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
     }
 }
 
+/// Splits off the impls of the types that define casts.
+fn take_cast_owners(impls: &mut Vec<ast::ImplItem>) -> Vec<ast::ImplItem> {
+    let is_cast = |item: &ast::ImplItemKind| matches!(item, ast::ImplItemKind::Cast(_));
+    let owners: HashSet<_> = impls
+        .iter()
+        .filter(|item| item.items.iter().any(is_cast))
+        .map(|item| impl_self_base_name(&item.self_type))
+        .collect();
+    let (own, rest) = std::mem::take(impls)
+        .into_iter()
+        .partition(|item| owners.contains(&impl_self_base_name(&item.self_type)));
+    *impls = rest;
+    own
+}
+
+/// The impls of each new instance: with `every_impl` all of its type's,
+/// otherwise the first, and requests bring in the methods of the others.
 fn instantiate_impls(
     generic_impls: &[ast::ImplItem],
     instantiations: &HashMap<String, TypeInstance>,
     generated: &mut HashSet<String>,
+    every_impl: bool,
 ) -> Vec<ast::Item> {
     let mut items = Vec::new();
-    for impl_item in generic_impls {
+    for (index, impl_item) in generic_impls.iter().enumerate() {
         let Some(base) = impl_self_base_name(&impl_item.self_type) else {
             continue;
         };
         for inst in instantiations.values().filter(|inst| inst.base == base) {
-            let key = format!("impl::{base}::{}", inst.mangled);
+            let mut key = format!("impl::{base}::{}", inst.mangled);
+            if every_impl {
+                key.push_str(&format!("::{index}"));
+            }
             if !generated.insert(key.clone()) {
                 continue;
             }
@@ -744,6 +773,13 @@ fn instantiate_impls(
                         *return_type = substitute_ast_type(return_type, &method_mapping);
                     }
                     substitute_block_types(&mut func.body, &method_body_mapping);
+                }
+                if let ast::ImplItemKind::Cast(cast) = item {
+                    cast.target_type = substitute_ast_type(&cast.target_type, &mapping);
+                    for param in &mut cast.parameters {
+                        param.param_type = substitute_ast_type(&param.param_type, &mapping);
+                    }
+                    substitute_block_types(&mut cast.body, &body_mapping);
                 }
             }
             items.push(ast::Item {

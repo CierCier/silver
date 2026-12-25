@@ -78,7 +78,7 @@ impl VisitMut for InferredLets<'_> {
 /// later passes would take the cast for a new value with an owner of its own.
 /// A user-defined `cast T(T self)` stays. Generic instances have to be there
 /// already: in a template, `T` does not tell whether it has such a cast.
-pub fn remove_same_type_casts(program: &mut ast::Program) {
+pub fn remove_same_type_casts(program: &mut ast::Program, imported_modules: &[ModuleArtifact]) {
     let mut user_defined = HashSet::default();
     for item in &program.items {
         let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
@@ -87,6 +87,13 @@ pub fn remove_same_type_casts(program: &mut ast::Program) {
             ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => Some(owner.canonical_key()),
             _ => None,
         }));
+    }
+    for export in imported_modules.iter().flat_map(|module| &module.exports) {
+        if let Some((owner, method)) = export.name.rsplit_once("::")
+            && Type::from_canonical_key(owner).is_ok_and(|owner| method == crate::mangling::cast_method(&owner))
+        {
+            user_defined.insert(owner.to_string());
+        }
     }
     rewrite_items(program, SameTypeCasts { user_defined });
 }

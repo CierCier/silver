@@ -1449,7 +1449,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         &cast.parameters,
                         Some(&cast.target_type),
                         &cast.body,
-                        &Self::method_effective_visibility(visibility, &ast::Visibility::Private),
+                        visibility,
                         &[],
                         &cast.span,
                         true,

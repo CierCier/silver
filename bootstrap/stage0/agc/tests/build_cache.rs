@@ -801,6 +801,69 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
 }
 
 #[test]
+fn imported_casts_run_from_source_and_the_module_artifact() {
+    let project = Project::new("imported-cast");
+    project.write(
+        "helper.ag",
+        r#"import std.mem;
+i64 dropped;
+i64 hundred(i64 n) { return n * 100; }
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+impl Owner { cast i64(Owner self) { return hundred(self.id); } }
+struct Step { i64 n; }
+impl Step {
+    cast Step(Step self) { return { .n = self.n + 1 }; }
+    cast [i64, i64](Step self) { return [self.n, 1]; }
+    cast [u8, u8](Step self) { return [(u8)2, (u8)2]; }
+}
+i64 two<T>(T _value) { return 2; }
+struct Wrap<T> { T value; i64 n; }
+impl Wrap<T> { i64 count(&self) { return self.n; } }
+impl Wrap<T> {
+    cast Wrap<T>(Wrap<T> self) { return { .value = self.value, .n = self.n + 1 }; }
+    cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
+    cast T(Wrap<T> self) { return self.value; }
+}
+T recast<T>(T value) { return (T)value; }
+i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return (i64)recast(inner); }
+Owner owner(i64 id) { return { .id = id }; }
+i64 log() { return dropped; }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i64 number(i64 n) { return n; }
+i64 wide([i64, i64] pair) { return pair[0] + pair[1]; }
+i64 narrow([u8, u8] pair) { return pair[0] + pair[1]; }
+i64 viewed(&Owner view) { return number(*view) + (i64)view; }
+i32 main() {
+    {
+        Owner first = owner(1);
+        if (viewed(&first) != 200 || (i64)first != 100) { return 1; }
+        if ((i64)owner(2) != 200 || number(owner(3)) != 300) { return 2; }
+        if (log() != 0) { return 3; }
+    }
+    if (log() != 321) { return 4; }
+    Step step = { .n = 5 };
+    Step next = (Step)step;
+    if (next.n != 6 || wide(step) != 6 || narrow(step) != 4) { return 5; }
+    Wrap<f64> wrap = { .value = 1.5, .n = 4 };
+    if ((i64)wrap != 8 || number(wrap) != 8 || (f64)wrap != 1.5) { return 6; }
+    if (recast(wrap).n != 5 || nested((u16)1) != 8) { return 7; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");
