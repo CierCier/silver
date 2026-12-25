@@ -2769,9 +2769,6 @@ impl MoveChecker {
                 if let Some(place) = place_from_expr(expr) {
                     self.check_place_operands(expr, state, scopes, var_types);
                     self.require(&place, expr.span, state, var_types);
-                } else if matches!(object.kind.as_ref(), ast::ExpressionKind::Ternary { .. }) {
-                    // The conditional's temporary takes the arm it picks.
-                    self.transfer_place(object, state, scopes, var_types, false);
                 } else {
                     self.check_expr(object, state, scopes, var_types);
                 }
@@ -2864,16 +2861,11 @@ impl MoveChecker {
             | ast::ExpressionKind::Comptime(operand) => {
                 self.check_expr(operand, state, scopes, var_types);
             }
-            ast::ExpressionKind::Ternary {
-                condition,
-                then_expr,
-                else_expr,
-            } => {
-                self.check_expr(condition, state, scopes, var_types);
-                let mut other = state.clone();
-                self.check_expr(then_expr, state, scopes, var_types);
-                self.check_expr(else_expr, &mut other, scopes, var_types);
-                join_changed(state, &other);
+            // The result of a conditional is a new value, so it takes the arm
+            // that runs even where it is only read.
+            ast::ExpressionKind::Ternary { .. } => {
+                self.reject_reference_move(expr, false);
+                self.transfer_place(expr, state, scopes, var_types, false);
             }
             // `value ? fallback` consumes an owned value; codegen releases it.
             // The fallback runs, and moves into the result, only when the
