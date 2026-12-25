@@ -5270,19 +5270,7 @@ impl TypeChecker {
         let local_impl_count = all_impls.len();
         for module in &self.imported_modules {
             for item in module.template_items() {
-                if let ast::ItemKind::Impl(mut impl_item) = item.kind {
-                    // Templates are parsed without the module's concrete declarations.
-                    impl_item.implicit_type_params.retain(|name| {
-                        !module.exports.iter().any(|export| {
-                            matches!(
-                                export.kind,
-                                ExportKind::Struct
-                                    | ExportKind::Enum
-                                    | ExportKind::TypeAlias
-                            )
-                                && export.name == *name
-                        })
-                    });
+                if let ast::ItemKind::Impl(impl_item) = item.kind {
                     all_impls.push(impl_item);
                 }
             }

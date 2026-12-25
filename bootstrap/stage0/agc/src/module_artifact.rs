@@ -318,6 +318,19 @@ impl ModuleArtifact {
                 items.extend(program.items);
             }
         }
+        // Each was parsed without the module's other declarations, so it took
+        // their names for type parameters.
+        let is_type = |name: &String| {
+            self.exports.iter().any(|export| {
+                matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+                    && export.name == *name
+            })
+        };
+        for item in &mut items {
+            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
+                impl_item.implicit_type_params.retain(|name| !is_type(name));
+            }
+        }
         items
     }
 
