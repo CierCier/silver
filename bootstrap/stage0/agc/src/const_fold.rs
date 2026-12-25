@@ -23,7 +23,7 @@ impl ConstIntShape {
         bits: 1,
         unsigned: true,
     };
-    const CHAR: Self = Self {
+    pub(crate) const CHAR: Self = Self {
         bits: 32,
         unsigned: true,
     };
@@ -182,7 +182,7 @@ fn fold_const_operand(
 /// Folds `lhs operator rhs` in the operands' type (`context` when both are
 /// bare literals), wrapping like the runtime operation. Comparisons and
 /// logical operators produce a bool.
-fn fold_const_binary(
+pub(crate) fn fold_const_binary(
     operator: &ast::BinaryOperator,
     lhs: ConstOperand,
     rhs: ConstOperand,
@@ -313,7 +313,7 @@ impl ConstEnv for ProgramConsts<'_> {
 
 /// True for operators whose result is a bool: comparisons and logical
 /// operators.
-fn is_comparison(operator: &ast::BinaryOperator) -> bool {
+pub(crate) fn is_comparison(operator: &ast::BinaryOperator) -> bool {
     use ast::BinaryOperator as Op;
     matches!(
         operator,

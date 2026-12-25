@@ -1,0 +1,8 @@
+// safety: compile-fail
+// error: macro '@some' must return a value on every path
+macro some(k) { if (k > 2) { return 1; } }
+
+i32 main() {
+    i32 n = 4;
+    return @some(n);
+}

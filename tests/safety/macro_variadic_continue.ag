@@ -1,0 +1,17 @@
+// safety: compile-fail
+// error: `break` and `continue` do not work in a loop over variadic arguments
+//
+// The unrolled `continue` would continue the caller's loop.
+import std.io;
+
+macro shown(i64... xs) {
+    for x in xs {
+        if (x == 2) { continue; }
+        @println("{}", x);
+    }
+}
+
+i32 main() {
+    for _i in 0..2 { @shown(1, 2, 3); }
+    return 0;
+}

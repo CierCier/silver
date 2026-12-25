@@ -1,7 +1,7 @@
 //! Typed compile-time values. Source spans and expression spelling never enter a key.
 use super::*;
 use crate::const_fold::ConstIntShape;
-use crate::semantic::macro_expand::{ConstVal, eval_binary_op};
+use crate::semantic::macro_fold::eval_binary_op;
 use crate::semantic::typeck::TypeChecker;
 use ast::{BinaryOperator as B, Literal as L, UnaryOperator as U};
 
@@ -321,13 +321,7 @@ fn binary(left: Value, op: &B, right: Value, span: Span) -> Result<Value> {
         {
             return comparison(*a, *b, op, span);
         }
-        _ => match eval_binary_op(&ConstVal::from_literal(l), op, &ConstVal::from_literal(r)) {
-            Some(ConstVal::Float(v)) => L::Float(v),
-            Some(ConstVal::Complex(r, i)) => L::Complex(r, i),
-            Some(ConstVal::Bool(v)) => L::Bool(v),
-            Some(ConstVal::String(s)) => L::String(s),
-            _ => return fail(span, msg::UNSUPPORTED),
-        },
+        _ => eval_binary_op(l, op, r).ok_or_else(|| error(span, msg::UNSUPPORTED))?,
     };
     literal(&out, span, Some(&left.ty))
 }

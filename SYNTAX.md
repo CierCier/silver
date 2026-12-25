@@ -835,8 +835,8 @@ parameter. A variadic binding supports `.len` and constant nonnegative integer
 indexing. Statement macros may also use `for item in values { ... }` to unroll
 their body once per argument in a final variadic binding; an empty binding
 produces no iterations. This is not general iteration or variadic splicing.
-Expression macros support a direct `return` expression or an `if`/`else` whose
-branches each return an expression; statement macros must not contain `return`.
+An expression macro ends each of its paths with `return`, at the end of the body
+or in an `if`; statement macros must not contain `return`.
 Nested calls are supported. Expansion renames local bindings. Macro arguments substitute at each use, so
 repeated parameters repeat evaluation and unused arguments do not run.
 Incorrect value-argument counts are rejected. See the

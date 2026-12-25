@@ -583,6 +583,15 @@ pub fn macro_arity(name: &str, fixed: usize, variadic: bool, got: usize) -> Stri
     format!("macro '@{name}' expects {qualifier}{fixed} argument(s), got {got}")
 }
 
+pub fn macro_return_not_final(name: &str) -> String {
+    format!(
+        "macro '@{name}' must return a value on every path, from its end or an `if`; it cannot return from a loop"
+    )
+}
+
+pub const MACRO_VARIADIC_LOOP_EXIT: &str =
+    "`break` and `continue` do not work in a loop over variadic arguments, because the loop is unrolled";
+
 pub fn macro_variadic_must_be_last(name: &str) -> String {
     format!("macro '@{name}' requires its variadic parameter to be last")
 }
