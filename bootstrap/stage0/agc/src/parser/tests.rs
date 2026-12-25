@@ -560,6 +560,8 @@ fn nesting_beyond_the_limit_is_an_error_not_a_stack_overflow() {
                     body(format!("i32{} a{};", "*".repeat(n), "[1]".repeat(n))),
                     body(format!("let a = f<B<i32{0}>{0}>();", "*".repeat(n))),
                     format!("i32{} a{};", "*".repeat(n), "[1]".repeat(n)),
+                    body(format!("i32 a{}[{}1];", "[1]".repeat(n), "- ".repeat(n))),
+                    format!("i32 a{}[{}1];", "[1]".repeat(n), "- ".repeat(n)),
                 ]
             };
             for (shallow, deep) in twice(900).iter().zip(twice(1500)) {

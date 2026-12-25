@@ -323,11 +323,16 @@ impl<'t> Parser<'t> {
     /// `element`, which has `height` levels, with the array suffixes after a
     /// declared name.
     pub(super) fn declared_array(&mut self, element: Type, height: usize) -> Result<Type, ParseError> {
-        let bounds = self.array_bounds().map_err(|span| ParseError {
-            message: "expected array size expression".to_string(),
-            span,
+        let bounds = self.nested(|p| {
+            let bounds = p.array_bounds().map_err(|span| ParseError {
+                message: "expected array size expression".to_string(),
+                span,
+            })?;
+            // The dimensions go around the element and the bounds.
+            p.deepest = p.deepest.max(p.nesting + height);
+            p.wrap(bounds.len())?;
+            Ok(bounds)
         })?;
-        self.nested(|p| p.wrap(height + bounds.len()))?;
         Ok(wrap_array_dims(element, bounds))
     }
 
