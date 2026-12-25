@@ -7,6 +7,7 @@ use inkwell::types::BasicMetadataTypeEnum;
 use inkwell::types::{BasicType, BasicTypeEnum};
 use inkwell::values::{BasicMetadataValueEnum, BasicValue, BasicValueEnum, PointerValue};
 
+use crate::codegen::llvm_ir::call::is_address_type;
 use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
@@ -1947,6 +1948,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         let target = self.lower_basic_type(target_type)?;
+        if value.get_type() != target
+            && let Some(source_type) = source_expr.and_then(|expr| self.resolve_argument_type(expr))
+            && let (ast::TypeKind::Tuple(from), ast::TypeKind::Tuple(to)) =
+                (source_type.kind.as_ref(), target_type.kind.as_ref())
+        {
+            return self.convert_tuple(value, from, to, target, span);
+        }
         // A `&place` is emitted as a reference struct. The checker may spell
         // that type as a reference or as a pointer (they share a
         // representation). Casting either to an integer or a raw pointer
@@ -1984,6 +1992,47 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.cast_value_to_basic_type(value, target, span)
     }
 
+    /// Converts a tuple element by element: the types say what the values do
+    /// not, namely signs and user-defined casts. The tuple is consumed, so an
+    /// element that a cast only borrows is dropped with the scope.
+    fn convert_tuple(
+        &mut self,
+        tuple: BasicValueEnum<'ctx>,
+        from: &[ast::Type],
+        to: &[ast::Type],
+        target: BasicTypeEnum<'ctx>,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let BasicTypeEnum::StructType(target) = target else {
+            return Err(unsupported_cast(tuple.get_type(), target, *span));
+        };
+        let mut converted = target.get_undef();
+        for (index, (from, to)) in from.iter().zip(to).enumerate() {
+            let element = self.extract_field(tuple.into_struct_value(), index as u32, "tuple.element")?;
+            let element_target = self.lower_basic_type(to)?;
+            let element = if element.get_type() == element_target {
+                element
+            } else if let (ast::TypeKind::Tuple(from), ast::TypeKind::Tuple(to)) = (from.kind.as_ref(), to.kind.as_ref())
+            {
+                self.convert_tuple(element, from, to, element_target, span)?
+            } else if let Some(cast) = self.user_cast_between(from, to) {
+                if !is_address_type(from) && self.type_needs_drop_glue(from, &mut Vec::new())? {
+                    self.spill_owned_value(element, from, *span)?;
+                }
+                self.call_user_cast(cast, element, Some(from.clone()), span)?
+            } else if type_is_unsigned(from) {
+                self.cast_unsigned_value_to_ast_type(element, to, span)?
+            } else {
+                self.cast_value_to_ast_type(element, to, span)?
+            };
+            converted = self
+                .builder
+                .build_insert_value(converted, element, index as u32, "tuple.converted")?
+                .into_struct_value();
+        }
+        Ok(converted.as_basic_value_enum())
+    }
+
     pub(crate) fn cast_value_to_ast_type(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -2004,8 +2053,28 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if source_type.is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Pointer(_))) {
             return None;
         }
-        let cast_method_name = Self::cast_method_name(target_type);
         let owners = self.receiver_owner_candidates(source_expr);
+        self.cast_method_of(&owners, target_type)
+    }
+
+    /// As `user_cast`, for a value that no expression of its own stands for.
+    fn user_cast_between(&self, from: &ast::Type, to: &ast::Type) -> Option<inkwell::values::FunctionValue<'ctx>> {
+        let mut owner = from;
+        while let ast::TypeKind::Reference(reference) = owner.kind.as_ref() {
+            owner = &reference.inner;
+        }
+        if is_address_type(owner) {
+            return None;
+        }
+        self.cast_method_of(&Self::owner_name_candidates_from_type(owner), to)
+    }
+
+    fn cast_method_of(
+        &self,
+        owners: &[String],
+        target_type: &ast::Type,
+    ) -> Option<inkwell::values::FunctionValue<'ctx>> {
+        let cast_method_name = Self::cast_method_name(target_type);
         owners.iter().find_map(|owner| {
             self.overloaded_method_candidates(owner, &cast_method_name)
                 .iter()
@@ -2024,16 +2093,26 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         span: &Span,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
         self.own_cast_temporary(value, source_expr)?;
-        let value = match self.resolve_argument_type(source_expr) {
+        let source_type = self.resolve_argument_type(source_expr);
+        let cast = self
+            .user_cast(source_expr, target_type)
+            .ok_or_else(|| CodegenError::with_span("no user-defined cast for this type", *span))?;
+        self.call_user_cast(cast, value, source_type, span)
+    }
+
+    fn call_user_cast(
+        &mut self,
+        cast: inkwell::values::FunctionValue<'ctx>,
+        value: BasicValueEnum<'ctx>,
+        source_type: Option<ast::Type>,
+        span: &Span,
+    ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        let value = match source_type {
             Some(ty) => self.load_reference_value(value, ty, *span)?,
             None => value,
         };
-        let failed = |message: &str| CodegenError::with_span(message, *span);
-        let cast_fn = self
-            .user_cast(source_expr, target_type)
-            .ok_or_else(|| failed("no user-defined cast for this type"))?;
-        self.call_function(cast_fn, &[value], "cast.arg")?
-            .ok_or_else(|| failed("user-defined cast returned void"))
+        self.call_function(cast, &[value], "cast.arg")?
+            .ok_or_else(|| CodegenError::with_span("user-defined cast returned void", *span))
     }
 
     /// The root variable behind a possibly-nested lvalue (`a.b.c` -> `a`),

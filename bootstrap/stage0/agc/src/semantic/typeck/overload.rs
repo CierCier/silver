@@ -198,9 +198,18 @@ impl TypeChecker {
         );
     }
 
-    /// Captures of lambda state through the arguments. Trailing variadic
-    /// arguments all take the variadic element type.
-    fn capture_arguments(&mut self, arguments: &[ast::Expression], params: &[Type], variadic: Option<&Type>) {
+    /// Settles the arguments once the call's parameters are known: the types of
+    /// literals, the casts inside tuple literals, and captures of lambda state.
+    /// Trailing variadic arguments all take the variadic element type.
+    fn settle_arguments(&mut self, arguments: &[ast::Expression], params: &[Type], variadic: Option<&Type>) {
+        for (argument, param) in arguments.iter().zip(params) {
+            if matches!(argument.kind.as_ref(), ast::ExpressionKind::Tuple(_))
+                && let Some(found) = argument.ty.get()
+            {
+                self.record_implicit_cast(argument, &Type::from_ast(&found), param);
+            }
+        }
+        record_contextual_literal_types(arguments, params, variadic);
         if self.lambdas.frames.is_empty() {
             return;
         }
@@ -338,8 +347,7 @@ impl TypeChecker {
             .any(|p| p.is_variadic)
             .then(|| params.last())
             .flatten();
-        record_contextual_literal_types(arguments, &params, variadic);
-        self.capture_arguments(arguments, &params, variadic);
+        self.settle_arguments(arguments, &params, variadic);
         (return_type, arg_types)
     }
 
@@ -842,16 +850,13 @@ impl TypeChecker {
             .collect();
         let (receiver, params) = params.split_at(usize::from(instance).min(params.len()));
         let variadic = candidate.has_variadic_parameter().then(|| params.last()).flatten();
-        if let Some(arguments) = arg_exprs {
-            record_contextual_literal_types(arguments, params, variadic);
-        }
         if !self.lambdas.frames.is_empty()
             && let [receiver] = receiver
         {
             self.capture_method_receiver(span, receiver);
         }
         if let Some(arguments) = arg_exprs {
-            self.capture_arguments(arguments, params, variadic);
+            self.settle_arguments(arguments, params, variadic);
         }
         Some(return_type)
     }
