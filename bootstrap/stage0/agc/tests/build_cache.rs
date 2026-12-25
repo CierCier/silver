@@ -1135,6 +1135,93 @@ i32 main() {
 }
 
 #[test]
+fn an_imported_generic_body_means_what_its_module_checked() {
+    let project = Project::new("imported-bodies");
+    project.write(
+        "helper.ag",
+        r#"import std.mem.vec;
+import std.string;
+macro doubled(v) { let twice = v + v; return twice; }
+i64 looped<T>(&Vec<T> v) {
+    i64 n = 0;
+    for _x in *v {
+        // The literals are `i32`, then `i64`.
+        for p in [1, 2] { n += p; }
+        for q in [6000000000, 5000000000] { n += q; }
+    }
+    return n;
+}
+i64 consumed<T>(Vec<T> v) {
+    i64 n = 0;
+    for _x in move v { n += 1; }
+    return n;
+}
+Vec<String> words() {
+    Vec<String> all = Vec<String>.new();
+    all.push(String.from_str("abc"));
+    all.push(String.from_str("d"));
+    return move all;
+}
+i64 strings<T>(T _v) {
+    i64 length = 0;
+    for s in words() { length += s.len(); }
+    return length * 10 + consumed(words());
+}
+Optional<T> wrap<T>(T v, bool some) {
+    if (some) { return Some(v); }
+    return None;
+}
+Result<T, Error> check<T>(T v, bool ok) {
+    if (ok) { return Ok(v); }
+    return Err(3, "no");
+}
+i64 matched<T>(T v) {
+    i64 some = match wrap(v, true) { Some(_x) : 1, None : 0, } + match wrap(v, false) { Some(_x) : 0, None : 2, };
+    return some * 10 + match check(v, false) { Ok(_x) : 0, Err(e) : e.code, };
+}
+i64 inferred<T>(T v) {
+    let big = 4294967296;
+    let some = wrap(v, true);
+    return big + match some { Some(_x) : 1, None : 0, } + @doubled(2147483648) + @doubled(1);
+}
+struct Meters { i64 n; }
+impl Meters { cast i64(Meters self) { return self.n; } }
+struct Trip<T> { T id; Meters length; }
+impl<T> Trip<T> {
+    i64 far(&self) {
+        i64 n = self.length;
+        [i64, i64] pair = [self.length, 5];
+        return n * 10 + pair[0];
+    }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import std.io;
+import std.mem.vec;
+import helper;
+i32 main() {
+    Vec<u8> bytes = Vec<u8>.new();
+    bytes.push(1);
+    bytes.push(2);
+    Trip<u8> trip = { .id = 1, .length = { .n = 4 } };
+    @println("{} {}", looped(&bytes), strings<u8>(1));
+    @println("{} {} {}", matched<u8>(1), inferred<u8>(1), trip.far());
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n33 8589934595 44\n", "{cache:?}");
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");

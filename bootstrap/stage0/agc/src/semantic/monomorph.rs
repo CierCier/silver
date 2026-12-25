@@ -9,6 +9,7 @@ use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
 };
 use crate::parser::ast;
+use crate::template_facts::ChosenCalls;
 use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable, TypeChecker};
 use crate::parser::visit::{
     Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
@@ -182,30 +183,12 @@ fn update_shared<K: Eq + std::hash::Hash, T: Clone>(
 #[derive(Default)]
 pub struct ImportedTemplates {
     pub items: Vec<ast::Item>,
-    pub calls: HashMap<CallSiteKey, (Vec<Type>, Type)>,
+    pub calls: ChosenCalls,
 }
 
 impl ImportedTemplates {
     pub fn chosen(&self, call: Span) -> Option<&(Vec<Type>, Type)> {
         self.calls.get(&(call.file, call.start, call.end, call.expansion))
-    }
-}
-
-/// Writes the type arguments of calls out: nothing infers them in the importer.
-struct WriteTypeArguments<'a>(HashMap<CallSiteKey, &'a [String]>);
-
-impl VisitMut for WriteTypeArguments<'_> {
-    fn expression(&mut self, expr: &mut ast::Expression) {
-        if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
-            && let ast::ExpressionKind::Identifier(name) = function.kind.as_ref()
-            && let Some(arguments) = self.0.get(&(expr.span.file, expr.span.start, expr.span.end, expr.span.expansion))
-        {
-            let generics = arguments.iter().filter_map(|key| ast_type_from_canonical_key(key).ok()).collect();
-            let named = ast::NamedType { path: vec![name.clone()], generics: Some(generics) };
-            let kind = Box::new(ast::TypeKind::Named(named));
-            *function.kind = ast::ExpressionKind::TypeName(ast::Type { kind, span: function.span });
-        }
-        walk_expression_mut(self, expr);
     }
 }
 
@@ -219,19 +202,7 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
             comments: Vec::new(),
             span: Span::default(),
         };
-        let mut arguments = HashMap::default();
-        for (site, call) in module.chosen_calls() {
-            let types: Option<Vec<Type>> =
-                call.parameters.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
-            if let (Some(parameters), Ok(return_type)) = (types, Type::from_canonical_key(&call.return_type)) {
-                imported.calls.insert(site, (parameters, return_type));
-            }
-            if !call.type_arguments.is_empty() {
-                arguments.insert(site, &call.type_arguments[..]);
-            }
-        }
-        let mut write = WriteTypeArguments(arguments);
-        templates.items.iter_mut().for_each(|item| write.item(item));
+        imported.calls.extend(module.chosen_calls().iter().map(|(site, chosen)| (*site, chosen.clone())));
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, std::slice::from_ref(module));
         TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, imported_modules);
         imported.items.append(&mut templates.items);
