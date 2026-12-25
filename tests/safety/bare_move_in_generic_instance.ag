@@ -1,0 +1,26 @@
+// safety: compile-fail
+// error: 'item' owns its value, which is not copied implicitly, and 'item' is used again, but 'Token' has no `clone`
+// error: 'entry' owns its value, which is not copied implicitly, and 'entry' is used again, but 'Optional<Token>' has no `clone`
+// The calls of a generic body name its type parameters. They are checked with
+// the types of each instance, so an owned `T` moves into the call.
+import std.mem.vec;
+import std.optional;
+
+struct Token { i64 id; }
+impl Drop for Token { void drop(*self) {} }
+
+void append<T>(Vec<T>* out, T item) { out.push(item); out.push(item); }
+void take<T>(Optional<T> _entry) {}
+void twice<T>(Optional<T> entry) { take(entry); take(entry); }
+
+i32 main() {
+    Vec<Token> tokens = Vec<Token>.new();
+    Token first = { .id = 1 };
+    append(&tokens, move first);
+    // An instance whose `T` copies is accepted.
+    Vec<i64> numbers = Vec<i64>.new();
+    append(&numbers, 1);
+    Token second = { .id = 2 };
+    twice(Optional<Token>.some(move second));
+    return 0;
+}

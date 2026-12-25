@@ -1,0 +1,35 @@
+// safety: compile-fail
+// error: 'items[0]' owns its value, which is not copied implicitly, and 'items[0]' is used again
+// error: use of moved value 'left[0]'
+// error: use of moved value 'right[0]'
+// `launch` and `return` empty an element of a local array, as they do a local.
+struct Token { i64 id; }
+impl Drop for Token { void drop(*self) {} }
+void take(Token _token) {}
+
+void bare() {
+    Token items[2] = { { .id = 1 }, { .id = 2 } };
+    Task<void> first = launch take(items[0]);
+    wait first;
+    take(move items[0]);
+}
+
+void launched() {
+    Token left[2] = { { .id = 1 }, { .id = 2 } };
+    Task<void> first = launch take(move left[0]);
+    wait first;
+    take(move left[0]);
+}
+
+Token returned() {
+    Token right[2] = { { .id = 1 }, { .id = 2 } };
+    defer take(move right[0]);
+    return right[0];
+}
+
+i32 main() {
+    bare();
+    launched();
+    Token token = returned();
+    return (i32)token.id;
+}

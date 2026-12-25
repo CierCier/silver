@@ -439,7 +439,7 @@ impl Facts {
                     matches!(item, ast::ImplItemKind::Function(func)
                         if func.name.name == "clone" && func.method_kind != ast::MethodKind::Static)
                 }) {
-                    self.clones.entry(owner.clone()).or_default().push(cloned_arguments(imp));
+                    self.clones.entry(Self::clone_key(&imp.self_type)).or_default().push(cloned_arguments(imp));
                 }
                 for member in &imp.items {
                     if let ast::ImplItemKind::Cast(cast) = member {
@@ -605,13 +605,21 @@ impl Facts {
         }
     }
 
+    /// Names the type `ty` in `clones`.
+    fn clone_key(ty: &ast::Type) -> String {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(_) => crate::types::Type::from_ast(ty).to_string(),
+            _ => Self::owner_key(ty),
+        }
+    }
+
     /// Whether `x.clone()` works for an `x` of type `ty`.
     fn has_clone(&self, ty: &ast::Type) -> bool {
-        let ast::TypeKind::Named(named) = ty.kind.as_ref() else {
-            return false;
+        let arguments = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
+            _ => &[],
         };
-        let arguments = named.generics.as_deref().unwrap_or_default();
-        self.clones.get(&Self::owner_key(ty)).is_some_and(|impls| {
+        self.clones.get(&Self::clone_key(ty)).is_some_and(|impls| {
             impls.iter().any(|needed| {
                 needed.iter().all(|&index| arguments.get(index).is_none_or(|argument| self.has_clone(argument)))
             })
@@ -2670,11 +2678,14 @@ impl MoveChecker {
                     // An element of a local array or tuple leaves with the
                     // function too; nothing else outlives the function's end.
                     // A part that copies leaves its owner whole.
-                    let local = place_from_expr(expr).is_some_and(|place| {
-                        place.projections.iter().any(Projection::is_element) && state.contains_key(&place.local)
+                    let place = place_from_expr(expr).filter(|place| {
+                        place.projections.iter().any(Projection::is_element)
+                            && expr.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty))
                     });
-                    let owned = expr.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty));
-                    if local && owned {
+                    if let Some(place) = place
+                        && let Some(var) = state.get_mut(&place.local)
+                    {
+                        var.mark_place_moved(&place, expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
                         self.record_transfer(expr);
                     } else {
                         self.reject_bare_untracked(expr, state, var_types);
@@ -2912,7 +2923,7 @@ impl MoveChecker {
                 let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, first + i, arg, state);
-                    let target = self.parameter_type(expr.span, first + i, None);
+                    let target = self.parameter_type(expr.span, first + i, arg, None);
                     let by_value = target.as_ref().map_or_else(
                         || self.method_has_value_argument(receiver, &method.name, i, var_types),
                         |target| !Facts::is_view_type(target),
@@ -2941,7 +2952,7 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    let target = self.parameter_type(expr.span, i, function.ty.get());
+                    let target = self.parameter_type(expr.span, i, arg, function.ty.get());
                     // Functions and overloads share names, so the resolved one decides.
                     let by_value = target.as_ref().map_or_else(
                         || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
@@ -2962,34 +2973,9 @@ impl MoveChecker {
                         arguments,
                     } => {
                         for arg in arguments {
-                            self.reject_locked_move(arg, var_types);
-                            self.reject_borrowed_payload_consume(arg, var_types);
                             self.reject_reference_move(arg, false);
-                            if self.reject_rvalue_drop_field_move_in(arg) {
-                                self.check_expr(arg, state, scopes, var_types);
-                                continue;
-                            }
-                            if let Some((root_name, path)) = expr_root_and_path(arg)
-                                && state.contains_key(&root_name)
-                                && self.is_path_tracked(&root_name, &path, var_types)
-                            {
-                                if !path.is_empty()
-                                    && self.reject_partial_move_from_drop_ancestor(
-                                        &root_name, &path, arg.span, var_types,
-                                    )
-                                {
-                                    continue;
-                                }
-                                let place = place_from_root_and_path(&root_name, &path);
-                                self.require(&place, arg.span, state, var_types);
-                                self.reject_bare_move(arg, var_types);
-                                if let Some(var) = state.get_mut(&root_name) {
-                                    let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
-                                    var.empty(&place, arg.span, reason);
-                                }
-                            } else {
-                                self.check_expr(arg, state, scopes, var_types);
-                            }
+                            let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
+                            self.move_value_argument(arg, reason, state, scopes, var_types);
                         }
                         self.check_expr(function, state, scopes, var_types);
                     }
@@ -3222,6 +3208,7 @@ impl MoveChecker {
                 if moves && !container_move {
                     self.reject_borrowed_scrutinee_move(expression);
                     self.reject_reference_move(expression, true);
+                    self.reject_global_move(expression, state, var_types);
                     // A field whose holder has its own destructor stays whole.
                     if let Some((root, path)) = expr_root_and_path(expression)
                         && !path.is_empty()
@@ -3409,13 +3396,28 @@ impl MoveChecker {
 
     /// The parameter type of argument `index` of the call at `call`, where a
     /// method's receiver is argument 0. `callee` is the type of a called value.
-    fn parameter_type(&self, call: Span, index: usize, callee: Option<ast::Type>) -> Option<ast::Type> {
+    fn parameter_type(
+        &self,
+        call: Span,
+        index: usize,
+        argument: &ast::Expression,
+        callee: Option<ast::Type>,
+    ) -> Option<ast::Type> {
         if let Some(ast::TypeKind::Function(function)) = callee.map(|ty| *ty.kind) {
             return function.parameters.get(index).cloned();
         }
         let site = (call.file, call.start, call.end, call.expansion);
-        let parameter = self.facts.resolved_callables.get(&site)?.argument_types.get(index)?;
-        Some(parameter.to_ast())
+        let call = self.facts.resolved_callables.get(&site)?;
+        let parameter = call.argument_types.get(index)?.to_ast();
+        let Some(argument) = argument.ty.get().filter(|_| !call.type_parameters.is_empty()) else {
+            return Some(parameter);
+        };
+        // The instances of a generic body share its calls, which name the type
+        // parameters of the body. The argument has the types of this instance.
+        let mut substitutions = FxHashMap::default();
+        bind_type_arguments(&parameter, &argument, &mut substitutions);
+        substitutions.retain(|name, _| call.type_parameters.contains(name));
+        Some(Self::substitute_type(&parameter, &substitutions))
     }
 
     /// Checks a call argument, moving it when the parameter takes it by value.

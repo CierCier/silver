@@ -194,6 +194,7 @@ impl TypeChecker {
                 mutable_parameters: reference_parameter_indices(params, true),
                 parameters: params.to_vec(),
                 argument_types: params.iter().map(|param| param.substitute(mapping)).collect(),
+                type_parameters: self.current_type_params.clone(),
             },
         );
     }

@@ -1,0 +1,21 @@
+// safety: compile-fail
+// error: 'saved' owns its value, which is not copied implicitly, and a global keeps its value
+// error: 'spare' owns its value, which is not copied implicitly, and a global keeps its value
+// A `move` binding of a match and a `launch` cannot empty a global either.
+import std.optional;
+
+struct Token { i64 id; }
+impl Drop for Token { void drop(*self) {} }
+void take(Token _token) {}
+
+Optional<Token> saved;
+Token spare;
+
+i64 peek() { return match saved { Some(token): token.id, None: 0 }; }
+
+i32 main() {
+    match saved { Some(move token): take(move token), None: {} };
+    Task<void> task = launch take(spare);
+    wait task;
+    return (i32)peek();
+}
