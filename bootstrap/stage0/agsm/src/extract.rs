@@ -1043,11 +1043,15 @@ fn stub_target_flag(compiler: &OsStr, target: &str) -> Result<Option<String>, Ex
 }
 
 /// Whether two target triples name the same architecture, system and C
-/// environment (`gnu`, `gnux32`, `musl`, `gnueabihf`, ...). GCC spells them differently: `x86_64-linux-gnu` or
-/// `x86_64-redhat-linux` for `x86_64-unknown-linux-gnu`.
+/// environment (`gnu`, `gnux32`, `musl`, `gnueabihf`, ...). GCC spells them
+/// differently: `x86_64-linux-gnu` or `x86_64-redhat-linux` for
+/// `x86_64-unknown-linux-gnu`.
 fn same_platform(left: &str, right: &str) -> bool {
     let platform = |triple: &str| {
-        let system = ["linux", "darwin", "windows", "mingw"].into_iter().find(|system| triple.contains(system));
+        // From the right, since a vendor may be spelled like a system.
+        let system = triple.rsplit('-').find_map(|part| {
+            ["linux", "darwin", "windows", "mingw"].into_iter().find(|system| part.starts_with(system))
+        });
         let last = triple.rsplit('-').next().unwrap_or_default();
         // The system comes last when the triple leaves out the environment.
         let environment = if system.is_some_and(|system| last.starts_with(system)) { "gnu" } else { last };
@@ -1096,6 +1100,7 @@ mod tests {
             assert!(same_platform(own, host), "{own}");
         }
         assert!(same_platform("x86_64-w64-mingw32", "x86_64-pc-windows-gnu"));
+        assert!(!same_platform("x86_64-linux-gnu", "x86_64-linux-windows-gnu"));
         for own in ["aarch64-linux-gnu", "x86_64-linux-gnux32", "x86_64-linux-musl", "x86_64-w64-mingw32", ""] {
             assert!(!same_platform(own, host), "{own}");
         }
