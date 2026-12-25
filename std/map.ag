@@ -1,6 +1,7 @@
 // SwissTable map. Iteration borrows; into_iter/drain move buffers out.
 // Move transfers owned K/V values; Copy is bitwise. `erase` tombstones
 // without moving, so use `remove` or drain when owned values matter.
+import std.clone;
 import std.optional;
 import std.mem.alloc;
 import std.hash;
@@ -503,6 +504,20 @@ impl<K, V{Copy}> HashMap<K, V> {
 impl<K, V> Drop for HashMap<K, V> {
     void drop(*self) {
         self.clear();
+    }
+}
+
+impl<K{Clone}, V{Clone}> Clone for HashMap<K, V> {
+    /// Returns a map with a clone of each entry.
+    HashMap<K, V> clone(&self) {
+        HashMap<K, V> copy = HashMap<K, V>.new();
+        copy.reserve(self.len);
+        for i in 0..self.capacity {
+            if (self.ctrl[i] < (u8)0x80) {
+                copy.insert(self.keys[i].clone(), self.values[i].clone());
+            }
+        }
+        return copy;
     }
 }
 

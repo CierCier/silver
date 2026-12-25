@@ -16,6 +16,7 @@
 //
 // NOTE: Calls T's destructor on last-drop via `@drop_in_place`.
 //       The heap memory for the co-allocated box is then freed.
+import std.clone;
 import std.mem.alloc;
 import std.mem.drop;
 
@@ -62,8 +63,15 @@ impl<T> Rc<T> {
         return rc;
     }
 
+    /// Get a raw pointer to the value.
+    T* get(*self) {
+        return self.ptr;
+    }
+}
+
+impl<T> Clone for Rc<T> {
     /// Clone the handle — increments the reference count.
-    Rc<T> clone(*self) {
+    Rc<T> clone(&self) {
         if ((i64)self.count != 0) {
             *(self.count) = *(self.count) + 1;
         }
@@ -71,11 +79,6 @@ impl<T> Rc<T> {
         c.ptr = self.ptr;
         c.count = self.count;
         return c;
-    }
-
-    /// Get a raw pointer to the value.
-    T* get(*self) {
-        return self.ptr;
     }
 }
 

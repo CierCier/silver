@@ -23,6 +23,7 @@
 //   drop   release decrement, then an acquire fence before destruction, so
 //          the destroying thread observes every write made through handles
 //          that other threads have already dropped.
+import std.clone;
 import std.atomic;
 import std.mem.alloc;
 import std.mem.drop;
@@ -57,18 +58,6 @@ impl<T> Arc<T> {
         return arc;
     }
 
-    /// Clone the handle — atomically increments the strong count. Thread-safe:
-    /// several threads may clone from the same handle at once.
-    Arc<T> clone(&self) {
-        if (self.strong != (i64*)0) {
-            __atomic_fetch_add_i64(self.strong, 1, ATOMIC_RELAXED);
-        }
-        Arc<T> c;
-        c.ptr = self.ptr;
-        c.strong = self.strong;
-        return c;
-    }
-
     /// Get a raw pointer to the shared value, valid while any handle lives.
     /// Null for an empty handle. Other threads may read the same value, so
     /// writes through this pointer need their own synchronization.
@@ -83,6 +72,20 @@ impl<T> Arc<T> {
             return 0;
         }
         return __atomic_load_i64(self.strong, ATOMIC_RELAXED);
+    }
+}
+
+impl<T> Clone for Arc<T> {
+    /// Clone the handle — atomically increments the strong count. Thread-safe:
+    /// several threads may clone from the same handle at once.
+    Arc<T> clone(&self) {
+        if (self.strong != (i64*)0) {
+            __atomic_fetch_add_i64(self.strong, 1, ATOMIC_RELAXED);
+        }
+        Arc<T> c;
+        c.ptr = self.ptr;
+        c.strong = self.strong;
+        return c;
     }
 }
 

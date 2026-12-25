@@ -5,6 +5,7 @@
 // wrong variant: `unwrap()` on an err value and `get_error()` on an ok
 // value.  Use `success`/`failed` to test first, or `unwrap_or` for a
 // non-aborting fallback.
+import std.clone;
 import std.display;
 import std.io.file;
 
@@ -114,6 +115,13 @@ impl Result<T, E> {
     /// Same as `unwrap_err`: consumes the result and aborts when it is `Ok`.
     E get_error(self) {
         return self.unwrap_err();
+    }
+}
+
+impl<T{Clone}, E{Clone}> Clone for Result<T, E> {
+    /// Returns a clone of the value or of the error.
+    Result<T, E> clone(&self) {
+        return match *self { Ok(value) : Result<T, E>.ok(value.clone()), Err(error) : Result<T, E>.err(error.clone()) };
     }
 }
 

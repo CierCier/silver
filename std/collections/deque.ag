@@ -1,5 +1,6 @@
 // Ring-buffer deque. Move transfers owned elements; Copy is bitwise.
 // `iter` borrows; `into_iter`/`drain` own the buffer. Drop frees buffers only.
+import std.clone;
 import std.mem;
 import std.optional;
 import std.iter;
@@ -240,6 +241,17 @@ impl<T> Drop for Deque<T> {
         self.len = 0;
         self.cap = 0;
         self.head = 0;
+    }
+}
+
+impl<T{Clone}> Clone for Deque<T> {
+    /// Returns a deque with a clone of each element, front to back.
+    Deque<T> clone(&self) {
+        Deque<T> copy = Deque<T>.with_capacity(self.len);
+        for i in 0..self.len {
+            copy.push_back(self.data[(self.head + i) & (self.cap - 1)].clone());
+        }
+        return copy;
     }
 }
 

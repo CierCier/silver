@@ -4,6 +4,7 @@
 // from the wrong variant: `unwrap()` on a none value.  Use
 // `is_some`/`is_none` to test first, or `unwrap_or` for a non-aborting
 // fallback.
+import std.clone;
 import std.display;
 import std.io.file;
 
@@ -79,6 +80,13 @@ impl Optional<T> {
             Some(move value) : next(move value),
             None : Optional<U>.none()
         };
+    }
+}
+
+impl<T{Clone}> Clone for Optional<T> {
+    /// Returns a clone of the value, or `None`.
+    Optional<T> clone(&self) {
+        return match *self { Some(value) : Optional<T>.some(value.clone()), None : Optional<T>.none() };
     }
 }
 

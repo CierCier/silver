@@ -2,6 +2,7 @@
 // `iter` borrows; `take`/`remove`/`drain`/`into_iter` move out.
 // `erase`/`remove` drop the removed key; `take` returns it to the caller.
 
+import std.clone;
 import std.optional;
 import std.iter;
 import std.mem.alloc;
@@ -415,30 +416,6 @@ impl HashSet<K> {
         return d;
     }
 
-    /// Returns a borrowing iterator over the keys (yields copies). Do not
-    /// modify or drop the set while iterating.
-    HashSetIter<K> iter(&self) {
-        HashSetIter<K> it;
-        it.keys = self.keys;
-        it.ctrl = self.ctrl;
-        it.capacity = self.capacity;
-        it.idx = 0;
-        return it;
-    }
-
-    // -- set algebra (owned returns) --
-
-    /// Inserts the keys of `source` whose presence in `filter` is `present`.
-    private void insert_where(&mut self, &HashSet<K> source, &HashSet<K> filter, bool present) {
-        for (i64 i = 0; i < source.capacity; i = i + 1) {
-            if (source.ctrl[i] < (u8)0x80) {
-                if (filter.holds(&source.keys[i]) == present) {
-                    self.insert(source.keys[i]);
-                }
-            }
-        }
-    }
-
     /// Returns true when some key's presence in `other` is `present`.
     private bool any_where(&self, &HashSet<K> other, bool present) {
         for (i64 i = 0; i < self.capacity; i = i + 1) {
@@ -451,18 +428,66 @@ impl HashSet<K> {
         return false;
     }
 
+    /// Returns true when every key in this set is also in `other`.
+    bool is_subset(&self, &HashSet<K> other) {
+        if (self.len > other.len) { return false; }
+        return !self.any_where(other, false);
+    }
+
+    /// Returns true when every key in `other` is also in this set.
+    bool is_superset(&self, &HashSet<K> other) {
+        return other.is_subset(self);
+    }
+
+    /// Returns true when the sets share no key.
+    bool is_disjoint(&self, &HashSet<K> other) {
+        if (self.len <= other.len) {
+            return !self.any_where(other, true);
+        }
+        return !other.any_where(self, true);
+    }
+}
+
+/// Iteration by value. A copy of an owned key would be dropped twice, so this
+/// needs a Copy key type.
+impl<K{Copy}> HashSet<K> {
+    /// Returns a borrowing iterator over the keys (yields copies). Do not
+    /// modify or drop the set while iterating.
+    HashSetIter<K> iter(&self) {
+        HashSetIter<K> it;
+        it.keys = self.keys;
+        it.ctrl = self.ctrl;
+        it.capacity = self.capacity;
+        it.idx = 0;
+        return it;
+    }
+}
+
+/// Set algebra. The result owns its keys, so it clones them from the operands.
+impl<K{Clone}> HashSet<K> {
+    /// Inserts the keys of `source` whose presence in `filter` is `present`.
+    private void insert_where(&mut self, &HashSet<K> source, &HashSet<K> filter, bool present) {
+        for (i64 i = 0; i < source.capacity; i = i + 1) {
+            if (source.ctrl[i] < (u8)0x80) {
+                if (filter.holds(&source.keys[i]) == present) {
+                    self.insert(source.keys[i].clone());
+                }
+            }
+        }
+    }
+
     /// self ∪ other — all keys from either set.
     HashSet<K> union(&self, &HashSet<K> other) {
         HashSet<K> out = HashSet<K>.new();
         out.reserve(self.len + other.len);
         for (i64 i = 0; i < self.capacity; i = i + 1) {
             if (self.ctrl[i] < (u8)0x80) {
-                out.insert(self.keys[i]);
+                out.insert(self.keys[i].clone());
             }
         }
         for (i64 i = 0; i < other.capacity; i = i + 1) {
             if (other.ctrl[i] < (u8)0x80) {
-                out.insert(other.keys[i]);
+                out.insert(other.keys[i].clone());
             }
         }
         return out;
@@ -497,26 +522,8 @@ impl HashSet<K> {
         out.insert_where(other, self, false);
         return out;
     }
-
-    /// Returns true when every key in this set is also in `other`.
-    bool is_subset(&self, &HashSet<K> other) {
-        if (self.len > other.len) { return false; }
-        return !self.any_where(other, false);
-    }
-
-    /// Returns true when every key in `other` is also in this set.
-    bool is_superset(&self, &HashSet<K> other) {
-        return other.is_subset(self);
-    }
-
-    /// Returns true when the sets share no key.
-    bool is_disjoint(&self, &HashSet<K> other) {
-        if (self.len <= other.len) {
-            return !self.any_where(other, true);
-        }
-        return !other.any_where(self, true);
-    }
 }
+
 impl<K> Drop for HashSet<K> {
     /// Frees backing memory after dropping contained keys.
     void drop(*self) {
@@ -527,6 +534,20 @@ impl<K> Drop for HashSet<K> {
         }
         self.capacity = 0;
         self.len = 0;
+    }
+}
+
+impl<K{Clone}> Clone for HashSet<K> {
+    /// Returns a set with a clone of each key.
+    HashSet<K> clone(&self) {
+        HashSet<K> copy = HashSet<K>.new();
+        copy.reserve(self.len);
+        for i in 0..self.capacity {
+            if (self.ctrl[i] < (u8)0x80) {
+                copy.insert(self.keys[i].clone());
+            }
+        }
+        return copy;
     }
 }
 /// A borrowing iterator over a set's keys.

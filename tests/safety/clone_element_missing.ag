@@ -1,0 +1,12 @@
+// safety: compile-fail
+// error: `Plain` does not implement `Clone`, which `clone` requires of `T`
+// A collection has a clone only if its elements do, even if they are Copy.
+import std.mem.vec;
+
+struct Plain { i64 id; }
+
+i32 main() {
+    Vec<Plain> items = Vec<Plain>.new();
+    Vec<Plain> copy = items.clone();
+    return (i32)copy.len();
+}

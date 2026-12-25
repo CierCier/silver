@@ -1,5 +1,6 @@
 // Growable contiguous array. Move transfers owned elements; Copy is bitwise.
 // Drop destroys owned elements and frees the buffer.
+import std.clone;
 import std.display;
 import std.slice;
 import std.mem.alloc;
@@ -335,6 +336,17 @@ impl<T> Drop for Vec<T> {
         }
         self.len = 0;
         self.cap = 0;
+    }
+}
+
+impl<T{Clone}> Clone for Vec<T> {
+    /// Returns a vector with a clone of each element.
+    Vec<T> clone(&self) {
+        Vec<T> copy = Vec<T>.with_capacity(self.len);
+        for i in 0..self.len {
+            copy.push(self.get_ref(i).clone());
+        }
+        return copy;
     }
 }
 impl<T> IndexedAccess for Vec<T> {
