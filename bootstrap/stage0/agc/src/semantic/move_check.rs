@@ -1086,18 +1086,27 @@ impl MoveChecker {
         index: usize,
         var_types: &FxHashMap<String, ast::Type>,
     ) -> bool {
-        let owner = match receiver.kind.as_ref() {
-            ast::ExpressionKind::TypeName(ty) => Facts::owner_key(ty),
-            _ => match self.receiver_type(receiver, var_types).or_else(|| receiver.ty.get()) {
-                Some(ty) => Facts::owner_key(Self::strip_view(&ty)),
-                None => match receiver.kind.as_ref() {
-                    // `Sink.make(value)`: the receiver names the type.
-                    ast::ExpressionKind::Identifier(name) => name.name.clone(),
-                    _ => return false,
-                },
-            },
-        };
-        self.facts.value_method_args.contains(&(owner, method.to_string(), index))
+        let owner = self.named_type(receiver, var_types).or_else(|| {
+            let ty = self.receiver_type(receiver, var_types).or_else(|| receiver.ty.get())?;
+            Some(Facts::owner_key(Self::strip_view(&ty)))
+        });
+        owner.is_some_and(|owner| self.facts.value_method_args.contains(&(owner, method.to_string(), index)))
+    }
+
+    /// The type that `receiver` names, as in `Sink.make(value)`: such a call
+    /// has no receiver argument.
+    fn named_type(&self, receiver: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) -> Option<String> {
+        match receiver.kind.as_ref() {
+            ast::ExpressionKind::TypeName(ty) => Some(Facts::owner_key(ty)),
+            // Typeck gives a type's name that type.
+            ast::ExpressionKind::Identifier(name)
+                if self.receiver_type(receiver, var_types).is_none()
+                    && receiver.ty.get().is_none_or(|ty| Facts::owner_key(&ty) == name.name) =>
+            {
+                Some(name.name.clone())
+            }
+            _ => None,
+        }
     }
 
     /// The type `ty` refers or points to, or `ty` itself.
@@ -2663,11 +2672,12 @@ impl MoveChecker {
                     }
                     self.check_expr(receiver, state, scopes, var_types);
                 }
+                let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
-                    self.assign_through_argument(expr.span, i + 1, arg, state);
+                    self.assign_through_argument(expr.span, first + i, arg, state);
                     let by_value = self.method_has_value_argument(receiver, &method.name, i, var_types)
                         || self.takes_payload(expr, &method.name, i, arg);
-                    let target = self.parameter_type(expr.span, i + 1, None);
+                    let target = self.parameter_type(expr.span, first + i, None);
                     self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 // A borrowed receiver place must outlive the arguments too.
@@ -3153,7 +3163,6 @@ impl MoveChecker {
         }
     }
 
-    /// Checks a call argument, moving it when the parameter takes it by value.
     /// The declared type of argument `index` of the call at `call`, where a
     /// method's receiver is argument 0. `callee` is the type of a called value.
     fn parameter_type(&self, call: Span, index: usize, callee: Option<ast::Type>) -> Option<ast::Type> {
@@ -3165,6 +3174,7 @@ impl MoveChecker {
         Some(parameter.to_ast())
     }
 
+    /// Checks a call argument, moving it when the parameter takes it by value.
     fn check_argument(
         &mut self,
         arg: &ast::Expression,

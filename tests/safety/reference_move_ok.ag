@@ -14,6 +14,8 @@ enum Count { Some(i64); Zero; }
 
 void take(Owner _value) {}
 void number(i64 _value) {}
+struct Sink { i64 n; }
+impl Sink { void make(i64 _value) {} }
 
 // An explicit move leaves the caller's place empty.
 void moved(&mut Owner view) { take(move *view); }
@@ -22,6 +24,7 @@ void copied(&Owner view) { take(view.twin()); }
 // A user-defined cast only reads the value.
 void converted(&Owner view) {
     number(*view);
+    Sink.make(*view);
     Count _count = Count.Some(*view);
     Optional<i64> _whole = Optional<i64>.Some(*view);
 }
