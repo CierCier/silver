@@ -86,10 +86,11 @@ String second = move names[1];
 
 ## Destruction
 
-**`own.drop`** A type implements `Drop` with `void drop(*self)`. Destroying a value
-calls its `drop`, then destroys its fields in the order they are declared, or its
-elements by index. A `drop` method must not destroy the fields itself. An enum
-that implements `Drop` is the exception: its `drop` must destroy the payload.
+**`own.drop`** A type implements `Drop` with `void drop(*self)` or `void
+drop(&mut self)`. Destroying a value calls its `drop`, then destroys its fields
+in the order they are declared, or its elements by index. A `drop` method must
+not destroy the fields itself. An enum that implements `Drop` is the exception:
+its `drop` must destroy the payload.
 
 **`own.drop-order`** Leaving a block destroys its variables in reverse order of
 declaration, in one sequence with its `defer` statements. Places that are empty
@@ -118,7 +119,21 @@ returns.
 **`own.drop-temp`** A temporary whose field, method or view is used lives until the end
 of the enclosing block, like a variable without a name.
 
-**`own.drop-call`** `x.drop()` destroys `x` early. `x` is empty afterwards.
+**`own.drop-call`** `x.drop()` destroys `x` early, its fields included. `x` is empty
+afterwards.
+
+```silver prints="outer inner end"
+struct In { i32 n; }
+impl Drop for In { void drop(&mut self) { @print("inner "); } }
+struct Out { In i; }
+impl Drop for Out { void drop(*self) { @print("outer "); } }
+i32 main() {
+    Out x = { .i = { .n = 1 } };
+    x.drop();
+    @print("end");
+    return 0;
+}
+```
 
 Tests: `view_of_temporary_*`, `view_use_after_drop`
 

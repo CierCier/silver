@@ -3,7 +3,7 @@
 Two lists. **Decisions** are rules that nobody has settled. The maintainer
 settles them, and a pull request must not settle one in passing. **Deviations** are
 places where the rule is clear and the compiler does not follow it yet. All of them
-were seen on `main` at `80e5cf4`.
+were seen on `main` at `467df0b`.
 
 Remove an entry in the change that settles or fixes it. The IDs are not reused.
 
@@ -143,12 +143,12 @@ f64 b = 2.0;
 @println("{}", a % b);
 ```
 
-**`D12`** `own.drop`: a `Drop` whose method takes `&mut self` is not reported as a
+**`D12`** `own.drop`: a `Drop` whose method takes `self` by value is not reported as a
 mistake. The compiler fails later with invalid LLVM IR.
 
 ```silver rejected="invalid LLVM IR"
 struct D { i32 n; }
-impl Drop for D { void drop(&mut self) { } }
+impl Drop for D { void drop(self) { } }
 i32 main() {
     D d = { .n = 1 };
     return 0;
@@ -188,9 +188,6 @@ i32 main() {
     return 0;
 }
 ```
-
-**`D17`** `own.drop-call`: `x.drop()` runs the `drop` method of `x` but does not destroy
-its fields. [#282](https://github.com/CierCier/silver/pull/282) fixes this.
 
 **`D18`** `lex.ident`: the compiler checks a name byte by byte, so it accepts some
 letters outside ASCII after the first one. It accepts `fê` and rejects `fé`.
