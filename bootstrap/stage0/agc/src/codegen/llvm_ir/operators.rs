@@ -11,6 +11,7 @@ use crate::codegen::llvm_ir::call::is_address_type;
 use crate::codegen::llvm_ir::{LlvmIrGenerator, VarInfo};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
+use crate::semantic::typeck::TypeChecker;
 use crate::parser::ast;
 use crate::semantic::typeck::{operator_method_name, unary_operator_method_name};
 
@@ -679,6 +680,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 let mut lhs = self.emit_expression_value(left)?;
                 let mut rhs = self.emit_expression_value(right)?;
+                // A float literal takes the other operand's type, as the
+                // checker typed it: `f32 x * 3.0` is an f32.
+                if let (BasicTypeEnum::FloatType(l), BasicTypeEnum::FloatType(r)) = (lhs.get_type(), rhs.get_type())
+                    && l != r
+                {
+                    match (TypeChecker::is_context_typed_literal(left), TypeChecker::is_context_typed_literal(right)) {
+                        (true, false) => lhs = self.cast_value_to_basic_type(lhs, r.into(), &left.span)?,
+                        (false, true) => rhs = self.cast_value_to_basic_type(rhs, l.into(), &right.span)?,
+                        _ => {}
+                    }
+                }
                 // Pointer arithmetic (p + i, i + p, p - i) keeps the pointer
                 // and integer operands at their own types; only numeric and
                 // pointer/pointer pairs are normalized to a common type.
