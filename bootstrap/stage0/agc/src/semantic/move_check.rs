@@ -565,7 +565,7 @@ impl Facts {
     /// views a `Vec` or array argument, which keeps its owner.
     fn is_view_type(ty: &ast::Type) -> bool {
         match ty.kind.as_ref() {
-            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_) => true,
+            ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_) | ast::TypeKind::Slice(_) => true,
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
         }
@@ -2700,11 +2700,14 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    let by_value = self.is_value_call_argument(function, fn_name.as_deref(), i, var_types)
-                        || fn_name.as_deref().is_some_and(|name| {
+                    let target = self.parameter_type(expr.span, i, function.ty.get());
+                    // Functions share names, so the resolved one decides.
+                    let by_value = target.as_ref().map_or_else(
+                        || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
+                        |target| !Facts::is_view_type(target),
+                    ) || fn_name.as_deref().is_some_and(|name| {
                             !var_types.contains_key(name) && self.takes_payload(expr, name, i, arg)
                         });
-                    let target = self.parameter_type(expr.span, i, function.ty.get());
                     self.check_argument(arg, target.as_ref(), by_value, state, scopes, var_types);
                 }
                 self.recheck_borrowed_arguments(arguments, state, scopes, var_types);
