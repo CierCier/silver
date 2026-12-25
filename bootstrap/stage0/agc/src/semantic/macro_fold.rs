@@ -16,8 +16,9 @@ use crate::parser::ast::{
 /// The type of a value.
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
-    /// An integer, a bool or a char.
     Integer(ConstIntShape),
+    Bool,
+    Char,
     F32,
     F64,
     String,
@@ -25,22 +26,21 @@ enum Kind {
 
 impl Kind {
     fn of(ty: &Type) -> Option<Self> {
-        if let Some(shape) = ConstIntShape::primitive(ty) {
-            return Some(Self::Integer(shape));
-        }
         match ty.kind.as_ref() {
+            TypeKind::Primitive(PrimitiveType::Bool) => Some(Self::Bool),
+            TypeKind::Primitive(PrimitiveType::Char) => Some(Self::Char),
             TypeKind::Primitive(PrimitiveType::F32) => Some(Self::F32),
             TypeKind::Primitive(PrimitiveType::F64) => Some(Self::F64),
             TypeKind::Primitive(PrimitiveType::Str) => Some(Self::String),
-            _ => None,
+            _ => ConstIntShape::primitive(ty).map(Self::Integer),
         }
     }
 
     fn primitive(self) -> PrimitiveType {
         use PrimitiveType as P;
         match self {
-            Self::Integer(ConstIntShape::BOOL) => P::Bool,
-            Self::Integer(ConstIntShape::CHAR) => P::Char,
+            Self::Bool => P::Bool,
+            Self::Char => P::Char,
             Self::Integer(ConstIntShape { bits, unsigned }) => match (bits, unsigned) {
                 (8, false) => P::I8,
                 (16, false) => P::I16,
@@ -60,9 +60,6 @@ impl Kind {
     }
 }
 
-const BOOL: Kind = Kind::Integer(ConstIntShape::BOOL);
-const CHAR: Kind = Kind::Integer(ConstIntShape::CHAR);
-
 /// `value` in `kind`, or `None` for a literal number, which takes the type of
 /// what it is used with. Bools and chars are `Literal::Integer` here.
 #[derive(Clone)]
@@ -80,9 +77,9 @@ impl Constant {
         Some(match literal {
             // The parser wraps literals past `i128::MAX`.
             Literal::Integer(value) if *value < 0 => return None,
-            Literal::Bool(value) => Self::new(Literal::Integer(i128::from(*value)), Some(BOOL)),
+            Literal::Bool(value) => Self::new(Literal::Integer(i128::from(*value)), Some(Kind::Bool)),
             Literal::Char(value) => {
-                Self::new(Literal::Integer(i128::from(u32::from(*value))), Some(CHAR))
+                Self::new(Literal::Integer(i128::from(u32::from(*value))), Some(Kind::Char))
             }
             Literal::String(_) => Self::new(literal.clone(), Some(Kind::String)),
             _ => Self::new(literal.clone(), None),
@@ -91,7 +88,7 @@ impl Constant {
 
     fn is_true(&self) -> Option<bool> {
         match self {
-            Self { value: Literal::Integer(value), kind: Some(BOOL) } => Some(*value != 0),
+            Self { value: Literal::Integer(value), kind: Some(Kind::Bool) } => Some(*value != 0),
             _ => None,
         }
     }
@@ -102,7 +99,7 @@ impl Constant {
             return Some(self);
         }
         let value = match (self.value, self.kind, kind) {
-            (_, _, BOOL | CHAR) | (_, Some(BOOL | CHAR), _) => return None,
+            (_, _, Kind::Bool | Kind::Char) | (_, Some(Kind::Bool | Kind::Char), _) => return None,
             (Literal::Integer(value), None, Kind::Integer(to)) => {
                 let fits = to.wrap(value) == value && !(to.unsigned && value < 0);
                 fits.then_some(Literal::Integer(value))?
@@ -143,8 +140,8 @@ impl Constant {
             |kind| Expression { kind: Box::new(kind), span: template.span, ty: Default::default() };
         let literal = |literal| expression(ExpressionKind::Literal(literal));
         let value = match (self.value, self.kind) {
-            (Literal::Integer(value), Some(BOOL)) => return Some(literal(Literal::Bool(value != 0))),
-            (Literal::Integer(value), Some(CHAR)) => {
+            (Literal::Integer(value), Some(Kind::Bool)) => return Some(literal(Literal::Bool(value != 0))),
+            (Literal::Integer(value), Some(Kind::Char)) => {
                 return Some(literal(Literal::Char(char::from_u32(u32::try_from(value).ok()?)?)));
             }
             (Literal::Integer(value), _) if value < 0 => expression(ExpressionKind::Unary {
@@ -176,7 +173,13 @@ pub(super) fn fold(expansion: &Expression, expected: Option<&Type>) -> Option<Ex
 }
 
 struct Folder {
-    locals: HashMap<String, Constant>,
+    locals: HashMap<String, Variable>,
+}
+
+#[derive(Clone)]
+struct Variable {
+    value: Constant,
+    is_mutable: bool,
 }
 
 impl Folder {
@@ -200,7 +203,7 @@ impl Folder {
                         }
                         None => self.expression(initializer, None)?.infer()?,
                     };
-                    let previous = self.locals.insert(name.name.clone(), value);
+                    let previous = self.locals.insert(name.name.clone(), Variable { value, is_mutable: local.is_mutable });
                     shadowed.push((&name.name, previous));
                 }
                 StatementKind::Block(inner) => {
@@ -238,13 +241,14 @@ impl Folder {
         let ExpressionKind::Identifier(name) = target.kind.as_ref() else {
             return None;
         };
-        let current = self.locals.get(&name.name)?.clone();
+        // Checking the expansion reports a write to a `const`.
+        let current = self.locals.get(&name.name).filter(|local| local.is_mutable)?.value.clone();
         let kind = current.kind?;
         let mut value = self.expression(value, Some(kind))?;
         if let Some(operator) = operator.compound_base() {
             value = binary(current, &operator, value, Some(kind))?;
         }
-        self.locals.insert(name.name.clone(), value.convert(kind)?);
+        self.locals.get_mut(&name.name)?.value = value.convert(kind)?;
         Some(())
     }
 
@@ -252,13 +256,26 @@ impl Folder {
     fn expression(&mut self, expression: &Expression, context: Option<Kind>) -> Option<Constant> {
         match expression.kind.as_ref() {
             ExpressionKind::Literal(literal) => Constant::literal(literal),
-            ExpressionKind::Identifier(name) => self.locals.get(&name.name).cloned(),
+            ExpressionKind::Identifier(name) => Some(self.locals.get(&name.name)?.value.clone()),
             ExpressionKind::Binary { left, operator, right } if !operator.is_assignment() => {
                 let context = context.filter(|_| !is_comparison(operator));
-                let mut lhs = self.expression(left, context)?;
+                let lhs = self.expression(left, context)?;
+                let decides = match operator {
+                    BinaryOperator::LogicalAnd => Some(false),
+                    BinaryOperator::LogicalOr => Some(true),
+                    _ => None,
+                };
+                if decides.is_some() && lhs.is_true()? == (decides == Some(true)) {
+                    return Some(lhs);
+                }
                 let rhs = self.expression(right, lhs.kind.or(context))?;
-                if lhs.kind.is_none() && rhs.kind.is_some() {
-                    lhs = self.expression(left, rhs.kind)?;
+                if lhs.kind.is_none()
+                    && rhs.kind == Some(Kind::F32)
+                    && context != Some(Kind::F32)
+                    && !matches!(left.kind.as_ref(), ExpressionKind::Literal(_))
+                {
+                    // `left` was computed as an f64.
+                    return None;
                 }
                 binary(lhs, operator, rhs, context)
             }
@@ -281,8 +298,8 @@ fn unary(operator: &UnaryOperator, operand: Constant) -> Option<Constant> {
         _ => ConstIntShape::WIDE,
     };
     let value = match (operator, &operand.value, operand.kind) {
-        (UnaryOperator::Not, Literal::Integer(value), Some(BOOL)) => Literal::Integer(i128::from(*value == 0)),
-        (_, _, Some(BOOL | CHAR)) => return None,
+        (UnaryOperator::Not, Literal::Integer(value), Some(Kind::Bool)) => Literal::Integer(i128::from(*value == 0)),
+        (_, _, Some(Kind::Bool | Kind::Char)) => return None,
         (UnaryOperator::Minus, Literal::Integer(value), _) if !shape.unsigned => {
             Literal::Integer(shape.wrap(value.checked_neg()?))
         }
@@ -316,14 +333,14 @@ fn binary(
             _ => {}
         }
     }
-    let truth = |value: bool| Constant::new(Literal::Integer(i128::from(value)), Some(BOOL));
+    let truth = |value: bool| Constant::new(Literal::Integer(i128::from(value)), Some(Kind::Bool));
     match (&left.value, &right.value) {
         (Literal::Integer(l), Literal::Integer(r)) => {
             let logical = matches!(operator, Op::LogicalAnd | Op::LogicalOr);
             match left.kind {
-                Some(BOOL) if !logical && !matches!(operator, Op::Equal | Op::NotEqual) => return None,
-                Some(CHAR) if logical || !is_comparison(operator) => return None,
-                Some(BOOL | CHAR) => {}
+                Some(Kind::Bool) if !logical && !matches!(operator, Op::Equal | Op::NotEqual) => return None,
+                Some(Kind::Char) if logical || !is_comparison(operator) => return None,
+                Some(Kind::Bool | Kind::Char) => {}
                 _ if logical => return None,
                 // Literals have no type to wrap in: leave big ones alone.
                 None if i64::try_from(*l).is_err()
@@ -336,6 +353,8 @@ fn binary(
             }
             let shape = |kind| match kind {
                 Some(Kind::Integer(shape)) => Some(shape),
+                Some(Kind::Bool) => Some(ConstIntShape::BOOL),
+                Some(Kind::Char) => Some(ConstIntShape::CHAR),
                 _ => None,
             };
             let operand = |value: &i128, kind| ConstOperand { value: *value, shape: shape(kind) };
@@ -345,7 +364,8 @@ fn binary(
                 operand(r, right.kind),
                 ConstIntShape::WIDE,
             )?;
-            Some(Constant::new(Literal::Integer(folded.value), folded.shape.map(Kind::Integer)))
+            let kind = if is_comparison(operator) { Some(Kind::Bool) } else { left.kind };
+            Some(Constant::new(Literal::Integer(folded.value), kind))
         }
         (Literal::Float(l), Literal::Float(r)) => {
             let single = left.kind.or(context) == Some(Kind::F32);

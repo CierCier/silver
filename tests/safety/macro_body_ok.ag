@@ -12,6 +12,16 @@ macro grow(k) { i64 n = 10; if (k > 2) { n = k; } return n; }
 macro half(k) { f64 n = k; return n / 2; }
 macro wide(k) { i64 n = k; return n; }
 macro wrapped(k) { u8 n = 200; n += k; return n; }
+macro unsigned(k) { u32 n = k; n += 1; return n; }
+macro letter(k) { char c = 'a'; if (k > 2 && c != 'b') { c = 'z'; } return c; }
+macro after(c) { i64 n = 0; if (c) { return 1; } else { defer n = 5; } return n; }
+macro pair(v) { let [a, b] = [1, 2]; return v * 100 + a * 10 + b; }
+macro same_value(v) { return v; }
+macro bump(n) { n += 1; true; }
+macro skipped(c) { i64 n = 0; bool b = c && @bump(n); return b ? 9 : n; }
+macro zero(n) { n += 1; 0; }
+macro once(c) { i64 n = 0; i64 one = 1; i64 m = (c ? @zero(n) : 0) + one; return n * 10 + m; }
+macro chosen_by_cfg(k) { if (true) { note(k); return 1; } return 2; }
 macro same(a, b) { return a == b; }
 macro early(k) {
     if (k > 5) { return 1; } else if (k > 2) { return 2; }
@@ -33,6 +43,8 @@ macro total(i64... xs) { i64 s = 0; for x in xs { i64 t = x * 2; s += t; } retur
 static i64 GROWN = @grow(3);
 static i64 EARLY = @early(4);
 static u8 WRAPPED = @wrapped(100);
+static u32 UNSIGNED = @unsigned(7);
+static char LETTER = @letter(3);
 static i64 TOTAL = @total(1, 2);
 
 i64 g_noted = 0;
@@ -99,5 +111,14 @@ i32 main() {
     @each(probe(1), probe(2));
     check("each", g_noted * 100 + g_dropped, 1212);
     check("statics", GROWN * 10000 + EARLY * 1000 + TOTAL * 100 + (i64)WRAPPED, 32644);
+    bool no = g_failed;
+    i64 a = 7;
+    check("after", @after(no) * 10 + @after(false), 55);
+    check("pair", @pair(a), 712);
+    check("skipped", @skipped(no) * 10 + @same_value(@skipped(false)), 0);
+    check("once", @once(true) * 100 + @same_value(@once(true)), 1111);
+    check("cfg", @chosen_by_cfg(four), 1);
+    check("unsigned", (i64)UNSIGNED, 8);
+    check("letter", LETTER == 'z' ? 1 : 0, 1);
     return g_failed ? 1 : 0;
 }

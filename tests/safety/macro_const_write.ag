@@ -1,0 +1,7 @@
+// safety: compile-fail
+// error: cannot assign to const variable
+//
+// Computing the macro while compiling does not hide the write.
+macro changed(k) { const i32 n = k; { n = 2; } return n; }
+
+i32 main() { return @changed(1); }

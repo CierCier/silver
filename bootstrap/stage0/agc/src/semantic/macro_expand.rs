@@ -541,8 +541,15 @@ fn returned_value(mut block: Block) -> Option<Block> {
         StatementKind::Return(value) => value?,
         StatementKind::Expression(expression) => {
             let span = expression.span;
-            let ExpressionKind::If { condition, mut then_branch, else_branch } = *expression.kind else {
-                return None;
+            let (condition, mut then_branch, else_branch) = match *expression.kind {
+                ExpressionKind::If { condition, then_branch, else_branch } => (condition, then_branch, else_branch),
+                // What is left of an `if` on `@cfg`.
+                ExpressionKind::Block(inner) if always_returns(&inner) => {
+                    let value = block_value(returned_value(inner)?, span);
+                    block.statements.push(Statement { kind: StatementKind::Expression(value), span });
+                    return Some(block);
+                }
+                _ => return None,
             };
             let empty = || Block { statements: Vec::new(), span };
             let mut else_branch = else_branch.unwrap_or_else(empty);
@@ -555,9 +562,9 @@ fn returned_value(mut block: Block) -> Option<Block> {
                     (false, false) => return None,
                 };
                 if let Some(open) = open {
-                    let declares = |s: &Statement| matches!(s.kind, StatementKind::Let(_));
-                    if open.statements.iter().any(declares) {
-                        // The branch's locals are not visible to what follows.
+                    let scoped = |s: &Statement| matches!(s.kind, StatementKind::Let(_) | StatementKind::Defer(_));
+                    if open.statements.iter().any(scoped) {
+                        // The branch's locals and defers end before what follows.
                         let scope = std::mem::replace(open, empty());
                         open.statements.push(Statement { kind: StatementKind::Block(scope), span });
                     }
@@ -610,11 +617,13 @@ fn always_returns(block: &Block) -> bool {
     block.statements.iter().any(|statement| match &statement.kind {
         StatementKind::Return(_) => true,
         StatementKind::Block(inner) => always_returns(inner),
-        StatementKind::Expression(expression) => matches!(
-            expression.kind.as_ref(),
-            ExpressionKind::If { then_branch, else_branch: Some(else_branch), .. }
-                if always_returns(then_branch) && always_returns(else_branch)
-        ),
+        StatementKind::Expression(expression) => match expression.kind.as_ref() {
+            ExpressionKind::If { then_branch, else_branch: Some(else_branch), .. } => {
+                always_returns(then_branch) && always_returns(else_branch)
+            }
+            ExpressionKind::Block(inner) => always_returns(inner),
+            _ => false,
+        },
         _ => false,
     })
 }
@@ -793,6 +802,13 @@ impl VisitMut for Substitution<'_> {
         walk_local_mut(self, local);
         match &mut local.pattern.kind {
             PatternKind::Identifier(name) => self.declare(name),
+            PatternKind::Tuple(items) => {
+                for item in items {
+                    if let PatternKind::Identifier(name) = &mut item.kind {
+                        self.declare(name);
+                    }
+                }
+            }
             _ => self.bind_pattern(&local.pattern),
         }
     }
