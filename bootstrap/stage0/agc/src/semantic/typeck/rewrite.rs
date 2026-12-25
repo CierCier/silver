@@ -76,13 +76,15 @@ impl VisitMut for InferredLets<'_> {
 
 /// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
 /// later passes would take the cast for a new value with an owner of its own.
-pub fn remove_same_type_casts(program: &mut ast::Program) {
-    rewrite_items(program, SameTypeCasts);
+/// A user-defined `cast T(T self)` stays. Generic instances have to be there
+/// already: in a template, `T` does not tell whether it has such a cast.
+pub fn remove_same_type_casts(program: &mut ast::Program, checker: &TypeChecker) {
+    rewrite_items(program, SameTypeCasts(checker));
 }
 
-struct SameTypeCasts;
+struct SameTypeCasts<'a>(&'a TypeChecker);
 
-impl VisitMut for SameTypeCasts {
+impl VisitMut for SameTypeCasts<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
         walk_expression_mut(self, expr);
         let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else { return };
@@ -97,10 +99,11 @@ impl VisitMut for SameTypeCasts {
             target_type.kind.as_ref(),
             ast::TypeKind::Named(_) | ast::TypeKind::Tuple(_) | ast::TypeKind::Array(_)
         );
-        if place
-            && aggregate
-            && expression.ty.get().is_some_and(|ty| Type::from_ast(&ty) == Type::from_ast(target_type))
-        {
+        let same_type = expression.ty.get().is_some_and(|ty| {
+            let (from, to) = (Type::from_ast(&ty), Type::from_ast(target_type));
+            from == to && !self.0.has_user_cast(&from, &to)
+        });
+        if place && aggregate && same_type {
             *expr = expression.as_ref().clone();
         }
     }

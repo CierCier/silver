@@ -569,7 +569,6 @@ impl Frontend {
         if !bare_constructors.is_empty() {
             typeck::rewrite_bare_constructors(program, &bare_constructors);
         }
-        typeck::remove_same_type_casts(program);
         // Downstream passes see inferred `let x = expr;` bindings as plain
         // declarations.
         let inferred_lets = checker.take_inferred_lets();
@@ -601,6 +600,7 @@ impl Frontend {
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
         semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules);
+        typeck::remove_same_type_casts(program, checker);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");
         self.monomorphs = monomorphs;

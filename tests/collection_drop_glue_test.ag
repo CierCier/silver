@@ -268,6 +268,8 @@ struct Viewed { i64 id; }
 impl Drop for Viewed {
     void drop(&mut self) { g_log = g_log * 10 + self.id; }
 }
+struct Views { Viewed first; Viewed second; }
+Viewed viewed(i64 id) { return { .id = id }; }
 void drop_viewed(&mut Viewed value) { value.drop(); }
 
 void consume(Inner _value) {}
@@ -355,6 +357,14 @@ void test_owners_and_temporaries() {
     expect(3, "a temporary cast to its own type is dropped once");
     { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
     expect(6, "a value converted through a pointer is dropped by its owner");
+    {
+        Stepped value = { .n = 1 };
+        Stepped next = (Stepped)value;
+        assert_eq_i64(2, next.n, "a user-defined cast to the same type runs");
+        assert_eq_i64(3, recast(value).n, "also in a generic function, after the one on the argument");
+    }
+    { Plain value = recast(plain(6)); assert_true(value.ok(), "a cast to a type parameter"); }
+    expect(6, "keeps one owner in a generic function");
 
     test_start("drop() called by hand does all that the end of the scope would");
     {

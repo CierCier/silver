@@ -3622,6 +3622,11 @@ impl TypeChecker {
         if self.enum_backing_type(from).is_some() && self.enum_backing_type(to).is_some() {
             return true;
         }
+        self.has_user_cast(from, to)
+    }
+
+    /// Whether an impl of `from` defines `cast to(...)`.
+    fn has_user_cast(&self, from: &Type, to: &Type) -> bool {
         self.casts
             .contains(&(self.method_key(from), self.method_key(to)))
     }
@@ -4282,10 +4287,7 @@ impl TypeChecker {
             return loss.is_none();
         }
         // User-defined casts
-        if self
-            .casts
-            .contains(&(self.method_key(from), self.method_key(to)))
-        {
+        if self.has_user_cast(from, to) {
             return true;
         }
 
