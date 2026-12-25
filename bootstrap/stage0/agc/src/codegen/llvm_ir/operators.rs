@@ -2067,8 +2067,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)?;
         self.builder.position_at_end(run_bb);
         if let Some(func) = self.module.get_function(drop_fn) {
-            let args = vec![BasicMetadataValueEnum::from(target_ptr)];
-            self.builder.build_call(func, &args, "predrop")?;
+            self.call_destructor(func, target_ptr, "predrop")?;
         }
         self.builder.build_unconditional_branch(after_bb)?;
         self.builder.position_at_end(after_bb);

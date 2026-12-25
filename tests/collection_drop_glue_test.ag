@@ -246,6 +246,11 @@ impl Plain {
     cast Inner(Plain self) { Inner made = { .id = 7 }; return move made; }
 }
 
+// A cast to its own type that does something.
+struct Stepped { i64 n; }
+impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
+T recast<T>(T value) { T result = (T)value; return result; }
+
 struct Handler { void(Inner) run; }
 
 Outer outer(i64 id) {
@@ -390,6 +395,20 @@ void test_owners_and_temporaries() {
         free((void*)viewed);
     }
     expect(8, "a destructor that takes a reference gets one");
+    { Viewed _one = viewed(1); Viewed _two = viewed(2); }
+    expect(21, "at the end of a scope");
+    {
+        Viewed value = viewed(1);
+        value = viewed(2);
+        expect(1, "on assignment");
+        value.drop();
+        expect(2, "by hand");
+    }
+    expect(0, "and only once");
+    { Views _views = { .first = viewed(1), .second = viewed(2) }; }
+    expect(12, "for a field");
+    { Vec<Viewed> views = Vec<Viewed>.new(); views.push(viewed(3)); views.push(viewed(4)); }
+    expect(34, "for an element");
 
     test_start("a temporary receiver is dropped with its fields");
     { assert_true(outer(1).next().ok(), "chained call"); }

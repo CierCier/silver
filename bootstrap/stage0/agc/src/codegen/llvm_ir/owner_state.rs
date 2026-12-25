@@ -910,8 +910,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     .module
                     .get_function(&drop_name)
                     .ok_or_else(|| CodegenError::new("resolved destructor missing"))?;
-                self.builder
-                    .build_call(drop, &[value.into()], "owner.drop")?;
+                self.call_destructor(drop, value, "owner.drop")?;
                 self.builder.build_unconditional_branch(cascade)?;
                 self.builder.position_at_end(cascade);
             }
