@@ -31,6 +31,9 @@ mod overload;
 
 const MAX_TYPE_CHECK_DEPTH: usize = 32;
 
+/// Where an expression or statement is: its file, byte range and expansion tag,
+/// so synthesized nodes at one source span (macro bodies, `lock` blocks) stay
+/// distinct.
 pub type CallSiteKey = (u32, usize, usize, u32);
 /// A match scrutinee's span within one function body. A monomorph keeps its
 /// generic body's spans, so the function tells instances apart.
@@ -118,12 +121,7 @@ fn place_text(expr: &ast::Expression) -> Option<String> {
     }
 }
 
-/// Identifies a `let` statement whose type was inferred: its file, byte
-/// range and expansion tag, so synthesized statements at one source span
-/// (macro bodies, `lock` blocks) stay distinct.
-pub type InferredLetKey = (u32, usize, usize, u32);
-
-fn inferred_let_key(span: Span) -> InferredLetKey {
+pub fn site_key(span: Span) -> CallSiteKey {
     (span.file, span.start, span.end, span.expansion)
 }
 
@@ -195,12 +193,9 @@ pub struct TypeError {
 
 /// What a for-in loop iterates with, and the type it binds.
 pub struct IterationType {
-    iterator: ast::Type,
-    item: Option<ast::Type>,
+    pub iterator: ast::Type,
+    pub item: Option<ast::Type>,
 }
-
-/// Keyed by the span of the loop.
-pub type IterationTypes = HashMap<(u32, usize, usize), IterationType>;
 
 #[derive(Default)]
 pub struct TypeChecker {
@@ -289,10 +284,10 @@ pub struct TypeChecker {
     current_function: Option<crate::semantic::init_plan::FunctionId>,
     /// The iterator and item types of each for-in loop, copied onto the AST
     /// after checking.
-    pub resolved_iter_types: IterationTypes,
+    resolved_iter_types: HashMap<CallSiteKey, IterationType>,
     /// Bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) resolved
     /// via expected-type inference during typeck; applied to the AST after typeck.
-    pub bare_constructors: HashMap<(u32, usize, usize), BareConstructorRewrite>,
+    bare_constructors: HashMap<CallSiteKey, BareConstructorRewrite>,
     /// Implicit guards: binary operators on bare type params recorded while
     /// checking a generic function body, keyed by function/method signature.
     /// Checked at every concrete monomorphization request.
@@ -310,13 +305,13 @@ pub struct TypeChecker {
     /// The driver materializes these as type annotations after typeck so
     /// downstream passes (move/borrow/escape checks, monomorphization,
     /// codegen) see ordinary annotated bindings.
-    inferred_lets: HashMap<InferredLetKey, (Type, Span)>,
+    inferred_lets: HashMap<CallSiteKey, (Type, Span)>,
     /// Where a user-defined cast converts a stored value on its own.
     implicit_casts: ImplicitCasts,
 }
 
 /// The types an expression, by its span, is converted from and to.
-pub type ImplicitCasts = HashMap<InferredLetKey, (Type, Type)>;
+pub type ImplicitCasts = HashMap<CallSiteKey, (Type, Type)>;
 
 /// A binary operation on a type parameter recorded during generic body
 /// checking. The requirement is enforced at each concrete instantiation:
@@ -341,8 +336,8 @@ struct ImplicitMethodReq {
 
 /// A bare enum constructor (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) resolved
 /// via expected-type inference during typeck. The driver rewrites the AST node
-/// into an `Enum.Variant(...)` construction after typeck, mirroring the
-/// `populate_for_in_iterator_types` post-pass.
+/// into an `Enum.Variant(...)` construction after typeck, like
+/// the other [`Rewrites`].
 #[derive(Debug, Clone)]
 pub struct BareConstructorRewrite {
     /// Enum type name ("Optional", "Result").
@@ -658,26 +653,18 @@ impl TypeChecker {
         (std::mem::take(&mut self.errors), requests)
     }
 
-    /// Consume the resolved iterator types map for post-typeck AST population.
-    pub fn take_resolved_iter_types(&mut self) -> IterationTypes {
-        std::mem::take(&mut self.resolved_iter_types)
-    }
-
-    /// Consume bare-constructor rewrite records for post-typeck AST rewriting.
-    pub fn take_bare_constructors(
-        &mut self,
-    ) -> HashMap<(u32, usize, usize), BareConstructorRewrite> {
-        std::mem::take(&mut self.bare_constructors)
-    }
-
     /// Consume inferred `let` bindings for post-typeck AST materialization.
-    pub fn take_inferred_lets(&mut self) -> HashMap<InferredLetKey, (Type, Span)> {
+    pub fn take_inferred_lets(&mut self) -> HashMap<CallSiteKey, (Type, Span)> {
         std::mem::take(&mut self.inferred_lets)
     }
 
-    /// Consume the implicit casts for post-typeck AST rewriting.
-    pub fn take_implicit_casts(&mut self) -> ImplicitCasts {
-        std::mem::take(&mut self.implicit_casts)
+    /// Consume what checking decided to spell out in the AST.
+    pub fn take_rewrites(&mut self) -> Rewrites {
+        Rewrites {
+            casts: std::mem::take(&mut self.implicit_casts),
+            loops: std::mem::take(&mut self.resolved_iter_types),
+            constructors: std::mem::take(&mut self.bare_constructors),
+        }
     }
 
     pub fn type_context(&self) -> &TypeContext {
@@ -1531,7 +1518,7 @@ impl TypeChecker {
                 return;
             }
             self.inferred_lets.insert(
-                inferred_let_key(span),
+                site_key(span),
                 (inferred.clone(), let_stmt.pattern.span),
             );
             self.bind_let_pattern(let_stmt, inferred);
@@ -2164,7 +2151,7 @@ impl TypeChecker {
                             }
                         };
                         self.resolved_iter_types.insert(
-                            (expr.span.file, expr.span.start, expr.span.end),
+                            site_key(expr.span),
                             IterationType {
                                 iterator: iterator_ty.to_ast(),
                                 item: (item != Type::Unknown).then(|| item.to_ast()),
@@ -3694,7 +3681,7 @@ impl TypeChecker {
                 self.record_implicit_cast(item, from, to);
             }
         } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
-            self.implicit_casts.insert(inferred_let_key(value.span), (from.clone(), to.clone()));
+            self.implicit_casts.insert(site_key(value.span), (from.clone(), to.clone()));
         }
     }
 
@@ -4969,7 +4956,7 @@ impl TypeChecker {
     /// Records the rewrite of a bare constructor and gives the type it builds.
     fn bare_constructor(&mut self, span: Span, enum_name: &str, variant: &str, generics: Vec<Type>) -> Type {
         self.bare_constructors.insert(
-            (span.file, span.start, span.end),
+            site_key(span),
             BareConstructorRewrite {
                 enum_name: enum_name.to_string(),
                 variant: variant.to_string(),
@@ -6042,13 +6029,8 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
     }
 }
 
-/// After type checking, fills in `iterator_type` and `item_type` on all ForIn AST nodes
-/// using the resolved iterator types collected during type checking.
 mod rewrite;
-pub use rewrite::{
-    populate_for_in_iterator_types, populate_inferred_let_types, remove_same_type_casts, rewrite_bare_constructors,
-    write_implicit_casts,
-};
+pub use rewrite::{Rewrites, populate_inferred_let_types, remove_same_type_casts};
 
 /// The pieces of the signature-only items that stand for imported functions.
 fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {

@@ -566,8 +566,8 @@ impl Type {
                 let mutability = if *is_mutable { "mut " } else { "" };
                 format!("&{mutability}{}", inner.canonical_key())
             }
-            Type::Unit => "unit".to_string(),
-            Type::Never => "never".to_string(),
+            Type::Unit => "!unit".to_string(),
+            Type::Never => "!never".to_string(),
             Type::Primitive(p) => format!("{:?}", p).to_lowercase(),
             Type::Named { path, generics } if generics.is_empty() => path.join("::"),
             Type::Named { path, generics } => format!("{}<{}>", path.join("::"), list(generics)),
@@ -579,7 +579,7 @@ impl Type {
             Type::Function { params, return_type } => {
                 format!("fn({}) -> {}", list(params), return_type.canonical_key())
             }
-            Type::Unknown => "unknown".to_string(),
+            Type::Unknown => "!unknown".to_string(),
         }
     }
 
@@ -783,15 +783,7 @@ impl<'a> TypeParser<'a> {
         }
         if self.consume_byte(b'&') {
             let is_mutable = self.consume_str("mut ");
-            if !is_mutable && self.consume_str("str") {
-                return Ok(Type::Slice {
-                    element: Box::new(Type::Primitive(ast::PrimitiveType::U8)),
-                });
-            }
             let inner = self.parse_type()?;
-            if !is_mutable && matches!(&inner, Type::Slice { .. }) {
-                return Ok(inner);
-            }
             return Ok(Type::Reference {
                 is_mutable,
                 inner: Box::new(inner),
@@ -804,12 +796,6 @@ impl<'a> TypeParser<'a> {
             return Ok(Type::Slice {
                 element: Box::new(element),
             });
-        }
-        if self.consume_str("unit") {
-            return Ok(Type::Unit);
-        }
-        if self.consume_str("unknown") {
-            return Ok(Type::Unknown);
         }
         if self.consume_str("optional<") {
             let inner = self.parse_type()?;
@@ -840,6 +826,16 @@ impl<'a> TypeParser<'a> {
                 size,
             });
         }
+        // Types without a name of their own: `!` keeps them apart from a
+        // struct called `unit`.
+        if self.consume_byte(b'!') {
+            return match self.parse_ident()?.as_str() {
+                "unit" => Ok(Type::Unit),
+                "never" => Ok(Type::Never),
+                "unknown" => Ok(Type::Unknown),
+                _ => Err(format!("invalid type '{}'", self.text)),
+            };
+        }
         if self.consume_byte(b'(') {
             let items = self.parse_type_list(b')')?;
             return Ok(Type::Tuple(items));
@@ -866,13 +862,57 @@ impl<'a> TypeParser<'a> {
         }
 
         if generics.is_empty()
-            && path.len() == 1
-            && let Some(primitive) = parse_primitive_name(&path[0])
+            && let [name] = path.as_slice()
+            && let Some(primitive) = parse_primitive_name(name)
         {
             return Ok(Type::Primitive(primitive));
         }
 
         Ok(Type::Named { path, generics })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_type_reads_back_from_its_key() {
+        let named = |name: &str| Type::Named { path: vec![name.to_string()], generics: Vec::new() };
+        let i32_type = || Type::Primitive(ast::PrimitiveType::I32);
+        let slice = || Type::Slice { element: Box::new(i32_type()) };
+        let mut types = vec![
+            Type::Unit,
+            Type::Never,
+            Type::Unknown,
+            i32_type(),
+            Type::Primitive(ast::PrimitiveType::Str),
+            slice(),
+            // Names that read like a built-in type.
+            named("unit"),
+            named("never"),
+            named("unknown"),
+            named("unit_test"),
+            named("structure"),
+            Type::Named { path: vec!["net".into(), "Map".into()], generics: vec![slice(), named("K")] },
+            Type::Array { element: Box::new(slice()), size: 4 },
+            Type::Task(Box::new(i32_type())),
+            Type::Optional { inner: Box::new(slice()) },
+            Type::Tuple(vec![i32_type(), slice()]),
+            Type::Tuple(Vec::new()),
+            Type::Function { params: vec![slice(), i32_type()], return_type: Box::new(Type::Unit) },
+        ];
+        for inner in types.clone() {
+            for is_mutable in [false, true] {
+                types.push(Type::Reference { is_mutable, inner: Box::new(inner.clone()) });
+                for is_volatile in [false, true] {
+                    types.push(Type::Pointer { is_mutable, is_volatile, inner: Box::new(inner.clone()) });
+                }
+            }
+        }
+        for ty in types {
+            assert_eq!(Type::from_canonical_key(&ty.canonical_key()), Ok(ty));
+        }
     }
 }
 

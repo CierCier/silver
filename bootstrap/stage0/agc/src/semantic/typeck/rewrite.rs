@@ -7,12 +7,38 @@ fn rewrite_items(program: &mut ast::Program, mut visitor: impl VisitMut) {
     program.items.iter_mut().for_each(|item| visitor.item(item));
 }
 
-/// Gives each for-in loop the iterator and item types typeck resolved (#172).
-pub fn populate_for_in_iterator_types(program: &mut ast::Program, resolved: &IterationTypes) {
-    rewrite_items(program, ForInTypes(resolved));
+/// What typeck decided to spell out, by the place of the expression.
+#[derive(Default)]
+pub struct Rewrites {
+    pub casts: ImplicitCasts,
+    pub loops: HashMap<CallSiteKey, IterationType>,
+    pub constructors: HashMap<CallSiteKey, BareConstructorRewrite>,
 }
 
-struct ForInTypes<'a>(&'a IterationTypes);
+impl Rewrites {
+    /// Writes out the user-defined casts that convert a stored value on their own,
+    /// so ownership checks and codegen treat them like any other cast. It runs
+    /// before lambdas are lowered: their captures share spans with the source.
+    pub fn write_casts(&self, item: &mut ast::Item) {
+        if !self.casts.is_empty() {
+            WrittenCasts(&self.casts).item(item);
+        }
+    }
+
+    /// Gives each for-in loop its iterator and item types (#172), and rewrites
+    /// bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) into the
+    /// `Enum<V>.Variant(...)` constructions their expected types selected.
+    pub fn write_loops_and_constructors(&self, item: &mut ast::Item) {
+        if !self.loops.is_empty() {
+            ForInTypes(&self.loops).item(item);
+        }
+        if !self.constructors.is_empty() {
+            BareConstructors(&self.constructors).item(item);
+        }
+    }
+}
+
+struct ForInTypes<'a>(&'a HashMap<CallSiteKey, IterationType>);
 
 impl VisitMut for ForInTypes<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
@@ -21,9 +47,7 @@ impl VisitMut for ForInTypes<'_> {
             item_type,
             ..
         } = expr.kind.as_mut()
-            && let Some(types) = self
-                .0
-                .get(&(expr.span.file, expr.span.start, expr.span.end))
+            && let Some(types) = self.0.get(&site_key(expr.span))
         {
             *iterator_type = Some(Box::new(types.iterator.clone()));
             if item_type.is_none() {
@@ -39,17 +63,17 @@ impl VisitMut for ForInTypes<'_> {
 /// inference of their own.
 pub fn populate_inferred_let_types(
     program: &mut ast::Program,
-    inferred: &HashMap<InferredLetKey, (Type, Span)>,
+    inferred: &HashMap<CallSiteKey, (Type, Span)>,
 ) {
     rewrite_items(program, InferredLets(inferred));
 }
 
-struct InferredLets<'a>(&'a HashMap<InferredLetKey, (Type, Span)>);
+struct InferredLets<'a>(&'a HashMap<CallSiteKey, (Type, Span)>);
 
 impl InferredLets<'_> {
     fn annotate(&self, binding: &mut ast::LetStatement, span: Span) {
         if binding.type_annotation.is_none()
-            && let Some((ty, _)) = self.0.get(&inferred_let_key(span))
+            && let Some((ty, _)) = self.0.get(&site_key(span))
         {
             binding.type_annotation = Some(ty.to_ast());
         }
@@ -74,20 +98,13 @@ impl VisitMut for InferredLets<'_> {
     }
 }
 
-/// Writes out the user-defined casts that convert a stored value on their own,
-/// so ownership checks and codegen treat them like any other cast. It runs
-/// before lambdas are lowered: their captures share spans with the source.
-pub fn write_implicit_casts(program: &mut ast::Program, casts: &ImplicitCasts) {
-    rewrite_items(program, WrittenCasts(casts));
-}
-
 /// Lambda bodies and calls are lowered from copies, which it also has to visit.
 pub(super) struct WrittenCasts<'a>(pub(super) &'a ImplicitCasts);
 
 impl VisitMut for WrittenCasts<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
         walk_expression_mut(self, expr);
-        if let Some((from, to)) = self.0.get(&inferred_let_key(expr.span))
+        if let Some((from, to)) = self.0.get(&site_key(expr.span))
             && expr.ty.get().is_some_and(|ty| Type::from_ast(&ty) == *from)
         {
             let target = to.to_ast();
@@ -154,16 +171,7 @@ impl VisitMut for SameTypeCasts {
     }
 }
 
-/// Rewrites bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) into
-/// the `Enum<V>.Variant(...)` constructions their expected types selected.
-pub fn rewrite_bare_constructors(
-    program: &mut ast::Program,
-    rewrites: &HashMap<(u32, usize, usize), BareConstructorRewrite>,
-) {
-    rewrite_items(program, BareConstructors(rewrites));
-}
-
-struct BareConstructors<'a>(&'a HashMap<(u32, usize, usize), BareConstructorRewrite>);
+struct BareConstructors<'a>(&'a HashMap<CallSiteKey, BareConstructorRewrite>);
 
 /// A node typeck synthesizes, carrying the type it already resolved.
 fn typed(kind: ast::ExpressionKind, ty: ast::Type, span: Span) -> ast::Expression {
@@ -236,7 +244,7 @@ impl VisitMut for BareConstructors<'_> {
 
     fn expression(&mut self, expr: &mut ast::Expression) {
         let span = expr.span;
-        let Some(rewrite) = self.0.get(&(span.file, span.start, span.end)) else {
+        let Some(rewrite) = self.0.get(&site_key(span)) else {
             return walk_expression_mut(self, expr);
         };
         // Prefer the type recorded on the expression itself: rewrites are

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::attributes::collect_program_link_libraries;
 use crate::diagnostics::{Diagnostic, Severity, messages as msg};
-use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text};
+use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_text, published_templates};
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
@@ -25,6 +25,7 @@ use crate::semantic::{
     unsafety::{self, Unsafety},
 };
 use crate::symbol_table::CompilerSymbolTable;
+use crate::template_facts::{self, TemplateFacts};
 use crate::{cfg, lexer, parser, profiler};
 use crate::types::{Type, TypeContext, field_offsets, parse_struct_attributes, struct_layout};
 use inkwell::targets::TargetMachine;
@@ -132,6 +133,7 @@ pub struct Frontend {
     /// How many of the program's items come before the monomorphs.
     source_items: usize,
     published: Published,
+    template_facts: TemplateFacts,
     pub init_plan: ProgramInitPlan,
     unsafety: Unsafety,
     pub diagnostics: Vec<Diagnostic>,
@@ -192,7 +194,7 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
-        artifact.record_template_calls(&self.program, self.file, &self.checker);
+        artifact.template_facts = std::mem::take(&mut self.template_facts);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
     }
@@ -239,6 +241,7 @@ pub fn analyze(
         monomorphs: Vec::new(),
         source_items: 0,
         published: Published::default(),
+        template_facts: TemplateFacts::default(),
         init_plan: ProgramInitPlan::default(),
         unsafety: Unsafety::default(),
         diagnostics: Vec::new(),
@@ -565,21 +568,14 @@ impl Frontend {
             self.facts = Facts::collect(program, checker, self.file);
         }
         checker.drop_inapplicable_impls(program);
-        let implicit_casts = checker.take_implicit_casts();
-        if !implicit_casts.is_empty() {
-            typeck::write_implicit_casts(program, &implicit_casts);
+        let rewrites = checker.take_rewrites();
+        if options.module {
+            let templates: Vec<&ast::Item> = published_templates(program, self.file).collect();
+            self.template_facts = template_facts::collect(&templates, checker, &rewrites);
         }
+        program.items.iter_mut().for_each(|item| rewrites.write_casts(item));
         checker.lower_lambdas(program);
-        let iterator_types = checker.take_resolved_iter_types();
-        if !iterator_types.is_empty() {
-            typeck::populate_for_in_iterator_types(program, &iterator_types);
-        }
-        // Rewrite bare enum constructors (Some(x)/None/Ok(x)/Err(x)) into typed
-        // Enum.Variant(...) constructions.
-        let bare_constructors = checker.take_bare_constructors();
-        if !bare_constructors.is_empty() {
-            typeck::rewrite_bare_constructors(program, &bare_constructors);
-        }
+        program.items.iter_mut().for_each(|item| rewrites.write_loops_and_constructors(item));
         // Downstream passes see inferred `let x = expr;` bindings as plain
         // declarations.
         let inferred_lets = checker.take_inferred_lets();

@@ -583,7 +583,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         "internal compiler error: this for-in loop reached code generation \
                          without the iterator type resolved by type checking, so its element \
                          type is unknown; the pass that copies resolved iterator types onto \
-                         the AST (`populate_for_in_iterator_types`) did not visit it",
+                         the AST (`Rewrites`) did not visit it",
                         *span,
                     ));
                 };
