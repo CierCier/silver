@@ -165,4 +165,27 @@ i32 main() {
 }
 ```
 
+**`conv.user-self`** A cast of a type to itself runs only where it is written.
+
+**`conv.user-operand`** A `cast` block borrows its operand, which it takes by value.
+The owner keeps the value, so the block cannot move out of it, or change it if it
+has to be moved. An operand that nothing owns lives until the end of the enclosing
+block. Through a reference, the cast converts the value that it refers to. A raw
+pointer converts as an address (`conv.cast`).
+
+```silver prints="7 7"
+struct Handle { i32 id; }
+impl Drop for Handle { void drop(*self) { } }
+impl Handle { cast i32(Handle self) { return self.id; } }
+i32 main() {
+    Handle handle = { .id = 7 };
+    i32 id = handle;
+    @println("{} {}", id, handle.id);
+    return 0;
+}
+```
+
+Tests: `cast_implicit_stored_ok`, `cast_moves_operand`, `cast_writes_operand`,
+`cast_operand_by_reference`
+
 **`conv.condition`** A condition is a `bool`. Numbers and pointers do not convert.

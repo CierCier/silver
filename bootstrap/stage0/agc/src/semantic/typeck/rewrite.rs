@@ -74,6 +74,32 @@ impl VisitMut for InferredLets<'_> {
     }
 }
 
+/// Writes out the user-defined casts that convert a stored value on their own,
+/// so ownership checks and codegen treat them like any other cast. It runs
+/// before lambdas are lowered: their captures share spans with the source.
+pub fn write_implicit_casts(program: &mut ast::Program, casts: &ImplicitCasts) {
+    rewrite_items(program, WrittenCasts(casts));
+}
+
+/// Lambda bodies and calls are lowered from copies, which it also has to visit.
+pub(super) struct WrittenCasts<'a>(pub(super) &'a ImplicitCasts);
+
+impl VisitMut for WrittenCasts<'_> {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        walk_expression_mut(self, expr);
+        if let Some((from, to)) = self.0.get(&inferred_let_key(expr.span))
+            && expr.ty.get().is_some_and(|ty| Type::from_ast(&ty) == *from)
+        {
+            let target = to.to_ast();
+            let cast = ast::ExpressionKind::Cast {
+                expression: Box::new(expr.clone()),
+                target_type: Box::new(target.clone()),
+            };
+            *expr = typed(cast, target, expr.span);
+        }
+    }
+}
+
 /// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
 /// later passes would take the cast for a new value with an owner of its own.
 /// A user-defined `cast T(T self)` stays. Generic instances have to be there

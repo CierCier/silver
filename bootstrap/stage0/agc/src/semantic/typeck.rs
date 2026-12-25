@@ -303,7 +303,12 @@ pub struct TypeChecker {
     /// downstream passes (move/borrow/escape checks, monomorphization,
     /// codegen) see ordinary annotated bindings.
     inferred_lets: HashMap<InferredLetKey, (Type, Span)>,
+    /// Where a user-defined cast converts a stored value on its own.
+    implicit_casts: ImplicitCasts,
 }
+
+/// The types an expression, by its span, is converted from and to.
+pub type ImplicitCasts = HashMap<InferredLetKey, (Type, Type)>;
 
 /// A binary operation on a type parameter recorded during generic body
 /// checking. The requirement is enforced at each concrete instantiation:
@@ -659,6 +664,11 @@ impl TypeChecker {
     /// Consume inferred `let` bindings for post-typeck AST materialization.
     pub fn take_inferred_lets(&mut self) -> HashMap<InferredLetKey, (Type, Span)> {
         std::mem::take(&mut self.inferred_lets)
+    }
+
+    /// Consume the implicit casts for post-typeck AST rewriting.
+    pub fn take_implicit_casts(&mut self) -> ImplicitCasts {
+        std::mem::take(&mut self.implicit_casts)
     }
 
     pub fn type_context(&self) -> &TypeContext {
@@ -1481,7 +1491,8 @@ impl TypeChecker {
 
             if let Some(init) = &let_stmt.initializer {
                 let init_type = self.check_expr(init, Some(&declared));
-                if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
+                let converted = self.record_implicit_cast(init, &init_type, &declared);
+                if !converted && !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
                     self.consume_capture(init);
                 }
                 if !self.is_assignable(&declared, &init_type)
@@ -1555,7 +1566,10 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
-                        if !self.type_is_copy(&found) {
+                        let converted = expected
+                            .as_ref()
+                            .is_some_and(|expected| self.record_implicit_cast(value, &found, expected));
+                        if !converted && !self.type_is_copy(&found) {
                             self.consume_capture(value);
                         }
                         found
@@ -1569,6 +1583,7 @@ impl TypeChecker {
                 match value {
                     Some(expr) => {
                         let found = self.check_expr(expr, Some(&expected));
+                        self.record_implicit_cast(expr, &found, &expected);
                         if Self::is_void_like(&expected) {
                             self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, expr.span);
                         } else if !self.is_assignable(&expected, &found)
@@ -3649,6 +3664,23 @@ impl TypeChecker {
         self.has_user_cast(from, to)
     }
 
+    /// Notes that a user-defined cast converts `value` where it is stored, so
+    /// that later passes see the cast written out. Returns whether it borrows
+    /// `value`. The elements of a tuple literal are stored one by one.
+    pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) -> bool {
+        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
+            for ((item, from), to) in items.iter().zip(from).zip(to) {
+                self.record_implicit_cast(item, from, to);
+            }
+            return false;
+        }
+        let converts = from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to);
+        if converts {
+            self.implicit_casts.insert(inferred_let_key(value.span), (from.clone(), to.clone()));
+        }
+        converts
+    }
+
     /// Whether a user-defined cast converts `from`, or the value it refers
     /// to, into `to`.
     fn has_user_cast(&self, from: &Type, to: &Type) -> bool {
@@ -5497,6 +5529,9 @@ impl TypeChecker {
                 }
             }
             let found = self.check_expr(value, target.as_ref());
+            if let Some(target) = target.as_ref() {
+                self.record_implicit_cast(value, &found, target);
+            }
             if let Some(target) = target.as_ref()
                 && !self.is_assignable(target, &found)
                 && !self.is_implicitly_castable(&found, target)
@@ -6012,6 +6047,7 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 mod rewrite;
 pub use rewrite::{
     populate_for_in_iterator_types, populate_inferred_let_types, remove_same_type_casts, rewrite_bare_constructors,
+    write_implicit_casts,
 };
 
 /// The pieces of the signature-only items that stand for imported functions.

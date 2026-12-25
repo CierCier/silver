@@ -558,6 +558,10 @@ impl Frontend {
             self.facts = Facts::collect(program, checker, self.file);
         }
         checker.drop_inapplicable_impls(program);
+        let implicit_casts = checker.take_implicit_casts();
+        if !implicit_casts.is_empty() {
+            typeck::write_implicit_casts(program, &implicit_casts);
+        }
         checker.lower_lambdas(program);
         let iterator_types = checker.take_resolved_iter_types();
         if !iterator_types.is_empty() {
