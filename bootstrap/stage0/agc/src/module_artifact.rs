@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 use rustc_hash::{FxHashMap, FxHashMap as HashMap};
@@ -48,6 +49,10 @@ pub struct ModuleArtifact {
     /// Active cfg flags of the current build when this artifact was imported.
     #[serde(skip)]
     pub active_cfg: crate::cfg::CfgSet,
+    /// The parsed `generic_templates`. Every phase gets the same expansions of
+    /// their macros, whose ids the checker's choices are looked up by.
+    #[serde(skip)]
+    pub expanded_templates: OnceCell<Vec<ast::Item>>,
 }
 
 /// A function call in a published template. The importer does not check the
@@ -250,6 +255,7 @@ impl ModuleArtifact {
             unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
+            expanded_templates: OnceCell::new(),
         }
     }
 
@@ -342,7 +348,18 @@ impl ModuleArtifact {
 
     /// The declarations the module publishes as source, its macros expanded.
     /// One that does not parse is skipped.
-    pub fn template_items(&self) -> Vec<ast::Item> {
+    pub fn template_items(&self) -> &[ast::Item] {
+        self.expanded_templates.get_or_init(|| self.expand_templates())
+    }
+
+    /// Sets the flags of the current build and expands the templates by them,
+    /// so that copies of the artifact hold the same expansions.
+    pub fn set_active_cfg(&mut self, active_cfg: crate::cfg::CfgSet) {
+        self.active_cfg = active_cfg;
+        self.expanded_templates = OnceCell::from(self.expand_templates());
+    }
+
+    fn expand_templates(&self) -> Vec<ast::Item> {
         let macros = self.macro_items().unwrap_or_default();
         let mut items = Vec::new();
         for template in &self.generic_templates {
@@ -368,16 +385,15 @@ impl ModuleArtifact {
         items
     }
 
-    /// The calls in `items`, which `template_items` returned, that have an
-    /// entry in `template_calls`.
-    pub fn chosen_calls(&self, items: &[ast::Item]) -> Vec<(CallSiteKey, &TemplateCall)> {
+    /// The calls in `template_items` that have an entry in `template_calls`.
+    pub fn chosen_calls(&self) -> Vec<(CallSiteKey, &TemplateCall)> {
         let file = |template: &String| lexer::register_source_fragment(&self.source_path, template);
         let files: Vec<u32> = self.generic_templates.iter().map(file).collect();
         let index = |file: u32| files.iter().position(|known| *known == file);
         let entries: HashMap<_, _> =
             self.template_calls.iter().map(|call| ((call.template, call.place, call.copy), call)).collect();
         let mut chosen = Vec::new();
-        for item in items {
+        for item in self.template_items() {
             let Some(template) = index(item.span.file) else {
                 continue;
             };

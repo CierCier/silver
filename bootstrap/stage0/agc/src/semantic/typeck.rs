@@ -5267,8 +5267,8 @@ impl TypeChecker {
         let local_impl_count = all_impls.len();
         for module in &self.imported_modules {
             for item in module.template_items() {
-                if let ast::ItemKind::Impl(impl_item) = item.kind {
-                    all_impls.push(impl_item);
+                if let ast::ItemKind::Impl(impl_item) = &item.kind {
+                    all_impls.push(impl_item.clone());
                 }
             }
         }

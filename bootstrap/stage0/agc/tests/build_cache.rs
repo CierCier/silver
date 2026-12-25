@@ -1103,6 +1103,7 @@ impl<T> Box<T> {
         return pick(self.v, n) + size(1, 2);
     }
     i64 late(&self, bool _b) { return 7; }
+    i64 macros(&self) { return 1000 * @choose(self.v, true) + @choose(self.v, three()); }
 }
 "#,
     );
@@ -1119,7 +1120,7 @@ i32 main() {
     i64 lazy = box.lazy();
     @println("{} {} {} {}", literals<u8>(1, 1), other, lazy, box.result());
     Value value = { .n = 4 };
-    @println("{} {}", expanded<u8>(1), operators<u8>(1, value));
+    @println("{} {} {}", expanded<u8>(1), box.macros(), operators<u8>(1, value));
     return 0;
 }
 "#,
@@ -1129,7 +1130,7 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 200 107 7\n200200 87\n", "{cache:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 200 107 7\n200200 200103 87\n", "{cache:?}");
     }
 }
 

@@ -215,12 +215,12 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
     for module in imported_modules {
         let mut templates = ast::Program {
             attributes: Vec::new(),
-            items: module.template_items(),
+            items: module.template_items().to_vec(),
             comments: Vec::new(),
             span: Span::default(),
         };
         let mut arguments = HashMap::default();
-        for (site, call) in module.chosen_calls(&templates.items) {
+        for (site, call) in module.chosen_calls() {
             let types: Option<Vec<Type>> =
                 call.parameters.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
             if let (Some(parameters), Ok(return_type)) = (types, Type::from_canonical_key(&call.return_type)) {

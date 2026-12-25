@@ -199,7 +199,7 @@ impl<'a> FileImportResolverHook<'a> {
         let cfg_set = self.cfg_set();
         let mut imported_macros = Vec::new();
         for (_, artifact) in &mut self.module_imports {
-            artifact.active_cfg = cfg_set.clone();
+            artifact.set_active_cfg(cfg_set.clone());
             imported_macros.extend(
                 artifact
                     .macro_items()

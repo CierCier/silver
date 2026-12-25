@@ -253,6 +253,7 @@ pub fn build_artifact(
         const_templates: Vec::new(),
         unsafe_to_call: Vec::new(),
         active_cfg: Default::default(),
+        expanded_templates: Default::default(),
     })
 }
 
