@@ -1032,7 +1032,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub(crate) fn generate_program(
         &mut self,
         program: &ast::Program,
-        imported_templates: &[ast::Item],
     ) -> CodegenResult<()> {
         self.declare_leak_check_flag();
         // Pass 0: register every struct's field metadata first, so a field
@@ -1247,7 +1246,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
 
         // After the program's own, which win.
-        for item in imported_templates {
+        for item in &self.imported_templates.items {
             match &item.kind {
                 ast::ItemKind::Impl(impl_item) if self.has_generic_placeholder_type(&impl_item.self_type) => {
                     self.add_impl_template(impl_item);

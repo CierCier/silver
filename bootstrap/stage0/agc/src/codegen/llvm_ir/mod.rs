@@ -15,6 +15,7 @@ use crate::codegen::abi::AbiHandler;
 use crate::debug_info::DebugContext;
 use crate::module_artifact::ModuleArtifact;
 use crate::parser::ast;
+use crate::semantic::monomorph::ImportedTemplates;
 use crate::symbol_table::{CompilerSymbolTable, SymbolId};
 use crate::types::Type;
 
@@ -169,7 +170,7 @@ pub struct CodegenInput<'a> {
     pub program: &'a ast::Program,
     pub imported_modules: &'a [ModuleArtifact],
     /// The generic declarations of `imported_modules`.
-    pub imported_templates: &'a [ast::Item],
+    pub imported_templates: &'a ImportedTemplates,
     pub impl_applies: ImplApplies<'a>,
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
     /// The path and text of the main source file.
@@ -275,6 +276,7 @@ pub struct LlvmIrGenerator<'ctx> {
     /// By the name of the type.
     pub(crate) generic_impl_templates: HashMap<String, Vec<std::rc::Rc<ast::ImplItem>>>,
     pub(crate) impl_applies: ImplApplies<'ctx>,
+    pub(crate) imported_templates: &'ctx ImportedTemplates,
     /// Generic free-function templates (functions with `generics`), keyed by
     /// name. The lazy generic-impl instantiation path emits nested instances
     /// (e.g. `realloc<i64>` inside `Vec<i64>.push`) that the semantic

@@ -12,6 +12,7 @@ use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_te
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
+use crate::semantic::monomorph::ImportedTemplates;
 use crate::semantic::{
     analyzer::Analyzer,
     comptime_cast_hook::fold_comptime_casts,
@@ -119,7 +120,7 @@ pub struct Frontend {
     /// The source registry id of the unit's own file.
     pub file: u32,
     pub imported_modules: Vec<ModuleArtifact>,
-    pub imported_templates: Vec<ast::Item>,
+    pub imported_templates: ImportedTemplates,
     pub checker: TypeChecker,
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
@@ -191,6 +192,7 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
+        artifact.record_template_calls(&self.program, self.file, &self.checker);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
     }
@@ -228,7 +230,7 @@ pub fn analyze(
         program,
         file,
         imported_modules: Vec::new(),
-        imported_templates: Vec::new(),
+        imported_templates: ImportedTemplates::default(),
         checker: TypeChecker::new(),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
@@ -615,7 +617,7 @@ impl Frontend {
             &self.imported_modules,
             &self.imported_templates,
             checker.resolved_callables(),
-            &|impl_item, mapping| checker.impl_applies(impl_item, mapping),
+            &checker,
         );
         typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");

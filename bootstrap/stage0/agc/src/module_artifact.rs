@@ -9,6 +9,7 @@ use crate::lexer::{self, Span};
 use crate::mangling::fnv1a64;
 use crate::parser;
 use crate::parser::ast;
+use crate::semantic::typeck::TypeChecker;
 use crate::semantic::unsafety::UnsafeReason;
 use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout};
 
@@ -35,6 +36,8 @@ pub struct ModuleArtifact {
     pub native_libs: Vec<String>,
     pub native_lib_paths: Vec<String>,
     pub generic_templates: Vec<String>,
+    /// What the checker chose for the calls in `generic_templates`.
+    pub template_calls: Vec<TemplateCall>,
     pub const_templates: Vec<String>,
     /// Link names of the functions that are unsafe to call: that depends on
     /// their bodies, which importers do not see.
@@ -44,6 +47,21 @@ pub struct ModuleArtifact {
     /// Active cfg flags of the current build when this artifact was imported.
     #[serde(skip)]
     pub active_cfg: crate::cfg::CfgSet,
+}
+
+/// A function call in a published template. The importer does not check the
+/// template's body, so it takes the overload and the type arguments from here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TemplateCall {
+    /// The index of the template, and where the call is in its text.
+    pub template: usize,
+    pub start: usize,
+    pub end: usize,
+    /// The declared signature of the function.
+    pub parameters: Vec<String>,
+    pub return_type: String,
+    /// In declaration order. Empty when one has no name outside the module.
+    pub type_arguments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -203,28 +221,8 @@ impl ModuleArtifact {
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
         let exports = collect_exports(program, lib_file);
-        let generic_templates = program
-            .items
-            .iter()
-            .filter(|item| {
-                item.span.file == lib_file
-                    && match &item.kind {
-                        ast::ItemKind::Function(func) => func.generics.is_some(),
-                        ast::ItemKind::Impl(impl_item) => {
-                            impl_item.trait_ref.is_some()
-                                || impl_item.generics.is_some()
-                                || is_type_or_named_generic(&impl_item.self_type)
-                        }
-                        ast::ItemKind::Struct(s) => s.generics.is_some(),
-                        ast::ItemKind::Enum(e) => e.generics.is_some(),
-                        ast::ItemKind::Trait(t) => t.generics.is_some(),
-                        // Macros expand in the importer, so they travel as source.
-                        ast::ItemKind::Macro(_) => true,
-                        _ => false,
-                    }
-            })
-            .filter_map(|item| source_text.get(item.span.start..item.span.end))
-            .filter(|template| !template.is_empty())
+        let generic_templates = template_spans(program, lib_file)
+            .filter_map(|span| source_text.get(span.start..span.end))
             .map(str::to_string)
             .collect();
         let active_cfg = Self::default_cfg_for_target(&target_triple);
@@ -242,11 +240,39 @@ impl ModuleArtifact {
             native_libs,
             native_lib_paths: Vec::new(),
             generic_templates,
+            template_calls: Vec::new(),
             const_templates: Vec::new(),
             unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
         }
+    }
+
+    /// Records the choices of `checker` for the calls in the published
+    /// templates of `program`, whose own file is `lib_file`.
+    pub fn record_template_calls(&mut self, program: &ast::Program, lib_file: u32, checker: &TypeChecker) {
+        let spans: Vec<Span> = template_spans(program, lib_file).collect();
+        let keys = |types: &[Type]| types.iter().map(Type::canonical_key).collect::<Vec<_>>();
+        let has_name = |key: &String| Type::from_canonical_key(key).is_ok_and(|ty| ty.canonical_key() == *key);
+        for (&(file, start, end, _), call) in checker.resolved_callables() {
+            if file != lib_file || call.identity.is_method {
+                continue;
+            }
+            let Some(template) = spans.iter().position(|span| span.start <= start && end <= span.end) else {
+                continue;
+            };
+            let type_arguments = Some(keys(&call.type_arguments)).filter(|keys| keys.iter().all(has_name));
+            self.template_calls.push(TemplateCall {
+                template,
+                start: start - spans[template].start,
+                end: end - spans[template].start,
+                parameters: keys(&call.parameters),
+                return_type: call.return_type.canonical_key(),
+                type_arguments: type_arguments.unwrap_or_default(),
+            });
+        }
+        self.template_calls.sort();
+        self.template_calls.dedup();
     }
 
     /// Records unsafe-to-call functions, each given by name and signature.
@@ -334,6 +360,14 @@ impl ModuleArtifact {
         items
     }
 
+    /// `template_calls` with the file that `template_items` parsed each from.
+    pub fn placed_template_calls(&self) -> impl Iterator<Item = (u32, &TemplateCall)> {
+        self.template_calls.iter().filter_map(|call| {
+            let template = self.generic_templates.get(call.template)?;
+            Some((lexer::register_source_fragment(&self.source_path, template), call))
+        })
+    }
+
     pub fn from_path(path: &Path) -> Result<Self, String> {
         let bytes = crate::build_record::read(path).map_err(|e| format!("failed to read {}: {e}", path.display()))?;
         let mut artifact = Self::from_bytes(&bytes)?;
@@ -408,6 +442,26 @@ impl ModuleArtifact {
         }
         paths
     }
+}
+
+/// The items that importers get as source.
+fn template_spans(program: &ast::Program, lib_file: u32) -> impl Iterator<Item = Span> {
+    let is_template = |item: &&ast::Item| match &item.kind {
+        ast::ItemKind::Function(func) => func.generics.is_some(),
+        ast::ItemKind::Impl(impl_item) => {
+            impl_item.trait_ref.is_some()
+                || impl_item.generics.is_some()
+                || is_type_or_named_generic(&impl_item.self_type)
+        }
+        ast::ItemKind::Struct(s) => s.generics.is_some(),
+        ast::ItemKind::Enum(e) => e.generics.is_some(),
+        ast::ItemKind::Trait(t) => t.generics.is_some(),
+        // Macros expand in the importer, so they travel as source.
+        ast::ItemKind::Macro(_) => true,
+        _ => false,
+    };
+    let own = program.items.iter().filter(move |item| item.span.file == lib_file && item.span.start < item.span.end);
+    own.filter(is_template).map(|item| item.span)
 }
 
 fn recorded_target(triple: &str) -> Option<&str> {

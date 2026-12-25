@@ -1048,6 +1048,66 @@ i32 main() {
 }
 
 #[test]
+fn an_imported_generic_body_calls_what_the_checker_chose() {
+    let project = Project::new("imported-choice");
+    project.write(
+        "helper.ag",
+        r#"import std.io;
+i64 pick<T>(T _v, bool _b) { return 200; }
+i64 pick<T>(T _v, i64 n) { return 100 + n; }
+i64 pick(bool _v, str _s) { return 500; }
+i64 near<T>(T _v, i64 _n) { return 1; }
+i64 near<T>(T _v, i32 _n) { return 2; }
+i64 size<T>(T _a, T _b) { return (i64)@size(T); }
+T same<T>(T v) { return v; }
+i32 three() { return 3; }
+i64 arguments<T>(T v, i32 n, &i32 r, i32* p) {
+    i64 calls = pick(v, n) + pick(v, 5) + pick(v, three()) + pick(v, same<i32>(4));
+    i64 values = pick(v, r + 1) + pick(v, p[0]) + pick(v, *p) + pick(v, n > 1 ? n : 2) + pick(v, n < 3);
+    return calls * 1000 + values;
+}
+i64 closest<T>(T v, i32 a, i64 b) { return 10 * near(v, a) + near(v, b); }
+i64 literals<T>(T v, i32 n) { return 10 * size(5, 6) + size(1, n) + pick(true, "x"); }
+struct Box<T> { T v; }
+impl<T> Box<T> {
+    &Box<T> me(&self) { return self; }
+    // Only code generation instantiates what the result of `me` calls.
+    i64 lazy(&self) { return self.me().late(three()); }
+    i64 result(&self) { return same(self.me()).late(true); }
+}
+impl<T> Box<T> {
+    i64 late(&self, i32 n) {
+        @println("{}", pick(self.v, three()));
+        return pick(self.v, n) + size(1, 2);
+    }
+    i64 late(&self, bool _b) { return 7; }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import std.io;
+import helper;
+i32 main() {
+    i32 n = 7;
+    Box<u8> box = { .v = 1 };
+    @println("{} {}", arguments<u8>(1, 7, &n, &n), closest<u8>(1, 1, 1));
+    i64 lazy = box.lazy();
+    @println("{} {} {}", literals<u8>(1, 1), lazy, box.result());
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 107 7\n", "{cache:?}");
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");

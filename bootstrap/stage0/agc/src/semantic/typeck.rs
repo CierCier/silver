@@ -151,6 +151,8 @@ pub struct ResolvedCallable {
     pub return_type: Type,
     /// The parameters with the type arguments of this call.
     pub argument_types: Vec<Type>,
+    /// The type arguments of this call, in declaration order.
+    pub type_arguments: Vec<Type>,
     /// The type parameters of the body that holds the call.
     pub type_parameters: HashSet<String>,
 }
@@ -6198,7 +6200,7 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &[], &Default::default(), &|_, _| true);
+        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new());
     }
 
     /// `source`, which must check cleanly, with its specializations added.

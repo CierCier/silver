@@ -176,7 +176,7 @@ impl TypeChecker {
         span: Span,
         declaration: Span,
         is_method: bool,
-        (params, declared_return): (&[Type], &Type),
+        (params, declared_return, type_params): (&[Type], &Type, &[String]),
         mapping: &HashMap<String, Type>,
         return_type: &Type,
     ) {
@@ -195,6 +195,7 @@ impl TypeChecker {
                 parameters: params.to_vec(),
                 return_type: declared_return.clone(),
                 argument_types: params.iter().map(|param| param.substitute(mapping)).collect(),
+                type_arguments: type_params.iter().filter_map(|param| mapping.get(param).cloned()).collect(),
                 type_parameters: self.current_type_params.clone(),
             },
         );
@@ -335,7 +336,7 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        let declared = (&candidate.params[..], &candidate.return_type);
+        let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
         self.record_callable(span, candidate.source.name.span, false, declared, &mapping, &return_type);
         self.record_function_monomorph(&candidate, &mapping, span);
         let params: Vec<Type> = candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
@@ -835,7 +836,7 @@ impl TypeChecker {
         }
         let fit = self.best_fit(name, found.fits, |candidate| &candidate.params, span)?;
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        let declared = (&candidate.params[..], &candidate.return_type);
+        let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
         self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
         if instance {
             // A body checked once per instantiation may select a by-value

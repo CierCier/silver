@@ -11,7 +11,7 @@ use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
-use crate::semantic::monomorph::impl_arguments;
+use crate::semantic::monomorph::{impl_arguments, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -93,90 +93,30 @@ impl VisitMut for SubstituteTypes<'_> {
 struct RewriteCallSites<'a, 'ctx>(&'a LlvmIrGenerator<'ctx>);
 
 impl VisitMut for RewriteCallSites<'_, '_> {
-    // Only these expression kinds are searched for calls.
     fn expression(&mut self, expr: &mut ast::Expression) {
-        match expr.kind.as_mut() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.0.rewrite_generic_callee(function, arguments.len());
-                for arg in arguments {
-                    self.expression(arg);
-                }
-            }
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
-            ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
-            ast::ExpressionKind::Block(_)
-            | ast::ExpressionKind::If { .. }
-            | ast::ExpressionKind::While { .. }
-            | ast::ExpressionKind::Binary { .. }
-            | ast::ExpressionKind::Unary { .. }
-            | ast::ExpressionKind::Postfix { .. }
-            | ast::ExpressionKind::FieldAccess { .. } => walk_expression_mut(self, expr),
-            _ => {}
+        let call = expr.span;
+        if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {
+            self.0.rewrite_generic_callee(function, arguments.len(), call);
         }
+        walk_expression_mut(self, expr);
     }
 }
 
 /// Collects the free-function calls with concrete generic type args as
-/// (name, args, value arity).
-struct ConcreteGenericCalls<'a>(&'a mut Vec<(String, Vec<ast::Type>, usize)>);
+/// (name, args, value arity, call).
+struct ConcreteGenericCalls<'a>(&'a mut Vec<(String, Vec<ast::Type>, usize, Span)>);
 
 impl<'ast> Visit<'ast> for ConcreteGenericCalls<'_> {
-    // Only these expression kinds are searched for calls.
     fn expression(&mut self, expr: &'ast ast::Expression) {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                if let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
-                    && let ast::TypeKind::Named(named) = ty.kind.as_ref()
-                    && named.path.len() == 1
-                    && let Some(generics) = &named.generics
-                    && !generics.is_empty()
-                {
-                    let name = named.path[0].name.clone();
-                    self.0.push((name, generics.to_vec(), arguments.len()));
-                }
-                for arg in arguments {
-                    self.expression(arg);
-                }
-            }
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
-            ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
-            ast::ExpressionKind::ForIn { iterable, body, .. } => {
-                self.expression(iterable);
-                self.block(body);
-            }
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(value)
-                        | ast::InitializerItem::Field { value, .. }
-                        | ast::InitializerItem::Index { value, .. } => self.expression(value),
-                    }
-                }
-            }
-            ast::ExpressionKind::Block(_)
-            | ast::ExpressionKind::If { .. }
-            | ast::ExpressionKind::While { .. }
-            | ast::ExpressionKind::Binary { .. }
-            | ast::ExpressionKind::Unary { .. }
-            | ast::ExpressionKind::Postfix { .. }
-            | ast::ExpressionKind::Move(_)
-            | ast::ExpressionKind::Comptime(_)
-            | ast::ExpressionKind::MethodCall { .. }
-            | ast::ExpressionKind::FieldAccess { .. }
-            | ast::ExpressionKind::Array(_)
-            | ast::ExpressionKind::Tuple(_)
-            | ast::ExpressionKind::Ternary { .. }
-            | ast::ExpressionKind::UnwrapOr { .. } => walk_expression(self, expr),
-            _ => {}
+        if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_ref()
+            && let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
+            && let ast::TypeKind::Named(named) = ty.kind.as_ref()
+            && named.path.len() == 1
+            && let Some(generics) = named.generics.as_ref().filter(|generics| !generics.is_empty())
+        {
+            self.0.push((named.path[0].name.clone(), generics.to_vec(), arguments.len(), expr.span));
         }
+        walk_expression(self, expr);
     }
 }
 
@@ -1030,7 +970,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Points a `name<T..>(..)` callee at its declared monomorphized instance.
-    fn rewrite_generic_callee(&self, function: &mut ast::Expression, arity: usize) {
+    fn rewrite_generic_callee(&self, function: &mut ast::Expression, arity: usize, call: Span) {
         // Check if this is a TypeName call that should be rewritten.
         if let ast::ExpressionKind::TypeName(ty) = function.kind.as_mut()
             && let ast::TypeKind::Named(named) = ty.kind.as_mut()
@@ -1059,12 +999,18 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // the value-arity count comes a single underscore, then the
             // sanitized param types.
             let param_prefix = format!("{base_prefix}{}_", arity);
-            let found = self
-                .function_name_to_symbol
-                .keys()
-                .filter(|name| name.starts_with(&param_prefix))
-                .min_by_key(|name| name.len())
-                .cloned();
+            let chosen = self.imported_templates.chosen(call).and_then(|chosen| {
+                let templates = self.generic_function_templates.get(&fn_name)?;
+                let (template, _) = templates.iter().find(|(template, _)| signature(template) == *chosen)?;
+                let params = template_type_params(template);
+                let mapping = params.into_iter().zip(rhs_args.iter().cloned()).collect();
+                let instance = mangle_function_instance(template, &rhs_args, &mapping);
+                self.function_name_to_symbol.contains_key(&instance).then_some(instance)
+            });
+            let found = chosen.or_else(|| {
+                let names = self.function_name_to_symbol.keys();
+                names.filter(|name| name.starts_with(&param_prefix)).min_by_key(|name| name.len()).cloned()
+            });
             if let Some(mangled) = found {
                 *function = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
@@ -1087,21 +1033,23 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         outer_body: &mut ast::Block,
     ) -> CodegenResult<()> {
-        // Worklist of (template name, concrete type args, value arity).
-        let mut pending: Vec<(String, Vec<ast::Type>, usize)> = Vec::new();
+        // Worklist of (template name, concrete type args, value arity, call).
+        let mut pending: Vec<(String, Vec<ast::Type>, usize, Span)> = Vec::new();
         ConcreteGenericCalls(&mut pending).block(outer_body);
         let mut declared: FxHashSet<String> = FxHashSet::default();
         let mut bodies: Vec<(ast::FunctionItem, String)> = Vec::new();
         let mut i = 0;
         while i < pending.len() {
-            let (fn_name, args, arg_count) = pending[i].clone();
+            let (fn_name, args, arg_count, call) = pending[i].clone();
             i += 1;
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
             };
-            // Without a checked call, one of several overloads would be a guess.
+            // Without the checker's choice, one of several overloads would be a guess.
+            let chosen = self.imported_templates.chosen(call);
             let mut fitting = templates.iter().filter(|(template, _)| {
                 template.parameters.len() == arg_count
+                    && chosen.is_none_or(|chosen| signature(template) == *chosen)
                     && template.generics.as_ref().is_some_and(|generics| {
                         let types = generics.params.iter().filter(|param| matches!(param, ast::GenericParam::Type(_)));
                         types.count() == args.len()
@@ -1129,7 +1077,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .iter()
                 .map(|(k, v)| (k.clone(), crate::types::Type::from_ast(v)))
                 .collect();
-            let instance = crate::semantic::monomorph::mangle_function_instance(
+            let instance = mangle_function_instance(
                 &template,
                 &sem_args,
                 &sem_mapping,

@@ -249,6 +249,7 @@ pub fn build_artifact(
             .collect(),
         artifact_path: None,
         generic_templates: Vec::new(),
+        template_calls: Vec::new(),
         const_templates: Vec::new(),
         unsafe_to_call: Vec::new(),
         active_cfg: Default::default(),
