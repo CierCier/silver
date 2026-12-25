@@ -741,14 +741,14 @@ impl<'t> Parser<'t> {
         {
             return None;
         }
-        // `(T)0` and `(T)x` have no reading as a parenthesized expression, so
+        // `(T)0`, `(T)x` and `(T)move x` have no reading as a parenthesized expression, so
         // generic code can write them.
         let operand = self.tokens.get(close + 1).map(|token| &token.kind);
         if let [token] = inside
             && let Token::Identifier(name) = &token.kind
             && matches!(
                 operand,
-                Some(Token::IntLiteral(_) | Token::FloatLiteral(_) | Token::Identifier(_))
+                Some(Token::IntLiteral(_) | Token::FloatLiteral(_) | Token::Identifier(_) | Token::Move)
             )
         {
             return Some(named(vec![ident(name.clone(), token.span)], None, token.span));
