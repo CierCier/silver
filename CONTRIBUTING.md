@@ -1,7 +1,9 @@
 # Contributing to Silver
 
 Keep changes focused, executable, and easy to review. Read [AGENTS.md](AGENTS.md)
-for the repository workflow and [SYNTAX.md](SYNTAX.md) before writing Silver.
+for the repository workflow and [SYNTAX.md](SYNTAX.md) before writing Silver. The
+[language specification](docs/spec/README.md) has the rules, and
+[Changing Silver](docs/spec/changing-silver.md) says how to change them.
 The [compiler reference](docs/compiler-guide.md) describes pipeline and ownership
 contracts.
 

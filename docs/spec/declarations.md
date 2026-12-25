@@ -1,0 +1,188 @@
+# Declarations
+
+## Modules and names
+
+**`decl.module`** Each file is a module. `import a.b;` makes the public items of
+`a/b.ag` visible. `import a.b { x, y as z };` also gives `y` the local name `z`.
+Selecting names does not hide the module's other items.
+
+**`decl.order`** Items can be used before they are declared.
+
+**`decl.visibility`** Items, fields and methods are public. `private` limits one to
+the file that declares it. There is no `pub`.
+
+**`decl.unique`** Two types, two globals or two functions of one module cannot
+have the same name. Nor can two fields of one struct, two variants of one enum or
+two parameters of one function. The exception is functions whose parameter types
+differ: those are overloads (`call.overload`).
+
+**`decl.scope`** A local is visible from its declaration to the end of its block.
+An inner block can declare the name again. The same block cannot. A function's
+body is an inner block of its parameters.
+
+```silver error="duplicate variable 'x'"
+i32 x = 1;
+i32 x = 2;
+```
+
+**`decl.shadow`** A local or parameter hides a function of the same name for its
+whole scope, whether or not it can be called.
+
+```silver error="'size' is not callable"
+i32 size(i32 x) { return x; }
+i32 main() {
+    i64 size = 3;
+    return size(1);
+}
+```
+
+## Functions
+
+**`decl.fn`** A function is `ReturnType name(Type param, ...) { ... }`. A path that
+reaches the end of a function that returns a value is an error. Functions cannot
+be declared inside functions.
+
+**`decl.main`** A program starts at `i32 main()`. Its result is the exit status.
+
+**`decl.extern`** `extern "C" T name(...);` declares a foreign function or variable.
+The ABI is `"C"`, `"system"`, `"cdecl"`, `"stdcall"`, `"fastcall"`, `"Rust"` or
+`"Silver"`. A call has the declared result type, and its arguments follow
+`conv.implicit`.
+
+Tests: `extern_call_result`, `cast_c_*`
+
+## Variables
+
+**`decl.var`** `T name = value;` declares a variable, and `let name = value;` takes
+the type from the value. Variables can change. There is no `mut` on a variable.
+
+**`decl.const`** A `const` variable cannot change after it is initialized, directly
+or through a `&mut` borrow. On a pointer, `const` applies to the value pointed
+to (`type.pointer`).
+
+```silver error="cannot assign to const variable"
+const i32 limit = 1;
+limit = 2;
+```
+
+Tests: `const_*`
+
+**`decl.global`** The initializer of a global is computed at compile time. A global
+without one is all zero bytes. Constants can refer to each other in any order,
+but not in a cycle.
+
+**`decl.static`** A `static` local keeps its value between calls.
+
+## Structs and enums
+
+**`decl.struct`** A struct has fields, each ending in `;`. `{ .x = 1, .y = 2 }`
+initializes by name and `{ 1, 2 }` by order. Either form must give every field
+exactly once.
+
+```silver error="missing field"
+struct Point { i32 x; i32 y; }
+i32 main() {
+    Point p = { .x = 1 };
+    return 0;
+}
+```
+
+**`decl.array-init`** `{ 1, 2, 3 }` initializes an array by order and
+`{ [2] = 5 }` by index. Elements that are not given are zero. Too many is an
+error.
+
+**`decl.enum`** An enum has variants, each ending in `;`: `A;`, `B(T, U);` or
+`C { T x; }`. Without payloads, a variant can set its number with `= 3`, and the
+next one continues from there. An enum with payloads needs a different number
+for each variant.
+
+**`decl.enum-value`** A value names the enum: `Shape.Circle(1.5)`. A pattern
+does not have to (`match.pattern`).
+
+## Traits and methods
+
+**`trait.method`** An `impl T { ... }` block adds methods to a type. The first
+parameter says how the method takes the value: `self` by value, `&self` and
+`&mut self` by reference, `*self` by raw pointer. A function without one is
+called on the type: `Vec<i64>.new()`.
+
+**`trait.impl`** `impl Trait for T` must define every method of the trait that has
+no default body. A type implements a trait at most once for the same trait
+arguments.
+
+```silver error="missing method 'area'"
+trait Area { f64 area(&self); }
+struct Square { f64 side; }
+impl Area for Square { }
+i32 main() { return 0; }
+```
+
+**`trait.super`** `trait X = A + B { ... }` requires `A` and `B`. A type that
+implements `X` must implement them too. `trait X = A + B;` is an alias: a type
+has it when it has `A` and `B`, and nobody implements it directly.
+
+Tests: `impl_supertrait_*`, `trait_alias_*`, `supertrait_*`
+
+**`trait.same-name`** If two methods with the same name fit a call equally well,
+the call is an error, also when one comes from a trait and one does not.
+
+## Generics
+
+**`generic.params`** A function, struct, enum, trait, `impl` or method can take
+type parameters and constant parameters: `<T, const i64 N>`. Type parameters can
+have defaults, after those that do not.
+
+**`generic.bounds`** `T{A, B}` means `T` implements `A` and `B`. `where T{A}` after
+the signature says the same. Each call checks that the type arguments implement
+the bounds.
+
+**`generic.checked-once`** A generic body is checked where it is written, not where
+it is used. It can call a method on a `T` only if a bound of `T` declares it.
+Operators and copies are `Q5` in [Open questions](open-questions.md).
+
+```silver error="cannot call method"
+i64 show<T>(&T value) { return value.id(); }
+i32 main() { return 0; }
+```
+
+Tests: `generic_*`, `bound_*`
+
+**`generic.callable`** `F{Out(In)}` means a value of type `F` can be called many
+times with an `In` and returns an `Out`. Functions and lambdas fit, except a
+lambda that moves a captured value out.
+
+```silver prints="11"
+i64 twice<F{i64(i64)}>(F f, i64 x) { return f(f(x)); }
+i32 main() {
+    i64 step = 5;
+    @println("{}", twice((i64 x) => x + step, 1));
+    return 0;
+}
+```
+
+Tests: `callable_bound_*`
+
+**`generic.infer`** Type arguments come from the call's arguments and then from the
+type the context expects. One that neither decides is an error. A function call
+can also write them: `make<i32>()`. A method call cannot.
+
+**`generic.copy`** `Copy` is a built-in bound for the types that `own.copy` lists.
+
+## Attributes and configuration
+
+**`decl.attribute`** `#[name]` or `#[name(args)]` before an item changes how it is
+compiled. The attributes are `align`, `cfg`, `export`, `inline(always)`,
+`kernel`, `link`, `link_module`, `link_name`, `no_sanitize`, `noreturn`,
+`packed`, `repr(C)`, `safe`, `serialize`, `target_feature`, `test`, `used` and
+`volatile`.
+
+**`decl.cfg`** `#[cfg(key)]` and a top-level `if (@cfg(key)) { ... } else { ... }`
+keep or drop items before their names and imports are looked up. A key that is
+not set is false. `cpu.*` keys are tested when the program runs, so they cannot
+select items.
+
+Tests: `cfg_else_if_branch`
+
+**`decl.macro`** `macro` defines a macro and `@name(...)` calls it. A macro
+substitutes expressions, so an argument runs as many times as the macro uses it.
+See [user macros](../macros.md).
