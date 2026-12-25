@@ -449,13 +449,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Whether a user-defined cast converts `argument` to type `parameter`. A
     /// cast of a type to itself runs only where it is written.
     fn is_cast_to_parameter(&mut self, argument: &ast::Expression, parameter: &ast::Type) -> bool {
-        // A generic instance goes by its arguments or by its mangled name.
-        let name = |ty: &ast::Type| match Type::from_ast(ty) {
-            Type::Named { path, generics } => crate::semantic::monomorph::mangle_name(&path.join("::"), &generics),
-            ty => ty.canonical_key(),
-        };
         self.user_cast(argument, parameter).is_some()
-            && self.resolve_argument_type(argument).is_none_or(|ty| name(&ty) != name(parameter))
+            && self
+                .resolve_argument_type(argument)
+                .is_none_or(|ty| Self::cast_method_name(&ty) != Self::cast_method_name(parameter))
     }
 
     /// Keeps a temporary `argument` that a user-defined cast only borrows until
