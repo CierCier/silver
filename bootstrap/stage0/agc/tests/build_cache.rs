@@ -874,6 +874,34 @@ i32 main() {
 }
 
 #[test]
+fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
+    let project = Project::new("imported-overload");
+    project.write(
+        "helper.ag",
+        r#"i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
+i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+struct Wrap<T> { T v; }
+impl<T> Wrap<T> { i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(self.v, 1); } }
+i32 main() {
+    Wrap<i32> small = { .v = 1 };
+    Wrap<i64> wide = { .v = 1 };
+    return small.both() == 204104 && wide.both() == 208108 && pick(small.v, 1) == 104 ? 0 : 1;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");

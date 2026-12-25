@@ -1,0 +1,27 @@
+// safety: run-pass
+// A call to an overloaded generic function runs the overload the checker chose,
+// with written type arguments, and in every instance of a generic body.
+i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
+i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+
+struct Wrap<T> { T v; }
+impl<T> Wrap<T> {
+    i64 inferred(&self) { T local = self.v; return 1000 * pick(local, true) + pick(self.v, 1); }
+    i64 written(&self) { return 1000 * pick<T>(self.v, true) + pick<T>(self.v, 1); }
+}
+
+i64 inferred<T>(T v) { return 1000 * pick(v, true) + pick(v, 1); }
+i64 written<T>(T v) { return 1000 * pick<T>(v, true) + pick<T>(v, 1); }
+
+i32 main() {
+    if (pick<i32>(1, true) != 204 || pick<i32>(1, 1) != 104) { return 1; }
+    if (pick(1, true) != 204 || pick(1, 1) != 104) { return 2; }
+    Wrap<i32> small = { .v = 1 };
+    Wrap<i64> wide = { .v = 1 };
+    if (small.inferred() != 204104 || wide.inferred() != 208108) { return 3; }
+    if (small.written() != 204104 || wide.written() != 208108) { return 4; }
+    i64 n = 1;
+    if (inferred((i32)1) != 204104 || inferred(n) != 208108) { return 5; }
+    if (written((i32)1) != 204104 || written(n) != 208108) { return 6; }
+    return 0;
+}

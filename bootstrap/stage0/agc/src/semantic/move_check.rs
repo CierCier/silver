@@ -3777,7 +3777,7 @@ mod tests {
         let inferred_lets = checker.take_inferred_lets();
         crate::semantic::typeck::populate_inferred_let_types(&mut program, &inferred_lets);
         crate::semantic::monomorph::refresh_monomorph_bodies(&mut monomorphs, &program);
-        let items = crate::semantic::monomorph::append_monomorphs(&mut program, &monomorphs, &[], &|_, _| true);
+        let items = crate::semantic::monomorph::append_monomorphs(&mut program, &monomorphs, &[], &Default::default(), &|_, _| true);
         let instances = crate::parser::ast::Program {
             attributes: Vec::new(),
             items,

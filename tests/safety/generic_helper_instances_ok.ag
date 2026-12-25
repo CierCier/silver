@@ -13,6 +13,8 @@ impl<T> Wrap<T> {
     i64 in_let(&self) { T local = self.v; i64 n = width(local); return n; }
     i64 of_parameter(&self, T x) { return width(x); }
     i64 of_field(&self) { return width(self.v) + width_behind(&self.inner.x); }
+    i64 unused<U>(&self, U x) { return width(x); }
+    i64 of_both<U>(&self, U x) { return 10 * width(self.v) + width(x); }
     cast i64(Wrap<T> self) { return width(self.v); }
 }
 
@@ -34,6 +36,8 @@ i32 main() {
     Wrap<bool> c = { .v = true, .inner = { .x = true } };
     if (a.of_local() != 4 || b.of_local() != 8 || c.of_local() != 1) { return 1; }
     if (!measures(a, 4) || !measures(b, 8) || !measures(c, 1)) { return 2; }
+
+    if (a.of_both(true) != 41 || b.of_both(true) != 81 || a.of_both(b.v) != 48) { return 4; }
 
     Vec<i32> items = Vec<i32>.new();
     items.push(4);

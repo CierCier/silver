@@ -6206,7 +6206,7 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &|_, _| true);
+        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &|_, _| true);
     }
 
     /// `source`, which must check cleanly, with its specializations added.
