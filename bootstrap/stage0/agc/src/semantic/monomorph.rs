@@ -12,7 +12,7 @@ use crate::parser::ast;
 use crate::semantic::tree_shake::names_used_in;
 use crate::parser::visit::{
     Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
-    walk_item_mut, walk_local_mut, walk_statement_mut, walk_type, walk_type_mut,
+    walk_item_mut, walk_local_mut, walk_type, walk_type_mut,
 };
 use crate::types::Type;
 
@@ -256,7 +256,10 @@ pub fn append_monomorphs(
     for item in &mut generic_impls {
         item.items.retain(|member| !matches!(member, ast::ImplItemKind::Cast(_)));
     }
-    let impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, bounds_hold);
+    let mut impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, bounds_hold);
+    // The copies of a method share their spans, so its calls are resolved here,
+    // where each copy's types are known.
+    let mut found_requests = discover_bare_generic_calls(&mut impl_items, program, &imported_fn_templates, &generated);
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
     for item in &impl_items {
@@ -266,6 +269,7 @@ pub fn append_monomorphs(
 
     // Process function/method monomorphization requests to fixpoint.
     let mut current_requests: Vec<MonomorphRequest> = requests.to_vec();
+    current_requests.append(&mut found_requests);
     normalize_requests_defaults(&mut current_requests, &defaults);
     let mut generation = 0usize;
     loop {
@@ -1899,9 +1903,10 @@ fn impl_mapping(impl_item: &ast::ImplItem, inst: &TypeInstance) -> Option<HashMa
     if params.is_empty() {
         params.extend(inst.mapping.keys().cloned());
     }
-    let instance = Type::Named { path: vec![inst.base.clone()], generics: inst.args.clone() };
+    let (_, args) = impl_self_owner(&impl_item.self_type);
     let mut mapping = HashMap::default();
-    let applies = unify_call_arg(&Type::from_ast(&impl_item.self_type), &instance, &params, &mut mapping);
+    let applies = args.len() == inst.args.len()
+        && args.iter().zip(&inst.args).all(|(arg, found)| unify_call_arg(arg, found, &params, &mut mapping));
     applies.then_some(mapping)
 }
 
@@ -2403,6 +2408,34 @@ impl<'a> BareCallDiscoverer<'a> {
         None
     }
 
+    /// The type of an argument, also of a field of a struct the program holds.
+    fn argument_type(&self, expr: &ast::Expression) -> Option<Type> {
+        let (object, field) = match expr.kind.as_ref() {
+            ast::ExpressionKind::FieldAccess { object, field } => (object, field),
+            ast::ExpressionKind::Reference { is_mutable, expression } => {
+                let inner = Box::new(self.argument_type(expression)?);
+                return Some(Type::Pointer { is_mutable: *is_mutable, is_volatile: false, inner });
+            }
+            ast::ExpressionKind::Move(inner) => return self.argument_type(inner),
+            _ => return infer_bare_arg_type(expr, &self.scope),
+        };
+        let mut owner = self.argument_type(object)?;
+        while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
+            owner = *inner;
+        }
+        let Type::Named { path, generics } = owner else {
+            return None;
+        };
+        let name = mangle_name(path.last()?, &generics);
+        self.program.items.iter().find_map(|item| match &item.kind {
+            ast::ItemKind::Struct(item) if item.name.name == name => {
+                let field = item.fields.iter().find(|candidate| candidate.name.name == field.name)?;
+                Some(Type::from_ast(&field.field_type))
+            }
+            _ => None,
+        })
+    }
+
     fn visit_bare_call(
         &mut self,
         function_expr: &mut ast::Expression,
@@ -2446,7 +2479,7 @@ impl<'a> BareCallDiscoverer<'a> {
             if !type_mentions_vars(param, &vars) {
                 continue;
             }
-            let Some(arg) = infer_bare_arg_type(arg_expr, &self.scope) else {
+            let Some(arg) = self.argument_type(arg_expr) else {
                 return;
             };
             if !unify_call_arg(param, &arg, &vars, &mut mapping) {
@@ -2501,17 +2534,9 @@ impl VisitMut for BareCallDiscoverer<'_> {
         self.scope = saved;
     }
 
-    fn statement(&mut self, statement: &mut ast::Statement) {
-        match &statement.kind {
-            // A `let` only binds: its initializer is left to the typed passes.
-            ast::StatementKind::Let(binding) => MethodCallRewrite::bind_let(binding, &mut self.scope),
-            _ => walk_statement_mut(self, statement),
-        }
-    }
-
     fn local(&mut self, binding: &mut ast::LetStatement) {
-        MethodCallRewrite::bind_let(binding, &mut self.scope);
         walk_local_mut(self, binding);
+        MethodCallRewrite::bind_let(binding, &mut self.scope);
     }
 
     fn expression(&mut self, expr: &mut ast::Expression) {
