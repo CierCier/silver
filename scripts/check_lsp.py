@@ -4187,18 +4187,20 @@ class NativeLsp(unittest.TestCase):
                 uri, helper.as_uri(), self.uri("other.ag")})
 
     def test_closed_file_changed_without_a_new_timestamp_is_read_again(self):
-        # A file system may give two writes in a row the same timestamp.
+        # A file system may give two writes in a row the same timestamp. One in
+        # the future is recent however slowly the test runs.
+        stamp = (time.time_ns() + 3600 * 10**9,) * 2
         late = self.root / "late.ag"
         main = self.root / "uses_late.ag"
         main.write_text("import late;\ni32 main() { return late_answer(1); }\n")
         late.write_text("")
-        stamp = late.stat()
+        os.utime(late, ns=stamp)
         self.assertEqual(self.session.result("workspace/symbol", {"query": "late_answer"}), [])
         uri = self.open(main.read_text(), "uses_late.ag")
         self.assertTrue(self.session.published(uri, 1)["diagnostics"])
         text = "i32 late_answer(i32 value) { return value; }\n"
         late.write_text(text)
-        os.utime(late, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        os.utime(late, ns=stamp)
         references = self.session.result("textDocument/references", {
             **self.at(late.as_uri(), text, "late_answer"), "context": {"includeDeclaration": True}})
         self.assertEqual({entry["uri"] for entry in references}, {late.as_uri(), uri})
