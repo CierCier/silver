@@ -132,6 +132,7 @@ struct HttpConnection {
     u8* read_buf;
     i64 read_buf_len;
     i64 read_buf_pos;
+    bool timed_out; // a read or write ran into the socket timeout
 }
 
 impl Drop for HttpConnection {
@@ -161,7 +162,10 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
         } else {
             r = conn.stream.read(&conn.read_buf[0], 1024);
         }
-        if (r.failed()) { return r; }
+        if (r.failed()) {
+            conn.timed_out = r.err_is(EAGAIN);
+            return r;
+        }
         if (r.value() == 0) { return Ok(0); }
         conn.read_buf_len = r.value();
         conn.read_buf_pos = 0;
@@ -182,11 +186,15 @@ Result<i64, Error> http_transport_read(void* ctx, u8* buf, i64 len) {
 #[inline(always)]
 Result<i64, Error> http_transport_write(void* ctx, u8* buf, i64 len) {
     HttpConnection* conn = (HttpConnection*)ctx;
+    Result<i64, Error> r;
     if (conn.use_tls) {
         Result<i64, Error>(void*, u8*, i64) f = g_tls_provider.write;
-        return f(&conn.tls_state[0], buf, len);
+        r = f(&conn.tls_state[0], buf, len);
+    } else {
+        r = conn.stream.write(buf, len);
     }
-    return conn.stream.write(buf, len);
+    if (r.failed()) { conn.timed_out = r.err_is(EAGAIN); }
+    return r;
 }
 
 /// Returns a buffered transport view of `conn`. It borrows `conn`, which
@@ -215,12 +223,12 @@ struct PoolEntry {
 /// Internal: process-wide LRU counter for pool entries. Not synchronized.
 i64 g_pool_seq = 0;
 
-/// Idle keep-alive connections, at most `max_idle` (2) per host, guarded by
+/// Idle keep-alive connections, at most `max_idle` (2) in all, guarded by
 /// `lock`. Dropping it closes them.
 struct ConnectionPool {
     Vec<PoolEntry> entries;
     RawMutex lock;
-    i32 max_idle; // Go's MaxIdleConnsPerHost
+    i32 max_idle; // Go's MaxIdleConns
 }
 
 impl ConnectionPool {
@@ -1698,8 +1706,8 @@ impl HttpClient {
         return Ok(move connection);
     }
 
-    /// Limit on idle keep-alive connections kept per host (Go's
-    /// MaxIdleConnsPerHost; default 2).
+    /// Limit on idle keep-alive connections kept over all hosts (Go's
+    /// MaxIdleConns; default 2). 0 keeps none.
     void set_pool_max_idle(&mut self, i32 limit) {
         self.pool.max_idle = limit;
     }
@@ -1720,11 +1728,11 @@ impl HttpClient {
     }
 
     /// Take an idle pooled connection for (host, port, https), or open a
-    /// fresh one. `reused` is true when the connection came from the pool;
-    /// callers retry once on reused connections whose peer closed.
+    /// fresh one. `reused` is true when the connection came from the pool.
+    /// Pooled connections that the peer closed are discarded.
     Result<HttpConnection, Error> acquire(*self, str host, u16 port, bool https, bool* reused) {
         *reused = false;
-        if (self.use_pool) {
+        while (self.use_pool) {
             self.pool.lock.lock();
             i64 best = -1;
             i64 i = 0;
@@ -1738,22 +1746,27 @@ impl HttpClient {
                 }
                 i = i + 1;
             }
-            if (best >= 0) {
-                PoolEntry entry = http_pool_remove_at(&self.pool.entries, best);
+            if (best < 0) {
                 self.pool.lock.unlock();
-                HttpConnection pooled = move entry.conn;
+                break;
+            }
+            PoolEntry entry = http_pool_remove_at(&self.pool.entries, best);
+            self.pool.lock.unlock();
+            HttpConnection pooled = move entry.conn;
+            // Nothing should arrive on an idle connection.
+            if (pooled.pending() < 0) {
                 *reused = true;
                 return Ok(move pooled);
             }
-            self.pool.lock.unlock();
+            pooled.close();
         }
         return http_open(host, port, self.timeout_secs);
     }
 
     /// Return a fully-read, reusable connection to the pool, or close it.
-    /// `conn` must have no unread response data.
+    /// One with bytes left over after the response is closed.
     void release(*self, str host, u16 port, bool https, HttpConnection conn) {
-        if (!self.use_pool) {
+        if (!self.use_pool || self.pool.max_idle <= 0 || conn.read_buf_pos < conn.read_buf_len) {
             conn.close();
             return;
         }
@@ -1788,45 +1801,56 @@ impl HttpClient {
     /// https connection, the TLS handshake done.
     private Result<HttpConnection, Error> open_hop(*self, str host, u16 port, bool https, bool* reused) {
         Result<HttpConnection, Error> opened = self.acquire(host, port, https, reused);
-        if (opened.failed()) { return Err(opened.get_error()); }
+        if (opened.failed()) { return opened; }
         HttpConnection conn = opened.unwrap();
-        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
-        if (https && !*reused) {
-            Error err;
-            if (!self.tls_handshake(&conn, host, &mut err)) {
-                return Err(move err);
-            }
-        }
+        Error err;
+        if (!self.prepare(&conn, host, https && !*reused, &mut err)) { return Err(move err); }
         return Ok(move conn);
+    }
+
+    /// Internal: applies the client timeout and does the TLS handshake if
+    /// `handshake` asks for it, so that the timeout bounds it too.
+    private bool prepare(*self, HttpConnection* conn, str host, bool handshake, Error* err) {
+        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
+        return !handshake || self.tls_handshake(conn, host, err);
     }
 
     /// Internal: `conn.send_head` or `conn.send` with the client's limits.
     private Result<HttpResponse, Error> send_on(*self, HttpConnection* conn, HttpRequest* request, bool head_only) {
-        if (head_only) { return conn.send_head(request, self.max_header_bytes); }
-        return conn.send(request, self.max_header_bytes, self.max_body_bytes);
+        Result<HttpResponse, Error> r = head_only
+            ? conn.send_head(request, self.max_header_bytes)
+            : conn.send(request, self.max_header_bytes, self.max_body_bytes);
+        if (!r.failed()) { return r; }
+        Error e = r.get_error();
+        if (e.code == HTTP_ERR_IO && conn.timed_out) {
+            return Err(HTTP_ERR_TIMEOUT, "request timed out");
+        }
+        return Err(move e);
     }
 
-    /// Internal: sends `request` on `conn`. When a pooled connection fails (its
-    /// peer closed it while idle, so nothing was sent), discards it and retries
-    /// once, leaving the fresh connection in `conn`.
+    /// Internal: sends `request` on `conn`. When the peer closed a pooled
+    /// connection without a word, sends it again on a new one, which is left in
+    /// `conn`. The peer may have acted on the first copy, so like Go this
+    /// repeats only the methods that are safe to repeat, and never after a
+    /// timeout.
     private Result<HttpResponse, Error> send_retry(*self, HttpConnection* conn, bool reused, HttpRequest* request,
                                            str host, u16 port, bool https, bool head_only) {
         Result<HttpResponse, Error> r = self.send_on(conn, request, head_only);
-        if (!r.failed() || !reused) { return r; }
+        // Without a byte of an answer, only its end makes one malformed. A TLS
+        // peer can end the session and keep the socket open.
+        i64 code = match r { Ok(_response) : 0, Err(e) : e.code, };
+        if (code == 0 || !reused || code == HTTP_ERR_TIMEOUT || conn.read_buf_len > 0) { return r; }
+        bool ended = code == HTTP_ERR_MALFORMED || conn.stream.pending() == 0;
+        bool repeatable = request.method == "GET" || request.method == "HEAD"
+            || request.method == "OPTIONS" || request.method == "TRACE";
+        if (!repeatable || !ended) { return r; }
         conn.close();
-        bool reused2 = false;
-        Result<HttpConnection, Error> reopened = self.acquire(host, port, https, &mut reused2);
+        Result<HttpConnection, Error> reopened = http_open(host, port, self.timeout_secs);
         if (reopened.failed()) { return r; }
         HttpConnection fresh = reopened.unwrap();
-        if (https) {
-            Error err;
-            if (!self.tls_handshake(&fresh, host, &mut err)) {
-                fresh.close();
-                return Err(move err);
-            }
-        }
+        Error err;
+        if (!self.prepare(&fresh, host, https, &mut err)) { return Err(move err); }
         *conn = move fresh;
-        if (self.timeout_secs > 0) { conn.set_timeout(self.timeout_secs); }
         return self.send_on(conn, request, head_only);
     }
 
@@ -2173,7 +2197,20 @@ impl HttpConnection {
         conn.read_buf = (u8*)malloc(4096);
         conn.read_buf_len = 0;
         conn.read_buf_pos = 0;
+        conn.timed_out = false;
         return move conn;
+    }
+
+    /// What a read would find now, without blocking or consuming it: 1 for data,
+    /// 0 for the end of the stream or a failed connection, -1 for nothing yet.
+    i64 pending(*self) {
+        if (self.read_buf_pos < self.read_buf_len) { return 1; }
+        i64 found = self.stream.pending();
+        // Under TLS, what arrived may be a session ticket or the end of the session.
+        if (found <= 0 || !self.use_tls) { return found; }
+        if (!self.stream.set_nonblocking(true)) { return 0; }
+        found = transport_tls_pending(&self.tls_state[0]);
+        return self.stream.set_nonblocking(false) ? found : 0;
     }
 
     /// Puts `len` bytes back to be read next. Replaces any unread buffered

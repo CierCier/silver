@@ -5,12 +5,12 @@ use std::time::SystemTime;
 
 use crate::diagnostics::{Diagnostic, messages as msg};
 use crate::lexer;
-use crate::module_artifact::ModuleArtifact;
+use crate::module_artifact::{ExportKind, ModuleArtifact};
 use crate::module_loader::{
     ModuleLoader, ResolvedSourceImportKind, import_path_to_string, validate_import_conflicts,
 };
 use crate::parser::ast;
-use crate::parser::visit::{Visit, walk_expression, walk_statement};
+use crate::parser::visit::{Visit, walk_expression, walk_item, walk_type};
 
 /// Cache keyed by file path: (mtime_nanos, fully-parsed program).
 pub type FileItemCache = HashMap<PathBuf, (u128, ast::Program)>;
@@ -139,12 +139,10 @@ impl<'a> FileImportResolverHook<'a> {
         // Auto-import: bare enum constructors (`Some`/`None` for Optional,
         // `Ok`/`Err` for Result) resolve via typeck's expected-type inference
         // but need the enum types registered. Inject the matching std module
-        // when the source uses those bare names without an explicit import.
-        for (enum_name, constructors, module) in CONSTRUCTOR_MODULES {
-            if !defines_type(&program.items, enum_name) && uses_type_or_constructor(&program.items, constructors) {
-                auto_modules.push(module);
-            }
-        }
+        // when the source uses those bare names, unless a module it imports
+        // turns out to define the type.
+        let used_types =
+            CONSTRUCTOR_MODULES.map(|(_, constructors, _)| uses_type_or_constructor(&program.items, constructors));
 
         // Auto-import for builtin macros.
         for (macros, module) in MACRO_MODULES {
@@ -164,14 +162,21 @@ impl<'a> FileImportResolverHook<'a> {
         self.lower_program_recursive(program, base_dir)?;
 
         let mut post_auto_modules: Vec<&[&str]> = Vec::new();
-        for (enum_name, _, module) in &CONSTRUCTOR_MODULES[..2] {
-            let imports_use_it = self.module_imports.iter().any(|(_, artifact)| {
+        for ((enum_name, _, module), used) in CONSTRUCTOR_MODULES.iter().zip(used_types) {
+            let imports_define_it = self.module_imports.iter().any(|(_, artifact)| {
+                artifact.exports.iter().any(|export| {
+                    export.name == *enum_name
+                        && matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+                })
+            });
+            let imports_use_it = *enum_name != "Error" && self.module_imports.iter().any(|(_, artifact)| {
                 artifact.exports.iter().any(|export| {
                     export.signature.contains(enum_name)
                         || export.fields.iter().any(|f| f.type_key.contains(enum_name))
                 })
             });
-            if imports_use_it
+            if (used || imports_use_it)
+                && !imports_define_it
                 && !defines_type(&program.items, enum_name)
                 && !self.seen_modules.contains(&module.join("."))
             {
@@ -706,130 +711,83 @@ fn defines_type(items: &[ast::Item], name: &str) -> bool {
     })
 }
 
-/// True when any item in `items` uses a bare identifier or type named in `names`
-/// in an expression or type position. Used to decide whether to auto-inject
-/// `std.optional` / `std.result` / `std.error`.
+/// True when `items` name one of `names` as a type, a value or a constructor.
+/// Used to decide whether to auto-inject `std.optional` / `std.result` /
+/// `std.error`.
 fn uses_type_or_constructor(items: &[ast::Item], names: &[&str]) -> bool {
-    let mut scan = Scan::new(
-        |names, expression| match expression {
-            // Bare `None` / `Err`, and the callee of a bare `Some(...)` / `Ok(...)`.
-            ast::ExpressionKind::Identifier(ident) => names.contains(&ident.name.as_str()),
-            ast::ExpressionKind::MethodCall { method, .. } => {
-                names.contains(&"Optional") && matches!(method.name.as_str(), "is_some" | "is_none")
-            }
-            _ => false,
-        },
-        names,
-        true,
-    );
-    for item in items {
-        match &item.kind {
-            ast::ItemKind::Struct(s) => s.fields.iter().for_each(|field| scan.type_name(&field.field_type)),
-            ast::ItemKind::GlobalVariable(global) => scan.type_name(&global.var_type),
-            ast::ItemKind::Impl(implementation) => scan.type_name(&implementation.self_type),
-            _ => {}
+    uses(items, names, true, |names, expression| match expression {
+        // Bare `None` / `Err`, and the callee of a bare `Some(...)` / `Ok(...)`.
+        ast::ExpressionKind::Identifier(ident) => names.contains(&ident.name.as_str()),
+        ast::ExpressionKind::MethodCall { method, .. } => {
+            names.contains(&"Optional") && matches!(method.name.as_str(), "is_some" | "is_none")
         }
-        for (parameters, return_type, body) in functions(item) {
-            parameters.iter().for_each(|p| scan.type_name(&p.param_type));
-            return_type.into_iter().for_each(|ty| scan.type_name(ty));
-            scan.block(body);
-        }
-        if let ast::ItemKind::Macro(definition) = &item.kind {
-            scan.block(&definition.body);
-        }
-    }
-    scan.found
+        _ => false,
+    })
 }
 
-/// The signatures and bodies of the free function or methods that `item` defines.
-fn functions(item: &ast::Item) -> impl Iterator<Item = (&[ast::Parameter], Option<&ast::Type>, &ast::Block)> {
-    let (free, members) = match &item.kind {
-        ast::ItemKind::Function(f) => (Some((&f.parameters[..], f.return_type.as_ref(), &f.body)), &[][..]),
-        ast::ItemKind::Impl(implementation) => (None, &implementation.items[..]),
-        _ => (None, &[][..]),
-    };
-    free.into_iter().chain(members.iter().filter_map(|member| match member {
-        ast::ImplItemKind::Function(f) => Some((&f.parameters[..], f.return_type.as_ref(), &f.body)),
-        _ => None,
-    }))
+fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
+    uses(items, macro_names, false, |names, expression| {
+        matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
+    })
 }
 
-/// A search for an expression or type that pulls in a std module. It looks at
-/// the positions listed here only: not types inside expressions, `for`
-/// initializers and increments, match guards, `asm` or enum variant payloads.
+/// Whether an expression names something that pulls in a std module.
+type Hit = fn(&[&str], &ast::ExpressionKind) -> bool;
+
 struct Scan<'n> {
     names: &'n [&'n str],
-    /// Whether a type annotation counts, not only what `hit` accepts.
+    /// Whether a type with one of `names` counts too.
     types: bool,
-    hit: fn(&[&str], &ast::ExpressionKind) -> bool,
+    hit: Hit,
     found: bool,
 }
 
-impl<'n> Scan<'n> {
-    fn new(hit: fn(&[&str], &ast::ExpressionKind) -> bool, names: &'n [&'n str], types: bool) -> Self {
-        Self { names, types, hit, found: false }
-    }
-
-    fn type_name(&mut self, ty: &ast::Type) {
-        match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) => {
-                self.found |= named.path.iter().any(|id| self.names.contains(&id.name.as_str()));
-                named.generics.iter().flatten().for_each(|ty| self.type_name(ty));
-            }
-            ast::TypeKind::Reference(reference) => self.type_name(&reference.inner),
-            ast::TypeKind::Pointer(pointer) => self.type_name(&pointer.inner),
-            ast::TypeKind::Slice(slice) => self.type_name(&slice.element_type),
-            ast::TypeKind::Array(array) => self.type_name(&array.element_type),
-            ast::TypeKind::Optional(inner) => self.type_name(inner),
-            _ => {}
-        }
-    }
-}
-
 impl<'a> Visit<'a> for Scan<'_> {
-    fn statement(&mut self, statement: &'a ast::Statement) {
-        if let ast::StatementKind::Defer(inner) = &statement.kind
-            && !matches!(inner.kind, ast::StatementKind::Expression(_) | ast::StatementKind::Block(_))
-        {
-            return;
-        }
-        if let ast::StatementKind::Let(binding) = &statement.kind
-            && self.types
-        {
-            binding.type_annotation.iter().for_each(|ty| self.type_name(ty));
-        }
-        walk_statement(self, statement);
-    }
-
-    fn expression(&mut self, expression: &'a ast::Expression) {
-        if self.found || (self.hit)(self.names, expression.kind.as_ref()) {
-            self.found = true;
-            return;
-        }
-        match expression.kind.as_ref() {
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
-            ast::ExpressionKind::Lambda { body, .. } => self.block(body),
-            ast::ExpressionKind::For { condition, body, .. } => {
-                self.expression(condition);
-                self.block(body);
-            }
-            ast::ExpressionKind::Match { expression, arms } => {
-                self.expression(expression);
-                arms.iter().for_each(|arm| self.expression(&arm.body));
-            }
-            ast::ExpressionKind::MacroCall { args, .. } => {
-                for argument in args {
-                    if let ast::MacroArg::Expression(value) = argument {
-                        self.expression(value);
+    fn item(&mut self, item: &'a ast::Item) {
+        match &item.kind {
+            ast::ItemKind::TypeAlias(alias) => self.ty(&alias.type_def),
+            ast::ItemKind::Trait(item) => {
+                for member in &item.items {
+                    match member {
+                        ast::TraitItemKind::Function(f) => f.default_body.iter().for_each(|body| self.block(body)),
+                        ast::TraitItemKind::AssociatedType(associated) => {
+                            associated.default.iter().for_each(|ty| self.ty(ty));
+                        }
+                        ast::TraitItemKind::AssociatedFunctionValue(_) => {}
                     }
                 }
             }
-            ast::ExpressionKind::Asm { .. } | ast::ExpressionKind::EnumVariant { .. } => {}
-            _ => walk_expression(self, expression),
+            ast::ItemKind::Impl(item) => {
+                for member in &item.items {
+                    if let ast::ImplItemKind::AssociatedType(associated) = member {
+                        self.ty(&associated.type_def);
+                    }
+                }
+            }
+            _ => {}
+        }
+        walk_item(self, item);
+    }
+
+    fn expression(&mut self, expression: &'a ast::Expression) {
+        self.found |= (self.hit)(self.names, expression.kind.as_ref());
+        if !self.found {
+            walk_expression(self, expression);
         }
     }
 
-    fn ty(&mut self, _: &'a ast::Type) {}
+    fn ty(&mut self, ty: &'a ast::Type) {
+        if let ast::TypeKind::Named(named) = ty.kind.as_ref() {
+            self.found |= self.types && named.path.iter().any(|id| self.names.contains(&id.name.as_str()));
+        }
+        walk_type(self, ty);
+    }
+}
+
+fn uses(items: &[ast::Item], names: &[&str], types: bool, hit: Hit) -> bool {
+    let mut scan = Scan { names, types, hit, found: false };
+    items.iter().for_each(|item| scan.item(item));
+    scan.found
 }
 
 fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
@@ -838,25 +796,6 @@ fn uses_json_or_serialize(items: &[ast::Item]) -> bool {
             .iter()
             .any(|attr| attr.name.name == "serialize" || attr.name.name == "serialise")
     })
-}
-
-fn uses_macro(items: &[ast::Item], macro_names: &[&str]) -> bool {
-    let mut scan = Scan::new(
-        |names, expression| {
-            matches!(expression, ast::ExpressionKind::MacroCall { name, .. } if names.contains(&name.name.as_str()))
-        },
-        macro_names,
-        false,
-    );
-    for item in items {
-        for (_, _, body) in functions(item) {
-            scan.block(body);
-        }
-        if let ast::ItemKind::Macro(definition) = &item.kind {
-            scan.block(&definition.body);
-        }
-    }
-    scan.found
 }
 
 #[cfg(test)]
@@ -875,13 +814,22 @@ mod tests {
     }
 
     #[test]
-    fn a_type_annotation_uses_its_type() {
+    fn every_position_of_a_type_or_constructor_uses_it() {
         for source in [
             "void f() { Vec<Optional<i64>>* v; }",
             "struct S { &Optional<i64> field; }",
             "void f() { let v = None; }",
+            "void f() { for (let x = Some(3); false; ) {} }",
+            "void f() { for (i64 i = 0; i < 1; i = Some(3).unwrap()) {} }",
+            "enum E { A(Optional<i64>); B; }",
+            "type O = Optional<i64>;",
+            "trait T { Optional<i64> g(&self); }",
+            "trait T { i64 g(&self) { return Some(3).unwrap(); } }",
+            "impl T for S { type Item = Optional<i64>; }",
+            "void f([Optional<i64>, i64] a) {}",
+            "i64 f(i64 a) { return match (a) { 1, a == Some(1).unwrap(): 1, _: 2 }; }",
         ] {
-            assert!(uses_type_or_constructor(&items(source), &["Optional", "None"]), "{source}");
+            assert!(uses_type_or_constructor(&items(source), &["Optional", "Some", "None"]), "{source}");
         }
         assert!(!uses_type_or_constructor(&items("void f() { i64 n = 1; }"), &["Optional", "None"]));
     }

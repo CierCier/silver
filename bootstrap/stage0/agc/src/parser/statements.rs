@@ -141,7 +141,7 @@ impl<'t> Parser<'t> {
         let statements = self.within(close, |p| {
             let mut statements = Vec::new();
             while !p.eof() {
-                p.block_statement(value_tail, &mut statements)?;
+                p.nested(|p| p.block_statement(value_tail, &mut statements))?;
             }
             Ok::<_, ParseError>(statements)
         });
@@ -393,7 +393,7 @@ impl<'t> Parser<'t> {
         let else_branch = if !self.eat(&Token::Else) {
             None
         } else if self.at(&Token::If) {
-            let nested = self.if_statement()?;
+            let nested = self.nested(Self::if_statement)?;
             Some(Block {
                 span: nested.span,
                 statements: vec![nested],

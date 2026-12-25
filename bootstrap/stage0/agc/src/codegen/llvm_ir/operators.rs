@@ -1993,6 +1993,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.cast_expr_to_ast_type(value, None, target_type, span)
     }
 
+    /// The `cast Target(...)` method for the source expression's type, if any.
+    pub(crate) fn user_cast(
+        &mut self,
+        source_expr: &ast::Expression,
+        target_type: &ast::Type,
+    ) -> Option<inkwell::values::FunctionValue<'ctx>> {
+        let cast_method_name = Self::cast_method_name(target_type);
+        let owners = self.receiver_owner_candidates(source_expr);
+        owners.iter().find_map(|owner| {
+            self.overloaded_method_candidates(owner, &cast_method_name)
+                .iter()
+                .find_map(|name| self.module.get_function(name))
+        })
+    }
+
     /// Apply a user-defined `cast Target(...)` impl method if one exists for
     /// the source expression's type; otherwise return `None` so the caller can
     /// fall back to builtin casts.
@@ -2003,13 +2018,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         target_type: &ast::Type,
         span: &Span,
     ) -> CodegenResult<Option<BasicValueEnum<'ctx>>> {
-        let cast_method_name = Self::cast_method_name(target_type);
-        let owners = self.receiver_owner_candidates(source_expr);
-        let Some(cast_fn) = owners.iter().find_map(|owner| {
-            self.overloaded_method_candidates(owner, &cast_method_name)
-                .iter()
-                .find_map(|name| self.module.get_function(name))
-        }) else {
+        let Some(cast_fn) = self.user_cast(source_expr, target_type) else {
             return Ok(None);
         };
         let result = self
@@ -2058,8 +2067,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             .build_conditional_branch(flag_val.into_int_value(), run_bb, after_bb)?;
         self.builder.position_at_end(run_bb);
         if let Some(func) = self.module.get_function(drop_fn) {
-            let args = vec![BasicMetadataValueEnum::from(target_ptr)];
-            self.builder.build_call(func, &args, "predrop")?;
+            self.call_destructor(func, target_ptr, "predrop")?;
         }
         self.builder.build_unconditional_branch(after_bb)?;
         self.builder.position_at_end(after_bb);

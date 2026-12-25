@@ -11,10 +11,6 @@ use rustc_hash::FxHashMap;
 
 use crate::text::Bytes;
 
-/// The checker recurses with the nesting of the source, so it gets a stack of
-/// its own rather than a worker's.
-const STACK_BYTES: usize = 256 << 20;
-
 /// A byte range in a named file.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Location {
@@ -58,7 +54,7 @@ pub fn run(
     std::thread::scope(|scope| {
         std::thread::Builder::new()
             .name("analysis".to_string())
-            .stack_size(STACK_BYTES)
+            .stack_size(agc::driver::STACK_BYTES)
             .spawn_scoped(scope, || {
                 agc::build_record::set_overlay(overlay);
                 analyze(path, text, &loader(), links, tooling)

@@ -9,6 +9,8 @@ import std.map;
 import std.collections.set;
 import std.mem.box;
 import std.mem.rc;
+import std.optional;
+import std.string;
 
 i64 g_drops = 0;
 
@@ -212,6 +214,273 @@ void bump_unless_zero(i64 mode, bool flag) {
         1: { if (flag) { add_drops(10); } },
         _: { add_drops(1); },
     }
+}
+
+// Each destructor appends its digit, so the log shows what ran and in what order.
+i64 g_log = 0;
+
+struct Inner { i64 id; }
+impl Drop for Inner {
+    void drop(*self) { g_log = g_log * 10 + self.id; }
+}
+
+struct Outer { Inner a; Inner b; }
+impl Drop for Outer {
+    void drop(*self) { g_log = g_log * 10 + 9; }
+}
+impl Outer {
+    bool ok(*self) { return self.a.id > 0; }
+    Outer next(*self) { return outer(self.a.id + 2); }
+}
+
+// No destructor of its own, but a field with one.
+struct Plain { Inner a; i64 n; }
+impl Plain {
+    bool ok(*self) { return self.n > 0; }
+    bool ok_ref(&self) { return self.n > 0; }
+}
+
+// The casts only borrow the value they convert.
+impl Plain {
+    cast i64(Plain self) { return self.n; }
+    cast Inner(Plain self) { Inner made = { .id = 7 }; return move made; }
+}
+
+// A cast to its own type that does something.
+struct Stepped { i64 n; }
+impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
+struct Tagged<T> { T value; i64 n; }
+impl Tagged<i64> { cast Tagged<i64>(Tagged<i64> self) { return { .value = self.value, .n = self.n + 1 }; } }
+T recast<T>(T value) { T result = (T)value; return result; }
+U pass<U>(U value) { return value; }
+T pass_recast<T>(T value) { return pass((T)value); }
+
+struct Handler { void(Inner) run; }
+
+Outer outer(i64 id) {
+    Outer value = { .a = { .id = id }, .b = { .id = id + 1 } };
+    return move value;
+}
+
+Plain plain(i64 id) {
+    Plain value = { .a = { .id = id }, .n = id };
+    return move value;
+}
+
+// A destructor that takes its value by reference.
+struct Viewed { i64 id; }
+impl Drop for Viewed {
+    void drop(&mut self) { g_log = g_log * 10 + self.id; }
+}
+struct Views { Viewed first; Viewed second; }
+Viewed viewed(i64 id) { return { .id = id }; }
+void drop_viewed(&mut Viewed value) { value.drop(); }
+
+void consume(Inner _value) {}
+void number(i64 _n) {}
+void drop_borrowed(&mut Outer value) { value.drop(); }
+i64 length(String text) { return text.len(); }
+void call<F{void(Inner)}>(F run, i64 id) {
+    Inner value = { .id = id };
+    run(value);
+}
+
+void expect(i64 log, str what) {
+    assert_eq_i64(log, g_log, what);
+    g_log = 0;
+}
+
+void drop_by_hand(Outer value) {
+    value.drop();
+    expect(912, "a parameter dropped by hand drops its fields at once");
+}
+
+// Fills the stack with bytes that read as a live owner state.
+void dirty_stack() {
+    i64 bytes[600];
+    for (i64 i = 0; i < 600; i += 1) { bytes[i] = 0x0202020202020202; }
+    if (bytes[7] == 3) { @println("unreachable"); }
+}
+
+bool skipped(bool run) {
+    i64 pad[40];
+    pad[3] = 1;
+    bool result = run && plain(1).ok_ref();
+    return result;
+}
+
+bool skipped_field(bool run) {
+    i64 pad[40];
+    pad[3] = 1;
+    bool result = run && plain(1).a.id > 0;
+    return result;
+}
+
+void test_owners_and_temporaries() {
+    // As in a direct call, the callee owns the argument.
+    test_start("the callee of an indirect call drops its argument");
+    {
+        void(Inner) run = consume;
+        Inner value = { .id = 1 };
+        run(value);
+    }
+    expect(1, "a function pointer call drops its argument once");
+    {
+        Handler handler = { .run = consume };
+        Inner value = { .id = 2 };
+        (handler.run)(value);
+    }
+    expect(2, "a function field call drops its argument once");
+    call(consume, 3);
+    expect(3, "a generic callable drops its argument once");
+    {
+        i64(String) run = length;
+        String text = String.from_str("heap text that is freed once");
+        assert_eq_i64(28, run(text), "an owned string through a function pointer");
+    }
+
+    test_start("an argument converted by a cast keeps its owner");
+    { Plain value = plain(1); number(value); }
+    expect(1, "a local converted to a number is dropped once");
+    { number(plain(2)); }
+    expect(2, "a temporary converted to a number is dropped once");
+    { Plain value = plain(3); consume(value); }
+    expect(73, "the made value and the local are each dropped once");
+    { void(i64) run = number; Plain value = plain(4); run(value); }
+    expect(4, "an indirect call keeps the owner as well");
+
+    { Plain value = plain(5); &Plain view = &value; number(*view); expect(0, "a view keeps its referent"); }
+    expect(5, "a value converted through a reference is dropped by its owner");
+    { Plain value = plain(4); number((Plain)value); }
+    expect(4, "a cast to the same type makes no second owner");
+    { Plain value = plain(5); assert_true(((Plain)value).ok_ref(), "a receiver cast to its own type"); }
+    expect(5, "it is dropped once");
+    { Plain value = plain(6); Plain other = (Plain)value; assert_true(other.ok(), "a value cast to its own type"); }
+    expect(6, "the cast moves its operand");
+    { number((Plain)plain(3)); }
+    expect(3, "a temporary cast to its own type is dropped once");
+    { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
+    expect(6, "a value converted through a pointer is dropped by its owner");
+    {
+        Stepped value = { .n = 1 };
+        Stepped next = (Stepped)value;
+        assert_eq_i64(2, next.n, "a user-defined cast to the same type runs");
+        assert_eq_i64(3, recast(value).n, "also in a generic function, after the one on the argument");
+    }
+    { Plain value = recast(plain(6)); assert_true(value.ok(), "a cast to a type parameter"); }
+    expect(6, "keeps one owner in a generic function");
+    { Plain value = pass_recast(plain(5)); assert_true(value.ok(), "an argument cast to a type parameter"); }
+    expect(5, "keeps one owner and tells the type of the call");
+    {
+        Tagged<i64> number = { .value = 1, .n = 1 };
+        assert_eq_i64(3, recast(number).n, "a cast defined for one instance of a generic type runs");
+        Tagged<Inner> value = { .value = { .id = 4 }, .n = 1 };
+        assert_eq_i64(1, recast(move value).n, "and not for another");
+    }
+    expect(4, "which keeps one owner");
+
+    test_start("drop() called by hand does all that the end of the scope would");
+    {
+        Outer value = outer(1);
+        value.drop();
+        expect(912, "a local dropped by hand drops its fields at once");
+        value = outer(3);
+    }
+    expect(934, "a local filled again is dropped again");
+    drop_by_hand(outer(1));
+    expect(0, "a parameter dropped by hand is not dropped again");
+    { outer(5).drop(); }
+    expect(956, "a temporary dropped by hand drops its fields once");
+    {
+        Outer pair[2] = { outer(1), outer(3) };
+        pair[1].drop();
+        expect(934, "an element dropped by hand drops its fields at once");
+    }
+    expect(912, "the other element is dropped at the end of the scope");
+    {
+        Outer pair[2] = { outer(1), outer(3) };
+        i64 index = 1;
+        pair[index].drop();
+        expect(934, "an element at a computed index drops its fields at once");
+    }
+    expect(912, "and is not dropped again");
+    {
+        Outer value = outer(1);
+        drop_borrowed(&mut value);
+        expect(912, "a borrowed value drops its fields at once");
+    }
+    expect(0, "and its owner does not drop it again");
+
+    {
+        Viewed* viewed = (Viewed*)malloc(8);
+        viewed.id = 8;
+        drop_viewed(&mut *viewed);
+        free((void*)viewed);
+    }
+    expect(8, "a destructor that takes a reference gets one");
+    { Viewed _one = viewed(1); Viewed _two = viewed(2); }
+    expect(21, "at the end of a scope");
+    {
+        Viewed value = viewed(1);
+        value = viewed(2);
+        expect(1, "on assignment");
+        value.drop();
+        expect(2, "by hand");
+    }
+    expect(0, "and only once");
+    { Views _views = { .first = viewed(1), .second = viewed(2) }; }
+    expect(12, "for a field");
+    { Vec<Viewed> views = Vec<Viewed>.new(); views.push(viewed(3)); views.push(viewed(4)); }
+    expect(34, "for an element");
+
+    test_start("a temporary receiver is dropped with its fields");
+    { assert_true(outer(1).next().ok(), "chained call"); }
+    expect(934912, "every step of a chain drops its fields");
+    { assert_true(plain(4).ok(), "pointer receiver"); }
+    expect(4, "a receiver without a destructor drops its fields");
+    { assert_true(plain(5).ok_ref(), "reference receiver"); }
+    expect(5, "a borrowed receiver drops its fields");
+
+    test_start("a temporary that was never built is not dropped");
+    dirty_stack();
+    assert_true(!skipped(false), "skipped receiver");
+    dirty_stack();
+    assert_true(!skipped_field(false), "skipped field");
+    expect(0, "a skipped temporary runs no destructor");
+    for (i64 i = 0; i < 3; i += 1) {
+        if (i == 1 && plain(6).ok_ref()) { continue; }
+    }
+    expect(6, "a temporary built in one iteration is dropped once");
+}
+
+// `Vec.sort_by_keys` has a type parameter with this name.
+struct G<T> { T value; i64 n; }
+
+void test_fields_of_elements() {
+    test_start("a container drops the fields of its elements");
+    { Vec<Outer> values = Vec<Outer>.new(); values.push(outer(1)); values.push(outer(3)); }
+    expect(912934, "a Vec drops the destructor and the fields of each element");
+    { Box<Outer> boxed = Box<Outer>.new(outer(5)); }
+    expect(956, "a Box drops the fields of its value");
+    {
+        HashMap<i64, Outer> values = HashMap<i64, Outer>.new();
+        values.insert(1, outer(1));
+    }
+    expect(912, "a HashMap drops the fields of its values");
+    { Vec<[Inner, i64]> values = Vec<[Inner, i64]>.new(); Inner item = { .id = 4 }; values.push([move item, 1]); }
+    expect(4, "a Vec drops the owners inside a tuple");
+    {
+        Vec<Optional<Outer>> values = Vec<Optional<Outer>>.new();
+        Optional<Outer> value = Some(outer(1));
+        values.push(move value);
+    }
+    expect(912, "a Vec drops the payload of an enum");
+    { Vec<G<Outer>> values = Vec<G<Outer>>.new(); values.push({ .value = outer(3), .n = 1 }); }
+    expect(934, "a Vec drops the fields of a generic struct");
+
+    test_start("a local of a generic struct drops its fields");
+    { G<Outer> value = { .value = outer(1), .n = 1 }; }
+    expect(912, "a type parameter elsewhere with the same name changes nothing");
 }
 
 i32 main() {
@@ -961,6 +1230,9 @@ i32 main() {
     assert_eq_i64(11, diverge_if_else_arm(true, true), "diverging if/else arm returns then branch");
     assert_eq_i64(22, diverge_if_else_arm(true, false), "diverging if/else arm returns else branch");
     assert_eq_i64(33, diverge_if_else_arm(false, false), "non-diverging arm returns its value");
+
+    test_owners_and_temporaries();
+    test_fields_of_elements();
 
     return done();
 }

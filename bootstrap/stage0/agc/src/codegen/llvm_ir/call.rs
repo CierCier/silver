@@ -11,7 +11,7 @@ use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::operators::built;
-use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig};
+use crate::codegen::llvm_ir::FunctionSig;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
@@ -51,7 +51,13 @@ impl<'s> CalleeShape<'s> {
     }
 }
 
-fn is_address_type(ty: &ast::Type) -> bool {
+/// Whether a function drops its by-value parameters, as every Silver function
+/// does, also one linked from another module. Foreign functions never do.
+fn callee_drops_parameters(signature: &FunctionSig) -> bool {
+    matches!(signature.linkage, None | Some(ast::ExternLinkage::Silver))
+}
+
+pub(super) fn is_address_type(ty: &ast::Type) -> bool {
     matches!(
         ty.kind.as_ref(),
         ast::TypeKind::Pointer(_) | ast::TypeKind::Reference(_)
@@ -242,6 +248,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 self.emit_value_with_target(argument, parameter)?
             };
             if index < declared_param_count {
+                // As in a direct call, the callee drops an owned argument.
+                if !parameter.is_some_and(is_reference_type)
+                    && self.argument_moves_to_callee(argument, parameter)
+                {
+                    self.clear_drop_flag_of(argument)?;
+                }
                 value =
                     self.convert_argument(value, argument, &func_type.parameters[index], None)?;
             }
@@ -423,6 +435,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         parameter: &ast::Type,
         linkage: Option<&ast::ExternLinkage>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
+        if self.user_cast(argument, parameter).is_some() {
+            self.own_cast_temporary(value, argument)?;
+        }
         let value = match self.try_apply_user_cast(value, argument, parameter, &argument.span)? {
             Some(casted) => casted,
             None => self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?,
@@ -431,6 +446,32 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             Some(linkage) => self.coerce_value_to_abi(value, parameter, linkage, AbiSlot::Argument),
             None => Ok(value),
         }
+    }
+
+    /// Keeps a temporary `argument` that a user-defined cast only borrows until
+    /// the end of the scope, which drops it. A place keeps its own owner.
+    fn own_cast_temporary(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        argument: &ast::Expression,
+    ) -> CodegenResult<()> {
+        use ast::ExpressionKind::{FieldAccess, Identifier, Index, Unary};
+        if matches!(
+            argument.kind.as_ref(),
+            Identifier(_)
+                | FieldAccess { .. }
+                | Index { .. }
+                | Unary { operator: ast::UnaryOperator::Dereference, .. }
+        ) {
+            return Ok(());
+        }
+        let Some(ty) = self.resolve_argument_type(argument) else {
+            return Ok(());
+        };
+        if !is_address_type(&ty) && self.type_needs_drop_glue(&ty, &mut Vec::new())? {
+            self.spill_owned_value(value, &ty, argument.span)?;
+        }
+        Ok(())
     }
 
     /// Lowers the argument for parameter `index` of a direct call. With
@@ -471,14 +512,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             if let Some(signature) = shape.signature {
                 // By-value argument of a Drop type: the callee's parameter
                 // destructor runs on exit, transferring ownership. Clear the
-                // caller's flag to avoid a double free; extern functions never
-                // drop params.
+                // caller's flag to avoid a double free.
                 let borrowed = if auto_borrow {
                     by_address
                 } else {
                     semantic_reference
                 };
-                if signature.linkage.is_none()
+                if callee_drops_parameters(signature)
                     && !borrowed
                     && self.argument_moves_to_callee(argument, signature.params.get(index))
                 {
@@ -654,7 +694,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// Whether a by-value `argument` for parameter `param` passes ownership
     /// to the callee, which drops it. A `Slice` parameter only views a `Vec`
-    /// or array argument, which keeps its owner.
+    /// or array argument, which keeps its owner, and so does an argument that a
+    /// user-defined cast borrows to make the parameter's value.
     fn argument_moves_to_callee(
         &mut self,
         argument: &ast::Expression,
@@ -663,7 +704,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if param.is_some_and(|param| match param.kind.as_ref() {
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
-        }) {
+        }) || param.is_some_and(|param| self.user_cast(argument, param).is_some())
+        {
             return false;
         }
         match self.resolve_argument_type(argument) {
@@ -1226,8 +1268,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         };
 
         let mut args = Vec::with_capacity(arguments.len() + usize::from(inject_receiver));
-        // The drop flag of a spilled receiver temporary, cleared by an explicit `drop()`.
-        let mut receiver_temporary_flag = None;
+        // A spilled receiver temporary, emptied by an explicit `drop()`.
+        let mut receiver_temporary = None;
+        // The storage and owner state of a receiver that is not a local's own
+        // place, such as `items[i]` or `*reference`.
+        let mut receiver_place = None;
         if inject_receiver {
             fn indirection_depth(mut ty: &ast::Type) -> usize {
                 let mut depth = 0;
@@ -1269,8 +1314,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 Some(param) if deref_receiver => Some(self.lower_basic_type(param)?),
                 _ => None,
             };
-            // Extern functions never drop their parameters.
-            let callee_drops = signature.as_ref().is_none_or(|sig| sig.linkage.is_none());
+            let callee_drops = signature.as_ref().is_none_or(callee_drops_parameters);
 
             let receiver_arg = if let Some((place, value)) = prepared {
                 if borrow_receiver {
@@ -1305,6 +1349,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?
             } else if borrow_receiver {
                 if let Ok(place) = self.resolve_lvalue_place(receiver) {
+                    if !place.raw {
+                        receiver_place =
+                            place.state.map(|state| (place.ptr, state, place.ty.clone()));
+                    }
                     self.receiver_address(place, semantic_reference, receiver)?
                 } else {
                     let mut value = self.emit_expression_value(receiver)?;
@@ -1315,9 +1363,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     // from a place or returned by value, and drops its
                     // elements through its owner state, also for `*self`.
                     self.load_moved_array(&mut value, receiver_ty.as_ref())?;
-                    let owned_array = receiver_ty
-                        .as_ref()
-                        .is_some_and(|ty| matches!(ty.kind.as_ref(), ast::TypeKind::Array(_)));
+                    // Any other owning temporary is dropped with its fields at
+                    // the end of the scope, so a chain of calls frees each step.
+                    let owned = match &receiver_ty {
+                        Some(ty) => {
+                            !receiver_is_pointer && self.type_needs_drop_glue(ty, &mut Vec::new())?
+                        }
+                        None => false,
+                    };
                     let temp = self.create_entry_alloca(
                         function_ctx,
                         "method.recv.tmp",
@@ -1325,33 +1378,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     )?;
                     self.store_value(temp, value)?;
 
-                    // If the spilled temporary owns heap memory (implements Drop),
-                    // register a deferred cleanup so it doesn't leak.  Without this,
-                    // chained calls like s.trim().replace(...).split(...) leak the
-                    // intermediate String buffers.
-                    if let Some(ref receiver_ty) = receiver_ty
-                        && !receiver_is_pointer
-                        && !semantic_reference
-                        && !owned_array
-                        && let Some(drop_fn_name) = self.get_drop_function_name(receiver_ty)?
-                    {
-                        let flag_name = format!("method.recv.tmp.{}.drop", self.temp_counter);
-                        self.temp_counter += 1;
-                        let flag_alloca = self.create_entry_drop_flag(function_ctx, &flag_name)?;
-                        self.builder.build_store(
-                            flag_alloca,
-                            self.context.bool_type().const_int(1, false),
-                        )?;
-                        if let Some(scope) = self.defers.last_mut() {
-                            scope.push(DeferredEntry {
-                                action: DeferAction::DropCall(drop_fn_name, temp),
-                                flag: Some(flag_alloca),
-                            });
-                        }
-                        receiver_temporary_flag = Some(flag_alloca);
-                    }
-
-                    if semantic_reference || owned_array {
+                    if semantic_reference || owned {
                         let ty = receiver_ty.as_ref().ok_or_else(|| {
                             CodegenError::with_span(
                                 crate::diagnostics::messages::reference_state_unavailable(),
@@ -1364,8 +1391,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             name,
                             span: receiver.span,
                         };
-                        self.register_owner_state(&identifier, ty, temp, true)?;
+                        self.register_temporary_owner(&identifier, ty, temp)?;
                     }
+                    receiver_temporary = Some(temp);
                     if semantic_reference {
                         let state = self
                             .owner_node_for_storage(temp)
@@ -1375,6 +1403,15 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         temp.as_basic_value_enum()
                     }
                 }
+            } else if method.name == "drop"
+                && let Some(ast::TypeKind::Reference(reference)) =
+                    receiver_ty.as_ref().map(|ty| ty.kind.as_ref())
+            {
+                let value = self.emit_expression_value(receiver)?;
+                let data = self.reference_data(value, receiver.span)?;
+                let state = self.reference_state(value, receiver.span)?;
+                receiver_place = Some((data, state, (*reference.inner).clone()));
+                self.receiver_reference(value, semantic_reference)?
             } else if expects_ref {
                 let value = self.emit_expression_value(receiver)?;
                 self.receiver_reference(value, semantic_reference)?
@@ -1441,14 +1478,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         let name = format!("call.{call_name}");
         let (_, value) = self.build_resolved_call(function, &shape, args, &name)?;
-        // If this is an explicit drop() call, clear the drop flag so
-        // the implicit destructor at scope exit doesn't double-free.
+        // After an explicit drop() the scope exit must not drop the value again.
         if method.name == "drop" {
-            self.clear_drop_flag_of(receiver)?;
-            if let Some(flag) = receiver_temporary_flag {
-                self.builder
-                    .build_store(flag, self.context.bool_type().const_int(0, false))?;
+            let owner = match receiver_temporary {
+                Some(temp) => self
+                    .owner_states
+                    .get(&temp)
+                    .map(|owner| (owner.clone(), 0)),
+                None => self.owner_place(receiver)?,
+            };
+            if let Some((owner, node)) = owner {
+                self.drop_remaining_fields(&owner, node)?;
+            } else if let Some((data, state, ty)) = &receiver_place {
+                self.finish_borrowed_drop(*data, ty, *state, receiver.span)?;
             }
+            self.clear_drop_flag_of(receiver)?;
         }
 
         call_result(value, allow_void, "method", span)

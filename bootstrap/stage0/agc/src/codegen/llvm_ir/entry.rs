@@ -538,6 +538,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             linkage: export.abi.clone(),
                         };
                         self.register_function_signature(&llvm_name, signature.clone());
+                        // The pass-1 scan for `impl Drop` sees only the items of
+                        // `program`, not those of a module that is linked.
+                        if export.impl_trait.as_deref() == Some("Drop")
+                            && let Some((owner, _)) = export.name.rsplit_once("::")
+                        {
+                            self.drop_trait_impl_owners.insert(owner.to_string());
+                        }
                         // Trait-visibility bridge: `impl Display for Owner`
                         // items from cached modules never enter
                         // `program.items`, so the pass-1
@@ -1300,43 +1307,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         Ok(dst_ptr.into())
     }
 
-    pub(crate) fn emit_value_drop_at_ptr(
-        &mut self,
-        ty: &ast::Type,
-        val_ptr: PointerValue<'ctx>,
-    ) -> CodegenResult<()> {
-        if let Some(drop_fn_name) = self.get_drop_function_name(ty)? {
-            if let Some(func) = self.module.get_function(&drop_fn_name) {
-                self.builder.build_call(func, &[val_ptr.into()], "")?;
-            }
-            return Ok(());
-        }
-        if let Some(named) = Self::extract_named_type(ty).cloned() {
-            let base_name = named
-                .path
-                .last()
-                .map(|s| &s.name[..])
-                .unwrap_or_default()
-                .to_string();
-            if let Some(struct_ty) = self.struct_types.get(&base_name).copied() {
-                let fields = self
-                    .struct_fields
-                    .get(&base_name)
-                    .cloned()
-                    .unwrap_or_default();
-                for (idx, (_fname, fty)) in fields.iter().enumerate() {
-                    if self.param_type_drops_on_exit(fty)? {
-                        let field_ptr = self
-                            .builder
-                            .build_struct_gep(struct_ty, val_ptr, idx as u32, "dip.fld")?;
-                        self.emit_value_drop_at_ptr(fty, field_ptr)?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
     pub(crate) fn drop_in_place_codegen(
         &mut self,
         expr: &ast::Expression,
@@ -1392,7 +1362,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ));
         };
 
-        if !self.param_type_drops_on_exit(&elem_ty)? {
+        if !self.type_needs_drop_glue(&elem_ty, &mut Vec::new())? {
             return Ok(self.context.i64_type().const_zero().into());
         }
 
@@ -1451,7 +1421,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let state = self.reference_range_node(state, i_val)?;
             self.emit_borrowed_cleanup(elem_ptr, &elem_ty, state, expr.span)?;
         } else {
-            self.emit_value_drop_at_ptr(&elem_ty, elem_ptr)?;
+            self.emit_drop_glue_at_pointer(&elem_ty, elem_ptr)?;
         }
 
         let i_next =
@@ -1556,7 +1526,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.builder.build_store(tmp, value)?;
         let ast_ty = self.require_expr_type(val_expr)?;
         self.declare_local(&name, tmp, ast_ty.clone(), false, false);
-        self.register_owner_state(&identifier(&name, *span), &ast_ty, tmp, true)?;
+        self.register_temporary_owner(&identifier(&name, *span), &ast_ty, tmp)?;
         Ok(identifier_expression(&name, *span))
     }
 

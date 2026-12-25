@@ -74,6 +74,53 @@ impl VisitMut for InferredLets<'_> {
     }
 }
 
+/// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
+/// later passes would take the cast for a new value with an owner of its own.
+/// A user-defined `cast T(T self)` stays. Generic instances have to be there
+/// already: in a template, `T` does not tell whether it has such a cast.
+pub fn remove_same_type_casts(program: &mut ast::Program) {
+    let mut user_defined = HashSet::default();
+    for item in &program.items {
+        let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
+        let owner = Type::from_ast(&impl_item.self_type);
+        user_defined.extend(impl_item.items.iter().filter_map(|member| match member {
+            ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => Some(owner.canonical_key()),
+            _ => None,
+        }));
+    }
+    rewrite_items(program, SameTypeCasts { user_defined });
+}
+
+struct SameTypeCasts {
+    /// The types that define a cast to themselves.
+    user_defined: HashSet<String>,
+}
+
+impl VisitMut for SameTypeCasts {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        walk_expression_mut(self, expr);
+        let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else { return };
+        let place = matches!(
+            expression.kind.as_ref(),
+            ast::ExpressionKind::Identifier(_)
+                | ast::ExpressionKind::FieldAccess { .. }
+                | ast::ExpressionKind::Index { .. }
+                | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
+        );
+        let aggregate = matches!(
+            target_type.kind.as_ref(),
+            ast::TypeKind::Named(_) | ast::TypeKind::Tuple(_) | ast::TypeKind::Array(_)
+        );
+        let same_type = expression.ty.get().is_some_and(|ty| {
+            let ty = Type::from_ast(&ty);
+            ty == Type::from_ast(target_type) && !self.user_defined.contains(&ty.canonical_key())
+        });
+        if place && aggregate && same_type {
+            *expr = expression.as_ref().clone();
+        }
+    }
+}
+
 /// Rewrites bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) into
 /// the `Enum<V>.Variant(...)` constructions their expected types selected.
 pub fn rewrite_bare_constructors(

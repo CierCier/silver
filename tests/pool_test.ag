@@ -13,6 +13,7 @@ import std.sys.entry;
 import std.sys.errno;
 import std.test;
 import std.thread;
+import std.time;
 
 const str OK_WIRE = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
 
@@ -77,6 +78,76 @@ void keepalive_server_main(i64 which) {
     }
     g_status = 0;
 }
+
+/// Reads a request head; false at the end of the stream.
+bool read_head(TcpStream* s) {
+    i64 newlines = 0;
+    u8 byte[1];
+    while (newlines < 2) {
+        Result<i64, Error> r = s.read(&byte[0], 1);
+        if (r.failed() || r.value() == 0) { return false; }
+        if (byte[0] == (u8)'\n') { newlines += 1; }
+        else if (byte[0] != (u8)'\r') { newlines = 0; }
+    }
+    return true;
+}
+
+i64 g_requests; // requests that reached `failing_server_main`
+
+/// Answers the first request of each connection and leaves the second without
+/// an answer: closes the connection, or with `silent` waits for the client to.
+void failing_server_main(i64 silent) {
+    while (g_requests < g_total_a) {
+        Result<i64, Error> a = g_listener_a.accept();
+        if (a.failed()) { return; }
+        TcpStream s = TcpStream.from_fd((i32)a.value());
+        s.sock.set_recv_timeout(5);
+        if (read_head(&s)) {
+            g_requests += 1;
+            s.write((u8*)OK_WIRE, strlen(OK_WIRE));
+            if (read_head(&s)) {
+                g_requests += 1;
+                if (silent != 0) { read_head(&s); }
+            }
+        }
+        s.close();
+    }
+}
+
+/// Connections that no one accepted: a request that must not be sent again
+/// would wait there once the server is done.
+bool connection_waits() {
+    PollFd pfd = { .fd = g_listener_a.raw_fd(), .events = (i16)POLLIN, .revents = (i16)0 };
+    Result<i64, Error> polled = try_poll(&pfd, 1, 0);
+    return !polled.is_err() && polled.value() > 0;
+}
+
+// A TLS provider without encryption, whose first session ends after one read
+// while its socket stays open, as after a `close_notify`.
+i64 g_sessions;
+i64 g_reads;
+
+bool fake_handshake(void* state, i32 fd, str _host, bool _verify, str _ca_file, Error* _err) {
+    *(i32*)state = fd;
+    g_sessions += 1;
+    return true;
+}
+
+Result<i64, Error> fake_read(void* state, u8* buf, i64 len) {
+    g_reads += 1;
+    if (g_reads == 2) { return Ok(0); }
+    return try_recvfrom(*(i32*)state, (void*)buf, len, 0, (void*)0, (u32*)0);
+}
+
+Result<i64, Error> fake_write(void* state, u8* buf, i64 len) {
+    return try_sendto(*(i32*)state, (void*)buf, len, 0, (void*)0, 0);
+}
+
+void fake_close(void* _state) {}
+bool fake_is_h2(void* _state) { return false; }
+bool fake_accept(void* _state, i32 _fd, str _cert, str _key, Error* _err) { return false; }
+str fake_version(void* _state) { return "none"; }
+i64 fake_pending(void* _state) { return -1; }
 
 i32 bind_loopback(TcpListener* listener, u16* port) {
     Result<SocketAddr, AddrError> bind_result =
@@ -324,6 +395,116 @@ i32 main() {
         assert_eq_i64(g_status, 0, "server status");
         assert_eq_i64(g_accepts_b, 1, "server b accepted once");
         assert_eq_i64(g_accepts_a, 2, "server a accepted twice (evicted, then reconnected)");
+    }
+
+    test_start("pool: closed connections are not reused");
+    {
+        u16 port = 0;
+        assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
+        g_per_conn = 1;
+        g_total_a = 3;
+        g_accepts_a = 0;
+        g_status = -1;
+        Task<void> server = launch keepalive_server_main(0);
+        assert_true(server.started(), "spawn");
+        String url = build_url(port, "/");
+        HttpClient client = HttpClient.new();
+        // Two streams at once leave two idle connections, both closed by then.
+        {
+            Result<HttpStream, Error> first = client.get_stream((str)url.data);
+            Result<HttpStream, Error> second = client.get_stream((str)url.data);
+            HttpStream a = first.unwrap();
+            HttpStream b = second.unwrap();
+            u8 body[8];
+            a.read(&body[0], 8);
+            a.read(&body[0], 8);
+            b.read(&body[0], 8);
+            b.read(&body[0], 8);
+        }
+        assert_eq_i64(client.pool.entries.len, 2, "two idle connections");
+        while (client.pool.entries.data[0].conn.stream.pending() != 0
+            || client.pool.entries.data[1].conn.stream.pending() != 0) { sleep_ms(1); }
+        Result<HttpResponse, Error> r = client.post((str)url.data, (str)0, "x=1");
+        assert_true(!r.failed(), "POST goes over a new connection");
+        url.drop();
+        wait server;
+        assert_eq_i64(g_status, 0, "server status");
+        assert_eq_i64(g_accepts_a, 3, "third connection");
+    }
+
+    test_start("pool: only a request that is safe to repeat is sent again");
+    for (i64 step = 0; step < 4; step += 1) {
+        u16 port = 0;
+        assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
+        bool get = step % 2 == 0;
+        i64 silent = step >= 2 ? 1 : 0;
+        bool again = get && silent == 0;
+        g_requests = 0;
+        g_total_a = again ? 3 : 2;
+        Task<void> server = launch failing_server_main(silent);
+        assert_true(server.started(), "spawn");
+        String url = build_url(port, "/");
+        {
+            HttpClient client = HttpClient.new();
+            client.set_timeout(1);
+            Result<HttpResponse, Error> first = client.get((str)url.data);
+            assert_true(!first.failed(), "first request");
+            Result<HttpResponse, Error> second = get
+                ? client.get((str)url.data)
+                : client.post((str)url.data, (str)0, "x=1");
+            assert_eq_i64(second.failed() ? 1 : 0, again ? 0 : 1, "second request");
+            if (silent != 0) { assert_eq_i64(second.get_error().code, HTTP_ERR_TIMEOUT, "timeout"); }
+        }
+        url.drop();
+        wait server;
+        assert_eq_i64(g_requests, g_total_a, "requests the server saw");
+        assert_true(!connection_waits(), "no further connection");
+    }
+
+    test_start("pool: a TLS session that ended on an open socket is replaced");
+    {
+        u16 port = 0;
+        assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
+        TlsProvider saved = g_tls_provider;
+        tls_provider_register(fake_handshake, fake_read, fake_write, fake_close, fake_is_h2, fake_accept, fake_version,
+            fake_pending);
+        g_requests = 0;
+        g_total_a = 3;
+        Task<void> server = launch failing_server_main(1);
+        assert_true(server.started(), "spawn");
+        String url = @format("https://127.0.0.1:{}/", (i64)port);
+        {
+            HttpClient client = HttpClient.new();
+            client.set_timeout(5);
+            Result<HttpResponse, Error> first = client.get((str)url.data);
+            assert_true(!first.failed(), "first request");
+            Result<HttpResponse, Error> second = client.get((str)url.data);
+            assert_true(!second.failed(), "second request");
+        }
+        wait server;
+        g_tls_provider = saved;
+        assert_eq_i64(g_sessions, 2, "a second session");
+    }
+
+    test_start("pool: a limit of 0 keeps no connection");
+    {
+        u16 port = 0;
+        assert_eq_i64((i64)bind_loopback(&g_listener_a, &mut port), 0, "bind");
+        g_per_conn = 2;
+        g_total_a = 2;
+        g_accepts_a = 0;
+        Task<void> server = launch keepalive_server_main(0);
+        assert_true(server.started(), "spawn");
+        String url = build_url(port, "/");
+        HttpClient client = HttpClient.new();
+        client.set_pool_max_idle(0);
+        for (i64 i = 0; i < 2; i += 1) {
+            Result<HttpResponse, Error> r = client.get((str)url.data);
+            assert_true(!r.failed(), "request");
+        }
+        url.drop();
+        wait server;
+        assert_eq_i64(g_accepts_a, 2, "one connection per request");
     }
 
     return done();

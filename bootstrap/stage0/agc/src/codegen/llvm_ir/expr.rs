@@ -3306,14 +3306,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                             self.store_value(temp, value)?;
                             let name = format!("field.rvalue.tmp.{}", self.temp_counter);
                             self.temp_counter += 1;
-                            if self.register_owner_state(
+                            if self.register_temporary_owner(
                                 &ast::Identifier {
                                     name,
                                     span: object.span,
                                 },
                                 &ty,
                                 temp,
-                                true,
                             )? {
                                 self.rvalue_temporaries.insert(object.span.into(), temp);
                             }

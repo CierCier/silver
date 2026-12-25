@@ -520,17 +520,27 @@ pub struct TraitRef {
 }
 /// Fill omitted trailing type arguments for a local struct or enum reference.
 /// The caller supplies only local aggregate definitions and owns diagnostics.
+/// A type parameter in scope, which `is_parameter` answers, hides an aggregate
+/// with the same name.
 pub fn apply_generic_defaults(
     ty: &mut Type,
     defaults: &[(String, Vec<Option<Type>>)],
+    is_parameter: &dyn Fn(&str) -> bool,
 ) -> Result<(), String> {
-    fn visit(ty: &mut Type, defaults: &[(String, Vec<Option<Type>>)]) -> Result<(), String> {
+    fn visit(
+        ty: &mut Type,
+        defaults: &[(String, Vec<Option<Type>>)],
+        is_parameter: &dyn Fn(&str) -> bool,
+    ) -> Result<(), String> {
         match ty.kind.as_mut() {
             TypeKind::Named(named) => {
                 if let Some(args) = named.generics.as_mut() {
                     for arg in args {
-                        visit(arg, defaults)?;
+                        visit(arg, defaults, is_parameter)?;
                     }
+                }
+                if named.path.len() == 1 && is_parameter(&named.path[0].name) {
+                    return Ok(());
                 }
                 for (name, params) in defaults {
                     if named.path.len() != 1 || named.path[0].name != *name {
@@ -554,7 +564,7 @@ pub fn apply_generic_defaults(
                             ));
                         };
                         let mut default = default.clone();
-                        visit(&mut default, defaults)?;
+                        visit(&mut default, defaults, &|_| false)?;
                         args.push(default);
                     }
                     break;
@@ -562,30 +572,30 @@ pub fn apply_generic_defaults(
             }
             TypeKind::Generic(generic) => {
                 for arg in &mut generic.args {
-                    visit(arg, defaults)?;
+                    visit(arg, defaults, is_parameter)?;
                 }
             }
-            TypeKind::Reference(reference) => visit(&mut reference.inner, defaults)?,
-            TypeKind::Pointer(pointer) => visit(&mut pointer.inner, defaults)?,
-            TypeKind::Slice(slice) => visit(&mut slice.element_type, defaults)?,
-            TypeKind::Array(array) => visit(&mut array.element_type, defaults)?,
-            TypeKind::Optional(inner) => visit(inner, defaults)?,
+            TypeKind::Reference(reference) => visit(&mut reference.inner, defaults, is_parameter)?,
+            TypeKind::Pointer(pointer) => visit(&mut pointer.inner, defaults, is_parameter)?,
+            TypeKind::Slice(slice) => visit(&mut slice.element_type, defaults, is_parameter)?,
+            TypeKind::Array(array) => visit(&mut array.element_type, defaults, is_parameter)?,
+            TypeKind::Optional(inner) => visit(inner, defaults, is_parameter)?,
             TypeKind::Function(function) => {
                 for param in &mut function.parameters {
-                    visit(param, defaults)?;
+                    visit(param, defaults, is_parameter)?;
                 }
-                visit(&mut function.return_type, defaults)?;
+                visit(&mut function.return_type, defaults, is_parameter)?;
             }
             TypeKind::Tuple(items) => {
                 for item in items {
-                    visit(item, defaults)?;
+                    visit(item, defaults, is_parameter)?;
                 }
             }
             TypeKind::Primitive(_) | TypeKind::Value(_) => {}
         }
         Ok(())
     }
-    visit(ty, defaults)
+    visit(ty, defaults, is_parameter)
 }
 
 #[derive(Debug, Clone, PartialEq)]

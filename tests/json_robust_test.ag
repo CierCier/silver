@@ -4,7 +4,27 @@
 import std.io.file;
 import std.json;
 import std.string;
+import std.result;
 import std.test;
+
+#[serialize]
+struct Narrow { i8 a; u16 b; f32 c; }
+
+bool decodes<T{FromJson}>(str text) {
+    JsonReader reader = JsonReader.new(text);
+    Result<T, JsonError> result = T.from_json(&reader);
+    return result.is_ok() && reader.ok();
+}
+
+void check_number(str text, f64 expected) {
+    JsonReader reader = JsonReader.new(text);
+    f64 value = -1.0;
+    assert_true(reader.read_f64(&value) && reader.ok(), text);
+    f64 error = value - expected;
+    if (error < 0.0) { error = -error; }
+    f64 size = expected < 0.0 ? -expected : expected;
+    assert_true(error <= size / 1000000000.0, text);
+}
 
 i32 main() {
     test_start("json: \\uXXXX basic escapes");
@@ -142,6 +162,67 @@ i32 main() {
     // Scalar decode of a clean value reports no error.
     Result<i64, JsonError> good = @from_json(i64, "42");
     assert_true(good.is_ok(), "clean value decodes");
+
+    test_start("json: integers out of range fail");
+
+    assert_true(decodes<i8>("127") && decodes<i8>("-128"), "i8 limits");
+    assert_true(!decodes<i8>("128") && !decodes<i8>("-129"), "beyond i8");
+    assert_true(decodes<u8>("255") && !decodes<u8>("256") && !decodes<u8>("-1"), "u8");
+    assert_true(decodes<i16>("-32768") && !decodes<i16>("32768"), "i16");
+    assert_true(decodes<u16>("65535") && !decodes<u16>("65536"), "u16");
+    assert_true(decodes<i32>("-2147483648") && !decodes<i32>("2147483648"), "i32");
+    assert_true(decodes<u32>("4294967295") && !decodes<u32>("4294967296"), "u32");
+    assert_true(decodes<i64>("9223372036854775807") && decodes<i64>("-9223372036854775808"), "i64 limits");
+    {
+        i64 low = 0;
+        u64 high = 0;
+        JsonReader signed_reader = JsonReader.new("-9223372036854775808");
+        JsonReader unsigned_reader = JsonReader.new("18446744073709551615");
+        assert_true(signed_reader.read_signed(64, &low) && low == -9223372036854775807 - 1, "all 64 signed bits");
+        assert_true(unsigned_reader.read_unsigned(64, &high) && high == 18446744073709551615, "all 64 unsigned bits");
+    }
+    assert_true(!decodes<i64>("9223372036854775808") && !decodes<i64>("-9223372036854775809"), "beyond i64");
+    assert_true(decodes<u64>("18446744073709551615") && !decodes<u64>("18446744073709551616"), "u64");
+    assert_true(!decodes<u64>("100000000000000000000"), "21 digits");
+    assert_true(!decodes<i64>("01") && !decodes<u64>("00") && decodes<i64>("0"), "leading zero");
+    assert_true(decodes<Narrow>("{\"a\":-128,\"b\":65535,\"c\":1.5}"), "fields in range");
+    assert_true(!decodes<Narrow>("{\"a\":300}") && !decodes<Narrow>("{\"b\":65536}"), "fields out of range");
+    assert_true(!decodes<Narrow>("{\"c\":1e39}"), "f32 field out of range");
+
+    test_start("json: extreme exponents");
+
+    check_number("0e400", 0.0);
+    check_number("1e-400", 0.0);
+    check_number("1e-99999999999999999999", 0.0);
+    check_number("-1.5e2", -150.0);
+    check_number("1e308", JSON_POW10_POS[308]);
+    check_number("0.001e310", JSON_POW10_POS[307]);
+    assert_true(!decodes<f64>("1e400") && !decodes<f64>("1e9223372036854775808"), "beyond f64");
+    assert_true(decodes<f32>("3.4e38") && !decodes<f32>("3.5e38"), "f32");
+    JsonReader huge = JsonReader.new("[1e400, 1]");
+    assert_true(huge.skip_value() && huge.ok(), "a skipped number has no range");
+
+    test_start("json: commas at any depth");
+
+    JsonWriter nested = JsonWriter.new();
+    for (i64 i = 0; i < 40; i += 1) {
+        nested.begin_array();
+        nested.write_i64(i);
+        nested.begin_object();
+        nested.field("a");
+        nested.write_bool(true);
+        nested.field("b");
+    }
+    nested.write_null();
+    for (i64 i = 0; i < 40; i += 1) {
+        nested.end_object();
+        nested.write_i64(i);
+        nested.end_array();
+    }
+    str text = nested.finish();
+    JsonReader reread = JsonReader.new(text);
+    assert_true(reread.skip_value() && reread.ok(), "deep output reads back");
+    free((void*)text);
 
     return done();
 }

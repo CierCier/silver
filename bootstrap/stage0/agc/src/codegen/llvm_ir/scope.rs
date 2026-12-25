@@ -9,7 +9,7 @@ use inkwell::basic_block::BasicBlock;
 use inkwell::debug_info::{AsDIScope, DIFlags, DIFlagsConstants, DIType};
 use inkwell::module::Linkage;
 use inkwell::types::{AnyType, BasicType};
-use inkwell::values::{AsValueRef, BasicMetadataValueEnum, PointerValue};
+use inkwell::values::{AsValueRef, BasicMetadataValueEnum, FunctionValue, PointerValue};
 
 use crate::codegen::llvm_ir::LlvmIrGenerator;
 use crate::codegen::llvm_ir::{DeferAction, DeferredEntry, FunctionSig, VarInfo};
@@ -482,8 +482,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                     DeferAction::DropCall(drop_fn_name, var_ptr) => {
                         if let Some(func) = self.module.get_function(drop_fn_name) {
-                            let args = vec![BasicMetadataValueEnum::from(*var_ptr)];
-                            self.builder.build_call(func, &args, "drop")?;
+                            self.call_destructor(func, *var_ptr, "drop")?;
                         }
                     }
                     DeferAction::EnumPayloadDrop(enum_name, var_ptr) => {
@@ -687,10 +686,17 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let drop_owners = Self::owner_name_candidates_from_type(ty);
         for owner in &drop_owners {
             if self.drop_trait_impl_owners.contains(owner.as_str()) {
-                for candidate in self.overloaded_method_candidates(owner, "drop") {
-                    if self.module.get_function(&candidate).is_some() {
-                        return Ok(Some(candidate));
-                    }
+                let mut candidates = self.overloaded_method_candidates(owner, "drop");
+                candidates.extend(
+                    self.imported_function_links
+                        .get(&format!("{owner}::drop"))
+                        .cloned(),
+                );
+                if let Some(found) = candidates
+                    .into_iter()
+                    .find(|name| self.module.get_function(name).is_some())
+                {
+                    return Ok(Some(found));
                 }
             }
         }
@@ -943,6 +949,22 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
+    /// Runs the destructor of the value at `value`. `drop(&mut self)` takes
+    /// a reference, which is two arguments: the value and its owner state.
+    pub(crate) fn call_destructor(
+        &self,
+        destructor: FunctionValue<'ctx>,
+        value: PointerValue<'ctx>,
+        name: &str,
+    ) -> CodegenResult<()> {
+        let mut args = vec![BasicMetadataValueEnum::from(value)];
+        if destructor.count_params() == 2 {
+            args.push(self.initialized_reference_state().into());
+        }
+        self.builder.build_call(destructor, &args, name)?;
+        Ok(())
+    }
+
     pub(crate) fn emit_drop_glue_at_pointer(
         &mut self,
         ty: &ast::Type,
@@ -955,11 +977,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if let Some(drop_fn) = &drop_fn
             && let Some(function) = self.module.get_function(drop_fn)
         {
-            self.builder.build_call(
-                function,
-                &[BasicMetadataValueEnum::from(value_ptr)],
-                "drop.glue",
-            )?;
+            self.call_destructor(function, value_ptr, "drop.glue")?;
         }
 
         if let Some(named) = Self::extract_named_type(ty).cloned() {

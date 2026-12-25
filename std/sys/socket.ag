@@ -65,6 +65,8 @@ const i64 SOCK_NONBLOCK = 2048; // == O_NONBLOCK on Linux
 /// send flag: report EPIPE instead of raising SIGPIPE on a closed peer.
 /// Windows never raises SIGPIPE; the seam accepts and drops it.
 const i64 MSG_NOSIGNAL = 0x4000;
+/// `recvfrom` flag: leave the data to be read again.
+const i64 MSG_PEEK = 2;
 
 /// socket(2): creates a socket and returns its fd. The caller owns the fd.
 Result<i64, Error> try_socket(AddressFamily domain, SocketType ty, i64 flags, i64 protocol) {

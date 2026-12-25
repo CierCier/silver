@@ -85,7 +85,7 @@ impl<'t> Parser<'t> {
         let mut items = Vec::new();
         while !self.eof() && !self.at(&Token::RightBracket) {
             items.push(match self.peek() {
-                Some(Token::LeftBracket) => self.tuple_pattern()?,
+                Some(Token::LeftBracket) => self.nested(Self::tuple_pattern)?,
                 Some(Token::Identifier(name)) => {
                     self.pos += 1;
                     let span = self.prev();
@@ -136,6 +136,10 @@ impl<'t> Parser<'t> {
     }
 
     pub(super) fn pattern(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
+        self.nested(|p| p.pattern_parts(binds))
+    }
+
+    fn pattern_parts(&mut self, binds: &mut Vec<TupleBind>) -> Result<Pattern, ParseError> {
         let Some(token) = self.peek() else {
             return self.error("expected match pattern");
         };

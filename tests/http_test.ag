@@ -425,6 +425,15 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
     assert_eq_i64(0, run_verb_case("HEAD", (str)0, (str)0),
         "HEAD request");
 
+    test_start("buffered bytes are pending");
+    {
+        HttpConnection connection = HttpConnection.from_stream(TcpStream.from_fd(-1));
+        assert_eq_i64(connection.pending(), 0, "a closed connection has nothing");
+        u8 next = 1;
+        connection.push_back(&next, 1);
+        assert_eq_i64(connection.pending(), 1, "unread bytes come before the socket");
+    }
+
     test_start("http status helpers");
     assert_eq_i64((i64)(i32)HttpStatus.NotFound, 404, "HttpStatus.NotFound == 404");
     assert_true(http_status_is_redirect(301), "301 is redirect");
@@ -504,8 +513,10 @@ i32 run_redirect_case(str first_wire, str second_wire, str method, str body,
         "301 followed, POST rewritten to GET without body");
 
     test_start("307 preserves POST and body");
+    // The server closes after one response and says so: a POST is not sent
+    // again when a kept connection turns out to be closed.
     assert_eq_i64(0, run_redirect_case(
-        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\n\r\n",
+        "HTTP/1.1 307 Temporary Redirect\r\nLocation: /final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
         HTTP_OK_WIRE, "POST", "payload", "POST", "/final", "payload"),
         "307 followed, method and body preserved");
 

@@ -56,7 +56,7 @@ impl TypeChecker {
                 .iter()
                 .map(|(name, params)| (name.clone(), params.clone()))
                 .collect::<Vec<_>>();
-            if ast::apply_generic_defaults(&mut normalized, &defaults).is_err() {
+            if ast::apply_generic_defaults(&mut normalized, &defaults, &|_| false).is_err() {
                 return true;
             }
             Self::expand_imported_type_aliases(Type::from_ast(&normalized), &self.callback_abi.aliases)
