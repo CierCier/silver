@@ -14,7 +14,7 @@ use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_att
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x14";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x15";
 
 fn render_first(errors: Vec<diagnostics::Diagnostic>) -> String {
     errors.first().map(diagnostics::Diagnostic::render).unwrap_or_default()
@@ -892,7 +892,7 @@ mod reference_abi_tests {
         assert_eq!(decoded.module_deps, artifact.module_deps);
         assert_eq!(decoded.native_libs, artifact.native_libs);
         assert_eq!(decoded.unsafe_to_call, artifact.unsafe_to_call);
-        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19] {
+        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20] {
             let mut old = bytes.clone();
             old[5] = version;
             assert!(ModuleArtifact::from_bytes(&old).is_err(), "accepted ABI v{version}");
