@@ -12,6 +12,7 @@ use crate::module_artifact::{ModuleArtifact, ModuleCodeArtifacts, hash_source_te
 use crate::module_loader::ModuleLoader;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, walk_expression};
+use crate::semantic::monomorph::ImportedTemplates;
 use crate::semantic::{
     analyzer::Analyzer,
     comptime_cast_hook::fold_comptime_casts,
@@ -119,6 +120,8 @@ pub struct Frontend {
     /// The source registry id of the unit's own file.
     pub file: u32,
     pub imported_modules: Vec<ModuleArtifact>,
+    pub imported_templates: ImportedTemplates,
+    pub checker: TypeChecker,
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
     /// Files inlined by import lowering, including implicit imports.
@@ -189,6 +192,7 @@ impl Frontend {
             native_libs,
         );
         artifact.const_templates = std::mem::take(&mut self.published).sources(&artifact.exports);
+        artifact.record_template_calls(&self.program, self.file, &self.checker);
         artifact.record_unsafe_to_call(&self.unsafety.unsafe_to_call);
         artifact
     }
@@ -226,6 +230,8 @@ pub fn analyze(
         program,
         file,
         imported_modules: Vec::new(),
+        imported_templates: ImportedTemplates::default(),
+        checker: TypeChecker::new(),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
         source_files: Vec::new(),
@@ -385,6 +391,7 @@ impl Frontend {
         if options.warnings.unsafe_operations {
             self.report_unsafety(&options.warnings);
         }
+        self.checker = checker;
         profiler::end_phase("safety");
         Ok(())
     }
@@ -558,6 +565,10 @@ impl Frontend {
             self.facts = Facts::collect(program, checker, self.file);
         }
         checker.drop_inapplicable_impls(program);
+        let implicit_casts = checker.take_implicit_casts();
+        if !implicit_casts.is_empty() {
+            typeck::write_implicit_casts(program, &implicit_casts);
+        }
         checker.lower_lambdas(program);
         let iterator_types = checker.take_resolved_iter_types();
         if !iterator_types.is_empty() {
@@ -599,8 +610,16 @@ impl Frontend {
         }
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
-        semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules);
-        typeck::remove_same_type_casts(program);
+        self.imported_templates = semantic::monomorph::imported_templates(&self.imported_modules);
+        semantic::monomorph::append_monomorphs(
+            program,
+            &monomorphs,
+            &self.imported_modules,
+            &self.imported_templates,
+            checker.resolved_callables(),
+            &checker,
+        );
+        typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");
         self.monomorphs = monomorphs;

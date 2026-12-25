@@ -145,10 +145,14 @@ pub struct ResolvedCallable {
     pub reference_parameters: Vec<usize>,
     /// The `&mut T` subset of `reference_parameters`.
     pub mutable_parameters: Vec<usize>,
-    /// As declared: this tells overloads apart that have no source here.
+    /// The signature as declared, which tells overloads apart that have no
+    /// source here.
     pub parameters: Vec<Type>,
+    pub return_type: Type,
     /// The parameters with the type arguments of this call.
     pub argument_types: Vec<Type>,
+    /// The type arguments of this call, in declaration order.
+    pub type_arguments: Vec<Type>,
     /// The type parameters of the body that holds the call.
     pub type_parameters: HashSet<String>,
 }
@@ -255,7 +259,7 @@ pub struct TypeChecker {
     imported_traits: HashSet<String>,
     imported_modules: Vec<ModuleArtifact>,
     imported_source_hashes: HashSet<u64>,
-    casts: HashSet<(String, String)>,
+    casts: Vec<UserCast>,
     type_aliases: HashMap<String, ast::Type>,
     /// Expression type cache for LSP hover support.
     /// Maps (start_byte, end_byte) → type string.
@@ -307,7 +311,12 @@ pub struct TypeChecker {
     /// downstream passes (move/borrow/escape checks, monomorphization,
     /// codegen) see ordinary annotated bindings.
     inferred_lets: HashMap<InferredLetKey, (Type, Span)>,
+    /// Where a user-defined cast converts a stored value on its own.
+    implicit_casts: ImplicitCasts,
 }
+
+/// The types an expression, by its span, is converted from and to.
+pub type ImplicitCasts = HashMap<InferredLetKey, (Type, Type)>;
 
 /// A binary operation on a type parameter recorded during generic body
 /// checking. The requirement is enforced at each concrete instantiation:
@@ -342,6 +351,16 @@ pub struct BareConstructorRewrite {
     pub variant: String,
     /// Concrete generic arguments (e.g. [i32] for `Optional<i32>`).
     pub generics: Vec<ast::Type>,
+}
+
+/// A user-defined cast `cast to(from self)`, of a generic impl if it has
+/// `type_params`.
+#[derive(Debug, Clone)]
+struct UserCast {
+    type_params: Vec<String>,
+    from: Type,
+    to: Type,
+    bounds: Vec<TypeBoundPredicate>,
 }
 
 #[derive(Debug, Clone)]
@@ -656,6 +675,11 @@ impl TypeChecker {
         std::mem::take(&mut self.inferred_lets)
     }
 
+    /// Consume the implicit casts for post-typeck AST rewriting.
+    pub fn take_implicit_casts(&mut self) -> ImplicitCasts {
+        std::mem::take(&mut self.implicit_casts)
+    }
+
     pub fn type_context(&self) -> &TypeContext {
         &self.type_ctx
     }
@@ -747,6 +771,15 @@ impl TypeChecker {
             path: vec![owner_name.to_string()],
             generics: Vec::new(),
         });
+        if crate::mangling::is_cast_method(method_name) {
+            self.casts.push(UserCast {
+                type_params: export.type_params.clone(),
+                from: owner_ty,
+                to: return_type,
+                bounds: Vec::new(),
+            });
+            return;
+        }
         let owner_key = self.method_key(&owner_ty);
         let method_sig = MethodSig {
             type_params: export.type_params.clone(),
@@ -1224,6 +1257,13 @@ impl TypeChecker {
 
     fn check_impl_cast(&mut self, self_ty: &Type, cast: &ast::ImplCast,
                        impl_type_params: &HashSet<String>) {
+        let operand = match cast.parameters.as_slice() {
+            [operand] => self.substitute_self_type(&Type::from_ast(&operand.param_type), self_ty),
+            _ => Type::Unknown,
+        };
+        if operand != *self_ty {
+            self.error(msg::cast_operand_mismatch(self_ty), cast.span);
+        }
         self.current_type_params = impl_type_params.clone();
         let impl_generics = self.current_impl_generics.clone();
         self.set_current_bounds(impl_type_params, &[impl_generics.as_ref()]);
@@ -1461,6 +1501,7 @@ impl TypeChecker {
 
             if let Some(init) = &let_stmt.initializer {
                 let init_type = self.check_expr(init, Some(&declared));
+                self.record_implicit_cast(init, &init_type, &declared);
                 if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
                     self.consume_capture(init);
                 }
@@ -1535,6 +1576,11 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
+                        // Without an expected type, the first `return` decides.
+                        let first = self.lambdas.frames.last().and_then(|frame| frame.returns.first());
+                        if let Some(result) = expected.clone().or_else(|| first.cloned()) {
+                            self.record_implicit_cast(value, &found, &result);
+                        }
                         if !self.type_is_copy(&found) {
                             self.consume_capture(value);
                         }
@@ -1549,6 +1595,7 @@ impl TypeChecker {
                 match value {
                     Some(expr) => {
                         let found = self.check_expr(expr, Some(&expected));
+                        self.record_implicit_cast(expr, &found, &expected);
                         if Self::is_void_like(&expected) {
                             self.error(msg::VOID_FUNC_CANNOT_RETURN_VALUE, expr.span);
                         } else if !self.is_assignable(&expected, &found)
@@ -1818,7 +1865,11 @@ impl TypeChecker {
             ast::ExpressionKind::Postfix { operator, operand } => self.check_postfix(operator, operand, expr.span),
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                self.check_ternary(expr, condition, then_expr, else_expr, expected)
+                let ty = self.check_ternary(expr, condition, then_expr, else_expr, expected);
+                // The result is a new value, so it takes the arm that runs.
+                self.consume_capture(then_expr);
+                self.consume_capture(else_expr);
+                ty
             }
             ast::ExpressionKind::UnwrapOr { value, fallback } => self.check_unwrap_or(value, fallback),
             ast::ExpressionKind::If {
@@ -2982,6 +3033,11 @@ impl TypeChecker {
         }
     }
 
+    /// Whether the bounds of `impl_item` hold for its type parameters.
+    pub fn impl_applies(&self, impl_item: &ast::ImplItem, mapping: &HashMap<String, Type>) -> bool {
+        self.bounds_hold(&self.collect_bounds(impl_item.generics.as_ref()), mapping, 0)
+    }
+
     fn collect_bounds(&self, generics: Option<&ast::Generics>) -> Vec<TypeBoundPredicate> {
         let Some(generics) = generics else {
             return Vec::new();
@@ -3626,8 +3682,36 @@ impl TypeChecker {
         if self.enum_backing_type(from).is_some() && self.enum_backing_type(to).is_some() {
             return true;
         }
-        self.casts
-            .contains(&(self.method_key(from), self.method_key(to)))
+        self.has_user_cast(from, to)
+    }
+
+    /// Notes that a user-defined cast converts `value` where it is stored, so
+    /// that later passes see the cast written out. The elements of a tuple
+    /// literal are stored one by one.
+    pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
+        if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
+            for ((item, from), to) in items.iter().zip(from).zip(to) {
+                self.record_implicit_cast(item, from, to);
+            }
+        } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
+            self.implicit_casts.insert(inferred_let_key(value.span), (from.clone(), to.clone()));
+        }
+    }
+
+    /// Whether a user-defined cast converts `from`, or the value it refers
+    /// to, into `to`.
+    fn has_user_cast(&self, from: &Type, to: &Type) -> bool {
+        let mut from = from;
+        while let Type::Reference { inner, .. } = from {
+            from = inner.as_ref();
+        }
+        self.casts.iter().any(|cast| {
+            let mut mapping = HashMap::default();
+            self.infer_type_params(&cast.from, from, &cast.type_params, &mut mapping)
+                && cast.from.substitute(&mapping) == *from
+                && cast.to.substitute(&mapping) == *to
+                && self.bounds_hold(&cast.bounds, &mapping, 0)
+        })
     }
 
     pub(crate) fn validate_kernel_entry_call(&mut self, span: Span, inner: &ast::Expression) {
@@ -4285,11 +4369,8 @@ impl TypeChecker {
         {
             return loss.is_none();
         }
-        // User-defined casts
-        if self
-            .casts
-            .contains(&(self.method_key(from), self.method_key(to)))
-        {
+        // User-defined casts. One of a type to itself has to be written.
+        if from.strip_refs() != to && self.has_user_cast(from, to) {
             return true;
         }
 
@@ -5123,30 +5204,23 @@ impl TypeChecker {
                 req.origin_span.end,
                 req.origin_span.expansion,
             );
-            let saved_callable = self.resolved_callables.get(&site).cloned();
             let saved_consuming: Vec<_> = self
                 .consuming_method_calls
                 .iter()
                 .filter(|(key, _)| key.0 == site)
                 .map(|(key, value)| (key.clone(), *value))
                 .collect();
-            let resolved = self.resolve_method_overload_types(
-                &receiver,
-                &req.name,
-                &args,
-                None,
-                req.style,
-                None,
-                req.origin_span,
-            );
-            match saved_callable {
-                Some(value) => {
-                    self.resolved_callables.insert(site, value);
-                }
-                None => {
-                    self.resolved_callables.remove(&site);
-                }
-            }
+            let (resolved, _) = self.probing_at(req.origin_span, |checker| {
+                checker.resolve_method_overload_types(
+                    &receiver,
+                    &req.name,
+                    &args,
+                    None,
+                    req.style,
+                    None,
+                    req.origin_span,
+                )
+            });
             self.consuming_method_calls.retain(|key, _| key.0 != site);
             for (key, value) in saved_consuming {
                 self.consuming_method_calls.insert(key, value);
@@ -5193,20 +5267,8 @@ impl TypeChecker {
         let local_impl_count = all_impls.len();
         for module in &self.imported_modules {
             for item in module.template_items() {
-                if let ast::ItemKind::Impl(mut impl_item) = item.kind {
-                    // Templates are parsed without the module's concrete declarations.
-                    impl_item.implicit_type_params.retain(|name| {
-                        !module.exports.iter().any(|export| {
-                            matches!(
-                                export.kind,
-                                ExportKind::Struct
-                                    | ExportKind::Enum
-                                    | ExportKind::TypeAlias
-                            )
-                                && export.name == *name
-                        })
-                    });
-                    all_impls.push(impl_item);
+                if let ast::ItemKind::Impl(impl_item) = &item.kind {
+                    all_impls.push(impl_item.clone());
                 }
             }
         }
@@ -5342,11 +5404,12 @@ impl TypeChecker {
                         );
                     }
                     ast::ImplItemKind::Cast(cast) => {
-                        let from_ty = Type::from_ast(&impl_item.self_type);
-                        let to_ty = Type::from_ast(&cast.target_type);
-                        let from_key = self.method_key(&from_ty);
-                        let to_key = self.method_key(&to_ty);
-                        self.casts.insert((from_key, to_key));
+                        self.casts.push(UserCast {
+                            type_params: impl_type_params.clone(),
+                            from: self_ty.clone(),
+                            to: Type::from_ast(&cast.target_type),
+                            bounds: self.collect_bounds(impl_item.generics.as_ref()),
+                        });
                     }
                     _ => {}
                 }
@@ -5466,6 +5529,9 @@ impl TypeChecker {
                 }
             }
             let found = self.check_expr(value, target.as_ref());
+            if let Some(target) = target.as_ref() {
+                self.record_implicit_cast(value, &found, target);
+            }
             if let Some(target) = target.as_ref()
                 && !self.is_assignable(target, &found)
                 && !self.is_implicitly_castable(&found, target)
@@ -5981,6 +6047,7 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 mod rewrite;
 pub use rewrite::{
     populate_for_in_iterator_types, populate_inferred_let_types, remove_same_type_casts, rewrite_bare_constructors,
+    write_implicit_casts,
 };
 
 /// The pieces of the signature-only items that stand for imported functions.
@@ -6126,7 +6193,7 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[]);
+        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &Default::default(), &TypeChecker::new());
     }
 
     /// `source`, which must check cleanly, with its specializations added.

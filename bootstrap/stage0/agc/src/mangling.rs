@@ -12,6 +12,8 @@
 //! types, so lossy sanitization (e.g. `ptr_i32` from either `i32*` or a type
 //! named `ptr_i32`) cannot alias two distinct functions.
 
+use crate::types::Type;
+
 /// FNV-1a 64-bit (also used for module source hashing).
 pub fn fnv1a64(bytes: &[u8]) -> u64 {
     let mut hash = 0xcbf29ce484222325u64;
@@ -35,6 +37,24 @@ pub fn signature_hash(key: &str) -> String {
 /// distinct array types apart.
 pub fn array_owner(key: &str) -> String {
     format!("{}_{}", sanitize(key), signature_hash(key))
+}
+
+/// Starts the method name of a user-defined cast, which no source name can.
+const CAST_PREFIX: &str = "cast.";
+
+/// The method name a user-defined cast to `target` is known by.
+pub fn cast_method(target: &Type) -> String {
+    let target = match target {
+        Type::Primitive(_) => target.canonical_key(),
+        // A generic instance goes by its arguments or by its mangled name.
+        Type::Named { path, generics } => crate::semantic::monomorph::mangle_name(&path.join("::"), generics),
+        _ => array_owner(&target.canonical_key()),
+    };
+    format!("{CAST_PREFIX}{target}")
+}
+
+pub fn is_cast_method(name: &str) -> bool {
+    name.starts_with(CAST_PREFIX)
 }
 
 pub fn sanitize_type_key(value: &str) -> String {

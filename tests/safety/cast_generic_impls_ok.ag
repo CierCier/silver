@@ -1,0 +1,42 @@
+// safety: run-pass
+// Each instance of a generic type gets the casts whose bounds it meets, by the
+// parameter names of their own impl. What an instance does not meet is left out,
+// used or not.
+trait Named { i64 name(&self); }
+
+struct Person { i64 id; }
+impl Named for Person { i64 name(&self) { return self.id; } }
+
+struct Box<T> { T value; i64 size; }
+impl<T{Named}> Box<T> {
+    i64 label(&self) { return self.value.name(); }
+    cast i32(Box<T> self) { return (i32)(self.label() + self.doubled()); }
+}
+impl<T{Named}> Box<T> { i64 doubled(&self) { return self.value.name() * 2; } }
+impl<U> Box<U> {
+    cast i64(Box<U> self) { return self.size; }
+    cast U(Box<U> self) { return self.value; }
+}
+impl<T> Box<T> { T sum(&self) { return self.value + self.value; } }
+
+struct Two<A, B> { A first; B second; }
+impl<B, A> Two<B, A> { cast B(Two<B, A> self) { return self.first; } }
+
+// Without a cast, the first impl of a type also has to fit the instance.
+struct Plain<T> { T value; }
+impl<T{Named}> Plain<T> { i64 label(&self) { return self.value.name(); } }
+
+i32 main() {
+    Box<u8> bytes = { .value = 1, .size = 5 };
+    i64 size = bytes;
+    u8 value = bytes;
+    if (size != 5 || value != 1) { return 1; }
+    Box<Person> person = { .value = { .id = 9 }, .size = 6 };
+    i32 total = person;
+    i64 width = person;
+    if (total != 27 || width != 6 || person.label() != 9) { return 2; }
+    Two<i32, bool> two = { .first = 3, .second = true };
+    i32 first = two;
+    Plain<i32> plain = { .value = 4 };
+    return first == 3 && plain.value == 4 ? 0 : 3;
+}

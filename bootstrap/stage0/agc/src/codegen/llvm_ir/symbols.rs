@@ -3,14 +3,15 @@ use rustc_hash::FxHashSet;
 
 use inkwell::targets::TargetData;
 use inkwell::types::{BasicType, StructType};
-use inkwell::values::{BasicValue, BasicValueEnum};
+use inkwell::values::{BasicValue, BasicValueEnum, FunctionValue};
 
-use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
+use crate::semantic::monomorph::{impl_arguments, mangle_function_instance, signature, template_type_params};
 use crate::types::Type;
 
 /// Applies a generic mapping to the types in a cloned body.
@@ -92,90 +93,30 @@ impl VisitMut for SubstituteTypes<'_> {
 struct RewriteCallSites<'a, 'ctx>(&'a LlvmIrGenerator<'ctx>);
 
 impl VisitMut for RewriteCallSites<'_, '_> {
-    // Only these expression kinds are searched for calls.
     fn expression(&mut self, expr: &mut ast::Expression) {
-        match expr.kind.as_mut() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                self.0.rewrite_generic_callee(function, arguments.len());
-                for arg in arguments {
-                    self.expression(arg);
-                }
-            }
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
-            ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
-            ast::ExpressionKind::Block(_)
-            | ast::ExpressionKind::If { .. }
-            | ast::ExpressionKind::While { .. }
-            | ast::ExpressionKind::Binary { .. }
-            | ast::ExpressionKind::Unary { .. }
-            | ast::ExpressionKind::Postfix { .. }
-            | ast::ExpressionKind::FieldAccess { .. } => walk_expression_mut(self, expr),
-            _ => {}
+        let call = expr.span;
+        if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_mut() {
+            self.0.rewrite_generic_callee(function, arguments.len(), call);
         }
+        walk_expression_mut(self, expr);
     }
 }
 
 /// Collects the free-function calls with concrete generic type args as
-/// (name, args, value arity).
-struct ConcreteGenericCalls<'a>(&'a mut Vec<(String, Vec<ast::Type>, usize)>);
+/// (name, args, value arity, call).
+struct ConcreteGenericCalls<'a>(&'a mut Vec<(String, Vec<ast::Type>, usize, Span)>);
 
 impl<'ast> Visit<'ast> for ConcreteGenericCalls<'_> {
-    // Only these expression kinds are searched for calls.
     fn expression(&mut self, expr: &'ast ast::Expression) {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::Call {
-                function,
-                arguments,
-            } => {
-                if let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
-                    && let ast::TypeKind::Named(named) = ty.kind.as_ref()
-                    && named.path.len() == 1
-                    && let Some(generics) = &named.generics
-                    && !generics.is_empty()
-                {
-                    let name = named.path[0].name.clone();
-                    self.0.push((name, generics.to_vec(), arguments.len()));
-                }
-                for arg in arguments {
-                    self.expression(arg);
-                }
-            }
-            ast::ExpressionKind::Cast { expression, .. } => self.expression(expression),
-            ast::ExpressionKind::Index { object, .. }
-            | ast::ExpressionKind::Slice { object, .. } => self.expression(object),
-            ast::ExpressionKind::ForIn { iterable, body, .. } => {
-                self.expression(iterable);
-                self.block(body);
-            }
-            ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(value)
-                        | ast::InitializerItem::Field { value, .. }
-                        | ast::InitializerItem::Index { value, .. } => self.expression(value),
-                    }
-                }
-            }
-            ast::ExpressionKind::Block(_)
-            | ast::ExpressionKind::If { .. }
-            | ast::ExpressionKind::While { .. }
-            | ast::ExpressionKind::Binary { .. }
-            | ast::ExpressionKind::Unary { .. }
-            | ast::ExpressionKind::Postfix { .. }
-            | ast::ExpressionKind::Move(_)
-            | ast::ExpressionKind::Comptime(_)
-            | ast::ExpressionKind::MethodCall { .. }
-            | ast::ExpressionKind::FieldAccess { .. }
-            | ast::ExpressionKind::Array(_)
-            | ast::ExpressionKind::Tuple(_)
-            | ast::ExpressionKind::Ternary { .. }
-            | ast::ExpressionKind::UnwrapOr { .. } => walk_expression(self, expr),
-            _ => {}
+        if let ast::ExpressionKind::Call { function, arguments } = expr.kind.as_ref()
+            && let ast::ExpressionKind::TypeName(ty) = function.kind.as_ref()
+            && let ast::TypeKind::Named(named) = ty.kind.as_ref()
+            && named.path.len() == 1
+            && let Some(generics) = named.generics.as_ref().filter(|generics| !generics.is_empty())
+        {
+            self.0.push((named.path[0].name.clone(), generics.to_vec(), arguments.len(), expr.span));
         }
+        walk_expression(self, expr);
     }
 }
 
@@ -627,7 +568,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         method: &ast::Identifier,
         arguments: &[ast::Expression],
     ) -> Option<ast::Type> {
-        let owners = self.receiver_owner_candidates(receiver);
+        let (owners, receiver_type) = self.receiver_owner(receiver);
+        let generic = receiver_type.map_or_else(Vec::new, |ty| self.generic_methods(&ty, &method.name, None));
         let imported_overloads: usize = owners
             .iter()
             .filter_map(|owner| {
@@ -636,15 +578,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             })
             .map(Vec::len)
             .sum();
-        if self.overloaded_method_names.contains(&method.name) || imported_overloads > 1 {
+        if self.overloaded_method_names.contains(&method.name) || imported_overloads > 1 || generic.len() > 1 {
             let overloads: usize = owners
                 .iter()
                 .map(|owner| self.overloaded_method_candidates(owner, &method.name).len())
                 .sum::<usize>()
-                + imported_overloads;
+                + imported_overloads
+                + generic.len();
             if overloads > 1
                 && let Ok(Some((symbol, _))) =
-                    self.select_method_overload_among(&owners, receiver, method, arguments)
+                    self.select_method_overload_among(&owners, generic.clone(), receiver, method, arguments)
                 && let Some(sig) = self.signature_for_name(&symbol)
             {
                 return sig.return_type;
@@ -672,6 +615,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     return sig.return_type;
                 }
             }
+        }
+        if let Some(method) = generic.into_iter().next() {
+            return method.return_type;
         }
         self.signature_for_name(&method.name)
             .and_then(|sig| sig.return_type)
@@ -951,16 +897,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn cast_method_name(target_type: &ast::Type) -> String {
-        match target_type.kind.as_ref() {
-            ast::TypeKind::Primitive(prim) => format!("cast_{:?}", prim).to_lowercase(),
-            ast::TypeKind::Named(named) => {
-                format!("cast_{}", Self::named_type_name(named))
-            }
-            ast::TypeKind::Pointer(ptr) => {
-                format!("cast_ptr_{}", Self::cast_method_name(&ptr.inner))
-            }
-            _ => "cast_custom".to_string(),
-        }
+        crate::mangling::cast_method(&Type::from_ast(target_type))
     }
 
     pub(crate) fn owner_name_from_type(ty: &ast::Type) -> Option<String> {
@@ -1033,7 +970,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     /// Points a `name<T..>(..)` callee at its declared monomorphized instance.
-    fn rewrite_generic_callee(&self, function: &mut ast::Expression, arity: usize) {
+    fn rewrite_generic_callee(&self, function: &mut ast::Expression, arity: usize, call: Span) {
         // Check if this is a TypeName call that should be rewritten.
         if let ast::ExpressionKind::TypeName(ty) = function.kind.as_mut()
             && let ast::TypeKind::Named(named) = ty.kind.as_mut()
@@ -1062,12 +999,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // the value-arity count comes a single underscore, then the
             // sanitized param types.
             let param_prefix = format!("{base_prefix}{}_", arity);
-            let found = self
-                .function_name_to_symbol
-                .keys()
-                .filter(|name| name.starts_with(&param_prefix))
-                .min_by_key(|name| name.len())
-                .cloned();
+            let found = if let Some(chosen) = self.imported_templates.chosen(call) {
+                // Until the chosen instance is declared the call stays as it is.
+                let templates = self.generic_function_templates.get(&fn_name).into_iter().flatten();
+                let template = templates.map(|(template, _)| template).find(|template| signature(template) == *chosen);
+                let instance = template.map(|template| {
+                    let params = template_type_params(template);
+                    let mapping = params.into_iter().zip(rhs_args.iter().cloned()).collect();
+                    mangle_function_instance(template, &rhs_args, &mapping)
+                });
+                instance.filter(|instance| self.function_name_to_symbol.contains_key(instance))
+            } else {
+                let names = self.function_name_to_symbol.keys();
+                names.filter(|name| name.starts_with(&param_prefix)).min_by_key(|name| name.len()).cloned()
+            };
             if let Some(mangled) = found {
                 *function = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {
@@ -1090,23 +1035,29 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         &mut self,
         outer_body: &mut ast::Block,
     ) -> CodegenResult<()> {
-        // Worklist of (template name, concrete type args, value arity).
-        let mut pending: Vec<(String, Vec<ast::Type>, usize)> = Vec::new();
+        // Worklist of (template name, concrete type args, value arity, call).
+        let mut pending: Vec<(String, Vec<ast::Type>, usize, Span)> = Vec::new();
         ConcreteGenericCalls(&mut pending).block(outer_body);
         let mut declared: FxHashSet<String> = FxHashSet::default();
         let mut bodies: Vec<(ast::FunctionItem, String)> = Vec::new();
         let mut i = 0;
         while i < pending.len() {
-            let (fn_name, args, arg_count) = pending[i].clone();
+            let (fn_name, args, arg_count, call) = pending[i].clone();
             i += 1;
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
             };
-            let Some((template, template_no_sanitize)) = templates
-                .iter()
-                .find(|(t, _)| t.parameters.len() == arg_count)
-                .cloned()
-            else {
+            // Without the checker's choice, one of several overloads would be a guess.
+            let chosen = self.imported_templates.chosen(call);
+            let mut fitting = templates.iter().filter(|(template, _)| {
+                template.parameters.len() == arg_count
+                    && chosen.is_none_or(|chosen| signature(template) == *chosen)
+                    && template.generics.as_ref().is_some_and(|generics| {
+                        let types = generics.params.iter().filter(|param| matches!(param, ast::GenericParam::Type(_)));
+                        types.count() == args.len()
+                    })
+            });
+            let (Some((template, template_no_sanitize)), None) = (fitting.next().cloned(), fitting.next()) else {
                 continue;
             };
             let Some(generics) = &template.generics else {
@@ -1119,9 +1070,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     type_params.push(tp.name.name.clone());
                 }
             }
-            if type_params.len() != args.len() {
-                continue;
-            }
             for (p, a) in type_params.iter().zip(args.iter()) {
                 mapping.insert(p.clone(), a.clone());
             }
@@ -1131,7 +1079,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 .iter()
                 .map(|(k, v)| (k.clone(), crate::types::Type::from_ast(v)))
                 .collect();
-            let instance = crate::semantic::monomorph::mangle_function_instance(
+            let instance = mangle_function_instance(
                 &template,
                 &sem_args,
                 &sem_mapping,
@@ -1173,40 +1121,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             bodies.push((func, instance));
         }
         // Second phase: rewrite + emit every declared body (all instances
-        // exist now, so call-site rewriting resolves them). Save/restore the
-        // builder position around each nested emission: emit_function_body
-        // leaves the builder in the emitted function, which would truncate
-        // the caller's body.
+        // exist now, so call-site rewriting resolves them).
         for (mut func, instance) in bodies {
             self.rewrite_call_sites_in_block(&mut func.body);
             let function = self
                 .module
                 .get_function(&instance)
                 .ok_or_else(|| CodegenError::new(format!("missing instance {instance}")))?;
-            let saved_block = self.builder.get_insert_block();
-            let saved_debug = self.debug.as_mut().map(|d| {
-                (
-                    d.current_subprogram,
-                    std::mem::take(&mut d.current_lexical_blocks),
-                )
-            });
-            self.emit_function_body(
+            self.emit_nested_function(
                 function,
                 &func.parameters,
                 func.return_type.as_ref(),
                 &func.body,
                 &instance,
                 &func.name.span,
-                false,
             )?;
-            if let Some((saved_subprogram, saved_blocks)) = saved_debug {
-                let debug = self.debug.as_mut().expect("saved debug state");
-                debug.current_subprogram = saved_subprogram;
-                debug.current_lexical_blocks = saved_blocks;
-            }
-            if let Some(saved_block) = saved_block {
-                self.builder.position_at_end(saved_block);
-            }
         }
         // Re-rewrite the outer body now that its callees exist: the earlier
         // rewrite (before declaration) left concrete generic calls in
@@ -1445,268 +1374,244 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         }
     }
 
-    pub(crate) fn try_instantiate_generic_impl_method_for_type(
-        &mut self,
-        receiver_type: &ast::Type,
-        method_name: &str,
-    ) -> CodegenResult<Option<String>> {
-        self.try_instantiate_generic_impl_method_for_type_filtered(receiver_type, method_name, None)
+    /// What the type parameters of a generic impl stand for in its type with
+    /// `args`, if the impl is for those and its bounds hold.
+    pub(crate) fn impl_mapping(
+        &self,
+        template: &ast::ImplItem,
+        args: &[ast::Type],
+    ) -> Option<HashMap<String, ast::Type>> {
+        // The type can be a pointer to the one that has the parameters.
+        let named = Self::extract_named_type_owned(&template.self_type)?;
+        let types = |types: &[ast::Type]| types.iter().map(Type::from_ast).collect::<Vec<_>>();
+        let mapping = impl_arguments(template, &types(named.generics.as_ref()?), &types(args), Default::default())?;
+        (self.impl_applies)(template, &mapping)
+            .then(|| mapping.into_iter().map(|(param, arg)| (param, arg.to_ast())).collect())
     }
 
-    pub(crate) fn try_instantiate_generic_impl_method_for_type_filtered(
-        &mut self,
+    /// The methods called `method_name` that generic impls declare for
+    /// `receiver_type`, with `required_trait` only those of its impls.
+    pub(crate) fn generic_methods(
+        &self,
         receiver_type: &ast::Type,
         method_name: &str,
         required_trait: Option<&str>,
-    ) -> CodegenResult<Option<String>> {
-        let Some(receiver_named) = Self::extract_named_type_owned(receiver_type) else {
-            return Ok(None);
+    ) -> Vec<GenericMethod> {
+        let Some(named) = Self::extract_named_type_owned(receiver_type) else {
+            return Vec::new();
         };
-        let Some(receiver_args) = &receiver_named.generics else {
-            return Ok(None);
+        let Some(args) = &named.generics else {
+            return Vec::new();
         };
-        let base_name = Self::named_type_name(&receiver_named);
-        let owner = Self::monomorph_owner_name_from_named(&receiver_named);
-
-        let templates = self.generic_impl_templates.clone();
-        for template in &templates {
-            // Trait filter: skip if required_trait is set and doesn't match
-            if let Some(required_trait) = required_trait {
-                let Some(trait_ref) = &template.trait_ref else {
-                    continue;
-                };
-                let Some(trait_name) = trait_ref.path.last().map(|id| id.name.as_str()) else {
-                    continue;
-                };
-                if trait_name != required_trait {
+        let base = Self::named_type_name(&named);
+        let owner = Self::monomorph_owner_name_from_named(&named);
+        let mut methods = Vec::new();
+        for template in self.generic_impl_templates.get(&base).into_iter().flatten() {
+            let trait_name = || template.trait_ref.as_ref().and_then(|trait_ref| trait_ref.path.last());
+            if required_trait.is_some_and(|required| trait_name().is_none_or(|name| name.name != required)) {
+                continue;
+            }
+            let mut mapping = None;
+            for (index, item) in template.items.iter().enumerate() {
+                let ast::ImplItemKind::Function(function) = item else { continue };
+                if function.name.name != method_name || function.generics.is_some() {
                     continue;
                 }
-            }
-
-            let Some(template_named) = Self::extract_named_type_owned(&template.self_type) else {
-                continue;
-            };
-            if Self::named_type_name(&template_named) != base_name {
-                continue;
-            }
-            let Some(template_args) = &template_named.generics else {
-                continue;
-            };
-            if template_args.len() != receiver_args.len() {
-                continue;
-            }
-
-            let mut mapping: HashMap<String, ast::Type> = HashMap::default();
-            let mut valid = true;
-            for (template_arg, concrete_arg) in template_args.iter().zip(receiver_args.iter()) {
-                let ast::TypeKind::Named(named) = template_arg.kind.as_ref() else {
-                    valid = false;
+                let Some(mapping) = mapping.get_or_insert_with(|| self.impl_mapping(template, args)) else {
                     break;
                 };
-                if named.path.len() != 1 || named.generics.is_some() {
-                    valid = false;
-                    break;
+                let mut parameters = function.parameters.clone();
+                for param in &mut parameters {
+                    param.param_type = Self::substitute_generic_type(&param.param_type, mapping);
                 }
-                mapping.insert(named.path[0].name.clone(), concrete_arg.clone());
+                let return_type = function
+                    .return_type
+                    .as_ref()
+                    .map(|return_ty| Self::substitute_generic_type(return_ty, mapping));
+                // The symbol carries a hash of the substituted signature; it must
+                // agree with the declaration emitted from the monomorphized impl.
+                let symbol = self.method_symbol_from_ast(
+                    &owner,
+                    method_name,
+                    &parameters,
+                    return_type.as_ref(),
+                    function.is_variadic,
+                );
+                methods.push(GenericMethod {
+                    template: template.clone(),
+                    index,
+                    base: base.clone(),
+                    owner: owner.clone(),
+                    mapping: mapping.clone(),
+                    parameters,
+                    return_type,
+                    is_variadic: function.is_variadic,
+                    symbol,
+                });
             }
-            if !valid {
-                continue;
-            }
+        }
+        methods
+    }
 
-            let Some(template_func) = template.items.iter().find_map(|item| match item {
-                ast::ImplItemKind::Function(func)
-                    if func.name.name == method_name && func.generics.is_none() =>
-                {
-                    Some(func)
-                }
-                _ => None,
-            }) else {
-                continue;
-            };
-
-            let mut parameters = template_func.parameters.clone();
-            for param in &mut parameters {
-                param.param_type = Self::substitute_generic_type(&param.param_type, &mapping);
-            }
-            let return_type = template_func
-                .return_type
-                .as_ref()
-                .map(|return_ty| Self::substitute_generic_type(return_ty, &mapping));
-            // The symbol carries a hash of the substituted signature; it must
-            // agree with the declaration emitted from the monomorphized impl.
-            let mangled_name = self.method_symbol_from_ast(
-                &owner,
-                method_name,
-                &parameters,
-                return_type.as_ref(),
-                template_func.is_variadic,
-            );
-            if self.module.get_function(&mangled_name).is_none() {
-                // Only a missing instance needs its own copy of the body.
-                let mut func = (**template_func).clone();
-                func.parameters = parameters;
-                func.return_type = return_type;
-                // Rewrite bare references to the enum's own base name inside
-                // the method body (e.g. `Optional.Some(x)` in `impl Optional<T>`
-                // instantiated for `Optional<i32>`) so variant construction
-                // targets the concrete monomorphized enum.
-                let mut body_mapping = mapping.clone();
-                body_mapping.insert(
-                    base_name.clone(),
-                    ast::Type {
-                        kind: Box::new(ast::TypeKind::Named(ast::NamedType {
-                            path: vec![ast::Identifier {
-                                name: owner.clone(),
-                                span: func.name.span,
-                            }],
-                            generics: None,
-                        })),
+    /// Emits a generic impl's method for one type, unless the module has it.
+    pub(crate) fn instantiate_generic_method(&mut self, method: GenericMethod) -> CodegenResult<()> {
+        let GenericMethod { base: base_name, owner, mapping, symbol: mangled_name, .. } = method;
+        let ast::ImplItemKind::Function(function) = &method.template.items[method.index] else {
+            return Ok(());
+        };
+        if self.module.get_function(&mangled_name).is_some() {
+            return Ok(());
+        }
+        let mut func = function.clone();
+        func.parameters = method.parameters;
+        func.return_type = method.return_type;
+        // Rewrite bare references to the enum's own base name inside
+        // the method body (e.g. `Optional.Some(x)` in `impl Optional<T>`
+        // instantiated for `Optional<i32>`) so variant construction
+        // targets the concrete monomorphized enum.
+        let mut body_mapping = mapping.clone();
+        body_mapping.insert(
+            base_name.clone(),
+            ast::Type {
+                kind: Box::new(ast::TypeKind::Named(ast::NamedType {
+                    path: vec![ast::Identifier {
+                        name: owner.clone(),
                         span: func.name.span,
-                    },
-                );
-                Self::substitute_block_types(&mut func.body, &body_mapping);
-                self.rewrite_call_sites_in_block(&mut func.body);
-                // The semantic monomorph pass never saw this method body;
-                // emit generic free-function instances it calls (e.g.
-                // realloc<i64> in Vec<i64>.push) before emitting the body.
-                let saved_nested = self.debug_nested;
-                self.debug_nested = true;
-                self.emit_missing_generic_free_instances(&mut func.body)?;
-                self.debug_nested = saved_nested;
+                    }],
+                    generics: None,
+                })),
+                span: func.name.span,
+            },
+        );
+        Self::substitute_block_types(&mut func.body, &body_mapping);
+        self.rewrite_call_sites_in_block(&mut func.body);
+        // The semantic monomorph pass never saw this method body;
+        // emit generic free-function instances it calls (e.g.
+        // realloc<i64> in Vec<i64>.push) before emitting the body.
+        self.emit_missing_generic_free_instances(&mut func.body)?;
 
-                // If the owner is a generic enum being instantiated on the fly
-                // (method call reached before monomorph registered the concrete
-                // enum), register the mangled enum's variants, payload types,
-                // and layout so enum construction inside the method body can
-                // resolve `Optional__i32.Some(...)`.
-                if base_name != owner
-                    && (self.enum_variants.contains_key(&base_name)
-                        || self.enum_variant_payload_types.contains_key(&base_name))
-                    && !self.enum_variants.contains_key(&owner)
-                {
-                    self.register_monomorphized_enum(&base_name, &owner, &mapping)?;
-                }
-                // Also register any generic enum referenced in the signature
-                // (e.g. `next() -> Optional<T>` for a struct impl): the return
-                // type's concrete enum (`Optional__i32`) must exist before the
-                // signature is lowered so it resolves to the 4-byte layout.
-                let mut signature_types: Vec<ast::Type> = func
-                    .parameters
+        // If the owner is a generic enum being instantiated on the fly
+        // (method call reached before monomorph registered the concrete
+        // enum), register the mangled enum's variants, payload types,
+        // and layout so enum construction inside the method body can
+        // resolve `Optional__i32.Some(...)`.
+        if base_name != owner
+            && (self.enum_variants.contains_key(&base_name)
+                || self.enum_variant_payload_types.contains_key(&base_name))
+            && !self.enum_variants.contains_key(&owner)
+        {
+            self.register_monomorphized_enum(&base_name, &owner, &mapping)?;
+        }
+        // Also register any generic enum referenced in the signature
+        // (e.g. `next() -> Optional<T>` for a struct impl): the return
+        // type's concrete enum (`Optional__i32`) must exist before the
+        // signature is lowered so it resolves to the 4-byte layout.
+        let mut signature_types: Vec<ast::Type> = func
+            .parameters
+            .iter()
+            .map(|p| p.param_type.clone())
+            .collect();
+        if let Some(ret) = &func.return_type {
+            signature_types.push(ret.clone());
+        }
+        for sig_ty in signature_types {
+            let sig_base = Self::named_base_name(&sig_ty);
+            let sig_owner = Self::mangled_name_for_type(&sig_ty);
+            // The enum's own parameters map to the type's arguments
+            // (`T` to `HashMapEntry<i64, i64>` in
+            // `Optional<HashMapEntry<i64, i64>>`), not the impl's.
+            if sig_base != sig_owner
+                && (self.enum_variants.contains_key(&sig_base)
+                    || self.enum_variant_payload_types.contains_key(&sig_base))
+                && !self.enum_variants.contains_key(&sig_owner)
+                && let Some(named) = Self::extract_named_type_owned(&sig_ty)
+                && let Some(args) = &named.generics
+                && let Some(params) = self.struct_generics.get(&sig_base)
+                && params.len() == args.len()
+            {
+                let enum_mapping = params
                     .iter()
-                    .map(|p| p.param_type.clone())
-                    .collect();
-                if let Some(ret) = &func.return_type {
-                    signature_types.push(ret.clone());
-                }
-                for sig_ty in signature_types {
-                    let sig_base = Self::named_base_name(&sig_ty);
-                    let sig_owner = Self::mangled_name_for_type(&sig_ty);
-                    // The enum's own parameters map to the type's arguments
-                    // (`T` to `HashMapEntry<i64, i64>` in
-                    // `Optional<HashMapEntry<i64, i64>>`), not the impl's.
-                    if sig_base != sig_owner
-                        && (self.enum_variants.contains_key(&sig_base)
-                            || self.enum_variant_payload_types.contains_key(&sig_base))
-                        && !self.enum_variants.contains_key(&sig_owner)
-                        && let Some(named) = Self::extract_named_type_owned(&sig_ty)
-                        && let Some(args) = &named.generics
-                        && let Some(params) = self.struct_generics.get(&sig_base)
-                        && params.len() == args.len()
-                    {
-                        let enum_mapping = params
-                            .iter()
-                            .cloned()
-                            .zip(args.iter().cloned())
-                            .collect::<HashMap<_, _>>();
-                        self.register_monomorphized_enum(&sig_base, &sig_owner, &enum_mapping)?;
-                    }
-                }
-
-                let fn_ty = self.lower_function_type(
-                    &func
-                        .parameters
-                        .iter()
-                        .map(|param| param.param_type.clone())
-                        .collect::<Vec<_>>(),
-                    func.return_type.as_ref(),
-                    false,
-                    None,
-                )?;
-                // Register the signature under the mangled name, mirroring
-                // the declare pass for monomorphized impls. Without this,
-                // call sites find the function in the module but miss the
-                // signature, silently skipping argument conversion, drop-flag
-                // clearing, user casts, and ABI coercion. Native targets
-                // tolerate int-width mismatches; wasm validation rejects them.
-                let signature = Self::declared_signature(
-                    &func.parameters,
-                    func.return_type.as_ref(),
-                    func.is_variadic,
-                );
-                self.register_function_signature(&mangled_name, signature);
-                let function = self.module.add_function(&mangled_name, fn_ty, None);
-                self.apply_function_linkage(function, &func.visibility, &func.attributes);
-                if self.sanitize.address
-                    && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
-                {
-                    self.no_sanitize_fns.insert(mangled_name.clone());
-                }
-
-                let expects_ref = takes_receiver_by_ref(&func.parameters);
-                self.method_receivers
-                    .insert((owner.clone(), method_name.to_string()), expects_ref);
-
-                let saved_fn = self.current_fn;
-                let saved_block = self.builder.get_insert_block();
-                let saved_defers = std::mem::take(&mut self.defers);
-                let saved_variables = std::mem::take(&mut self.variables);
-                let saved_hidden = std::mem::take(&mut self.hidden_scopes);
-                let saved_subprogram = self.debug.as_mut().and_then(|d| d.current_subprogram);
-
-                self.defers.push(Vec::new());
-                self.variables.push(HashMap::default());
-                // Save/restore: nested emissions must not clobber an outer
-                // lazy emission's suppression flag (their bodies interleave).
-                let saved_nested = self.debug_nested;
-                self.debug_nested = true;
-
-                self.emit_function_body(
-                    function,
-                    &func.parameters,
-                    func.return_type.as_ref(),
-                    &func.body,
-                    &mangled_name,
-                    &func.name.span,
-                    false,
-                )?;
-
-                self.defers = saved_defers;
-                self.variables = saved_variables;
-                self.hidden_scopes = saved_hidden;
-                self.current_fn = saved_fn;
-                self.debug_nested = saved_nested;
-                // The nested emission reset current_subprogram to None;
-                // restore the enclosing function's so its remaining
-                // variables keep correct scopes.
-                if let Some(sub) = saved_subprogram
-                    && let Some(debug) = self.debug.as_mut()
-                {
-                    debug.current_subprogram = Some(sub);
-                }
-                if let Some(saved_block) = saved_block {
-                    self.builder.position_at_end(saved_block);
-                }
+                    .cloned()
+                    .zip(args.iter().cloned())
+                    .collect::<HashMap<_, _>>();
+                self.register_monomorphized_enum(&sig_base, &sig_owner, &enum_mapping)?;
             }
-
-            // When a Drop-trait instantiation succeeds, record the owner
-            if required_trait == Some("Drop") {
-                self.drop_trait_impl_owners.insert(owner.clone());
-            }
-
-            return Ok(Some(mangled_name));
         }
 
-        Ok(None)
+        // Other modules can hold the same instance.
+        func.attributes.push(crate::semantic::monomorph::monomorph_instance_attr());
+        let signature = Self::declared_signature(
+            &func.parameters,
+            func.return_type.as_ref(),
+            func.is_variadic,
+        );
+        let function = self.declare_method(&mangled_name, signature, &func.visibility, &func.attributes)?;
+        if self.sanitize.address
+            && crate::attributes::function_has_no_sanitize(&func.attributes, "address")
+        {
+            self.no_sanitize_fns.insert(mangled_name.clone());
+        }
+
+        let expects_ref = takes_receiver_by_ref(&func.parameters);
+        self.method_receivers
+            .insert((owner.clone(), func.name.name.clone()), expects_ref);
+
+        self.emit_nested_function(
+            function,
+            &func.parameters,
+            func.return_type.as_ref(),
+            &func.body,
+            &mangled_name,
+            &func.name.span,
+        )
+    }
+
+    /// Emits a function in the middle of another, whose state it keeps.
+    fn emit_nested_function(
+        &mut self,
+        function: FunctionValue<'ctx>,
+        parameters: &[ast::Parameter],
+        return_type: Option<&ast::Type>,
+        body: &ast::Block,
+        name: &str,
+        span: &Span,
+    ) -> CodegenResult<()> {
+        let saved_fn = self.current_fn;
+        let saved_block = self.builder.get_insert_block();
+        let saved_defers = std::mem::replace(&mut self.defers, vec![Vec::new()]);
+        let saved_variables = std::mem::replace(&mut self.variables, vec![HashMap::default()]);
+        let saved_argument_types = std::mem::take(&mut self.argument_type_scopes);
+        let saved_hidden = std::mem::take(&mut self.hidden_scopes);
+        let saved_loops = std::mem::take(&mut self.loop_stack);
+        let saved_loop_defers = std::mem::take(&mut self.loop_defers_base);
+        let saved_temporaries = std::mem::take(&mut self.rvalue_temporaries);
+        let saved_statics = self.static_local_counter;
+        let saved_nested = std::mem::replace(&mut self.debug_nested, true);
+        let saved_debug = self
+            .debug
+            .as_mut()
+            .map(|debug| (debug.current_subprogram, std::mem::take(&mut debug.current_lexical_blocks)));
+
+        self.emit_function_body(function, parameters, return_type, body, name, span, false)?;
+
+        self.current_fn = saved_fn;
+        self.defers = saved_defers;
+        self.variables = saved_variables;
+        self.argument_type_scopes = saved_argument_types;
+        self.hidden_scopes = saved_hidden;
+        self.loop_stack = saved_loops;
+        self.loop_defers_base = saved_loop_defers;
+        self.rvalue_temporaries = saved_temporaries;
+        self.static_local_counter = saved_statics;
+        self.debug_nested = saved_nested;
+        if let (Some(debug), Some((subprogram, blocks))) = (self.debug.as_mut(), saved_debug) {
+            debug.current_subprogram = subprogram;
+            debug.current_lexical_blocks = blocks;
+        }
+        if let Some(block) = saved_block {
+            self.builder.position_at_end(block);
+        }
+        Ok(())
     }
 
     /// The type the checker recorded for `expr`, when it is concrete.
@@ -1946,19 +1851,21 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     }
 
     pub(crate) fn receiver_owner_candidates(&mut self, expr: &ast::Expression) -> Vec<String> {
-        match expr.kind.as_ref() {
-            ast::ExpressionKind::TypeName(ty) => Self::owner_name_candidates_from_type(ty),
-            ast::ExpressionKind::StructLiteral { path, .. } => vec![Self::path_name(path)],
-            _ => {
-                if let Some(ty) = self.resolve_receiver_type(expr) {
-                    Self::owner_name_candidates_from_type(&ty)
-                } else if let ast::ExpressionKind::Identifier(identifier) = expr.kind.as_ref() {
-                    vec![Self::sanitize_monomorph(&identifier.name)]
-                } else {
-                    Vec::new()
-                }
-            }
+        self.receiver_owner(expr).0
+    }
+
+    /// The owner names a receiver's methods can go by, and its type if known.
+    pub(crate) fn receiver_owner(&mut self, expr: &ast::Expression) -> (Vec<String>, Option<ast::Type>) {
+        if let ast::ExpressionKind::StructLiteral { path, .. } = expr.kind.as_ref() {
+            return (vec![Self::path_name(path)], self.resolve_receiver_type(expr));
         }
+        let ty = self.resolve_receiver_type(expr);
+        let owners = match (&ty, expr.kind.as_ref()) {
+            (Some(ty), _) => Self::owner_name_candidates_from_type(ty),
+            (None, ast::ExpressionKind::Identifier(identifier)) => vec![Self::sanitize_monomorph(&identifier.name)],
+            _ => Vec::new(),
+        };
+        (owners, ty)
     }
 
     pub(crate) fn has_generic_placeholder_type(&self, ty: &ast::Type) -> bool {
@@ -2118,22 +2025,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         Some(&cast.target_type),
                         false,
                     );
-                    let effective_visibility = Self::method_effective_visibility(
-                        impl_visibility,
-                        &ast::Visibility::Private,
-                    );
-                    let signature = FunctionSig {
-                        params: cast
-                            .parameters
-                            .iter()
-                            .map(|param| param.param_type.clone())
-                            .collect(),
-                        return_type: Some(cast.target_type.clone()),
-                        is_variadic: false,
-                        is_slice_variadic: false,
-                        linkage: None,
-                    };
-                    self.declare_method(&mangled_name, signature, &effective_visibility, &[])?;
+                    let signature = Self::declared_signature(&cast.parameters, Some(&cast.target_type), false);
+                    self.declare_method(&mangled_name, signature, impl_visibility, &[])?;
                 }
                 _ => {}
             }
@@ -2150,7 +2043,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         signature: FunctionSig,
         visibility: &ast::Visibility,
         attributes: &[ast::Attribute],
-    ) -> CodegenResult<()> {
+    ) -> CodegenResult<FunctionValue<'ctx>> {
         self.register_function_signature(symbol, signature.clone());
         let function = match self.module.get_function(symbol) {
             Some(function) => function,
@@ -2165,7 +2058,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         };
         self.apply_function_linkage(function, visibility, attributes);
-        Ok(())
+        Self::apply_target_feature_attributes(function, attributes);
+        Self::apply_inline_always_attribute(function, attributes, self.context);
+        Ok(function)
     }
 }
 

@@ -176,13 +176,19 @@ impl TypeChecker {
         span: Span,
         declaration: Span,
         is_method: bool,
-        params: &[Type],
+        (params, declared_return, type_params): (&[Type], &Type, &[String]),
         mapping: &HashMap<String, Type>,
         return_type: &Type,
     ) {
+        let site = (span.file, span.start, span.end, span.expansion);
+        // The method that a loop, an index or a slice calls on the result of a
+        // function call has that call's place.
+        if is_method && self.resolved_callables.get(&site).is_some_and(|call| !call.identity.is_method) {
+            return;
+        }
         let carriers = self.lambda_carrier_parameters(params, mapping, return_type);
         self.resolved_callables.insert(
-            (span.file, span.start, span.end, span.expansion),
+            site,
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(declaration, is_method),
                 returns_reference: matches!(return_type, Type::Reference { .. }) || carriers.is_some(),
@@ -193,15 +199,26 @@ impl TypeChecker {
                     .unwrap_or_else(|| reference_parameter_indices(params, false)),
                 mutable_parameters: reference_parameter_indices(params, true),
                 parameters: params.to_vec(),
+                return_type: declared_return.clone(),
                 argument_types: params.iter().map(|param| param.substitute(mapping)).collect(),
+                type_arguments: type_params.iter().filter_map(|param| mapping.get(param).cloned()).collect(),
                 type_parameters: self.current_type_params.clone(),
             },
         );
     }
 
-    /// Captures of lambda state through the arguments. Trailing variadic
-    /// arguments all take the variadic element type.
-    fn capture_arguments(&mut self, arguments: &[ast::Expression], params: &[Type], variadic: Option<&Type>) {
+    /// Settles the arguments once the call's parameters are known: the types of
+    /// literals, the casts inside tuple literals, and captures of lambda state.
+    /// Trailing variadic arguments all take the variadic element type.
+    fn settle_arguments(&mut self, arguments: &[ast::Expression], params: &[Type], variadic: Option<&Type>) {
+        for (argument, param) in arguments.iter().zip(params) {
+            if matches!(argument.kind.as_ref(), ast::ExpressionKind::Tuple(_))
+                && let Some(found) = argument.ty.get()
+            {
+                self.record_implicit_cast(argument, &Type::from_ast(&found), param);
+            }
+        }
+        record_contextual_literal_types(arguments, params, variadic);
         if self.lambdas.frames.is_empty() {
             return;
         }
@@ -325,7 +342,8 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        self.record_callable(span, candidate.source.name.span, false, &candidate.params, &mapping, &return_type);
+        let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
+        self.record_callable(span, candidate.source.name.span, false, declared, &mapping, &return_type);
         self.record_function_monomorph(&candidate, &mapping, span);
         let params: Vec<Type> = candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
         set_expression_type(
@@ -339,8 +357,7 @@ impl TypeChecker {
             .any(|p| p.is_variadic)
             .then(|| params.last())
             .flatten();
-        record_contextual_literal_types(arguments, &params, variadic);
-        self.capture_arguments(arguments, &params, variadic);
+        self.settle_arguments(arguments, &params, variadic);
         (return_type, arg_types)
     }
 
@@ -825,7 +842,8 @@ impl TypeChecker {
         }
         let fit = self.best_fit(name, found.fits, |candidate| &candidate.params, span)?;
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        self.record_callable(span, candidate.source_method.name.span, true, &candidate.params, &mapping, &return_type);
+        let declared = (&candidate.params[..], &candidate.return_type, &candidate.type_params[..]);
+        self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
         if instance {
             // A body checked once per instantiation may select a by-value
             // overload in only some of them; any one makes the call a move.
@@ -843,16 +861,13 @@ impl TypeChecker {
             .collect();
         let (receiver, params) = params.split_at(usize::from(instance).min(params.len()));
         let variadic = candidate.has_variadic_parameter().then(|| params.last()).flatten();
-        if let Some(arguments) = arg_exprs {
-            record_contextual_literal_types(arguments, params, variadic);
-        }
         if !self.lambdas.frames.is_empty()
             && let [receiver] = receiver
         {
             self.capture_method_receiver(span, receiver);
         }
         if let Some(arguments) = arg_exprs {
-            self.capture_arguments(arguments, params, variadic);
+            self.settle_arguments(arguments, params, variadic);
         }
         Some(return_type)
     }

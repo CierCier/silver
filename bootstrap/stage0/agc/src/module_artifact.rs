@@ -1,3 +1,4 @@
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 
 use rustc_hash::{FxHashMap, FxHashMap as HashMap};
@@ -9,12 +10,14 @@ use crate::lexer::{self, Span};
 use crate::mangling::fnv1a64;
 use crate::parser;
 use crate::parser::ast;
+use crate::parser::visit::{Visit, walk_expression};
+use crate::semantic::typeck::{CallSiteKey, TypeChecker};
 use crate::semantic::unsafety::UnsafeReason;
 use crate::types::{Type, TypeContext, choose_enum_backing_type, parse_struct_attributes, struct_layout};
 
 /// Interface file header. Change the last byte with any change to the types
 /// below or to what their strings mean; other versions are rejected.
-const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x14";
+const MODULE_MAGIC: &[u8; 6] = b"AGM\x00\x00\x15";
 
 fn render_first(errors: Vec<diagnostics::Diagnostic>) -> String {
     errors.first().map(diagnostics::Diagnostic::render).unwrap_or_default()
@@ -35,6 +38,8 @@ pub struct ModuleArtifact {
     pub native_libs: Vec<String>,
     pub native_lib_paths: Vec<String>,
     pub generic_templates: Vec<String>,
+    /// What the checker chose for the calls in `generic_templates`.
+    pub template_calls: Vec<TemplateCall>,
     pub const_templates: Vec<String>,
     /// Link names of the functions that are unsafe to call: that depends on
     /// their bodies, which importers do not see.
@@ -44,6 +49,29 @@ pub struct ModuleArtifact {
     /// Active cfg flags of the current build when this artifact was imported.
     #[serde(skip)]
     pub active_cfg: crate::cfg::CfgSet,
+    /// The parsed `generic_templates`. Every phase gets the same expansions of
+    /// their macros, whose ids the checker's choices are looked up by.
+    #[serde(skip)]
+    pub expanded_templates: OnceCell<Vec<ast::Item>>,
+}
+
+/// A function call in a published template. The importer does not check the
+/// template's body, so it takes the overload and the type arguments from here.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct TemplateCall {
+    /// The index of the template.
+    pub template: usize,
+    /// Where the call is written: a template, which is another one if a macro
+    /// made the call, and the start and end in its text.
+    pub place: (usize, usize, usize),
+    /// How many calls from the same place come before this one in the
+    /// template: each use of a macro makes one.
+    pub copy: usize,
+    /// The declared signature of the function.
+    pub parameters: Vec<String>,
+    pub return_type: String,
+    /// In declaration order. Empty when one has no name outside the module.
+    pub type_arguments: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -203,28 +231,8 @@ impl ModuleArtifact {
         // with file id 0 are excluded too).
         let lib_file = lexer::register_source(&source_path, source_text);
         let exports = collect_exports(program, lib_file);
-        let generic_templates = program
-            .items
-            .iter()
-            .filter(|item| {
-                item.span.file == lib_file
-                    && match &item.kind {
-                        ast::ItemKind::Function(func) => func.generics.is_some(),
-                        ast::ItemKind::Impl(impl_item) => {
-                            impl_item.trait_ref.is_some()
-                                || impl_item.generics.is_some()
-                                || is_type_or_named_generic(&impl_item.self_type)
-                        }
-                        ast::ItemKind::Struct(s) => s.generics.is_some(),
-                        ast::ItemKind::Enum(e) => e.generics.is_some(),
-                        ast::ItemKind::Trait(t) => t.generics.is_some(),
-                        // Macros expand in the importer, so they travel as source.
-                        ast::ItemKind::Macro(_) => true,
-                        _ => false,
-                    }
-            })
+        let generic_templates = published_templates(program, lib_file)
             .filter_map(|item| source_text.get(item.span.start..item.span.end))
-            .filter(|template| !template.is_empty())
             .map(str::to_string)
             .collect();
         let active_cfg = Self::default_cfg_for_target(&target_triple);
@@ -242,10 +250,42 @@ impl ModuleArtifact {
             native_libs,
             native_lib_paths: Vec::new(),
             generic_templates,
+            template_calls: Vec::new(),
             const_templates: Vec::new(),
             unsafe_to_call: Vec::new(),
             artifact_path: None,
             active_cfg,
+            expanded_templates: OnceCell::new(),
+        }
+    }
+
+    /// Records the choices of `checker` for the calls in the published
+    /// templates of `program`, whose own file is `lib_file`.
+    pub fn record_template_calls(&mut self, program: &ast::Program, lib_file: u32, checker: &TypeChecker) {
+        let templates: Vec<&ast::Item> = published_templates(program, lib_file).collect();
+        let keys = |types: &[Type]| types.iter().map(Type::canonical_key).collect::<Vec<_>>();
+        let has_name = |key: &String| Type::from_canonical_key(key).is_ok_and(|ty| ty.canonical_key() == *key);
+        for (template, item) in templates.iter().enumerate() {
+            for (span, copy) in calls_in(item) {
+                let site = (span.file, span.start, span.end, span.expansion);
+                let choice = checker.resolved_callables().get(&site).filter(|call| !call.identity.is_method);
+                let written = templates.iter().position(|item| {
+                    item.span.file == span.file && item.span.start <= span.start && span.end <= item.span.end
+                });
+                let (Some(call), Some(written)) = (choice, written) else {
+                    continue;
+                };
+                let start = templates[written].span.start;
+                let type_arguments = Some(keys(&call.type_arguments)).filter(|keys| keys.iter().all(has_name));
+                self.template_calls.push(TemplateCall {
+                    template,
+                    place: (written, span.start - start, span.end - start),
+                    copy,
+                    parameters: keys(&call.parameters),
+                    return_type: call.return_type.canonical_key(),
+                    type_arguments: type_arguments.unwrap_or_default(),
+                });
+            }
         }
     }
 
@@ -308,7 +348,18 @@ impl ModuleArtifact {
 
     /// The declarations the module publishes as source, its macros expanded.
     /// One that does not parse is skipped.
-    pub fn template_items(&self) -> Vec<ast::Item> {
+    pub fn template_items(&self) -> &[ast::Item] {
+        self.expanded_templates.get_or_init(|| self.expand_templates())
+    }
+
+    /// Sets the flags of the current build and expands the templates by them,
+    /// so that copies of the artifact hold the same expansions.
+    pub fn set_active_cfg(&mut self, active_cfg: crate::cfg::CfgSet) {
+        self.active_cfg = active_cfg;
+        self.expanded_templates = OnceCell::from(self.expand_templates());
+    }
+
+    fn expand_templates(&self) -> Vec<ast::Item> {
         let macros = self.macro_items().unwrap_or_default();
         let mut items = Vec::new();
         for template in &self.generic_templates {
@@ -318,7 +369,41 @@ impl ModuleArtifact {
                 items.extend(program.items);
             }
         }
+        // Each was parsed without the module's other declarations, so it took
+        // their names for type parameters.
+        let is_type = |name: &String| {
+            self.exports.iter().any(|export| {
+                matches!(export.kind, ExportKind::Struct | ExportKind::Enum | ExportKind::TypeAlias)
+                    && export.name == *name
+            })
+        };
+        for item in &mut items {
+            if let ast::ItemKind::Impl(impl_item) = &mut item.kind {
+                impl_item.implicit_type_params.retain(|name| !is_type(name));
+            }
+        }
         items
+    }
+
+    /// The calls in `template_items` that have an entry in `template_calls`.
+    pub fn chosen_calls(&self) -> Vec<(CallSiteKey, &TemplateCall)> {
+        let file = |template: &String| lexer::register_source_fragment(&self.source_path, template);
+        let files: Vec<u32> = self.generic_templates.iter().map(file).collect();
+        let index = |file: u32| files.iter().position(|known| *known == file);
+        let entries: HashMap<_, _> =
+            self.template_calls.iter().map(|call| ((call.template, call.place, call.copy), call)).collect();
+        let mut chosen = Vec::new();
+        for item in self.template_items() {
+            let Some(template) = index(item.span.file) else {
+                continue;
+            };
+            for (span, copy) in calls_in(item) {
+                let written = index(span.file);
+                let entry = written.and_then(|file| entries.get(&(template, (file, span.start, span.end), copy)));
+                chosen.extend(entry.map(|call| ((span.file, span.start, span.end, span.expansion), *call)));
+            }
+        }
+        chosen
     }
 
     pub fn from_path(path: &Path) -> Result<Self, String> {
@@ -395,6 +480,52 @@ impl ModuleArtifact {
         }
         paths
     }
+}
+
+/// The items that importers get as source.
+fn published_templates(program: &ast::Program, lib_file: u32) -> impl Iterator<Item = &ast::Item> {
+    let is_template = |item: &&ast::Item| match &item.kind {
+        ast::ItemKind::Function(func) => func.generics.is_some(),
+        ast::ItemKind::Impl(impl_item) => {
+            impl_item.trait_ref.is_some()
+                || impl_item.generics.is_some()
+                || is_type_or_named_generic(&impl_item.self_type)
+        }
+        ast::ItemKind::Struct(s) => s.generics.is_some(),
+        ast::ItemKind::Enum(e) => e.generics.is_some(),
+        ast::ItemKind::Trait(t) => t.generics.is_some(),
+        // Macros expand in the importer, so they travel as source.
+        ast::ItemKind::Macro(_) => true,
+        _ => false,
+    };
+    let own = program.items.iter().filter(move |item| item.span.file == lib_file && item.span.start < item.span.end);
+    own.filter(is_template)
+}
+
+/// The calls in `item`, each with how many before it are from the same place.
+/// Expansion ids differ between the module and its importer, their order does not.
+fn calls_in(item: &ast::Item) -> Vec<(Span, usize)> {
+    #[derive(Default)]
+    struct Calls {
+        found: Vec<(Span, usize)>,
+        expansions: HashMap<(u32, usize, usize), Vec<u32>>,
+    }
+    impl<'ast> Visit<'ast> for Calls {
+        fn expression(&mut self, expr: &'ast ast::Expression) {
+            let span = expr.span;
+            if matches!(expr.kind.as_ref(), ast::ExpressionKind::Call { .. }) {
+                let copies = self.expansions.entry((span.file, span.start, span.end)).or_default();
+                if !copies.contains(&span.expansion) {
+                    self.found.push((span, copies.len()));
+                    copies.push(span.expansion);
+                }
+            }
+            walk_expression(self, expr);
+        }
+    }
+    let mut calls = Calls::default();
+    calls.item(item);
+    calls.found
 }
 
 fn recorded_target(triple: &str) -> Option<&str> {
@@ -753,32 +884,40 @@ fn method_exports(impl_item: &ast::ImplItem, exports: &mut Vec<ModuleExport>) {
     let mut owner_params = Vec::new();
     collect_implicit_type_params(&impl_item.self_type, &mut owner_params);
     for member in &impl_item.items {
-        let ast::ImplItemKind::Function(func) = member else {
-            continue;
+        let (name, parameters, return_type) = match member {
+            ast::ImplItemKind::Function(func) if !matches!(func.visibility, ast::Visibility::Private) => {
+                (func.name.name.clone(), &func.parameters, func.return_type.as_ref())
+            }
+            ast::ImplItemKind::Cast(cast) => {
+                let name = crate::mangling::cast_method(&Type::from_ast(&cast.target_type));
+                (name, &cast.parameters, Some(&cast.target_type))
+            }
+            _ => continue,
         };
-        if matches!(func.visibility, ast::Visibility::Private) {
-            continue;
-        }
-        let method_name = &func.name.name;
-        let params = param_keys(&func.parameters);
-        let ret = return_key(func.return_type.as_ref());
+        let func = match member {
+            ast::ImplItemKind::Function(func) => Some(func),
+            _ => None,
+        };
+        let is_variadic = func.is_some_and(|func| func.is_variadic);
+        let params = param_keys(parameters);
+        let ret = return_key(return_type);
         let ret = (ret != "()").then_some(ret.as_str());
-        let link_name = function_link_name(&func.attributes).map_or_else(
-            || crate::mangling::method_symbol(&symbol_owner, method_name, &params, ret, func.is_variadic),
+        let link_name = func.and_then(|func| function_link_name(&func.attributes)).map_or_else(
+            || crate::mangling::method_symbol(&symbol_owner, &name, &params, ret, is_variadic),
             str::to_string,
         );
         let mut type_params_of_method = owner_params.clone();
-        type_params_of_method.extend(type_params(func.generics.as_ref()));
+        type_params_of_method.extend(type_params(func.and_then(|func| func.generics.as_ref())));
         exports.push(ModuleExport {
             type_params: type_params_of_method,
             link_name: Some(link_name),
             abi: Some(ModuleAbi::Silver),
-            is_variadic: func.is_variadic,
+            is_variadic,
             impl_trait: impl_trait.clone(),
             ..ModuleExport::new(
                 ExportKind::Function,
-                format!("{self_type_name}::{method_name}"),
-                function_signature(&func.parameters, func.return_type.as_ref()),
+                format!("{self_type_name}::{name}"),
+                function_signature(parameters, return_type),
             )
         });
     }
@@ -884,7 +1023,7 @@ mod reference_abi_tests {
         assert_eq!(decoded.module_deps, artifact.module_deps);
         assert_eq!(decoded.native_libs, artifact.native_libs);
         assert_eq!(decoded.unsafe_to_call, artifact.unsafe_to_call);
-        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19] {
+        for version in [2, 6, 7, 8, 9, 10, 11, 12, 16, 17, 18, 19, 20] {
             let mut old = bytes.clone();
             old[5] = version;
             assert!(ModuleArtifact::from_bytes(&old).is_err(), "accepted ABI v{version}");

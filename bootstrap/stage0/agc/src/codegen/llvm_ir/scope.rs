@@ -701,10 +701,12 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         // 2. Try generic Drop-impl instantiation
-        if let Some(mangled) =
-            self.try_instantiate_generic_impl_method_for_type_filtered(ty, "drop", Some("Drop"))?
-        {
-            return Ok(Some(mangled));
+        if let Some(method) = self.generic_methods(ty, "drop", Some("Drop")).into_iter().next() {
+            let symbol = method.symbol.clone();
+            let owner = method.owner.clone();
+            self.instantiate_generic_method(method)?;
+            self.drop_trait_impl_owners.insert(owner);
+            return Ok(Some(symbol));
         }
         // 3. No Drop trait impl
         Ok(None)
@@ -721,29 +723,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         }
         // Generic `impl Display for Base<T...>` templates.
-        let base = match ty.kind.as_ref() {
-            ast::TypeKind::Named(named) => Self::named_type_name(named),
-            ast::TypeKind::Reference(reference) => match reference.inner.kind.as_ref() {
-                ast::TypeKind::Named(named) => Self::named_type_name(named),
-                _ => return false,
-            },
-            ast::TypeKind::Pointer(pointer) => match pointer.inner.kind.as_ref() {
-                ast::TypeKind::Named(named) => Self::named_type_name(named),
-                _ => return false,
-            },
-            _ => return false,
+        let ty = match ty.kind.as_ref() {
+            ast::TypeKind::Reference(reference) => &reference.inner,
+            ast::TypeKind::Pointer(pointer) => &pointer.inner,
+            _ => ty,
         };
-        self.generic_impl_templates.iter().any(|template| {
+        let ast::TypeKind::Named(ast::NamedType { generics: Some(args), .. }) = ty.kind.as_ref() else {
+            return false;
+        };
+        let Some(base) = Self::extract_named_type_owned(ty).map(|named| Self::named_type_name(&named)) else {
+            return false;
+        };
+        self.generic_impl_templates.get(&base).into_iter().flatten().any(|template| {
             let Some(trait_ref) = &template.trait_ref else {
                 return false;
             };
             if trait_ref.path.last().map(|id| id.name.as_str()) != Some("Display") {
                 return false;
             }
-            let Some(template_named) = Self::extract_named_type_owned(&template.self_type) else {
-                return false;
-            };
-            if Self::named_type_name(&template_named) != base {
+            if self.impl_mapping(template, args).is_none() {
                 return false;
             }
             template.items.iter().any(

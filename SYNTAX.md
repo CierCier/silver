@@ -1050,6 +1050,12 @@ qualified/function type, or an implemented `cast` block when the parser cannot
 disambiguate it. The `cast` declaration form defines a user conversion; it is
 not a prefix cast operator.
 
+A `cast` block takes one operand of its impl's type by value and only borrows
+it: the operand's owner still drops it, so the block can neither move out of it
+nor change it. A temporary operand is dropped with the scope. `(Type)view` converts the value a
+reference refers to, while a raw pointer converts as an address. Casts of a
+generic type may use its parameters, and importing a module brings its casts.
+
 #### Implicit conversions
 
 A scalar converts implicitly only when no value can change (#214), as in Zig:
@@ -1101,9 +1107,8 @@ there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
 error until one operand is cast, so `-1 < 1u` never becomes an unsigned
 comparison. A shift has its left operand's type and signedness, whatever the
 amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
-A user `cast` block also converts implicitly, in one step:
-conversions never chain. A value that has the parameter's type already is
-passed as it is: a cast of a type to itself runs only where it is written.
+A user `cast` block also converts implicitly, in one step: conversions never
+chain. A cast of a type to itself runs only where it is written.
 
 ### Compile-Time (`comptime`) Expressions
 

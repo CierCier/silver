@@ -404,7 +404,7 @@ impl<I{Iterator<Item = T>}, T, U, F{U(T)}> Iterator for MapIter<I, T, U, F> {
         Optional<T> o = self.inner.next();
         if (o.is_none()) { return None; }
         T v = o.unwrap();
-        return Some((self.f)(v));
+        return Some((self.f)(move v));
     }
 }
 
@@ -744,7 +744,7 @@ impl<I{Iterator<Item = T>}, T, U, F{Optional<U>(T)}> Iterator for FilterMapIter<
             Optional<T> o = self.inner.next();
             if (o.is_none()) { return None; }
             T v = o.unwrap();
-            Optional<U> res = (self.f)(v);
+            Optional<U> res = (self.f)(move v);
             if (res.is_some()) { return res; }
         }
         return None;
@@ -772,12 +772,12 @@ i64 iter_count<I{Iterator<Item = T>}, T>(I* iter) {
 
 /// Folds every remaining element into `init` with `f`, consuming them.
 A iter_fold<I{Iterator<Item = T>}, T, A, F{A(A, T)}>(I* iter, A init, F f) {
-    A acc = init;
+    A acc = move init;
     while (true) {
         Optional<T> o = iter.next();
         if (o.is_none()) { break; }
         T v = o.unwrap();
-        acc = f(acc, v);
+        acc = f(move acc, move v);
     }
     return acc;
 }
@@ -802,7 +802,7 @@ i64 iter_position<I{Iterator<Item = T>}, T, P{bool(T)}>(I* iter, P pred) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return -1; }
         T v = o.unwrap();
-        if (pred(v)) { return idx; }
+        if (pred(move v)) { return idx; }
         idx = idx + 1;
     }
     return -1;
@@ -814,7 +814,7 @@ bool iter_any<I{Iterator<Item = T>}, T, P{bool(T)}>(I* iter, P pred) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return false; }
         T v = o.unwrap();
-        if (pred(v)) { return true; }
+        if (pred(move v)) { return true; }
     }
     return false;
 }
@@ -826,7 +826,7 @@ bool iter_all<I{Iterator<Item = T>}, T, P{bool(T)}>(I* iter, P pred) {
         Optional<T> o = iter.next();
         if (o.is_none()) { return true; }
         T v = o.unwrap();
-        if (!pred(v)) { return false; }
+        if (!pred(move v)) { return false; }
     }
     return true;
 }
@@ -841,7 +841,7 @@ T iter_reduce<I{Iterator<Item = T>}, T, F{T(T, T)}>(I* iter, F f) {
         Optional<T> o = iter.next();
         if (o.is_none()) { break; }
         T v = o.unwrap();
-        acc = f(acc, v);
+        acc = f(move acc, move v);
     }
     return acc;
 }

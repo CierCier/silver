@@ -1,6 +1,8 @@
+use super::rewrite::WrittenCasts;
 use super::{MethodSig, StructDef, TypeChecker};
 use crate::diagnostics::messages as msg;
 use crate::lexer::Span;
+use crate::parser::visit::VisitMut;
 use crate::parser::{ast, visit};
 use crate::semantic::type_properties::{TypePropertiesContext, is_copy_with};
 use crate::symbol_table::CompilerSymbolTable;
@@ -173,6 +175,8 @@ impl TypeChecker {
                     value
                 })
                 .collect(),
+            // A user-defined cast only reads the value it converts.
+            _ if self.implicit_casts.contains_key(&key(expression.span)) => return,
             _ => return self.consume_place(expression),
         };
         for part in parts {
@@ -486,6 +490,7 @@ impl TypeChecker {
             name.push('_');
         }
         let mut lowered_body = body.clone();
+        WrittenCasts(&self.implicit_casts).block(&mut lowered_body);
         visit::expressions_in_block(&mut lowered_body, &mut |expression| {
             replace_checked(&self.lambdas.replacements, expression);
         });
@@ -861,8 +866,9 @@ impl TypeChecker {
             method: identifier("__call", span),
             arguments: arguments.to_vec(),
         };
-        let call = expression(method_call, span);
+        let mut call = expression(method_call, span);
         let result = self.check_expr(&call, None);
+        WrittenCasts(&self.implicit_casts).expression(&mut call);
         self.lambdas.replacements.insert(key(span), call);
         Some(result)
     }

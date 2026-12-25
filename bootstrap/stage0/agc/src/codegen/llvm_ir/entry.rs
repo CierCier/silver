@@ -114,7 +114,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Generates the module of `input` up to its function bodies.
     fn begin(
         context: &'ctx Context,
-        input: &CodegenInput<'_>,
+        input: &CodegenInput<'ctx>,
     ) -> CodegenResult<(Self, TargetMachine, String)> {
         let options = &input.options;
         let module = context.create_module("silver");
@@ -175,7 +175,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             struct_generics: HashMap::default(),
             free_function_sigs: HashMap::default(),
             source_function_symbols: HashMap::default(),
-            generic_impl_templates: Vec::new(),
+            generic_impl_templates: HashMap::default(),
+            impl_applies: input.impl_applies,
+            imported_templates: input.imported_templates,
             generic_function_templates: HashMap::default(),
             kernel_entries: Vec::new(),
             kernel_ptx_placeholder: None,
@@ -530,6 +532,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                 .push((format!("{target}::{method}"), llvm_name.clone()));
                         }
                         self.register_source_function_symbol(&export.name, &llvm_name);
+                        if let Some((owner, method)) = export.name.rsplit_once("::")
+                            && crate::mangling::is_cast_method(method)
+                            && let Ok(owner) = Type::from_canonical_key(owner)
+                            && let Some(owner) = Self::owner_name_from_type(&owner.to_ast())
+                        {
+                            self.method_overload_signatures
+                                .entry((owner, method.to_string()))
+                                .or_default()
+                                .push(super::FreeFunctionSig {
+                                    params: param_ast.iter().map(|ty| Type::from_ast(ty).canonical_key()).collect(),
+                                    return_type: return_ast.as_ref().map(|ty| Type::from_ast(ty).canonical_key()),
+                                    is_variadic: false,
+                                });
+                        }
                         let signature = FunctionSig {
                             params: param_ast.clone(),
                             return_type: return_ast.clone(),

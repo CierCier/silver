@@ -107,6 +107,17 @@ pub fn eliminate_dead_ast_items(
                                     collector.method(f);
                                 }
                             }
+                            // A cast is kept with its owner: nothing names it.
+                            if let ImplItemKind::Cast(cast) = member
+                                && walked_impl_methods.insert((item_idx, method_idx))
+                            {
+                                walk_function(
+                                    &mut collector,
+                                    &cast.parameters,
+                                    Some(&cast.target_type),
+                                    Some(&cast.body),
+                                );
+                            }
                         }
                     }
                 }

@@ -1,0 +1,55 @@
+// safety: run-pass
+// A user-defined cast converts a value wherever it is stored, and only borrows
+// it: the owner can go on using it and drops it once.
+import std.string;
+
+i64 drops = 0;
+
+struct Tag { i64 id; String name; }
+
+impl Drop for Tag { void drop(*self) { drops += 1; } }
+
+impl Tag {
+    cast i64(Tag self) { return self.id; }
+    cast String(Tag self) { return self.name.clone(); }
+}
+
+struct Pair { i64 first; i64 second; }
+
+struct Box<T> { T value; i64 id; }
+
+impl<T> Box<T> {
+    Box<T> of(T value, &Tag tag) { Box<T> made = { .value = value, .id = *tag }; return made; }
+}
+
+Tag tag(i64 id) { Tag made = { .id = id, .name = String.from_str("tag") }; return made; }
+
+i64 returned(&Tag view) { return view; }
+
+i64 run() {
+    Tag own = tag(3);
+    i64 id = own;
+    id += 1;
+    i64 total = id;
+    id = own;
+    total += id;
+    Pair pair = { .first = own, .second = tag(10) };
+    [i64, i32] mixed = [own, 2];
+    i64 cells[2] = { own, own };
+    String name = own;
+    let add = (i64 more) => { i64 inner = own; return inner + more; };
+    // A lambda that converts a captured value reads it and can run again.
+    let both = (i64 more) => { [i64, i32] made = [own, 0]; return made[0] + more; };
+    let last = (i64 more) => { if (more > 5) { return more; } return own; };
+    total += both(0) + both(1) + last(6) + last(0);
+    total += pair.first + pair.second + mixed[0] + cells[0] + cells[1] + add(1) + returned(&own);
+    total += Box<i32>.of(1, &own).id;
+    if (name == "tag" && own.name == "tag") { total += 1; }
+    return total;
+}
+
+i32 main() {
+    // 4 + 3 + 3 + 10 + 3 + 3 + 3 + 4 + 3 + 3 + 1, and 3 + 4 + 6 + 3
+    if (run() != 56) { return 1; }
+    return drops == 2 ? 0 : 2;
+}

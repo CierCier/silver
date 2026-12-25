@@ -187,13 +187,6 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
         // Set up drop flags and defers for parameters that implement Drop.
         for (param_index, param) in parameters.iter().enumerate() {
-            // Cast receivers are borrowed views, not owned values: the caller
-            // retains ownership, so the cast's by-value `self` copy must NOT
-            // run the destructor on exit (it would free the caller's buffer
-            // and dangle any view the cast returned).
-            if skip_first_param_drop && param_index == 0 {
-                continue;
-            }
             // Skip pointer/reference types: the caller owns the pointee,
             // so we must NOT call the pointee's drop on function exit.
             // Also skip variadic slice params: the slice is a view of stack elements.
@@ -217,7 +210,14 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                         param.name.name
                     ))
                 })?;
-            if self.register_owner_state(&param.name, &ty_for_drop, alloca, true)? {
+            let tracked = self.register_owner_state(&param.name, &ty_for_drop, alloca, true)?;
+            // A cast borrows its operand: the caller still owns the value, so
+            // the state only serves references to it and no cleanup runs here.
+            let borrowed = skip_first_param_drop && param_index == 0;
+            if tracked && borrowed {
+                self.defers.last_mut().expect("the function's scope").pop();
+            }
+            if tracked || borrowed {
                 continue;
             }
             self.register_drop_flag(&param.name.name, &ty_for_drop, alloca)?;

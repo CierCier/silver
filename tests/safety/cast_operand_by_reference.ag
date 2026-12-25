@@ -1,0 +1,6 @@
+// safety: compile-fail
+// error: a cast takes one operand of its impl's type, by value: write `(Count self)`
+struct Count { i64 n; }
+impl Count { cast i64(&Count self) { return self.n; } }
+
+i32 main() { return 0; }

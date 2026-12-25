@@ -112,14 +112,15 @@ every value of the old one:
 | `u8`, `u16` | `char` (`Q6` covers a `u16` that is a surrogate) |
 | `char` | `u32`, `i64` and wider integers |
 
-Nothing converts on its own to or from `bool` or an enum.
+Nothing converts on its own to or from `bool` or an enum. A tuple converts when
+each of its elements does.
 
 ```silver error="implicit conversion from i64 to i32 is not allowed"
 i64 wide = 1;
 i32 narrow = wide;
 ```
 
-Tests: `cast_implicit_*`, `cast_literal_*`, `cast_ternary_*`
+Tests: `cast_implicit_*`, `cast_literal_*`, `cast_ternary_*`, `cast_tuple_elements_ok`
 
 **`conv.operands`** When an operator has operands of two number types, both
 convert to the type that holds all values of both. If neither type does, it is
@@ -164,5 +165,28 @@ i32 main() {
     return 0;
 }
 ```
+
+**`conv.user-self`** A cast of a type to itself runs only where it is written.
+
+**`conv.user-operand`** A `cast` block borrows its operand, which it takes by value.
+The owner keeps the value, so the block cannot move out of it, or change it if it
+has to be moved. An operand that nothing owns lives until the end of the enclosing
+block. Through a reference, the cast converts the value that it refers to. A raw
+pointer converts as an address (`conv.cast`).
+
+```silver prints="7 7"
+struct Handle { i32 id; }
+impl Drop for Handle { void drop(*self) { } }
+impl Handle { cast i32(Handle self) { return self.id; } }
+i32 main() {
+    Handle handle = { .id = 7 };
+    i32 id = handle;
+    @println("{} {}", id, handle.id);
+    return 0;
+}
+```
+
+Tests: `cast_implicit_stored_ok`, `cast_moves_operand`, `cast_writes_operand`,
+`cast_operand_by_reference`
 
 **`conv.condition`** A condition is a `bool`. Numbers and pointers do not convert.

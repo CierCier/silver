@@ -506,6 +506,18 @@ pub const NOTE_TASK_HANDLE_CONSUMED: &str = "task handle consumed by wait";
 /// `Place::is_prefix_of` / `Place::overlaps`.
 pub const NOTE_VALUE_MOVED_HERE: &str = "value moved here";
 
+pub fn cast_operand_mismatch(owner: &impl Display) -> String {
+    format!("a cast takes one operand of its impl's type, by value: write `({owner} self)`")
+}
+
+pub fn cannot_write_cast_operand(name: &str) -> String {
+    format!("cannot change '{name}': a cast borrows its operand, which its owner still uses")
+}
+
+pub fn cannot_move_out_of_cast_operand(name: &str) -> String {
+    format!("cannot move out of '{name}': a cast borrows its operand, which its owner still drops; clone it")
+}
+
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
     // A `[a, b]` pattern binds the tuple payload to a hidden name.
     if name.starts_with(crate::parser::HIDDEN_PREFIX) {

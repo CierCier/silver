@@ -746,9 +746,12 @@ fn compile_input(
         let names = (module_name_from_path(input), module_path_from_source_path(plan, input));
         unit.publish(names, (input, &source), plan.target(), code, link.native_libs.clone())
     });
+    let impl_applies = |impl_item: &_, mapping: &_| unit.checker.impl_applies(impl_item, mapping);
     let codegen = |options| CodegenInput {
         program: &unit.program,
         imported_modules: &unit.imported_modules,
+        imported_templates: &unit.imported_templates,
+        impl_applies: &impl_applies,
         ownership: &unit.init_plan,
         source: (input, &source),
         options,

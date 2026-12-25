@@ -1,0 +1,27 @@
+// safety: run-pass
+// A lambda owns the captures between which a conditional chooses, also where a
+// cast then only reads the result.
+i64 drops;
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { drops += 1; } }
+impl Owner { cast i64(Owner self) { return self.id; } }
+
+i64 number(i64 n) { return n; }
+
+i64 run(bool flag) {
+    Owner a = { .id = 1 }; Owner b = { .id = 2 };
+    let in_tuple = () => { [i64, i32] pair = [flag ? a : b, 0]; return pair[0]; };
+    Owner c = { .id = 10 }; Owner d = { .id = 20 };
+    let argument = () => { return number(flag ? c : d); };
+    Owner e = { .id = 100 }; Owner f = { .id = 200 };
+    let written = () => { return (i64)(flag ? e : f); };
+    Owner g = { .id = 1000 }; Owner h = { .id = 2000 };
+    let field = () => { return (flag ? g : h).id; };
+    return in_tuple() + argument() + written() + field();
+}
+
+i32 main() {
+    if (run(true) != 1111 || drops != 8) { return 1; }
+    if (run(false) != 2222 || drops != 16) { return 2; }
+    return 0;
+}

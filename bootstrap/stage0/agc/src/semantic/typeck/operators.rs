@@ -308,6 +308,7 @@ impl TypeChecker {
         // annotation: `items[0] = { .id = 1 }` (#179).
         let target = (left_ty != Type::Unknown).then_some(&left_ty);
         let right_ty = self.check_expr(right, target);
+        self.record_implicit_cast(right, &right_ty, &left_ty);
         if !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
             self.consume_capture(right);
         }
@@ -666,32 +667,37 @@ impl TypeChecker {
         if !candidate {
             return false;
         }
-        let site = (span.file, span.start, span.end, span.expansion);
-        let scrutinee_call = self.resolved_callables.get(&site).cloned();
-        let found = self.resolve_method_overload_types(
-            ty,
-            "__eq",
-            &[Type::Primitive(ast::PrimitiveType::Str)],
-            None,
-            MethodCallStyle::Instance,
-            None,
-            span,
-        ) == Some(Type::Primitive(ast::PrimitiveType::Bool));
+        let (found, method) = self.probing_at(span, |checker| {
+            checker.resolve_method_overload_types(
+                ty,
+                "__eq",
+                &[Type::Primitive(ast::PrimitiveType::Str)],
+                None,
+                MethodCallStyle::Instance,
+                None,
+                span,
+            )
+        });
         // The match keeps the scrutinee, so the method may only borrow it.
-        let found = found
-            && self
-                .resolved_callables
-                .get(&site)
-                .is_none_or(|resolved| resolved.reference_parameters.contains(&0));
-        match scrutinee_call {
-            Some(resolved) => {
-                self.resolved_callables.insert(site, resolved);
-            }
-            None => {
-                self.resolved_callables.remove(&site);
-            }
+        found == Some(Type::Primitive(ast::PrimitiveType::Bool))
+            && method.is_none_or(|method| method.reference_parameters.contains(&0))
+    }
+
+    /// Runs `probe`, which resolves a method at the place of another call, and
+    /// keeps what that call resolved to. Also returns the probed method.
+    pub(super) fn probing_at<R>(
+        &mut self,
+        span: Span,
+        probe: impl FnOnce(&mut Self) -> R,
+    ) -> (R, Option<ResolvedCallable>) {
+        let site = (span.file, span.start, span.end, span.expansion);
+        let call = self.resolved_callables.remove(&site);
+        let result = probe(self);
+        let probed = self.resolved_callables.remove(&site);
+        if let Some(call) = call {
+            self.resolved_callables.insert(site, call);
         }
-        found
+        (result, probed)
     }
 
     pub(super) fn resolve_operator_overload(
@@ -812,10 +818,8 @@ impl TypeChecker {
             if !self.is_concrete_type(&left) || !self.is_concrete_type(&right) {
                 continue;
             }
-            if self
-                .operator_is_supported(&left, &right, &req.op, span)
-                .is_none()
-            {
+            let supported = |checker: &mut Self| checker.operator_is_supported(&left, &right, &req.op, span);
+            if self.probing_at(span, supported).0.is_none() {
                 self.error(
                     msg::implicit_guard_missing(
                         Self::binary_operator_symbol(&req.op),

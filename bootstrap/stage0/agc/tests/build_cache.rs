@@ -801,6 +801,340 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
 }
 
 #[test]
+fn imported_casts_run_from_source_and_the_module_artifact() {
+    let project = Project::new("imported-cast");
+    project.write(
+        "helper.ag",
+        r#"import std.mem;
+i64 dropped;
+i64 hundred(i64 n) { return n * 100; }
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { dropped = dropped * 10 + self.id; } }
+impl Owner { cast i64(Owner self) { return hundred(self.id); } }
+struct Step { i64 n; }
+impl Step {
+    cast Step(Step self) { return { .n = self.n + 1 }; }
+    cast [i64, i64](Step self) { return [self.n, 1]; }
+    cast [u8, u8](Step self) { return [(u8)2, (u8)2]; }
+}
+i64 two<T>(T _value) { return 2; }
+struct Wrap<T> { T value; i64 n; }
+impl Wrap<T> { i64 count(&self) { return self.n; } }
+impl Wrap<T> {
+    cast Wrap<T>(Wrap<T> self) { return { .value = self.value, .n = self.n + 1 }; }
+    cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
+    cast T(Wrap<T> self) { return self.value; }
+}
+impl<U> Wrap<U> { cast bool(Wrap<U> self) { return self.n > 0; } }
+trait Named { i64 name(&self); }
+impl Named for Step { i64 name(&self) { return self.n; } }
+impl<T{Named}> Wrap<T> {
+    cast [i64, i64](Wrap<T> self) { return [self.label(), self.n]; }
+    i64 label(&self) { return self.value.name() * 10; }
+}
+T recast<T>(T value) { return (T)value; }
+i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return (i64)recast(inner); }
+Owner owner(i64 id) { return { .id = id }; }
+i64 log() { return dropped; }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i64 number(i64 n) { return n; }
+i64 wide([i64, i64] pair) { return pair[0] + pair[1]; }
+i64 narrow([u8, u8] pair) { return pair[0] + pair[1]; }
+i64 viewed(&Owner view) { return number(*view) + (i64)view; }
+i32 main() {
+    {
+        Owner first = owner(1);
+        if (viewed(&first) != 200 || (i64)first != 100) { return 1; }
+        if ((i64)owner(2) != 200 || number(owner(3)) != 300) { return 2; }
+        if (log() != 0) { return 3; }
+    }
+    if (log() != 321) { return 4; }
+    Step step = { .n = 5 };
+    Step next = (Step)step;
+    if (next.n != 6 || wide(step) != 6 || narrow(step) != 4) { return 5; }
+    Wrap<f64> wrap = { .value = 1.5, .n = 4 };
+    if ((i64)wrap != 8 || number(wrap) != 8 || (f64)wrap != 1.5) { return 6; }
+    Wrap<Step> named = { .value = step, .n = 2 };
+    [i64, i64] parts = named;
+    if (!(bool)wrap || parts[0] != 50 || parts[1] != 2 || named.label() != 50) { return 8; }
+    if (recast(wrap).n != 5 || nested((u16)1) != 8) { return 7; }
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn an_imported_generic_type_has_the_methods_of_all_its_impls() {
+    let project = Project::new("imported-impls");
+    project.write(
+        "helper.ag",
+        r#"import std.mem;
+i64 dropped;
+i64 log() { return dropped; }
+struct Part<T> { T value; }
+impl<T> Part<T> { i64 unused(&self) { return 0; } }
+impl<T> Part<T> { i64 seven(&self) { return 7; } }
+impl<T> Drop for Part<T> { void drop(*self) { dropped = dropped + 1; } }
+struct Whole<T> { Part<T> part; }
+impl<T> Whole<T> {
+    cast i64(Whole<T> self) { return self.part.seven(); }
+    i64 far(&self) { return self.part.seven() + 1; }
+    i64 near(&self) { return self.sibling(); }
+}
+impl<T> Whole<T> { i64 sibling(&self) { return 9; } }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i32 main() {
+    {
+        Whole<i32> whole = { .part = { .value = 1 } };
+        if ((i64)whole != 7 || whole.far() != 8 || whole.near() != 9) { return 1; }
+        Part<i64> part = { .value = 1 };
+        if (log() != 0) { return 2; }
+    }
+    return log() == 2 ? 0 : 3;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn an_imported_generic_type_gets_only_the_methods_that_apply_and_are_called() {
+    let project = Project::new("imported-methods");
+    project.write(
+        "helper.ag",
+        r#"import std.io;
+i64 dropped;
+i64 log() { return dropped; }
+trait Named { i64 name(&self); }
+struct Item { i64 n; }
+impl Named for Item { i64 name(&self) { return self.n; } }
+struct Plain { i32 a; }
+struct Box<T> { T value; }
+impl<T{Named}> Drop for Box<T> { void drop(*self) { dropped = dropped + self.value.name(); } }
+impl<T{Named}> Display for Box<T> { void fmt(&self, &mut BufWriter out) { out.write_str("named"); } }
+struct Pair<T> { T a; }
+impl<T> Display for Box<Pair<T>> { void fmt(&self, &mut BufWriter out) { out.write_str("pair"); } }
+trait Peek { i64 peek(*self); }
+impl<T> Peek for Box<T>* { i64 peek(*self) { return 7; } }
+i64 look<T>(Box<T>* target) { return target.peek(); }
+// Only for `Box<Item>`: `Item` is no type parameter.
+impl Box<Item> { i64 pick(&self, i64 _n) { return self.value.n; } }
+impl<T> Box<T> {
+    i64 direct(&self) { return self.pick(true); }
+    i64 chained(&self) { return self.me().pick(true); }
+    i64 stored(&self) { let me = self.me(); return me.pick(true); }
+    i64 static_pick(&self) { return Box<T>.of(1); }
+    i64 nested(&self) { let me = self.me(); i64 a = me.helped(true); i64 b = 6; return a + b; }
+    i64 summed(&self) { return self.me().sum(1, 2, 3); }
+    i64 widened(&self, i32 n) { return self.wide(n) + 10 * self.wide(true); }
+}
+i64 five<T>(&T _v) { i64 five = 5; return five; }
+impl<T> Box<T> {
+    T of(&self, i32 _n) { return self.value + self.value; }
+    i64 helped(&self, bool _b) { i64 five = five<T>(&self.value); return five; }
+    i64 sum(&self, i64... all) {
+        i64 total = 0;
+        for (i64 i = 0; i < (i64)all.len; i = i + 1) { total = total + all[i]; }
+        return total;
+    }
+}
+impl<T> Box<T> {
+    i64 of(i32 _n) { return 7; }
+    &Box<T> me(&self) { return self; }
+    // Has no instance for a type without `+`.
+    T pick(&self, i32 _n) { return self.value + self.value; }
+    i64 pick(&self, bool _b) { return 5; }
+    i64 wide(&self, i64 n) { return n; }
+    i64 wide(&self, bool _b) { return 3; }
+}
+"#,
+    );
+    // Instantiates the same methods as the main module.
+    project.write(
+        "other.ag",
+        r#"import helper;
+i64 other() { Box<Plain> plain = { .value = { .a = 1 } }; return plain.nested() + plain.summed(); }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import std.io;
+import helper;
+import other;
+i32 main() {
+    {
+        Box<Item> item = { .value = { .n = 3 } };
+        Box<i32> number = { .value = 1 };
+        Box<Plain> plain = { .value = { .a = 1 } };
+        Box<Pair<i32>> pair = { .value = { .a = 1 } };
+        @println("{} {} {}", item, number, pair);
+        if (look<i32>(&number) != 7) { return 5; }
+        if (item.direct() != 5 || item.pick((i64)1) != 3) { return 4; }
+        if (plain.direct() != 5 || plain.chained() != 5 || plain.stored() != 5) { return 1; }
+        if (plain.widened(4) != 34) { return 2; }
+        if (plain.static_pick() != 7 || plain.nested() != 11 || plain.summed() != 6 || other() != 17) { return 6; }
+    }
+    return log() == 3 ? 0 : 3;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "named Box { value: 1 } pair\n", "{cache:?}");
+    }
+}
+
+#[test]
+fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
+    let project = Project::new("imported-overload");
+    project.write(
+        "helper.ag",
+        r#"i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
+i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+type Number = i64;
+i64 aliased<T>(T _v, Number* _n) { return 300 + (i64)@size(T); }
+i64 aliased<T>(T _v, Number _n) { return 400 + (i64)@size(T); }
+i64 count<T>(T _v) { return 1; }
+i32 count<T, U>(T _v) { return 2; }
+i64 counted<T>(T v) { return 10 * count<T>(v) + count<T, bool>(v); }
+struct Far<T> { T v; }
+impl<T> Far<T> {
+    i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(self.v, 1); }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+struct Wrap<T> { T v; }
+impl<T> Wrap<T> { i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(self.v, 1); } }
+i32 main() {
+    Wrap<i32> small = { .v = 1 };
+    Wrap<i64> wide = { .v = 1 };
+    if (aliased<i32>(1, &wide.v) != 304 || aliased(small.v, wide.v) != 404) { return 2; }
+    Far<i32> far = { .v = 1 };
+    if (far.both() != 204104 || count<i32, bool>(1) != 2 || count<i32>(1) != 1) { return 3; }
+    if (counted<u8>(1) != 12) { return 4; }
+    return small.both() == 204104 && wide.both() == 208108 && pick(small.v, 1) == 104 ? 0 : 1;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
+fn an_imported_generic_body_calls_what_the_checker_chose() {
+    let project = Project::new("imported-choice");
+    project.write(
+        "helper.ag",
+        r#"import std.io;
+import std.mem.vec;
+import std.ops;
+macro choose(v, tag) { return pick(v, tag); }
+i64 pick<T>(T _v, bool _b) { return 200; }
+i64 pick<T>(T _v, i64 n) { return 100 + n; }
+i64 pick(bool _v, str _s) { return 500; }
+i64 near<T>(T _v, i64 _n) { return 1; }
+i64 near<T>(T _v, i32 _n) { return 2; }
+i64 size<T>(T _a, T _b) { return (i64)@size(T); }
+T same<T>(T v) { return v; }
+i32 three() { return 3; }
+i64 arguments<T>(T v, i32 n, &i32 r, i32* p) {
+    i64 calls = pick(v, n) + pick(v, 5) + pick(v, three()) + pick(v, same<i32>(4));
+    i64 values = pick(v, r + 1) + pick(v, p[0]) + pick(v, *p) + pick(v, n > 1 ? n : 2) + pick(v, n < 3);
+    return calls * 1000 + values;
+}
+i64 closest<T>(T v, i32 a, i64 b) { return 10 * near(v, a) + near(v, b); }
+i64 literals<T>(T v, i32 n) { return 10 * size(5, 6) + size(1, n) + pick(true, "x"); }
+// Each use of the macro means its own overload.
+i64 expanded<T>(T v) { return 1000 * @choose(v, true) + @choose(@choose(v, 1), @choose(v, three()) > 0); }
+struct Value { i64 n; }
+impl Add<Value> for Value {
+    Value __add(self, Value other) { Value sum = { .n = self.n + other.n }; return sum; }
+}
+T twice<T>(T v, i32 _n) { return v + v; }
+T twice<T>(T v, bool _b) { return v; }
+Vec<T> filled<T>(T v, i32 n) {
+    Vec<T> all = Vec<T>.new();
+    for i in 0..n { all.push(v); }
+    return move all;
+}
+Vec<T> filled<T>(T _v, bool _b) { return Vec<T>.new(); }
+// `+` and the index resolve methods at the place of the calls.
+i64 operators<T>(T _v, Value value) {
+    Value sum = twice(value, (i32)1);
+    return 10 * sum.n + filled((i64)7, three())[2];
+}
+struct Box<T> { T v; }
+impl<T> Box<T> {
+    &Box<T> me(&self) { return self; }
+    // Only code generation instantiates what the result of `me` calls.
+    i64 lazy(&self) { return self.me().late(three()); }
+    i64 result(&self) { return same(self.me()).late(true); }
+}
+impl<T> Box<T> {
+    i64 late(&self, i32 n) {
+        @println("{}", pick(self.v, three()));
+        return pick(self.v, n) + size(1, 2);
+    }
+    i64 late(&self, bool _b) { return 7; }
+    i64 macros(&self) { return 1000 * @choose(self.v, true) + @choose(self.v, three()); }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import std.io;
+import helper;
+i32 main() {
+    i32 n = 7;
+    Box<u8> box = { .v = 1 };
+    @println("{} {}", arguments<u8>(1, 7, &n, &n), closest<u8>(1, 1, 1));
+    // Declares an instance that `lazy` must not take for its own.
+    i64 other = pick<u8>(1, true);
+    i64 lazy = box.lazy();
+    @println("{} {} {} {}", literals<u8>(1, 1), other, lazy, box.result());
+    Value value = { .n = 4 };
+    @println("{} {} {}", expanded<u8>(1), box.macros(), operators<u8>(1, value));
+    return 0;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 200 107 7\n200200 200103 87\n", "{cache:?}");
+    }
+}
+
+#[test]
 fn an_imported_type_replaces_the_automatic_import() {
     let project = Project::new("imported-optional");
     project.write("custom.ag", "struct Optional { i64 value; }\n");

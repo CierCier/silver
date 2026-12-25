@@ -1,0 +1,41 @@
+// safety: run-pass
+// A tuple converts element by element wherever it is stored or passed: unsigned
+// elements keep their value, and user-defined casts run. The conversion takes
+// the tuple, so each of its elements is still dropped once.
+i64 dropped;
+struct Own { i32 id; }
+impl Drop for Own { void drop(*self) { dropped = dropped * 10 + (i64)self.id; } }
+impl Own { cast i64(Own self) { return (i64)self.id * 10; } }
+struct Holder { [i64, i32] pair; }
+
+Own own(i32 id) { Own o = { .id = id }; return o; }
+i64 first([i64, i32] pair) { return pair[0]; }
+i64 both([i64, Own] pair) { return pair[0] + (i64)pair[1].id; }
+u64 wide([u64, i64] pair) { return pair[0]; }
+[i64, i32] converted() { [Own, i32] pair = [own(4), 7]; return move pair; }
+
+i32 main() {
+    [u32, i32] small = [(u32)4000000000, -1];
+    [u64, i64] large = small;
+    if (large[0] != 4000000000 || large[1] != -1 || wide(small) != 4000000000) { return 1; }
+    {
+        [Own, i32] pair = [own(1), 7];
+        [i64, i32] stored = move pair;
+        if (stored[0] != 10 || stored[1] != 7) { return 2; }
+    }
+    if (dropped != 1) { return 3; }
+    {
+        [Own, Own] pair = [own(2), own(3)];
+        if (both(move pair) != 23) { return 4; }
+    }
+    if (dropped != 132) { return 5; }
+    if (converted()[0] != 40 || dropped != 1324) { return 6; }
+    {
+        Own kept = own(5);
+        if (first([kept, 7]) != 50 || kept.id != 5) { return 7; }
+        [Own, i32] pair = [own(6), 7];
+        Holder holder = { .pair = move pair };
+        if (holder.pair[0] != 60) { return 8; }
+    }
+    return dropped == 132465 ? 0 : 9;
+}

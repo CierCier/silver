@@ -74,11 +74,37 @@ impl VisitMut for InferredLets<'_> {
     }
 }
 
+/// Writes out the user-defined casts that convert a stored value on their own,
+/// so ownership checks and codegen treat them like any other cast. It runs
+/// before lambdas are lowered: their captures share spans with the source.
+pub fn write_implicit_casts(program: &mut ast::Program, casts: &ImplicitCasts) {
+    rewrite_items(program, WrittenCasts(casts));
+}
+
+/// Lambda bodies and calls are lowered from copies, which it also has to visit.
+pub(super) struct WrittenCasts<'a>(pub(super) &'a ImplicitCasts);
+
+impl VisitMut for WrittenCasts<'_> {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        walk_expression_mut(self, expr);
+        if let Some((from, to)) = self.0.get(&inferred_let_key(expr.span))
+            && expr.ty.get().is_some_and(|ty| Type::from_ast(&ty) == *from)
+        {
+            let target = to.to_ast();
+            let cast = ast::ExpressionKind::Cast {
+                expression: Box::new(expr.clone()),
+                target_type: Box::new(target.clone()),
+            };
+            *expr = typed(cast, target, expr.span);
+        }
+    }
+}
+
 /// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
 /// later passes would take the cast for a new value with an owner of its own.
 /// A user-defined `cast T(T self)` stays. Generic instances have to be there
 /// already: in a template, `T` does not tell whether it has such a cast.
-pub fn remove_same_type_casts(program: &mut ast::Program) {
+pub fn remove_same_type_casts(program: &mut ast::Program, imported_modules: &[ModuleArtifact]) {
     let mut user_defined = HashSet::default();
     for item in &program.items {
         let ast::ItemKind::Impl(impl_item) = &item.kind else { continue };
@@ -87,6 +113,13 @@ pub fn remove_same_type_casts(program: &mut ast::Program) {
             ast::ImplItemKind::Cast(cast) if Type::from_ast(&cast.target_type) == owner => Some(owner.canonical_key()),
             _ => None,
         }));
+    }
+    for export in imported_modules.iter().flat_map(|module| &module.exports) {
+        if let Some((owner, method)) = export.name.rsplit_once("::")
+            && Type::from_canonical_key(owner).is_ok_and(|owner| method == crate::mangling::cast_method(&owner))
+        {
+            user_defined.insert(owner.to_string());
+        }
     }
     rewrite_items(program, SameTypeCasts { user_defined });
 }
