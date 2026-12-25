@@ -1,5 +1,7 @@
 // safety: compile-fail
-// error: cannot change 'self': a cast borrows its operand, which its owner still uses
+// error: cannot change 'grown': a cast borrows its operand, which its owner still uses
+// error: cannot change 'replaced': a cast borrows its operand, which its owner still uses
+// error: cannot change 'borrowed': a cast borrows its operand, which its owner still uses
 // A user-defined cast reads a value that its owner keeps, so writing to it, or
 // growing a buffer it holds, would leave the owner with freed memory.
 import std.string;
@@ -7,9 +9,9 @@ import std.string;
 struct Text { i64 size; String text; }
 
 impl Text {
-    cast i64(Text self) { self.text.push_str("more"); return self.size; }
-    cast i32(Text self) { self.text = String.from_str("other"); return 1; }
-    cast bool(Text self) { &mut String text = &mut self.text; return text.len() == 0; }
+    cast i64(Text grown) { grown.text.push_str("more"); return grown.size; }
+    cast i32(Text replaced) { replaced.text = String.from_str("other"); return 1; }
+    cast bool(Text borrowed) { &mut String text = &mut borrowed.text; return text.len() == 0; }
 }
 
 i32 main() { return 0; }
