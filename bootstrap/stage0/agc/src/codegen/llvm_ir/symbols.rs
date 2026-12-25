@@ -2058,6 +2058,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             }
         };
         self.apply_function_linkage(function, visibility, attributes);
+        Self::apply_target_feature_attributes(function, attributes);
+        Self::apply_inline_always_attribute(function, attributes, self.context);
         Ok(function)
     }
 }
