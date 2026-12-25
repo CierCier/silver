@@ -258,6 +258,13 @@ Plain plain(i64 id) {
     return move value;
 }
 
+// A destructor that takes its value by reference.
+struct Viewed { i64 id; }
+impl Drop for Viewed {
+    void drop(&mut self) { g_log = g_log * 10 + self.id; }
+}
+void drop_viewed(&mut Viewed value) { value.drop(); }
+
 void consume(Inner _value) {}
 void number(i64 _n) {}
 void drop_borrowed(&mut Outer value) { value.drop(); }
@@ -333,6 +340,10 @@ void test_owners_and_temporaries() {
 
     { Plain value = plain(5); &Plain view = &value; number(*view); expect(0, "a view keeps its referent"); }
     expect(5, "a value converted through a reference is dropped by its owner");
+    { Plain value = plain(4); number((Plain)value); }
+    expect(4, "a cast to the same type makes no second owner");
+    { number((Plain)plain(3)); }
+    expect(3, "a temporary cast to its own type is dropped once");
     { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
     expect(6, "a value converted through a pointer is dropped by its owner");
 
@@ -367,6 +378,14 @@ void test_owners_and_temporaries() {
         expect(912, "a borrowed value drops its fields at once");
     }
     expect(0, "and its owner does not drop it again");
+
+    {
+        Viewed* viewed = (Viewed*)malloc(8);
+        viewed.id = 8;
+        drop_viewed(&mut *viewed);
+        free((void*)viewed);
+    }
+    expect(8, "a destructor that takes a reference gets one");
 
     test_start("a temporary receiver is dropped with its fields");
     { assert_true(outer(1).next().ok(), "chained call"); }
