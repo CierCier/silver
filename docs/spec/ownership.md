@@ -35,10 +35,10 @@ String b = move a;
 ```
 
 **`own.move-reference`** A reference does not own what it refers to, so the owner
-still destroys it. Storing or passing a bare `*r`, or a field
-reached through `r`, is an error if the value has to be moved. `move *r` takes the value through a `&mut` reference and
-leaves the owner's place empty (`D22` in [Open questions](open-questions.md)).
-Through a `&` reference it is an error.
+still destroys it. Storing or passing a bare `*r`, or a field reached through `r`, is
+an error if the value has to be moved. `move *r` takes the value through a `&mut`
+reference and leaves the owner's place empty (`D22` in [Open
+questions](open-questions.md)). Through a `&` reference it is an error.
 
 ```silver error="cannot take a 'String' out of a shared reference"
 import std.string;
