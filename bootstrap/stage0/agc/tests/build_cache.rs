@@ -1192,6 +1192,8 @@ i64 inferred<T>(T v) {
     let some = wrap(v, true);
     return big + match some { Some(_x) : 1, None : 0, } + @doubled(2147483648) + @doubled(1);
 }
+struct never { i64 n; }
+never same(never v) { return v; }
 struct Meters { i64 n; }
 impl Meters { cast i64(Meters self) { return self.n; } }
 struct Trip<T> { T id; Meters length; }
@@ -1215,7 +1217,8 @@ i32 main() {
     bytes.push(2);
     Trip<u8> trip = { .id = 1, .length = { .n = 4 } };
     @println("{} {}", looped(&bytes), strings<u8>(1));
-    @println("{} {} {} {}", matched<u8>(1), views<u8>(1), inferred<u8>(1), trip.far());
+    never named = { .n = 9 };
+    @println("{} {} {} {} {}", same(named).n, matched<u8>(1), views<u8>(1), inferred<u8>(1), trip.far());
     return 0;
 }
 "#,
@@ -1225,7 +1228,7 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n33 12 8589934595 44\n", "{cache:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n9 33 12 8589934595 44\n", "{cache:?}");
     }
 }
 

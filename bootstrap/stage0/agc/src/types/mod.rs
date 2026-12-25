@@ -566,8 +566,8 @@ impl Type {
                 let mutability = if *is_mutable { "mut " } else { "" };
                 format!("&{mutability}{}", inner.canonical_key())
             }
-            Type::Unit => "unit".to_string(),
-            Type::Never => "never".to_string(),
+            Type::Unit => "!unit".to_string(),
+            Type::Never => "!never".to_string(),
             Type::Primitive(p) => format!("{:?}", p).to_lowercase(),
             Type::Named { path, generics } if generics.is_empty() => path.join("::"),
             Type::Named { path, generics } => format!("{}<{}>", path.join("::"), list(generics)),
@@ -579,7 +579,7 @@ impl Type {
             Type::Function { params, return_type } => {
                 format!("fn({}) -> {}", list(params), return_type.canonical_key())
             }
-            Type::Unknown => "unknown".to_string(),
+            Type::Unknown => "!unknown".to_string(),
         }
     }
 
@@ -826,6 +826,16 @@ impl<'a> TypeParser<'a> {
                 size,
             });
         }
+        // Types without a name of their own: `!` keeps them apart from a
+        // struct called `unit`.
+        if self.consume_byte(b'!') {
+            return match self.parse_ident()?.as_str() {
+                "unit" => Ok(Type::Unit),
+                "never" => Ok(Type::Never),
+                "unknown" => Ok(Type::Unknown),
+                _ => Err(format!("invalid type '{}'", self.text)),
+            };
+        }
         if self.consume_byte(b'(') {
             let items = self.parse_type_list(b')')?;
             return Ok(Type::Tuple(items));
@@ -853,16 +863,9 @@ impl<'a> TypeParser<'a> {
 
         if generics.is_empty()
             && let [name] = path.as_slice()
+            && let Some(primitive) = parse_primitive_name(name)
         {
-            match name.as_str() {
-                "unit" => return Ok(Type::Unit),
-                "never" => return Ok(Type::Never),
-                "unknown" => return Ok(Type::Unknown),
-                _ => {}
-            }
-            if let Some(primitive) = parse_primitive_name(name) {
-                return Ok(Type::Primitive(primitive));
-            }
+            return Ok(Type::Primitive(primitive));
         }
 
         Ok(Type::Named { path, generics })
@@ -885,9 +888,11 @@ mod tests {
             i32_type(),
             Type::Primitive(ast::PrimitiveType::Str),
             slice(),
-            // Names that start like a built-in type.
+            // Names that read like a built-in type.
+            named("unit"),
+            named("never"),
+            named("unknown"),
             named("unit_test"),
-            named("unknown_key"),
             named("structure"),
             Type::Named { path: vec!["net".into(), "Map".into()], generics: vec![slice(), named("K")] },
             Type::Array { element: Box::new(slice()), size: 4 },
