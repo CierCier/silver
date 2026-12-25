@@ -709,6 +709,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         param: Option<&ast::Type>,
     ) -> bool {
         if param.is_some_and(|param| match param.kind.as_ref() {
+            ast::TypeKind::Slice(_) => true,
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
         }) || param.is_some_and(|param| self.is_cast_to_parameter(argument, param))
