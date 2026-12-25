@@ -15,19 +15,19 @@ i64 number(i64 n) { return n; }
 void take(Owner owner) { }
 
 i64 converted(bool flag, Owner first, Owner second) {
-    i64 n = number(flag ? first : second);
-    take(first);
+    i64 n = number(flag ? move first : move second);
+    take(move first);
     return n;
 }
 
 i64 receiver(bool flag, Owner first, Owner second) {
-    i64 n = (flag ? first : second).get();
-    take(second);
+    i64 n = (flag ? move first : move second).get();
+    take(move second);
     return n;
 }
 
 i64 viewed(bool flag, &Owner view, Owner other) {
-    return (flag ? *view : other).get();
+    return (flag ? *view : move other).get();
 }
 
 i32 main() { return 0; }

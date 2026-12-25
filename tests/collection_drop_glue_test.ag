@@ -328,7 +328,7 @@ void test_owners_and_temporaries() {
     {
         Handler handler = { .run = consume };
         Inner value = { .id = 2 };
-        (handler.run)(value);
+        (handler.run)(move value);
     }
     expect(2, "a function field call drops its argument once");
     call(consume, 3);
@@ -455,6 +455,26 @@ void test_owners_and_temporaries() {
 
 // `Vec.sort_by_keys` has a type parameter with this name.
 struct G<T> { T value; i64 n; }
+
+i64 first_id(Inner[2] pair) { return pair[0].id; }
+i64 second_count() { Inner item = { .id = 5 }; [Inner, i64] pair = [move item, 6]; return pair[1]; }
+Inner[2] make_pair() { Inner pair[2] = { { .id = 1 }, { .id = 2 } }; return move pair; }
+Inner first_of(bool flip) {
+    Inner left[2] = { { .id = 1 }, { .id = 2 } };
+    Inner right[2] = { { .id = 3 }, { .id = 4 } };
+    Inner pair[2] = flip ? move right : move left;
+    return pair[0];
+}
+
+void test_moved_arrays() {
+    test_start("a fixed array of owned values moves as a whole");
+    { Inner pair[2] = make_pair(); assert_eq_i64(1, first_id(move pair), "an array passes by value"); }
+    expect(12, "a function that returns a number out of an array drops every element");
+    assert_eq_i64(6, second_count(), "a number leaves a tuple");
+    expect(5, "a function that returns a number out of a tuple drops the rest");
+    { Inner kept = first_of(true); assert_eq_i64(3, kept.id, "an element leaves its array"); }
+    expect(4123, "a function that returns an element drops only the others");
+}
 
 void test_fields_of_elements() {
     test_start("a container drops the fields of its elements");
@@ -1254,6 +1274,7 @@ i32 main() {
 
     test_owners_and_temporaries();
     test_fields_of_elements();
+    test_moved_arrays();
 
     return done();
 }

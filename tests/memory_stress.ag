@@ -341,11 +341,11 @@ void stress_owner_moves_and_params() {
     reset_owner_counters();
     {
         OwnedLeaf a = OwnedLeaf.new(1, 8);
-        OwnedLeaf b = a;
-        assert_eq_i32(b.first(), 1, "implicitly moved leaf keeps its bytes");
+        OwnedLeaf b = move a;
+        assert_eq_i32(b.first(), 1, "moved leaf keeps its bytes");
     }
-    assert_eq_i32(leaf_drop_count, 1, "implicit let transfer drops once");
-    assert_eq_i64(leaf_bytes_freed, 8, "implicit let transfer frees once");
+    assert_eq_i32(leaf_drop_count, 1, "let transfer drops once");
+    assert_eq_i64(leaf_bytes_freed, 8, "let transfer frees once");
 
     reset_owner_counters();
     {
@@ -1434,7 +1434,7 @@ void stress_match_move_ownership() {
         bool take_left = true;
         Optional<OwnedLeaf> slot_a = Optional<OwnedLeaf>.Some(OwnedLeaf.new(109, 4));
         Optional<OwnedLeaf> slot_b = Optional<OwnedLeaf>.Some(OwnedLeaf.new(110, 5));
-        i32 picked = match (take_left ? slot_a : slot_b) {
+        i32 picked = match (take_left ? move slot_a : move slot_b) {
             Some(move leaf): leaf.id,
             None: 0,
         };
@@ -1448,7 +1448,7 @@ void stress_match_move_ownership() {
     {
         bool take_temp = leaf_drop_count == 0;
         Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(111, 8));
-        i32 borrowed_true = match (take_temp ? some_owned_leaf(112, 7) : fallback_slot) {
+        i32 borrowed_true = match (take_temp ? some_owned_leaf(112, 7) : move fallback_slot) {
             Some(leaf): leaf.id,
             None: 0,
         };
@@ -1461,7 +1461,7 @@ void stress_match_move_ownership() {
     {
         bool take_temp = leaf_drop_count != 0;
         Optional<OwnedLeaf> fallback_slot = Optional<OwnedLeaf>.Some(OwnedLeaf.new(113, 8));
-        i32 borrowed_false = match (take_temp ? some_owned_leaf(114, 7) : fallback_slot) {
+        i32 borrowed_false = match (take_temp ? some_owned_leaf(114, 7) : move fallback_slot) {
             Some(leaf): leaf.id,
             None: 0,
         };
@@ -1517,7 +1517,7 @@ void stress_match_move_ownership() {
         Optional<OwnedLeaf> items[2];
         items[0] = some_owned_leaf(119, 3);
         items[1] = some_owned_leaf(120, 5);
-        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+        i32 picked = match (take_first ? move items[picked_index(0)] : move items[picked_index(1)]) {
             Some(move leaf): leaf.id,
             None: 0,
         };
@@ -1533,7 +1533,7 @@ void stress_match_move_ownership() {
         Optional<OwnedLeaf> items[2];
         items[0] = some_owned_leaf(121, 3);
         items[1] = some_owned_leaf(122, 5);
-        i32 picked = match (take_first ? items[picked_index(0)] : items[picked_index(1)]) {
+        i32 picked = match (take_first ? move items[picked_index(0)] : move items[picked_index(1)]) {
             Some(move leaf): leaf.id,
             None: 0,
         };
@@ -1581,7 +1581,7 @@ void stress_match_move_ownership() {
         holders[1].event = LeafEvent.Held(OwnedLeaf.new(126, 5));
         holders[1].serial = 1;
         LeafEvent fallback = LeafEvent.Held(OwnedLeaf.new(127, 7));
-        i32 picked = match (take ? holders[picked_index(1)].event : fallback) {
+        i32 picked = match (take ? move holders[picked_index(1)].event : move fallback) {
             Held(move leaf): leaf.id,
             Idle: 0,
         };

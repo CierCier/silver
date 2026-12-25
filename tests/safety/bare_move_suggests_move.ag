@@ -1,0 +1,61 @@
+// safety: compile-fail
+// error: 'local' owns its value, which is not copied implicitly; write `move local` to hand it over
+// error: 'assigned' owns its value, which is not copied implicitly; write `move assigned`
+// error: 'argument' owns its value, which is not copied implicitly; write `move argument`
+// error: 'pair.left' owns its value, which is not copied implicitly; write `move pair.left`
+// error: 'items[0]' owns its value, which is not copied implicitly; write `move items[0]`
+// error: 'field' owns its value, which is not copied implicitly; write `move field`
+// error: 'element' owns its value, which is not copied implicitly; write `move element`
+// error: 'payload' owns its value, which is not copied implicitly; write `move payload`
+// error: 'taken' owns its value, which is not copied implicitly; write `move taken`
+// error: 'yes' owns its value, which is not copied implicitly; write `move yes`
+// error: 'no' owns its value, which is not copied implicitly; write `move no`
+// error: 'fallback' owns its value, which is not copied implicitly; write `move fallback`
+// error: 'sent' owns its value, which is not copied implicitly; write `move sent`
+// error: '*pointer' owns its value, which is not copied implicitly; write `move *pointer`
+// error: 'item' owns its value, which is not copied implicitly; write `move item`
+// Every place that stores or passes a value that cannot be copied needs a
+// written `move`. None of these is used again, so `move` is the fix.
+import std.mem.vec;
+import std.optional;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+struct Pair { Owner left; Owner right; }
+
+Owner make() { return { .id = 1 }; }
+void take(Owner _value) {}
+
+Owner pick(bool first, Owner yes, Owner no) { return first ? yes : no; }
+
+void raw(Owner* pointer) { Owner _copy = *pointer; }
+
+i32 main() {
+    Owner local = make();
+    Owner target = local;
+    Owner assigned = make();
+    target = assigned;
+    Owner argument = make();
+    take(argument);
+    Pair pair = { .left = make(), .right = make() };
+    take(pair.left);
+    Owner items[1];
+    items[0] = make();
+    take(items[0]);
+    Owner field = make();
+    Pair _built = { .left = field, .right = make() };
+    Owner element = make();
+    [Owner, i64] _tuple = [element, 1];
+    Owner payload = make();
+    Optional<Owner> some = Some(payload);
+    Owner _arm = match some { Some(move taken): taken, None: make() };
+    Optional<Owner> none = None;
+    Owner fallback = make();
+    Owner _either = none ? fallback;
+    Owner sent = make();
+    Task<void> task = launch take(sent);
+    wait task;
+    Vec<Owner> all = Vec<Owner>.new();
+    for item in all { take(item); }
+    return 0;
+}

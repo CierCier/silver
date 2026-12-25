@@ -14,6 +14,7 @@ pub mod visit;
 pub use ast::*;
 pub use import_hook::FileImportResolverHook;
 pub(crate) use items::classify_impl_method;
+pub(crate) use patterns::HIDDEN_PREFIX;
 pub use recover::{parse_recovering, source_tokens};
 
 use crate::diagnostics::Diagnostic;

@@ -1,0 +1,20 @@
+// safety: compile-fail
+// error: 'file' owns its value, which is not copied implicitly, and 'file' is used again, but 'Handle' has no `clone`; borrow it with `&file`, or move it at its last use
+// error: 'files' owns its value, which is not copied implicitly, and 'files' is used again, but 'Vec<Handle>' has no `clone`
+// Suggesting `.clone()` would lead to a second error here.
+import std.mem.vec;
+
+struct Handle { i64 id; }
+impl Drop for Handle { void drop(*self) {} }
+
+void take(Handle _value) {}
+void take_all(Vec<Handle> _values) {}
+
+i32 main() {
+    Handle file = { .id = 1 };
+    take(file);
+    i64 id = file.id;
+    Vec<Handle> files = Vec<Handle>.new();
+    take_all(files);
+    return (i32)(id + files.len());
+}
