@@ -3,10 +3,17 @@
 // with written type arguments, and in every instance of a generic body.
 i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
 i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+// Told apart by the number of type parameters and by the result.
+i64 count<T>(T _v) { return 1; }
+i32 count<T, U>(T _v) { return 2; }
+T same<T>(T v) { return v; }
 
 struct Wrap<T> { T v; }
 impl<T> Wrap<T> {
     i64 inferred(&self) { T local = self.v; return 1000 * pick(local, true) + pick(self.v, 1); }
+    i64 counted(&self) { return count<i32, bool>(1); }
+    T get(&self) { return self.v; }
+    i64 nested(&self) { return pick(same(self.get()), true); }
     i64 written(&self) { return 1000 * pick<T>(self.v, true) + pick<T>(self.v, 1); }
 }
 
@@ -23,5 +30,7 @@ i32 main() {
     i64 n = 1;
     if (inferred((i32)1) != 204104 || inferred(n) != 208108) { return 5; }
     if (written((i32)1) != 204104 || written(n) != 208108) { return 6; }
+    if (wide.counted() != 2 || count<i32, bool>(1) != 2 || count<i32>(1) != 1) { return 7; }
+    if (small.nested() != 204 || wide.nested() != 208) { return 8; }
     return 0;
 }

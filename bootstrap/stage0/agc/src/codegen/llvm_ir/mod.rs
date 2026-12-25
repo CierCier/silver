@@ -150,6 +150,8 @@ impl SanitizeConfig {
 pub struct CodegenInput<'a> {
     pub program: &'a ast::Program,
     pub imported_modules: &'a [ModuleArtifact],
+    /// The generic declarations of `imported_modules`.
+    pub imported_templates: &'a [ast::Item],
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
     /// The path and text of the main source file.
     pub source: (&'a Path, &'a str),

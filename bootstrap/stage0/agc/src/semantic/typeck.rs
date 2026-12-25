@@ -145,8 +145,10 @@ pub struct ResolvedCallable {
     pub reference_parameters: Vec<usize>,
     /// The `&mut T` subset of `reference_parameters`.
     pub mutable_parameters: Vec<usize>,
-    /// As declared: this tells overloads apart that have no source here.
+    /// The signature as declared, which tells overloads apart that have no
+    /// source here.
     pub parameters: Vec<Type>,
+    pub return_type: Type,
     /// The parameters with the type arguments of this call.
     pub argument_types: Vec<Type>,
 }
@@ -6206,7 +6208,7 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[], &Default::default(), &|_, _| true);
+        monomorph::append_monomorphs(program, requests, &[], &[], &Default::default(), &|_, _| true);
     }
 
     /// `source`, which must check cleanly, with its specializations added.

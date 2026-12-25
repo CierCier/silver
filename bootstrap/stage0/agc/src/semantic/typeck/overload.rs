@@ -176,7 +176,7 @@ impl TypeChecker {
         span: Span,
         declaration: Span,
         is_method: bool,
-        params: &[Type],
+        (params, declared_return): (&[Type], &Type),
         mapping: &HashMap<String, Type>,
         return_type: &Type,
     ) {
@@ -193,6 +193,7 @@ impl TypeChecker {
                     .unwrap_or_else(|| reference_parameter_indices(params, false)),
                 mutable_parameters: reference_parameter_indices(params, true),
                 parameters: params.to_vec(),
+                return_type: declared_return.clone(),
                 argument_types: params.iter().map(|param| param.substitute(mapping)).collect(),
             },
         );
@@ -333,7 +334,8 @@ impl TypeChecker {
             return (Type::Unknown, arg_types);
         };
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        self.record_callable(span, candidate.source.name.span, false, &candidate.params, &mapping, &return_type);
+        let declared = (&candidate.params[..], &candidate.return_type);
+        self.record_callable(span, candidate.source.name.span, false, declared, &mapping, &return_type);
         self.record_function_monomorph(&candidate, &mapping, span);
         let params: Vec<Type> = candidate.params.iter().map(|param| param.substitute(&mapping)).collect();
         set_expression_type(
@@ -832,7 +834,8 @@ impl TypeChecker {
         }
         let fit = self.best_fit(name, found.fits, |candidate| &candidate.params, span)?;
         let (candidate, mapping, return_type) = (fit.signature, fit.mapping, fit.return_type);
-        self.record_callable(span, candidate.source_method.name.span, true, &candidate.params, &mapping, &return_type);
+        let declared = (&candidate.params[..], &candidate.return_type);
+        self.record_callable(span, candidate.source_method.name.span, true, declared, &mapping, &return_type);
         if instance {
             // A body checked once per instantiation may select a by-value
             // overload in only some of them; any one makes the call a move.

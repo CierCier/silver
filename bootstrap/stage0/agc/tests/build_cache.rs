@@ -874,6 +874,48 @@ i32 main() {
 }
 
 #[test]
+fn an_imported_generic_type_has_the_methods_of_all_its_impls() {
+    let project = Project::new("imported-impls");
+    project.write(
+        "helper.ag",
+        r#"import std.mem;
+i64 dropped;
+i64 log() { return dropped; }
+struct Part<T> { T value; }
+impl<T> Part<T> { i64 unused(&self) { return 0; } }
+impl<T> Part<T> { i64 seven(&self) { return 7; } }
+impl<T> Drop for Part<T> { void drop(*self) { dropped = dropped + 1; } }
+struct Whole<T> { Part<T> part; }
+impl<T> Whole<T> {
+    cast i64(Whole<T> self) { return self.part.seven(); }
+    i64 far(&self) { return self.part.seven() + 1; }
+    i64 near(&self) { return self.sibling(); }
+}
+impl<T> Whole<T> { i64 sibling(&self) { return 9; } }
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import helper;
+i32 main() {
+    {
+        Whole<i32> whole = { .part = { .value = 1 } };
+        if ((i64)whole != 7 || whole.far() != 8 || whole.near() != 9) { return 1; }
+        Part<i64> part = { .value = 1 };
+        if (log() != 0) { return 2; }
+    }
+    return log() == 2 ? 0 : 3;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        assert_exit(&program, 0, &format!("{cache:?}"));
+    }
+}
+
+#[test]
 fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
     let project = Project::new("imported-overload");
     project.write(
@@ -883,6 +925,12 @@ i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
 type Number = i64;
 i64 aliased<T>(T _v, Number* _n) { return 300 + (i64)@size(T); }
 i64 aliased<T>(T _v, Number _n) { return 400 + (i64)@size(T); }
+i64 count<T>(T _v) { return 1; }
+i32 count<T, U>(T _v) { return 2; }
+struct Far<T> { T v; }
+impl<T> Far<T> {
+    i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(self.v, 1); }
+}
 "#,
     );
     project.write(
@@ -894,6 +942,8 @@ i32 main() {
     Wrap<i32> small = { .v = 1 };
     Wrap<i64> wide = { .v = 1 };
     if (aliased<i32>(1, &wide.v) != 304 || aliased(small.v, wide.v) != 404) { return 2; }
+    Far<i32> far = { .v = 1 };
+    if (far.both() != 204104 || count<i32, bool>(1) != 2 || count<i32>(1) != 1) { return 3; }
     return small.both() == 204104 && wide.both() == 208108 && pick(small.v, 1) == 104 ? 0 : 1;
 }
 "#,

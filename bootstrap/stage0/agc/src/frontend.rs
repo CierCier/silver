@@ -119,6 +119,7 @@ pub struct Frontend {
     /// The source registry id of the unit's own file.
     pub file: u32,
     pub imported_modules: Vec<ModuleArtifact>,
+    pub imported_templates: Vec<ast::Item>,
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
     /// Files inlined by import lowering, including implicit imports.
@@ -226,6 +227,7 @@ pub fn analyze(
         program,
         file,
         imported_modules: Vec::new(),
+        imported_templates: Vec::new(),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
         source_files: Vec::new(),
@@ -603,10 +605,12 @@ impl Frontend {
         }
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
+        self.imported_templates = semantic::monomorph::imported_templates(&self.imported_modules);
         semantic::monomorph::append_monomorphs(
             program,
             &monomorphs,
             &self.imported_modules,
+            &self.imported_templates,
             checker.resolved_callables(),
             &|impl_item, mapping| checker.impl_applies(impl_item, mapping),
         );

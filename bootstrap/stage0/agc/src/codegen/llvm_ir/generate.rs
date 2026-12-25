@@ -28,6 +28,7 @@ use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::monomorph::signature;
 use crate::types::choose_enum_backing_type;
 pub(crate) fn map_opt_level(opt_level: Option<&str>) -> OptimizationLevel {
     match opt_level.unwrap_or("0") {
@@ -769,6 +770,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.context.create_enum_attribute(kind, 0)
     }
 
+    /// Keeps a generic function for the bodies that this pass instantiates.
+    fn add_function_template(&mut self, item: &ast::Item) {
+        let ast::ItemKind::Function(func) = &item.kind else { return };
+        if func.generics.is_none() {
+            return;
+        }
+        let no_sanitize = self.sanitize.address && function_has_no_sanitize(&item.attributes, "address");
+        let overloads = self.generic_function_templates.entry(func.name.name.clone()).or_default();
+        // Several modules can publish the same one.
+        if overloads.iter().all(|(known, _)| signature(known) != signature(func)) {
+            overloads.push((func.clone(), no_sanitize));
+        }
+    }
+
     /// Generic and placeholder-typed functions are emitted per instantiation.
     fn is_template_function(&self, func: &ast::FunctionItem) -> bool {
         func.generics.is_some()
@@ -1007,7 +1022,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 }
 
 impl<'ctx> LlvmIrGenerator<'ctx> {
-    pub(crate) fn generate_program(&mut self, program: &ast::Program) -> CodegenResult<()> {
+    pub(crate) fn generate_program(
+        &mut self,
+        program: &ast::Program,
+        imported_templates: &[ast::Item],
+    ) -> CodegenResult<()> {
         self.declare_leak_check_flag();
         // Pass 0: register every struct's field metadata first, so a field
         // type may reference a struct defined later in the program (e.g.
@@ -1048,15 +1067,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 ast::ItemKind::TypeAlias(alias) => {
                     self.type_aliases.insert(alias.name.name.clone());
                 }
-                ast::ItemKind::Function(func) if func.generics.is_some() => {
-                    let no_sanitize = self.sanitize.address
-                        && function_has_no_sanitize(&item.attributes, "address");
-                    self.generic_function_templates
-                        .entry(func.name.name.clone())
-                        .or_default()
-                        .push((func.clone(), no_sanitize));
-                }
-                _ => {}
+                _ => self.add_function_template(item),
             }
         }
 
@@ -1226,6 +1237,16 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     }
                 }
                 _ => {}
+            }
+        }
+
+        // After the program's own, which win.
+        for item in imported_templates {
+            match &item.kind {
+                ast::ItemKind::Impl(impl_item) if self.has_generic_placeholder_type(&impl_item.self_type) => {
+                    self.generic_impl_templates.push(std::rc::Rc::new(impl_item.clone()));
+                }
+                _ => self.add_function_template(item),
             }
         }
 

@@ -1093,11 +1093,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             let Some(templates) = self.generic_function_templates.get(&fn_name) else {
                 continue;
             };
-            let Some((template, template_no_sanitize)) = templates
-                .iter()
-                .find(|(t, _)| t.parameters.len() == arg_count)
-                .cloned()
-            else {
+            // Without a checked call, one of several overloads would be a guess.
+            let mut fitting = templates.iter().filter(|(t, _)| t.parameters.len() == arg_count);
+            let (Some((template, template_no_sanitize)), None) = (fitting.next().cloned(), fitting.next()) else {
                 continue;
             };
             let Some(generics) = &template.generics else {

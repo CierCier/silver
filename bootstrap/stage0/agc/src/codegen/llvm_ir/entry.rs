@@ -220,7 +220,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     pub fn generate_ir(input: &CodegenInput<'_>) -> CodegenResult<String> {
         let context = Context::create();
         let (mut generator, ..) = LlvmIrGenerator::begin(&context, input)?;
-        generator.generate_program(input.program)?;
+        generator.generate_program(input.program, input.imported_templates)?;
         generator.emit_sanitize_entry_thunk();
         generator.apply_sanitize_attributes();
         generator.collect_doc_comments(input.program);
@@ -251,7 +251,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             generator.emit_bt_debug_tables(&crate::codegen::bt_tables::BtTables::default());
         }
         phase("codegen IR generation", || {
-            generator.generate_program(input.program)?;
+            generator.generate_program(input.program, input.imported_templates)?;
             generator.emit_sanitize_entry_thunk();
             Ok::<(), CodegenError>(())
         })?;

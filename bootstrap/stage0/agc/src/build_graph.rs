@@ -892,6 +892,7 @@ fn compile_module(
     let input = CodegenInput {
         program: &unit.program,
         imported_modules: &unit.imported_modules,
+        imported_templates: &unit.imported_templates,
         ownership: &unit.init_plan,
         source: (path, &src),
         options: CodegenOptions {
