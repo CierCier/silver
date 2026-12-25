@@ -249,7 +249,11 @@ impl Plain {
 // A cast to its own type that does something.
 struct Stepped { i64 n; }
 impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
+struct Tagged<T> { T value; i64 n; }
+impl Tagged<i64> { cast Tagged<i64>(Tagged<i64> self) { return { .value = self.value, .n = self.n + 1 }; } }
 T recast<T>(T value) { T result = (T)value; return result; }
+U pass<U>(U value) { return value; }
+T pass_recast<T>(T value) { return pass((T)value); }
 
 struct Handler { void(Inner) run; }
 
@@ -365,6 +369,15 @@ void test_owners_and_temporaries() {
     }
     { Plain value = recast(plain(6)); assert_true(value.ok(), "a cast to a type parameter"); }
     expect(6, "keeps one owner in a generic function");
+    { Plain value = pass_recast(plain(5)); assert_true(value.ok(), "an argument cast to a type parameter"); }
+    expect(5, "keeps one owner and tells the type of the call");
+    {
+        Tagged<i64> number = { .value = 1, .n = 1 };
+        assert_eq_i64(3, recast(number).n, "a cast defined for one instance of a generic type runs");
+        Tagged<Inner> value = { .value = { .id = 4 }, .n = 1 };
+        assert_eq_i64(1, recast(move value).n, "and not for another");
+    }
+    expect(4, "which keeps one owner");
 
     test_start("drop() called by hand does all that the end of the scope would");
     {

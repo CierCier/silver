@@ -2111,6 +2111,7 @@ fn infer_bare_arg_type(expr: &ast::Expression, scope: &BareCallScope) -> Option<
         ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
             infer_bare_arg_type(inner, scope)
         }
+        ast::ExpressionKind::Cast { target_type, .. } => Some(Type::from_ast(target_type)),
         _ => None,
     }
 }
