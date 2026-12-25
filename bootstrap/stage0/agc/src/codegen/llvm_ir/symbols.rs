@@ -10,6 +10,7 @@ use crate::codegen::llvm_ir::{FreeFunctionSig, FunctionSig};
 use crate::codegen::{CodegenError, CodegenResult};
 use crate::lexer::Span;
 use crate::parser::ast;
+use crate::semantic::typeck::TypeChecker;
 use crate::parser::visit::{Visit, VisitMut, walk_expression, walk_expression_mut};
 use crate::types::Type;
 
@@ -862,13 +863,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             ast::ExpressionKind::Move(inner) | ast::ExpressionKind::Comptime(inner) => {
                 self.resolve_argument_type(inner)
             }
-            ast::ExpressionKind::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .resolve_argument_type(then_expr)
-                .or_else(|| self.resolve_argument_type(else_expr)),
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                let typed = ternary_typed_branches(then_expr, else_expr);
+                let recorded = expr.ty.get().filter(|_| typed.is_empty());
+                recorded.or_else(|| typed.iter().find_map(|branch| self.resolve_argument_type(branch)))
+            }
             ast::ExpressionKind::UnwrapOr { value: _, fallback } => self
                 .resolve_receiver_type(expr)
                 .or_else(|| self.resolve_argument_type(fallback)),
@@ -1841,13 +1840,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 operator: ast::UnaryOperator::Dereference,
                 ..
             } => self.resolve_argument_type(expr),
-            ast::ExpressionKind::Ternary {
-                then_expr,
-                else_expr,
-                ..
-            } => self
-                .resolve_receiver_type(then_expr)
-                .or_else(|| self.resolve_receiver_type(else_expr)),
+            ast::ExpressionKind::Ternary { then_expr, else_expr, .. } => {
+                let typed = ternary_typed_branches(then_expr, else_expr);
+                let recorded = expr.ty.get().filter(|_| typed.is_empty());
+                recorded.or_else(|| typed.iter().find_map(|branch| self.resolve_receiver_type(branch)))
+            }
             ast::ExpressionKind::Reference {
                 is_mutable,
                 expression,
@@ -2266,6 +2263,17 @@ fn peel_primitive_reference(ty: Option<ast::Type>) -> Option<ast::Type> {
         return Some((*reference.inner).clone());
     }
     Some(ty)
+}
+
+/// The branches that give a `?:` its type: a literal takes the type of the
+/// other branch.
+fn ternary_typed_branches<'a>(
+    then_expr: &'a ast::Expression,
+    else_expr: &'a ast::Expression,
+) -> Vec<&'a ast::Expression> {
+    let mut branches = vec![then_expr, else_expr];
+    branches.retain(|branch| !TypeChecker::is_context_typed_literal(branch));
+    branches
 }
 
 /// The type of numeric arithmetic is the checker's recorded result (#214):

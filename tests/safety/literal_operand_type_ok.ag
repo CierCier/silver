@@ -1,0 +1,38 @@
+// safety: run-pass
+//
+// A literal takes the type of the other operand of an operator, or of the
+// other branch of a `?:`, when it is printed or compared as well.
+import std.io;
+import std.string;
+
+bool g_failed = false;
+void check(str what, bool ok) {
+    if (!ok) {
+        @eprintln("{}", what);
+        g_failed = true;
+    }
+}
+bool shows(String got, str want) { return got == want; }
+
+i32 main() {
+    f32 v = 0.1;
+    f64 d = 0.1;
+    &f32 r = &v;
+    f32 tripled = v * 3.0;
+    check("equal", v == 0.1 && 0.1 == v && !(v != 0.1));
+    check("ordered", !(v < 0.1) && !(0.1 > v) && v <= 0.1);
+    check("equal product", tripled == v * 3.0 && tripled == 3.0 * v && tripled == v * (1.0 + 2.0));
+    check("reference", tripled == *r * 3.0 && tripled == r * 3.0);
+    check("negative", -tripled == v * -3.0);
+    check("f64 stays f64", d == 0.1 && d != v);
+    check("shown product", shows(@format("{}", v * 5.0), "0.5"));
+    check("shown sum", shows(@format("{}", 1.0 + v * 0.0), "1"));
+
+    i64 big = 5000000000;
+    bool no = big < 5;
+    f32 half = 0.5;
+    check("shown integer branch", shows(@format("{}", no ? 1 : big), "5000000000"));
+    check("shown float branch", shows(@format("{}", no ? 0.1 : half), "0.5"));
+    check("shown literals", shows(@format("{}", no ? 1 : 6000000000), "6000000000"));
+    return g_failed ? 1 : 0;
+}
