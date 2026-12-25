@@ -1857,7 +1857,11 @@ impl TypeChecker {
             ast::ExpressionKind::Postfix { operator, operand } => self.check_postfix(operator, operand, expr.span),
             ast::ExpressionKind::Binary { .. } => self.check_binary(expr, expected),
             ast::ExpressionKind::Ternary { condition, then_expr, else_expr } => {
-                self.check_ternary(expr, condition, then_expr, else_expr, expected)
+                let ty = self.check_ternary(expr, condition, then_expr, else_expr, expected);
+                // The result is a new value, so it takes the arm that runs.
+                self.consume_capture(then_expr);
+                self.consume_capture(else_expr);
+                ty
             }
             ast::ExpressionKind::UnwrapOr { value, fallback } => self.check_unwrap_or(value, fallback),
             ast::ExpressionKind::If {

@@ -153,10 +153,6 @@ impl TypeChecker {
             self.demand_capture(expression, CaptureMode::Shared);
             return;
         }
-        // A user-defined cast only reads the value it converts.
-        if self.implicit_casts.contains_key(&key(expression.span)) {
-            return;
-        }
         // A value built from other expressions consumes those instead.
         let parts: Vec<&ast::Expression> = match expression.kind.as_ref() {
             ast::ExpressionKind::Match { arms, .. } => arms.iter().map(|arm| &arm.body).collect(),
@@ -179,6 +175,8 @@ impl TypeChecker {
                     value
                 })
                 .collect(),
+            // A user-defined cast only reads the value it converts.
+            _ if self.implicit_casts.contains_key(&key(expression.span)) => return,
             _ => return self.consume_place(expression),
         };
         for part in parts {
