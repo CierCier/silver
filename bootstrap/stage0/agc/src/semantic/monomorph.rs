@@ -10,7 +10,7 @@ use crate::module_artifact::{
 };
 use crate::parser::ast;
 use crate::semantic::tree_shake::names_used_in;
-use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable};
+use crate::semantic::typeck::{CallSiteKey, CallableIdentity, ResolvedCallable, TypeChecker};
 use crate::parser::visit::{
     Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
     walk_item_mut, walk_local_mut, walk_type, walk_type_mut,
@@ -200,7 +200,16 @@ pub fn append_monomorphs(
 
     let mut imported_generic_items = Vec::new();
     for module in imported_modules {
-        for item in module.template_items() {
+        // Signatures spell aliases out, so the templates must as well.
+        let mut templates = ast::Program {
+            attributes: Vec::new(),
+            items: module.template_items(),
+            comments: Vec::new(),
+            span: Span::default(),
+        };
+        TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, std::slice::from_ref(module));
+        TypeChecker::resolve_type_aliases_in_program_with_imports(&mut templates, imported_modules);
+        for item in templates.items {
             if let Some((name, template)) = GenericTypeItem::declared(&item.kind) {
                 generic_types.entry(name).or_insert(template);
             }
@@ -954,8 +963,11 @@ fn instantiate_requests(
                 let mut imported_no_sanitize = None;
                 let (source, is_imported) = if *is_imported {
                     let parameters = parameter_types(source);
-                    let overloads = imported_fn_templates.get(&source.name.name);
-                    let found = overloads.into_iter().flatten().find(|(known, _)| parameter_types(known) == parameters);
+                    let overloads = imported_fn_templates.get(&source.name.name).map_or(&[][..], Vec::as_slice);
+                    let found = match overloads {
+                        [only] => Some(only),
+                        _ => overloads.iter().find(|(known, _)| parameter_types(known) == parameters),
+                    };
                     if let Some((tmpl, no_sanitize)) = found {
                         template = tmpl.clone();
                         imported_no_sanitize = Some(no_sanitize);

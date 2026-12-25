@@ -880,6 +880,9 @@ fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
         "helper.ag",
         r#"i64 pick<T>(T _v, i32 _tag) { return 100 + (i64)@size(T); }
 i64 pick<T>(T _v, bool _tag) { return 200 + (i64)@size(T); }
+type Number = i64;
+i64 aliased<T>(T _v, Number* _n) { return 300 + (i64)@size(T); }
+i64 aliased<T>(T _v, Number _n) { return 400 + (i64)@size(T); }
 "#,
     );
     project.write(
@@ -890,6 +893,7 @@ impl<T> Wrap<T> { i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(s
 i32 main() {
     Wrap<i32> small = { .v = 1 };
     Wrap<i64> wide = { .v = 1 };
+    if (aliased<i32>(1, &wide.v) != 304 || aliased(small.v, wide.v) != 404) { return 2; }
     return small.both() == 204104 && wide.both() == 208108 && pick(small.v, 1) == 104 ? 0 : 1;
 }
 "#,
