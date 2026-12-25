@@ -74,6 +74,38 @@ impl VisitMut for InferredLets<'_> {
     }
 }
 
+/// Replaces `(T)place`, where `place` is a `T` already, by `place`. Otherwise
+/// later passes would take the cast for a new value with an owner of its own.
+pub fn remove_same_type_casts(program: &mut ast::Program) {
+    rewrite_items(program, SameTypeCasts);
+}
+
+struct SameTypeCasts;
+
+impl VisitMut for SameTypeCasts {
+    fn expression(&mut self, expr: &mut ast::Expression) {
+        walk_expression_mut(self, expr);
+        let ast::ExpressionKind::Cast { expression, target_type } = expr.kind.as_ref() else { return };
+        let place = matches!(
+            expression.kind.as_ref(),
+            ast::ExpressionKind::Identifier(_)
+                | ast::ExpressionKind::FieldAccess { .. }
+                | ast::ExpressionKind::Index { .. }
+                | ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, .. }
+        );
+        let aggregate = matches!(
+            target_type.kind.as_ref(),
+            ast::TypeKind::Named(_) | ast::TypeKind::Tuple(_) | ast::TypeKind::Array(_)
+        );
+        if place
+            && aggregate
+            && expression.ty.get().is_some_and(|ty| Type::from_ast(&ty) == Type::from_ast(target_type))
+        {
+            *expr = expression.as_ref().clone();
+        }
+    }
+}
+
 /// Rewrites bare enum constructors (`Some(x)`, `None`, `Ok(x)`, `Err(x)`) into
 /// the `Enum<V>.Variant(...)` constructions their expected types selected.
 pub fn rewrite_bare_constructors(

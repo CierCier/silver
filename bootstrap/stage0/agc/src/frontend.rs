@@ -569,6 +569,7 @@ impl Frontend {
         if !bare_constructors.is_empty() {
             typeck::rewrite_bare_constructors(program, &bare_constructors);
         }
+        typeck::remove_same_type_casts(program);
         // Downstream passes see inferred `let x = expr;` bindings as plain
         // declarations.
         let inferred_lets = checker.take_inferred_lets();

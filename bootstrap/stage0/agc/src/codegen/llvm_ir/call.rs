@@ -455,16 +455,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         value: BasicValueEnum<'ctx>,
         argument: &ast::Expression,
     ) -> CodegenResult<()> {
-        use ast::ExpressionKind::{Cast, FieldAccess, Identifier, Index, Unary};
-        let mut operand = argument;
-        // A cast without a method of its own only reads its operand.
-        while let Cast { expression, target_type } = operand.kind.as_ref()
-            && self.user_cast(expression, target_type).is_none()
-        {
-            operand = expression;
-        }
+        use ast::ExpressionKind::{FieldAccess, Identifier, Index, Unary};
         if matches!(
-            operand.kind.as_ref(),
+            argument.kind.as_ref(),
             Identifier(_)
                 | FieldAccess { .. }
                 | Index { .. }

@@ -342,6 +342,10 @@ void test_owners_and_temporaries() {
     expect(5, "a value converted through a reference is dropped by its owner");
     { Plain value = plain(4); number((Plain)value); }
     expect(4, "a cast to the same type makes no second owner");
+    { Plain value = plain(5); assert_true(((Plain)value).ok_ref(), "a receiver cast to its own type"); }
+    expect(5, "it is dropped once");
+    { Plain value = plain(6); Plain other = (Plain)value; assert_true(other.ok(), "a value cast to its own type"); }
+    expect(6, "the cast moves its operand");
     { number((Plain)plain(3)); }
     expect(3, "a temporary cast to its own type is dropped once");
     { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }

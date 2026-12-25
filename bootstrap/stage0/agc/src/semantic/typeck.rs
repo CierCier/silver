@@ -5975,7 +5975,9 @@ pub(crate) fn unary_operator_method_name(operator: &ast::UnaryOperator) -> Optio
 /// After type checking, fills in `iterator_type` and `item_type` on all ForIn AST nodes
 /// using the resolved iterator types collected during type checking.
 mod rewrite;
-pub use rewrite::{populate_for_in_iterator_types, populate_inferred_let_types, rewrite_bare_constructors};
+pub use rewrite::{
+    populate_for_in_iterator_types, populate_inferred_let_types, remove_same_type_casts, rewrite_bare_constructors,
+};
 
 /// The pieces of the signature-only items that stand for imported functions.
 fn placeholder_parameters(types: &[Type]) -> Vec<ast::Parameter> {
