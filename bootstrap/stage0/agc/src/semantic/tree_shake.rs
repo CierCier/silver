@@ -292,6 +292,13 @@ pub fn base_type_name(ty: &Type) -> Option<String> {
     }
 }
 
+/// Every name that `body` could reach an item by.
+pub(super) fn names_used_in(body: &Block) -> HashSet<String> {
+    let mut collector = NameCollector { names: HashSet::default() };
+    collector.block(body);
+    collector.names
+}
+
 /// Every name the live code could reach an item by.
 struct NameCollector {
     names: HashSet<String>,

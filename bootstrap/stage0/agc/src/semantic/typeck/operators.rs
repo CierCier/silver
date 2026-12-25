@@ -308,8 +308,8 @@ impl TypeChecker {
         // annotation: `items[0] = { .id = 1 }` (#179).
         let target = (left_ty != Type::Unknown).then_some(&left_ty);
         let right_ty = self.check_expr(right, target);
-        let converted = self.record_implicit_cast(right, &right_ty, &left_ty);
-        if !converted && !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
+        self.record_implicit_cast(right, &right_ty, &left_ty);
+        if !self.lambdas.frames.is_empty() && !self.type_is_copy(&right_ty) {
             self.consume_capture(right);
         }
         if is_mutex_type(&left_ty) && !is_mutex_type(&right_ty) && right_ty != Type::Unknown {

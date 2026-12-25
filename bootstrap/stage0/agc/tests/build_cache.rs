@@ -825,6 +825,13 @@ impl Wrap<T> {
     cast i64(Wrap<T> self) { T value = self.value; return self.count() * two(value); }
     cast T(Wrap<T> self) { return self.value; }
 }
+impl<U> Wrap<U> { cast bool(Wrap<U> self) { return self.n > 0; } }
+trait Named { i64 name(&self); }
+impl Named for Step { i64 name(&self) { return self.n; } }
+impl<T{Named}> Wrap<T> {
+    cast [i64, i64](Wrap<T> self) { return [self.label(), self.n]; }
+    i64 label(&self) { return self.value.name() * 10; }
+}
 T recast<T>(T value) { return (T)value; }
 i64 nested<T>(T value) { Wrap<T> inner = { .value = value, .n = 3 }; return (i64)recast(inner); }
 Owner owner(i64 id) { return { .id = id }; }
@@ -851,6 +858,9 @@ i32 main() {
     if (next.n != 6 || wide(step) != 6 || narrow(step) != 4) { return 5; }
     Wrap<f64> wrap = { .value = 1.5, .n = 4 };
     if ((i64)wrap != 8 || number(wrap) != 8 || (f64)wrap != 1.5) { return 6; }
+    Wrap<Step> named = { .value = step, .n = 2 };
+    [i64, i64] parts = named;
+    if (!(bool)wrap || parts[0] != 50 || parts[1] != 2 || named.label() != 50) { return 8; }
     if (recast(wrap).n != 5 || nested((u16)1) != 8) { return 7; }
     return 0;
 }

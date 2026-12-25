@@ -9,6 +9,7 @@ use crate::module_artifact::{
     ExportKind, ModuleArtifact, ModuleField, ast_type_from_canonical_key, synthetic_generics, synthetic_identifier,
 };
 use crate::parser::ast;
+use crate::semantic::tree_shake::names_used_in;
 use crate::parser::visit::{
     Visit, VisitMut, walk_block_mut, walk_expression, walk_expression_mut, walk_function, walk_function_mut, walk_item,
     walk_item_mut, walk_local_mut, walk_statement_mut, walk_type, walk_type_mut,
@@ -176,10 +177,14 @@ fn update_shared<K: Eq + std::hash::Hash, T: Clone>(
     *value = Arc::clone(updated);
 }
 
+/// Whether an impl's bounds hold for its type parameters.
+type BoundsHold<'a> = &'a dyn Fn(&ast::ImplItem, &HashMap<String, Type>) -> bool;
+
 pub fn append_monomorphs(
     program: &mut ast::Program,
     requests: &[MonomorphRequest],
     imported_modules: &[ModuleArtifact],
+    bounds_hold: BoundsHold,
 ) -> Vec<ast::Item> {
     let defaults = collect_local_generic_defaults(program);
     let mut fill = FillDefaults::new(&defaults);
@@ -246,9 +251,12 @@ pub fn append_monomorphs(
         }
     }
     // Nothing requests a cast or what it calls, so each instance of its type
-    // gets all impls, also one that only a generic body below brings up.
-    let cast_owners = take_cast_owners(&mut generic_impls);
-    let impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false);
+    // gets them, also one that only a generic body below brings up.
+    let casts_of_types = cast_impls(&generic_impls);
+    for item in &mut generic_impls {
+        item.items.retain(|member| !matches!(member, ast::ImplItemKind::Cast(_)));
+    }
+    let impl_items = instantiate_impls(&generic_impls, &instantiations, &mut generated, false, bounds_hold);
     // Collect all newly generated items for remaining-call scanning
     all_new_items.reserve(impl_items.len());
     for item in &impl_items {
@@ -261,7 +269,7 @@ pub fn append_monomorphs(
     normalize_requests_defaults(&mut current_requests, &defaults);
     let mut generation = 0usize;
     loop {
-        let casts = instantiate_impls(&cast_owners, &instantiations, &mut generated, true);
+        let casts = instantiate_impls(&casts_of_types, &instantiations, &mut generated, true, bounds_hold);
         if current_requests.is_empty() && casts.is_empty() {
             break;
         }
@@ -304,7 +312,7 @@ pub fn append_monomorphs(
             &generated,
         );
         current_requests.append(&mut bare_requests);
-        if !cast_owners.is_empty() {
+        if !casts_of_types.is_empty() {
             collect_struct_instantiations(program, &generic_types, &mut instantiations);
         }
     }
@@ -416,6 +424,7 @@ fn normalize_requests_defaults(
 struct TypeInstance {
     base: String,
     mangled: String,
+    args: Vec<Type>,
     mapping: HashMap<String, Type>,
     item: ast::Item,
 }
@@ -670,7 +679,7 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
             let key = format!("type::{base}::{mangled}");
             self.instantiations.entry(key).or_insert_with(|| {
                 let item = item.instantiate(&mangled, &mapping);
-                TypeInstance { base, mangled, mapping, item }
+                TypeInstance { base, mangled, args, mapping, item }
             });
         }
         walk_type(self, &normalized);
@@ -688,19 +697,45 @@ impl<'ast> Visit<'ast> for Instantiations<'_> {
     }
 }
 
-/// Splits off the impls of the types that define casts.
-fn take_cast_owners(impls: &mut Vec<ast::ImplItem>) -> Vec<ast::ImplItem> {
-    let is_cast = |item: &ast::ImplItemKind| matches!(item, ast::ImplItemKind::Cast(_));
-    let owners: HashSet<_> = impls
-        .iter()
-        .filter(|item| item.items.iter().any(is_cast))
-        .map(|item| impl_self_base_name(&item.self_type))
-        .collect();
-    let (own, rest) = std::mem::take(impls)
-        .into_iter()
-        .partition(|item| owners.contains(&impl_self_base_name(&item.self_type)));
-    *impls = rest;
-    own
+/// The casts of each type, with the methods of the type that they can reach.
+fn cast_impls(impls: &[ast::ImplItem]) -> Vec<ast::ImplItem> {
+    let mut reached: HashMap<Option<String>, HashSet<String>> = HashMap::default();
+    for item in impls {
+        for member in &item.items {
+            if let ast::ImplItemKind::Cast(cast) = member {
+                let names = reached.entry(impl_self_base_name(&item.self_type)).or_default();
+                names.extend(names_used_in(&cast.body));
+            }
+        }
+    }
+    let mut known = 0;
+    while known != reached.values().map(HashSet::len).sum::<usize>() {
+        known = reached.values().map(HashSet::len).sum();
+        for item in impls {
+            let Some(names) = reached.get_mut(&impl_self_base_name(&item.self_type)) else { continue };
+            for member in &item.items {
+                if let ast::ImplItemKind::Function(method) = member
+                    && names.contains(&method.name.name)
+                {
+                    names.extend(names_used_in(&method.body));
+                }
+            }
+        }
+    }
+    let mut casts = Vec::new();
+    for item in impls {
+        let Some(names) = reached.get(&impl_self_base_name(&item.self_type)) else { continue };
+        let mut item = item.clone();
+        item.items.retain(|member| match member {
+            ast::ImplItemKind::Cast(_) => true,
+            ast::ImplItemKind::Function(method) => names.contains(&method.name.name),
+            ast::ImplItemKind::AssociatedType(_) => false,
+        });
+        if !item.items.is_empty() {
+            casts.push(item);
+        }
+    }
+    casts
 }
 
 /// The impls of each new instance: with `every_impl` all of its type's,
@@ -710,6 +745,7 @@ fn instantiate_impls(
     instantiations: &HashMap<String, TypeInstance>,
     generated: &mut HashSet<String>,
     every_impl: bool,
+    bounds_hold: BoundsHold,
 ) -> Vec<ast::Item> {
     let mut items = Vec::new();
     for (index, impl_item) in generic_impls.iter().enumerate() {
@@ -719,16 +755,15 @@ fn instantiate_impls(
         for inst in instantiations.values().filter(|inst| inst.base == base) {
             let mut key = format!("impl::{base}::{}", inst.mangled);
             if every_impl {
-                key.push_str(&format!("::{index}"));
+                key.push_str(&format!("::cast{index}"));
             }
-            if !generated.insert(key.clone()) {
+            if generated.contains(&key) {
                 continue;
             }
-
-            let mapping = inst.mapping.clone();
-            if !mapping_covers_impl(&mapping, impl_item.generics.as_ref()) {
+            let Some(mapping) = impl_mapping(impl_item, inst).filter(|mapping| bounds_hold(impl_item, mapping)) else {
                 continue;
-            }
+            };
+            generated.insert(key);
             // Body-only mapping: when the impl's owner is a GENERIC ENUM, also
             // rewrite bare references to the enum's own name inside method
             // bodies (e.g. `Optional.Some(x)` in `impl Optional<T>`
@@ -1857,18 +1892,17 @@ fn build_mapping_from_generics(
     mapping
 }
 
-fn mapping_covers_impl(mapping: &HashMap<String, Type>, generics: Option<&ast::Generics>) -> bool {
-    let Some(generics) = generics else {
-        return true;
-    };
-    for param in &generics.params {
-        if let ast::GenericParam::Type(type_param) = param
-            && !mapping.contains_key(&type_param.name.name)
-        {
-            return false;
-        }
+/// What the type parameters of `impl_item` stand for in `inst`, by the impl's
+/// own names for them, or `None` if it is not an impl of that instance.
+fn impl_mapping(impl_item: &ast::ImplItem, inst: &TypeInstance) -> Option<HashMap<String, Type>> {
+    let mut params: HashSet<String> = impl_type_params(impl_item).into_iter().collect();
+    if params.is_empty() {
+        params.extend(inst.mapping.keys().cloned());
     }
-    true
+    let instance = Type::Named { path: vec![inst.base.clone()], generics: inst.args.clone() };
+    let mut mapping = HashMap::default();
+    let applies = unify_call_arg(&Type::from_ast(&impl_item.self_type), &instance, &params, &mut mapping);
+    applies.then_some(mapping)
 }
 
 fn impl_type_params(impl_item: &ast::ImplItem) -> Vec<String> {

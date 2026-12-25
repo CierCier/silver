@@ -38,6 +38,10 @@ i64 run() {
     i64 cells[2] = { own, own };
     String name = own;
     let add = (i64 more) => { i64 inner = own; return inner + more; };
+    // A lambda that converts a captured value reads it and can run again.
+    let both = (i64 more) => { [i64, i32] made = [own, 0]; return made[0] + more; };
+    let last = (i64 more) => { if (more > 5) { return more; } return own; };
+    total += both(0) + both(1) + last(6) + last(0);
     total += pair.first + pair.second + mixed[0] + cells[0] + cells[1] + add(1) + returned(&own);
     total += Box<i32>.of(1, &own).id;
     if (name == "tag" && own.name == "tag") { total += 1; }
@@ -45,7 +49,7 @@ i64 run() {
 }
 
 i32 main() {
-    // 4 + 3 + 3 + 10 + 3 + 3 + 3 + 4 + 3 + 3 + 1
-    if (run() != 40) { return 1; }
+    // 4 + 3 + 3 + 10 + 3 + 3 + 3 + 4 + 3 + 3 + 1, and 3 + 4 + 6 + 3
+    if (run() != 56) { return 1; }
     return drops == 2 ? 0 : 2;
 }

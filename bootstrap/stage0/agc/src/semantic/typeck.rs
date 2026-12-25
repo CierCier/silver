@@ -352,6 +352,7 @@ struct UserCast {
     type_params: Vec<String>,
     from: Type,
     to: Type,
+    bounds: Vec<TypeBoundPredicate>,
 }
 
 #[derive(Debug, Clone)]
@@ -767,6 +768,7 @@ impl TypeChecker {
                 type_params: export.type_params.clone(),
                 from: owner_ty,
                 to: return_type,
+                bounds: Vec::new(),
             });
             return;
         }
@@ -1491,8 +1493,8 @@ impl TypeChecker {
 
             if let Some(init) = &let_stmt.initializer {
                 let init_type = self.check_expr(init, Some(&declared));
-                let converted = self.record_implicit_cast(init, &init_type, &declared);
-                if !converted && !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
+                self.record_implicit_cast(init, &init_type, &declared);
+                if !self.lambdas.frames.is_empty() && !self.type_is_copy(&init_type) {
                     self.consume_capture(init);
                 }
                 if !self.is_assignable(&declared, &init_type)
@@ -1566,10 +1568,12 @@ impl TypeChecker {
                     let expected = self.current_return.clone();
                     let found = value.as_ref().map(|value| {
                         let found = self.check_expr(value, expected.as_ref());
-                        let converted = expected
-                            .as_ref()
-                            .is_some_and(|expected| self.record_implicit_cast(value, &found, expected));
-                        if !converted && !self.type_is_copy(&found) {
+                        // Without an expected type, the first `return` decides.
+                        let first = self.lambdas.frames.last().and_then(|frame| frame.returns.first());
+                        if let Some(result) = expected.clone().or_else(|| first.cloned()) {
+                            self.record_implicit_cast(value, &found, &result);
+                        }
+                        if !self.type_is_copy(&found) {
                             self.consume_capture(value);
                         }
                         found
@@ -3017,6 +3021,11 @@ impl TypeChecker {
         }
     }
 
+    /// Whether the bounds of `impl_item` hold for its type parameters.
+    pub fn impl_applies(&self, impl_item: &ast::ImplItem, mapping: &HashMap<String, Type>) -> bool {
+        self.bounds_hold(&self.collect_bounds(impl_item.generics.as_ref()), mapping, 0)
+    }
+
     fn collect_bounds(&self, generics: Option<&ast::Generics>) -> Vec<TypeBoundPredicate> {
         let Some(generics) = generics else {
             return Vec::new();
@@ -3665,20 +3674,16 @@ impl TypeChecker {
     }
 
     /// Notes that a user-defined cast converts `value` where it is stored, so
-    /// that later passes see the cast written out. Returns whether it borrows
-    /// `value`. The elements of a tuple literal are stored one by one.
-    pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) -> bool {
+    /// that later passes see the cast written out. The elements of a tuple
+    /// literal are stored one by one.
+    pub(crate) fn record_implicit_cast(&mut self, value: &ast::Expression, from: &Type, to: &Type) {
         if let (ast::ExpressionKind::Tuple(items), Type::Tuple(from), Type::Tuple(to)) = (value.kind.as_ref(), from, to) {
             for ((item, from), to) in items.iter().zip(from).zip(to) {
                 self.record_implicit_cast(item, from, to);
             }
-            return false;
-        }
-        let converts = from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to);
-        if converts {
+        } else if from.strip_refs() != to && self.is_implicitly_castable(from, to) && self.has_user_cast(from, to) {
             self.implicit_casts.insert(inferred_let_key(value.span), (from.clone(), to.clone()));
         }
-        converts
     }
 
     /// Whether a user-defined cast converts `from`, or the value it refers
@@ -3693,6 +3698,7 @@ impl TypeChecker {
             self.infer_type_params(&cast.from, from, &cast.type_params, &mut mapping)
                 && cast.from.substitute(&mapping) == *from
                 && cast.to.substitute(&mapping) == *to
+                && self.bounds_hold(&cast.bounds, &mapping, 0)
         })
     }
 
@@ -5409,6 +5415,7 @@ impl TypeChecker {
                             type_params: impl_type_params.clone(),
                             from: self_ty.clone(),
                             to: Type::from_ast(&cast.target_type),
+                            bounds: self.collect_bounds(impl_item.generics.as_ref()),
                         });
                     }
                     _ => {}
@@ -6193,7 +6200,7 @@ mod tests {
     /// Adds the requested specializations to `program`.
     fn specialize(program: &mut ast::Program, requests: &mut [MonomorphRequest]) {
         monomorph::refresh_monomorph_bodies(requests, program);
-        monomorph::append_monomorphs(program, requests, &[]);
+        monomorph::append_monomorphs(program, requests, &[], &|_, _| true);
     }
 
     /// `source`, which must check cleanly, with its specializations added.

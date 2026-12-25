@@ -603,7 +603,9 @@ impl Frontend {
         }
         profiler::begin_phase("monomorph");
         profiler::begin_phase("append_monomorphs fixpoint");
-        semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules);
+        semantic::monomorph::append_monomorphs(program, &monomorphs, &self.imported_modules, &|impl_item, mapping| {
+            checker.impl_applies(impl_item, mapping)
+        });
         typeck::remove_same_type_casts(program, &self.imported_modules);
         profiler::end_phase("append_monomorphs fixpoint");
         profiler::end_phase("monomorph");
