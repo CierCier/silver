@@ -1,9 +1,11 @@
-# Silver Language Syntax Specification
+# Silver Syntax Guide
 
-This reference describes Silver syntax and behavior implemented by the compiler
-and standard library. The notes below identify known limits, and the evidence
-index links the compiler source, standard-library modules, and representative
-fixtures.
+This guide shows Silver syntax by example, as the compiler and standard library
+implement it. The rules of the language are in the [language
+specification](docs/spec/README.md). Where the two differ, the specification is
+right and this guide has a mistake. The notes below identify known limits, and
+the evidence index links the compiler source, standard-library modules, and
+representative fixtures.
 
 ---
 
@@ -34,7 +36,7 @@ prove type checking, code generation, or runtime behavior.
 | Traits, operators, and casts | [operator traits](std/ops.ag), [operator codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/operators.rs) | [comparison](tests/compare_trait_test.ag), [sequences](tests/sequence_traits_test.ag) |
 | Control flow, matching, and defers | [statement codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/stmt.rs) | [iterators](tests/iterator_ergonomics_test.ag), [guards](tests/guard_test.ag) |
 | Macros, attributes, cfg, and static values | [cfg](bootstrap/stage0/agc/src/cfg.rs), [macro expansion](bootstrap/stage0/agc/src/semantic/macro_expand.rs) | [JSON serialization](tests/json_test.ag), [formatting](tests/fmt_test.ag) |
-| Ownership and borrowing | [borrow checker](bootstrap/stage0/agc/src/semantic/borrow_check.rs), [move checker](bootstrap/stage0/agc/src/semantic/move_check.rs) | [container cleanup](tests/collection_drop_glue_test.ag), [Box](tests/box_test.ag), [owner transfers](tests/memory_stress.ag) |
+| Ownership and borrowing | [borrow checker](bootstrap/stage0/agc/src/semantic/borrow_check/mod.rs), [move checker](bootstrap/stage0/agc/src/semantic/move_check.rs) | [container cleanup](tests/collection_drop_glue_test.ag), [Box](tests/box_test.ag), [owner transfers](tests/memory_stress.ag) |
 | Threads and channels | [Send check](bootstrap/stage0/agc/src/semantic/send_check.rs), [borrowed launch](bootstrap/stage0/agc/src/semantic/scoped_launch.rs), [`shared` and `lock`](bootstrap/stage0/agc/src/sync_sugar.rs), [channels](std/channel.ag), [Arc](std/mem/arc.ag) | [borrowed launch](tests/scoped_launch_test.ag), [`shared` and `lock`](tests/shared_lock_test.ag), [channels](tests/channel_test.ag), [bounded channels](tests/channel_bounded_test.ag), [Arc](tests/arc_test.ag) |
 | Result and optional values | [Optional](std/optional.ag), [Result](std/result.ag), [syscall errors](std/sys/result.ag) | [structured errors](tests/structured_error_test.ag), [Result cleanup](tests/unwrap_or_err_drop_test.ag) |
 | Allocation, formatting, FFI, and assembly | [allocator](std/mem/alloc.ag), [display](std/display.ag), [codegen](bootstrap/stage0/agc/src/codegen/llvm_ir/generate.rs) | [allocation](tests/allocation_bounds_test.ag), [display](tests/display_test.ag), [Rust FFI](tests/rust_ffi_test.ag), [syscalls](tests/syscall_wrapper_test.ag) |
@@ -90,13 +92,13 @@ These are hard keywords — they cannot be used as identifiers:
 | `static` | Static local / internal-linkage global | `volatile` | Volatile load/store qualifier |
 | `if` | Conditional branch | `else` | Alternative branch |
 | `while` | Condition loop | `for` | Counter or iterator loop |
-| `in` | Iterator element | `break` | Loop termination (with optional value) |
+| `in` | Iterator element | `break` | Loop termination |
 | `continue` | Loop iteration skip | `return` | Early return |
 | `defer` | Scope-exit deferred action | `import` | Module import directive |
 | `comptime` | Compile-time evaluation | `launch` | Spawn a thread, returning a `Task<T>` |
 | `wait` | Join a `Task`, moving out its result | `cast` | Type cast declaration/expr |
 | `move` | Ownership transfer | `extern` | External symbol binding |
-| `private` | Private visibility modifier | `asm` | Inline assembly block |
+| `private` | Private visibility modifier (not enforced yet) | `asm` | Inline assembly block |
 | `macro` | Macro declaration | `true` / `false` | Boolean literals |
 | `void` | Empty/unit return type | `match` | Match expression |
 | `type` | Type alias / associated type | `Self` | Implementing type keyword |
@@ -123,10 +125,7 @@ i64 grouped = 1_000_000;
 
 // Floating-point
 f64 pi = 3.1415926535;
-f64 sci = 1.0e-5;
-
-// Complex numbers (lexed but type-level support incomplete)
-c64 c1 = 3.5i;
+f64 small = 0.00001;           // there is no exponent form such as 1.0e-5
 
 // Strings & Characters
 str greeting = "Hello, Silver!\n";
@@ -162,7 +161,7 @@ generics, and algebraic data types.
 | Signed Integers | `i8`, `i16`, `i32`, `i64`, `i128` | 2's complement |
 | Unsigned Integers | `u8`, `u16`, `u32`, `u64`, `u128` | Unsigned |
 | IEEE-754 Floats | `f32`, `f64`, `f80` | Single, double, extended precision |
-| Complex Numbers | `c32`, `c64`, `c80` | Lexer tokens exist; type-level support incomplete |
+| Complex Numbers | `c32`, `c64`, `c80` | Reserved; no program can use them yet |
 | String & Character | `str`, `char` | NUL-terminated byte pointer, 32-bit codepoint |
 | Boolean & Void | `bool`, `void` | `true`/`false`, unit return |
 
@@ -518,7 +517,8 @@ constants are rejected.
 
 Silver uses **C-style syntax** for top-level functions: the return type precedes
 the function name.  There is no `fn` keyword for top-level functions. Items are
-public by default; use `private` to restrict visibility.
+public by default; `private` restricts visibility to the file. The compiler does not
+enforce it yet ([`D3`](docs/spec/open-questions.md#deviations)).
 
 ```silver
 // Standard function with generics and where clause
@@ -934,7 +934,6 @@ return;
 return result_value;
 
 break;               // loop exit
-break value;          // break with value (AST support; semantic support TBD)
 continue;             // skip iteration
 ```
 
@@ -1386,26 +1385,26 @@ enums print their variant name.
 
 ## 6. Operator Precedence & Associativity
 
-Actual precedence as implemented in the parser (`parser/expressions.rs`):
+The order is C's:
 
 | Priority | Operators | Associativity |
 |---|---|---|
 | 1 (highest) | `()` `[]` `.` `++` `--` (postfix) | Left-to-Right |
-| 2 | `+` `-` `!` `~` `*` `&` `++` `--` `move` `comptime` `(Type)` | Right-to-Left |
+| 2 | `+` `-` `!` `~` `*` `&` `++` `--` `move` `launch` `wait` `comptime` `(Type)` | Right-to-Left |
 | 3 | `*` `/` `%` | Left-to-Right |
 | 4 | `+` `-` | Left-to-Right |
 | 5 | `<<` `>>` | Left-to-Right |
-| 6 | `&` (bitwise) | Left-to-Right |
-| 7 | `^` | Left-to-Right |
-| 8 | `\|` | Left-to-Right |
-| 9 | `..` `==` `!=` `<` `>` `<=` `>=` | Left-to-Right |
-| 10 | `&&` | Left-to-Right |
-| 11 | `\|\|` | Left-to-Right |
-| 12 | `=` `+=` `-=` `*=` `/=` `%=` | Right-to-Left |
+| 6 | `<` `>` `<=` `>=` `..` | Left-to-Right |
+| 7 | `==` `!=` | Left-to-Right |
+| 8 | `&` (bitwise) | Left-to-Right |
+| 9 | `^` | Left-to-Right |
+| 10 | `\|` | Left-to-Right |
+| 11 | `&&` | Left-to-Right |
+| 12 | `\|\|` | Left-to-Right |
+| 13 | `? :` `v ? fallback` `=` `+=` `-=` `*=` `/=` `%=` `&=` `\|=` `^=` `<<=` `>>=` | Right-to-Left |
 
-> **Changes from previous version**: `::` removed (not an expression
-> operator).  `..=` removed (does not exist).  Range `..` is at the relational
-> level, not a separate priority.
+`flags & mask == 0` therefore means `flags & (mask == 0)`, which is a type error.
+Write `(flags & mask) == 0`. There is no `::` or `..=` operator.
 
 ---
 
@@ -1545,17 +1544,17 @@ control cleanup of local owned values.
 4. **Defer stack**: `defer` statements execute in **LIFO** order at scope exit,
    including before `return`.
 
-### 8.1 Implicit Copy vs Move and Place Granularity
+### 8.1 Copy, Move and Place Granularity
 
 `TypeProperties {is_copy, needs_drop}` is the single source of truth:
 
 - **Copy** (bitwise, `copy_from` — no invalidation): primitives (`bool`, `i8`/`i16`/`i32`/`i64`/`u8`…/`f32`/`f64`/`char`), raw pointers (`T*`), and structs/enums without a `Drop` implementation whose every field/variant payload is Copy. `T x = y` copies.
-- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. `T x = y`, `x = y`, and an initializer field `{ .f = y }` move; use `T x = move y` to be explicit. LSP shows implicit `move`/`copy` inlay hints before the source place.
+- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y` if its type has a `clone` method (`Vec<T>` has none: borrow it). Leaving the word out is an error in the [specification](docs/spec/ownership.md), but the compiler does not check it yet and moves. LSP shows implicit `move`/`copy` inlay hints before the source place.
 
 ```silver
 String a = String.from_str("hello");
-String b = a;          // implicit move — LSP shows `move` before `a`, `a` is uninitialized after
-String c = move b;     // explicit move — no inlay hint (already `move`)
+String b = move a;     // `a` is uninitialized after
+String c = b.clone();  // `b` stays live
 i64 x = 42;
 i64 y = x;             // copy — LSP shows `copy` before `x`, `x` stays live
 ```
@@ -1579,14 +1578,14 @@ zoo.cage = String.from_str("c"); // reinit — `zoo.cage` is live again
 ```
 
 An element of a fixed-size array is an `Index` place. Moving `a[i]` out
-empties that element until it is reassigned. The compiler treats every index of
-one array as the same place, so it also rejects a later `a[j]`.
+empties that element until it is reassigned. Constant indices are separate places.
+A variable index may be any of them, so after `move a[i]` no element can be used.
 
 ```silver
 String a[2];
 a[0] = String.from_str("a");
 a[1] = String.from_str("b");
-String s = move a[0];          // a later `a[1]` is rejected too
+String s = move a[0];          // `a[1]` is still usable
 a[0] = String.from_str("c");   // reinitialize before using `a[0]` or `a`
 ```
 

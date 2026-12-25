@@ -105,6 +105,9 @@ jobs:
       - name: Run safety suite
         run: python3 tests/run_safety_tests.py --release --jobs 4
 
+      - name: Check the language specification
+        run: python3 scripts/check_spec.py --release
+
       - name: Run language server suite
         # SILVER_AGC lets the silver.runSanitizer scenarios run instead of skipping.
         run: SILVER_AGC="$PWD/target/release/agc" python3 scripts/check_lsp.py --server target/release/aglsp

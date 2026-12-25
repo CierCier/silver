@@ -1,0 +1,191 @@
+# Ownership and borrowing
+
+## Owners
+
+**`own.one`** Every value has one owner: a variable, a field, an element or a
+temporary. When the owner goes away, the value is destroyed.
+
+**`own.copy`** Some types copy. These are the scalar types, `str`, raw pointers,
+shared references, function pointers, and any struct, enum, tuple or array made
+only of types that copy, as long as it does not implement `Drop`. Using such a
+value copies its bytes and leaves the original usable.
+
+**`own.move`** Every other value has to be moved. `move x` hands the value to a new
+owner and leaves the place `x` empty. Storing or passing a bare `x` is an error
+(`D20` in [Open questions](open-questions.md)). A value that no place holds, such
+as the result of a call, needs no `move`.
+
+**`own.move-bare`** Two forms move without the word. `return x` does, because the
+function ends there. The receiver of a method that takes `self` by value does, as
+in `x.unwrap()`, and so does `for a in x`, which calls such a method.
+
+```silver error="use of moved value 'found'"
+import std.string;
+import std.optional;
+Optional<String> found = Some(String.from_str("text"));
+String text = found.unwrap();
+@println("{}", found.is_some());
+```
+
+```silver error="use of moved value 'a'"
+import std.string;
+String a = String.from_str("text");
+String b = move a;
+@println("{}", a);
+```
+
+**`own.clone`** `Clone` is a trait, and `x.clone()` makes a second value, in the way the type
+defines. The compiler never adds the call: a program that duplicates such a value says so.
+
+```silver prints="text text"
+import std.string;
+String a = String.from_str("text");
+String b = a.clone();
+@println("{} {}", a, b);
+```
+
+**`own.move-hint`** The error for a missing `move` suggests the fix. If the place is used
+again, later in its scope or in the next turn of a loop, it suggests `.clone()`.
+If not, it suggests `move`. If the place is used again and its type has no
+`clone`, it says so and suggests a borrow.
+
+**`own.path`** Using a place is an error if any path to it has emptied it. This
+covers branches, loops, `break`, `continue` and `defer`. Assigning a new value
+makes the place usable again.
+
+```silver error="use of possibly moved value 's'"
+import std.string;
+void eat(String s) { }
+i32 main() {
+    String s = String.from_str("text");
+    for i in 0..2 { eat(move s); }
+    return 0;
+}
+```
+
+Tests: `use_after_move`, `moved_sibling_*`
+
+**`own.partial`** A field can be moved out on its own, and the other fields stay
+usable. The struct as a whole is not usable until the field has a value again.
+A field cannot be moved out of a type that implements `Drop`.
+
+**`own.element`** An array element can be moved out by constant index. After a move
+by variable index, no element is usable. An element cannot be moved out of a
+`Vec`, `Slice` or other container by indexing: use a method such as `take` or
+`pop`.
+
+```silver error="use of partially moved value 'names[1]'"
+import std.string;
+String names[2];
+names[0] = String.from_str("a");
+names[1] = String.from_str("b");
+i32 i = 0;
+String first = move names[i];
+String second = move names[1];
+```
+
+## Destruction
+
+**`own.drop`** A type implements `Drop` with `void drop(*self)`. Destroying a value
+calls its `drop`, then destroys its fields in the order they are declared, or its
+elements by index. A `drop` method must not destroy the fields itself. An enum
+that implements `Drop` is the exception: its `drop` must destroy the payload.
+
+**`own.drop-order`** Leaving a block destroys its variables in reverse order of
+declaration, in one sequence with its `defer` statements. Places that are empty
+are skipped.
+
+```silver prints="end 3 defer 2 W 0 1"
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { @print("{} ", self.n); } }
+struct W { D a; D b; }
+impl Drop for W { void drop(*self) { @print("W "); } }
+i32 main() {
+    W w = { .a = { .n = 0 }, .b = { .n = 1 } };
+    D x = { .n = 2 };
+    defer @print("defer ");
+    D y = { .n = 3 };
+    @print("end ");
+    return 0;
+}
+```
+
+**`own.drop-assign`** Assigning to a place destroys the value it held.
+
+**`own.drop-param`** A by-value parameter is destroyed when the called function
+returns.
+
+**`own.drop-temp`** A temporary whose field, method or view is used lives until the end
+of the enclosing block, like a variable without a name.
+
+**`own.drop-call`** `x.drop()` destroys `x` early. `x` is empty afterwards.
+
+Tests: `view_of_temporary_*`, `view_use_after_drop`
+
+## References
+
+**`borrow.live`** A reference, and a view such as a slice or an iterator, never
+outlives what it refers to. The compiler rejects returning one to a local, storing
+one in something that lives longer, and using one after its target was moved,
+destroyed or left its scope.
+
+```silver error="reference to a block-local value escapes its scope"
+i32 outer = 0;
+&i32 r = &outer;
+{ i32 inner = 1; r = &inner; }
+@println("{}", *r);
+```
+
+**`borrow.exclusive`** While a `&mut` borrow of a place is in use, nothing else can read,
+write or borrow that place. While a `&` borrow is in use, the place can be read
+and borrowed with `&`, but not changed or moved. A borrow is in use until the last use of the
+reference, not until the end of the block.
+
+```silver error="cannot borrow 'v' as mutable because it is already borrowed as shared"
+import std.mem.vec;
+Vec<i64> v;
+v.push(1);
+&i64 first = v.get_ref(0);
+v.push(2);
+@println("{}", *first);
+```
+
+**`borrow.place`** Borrows of different fields of one variable do not conflict.
+
+**`borrow.shared-read`** Nothing can be written through a `&T`, or through a view made
+from one.
+
+```silver error="cannot write through a shared reference"
+i32 a = 5;
+&i32 r = &a;
+*r = 1;
+```
+
+**`borrow.result`** A reference that a function returns is taken to borrow from any of
+its reference parameters, and from any parameter of a type `T` that can hold a
+reference. The caller keeps all of those borrowed while it uses the result.
+
+**`borrow.lifetime`** A lifetime such as `'a` can be written in a parameter list
+(`<'a, T>`) and in a reference (`&'a T`). It documents intent and is not checked:
+`borrow.result` decides what a call borrows.
+
+**`borrow.raw`** Raw pointers do not borrow. The compiler does not check that the
+value they point to is alive (`safe.ops`).
+
+Tests: `borrow_*`, `view_*`, `shared_ref_*`
+
+## Initialization
+
+**`init.before-use`** `T x;` declares a variable without a value. It must be assigned on
+every path before it is read, borrowed as `&` or moved. The compiler checks this
+for types that move, but not yet for types that copy (`D2` in
+[Open questions](open-questions.md)).
+
+```silver error="use of uninitialized value 's'"
+import std.string;
+String s;
+String t = move s;
+```
+
+**`init.in-place`** Calling a `*self` or `&mut self` method on a variable without a value
+can initialize it. That is what makes `Vec<i64> v; v.push(1);` valid.

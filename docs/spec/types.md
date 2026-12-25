@@ -1,0 +1,168 @@
+# Types and conversions
+
+## Types
+
+**`type.static`** Every expression has one type, known when the program is
+compiled. The compiler never guesses: if it cannot work a type out, that is an
+error at the expression.
+
+**`type.scalar`** The scalar types are:
+
+| Types | Values |
+| --- | --- |
+| `i8` `i16` `i32` `i64` `i128` | Two's complement signed integers |
+| `u8` `u16` `u32` `u64` `u128` | Unsigned integers |
+| `f32` `f64` | IEEE 754 single and double precision |
+| `f80` | x87 extended precision, on x86_64 only |
+| `bool` | `true` and `false` |
+| `char` | A Unicode scalar value, stored in 32 bits |
+
+**`type.void`** `void` is the result type of a function that returns nothing.
+No variable, field or parameter has type `void`. `void*` is a pointer to
+anything.
+
+**`type.str`** `str` is a pointer to UTF-8 bytes that end in a zero byte. It
+does not own them, and a program must not write to them. Two `str` values are
+equal when their bytes are.
+
+**`type.array`** `T[N]` is `N` values of type `T` stored in place, and
+`Array<T, N>` is another name for it. In `T[H][W]` the first dimension is the
+outer one. A variable can put the dimension after its name: `i32 a[3];`.
+
+**`type.tuple`** `[A, B]` is a tuple. `t[0]` reads an element, and the index must
+be a constant.
+
+**`type.slice`** `[T]` is the same type as `Slice<T>` from `std.slice`: a pointer
+and a length that view elements stored elsewhere.
+
+**`type.reference`** `&T` is a shared reference and `&mut T` a mutable one. Both
+always refer to a live value ([`borrow.live`](ownership.md)). A reference to a
+reference cannot be written.
+
+**`type.pointer`** `T*` is a raw pointer. It may be null, the compiler does not
+check what it points to, and it owns nothing. `const T*` is a pointer that
+cannot be used to write. The `const` applies to the value pointed to, so the
+pointer variable can still change. Making a `const T*` from a `T*` needs a cast.
+The null pointer is written `(T*)0`.
+
+**`type.function`** `R(A, B)` is a pointer to a function that takes an `A` and a
+`B` and returns an `R`.
+
+```silver prints="3 seven 2 5"
+[i32, str] pair = [3, "seven"];
+i32 grid[2][4];
+grid[1][3] = 5;
+i32(i32) next = (i32 x) => x + 1;
+@println("{} {} {} {}", pair[0], pair[1], next(1), grid[1][3]);
+```
+
+**`type.alias`** `type Name = T;` gives a type a second name. The two are the same
+type and convert freely.
+
+**`type.layout`** A struct stores its fields in the order they are declared,
+each aligned as the C compiler for the target aligns it. `#[packed]` removes the
+padding and `#[align(n)]` raises the alignment. The layout of an enum, and of a
+type that holds a reference or a function value, is unspecified.
+
+```silver prints="12 4"
+struct Header { u8 kind; i32 size; u8 flags; }
+i32 main() {
+    @println("{} {}", @size(Header), @align(Header));
+    return 0;
+}
+```
+
+**`type.size`** `@size(x)` and `@align(x)` give the size and alignment in bytes of a
+type, or of the type of a value. The value is not evaluated. The result is an
+`i64`, or the 64-bit or wider integer type that the context expects.
+
+**`type.recursive`** A type cannot contain itself by value, directly or through
+other types. Use a pointer or an owning container.
+
+```silver error="contains itself by value"
+struct Node { Node next; }
+i32 main() { return 0; }
+```
+
+## Conversions
+
+**`conv.literal`** An integer literal takes the type its context expects. The
+value must fit that type. With no expected type it is `i32`, or the first of
+`i64` and `i128` that holds it. A floating-point literal takes the expected
+floating-point type, and is `f64` without one. It never becomes an integer.
+
+**`conv.literal-expr`** An expression made only of literals, such as `1 << 4`, is
+computed exactly and then follows `conv.literal` as a whole. Each value that a
+`?:` inside it can select must fit.
+
+```silver error="does not fit in type u8"
+u8 sum = 200 + 100;
+```
+
+**`conv.implicit`** A number converts on its own only when the new type can hold
+every value of the old one:
+
+| From | To |
+| --- | --- |
+| An integer | A wider integer of the same signedness |
+| An unsigned integer | A wider signed integer |
+| An integer | A floating-point type that holds all its values, such as `i32` to `f64` |
+| `f32` | `f64`, `f80` |
+| `f64` | `f80` |
+| `u8`, `u16` | `char` (`Q6` covers a `u16` that is a surrogate) |
+| `char` | `u32`, `i64` and wider integers |
+
+Nothing converts on its own to or from `bool` or an enum.
+
+```silver error="implicit conversion from i64 to i32 is not allowed"
+i64 wide = 1;
+i32 narrow = wide;
+```
+
+Tests: `cast_implicit_*`, `cast_literal_*`, `cast_ternary_*`
+
+**`conv.operands`** When an operator has operands of two number types, both
+convert to the type that holds all values of both. If neither type does, it is
+an error. A shift is the exception: it always has the type of its left operand.
+
+```silver error="mixed numeric operands"
+i64 count = 3;
+f64 scale = 0.5;
+f64 total = count * scale;
+```
+
+Tests: `cast_mixed_*`
+
+**`conv.cast`** `(T)value` converts explicitly. There is no other cast syntax.
+
+| Cast | Result |
+| --- | --- |
+| Integer to a narrower integer | The low bits |
+| Integer to the other signedness | The same bits |
+| Float to integer | Rounded toward zero. If the result does not fit, see `Q6` in [Open questions](open-questions.md) |
+| Integer to float, or to a narrower float | The nearest value |
+| `bool` to integer | `1` or `0` |
+| Unit enum to integer | The discriminant |
+| Between pointers, and between pointers and integers | The same address. Mostly unsafe, see `safe.ops` |
+
+```silver prints="44 -3 1"
+i32 big = 300;
+@println("{} {} {}", (u8)big, (i32)(-3.99), (i32)true);
+```
+
+**`conv.user`** A `cast Target(Self self)` block in an `impl` defines a
+conversion. It also applies on its own, but only one step: the compiler never
+chains two conversions.
+
+```silver error="type mismatch: expected i64, found Meters"
+struct Meters { i32 value; }
+impl Meters { cast i32(Meters self) { return self.value; } }
+i32 main() {
+    Meters m = { .value = 3 };
+    i32 direct = m;
+    i64 chained = m;
+    return 0;
+}
+```
+
+**`conv.condition`** A condition is a `bool`. Numbers and pointers do not convert.

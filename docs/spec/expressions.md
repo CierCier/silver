@@ -1,0 +1,251 @@
+# Expressions and statements
+
+## Order and operators
+
+**`expr.order`** Operands, arguments and initializers are evaluated from left to
+right, before the operation that uses them. In an assignment, the place on the
+left is evaluated first. A compound assignment such as `a[f()] += g()` evaluates
+its place once.
+
+```silver prints="1 2 3 4 5 1 2"
+i32 show(i32 x) { @print("{} ", x); return x; }
+i32 add(i32 a, i32 b) { return a + b; }
+i32 main() {
+    add(show(1), show(2));
+    i32 mixed = show(3) - show(4) * show(5);
+    i32 cells[3] = { 0, 0, 0 };
+    cells[show(1)] += show(2);
+    return 0;
+}
+```
+
+**`expr.short-circuit`** `&&` and `||` evaluate the right operand only when the left
+one does not decide the result. `c ? a : b` evaluates one of `a` and `b`.
+
+**`expr.precedence`** From the tightest to the loosest:
+
+| Level | Operators | Groups |
+| --- | --- | --- |
+| 1 | `f(x)` `a[i]` `a.b` `x++` `x--` | Left |
+| 2 | `-x` `+x` `!x` `~x` `*x` `&x` `&mut x` `++x` `--x` `(T)x` `move` `launch` `wait` `comptime` | Right |
+| 3 | `*` `/` `%` | Left |
+| 4 | `+` `-` | Left |
+| 5 | `<<` `>>` | Left |
+| 6 | `<` `>` `<=` `>=` `..` | Left |
+| 7 | `==` `!=` | Left |
+| 8 | `&` | Left |
+| 9 | `^` | Left |
+| 10 | <code>&#124;</code> | Left |
+| 11 | `&&` | Left |
+| 12 | <code>&#124;&#124;</code> | Left |
+| 13 | `c ? a : b` `v ? fallback` `=` `+=` and the other assignments | Right |
+
+This is C's order. `flags & mask == 0` therefore means `flags & (mask == 0)`. A
+`bool` is not a number, so that is an error and not a silent mistake.
+
+```silver error="bitwise operator requires integer operands"
+i32 flags = 6;
+bool clear = flags & 1 == 0;
+```
+
+**`expr.arith`** `+ - * / %` work on two numbers of one type, after
+`conv.operands`. Integer division rounds toward zero, and `a % b` has the sign of
+`a`. Overflow is `Q1` and division by zero is `Q2` in
+[Open questions](open-questions.md).
+
+```silver prints="-3 -1"
+i32 a = -7;
+@println("{} {}", a / 2, a % 2);
+```
+
+**`expr.bits`** `& | ^ ~ << >>` work on integers only. `>>` copies the sign bit for a
+signed left operand and shifts in zeros for an unsigned one.
+
+**`expr.logic`** `!`, `&&` and `||` work on `bool` only.
+
+**`expr.compare`** Comparisons give a `bool`. `==` and `!=` between two references, or
+two pointers, compare addresses. A struct can be compared only if it defines the
+operator.
+
+**`expr.auto-deref`** An operator reads a reference to a number, `char` or `bool` as
+its value, so `x % 2 == 0` works on an `&i64`. The exception is `expr.compare`
+between two references. Raw pointers are never read this way. A `.` reads through
+references and pointers alike.
+
+```silver prints="false true"
+i32 a = 1;
+i32 b = 1;
+&i32 x = &a;
+&i32 y = &b;
+@println("{} {}", x == y, x == 1);
+```
+
+**`expr.overload-op`** A type defines an operator with the method that
+[SYNTAX.md](../../SYNTAX.md#7-operator-overloading--custom-protocols) lists for
+it, such as `__add` for `+`.
+
+**`expr.assign`** An assignment is an expression and its value is the value
+assigned.
+
+**`expr.index`** `a[i]` reads or writes an element and `i` is any integer. For an
+array, `Vec` or `Slice`, an index outside the bounds traps, in every build. For a
+raw pointer it is not checked (`safe.ops`).
+
+```silver trap
+i32 cells[3] = { 1, 2, 3 };
+i32 i = 3;
+i32 bad = cells[i];
+```
+
+**`expr.slice`** `a[from:to]` views the elements from `from` up to but not including
+`to`. Either can be left out. A negative bound counts from the end, so `a[:-1]`
+leaves out the last element. Bounds outside the sequence then move to its nearest
+end, and if `to` is before `from` the view is empty.
+
+```silver prints="2 0"
+import std.slice;
+i32 cells[4] = { 1, 2, 3, 4 };
+[i32] tail = cells[2:99];
+[i32] none = cells[3:1];
+@println("{} {}", tail.len(), none.len());
+```
+
+**`expr.fallback`** `value ? other` takes the value out of an `Optional` or `Result`,
+or gives `other` if there is none. `other` is evaluated only then.
+
+**`expr.comptime`** `comptime e` computes `e` while compiling, or is an error if that
+is not possible.
+
+## Calls
+
+**`call.overload`** Functions can share a name if their parameters differ. A call
+considers those that accept its arguments, with a literal accepted only where it
+fits, and picks the one that needs the least conversion. If no single one is
+best, the call is an error. The result type does not take part.
+
+```silver error="ambiguous overload for 'pick'"
+i32 pick(i32 x) { return 32; }
+i32 pick(i64 x) { return 64; }
+i32 main() {
+    u8 small = 1;
+    return pick(small);
+}
+```
+
+Tests: `method_literal_overload*`, `cast_overload_*`
+
+**`call.receiver`** In `x.f()`, `x` is borrowed, copied or moved as the method's
+`self` asks.
+
+**`call.lambda`** `(T a, U b) => e` is a lambda, and its body can be a block with
+`return`. Parameter types can be left out when the context gives them.
+
+**`call.capture`** A lambda captures the locals it uses: by shared borrow if it reads
+them, by mutable borrow if it writes them, and by move if it consumes them. The
+borrow lasts as long as the lambda is used. Capturing never copies or allocates.
+
+```silver error="cannot assign to 'n' because it is borrowed"
+i32 n = 0;
+let read = () => n;
+n = 2;
+i32 seen = read();
+```
+
+**`call.fn-pointer`** A lambda that captures nothing converts to a function pointer.
+One that captures does not.
+
+Tests: `closure_*`, `view_closure_*`
+
+## Match
+
+**`match.arms`** `match v { pattern: result, ... }` tries the arms from top to bottom
+and evaluates the first that fits. It is an expression, and every arm has the
+same type. A block arm `{ ...; e }` gives its last expression.
+
+**`match.guard`** `pattern, condition: result` fits only if the condition also holds.
+
+**`match.pattern`** A pattern is one of these:
+
+| Pattern | Fits |
+| --- | --- |
+| `_` | Anything |
+| `name` | Anything, and names it |
+| `12`, `'a'`, `"text"`, `true` | An equal value |
+| `Variant`, `Enum.Variant` | That variant |
+| `Variant(a, _)` | That variant, and names its payload |
+| `[a, [b, _]]` | A tuple, element by element |
+
+A capitalized name is a variant. Any other name is a new variable. There are no
+patterns for ranges, negative numbers or alternatives.
+
+**`match.exhaustive`** The arms must cover every value. An arm with a guard does not
+count. An enum is covered when every variant is, and a `bool` when `true` and
+`false` are. For `str`, numbers and other types, one arm must be `_` or a name. For
+a number or a `bool`, the compiler does not check this yet (`D1` in
+[Open questions](open-questions.md)).
+
+```silver error="no arm covers 'Blue'"
+enum Color { Red; Green; Blue; }
+i32 main() {
+    Color c = Color.Red;
+    return match c { Red: 0, Green: 1 };
+}
+```
+
+**`match.move`** Naming a payload borrows or copies it. `Variant(move a)` takes it
+out, and the matched value is then moved from.
+
+Tests: `match_*`
+
+## Statements
+
+**`stmt.if`** `if (condition) { ... } else { ... }`. The braces are required. `if` is a
+statement and has no value.
+
+**`stmt.if-let`** `if let Pattern = value { ... } else { ... }` runs the first block
+when the pattern fits. It takes no parentheses and no guard.
+
+Tests: `if_let_*`
+
+**`stmt.loop`** `while (condition) { ... }`, and `for (T i = a; condition; step) { ... }`,
+whose first part must declare a variable. `break;` leaves the innermost loop and
+`continue;` starts its next turn. Loops have no labels.
+
+**`stmt.for-in`** `for x in e { ... }` calls `into_iter` on `e`, then `next` until it
+gives `None`. `a..b` counts from `a` up to but not including `b`. An array, or a
+tuple with elements of one type, gives its elements.
+`for [a, b] in e` takes each element apart. `for const x in e` makes `x` constant.
+
+```silver prints="0 1 2 a1 b2"
+for i in 0..3 { @print("{} ", i); }
+[str, i32] pairs[2] = { ["a", 1], ["b", 2] };
+for [name, n] in pairs { @print("{}{} ", name, n); }
+```
+
+Tests: `iterate_*`
+
+**`stmt.defer`** `defer s;` or `defer { ... }` runs when the enclosing block is left, by
+any route. Several run in reverse order. `return e;` evaluates `e` first. A
+deferred statement cannot leave its block with `break`, `continue` or `return`.
+
+```silver prints="body second first 1"
+i32 count() {
+    i32 n = 1;
+    defer n = 5;
+    return n;
+}
+i32 main() {
+    {
+        defer @print("first ");
+        defer @print("second ");
+        @print("body ");
+    }
+    @println("{}", count());
+    return 0;
+}
+```
+
+Tests: `defer_*`, `view_defer_after_drop`
+
+**`stmt.expr`** An expression followed by `;` is a statement. Its result is
+destroyed at once. Ignoring a result is allowed.
