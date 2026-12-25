@@ -343,8 +343,13 @@ pub(super) struct Facts {
     opaque_owners: FxHashSet<String>,
     /// Base type names that implement `Drop`.
     drop_owners: FxHashSet<String>,
+    /// The types of global variables, by name.
+    globals: FxHashMap<String, ast::Type>,
     /// The source type and method name of each user-defined cast.
     casts: FxHashSet<(String, String)>,
+    /// For each type with a `clone` method, the positions of the type
+    /// arguments that must have one too, for each impl that declares it.
+    clones: FxHashMap<String, Vec<Vec<usize>>>,
     /// By-value (`InstanceValue`) overloads of each (owner, method): the
     /// fewest explicit arguments it takes and whether it takes more, through a
     /// bare `...` or a typed rest parameter. A borrowing overload of another
@@ -430,6 +435,12 @@ impl Facts {
                 {
                     self.drop_owners.insert(owner.clone());
                 }
+                if imp.items.iter().any(|item| {
+                    matches!(item, ast::ImplItemKind::Function(func)
+                        if func.name.name == "clone" && func.method_kind != ast::MethodKind::Static)
+                }) {
+                    self.clones.entry(Self::clone_key(&imp.self_type)).or_default().push(cloned_arguments(imp));
+                }
                 for member in &imp.items {
                     if let ast::ImplItemKind::Cast(cast) = member {
                         self.casts.insert(Self::cast_key(&imp.self_type, &cast.target_type));
@@ -460,6 +471,9 @@ impl Facts {
                         }
                     }
                 }
+            }
+            ast::ItemKind::GlobalVariable(global) => {
+                self.globals.insert(global.name.name.clone(), global.var_type.clone());
             }
             ast::ItemKind::Function(func) => {
                 for (i, param) in func.parameters.iter().enumerate() {
@@ -516,6 +530,11 @@ impl Facts {
                     }
                     self.add_fields(&export.name, export.type_params.clone(), fields);
                 }
+                ExportKind::Global => {
+                    if let Some(ty) = parse(&export.signature) {
+                        self.globals.insert(export.name.clone(), ty);
+                    }
+                }
                 ExportKind::Function => {
                     let method = export.name.split_once("::");
                     if export.impl_trait.as_deref() == Some("Drop")
@@ -535,6 +554,9 @@ impl Facts {
                         self.casts.insert((owner.to_string(), method.to_string()));
                     } else if let Some((owner, method)) = method {
                         let owner = base_name(owner);
+                        if method == "clone" {
+                            self.clones.entry(owner.clone()).or_default().push(Vec::new());
+                        }
                         if function.parameters.first().is_some_and(|receiver| !Self::is_view_type(receiver)) {
                             self.value_receivers
                                 .entry((owner.clone(), method.to_string()))
@@ -587,6 +609,27 @@ impl Facts {
         }
     }
 
+    /// Names the type `ty` in `clones`.
+    fn clone_key(ty: &ast::Type) -> String {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Primitive(_) => crate::types::Type::from_ast(ty).to_string(),
+            _ => Self::owner_key(ty),
+        }
+    }
+
+    /// Whether `x.clone()` works for an `x` of type `ty`.
+    fn has_clone(&self, ty: &ast::Type) -> bool {
+        let arguments = match ty.kind.as_ref() {
+            ast::TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
+            _ => &[],
+        };
+        self.clones.get(&Self::clone_key(ty)).is_some_and(|impls| {
+            impls.iter().any(|needed| {
+                needed.iter().all(|&index| arguments.get(index).is_none_or(|argument| self.has_clone(argument)))
+            })
+        })
+    }
+
     /// Whether a `source` becomes a `target` of another type through a
     /// user-defined cast.
     fn casts(&self, source: &ast::Type, target: &ast::Type) -> bool {
@@ -618,6 +661,24 @@ impl Facts {
             _ => self.drop_owners.contains(&Facts::owner_key(ty)),
         }
     }
+}
+
+/// The positions of the arguments of `imp`'s type that a `Clone` bound covers.
+fn cloned_arguments(imp: &ast::ImplItem) -> Vec<usize> {
+    let ast::TypeKind::Named(named) = imp.self_type.kind.as_ref() else {
+        return Vec::new();
+    };
+    let bounded = |name: &str| {
+        imp.generics.iter().flat_map(|generics| &generics.params).any(|param| {
+            matches!(param, ast::GenericParam::Type(param) if param.name.name == name
+                && param.bounds.iter().any(|bound| {
+                    bound.trait_ref.path.last().is_some_and(|segment| segment.name == "Clone")
+                }))
+        })
+    };
+    let arguments = named.generics.as_deref().unwrap_or_default();
+    let positions = arguments.iter().enumerate();
+    positions.filter(|(_, argument)| bounded(&Facts::owner_key(argument))).map(|(index, _)| index).collect()
 }
 
 /// The names of the type parameters among `generics`.
@@ -760,6 +821,7 @@ pub fn analyze_program_with_imports(
         cast_operand: None,
         loops: Vec::new(),
         defers: Vec::new(),
+        bare_moves: FxHashMap::default(),
     };
     for item in &program.items {
         match &item.kind {
@@ -827,6 +889,21 @@ struct MoveChecker {
     loops: Vec<LoopFrame>,
     /// Registered `defer` statements with the scope depth that owns them.
     defers: Vec<(usize, ast::Statement)>,
+    /// Values handed over without `move`, by where, with their error's index.
+    /// A later use of the emptied place changes the fix the error suggests.
+    bare_moves: FxHashMap<Span, BareMove>,
+}
+
+/// What an item of an initializer fills.
+enum Part<'a> {
+    Field(&'a str),
+    Position(usize),
+}
+
+struct BareMove {
+    error: usize,
+    name: String,
+    ty: Option<ast::Type>,
 }
 
 /// Layout completion belongs to the semantic ownership boundary. All required
@@ -862,6 +939,7 @@ impl OwnerLayouts {
             cast_operand: None,
             loops: Vec::new(),
             defers: Vec::new(),
+            bare_moves: FxHashMap::default(),
             current_function: None,
         };
         checker.check_function(parameters, return_type, body);
@@ -1072,6 +1150,15 @@ impl MoveChecker {
         function_name.is_some_and(|name| self.facts.value_args.contains(&(name.to_string(), index)))
     }
 
+    /// Whether storing `value` in a `target` converts it, as in `str s = text`.
+    /// A conversion reads its operand, which keeps its owner.
+    fn is_converted(&self, value: &ast::Expression, target: Option<&ast::Type>) -> bool {
+        let (Some(source), Some(target)) = (value.ty.get(), target) else {
+            return false;
+        };
+        self.facts.is_tracked(&source) && !self.facts.is_tracked(target) || self.facts.casts(&source, target)
+    }
+
     /// Whether `call`, to `name`, builds that variant of an enum and so takes
     /// `arg`, its payload `index`, by value. A user-defined cast to the payload's
     /// type only reads `arg`.
@@ -1190,10 +1277,15 @@ impl MoveChecker {
     fn transfer_value(
         &mut self,
         value: &ast::Expression,
+        target: Option<&ast::Type>,
         state: &mut State,
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        if self.is_converted(value, target) {
+            self.check_expr(value, state, scopes, var_types);
+            return;
+        }
         self.reject_reference_move(value, false);
         self.transfer_place(value, state, scopes, var_types, true);
     }
@@ -1234,6 +1326,7 @@ impl MoveChecker {
             state.contains_key(root) && self.is_path_tracked(root, path, var_types)
         }) else {
             self.check_expr(value, state, scopes, var_types);
+            self.reject_bare_untracked(value, state, var_types);
             return;
         };
         // The ordinary read check runs first so an earlier move is reported.
@@ -1243,6 +1336,7 @@ impl MoveChecker {
         {
             return;
         }
+        self.reject_bare_move(value, var_types);
         if record {
             self.record_transfer(value);
         }
@@ -1418,6 +1512,106 @@ impl MoveChecker {
         }
     }
 
+    /// Rejects handing over the value of the place `value` without `move`
+    /// (`own.move`): only a value that copies is taken without a word. The
+    /// error suggests `move` until a later use of the place changes it.
+    fn reject_bare_move(&mut self, value: &ast::Expression, var_types: &FxHashMap<String, ast::Type>) {
+        if self.bare_moves.contains_key(&value.span) {
+            return;
+        }
+        // The parser takes a `[a, b]` payload apart through a local of its own.
+        let Some((root, path)) =
+            expr_root_and_path(value).filter(|(root, _)| !root.starts_with(crate::parser::HIDDEN_PREFIX))
+        else {
+            return;
+        };
+        let name = place_from_root_and_path(&root, &path).to_string();
+        let ty = match path.is_empty() {
+            true => var_types.get(&root).cloned(),
+            false => self.get_field_type(&root, &path, var_types),
+        };
+        let message = msg::owned_value_needs_move(&name);
+        self.bare_moves.insert(value.span, BareMove { error: self.errors.len(), name, ty });
+        self.errors.push(MoveError { message, span: value.span, note_span: None, note_message: None });
+    }
+
+    /// `reject_bare_move` for a place that is not a local or a field of one: an
+    /// element, a global, a loop's binding, or what a pointer points to.
+    fn reject_bare_untracked(
+        &mut self,
+        value: &ast::Expression,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        let Some(place) = place_from_expr(value) else {
+            return;
+        };
+        // `Event.Idle` builds a value.
+        if !var_types.contains_key(&place.local) && self.facts.enum_variants.contains_key(&place.local) {
+            return;
+        }
+        let Some(ty) = value.ty.get().filter(|ty| self.facts.is_tracked(ty)) else {
+            return;
+        };
+        // A move out of a container, a lock or a reference has its own error.
+        if self.bare_moves.contains_key(&value.span) || self.errors.iter().any(|error| error.span == value.span) {
+            return;
+        }
+        let dereference = ast::UnaryOperator::Dereference;
+        let name = match value.kind.as_ref() {
+            ast::ExpressionKind::Unary { operator, .. } if *operator == dereference => format!("*{place}"),
+            _ => place.to_string(),
+        };
+        let message = match self.is_global(&place, var_types) {
+            true => msg::global_cannot_be_moved(&name),
+            false => msg::owned_value_needs_move(&name),
+        };
+        self.bare_moves.insert(value.span, BareMove { error: self.errors.len(), name, ty: Some(ty) });
+        self.errors.push(MoveError { message, span: value.span, note_span: None, note_message: None });
+        if let Some(var) = state.get_mut(&place.local) {
+            var.mark_place_moved(&place, value.span, msg::NOTE_VALUE_MOVED_HERE);
+        }
+    }
+
+    /// Rejects taking the value of a global, with a written `move` or as a
+    /// receiver: the rest of the program still reads it.
+    fn reject_global_move(
+        &mut self,
+        receiver: &ast::Expression,
+        state: &mut State,
+        var_types: &FxHashMap<String, ast::Type>,
+    ) {
+        if place_from_expr(receiver).is_some_and(|place| self.is_global(&place, var_types)) {
+            self.reject_bare_untracked(receiver, state, var_types);
+        }
+    }
+
+    /// Whether `place` is a global variable that owns its value, or a part of one.
+    fn is_global(&self, place: &Place, var_types: &FxHashMap<String, ast::Type>) -> bool {
+        !var_types.contains_key(&place.local)
+            && self.facts.globals.get(&place.local).is_some_and(|ty| self.facts.is_tracked(ty))
+    }
+
+    /// Makes the error for the bare move at `moved` suggest a fix that keeps
+    /// the place usable, because it is used again at `used`.
+    fn reuse_after_bare_move(&mut self, moved: Span, used: Span) {
+        let Some(BareMove { error, name, ty }) = self.bare_moves.get(&moved) else {
+            return;
+        };
+        let error = &mut self.errors[*error];
+        if error.note_span.is_some() {
+            return;
+        }
+        error.message = match ty {
+            Some(ty) if !self.facts.has_clone(ty) => {
+                msg::owned_value_needs_borrow(name, &crate::types::Type::from_ast(ty))
+            }
+            _ => msg::owned_value_needs_clone(name),
+        };
+        error.note_span = Some(used);
+        error.note_message = Some(msg::NOTE_VALUE_USED_AGAIN.to_string());
+    }
+
     fn move_value_argument(
         &mut self,
         argument: &ast::Expression,
@@ -1426,6 +1620,8 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
+        // `x.method()` and `x ? other` take `x` without a written `move`.
+        let receiver = reason == msg::NOTE_VALUE_CONSUMED_BY_METHOD;
         // A conditional or a match passes the value of the path that ran.
         if matches!(
             argument.kind.as_ref(),
@@ -1457,11 +1653,17 @@ impl MoveChecker {
             {
                 return;
             }
+            if !receiver {
+                self.reject_bare_move(argument, var_types);
+            }
             if let Some(var) = state.get_mut(&root) {
                 var.empty(&place_from_root_and_path(&root, &path), argument.span, reason);
             }
         } else {
             self.check_expr(argument, state, scopes, var_types);
+            if !receiver {
+                self.reject_bare_untracked(argument, state, var_types);
+            }
         }
     }
 
@@ -1853,6 +2055,20 @@ impl MoveChecker {
         Some(curr_ty)
     }
 
+    /// The type of the value that `part` of an initializer for a `ty` stores.
+    fn stored_type(&self, ty: &ast::Type, part: Part) -> Option<ast::Type> {
+        match (ty.kind.as_ref(), part) {
+            (ast::TypeKind::Array(array), _) => Some((*array.element_type).clone()),
+            (ast::TypeKind::Tuple(types), Part::Position(position)) => types.get(position).cloned(),
+            (_, Part::Field(name)) => self.field_type(ty.clone(), name),
+            (_, Part::Position(position)) => {
+                let info = self.facts.struct_fields.get(&Facts::owner_key(ty))?;
+                let (name, _) = info.fields.get(position)?;
+                self.field_type(ty.clone(), name)
+            }
+        }
+    }
+
     fn generic_substitutions(ty: &ast::Type, info: &StructInfo) -> FxHashMap<String, ast::Type> {
         let args = match ty.kind.as_ref() {
             ast::TypeKind::Named(named) => named.generics.as_deref().unwrap_or_default(),
@@ -2184,6 +2400,12 @@ impl MoveChecker {
         note_span: Option<Span>,
         note_message: impl Into<String>,
     ) {
+        if let Some(moved) = note_span
+            && self.bare_moves.contains_key(&moved)
+        {
+            self.reuse_after_bare_move(moved, span);
+            return;
+        }
         self.push_error(MoveError {
             message: message.into(),
             span,
@@ -2225,7 +2447,7 @@ impl MoveChecker {
                 ast::StatementKind::Expression(value)
                     if yields && position + 1 == block.statements.len() =>
                 {
-                    self.transfer_value(value, state, scopes, var_types);
+                    self.transfer_value(value, None, state, scopes, var_types);
                 }
                 _ => self.check_statement(stmt, state, scopes, var_types),
             }
@@ -2400,7 +2622,7 @@ impl MoveChecker {
             self.record_owner(name, ty, binding.initializer.is_some());
         }
         if let Some(init) = &binding.initializer {
-            self.transfer_value(init, state, scopes, var_types);
+            self.transfer_value(init, binding.type_annotation.as_ref(), state, scopes, var_types);
         }
         self.declare_pattern(&binding.pattern, binding.type_annotation.as_ref(), state, scopes, var_types);
         if binding.initializer.is_none()
@@ -2432,16 +2654,19 @@ impl MoveChecker {
             self.check_expr(expr, state, scopes, var_types);
             return;
         }
-        // A conditional returns the arm that ran; its temporaries' fields are
-        // checked here, and its locals by the handling below.
+        // A conditional returns the arm that ran.
         if matches!(expr.kind.as_ref(), ast::ExpressionKind::Ternary { .. }) {
             self.reject_rvalue_drop_field_move_in(expr);
+            self.transfer_place(expr, state, scopes, var_types, false);
+            return;
         }
         match expr.kind.as_ref() {
             ast::ExpressionKind::Identifier(ident) => {
                 self.check_expr(expr, state, scopes, var_types);
                 if let Some(var) = state.get_mut(&ident.name) {
                     var.mark_moved(expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
+                } else {
+                    self.reject_bare_untracked(expr, state, var_types);
                 }
             }
             _ => {
@@ -2466,6 +2691,21 @@ impl MoveChecker {
                     }
                 } else {
                     self.check_expr(expr, state, scopes, var_types);
+                    // An element of a local array or tuple leaves with the
+                    // function too; nothing else outlives the function's end.
+                    // A part that copies leaves its owner whole.
+                    let place = place_from_expr(expr).filter(|place| {
+                        place.projections.iter().any(Projection::is_element)
+                            && expr.ty.get().is_none_or(|ty| self.facts.is_tracked(&ty))
+                    });
+                    if let Some(place) = place
+                        && let Some(var) = state.get_mut(&place.local)
+                    {
+                        var.mark_place_moved(&place, expr.span, msg::NOTE_VALUE_MOVED_BY_RETURN);
+                        self.record_transfer(expr);
+                    } else {
+                        self.reject_bare_untracked(expr, state, var_types);
+                    }
                 }
             }
         }
@@ -2476,9 +2716,11 @@ impl MoveChecker {
     /// pass; `step` runs on the paths that reach the next pass: the end of
     /// the body and each `continue`. The loop exits when the condition fails
     /// (never for a literal `true`) and at each `break`.
+    #[allow(clippy::too_many_arguments)]
     fn check_loop(
         &mut self,
         condition: Option<&ast::Expression>,
+        item: Option<(&ast::Identifier, Option<&ast::Type>)>,
         body: &ast::Block,
         step: Option<&ast::Expression>,
         state: &mut State,
@@ -2515,7 +2757,13 @@ impl MoveChecker {
                 depth: pass_scopes.len(),
                 ..LoopFrame::default()
             });
+            // Each turn's item is a new local.
+            pass_scopes.push(Vec::new());
+            if let Some((binding, ty)) = item {
+                self.declare(binding, ty, &mut pass, &mut pass_scopes, var_types);
+            }
             self.check_block(body, &mut pass, &mut pass_scopes, var_types);
+            self.pop_scope(&mut pass, &mut pass_scopes, var_types);
             let frame = self.loops.pop().expect("loop frame");
             if let Some(breaks) = &frame.breaks {
                 join_state(&mut exit, breaks);
@@ -2603,6 +2851,7 @@ impl MoveChecker {
                 self.reject_locked_move(inner, var_types);
                 self.reject_borrowed_payload_consume(inner, var_types);
                 self.reject_reference_move(inner, true);
+                self.reject_global_move(inner, state, var_types);
                 if self.reject_container_element_move(inner, var_types)
                     || self.reject_rvalue_drop_field_move(inner)
                 {
@@ -2672,6 +2921,7 @@ impl MoveChecker {
                     // `drop` called by hand empties the place it names.
                     if method.name != "drop" {
                         self.reject_reference_move(receiver, false);
+                        self.reject_global_move(receiver, state, var_types);
                     }
                     self.move_value_argument(
                         receiver,
@@ -2689,7 +2939,7 @@ impl MoveChecker {
                 let first = usize::from(self.named_type(receiver, var_types).is_none());
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, first + i, arg, state);
-                    let target = self.parameter_type(expr.span, first + i, None);
+                    let target = self.parameter_type(expr.span, first + i, arg, None);
                     let by_value = target.as_ref().map_or_else(
                         || self.method_has_value_argument(receiver, &method.name, i, var_types),
                         |target| !Facts::is_view_type(target),
@@ -2718,7 +2968,7 @@ impl MoveChecker {
                 };
                 for (i, arg) in arguments.iter().enumerate() {
                     self.assign_through_argument(expr.span, i, arg, state);
-                    let target = self.parameter_type(expr.span, i, function.ty.get());
+                    let target = self.parameter_type(expr.span, i, arg, function.ty.get());
                     // Functions and overloads share names, so the resolved one decides.
                     let by_value = target.as_ref().map_or_else(
                         || self.is_value_call_argument(function, fn_name.as_deref(), i, var_types),
@@ -2739,32 +2989,9 @@ impl MoveChecker {
                         arguments,
                     } => {
                         for arg in arguments {
-                            self.reject_locked_move(arg, var_types);
-                            self.reject_borrowed_payload_consume(arg, var_types);
                             self.reject_reference_move(arg, false);
-                            if self.reject_rvalue_drop_field_move_in(arg) {
-                                self.check_expr(arg, state, scopes, var_types);
-                                continue;
-                            }
-                            if let Some((root_name, path)) = expr_root_and_path(arg)
-                                && state.contains_key(&root_name)
-                            {
-                                if !path.is_empty()
-                                    && self.reject_partial_move_from_drop_ancestor(
-                                        &root_name, &path, arg.span, var_types,
-                                    )
-                                {
-                                    continue;
-                                }
-                                let place = place_from_root_and_path(&root_name, &path);
-                                self.require(&place, arg.span, state, var_types);
-                                if let Some(var) = state.get_mut(&root_name) {
-                                    let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
-                                    var.empty(&place, arg.span, reason);
-                                }
-                            } else {
-                                self.check_expr(arg, state, scopes, var_types);
-                            }
+                            let reason = msg::NOTE_VALUE_MOVED_INTO_LAUNCH;
+                            self.move_value_argument(arg, reason, state, scopes, var_types);
                         }
                         self.check_expr(function, state, scopes, var_types);
                     }
@@ -2827,7 +3054,7 @@ impl MoveChecker {
             } => {
                 if *operator == ast::BinaryOperator::Assign {
                     // Evaluate RHS first (in case it uses or moves resources).
-                    self.transfer_value(right, state, scopes, var_types);
+                    self.transfer_value(right, left.ty.get().as_ref(), state, scopes, var_types);
                     self.check_place_operands(left, state, scopes, var_types);
 
                     match place_from_expr(left) {
@@ -2893,8 +3120,9 @@ impl MoveChecker {
             // value is absent.
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
                 self.reject_reference_move(value, false);
+                self.reject_global_move(value, state, var_types);
                 self.reject_reference_move(fallback, false);
-                self.transfer_place(value, state, scopes, var_types, false);
+                self.move_value_argument(value, msg::NOTE_VALUE_CONSUMED_BY_METHOD, state, scopes, var_types);
                 let mut absent = state.clone();
                 self.transfer_place(fallback, &mut absent, scopes, var_types, false);
                 join_changed(state, &absent);
@@ -2935,13 +3163,14 @@ impl MoveChecker {
                 }
             }
             ast::ExpressionKind::While { condition, body } => {
-                self.check_loop(Some(condition), body, None, state, scopes, var_types);
+                self.check_loop(Some(condition), None, body, None, state, scopes, var_types);
             }
-            ast::ExpressionKind::ForIn { iterable, body, .. } => {
+            ast::ExpressionKind::ForIn { binding, iterable, body, item_type, .. } => {
                 self.check_expr(iterable, state, scopes, var_types);
                 // The loop binding is a fresh per-iteration variable; the
                 // original iterable is only borrowed (a copy feeds iteration).
-                self.check_loop(None, body, None, state, scopes, var_types);
+                let item = Some((binding, item_type.as_deref()));
+                self.check_loop(None, item, body, None, state, scopes, var_types);
             }
             ast::ExpressionKind::For {
                 init,
@@ -2956,6 +3185,7 @@ impl MoveChecker {
                 self.check_let(init, state, scopes, var_types);
                 self.check_loop(
                     Some(condition),
+                    None,
                     body,
                     Some(increment),
                     state,
@@ -2994,6 +3224,7 @@ impl MoveChecker {
                 if moves && !container_move {
                     self.reject_borrowed_scrutinee_move(expression);
                     self.reject_reference_move(expression, true);
+                    self.reject_global_move(expression, state, var_types);
                     // A field whose holder has its own destructor stays whole.
                     if let Some((root, path)) = expr_root_and_path(expression)
                         && !path.is_empty()
@@ -3133,27 +3364,32 @@ impl MoveChecker {
                 self.loops = loops;
             }
             ast::ExpressionKind::Initializer { items } => {
-                for item in items {
-                    match item {
-                        ast::InitializerItem::Positional(value)
-                        | ast::InitializerItem::Field { value, .. } => {
-                            self.transfer_value(value, state, scopes, var_types);
-                        }
+                let ty = expr.ty.get();
+                for (position, item) in items.iter().enumerate() {
+                    let (value, part) = match item {
+                        ast::InitializerItem::Positional(value) => (value, Part::Position(position)),
+                        ast::InitializerItem::Field { name, value } => (value, Part::Field(&name.name)),
                         ast::InitializerItem::Index { index, value } => {
                             self.check_expr(index, state, scopes, var_types);
-                            self.transfer_value(value, state, scopes, var_types);
+                            (value, Part::Position(position))
                         }
-                    }
+                    };
+                    let target = ty.as_ref().and_then(|ty| self.stored_type(ty, part));
+                    self.transfer_value(value, target.as_ref(), state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::Array(items) | ast::ExpressionKind::Tuple(items) => {
-                for item in items {
-                    self.transfer_value(item, state, scopes, var_types);
+                let ty = expr.ty.get();
+                for (position, item) in items.iter().enumerate() {
+                    let target = ty.as_ref().and_then(|ty| self.stored_type(ty, Part::Position(position)));
+                    self.transfer_value(item, target.as_ref(), state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::StructLiteral { fields, .. } => {
+                let ty = expr.ty.get();
                 for field in fields {
-                    self.transfer_value(&field.value, state, scopes, var_types);
+                    let target = ty.as_ref().and_then(|ty| self.stored_type(ty, Part::Field(&field.name.name)));
+                    self.transfer_value(&field.value, target.as_ref(), state, scopes, var_types);
                 }
             }
             ast::ExpressionKind::EnumVariant { fields: values, .. }
@@ -3176,17 +3412,32 @@ impl MoveChecker {
 
     /// The parameter type of argument `index` of the call at `call`, where a
     /// method's receiver is argument 0. `callee` is the type of a called value.
-    fn parameter_type(&self, call: Span, index: usize, callee: Option<ast::Type>) -> Option<ast::Type> {
+    fn parameter_type(
+        &self,
+        call: Span,
+        index: usize,
+        argument: &ast::Expression,
+        callee: Option<ast::Type>,
+    ) -> Option<ast::Type> {
         if let Some(ast::TypeKind::Function(function)) = callee.map(|ty| *ty.kind) {
             return function.parameters.get(index).cloned();
         }
         let site = (call.file, call.start, call.end, call.expansion);
-        let parameter = self.facts.resolved_callables.get(&site)?.argument_types.get(index)?;
-        Some(parameter.to_ast())
+        let call = self.facts.resolved_callables.get(&site)?;
+        let parameter = call.argument_types.get(index)?.to_ast();
+        let Some(argument) = argument.ty.get().filter(|_| !call.type_parameters.is_empty()) else {
+            return Some(parameter);
+        };
+        // The instances of a generic body share its calls, which name the type
+        // parameters of the body. The argument has the types of this instance.
+        let mut substitutions = FxHashMap::default();
+        bind_type_arguments(&parameter, &argument, &mut substitutions);
+        substitutions.retain(|name, _| call.type_parameters.contains(name));
+        Some(Self::substitute_type(&parameter, &substitutions))
     }
 
     /// Checks a call argument, moving it when the parameter takes it by value.
-    /// A user-defined cast to the parameter's type only reads it.
+    /// An argument that is converted to `target` is only read.
     fn check_argument(
         &mut self,
         arg: &ast::Expression,
@@ -3196,10 +3447,11 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        let converted = target
-            .zip(arg.ty.get())
-            .is_some_and(|(target, ty)| self.facts.casts(&ty, target));
-        if by_value && !converted {
+        if by_value {
+            if self.is_converted(arg, target) {
+                self.check_expr(arg, state, scopes, var_types);
+                return;
+            }
             self.reject_reference_move(arg, false);
             let note = msg::NOTE_VALUE_MOVED_INTO_PARAM;
             self.move_value_argument(arg, note, state, scopes, var_types);
@@ -3736,19 +3988,19 @@ mod tests {
         struct Crate<T> { Wrap<T>* data; }\n\
         impl<T> IndexedAccess for Crate<T> {\n\
           type Item = Wrap<T>;\n\
-          Wrap<T> __index_get(*self, i64 index) { return self.data[index]; }\n\
+          Wrap<T> __index_get(*self, i64 index) { return move self.data[index]; }\n\
           void __index_set(*self, i64 index, Wrap<T> value) { self.data[index] = move value; }\n\
         }\n\
         void sink<U>(U value) {}\n\
         struct Deck<T> { Card* data; }\n\
         impl<T> IndexedAccess for Deck<T> {\n\
           type Item = Card;\n\
-          Card __index_get(*self, i64 index) { return self.data[index]; }\n\
+          Card __index_get(*self, i64 index) { return move self.data[index]; }\n\
           void __index_set(*self, i64 index, Card value) { self.data[index] = move value; }\n\
         }\n\
         impl<T> IndexedAccess for Bag<T> {\n\
           type Item = T;\n\
-          T __index_get(*self, i64 index) { return self.data[index]; }\n\
+          T __index_get(*self, i64 index) { return move self.data[index]; }\n\
           void __index_set(*self, i64 index, T value) { self.data[index] = move value; }\n\
         }\n";
 
@@ -3817,13 +4069,13 @@ mod tests {
     fn an_owned_element_cannot_leave_a_container_by_index() {
         for (container, misuse) in [
             ("Bag<Text>", "Bag<Text> bag; Text t = move bag[0];"),
-            ("Bag<Text>", "Bag<Text> bag; eat(bag[0]);"),
+            ("Bag<Text>", "Bag<Text> bag; eat(move bag[0]);"),
             ("Bag<Text>", "Bag<Text> bag; Text t = bag[pick()];"),
             ("Bag<Card>", "Bag<Card> bag; Text t = move bag[0].text;"),
-            ("Bag<Card>", "Bag<Card> bag; eat(bag[0].text);"),
-            ("Bag<Card>", "Bag<Bag<Card>> bags; eat(bags[0][0].text);"),
-            ("Deck<i64>", "Deck<i64> deck; eat(deck[0].text);"),
-            ("Bag<Text>", "Bag<Outer> boxes; eat(boxes[0].inner.items[0]);"),
+            ("Bag<Card>", "Bag<Card> bag; eat(move bag[0].text);"),
+            ("Bag<Card>", "Bag<Bag<Card>> bags; eat(move bags[0][0].text);"),
+            ("Deck<i64>", "Deck<i64> deck; eat(move deck[0].text);"),
+            ("Bag<Text>", "Bag<Outer> boxes; eat(move boxes[0].inner.items[0]);"),
         ] {
             let rejected = super::msg::cannot_move_out_of_indexed_element(container);
             let errors = errors_in(misuse);
@@ -3881,17 +4133,17 @@ mod tests {
     fn a_locked_payload_cannot_leave_its_lock() {
         let moved = crate::diagnostics::messages::move_out_of_lock("payload");
         for arms in [
-            "Full(payload): eat(payload), Empty: {}",
+            "Full(payload): eat(move payload), Empty: {}",
             "Full(payload): payload.consume(), Empty: {}",
             "Full(payload): payload.inspect(1), Empty: 0",
-            "Full(payload): { { i64 payload = 0; } eat(payload); }, Empty: {}",
+            "Full(payload): { { i64 payload = 0; } eat(move payload); }, Empty: {}",
             // A statement-position match's arm result is consumed.
             "Full(payload): payload, Empty: fresh()",
             "Full(payload): [payload, 0], Empty: [fresh(), 0]",
             "Full(payload): { Text out = true ? payload : fresh(); }, Empty: {}",
-            "Full(payload): { for (Text item = payload; false; ) {} }, Empty: {}",
+            "Full(payload): { for (Text item = move payload; false; ) {} }, Empty: {}",
             // The loop header's binding ends with the loop.
-            "Full(payload): { for (i64 payload = 0; payload < 1; payload += 1) {} eat(payload); }, \
+            "Full(payload): { for (i64 payload = 0; payload < 1; payload += 1) {} eat(move payload); }, \
              Empty: {}",
         ] {
             let errors = locked_match_errors(arms);
@@ -3935,7 +4187,7 @@ mod tests {
                      Holder make_holder() { Holder h; h.twin = make_twin(); return move h; }\n";
         for scrutinee in ["make_twin()", "make_holder().twin"] {
             let twice = format!(
-                "match {scrutinee} {{ Both(move a, b): {{ Text kept = b; Text again = b; }}, Neither: {{}} }};"
+                "match {scrutinee} {{ Both(move a, b): {{ Text kept = move b; Text again = move b; }}, Neither: {{}} }};"
             );
             let errors = errors_with_items(items, &twice);
             assert!(errors.types.is_empty(), "{twice}: {errors:?}");
@@ -3954,7 +4206,7 @@ mod tests {
                      void eat<T>(T x) {}\n\
                      Twin<T> pair<T>(T a, T b) { return Twin<T>.Both(move a, move b); }\n\
                      void run<T>(T a, T b) {\n\
-                         match pair<T>(move a, move b) { Both(move x, y): { eat<T>(y); eat<T>(y); }, Neither: {} };\n\
+                         match pair<T>(move a, move b) { Both(move x, y): { eat<T>(move y); eat<T>(move y); }, Neither: {} };\n\
                      }\n";
         let errors = errors_with_items(items, "run<Text>(fresh(), fresh());");
         assert!(errors.types.is_empty(), "{errors:?}");
@@ -3962,6 +4214,40 @@ mod tests {
             errors.moves.contains(&crate::diagnostics::messages::use_of_moved_value("y")),
             "{errors:?}"
         );
+    }
+
+    #[test]
+    fn a_bare_owned_value_suggests_the_fix_that_fits() {
+        use crate::diagnostics::messages as msg;
+        let items = "trait Clone { Self clone(&self); }\n\
+                     impl Clone for Text { Text clone(&self) { return fresh(); } }\n\
+                     struct Pair { Text left; i64 right; }\nvoid keep_pair(Pair p) {}\n";
+        let needs_move = |name| vec![msg::owned_value_needs_move(name)];
+        let needs_clone = |name| vec![msg::owned_value_needs_clone(name)];
+        for (body, expected) in [
+            ("Text t = fresh(); Text u = t;", needs_move("t")),
+            ("Text t = fresh(); eat(t); i64 n = t.inspect();", needs_clone("t")),
+            ("Text t = fresh(); eat(t); t = fresh(); i64 n = t.inspect();", needs_move("t")),
+            ("Text t = fresh(); bool f = true; while (f) { eat(t); }", needs_clone("t")),
+            ("Text t = fresh(); bool f = true; while (f) { eat(t); break; }", needs_move("t")),
+            ("Text t = fresh(); bool f = true; if (f) { eat(t); } else { t.inspect(); }", needs_move("t")),
+            // Another field stays usable, so only a use of this one counts.
+            ("Pair p = { .left = fresh(), .right = 1 }; eat(p.left); i64 n = p.right;", needs_move("p.left")),
+            ("Pair p = { .left = fresh(), .right = 1 }; eat(p.left); eat(move p.left);", needs_clone("p.left")),
+            // Each bare use is told about once, with its own fix.
+            (
+                "Text t = fresh(); eat(t); eat(t);",
+                vec![msg::owned_value_needs_clone("t"), msg::owned_value_needs_move("t")],
+            ),
+            (
+                "Pair p = { .left = fresh(), .right = 1 }; keep_pair(p); i64 n = p.right;",
+                vec![msg::owned_value_needs_borrow("p", &"Pair")],
+            ),
+        ] {
+            let errors = errors_with_items(items, body);
+            assert!(errors.types.is_empty(), "{body}: {errors:?}");
+            assert_eq!(errors.moves, expected, "{body}");
+        }
     }
 
     #[test]
@@ -3984,23 +4270,23 @@ mod tests {
                      void fill_after(i64 n, Text* out) {}\n\
                      bool init(Text* out) { return true; }\n";
         for (body, expected) in [
-            ("Text t; eat(t);", &uninit),
+            ("Text t; eat(move t);", &uninit),
             ("Text t; i64 n = t.inspect();", &uninit),
             ("Text t; fill_after(t.len, &t);", &uninit),
             (
-                "Text t; bool f = true; if (f) {} else { t = fresh(); eat(t); } t.len = 3; eat(t);",
+                "Text t; bool f = true; if (f) {} else { t = fresh(); eat(move t); } t.len = 3; eat(move t);",
                 &crate::diagnostics::messages::use_of_moved_value("t"),
             ),
             (
-                "Text t; bool f = true; if (f) { t = fresh(); eat(t); } else {} t.len = 3; eat(t);",
+                "Text t; bool f = true; if (f) { t = fresh(); eat(move t); } else {} t.len = 3; eat(move t);",
                 &crate::diagnostics::messages::use_of_moved_value("t"),
             ),
-            ("Text t; bool f = true; if (f) { t = fresh(); } eat(t);", &maybe),
-            ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(t);", &maybe),
-            ("Text t; bool f = true; bool ok = f ? init(&t) : false; eat(t);", &maybe),
-            ("Text t; bool f = true; bool ok = f && init(&t); eat(t);", &maybe),
-            ("Text t; bool f = true; bool ok = f || init(&t); eat(t);", &maybe),
-            ("bool f = true; for (Text t; f; ) { eat(t); break; }", &uninit),
+            ("Text t; bool f = true; if (f) { t = fresh(); } eat(move t);", &maybe),
+            ("Text t; bool f = true; while (f) { t = fresh(); f = false; } eat(move t);", &maybe),
+            ("Text t; bool f = true; bool ok = f ? init(&t) : false; eat(move t);", &maybe),
+            ("Text t; bool f = true; bool ok = f && init(&t); eat(move t);", &maybe),
+            ("Text t; bool f = true; bool ok = f || init(&t); eat(move t);", &maybe),
+            ("bool f = true; for (Text t; f; ) { eat(move t); break; }", &uninit),
         ] {
             let errors = errors_with_items(items, body);
             assert!(errors.moves.contains(expected), "{body}: {errors:?}");
@@ -4008,17 +4294,17 @@ mod tests {
         // Writing a field zero-fills the rest, on whichever path it runs; a
         // pointer or `&mut` argument may initialize the value.
         for body in [
-            "Text t; bool f = true; if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
-            "Text t; bool f = true; if (f) { t = fresh(); } else { return 0; } eat(t);",
-            "Text t; t.len = 3; eat(t);",
-            "Text t; bool f = true; if (f) { t.len = 3; } eat(t);",
-            "Text t; fill(&t); eat(t);",
-            "Text t; refill(&mut t); eat(t);",
-            "Text t; fill_after(0, &t); eat(t);",
-            "Text t; bool f = true; bool ok = f ? init(&t) : init(&t); eat(t);",
-            "Text t; bool ok = init(&t) && true; eat(t);",
-            "Text t = fresh(); eat(t); bool f = true; \
-             if (f) { t = fresh(); } else { t = fresh(); } eat(t);",
+            "Text t; bool f = true; if (f) { t = fresh(); } else { t = fresh(); } eat(move t);",
+            "Text t; bool f = true; if (f) { t = fresh(); } else { return 0; } eat(move t);",
+            "Text t; t.len = 3; eat(move t);",
+            "Text t; bool f = true; if (f) { t.len = 3; } eat(move t);",
+            "Text t; fill(&t); eat(move t);",
+            "Text t; refill(&mut t); eat(move t);",
+            "Text t; fill_after(0, &t); eat(move t);",
+            "Text t; bool f = true; bool ok = f ? init(&t) : init(&t); eat(move t);",
+            "Text t; bool ok = init(&t) && true; eat(move t);",
+            "Text t = fresh(); eat(move t); bool f = true; \
+             if (f) { t = fresh(); } else { t = fresh(); } eat(move t);",
         ] {
             let errors = errors_with_items(items, body);
             assert!(errors.moves.is_empty(), "{body}: {errors:?}");
@@ -4050,15 +4336,15 @@ mod tests {
     #[test]
     fn moves_follow_transfers_and_every_loop_exit() {
         for misuse in [
-            "Text t = fresh(); Text u = t; i64 n = t.inspect();",
-            "Text t = fresh(); Text u = fresh(); u = t; i64 n = t.inspect();",
-            "Text t = fresh(); Mutex<Text> m = { .value = t }; i64 n = t.inspect();",
-            "Text t = fresh(); while (true) { eat(t); }",
-            "Text t = fresh(); while (true) { eat(t); break; } i64 n = t.inspect();",
-            "Text t = fresh(); i64 i = 0; while (i < 2) { i += 1; if (i == 1) { eat(t); continue; } } \
+            "Text t = fresh(); Text u = move t; i64 n = t.inspect();",
+            "Text t = fresh(); Text u = fresh(); u = move t; i64 n = t.inspect();",
+            "Text t = fresh(); Mutex<Text> m = { .value = move t }; i64 n = t.inspect();",
+            "Text t = fresh(); while (true) { eat(move t); }",
+            "Text t = fresh(); while (true) { eat(move t); break; } i64 n = t.inspect();",
+            "Text t = fresh(); i64 i = 0; while (i < 2) { i += 1; if (i == 1) { eat(move t); continue; } } \
              i64 n = t.inspect();",
-            "Text t = fresh(); { defer eat(t); } i64 n = t.inspect();",
-            "Text t = fresh(); defer t.inspect(); eat(t);",
+            "Text t = fresh(); { defer eat(move t); } i64 n = t.inspect();",
+            "Text t = fresh(); defer t.inspect(); eat(move t);",
             "Text t = fresh(); mixed(&t, move t);",
         ] {
             let errors = errors_in(misuse);
@@ -4069,11 +4355,11 @@ mod tests {
         }
         for control in [
             "Text t = fresh(); Text u = move t; t = fresh(); i64 n = t.inspect();",
-            "Text t = fresh(); i64 i = 0; while (i < 2) { eat(t); t = fresh(); i += 1; } \
+            "Text t = fresh(); i64 i = 0; while (i < 2) { eat(move t); t = fresh(); i += 1; } \
              i64 n = t.inspect();",
-            "Text t = fresh(); while (true) { eat(t); break; }",
-            "Text t = fresh(); { defer t.inspect(); } eat(t);",
-            "Text t = fresh(); Text u = fresh(); mixed(&t, move u); eat(t);",
+            "Text t = fresh(); while (true) { eat(move t); break; }",
+            "Text t = fresh(); { defer t.inspect(); } eat(move t);",
+            "Text t = fresh(); Text u = fresh(); mixed(&t, move u); eat(move t);",
         ] {
             let errors = errors_in(control);
             assert!(
@@ -4087,14 +4373,14 @@ mod tests {
     fn move_bindings_of_a_multi_payload_variant_are_owned() {
         let items = "enum Twin { Both(Text, Text); Neither; }\n";
         let control = "Twin w = Twin.Both(fresh(), fresh()); \
-                       match w { Both(move a, b): { eat(a); i64 n = b.inspect(); }, Neither: {} };";
+                       match w { Both(move a, b): { eat(move a); i64 n = b.inspect(); }, Neither: {} };";
         let errors = errors_with_items(items, control);
         assert!(
             errors.types.is_empty() && errors.moves.is_empty(),
             "{control}: {errors:?}"
         );
         let misuse = "Twin w = Twin.Both(fresh(), fresh()); \
-                      match w { Both(a, move b): { eat(b); i64 n = b.inspect(); }, Neither: {} };";
+                      match w { Both(a, move b): { eat(move b); i64 n = b.inspect(); }, Neither: {} };";
         let errors = errors_with_items(items, misuse);
         assert!(errors.types.is_empty(), "{misuse}: {errors:?}");
         assert!(
@@ -4105,7 +4391,7 @@ mod tests {
         // moved-from afterwards, while a Copy payload that reuses its name
         // stays readable inside the arm.
         let reuse = "Twin w = Twin.Both(fresh(), fresh()); \
-                     match w { Both(move a, b): { eat(a); eat(b); }, Neither: {} }; \
+                     match w { Both(move a, b): { eat(move a); eat(move b); }, Neither: {} }; \
                      match w { Both(a, b): {}, Neither: {} };";
         let errors = errors_with_items(items, reuse);
         assert!(
@@ -4117,8 +4403,8 @@ mod tests {
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
                      struct Holder { Twin twin; Text other; }\n";
         let joined = "Holder h; h.twin = Twin.Both(fresh(), fresh()); h.other = fresh(); \
-                      match h.twin { Both(move a, b): { eat(a); eat(b); }, \
-                      Neither: { eat(h.other); } }; eat(h.other);";
+                      match h.twin { Both(move a, b): { eat(move a); eat(move b); }, \
+                      Neither: { eat(move h.other); } }; eat(move h.other);";
         let errors = errors_with_items(items, joined);
         assert!(errors.types.is_empty(), "{joined}: {errors:?}");
         assert!(
@@ -4127,7 +4413,7 @@ mod tests {
         );
         let items = "enum Mixed { Both(i64, Text); Neither; }\n";
         let shadow = "Mixed w = Mixed.Both(4, fresh()); \
-                      match w { Both(w, move leaf): { i64 n = w; eat(leaf); }, Neither: {} };";
+                      match w { Both(w, move leaf): { i64 n = w; eat(move leaf); }, Neither: {} };";
         let errors = errors_with_items(items, shadow);
         assert!(
             errors.types.is_empty() && errors.moves.is_empty(),
@@ -4138,11 +4424,11 @@ mod tests {
         // it live.
         for control in [
             "Mixed w = Mixed.Both(4, fresh()); \
-             match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
+             match w { Both(n, move leaf): { eat(move leaf); }, Neither: {} }; \
              Mixed m = Mixed.Both(5, fresh()); \
              match m { Both(w, leaf): { i64 n = w; }, Neither: {} };",
             "Mixed w = Mixed.Both(4, fresh()); \
-             match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
+             match w { Both(n, move leaf): { eat(move leaf); }, Neither: {} }; \
              Mixed m = Mixed.Neither; \
              match m { Both(n, leaf): { w = Mixed.Neither; }, Neither: { w = Mixed.Neither; } }; \
              match w { Both(n, leaf): {}, Neither: {} };",
@@ -4156,14 +4442,14 @@ mod tests {
         for (misuse, expected) in [
             // An arm that leaves `w` moved.
             ("Mixed w = Mixed.Both(4, fresh()); \
-             match w { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
+             match w { Both(n, move leaf): { eat(move leaf); }, Neither: {} }; \
              Mixed m = Mixed.Neither; \
              match m { Both(n, leaf): { w = Mixed.Neither; }, Neither: {} }; \
              match w { Both(n, leaf): {}, Neither: {} };",
              crate::diagnostics::messages::use_of_possibly_moved_value("w")),
             // A payload move from an array element moves the element.
             ("Mixed items[2]; items[0] = Mixed.Both(4, fresh()); \
-             match items[0] { Both(n, move leaf): { eat(leaf); }, Neither: {} }; \
+             match items[0] { Both(n, move leaf): { eat(move leaf); }, Neither: {} }; \
              match items[0] { Both(n, leaf): {}, Neither: {} };",
              crate::diagnostics::messages::use_of_possibly_moved_value("items[0]")),
         ] {
@@ -4176,8 +4462,8 @@ mod tests {
                      struct Nest { i64 id; Twin twin; }\n\
                      struct Holder { Nest inner; }\n";
         let partial = "Holder h; h.inner.twin = Twin.Both(fresh(), fresh()); bool f = true; \
-                       if (f) { match h.inner.twin { Both(move a, b): { eat(a); eat(b); }, \
-                       Neither: {} }; } else { Nest gone = h.inner; } i64 n = h.inner.id;";
+                       if (f) { match h.inner.twin { Both(move a, b): { eat(move a); eat(move b); }, \
+                       Neither: {} }; } else { Nest gone = move h.inner; } i64 n = h.inner.id;";
         let errors = errors_with_items(items, partial);
         assert!(errors.types.is_empty(), "{partial}: {errors:?}");
         assert!(
@@ -4189,7 +4475,7 @@ mod tests {
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
                      enum Parcel { Held(Twin); Empty; }\n";
         let nested = "Twin w = Twin.Neither; Parcel c = Parcel.Held(Twin.Both(fresh(), fresh())); \
-                      match c { Held(w): { match w { Both(move a, b): { Text kept = a; eat(a); }, \
+                      match c { Held(w): { match w { Both(move a, b): { Text kept = move a; eat(move a); }, \
                       Neither: {} }; }, Empty: {} };";
         let errors = errors_with_items(items, nested);
         assert!(
@@ -4197,7 +4483,7 @@ mod tests {
             "{nested}: {errors:?}"
         );
         let owned = "Parcel c = Parcel.Held(Twin.Both(fresh(), fresh())); \
-                     match c { Held(move w): { match w { Both(move a, b): { eat(a); eat(b); }, \
+                     match c { Held(move w): { match w { Both(move a, b): { eat(move a); eat(move b); }, \
                      Neither: {} }; }, Empty: {} };";
         let errors = errors_with_items(items, owned);
         assert!(
@@ -4207,7 +4493,7 @@ mod tests {
         // A heap container keeps its elements.
         let items = "enum Twin { Both(Text, Text); Neither; }\n";
         let container = "Bag<Twin> bag; \
-                         match bag[0] { Both(move a, b): { eat(a); }, Neither: {} };";
+                         match bag[0] { Both(move a, b): { eat(move a); }, Neither: {} };";
         let errors = errors_with_items(items, container);
         assert!(errors.types.is_empty(), "{container}: {errors:?}");
         assert!(
@@ -4223,13 +4509,13 @@ mod tests {
         for (misuse, expected) in [
             (
                 "Twin w = Twin.Both(fresh(), fresh()); \
-                 match w { Both(a, b), used(w): {}, Both(move a, b): { eat(a); eat(b); }, \
+                 match w { Both(a, b), used(move w): {}, Both(move a, b): { eat(move a); eat(move b); }, \
                  Neither: {} };",
                 "'w'",
             ),
             (
                 "Kept k; k.twin = Twin.Both(fresh(), fresh()); \
-                 match k.twin { Both(move a, b): { eat(a); eat(b); }, Neither: {} };",
+                 match k.twin { Both(move a, b): { eat(move a); eat(move b); }, Neither: {} };",
                 "implements Drop",
             ),
         ] {
@@ -4242,7 +4528,7 @@ mod tests {
         }
         // An arm after an unguarded catch-all never runs.
         let unreachable = "Twin w = Twin.Both(fresh(), fresh()); \
-                           match w { _: {}, Both(move a, b): { eat(a); eat(b); } }; \
+                           match w { _: {}, Both(move a, b): { eat(move a); eat(move b); } }; \
                            match w { Both(a, b): {}, Neither: {} };";
         let errors = errors_with_items(items, unreachable);
         assert!(
@@ -4250,7 +4536,7 @@ mod tests {
             "{unreachable}: {errors:?}"
         );
         let unreachable = "Kept k; k.twin = Twin.Both(fresh(), fresh()); \
-                           match k.twin { _: {}, Both(move a, b): { eat(a); eat(b); } };";
+                           match k.twin { _: {}, Both(move a, b): { eat(move a); eat(move b); } };";
         let errors = errors_with_items(items, unreachable);
         assert!(
             errors.types.is_empty() && errors.moves.is_empty(),
@@ -4262,7 +4548,7 @@ mod tests {
                      Twin pass(Twin t) { return t; }\n\
                      bool ok() { return true; }\n";
         let once = "Twin w = Twin.Both(fresh(), fresh()); \
-                    match pass(w) { Both(a, b), ok(): {}, Both(move a, b): { eat(a); eat(b); }, \
+                    match pass(move w) { Both(a, b), ok(): {}, Both(move a, b): { eat(move a); eat(move b); }, \
                     Neither: {} };";
         let errors = errors_with_items(items, once);
         assert!(
@@ -4272,8 +4558,8 @@ mod tests {
         let items = "enum Twin { Both(Text, Text); Neither; }\n\
                      i64 index(Text t) { return 0; }\n";
         let once = "Twin items[2]; items[0] = Twin.Both(fresh(), fresh()); items[1] = Twin.Neither; Text probe = fresh(); \
-                    match items[index(probe)] { Neither, false: {}, \
-                    Both(move a, b): { eat(a); eat(b); }, Neither: {} };";
+                    match items[index(move probe)] { Neither, false: {}, \
+                    Both(move a, b): { eat(move a); eat(move b); }, Neither: {} };";
         let errors = errors_with_items(items, once);
         assert!(
             errors.types.is_empty() && errors.moves.is_empty(),
@@ -4285,7 +4571,7 @@ mod tests {
                      enum Parcel { Held(Twin); Empty; }\n";
         let shadowed = "Parcel c = Parcel.Held(Twin.Both(fresh(), fresh())); \
                         match c { Held(w): { if (true) { Twin w = Twin.Neither; } \
-                        match w { Both(move a, b): { eat(a); eat(b); }, Neither: {} }; }, \
+                        match w { Both(move a, b): { eat(move a); eat(move b); }, Neither: {} }; }, \
                         Empty: {} };";
         let errors = errors_with_items(items, shadowed);
         assert!(
@@ -4296,7 +4582,7 @@ mod tests {
         let shadowed = "Parcel c = Parcel.Held(Twin.Both(fresh(), fresh())); \
                         Parcel q = Parcel.Held(Twin.Neither); \
                         match c { Held(w): { match q { Held(move w): {}, Empty: {} }; \
-                        match w { Both(move a, b): { eat(a); eat(b); }, Neither: {} }; }, \
+                        match w { Both(move a, b): { eat(move a); eat(move b); }, Neither: {} }; }, \
                         Empty: {} };";
         let errors = errors_with_items(items, shadowed);
         assert!(
@@ -4312,9 +4598,9 @@ mod tests {
             "Parcel c = Parcel.Held(Twin.Neither); \
              Twin out = match c { Held(w): w, Empty: Twin.Neither };",
             "Parcel c = Parcel.Held(Twin.Neither); \
-             match c { Held(w): { match w { Both(move w, b): { eat(w); eat(b); }, Neither: {} }; }, Empty: {} };",
+             match c { Held(w): { match w { Both(move w, b): { eat(move w); eat(move b); }, Neither: {} }; }, Empty: {} };",
             "Parcel c = Parcel.Held(Twin.Neither); \
-             match c { Held(w): { eat(w); }, Empty: {} };",
+             match c { Held(w): { eat(move w); }, Empty: {} };",
         ] {
             let errors = errors_with_items(items, misuse);
             assert!(
@@ -4341,7 +4627,7 @@ mod tests {
                        s.counts[0] = 1; s.counts[1] = 2; Stock c = Stock.Held(move s); ";
         for misuse in [
             "match c { Held(w): { eat(move w.items[0]); }, Empty: {} };",
-            "match c { Held(w): { Text x = w.items[1]; }, Empty: {} };",
+            "match c { Held(w): { Text x = move w.items[1]; }, Empty: {} };",
         ] {
             let body = format!("{stocked}{misuse}");
             let errors = errors_with_items(shelf, &body);
@@ -4364,41 +4650,41 @@ mod tests {
     #[test]
     fn moves_follow_conditionals_headers_defers_and_payload_bindings() {
         for (misuse, name) in [
-            ("Text t = fresh(); bool f = true; Text u = f ? t : fresh(); i64 n = t.inspect();", "t"),
-            ("Text t = fresh(); for (Text u = t; false; ) {} i64 n = t.inspect();", "t"),
-            ("Text t = fresh(); while (true) { eat(t); { Text t = fresh(); break; } } i64 n = t.inspect();", "t"),
-            ("Text t = fresh(); defer t.inspect(); eat(t); { Text t = fresh(); return 0; }", "t"),
+            ("Text t = fresh(); bool f = true; Text u = f ? move t : fresh(); i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); for (Text u = move t; false; ) {} i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); while (true) { eat(move t); { Text t = fresh(); break; } } i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); defer t.inspect(); eat(move t); { Text t = fresh(); return 0; }", "t"),
             (
                 "Bin b = Bin.Full(fresh()); \
-                 match b { Full(move p): { eat(p); i64 n = p.inspect(); }, Empty: {} };",
+                 match b { Full(move p): { eat(move p); i64 n = p.inspect(); }, Empty: {} };",
                 "p",
             ),
             // A value block hands out its result before its defers run.
             (
                 "Bin b = Bin.Empty; \
-                 Text out = match b { Full(x): { Text leaf = fresh(); defer eat(leaf); leaf; }, \
+                 Text out = match b { Full(x): { Text leaf = fresh(); defer eat(move leaf); move leaf; }, \
                  Empty: fresh() };",
                 "leaf",
             ),
             (
                 "Text t = fresh(); Bin b = Bin.Empty; \
-                 Text out = match b { Full(x): { t; }, Empty: fresh() }; i64 n = t.inspect();",
+                 Text out = match b { Full(x): { move t; }, Empty: fresh() }; i64 n = t.inspect();",
                 "t",
             ),
             // A match arm and a conditional argument pass the taken value on.
             (
                 "Text t = fresh(); Bin b = Bin.Empty; \
-                 Text out = match b { Full(x): t, Empty: fresh() }; i64 n = t.inspect();",
+                 Text out = match b { Full(x): move t, Empty: fresh() }; i64 n = t.inspect();",
                 "t",
             ),
-            ("Text t = fresh(); bool f = true; eat(f ? t : fresh()); i64 n = t.inspect();", "t"),
+            ("Text t = fresh(); bool f = true; eat(f ? move t : fresh()); i64 n = t.inspect();", "t"),
             (
-                "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? t; \
+                "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? move t; \
                  i64 n = t.inspect();",
                 "t",
             ),
             (
-                "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() }); \
+                "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): move t, Empty: fresh() }); \
                  i64 n = t.inspect();",
                 "t",
             ),
@@ -4417,12 +4703,12 @@ mod tests {
         );
         for control in [
             "Shelf s = shelf(); Shelf other = shelf(); keep(&s.items[pick()], move other);",
-            "Text t = fresh(); while (false) { eat(t); } i64 n = t.inspect();",
-            "Text t = fresh(); { eat(t); return 0; } i64 n = t.inspect();",
+            "Text t = fresh(); while (false) { eat(move t); } i64 n = t.inspect();",
+            "Text t = fresh(); { eat(move t); return 0; } i64 n = t.inspect();",
             "Text t = fresh(); bool f = true; Text u = f ? fresh() : fresh(); i64 n = t.inspect();",
-            "Text t = fresh(); bool f = true; eat(f ? t : fresh());",
-            "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? t;",
-            "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): t, Empty: fresh() });",
+            "Text t = fresh(); bool f = true; eat(f ? move t : fresh());",
+            "Text t = fresh(); Optional<Text> none = Optional<Text>.None; Text u = none ? move t;",
+            "Text t = fresh(); Bin b = Bin.Empty; eat(match b { Full(x): move t, Empty: fresh() });",
             "Bin b = Bin.Empty; \
              Text out = match b { Full(x): { Text leaf = fresh(); defer leaf.inspect(); fresh(); }, \
              Empty: fresh() };",

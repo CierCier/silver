@@ -1,3 +1,4 @@
+import std.clone;
 import std.display;
 import std.fmt { utf8_encode };
 import std.io.file;
@@ -129,6 +130,18 @@ impl String {
     }
 }
 
+impl Clone for String {
+    /// Clone borrows self by shared reference, creates a deep copy, and returns it.
+    /// The caller retains ownership of the original string.
+    /// Sizes the copy to the content (len + NUL), not the source capacity.
+    String clone(&self) {
+        if (self.len == 0) {
+            return String.new();
+        }
+        return self.copy_range(0, self.len);
+    }
+}
+
 impl AsSlice<u8> for String {
     Slice<u8> as_slice(&self) {
         Slice<u8> s;
@@ -203,16 +216,6 @@ impl String {
         };
         value.fmt(&writer);
         self.push_bytes((u8*)writer.data, writer.len);
-    }
-
-    /// Clone borrows self by shared reference, creates a deep copy, and returns it.
-    /// The caller retains ownership of the original string.
-    /// Sizes the copy to the content (len + NUL), not the source capacity.
-    String clone(&self) {
-        if (self.len == 0) {
-            return String.new();
-        }
-        return self.copy_range(0, self.len);
     }
 
     /// Returns true when the contents equal `other` byte for byte; false for null.

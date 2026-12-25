@@ -21,7 +21,7 @@ i32 main() {
     h.other = Vec<i64>.new();
     h.other.push(4);
     Slice<i64> kept = h.other.as_slice();
-    i64 eaten = eat(h.items);
+    i64 eaten = eat(move h.items);
     h.items = Vec<i64>.new();
     h.items.push(2);
     Slice<i64> fresh = h.items.as_slice();

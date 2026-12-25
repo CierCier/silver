@@ -23,6 +23,7 @@
 // has both types and they are already exercised by std/rt/heap.ag, so this
 // port uses them directly (no wide-arithmetic fallback needed).
 
+import std.clone;
 import std.fmt;
 import std.io.file;
 import std.mem.alloc;
@@ -172,39 +173,6 @@ impl Value {
         return v;
     }
 
-    /// Deep-copy helper used by clone() (Vec<T> elements are shallow, so
-    /// composite payloads recurse).
-    /// Returns an independent deep copy.
-    Value clone(*self) {
-        Value v = Value.blank();
-        v.kind = self.kind;
-        v.ty = self.ty;
-        v.bool_val = self.bool_val;
-        v.int_val = self.int_val;
-        v.uint_val = self.uint_val;
-        v.float_val = self.float_val;
-        v.variant = self.variant;
-        v.has_inner = self.has_inner;
-        if (self.kind == VALUE_KIND_STRING) {
-            v.text = self.text.clone();
-        }
-        if (self.kind == VALUE_KIND_VEC || self.kind == VALUE_KIND_STRUCT
-            || self.kind == VALUE_KIND_ENUM) {
-            i64 i = 0;
-            while (i < self.items.len()) {
-                Value* elem = self.items.get_ptr(i);
-                v.items.push(elem.clone());
-                i += 1;
-            }
-        }
-        if (self.kind == VALUE_KIND_OPTIONAL && self.has_inner) {
-            Value* boxed = alloc_value();
-            *boxed = self.inner.clone();
-            v.inner = boxed;
-        }
-        return v;
-    }
-
     // -- Plain constructors (type tag is fixed or supplied by the caller) --
 
     /// Returns the unit value.
@@ -329,6 +297,41 @@ impl Value {
             return (str)self.text.to_str();
         }
         return (str)0;
+    }
+}
+
+impl Clone for Value {
+    /// Deep-copy helper used by clone() (Vec<T> elements are shallow, so
+    /// composite payloads recurse).
+    /// Returns an independent deep copy.
+    Value clone(&self) {
+        Value v = Value.blank();
+        v.kind = self.kind;
+        v.ty = self.ty;
+        v.bool_val = self.bool_val;
+        v.int_val = self.int_val;
+        v.uint_val = self.uint_val;
+        v.float_val = self.float_val;
+        v.variant = self.variant;
+        v.has_inner = self.has_inner;
+        if (self.kind == VALUE_KIND_STRING) {
+            v.text = self.text.clone();
+        }
+        if (self.kind == VALUE_KIND_VEC || self.kind == VALUE_KIND_STRUCT
+            || self.kind == VALUE_KIND_ENUM) {
+            i64 i = 0;
+            while (i < self.items.len()) {
+                Value* elem = self.items.get_ptr(i);
+                v.items.push(elem.clone());
+                i += 1;
+            }
+        }
+        if (self.kind == VALUE_KIND_OPTIONAL && self.has_inner) {
+            Value* boxed = alloc_value();
+            *boxed = self.inner.clone();
+            v.inner = boxed;
+        }
+        return v;
     }
 }
 

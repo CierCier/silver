@@ -1,0 +1,18 @@
+// safety: compile-fail
+// error: use of moved value 'item'
+// The variable of a `for` loop owns the item of its turn.
+import std.mem.vec;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+
+void take(Owner _value) {}
+
+i32 main() {
+    Vec<Owner> items = Vec<Owner>.new();
+    for item in items {
+        take(move item);
+        take(move item);
+    }
+    return 0;
+}

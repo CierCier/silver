@@ -6,8 +6,8 @@
 
 /// Swap two elements in place using move semantics.
 void swap<T>(T* a, T* b) {
-    T tmp = *a;
-    T val_b = *b;
+    T tmp = move *a;
+    T val_b = move *b;
     *a = move val_b;
     *b = move tmp;
 }

@@ -203,19 +203,6 @@ library, but a variable cannot be called either.
 i32 Vec = 1;
 ```
 
-**`D20`** `own.move`: a bare value is moved without a word, where it should be an error.
-`own.move-hint` does not exist yet for the same reason. `std`, `tests` and
-`examples` have about 60 places to change, not counting `launch` arguments.
-
-```silver accepted
-import std.string;
-String a = String.from_str("text");
-String b = a;
-```
-
-**`D21`** `own.clone`: there is no `Clone` trait. A few types, such as `String` and `Arc`,
-have a method called `clone`, and `Vec` has none.
-
 **`D22`** `own.path`: after a function empties a place through a `&mut` reference with
 `move *r`, its caller can still use the place. A value that was moved on this way is
 then used, or destroyed, a second time.

@@ -11,13 +11,15 @@ only of types that copy, as long as it does not implement `Drop`. Using such a
 value copies its bytes and leaves the original usable.
 
 **`own.move`** Every other value has to be moved. `move x` hands the value to a new
-owner and leaves the place `x` empty. Storing or passing a bare `x` is an error
-(`D20` in [Open questions](open-questions.md)). A value that no place holds, such
-as the result of a call, needs no `move`.
+owner and leaves the place `x` empty. Storing or passing a bare `x` is an error,
+whether `x` is a variable, a field, an element or what a raw pointer points to.
+Each result of a `match` or `?:`, and each argument of `launch`, is stored too. A
+value that no place holds, such as the result of a call, needs no `move`.
 
-**`own.move-bare`** Two forms move without the word. `return x` does, because the
-function ends there. The receiver of a method that takes `self` by value does, as
-in `x.unwrap()`, and so does `for a in x`, which calls such a method.
+**`own.move-bare`** Two forms move without the word. `return x` does if `x` is a
+local variable or a part of one, because the function ends there. The receiver of
+a method that takes `self` by value does, as in `x.unwrap()`, and so do `x ? other`
+and `for a in x`, which take `x` in the same way.
 
 ```silver error="use of moved value 'found'"
 import std.string;
@@ -53,8 +55,22 @@ i32 main() {
 
 Tests: `shared_reference_move`, `mut_reference_bare_move`, `reference_move_ok`
 
-**`own.clone`** `Clone` is a trait, and `x.clone()` makes a second value, in the way the type
-defines. The compiler never adds the call: a program that duplicates such a value says so.
+**`own.move-convert`** Converting a value on its own (`conv.implicit`), as in
+`str view = text`, only reads it. The value stays with its owner.
+
+**`own.global`** Nothing can move a global variable's value, or a part of it, because
+the rest of the program still reads it. This includes `return` and receivers.
+
+```silver error="a global keeps its value"
+import std.string;
+String name;
+String take_name() { return name; }
+i32 main() { return 0; }
+```
+
+**`own.clone`** `Clone` is a trait in `std.clone`, and `x.clone()` makes a second value,
+in the way the type defines. The compiler never adds the call: a program that
+duplicates such a value says so. A collection has a `clone` if its elements do.
 
 ```silver prints="text text"
 import std.string;
@@ -66,7 +82,23 @@ String b = a.clone();
 **`own.move-hint`** The error for a missing `move` suggests the fix. If the place is used
 again, later in its scope or in the next turn of a loop, it suggests `.clone()`.
 If not, it suggests `move`. If the place is used again and its type has no
-`clone`, it says so and suggests a borrow.
+`clone`, it says so and suggests a borrow. For a global it always suggests
+`.clone()` or a borrow.
+
+```silver error="not copied implicitly; write"
+import std.string;
+String a = String.from_str("text");
+String b = a;
+```
+
+```silver error="is used again; write"
+import std.string;
+String a = String.from_str("text");
+String b = a;
+@println("{}", a);
+```
+
+Tests: `bare_move_*`, `for_item_moved_twice`, `clone_element_missing`
 
 **`own.path`** Using a place is an error if any path to it has emptied it. This
 covers branches, loops, `break`, `continue` and `defer`. Assigning a new value

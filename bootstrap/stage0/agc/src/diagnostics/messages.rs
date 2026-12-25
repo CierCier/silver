@@ -292,10 +292,6 @@ pub fn enum_variant_field_count_mismatch(
     format!("enum variant '{variant}' of '{enum_name}' expects {expected} fields, got {got}")
 }
 
-pub fn payload_must_be_moved(ty: &impl Display) -> String {
-    format!("payload of type '{ty}' must be moved into the enum (it owns a resource)")
-}
-
 pub const ENUM_MEMBERS_TYPE_SCOPED: &str = "enum members must be accessed through the enum type name";
 
 pub fn generic_requests_did_not_converge(generations: usize) -> String {
@@ -362,6 +358,33 @@ pub fn use_of_possibly_uninitialized_value(name: &str) -> String {
     format!("use of possibly uninitialized value '{name}'")
 }
 
+/// `own.move-hint`: the fix depends on whether the place is used again.
+pub fn owned_value_needs_move(name: &str) -> String {
+    format!("'{name}' owns its value, which is not copied implicitly; write `move {name}` to hand it over")
+}
+
+pub fn global_cannot_be_moved(name: &str) -> String {
+    format!(
+        "'{name}' owns its value, which is not copied implicitly, and a global keeps its value; \
+         write `{name}.clone()`, or borrow it with `&{name}`"
+    )
+}
+
+pub fn owned_value_needs_clone(name: &str) -> String {
+    format!(
+        "'{name}' owns its value, which is not copied implicitly, and '{name}' is used again; \
+         write `{name}.clone()` to keep it"
+    )
+}
+
+pub fn owned_value_needs_borrow(name: &str, ty: &impl Display) -> String {
+    format!(
+        "'{name}' owns its value, which is not copied implicitly, and '{name}' is used again, \
+         but '{ty}' has no `clone`; borrow it with `&{name}`, or move it at its last use"
+    )
+}
+
+pub const NOTE_VALUE_USED_AGAIN: &str = "used again here";
 pub const NOTE_DECLARED_WITHOUT_VALUE: &str = "declared here without a value";
 pub const NOTE_VALUE_EXPLICITLY_MOVED: &str = "value explicitly moved here";
 pub const NOTE_VALUE_MOVED_BY_RETURN: &str = "value moved by return";
@@ -497,7 +520,7 @@ pub fn cannot_move_out_of_cast_operand(name: &str) -> String {
 
 pub fn cannot_move_out_of_borrowed_payload(name: &str) -> String {
     // A `[a, b]` pattern binds the tuple payload to a hidden name.
-    if name.starts_with(".agc.match_tuple.") {
+    if name.starts_with(crate::parser::HIDDEN_PREFIX) {
         return "cannot move the elements of a tuple payload out of the matched enum: it still owns them; write `move [a, b]` to take them".to_string();
     }
     format!(

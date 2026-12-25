@@ -25,7 +25,7 @@ i64 total(&Sink sink, Owner owner) {
     i64 sum = number(owner) + number(owner);
     sum += Sink.make(owner) + Sink.make(owner);
     sum += sink.add(owner) + sink.add(owner);
-    return sum + owner.id + sink.take(owner);
+    return sum + owner.id + sink.take(move owner);
 }
 
 i32 main() {

@@ -1715,7 +1715,9 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                     self.clear_drop_flag_of(inner)?;
                     return Ok(value);
                 }
-                let value = self.emit_expression_value(inner)?;
+                let mut value = self.emit_expression_value(inner)?;
+                let ty = self.resolve_argument_type(inner);
+                self.load_moved_array(&mut value, ty.as_ref())?;
                 if let ast::ExpressionKind::Identifier(ident) = inner.kind.as_ref() {
                     self.clear_binding_flags(&ident.name)?;
                 } else if let Some((root_name, path)) = self.lvalue_root_and_path(inner) {

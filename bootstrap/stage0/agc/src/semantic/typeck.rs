@@ -151,6 +151,8 @@ pub struct ResolvedCallable {
     pub return_type: Type,
     /// The parameters with the type arguments of this call.
     pub argument_types: Vec<Type>,
+    /// The type parameters of the body that holds the call.
+    pub type_parameters: HashSet<String>,
 }
 
 /// An instance method call's source span and method name. A `for` loop's

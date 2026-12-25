@@ -107,7 +107,7 @@ i32 main() {
         u16 port = 0;
         i32 r = bind_loopback(&listener, &port);
         assert_eq_i64(0, r, "bind");
-        g_listener = listener;
+        g_listener = move listener;
         g_status = -1;
         Task<void> server_handle = launch hung_server_main(0);
         if (!server_handle.started()) { assert_true(false, "spawn"); }
@@ -133,7 +133,7 @@ i32 main() {
         u16 port = 0;
         i32 r = bind_loopback(&listener, &port);
         assert_eq_i64(0, r, "bind");
-        g_listener = listener;
+        g_listener = move listener;
         g_status = -1;
         Task<void> server_handle = launch fast_server_main(0);
         if (!server_handle.started()) { assert_true(false, "spawn"); }

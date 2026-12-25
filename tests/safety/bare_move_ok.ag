@@ -1,0 +1,80 @@
+// safety: run-pass
+// What needs no `move`: a value that copies, a value that no place holds,
+// `return x`, and the receiver of a method or `?` that takes it by value.
+// A conversion only reads its operand. Each owner is dropped once.
+import std.mem.vec;
+import std.optional;
+import std.string;
+
+i64 drops;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { drops += 1; } }
+
+struct Id { i64 value; }
+impl Owner { cast Id(Owner self) { return { .value = self.id }; } }
+
+struct Label { str text; i64 id; }
+struct Plain { i64 id; [i64, bool] rest; }
+
+Owner make(i64 id) { return { .id = id }; }
+i64 take(Owner value) { return value.id; }
+i64 read(Plain value) { return value.id; }
+
+Owner same(Owner value) { return value; }
+Owner left_of([Owner, Owner] pair) { return move pair[0]; }
+
+
+Owner element(i64 id) {
+    Owner items[2];
+    items[0] = make(id);
+    items[1] = make(id + 1);
+    return items[0];
+}
+
+i32 main() {
+    Plain plain = { .id = 1, .rest = [2, true] };
+    Plain copy = plain;
+    i64 sum = read(plain) + read(copy) + plain.id;
+    if (sum != 3) { return 1; }
+
+    sum = take(make(4)) + take(same(make(5)));
+    if (sum != 9 || drops != 2) { return 2; }
+
+    Optional<Owner> some = Some(make(6));
+    Optional<Owner> none = None;
+    sum = take(some.unwrap()) + take(none ? make(7));
+    if (sum != 13 || drops != 4) { return 3; }
+
+    // A place that gets a new value can be moved again.
+    Owner again = make(1);
+    for i in 0..3 {
+        take(move again);
+        again = make(i);
+    }
+    if (drops != 7) { return 4; }
+
+    Vec<Owner> items = Vec<Owner>.new();
+    items.push(make(8));
+    items.push(make(9));
+    items.push(make(10));
+    sum = 0;
+    for item in items {
+        if (item.id == 9) { continue; }
+        sum += take(move item);
+    }
+    if (sum != 18 || drops != 10) { return 5; }
+
+    if (take(left_of([make(11), make(12)])) != 11 || drops != 12) { return 6; }
+    if (take(element(13)) != 13 || drops != 14) { return 7; }
+
+    String text = String.from_str("abc");
+    str view = text;
+    view = text;
+    Label label = { .text = text, .id = 1 };
+    if (view.len != 3 || label.text.len != 3 || text.len() != 3) { return 8; }
+    Owner number = make(15);
+    Id id = number;
+    if (id.value != 15 || number.id != 15 || drops != 14) { return 9; }
+    return 0;
+}

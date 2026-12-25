@@ -1,0 +1,27 @@
+/// Explicit duplication. The compiler never calls `clone` on its own: a value
+/// whose type copies is copied without a word, and any other one is moved with
+/// `move x` or duplicated with `x.clone()`.
+
+/// A type that can make a second, independent value of itself.
+trait Clone {
+    /// Returns a second value and leaves `self` as it is. A type that shares
+    /// what it points to, such as `Rc`, returns another handle to it.
+    Self clone(&self);
+}
+
+// The types that copy need these to be elements of a collection that is cloned.
+impl Clone for bool { bool clone(&self) { return *self; } }
+impl Clone for char { char clone(&self) { return *self; } }
+impl Clone for i8 { i8 clone(&self) { return *self; } }
+impl Clone for i16 { i16 clone(&self) { return *self; } }
+impl Clone for i32 { i32 clone(&self) { return *self; } }
+impl Clone for i64 { i64 clone(&self) { return *self; } }
+impl Clone for i128 { i128 clone(&self) { return *self; } }
+impl Clone for u8 { u8 clone(&self) { return *self; } }
+impl Clone for u16 { u16 clone(&self) { return *self; } }
+impl Clone for u32 { u32 clone(&self) { return *self; } }
+impl Clone for u64 { u64 clone(&self) { return *self; } }
+impl Clone for u128 { u128 clone(&self) { return *self; } }
+impl Clone for f32 { f32 clone(&self) { return *self; } }
+impl Clone for f64 { f64 clone(&self) { return *self; } }
+impl Clone for str { str clone(&self) { return *self; } }

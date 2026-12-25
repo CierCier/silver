@@ -1554,14 +1554,28 @@ control cleanup of local owned values.
 `TypeProperties {is_copy, needs_drop}` is the single source of truth:
 
 - **Copy** (bitwise, `copy_from` — no invalidation): primitives (`bool`, `i8`/`i16`/`i32`/`i64`/`u8`…/`f32`/`f64`/`char`), raw pointers (`T*`), and structs/enums without a `Drop` implementation whose every field/variant payload is Copy. `T x = y` copies.
-- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y` if its type has a `clone` method (`Vec<T>` has none: borrow it). Leaving the word out is an error in the [specification](docs/spec/ownership.md), but the compiler does not check it yet and moves. LSP shows implicit `move`/`copy` inlay hints before the source place.
+- **Move** (destructive, `move_out` — invalidates source): `String`, `Vec<T>`, `HashMap<K,V>`, `HashSet<K>`, `Deque<T>`, `Box<T>`, `Rc<T>`, `File`, etc., any type with its own `Drop` implementation (even when every field is Copy), and any struct containing them. Write `T x = move y`, `x = move y`, `f(move y)` and `{ .f = move y }`, or `y.clone()` to keep `y` if its type implements `Clone`. Leaving the word out is an error that suggests the one that fits. Only `return y`, the receiver of a consuming method such as `y.unwrap()`, `y ? other` and `for a in y` move `y` without it. A global cannot be moved: clone or borrow it.
 
 ```silver
 String a = String.from_str("hello");
 String b = move a;     // `a` is uninitialized after
 String c = b.clone();  // `b` stays live
 i64 x = 42;
-i64 y = x;             // copy — LSP shows `copy` before `x`, `x` stays live
+i64 y = x;             // copy, `x` stays live
+```
+
+`Clone` is in `std.clone`, and the compiler never calls it. Scalars, `str`,
+`String`, `Rc`, `Arc`, and `Vec`, `Deque`, `HashMap`, `HashSet`, `Box`,
+`Optional` and `Result` of types with a clone implement it. Add it to your own:
+
+```silver
+import std.clone;
+
+struct User { String name; i64 id; }
+
+impl Clone for User {
+    User clone(&self) { return { .name = self.name.clone(), .id = self.id }; }
+}
 ```
 
 Moves are field-granular via `Place {local, projections}` with `is_prefix_of`/`overlaps`:

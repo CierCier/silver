@@ -12,8 +12,8 @@ void reverse<T>(Vec<T>* v) {
     i64 i = 0;
     i64 j = v.len - 1;
     while (i < j) {
-        T tmp = v.data[i];
-        T val_j = v.data[j];
+        T tmp = move v.data[i];
+        T val_j = move v.data[j];
         v.data[i] = move val_j;
         v.data[j] = move tmp;
         i = i + 1;
@@ -26,8 +26,8 @@ void reverse_slice<T>(T* data, i64 len) {
     i64 i = 0;
     i64 j = len - 1;
     while (i < j) {
-        T tmp = data[i];
-        T val_j = data[j];
+        T tmp = move data[i];
+        T val_j = move data[j];
         data[i] = move val_j;
         data[j] = move tmp;
         i = i + 1;

@@ -1,9 +1,122 @@
 // Test suite for HashSet<K> — hash set backed by HashMap<K, bool>.
 import std.test;
+import std.clone;
+import std.collections.deque;
+import std.map;
+import std.mem.arc;
+import std.mem.box;
+import std.mem.rc;
+import std.mem.vec;
+import std.optional;
+import std.result;
+import std.string;
 import std.collections.set;
+
+i32 counted_live = 0;
+
+/// An owned value whose clones are counted.
+struct Counted { i32 id; }
+
+Counted counted(i32 id) {
+    counted_live += 1;
+    return { .id = id };
+}
+
+impl Drop for Counted {
+    void drop(*self) { counted_live -= 1; }
+}
+
+impl Clone for Counted {
+    Counted clone(&self) { return counted(self.id); }
+}
+
+T clone_twice<T{Clone}>(&T value) {
+    T first = value.clone();
+    return first.clone();
+}
+
+HashSet<String> words(str first, str second) {
+    HashSet<String> set = HashSet<String>.new();
+    set.insert(String.from_str(first));
+    set.insert(String.from_str(second));
+    return set;
+}
+
+void test_owned_set_algebra() {
+    HashSet<String> a = words("one", "two");
+    HashSet<String> b = words("two", "three");
+    HashSet<String> all = a.union(&b);
+    HashSet<String> both = a.intersection(&b);
+    HashSet<String> rest = a.difference(&b);
+    HashSet<String> either = a.symmetric_difference(&b);
+    assert_eq_i64(all.len(), 3, "union of owned keys");
+    assert_eq_i64(both.len(), 1, "intersection of owned keys");
+    assert_eq_i64(rest.len(), 1, "difference of owned keys");
+    assert_eq_i64(either.len(), 2, "symmetric difference of owned keys");
+    assert_true(either.contains(String.from_str("three")), "the result owns its keys");
+    all.drop(); both.drop(); rest.drop(); either.drop();
+    assert_true(a.contains(String.from_str("one")) && a.contains(String.from_str("two")), "a keeps its keys");
+    assert_true(b.contains(String.from_str("two")) && b.contains(String.from_str("three")), "b keeps its keys");
+}
+
+void test_clone() {
+    {
+        Vec<Counted> list = Vec<Counted>.new();
+        list.push(counted(1));
+        list.push(counted(2));
+        Vec<Counted> list_copy = list.clone();
+        assert_eq_i32(counted_live, 4, "a Vec clones each element");
+        assert_eq_i32(list_copy.get_ref(1).id, 2, "a Vec clone keeps the order");
+
+        // Wrap the ring, so the front is not at index 0.
+        Deque<Counted> ring = Deque<Counted>.new();
+        ring.push_back(counted(4));
+        ring.push_front(counted(3));
+        Deque<Counted> ring_copy = ring.clone();
+        assert_eq_i32(ring_copy.pop_front().id, 3, "a Deque clone keeps the front");
+        assert_eq_i32(ring_copy.pop_front().id, 4, "a Deque clone keeps the back");
+        assert_eq_i64(ring.len(), 2, "the cloned Deque keeps its elements");
+
+        HashMap<String, Counted> map = HashMap<String, Counted>.new();
+        map.insert(String.from_str("key"), counted(5));
+        HashMap<String, Counted> map_copy = map.clone();
+        map.erase(String.from_str("key"));
+        assert_eq_i32(map_copy.get_ref(String.from_str("key")).id, 5, "a HashMap clone has its own entries");
+
+        HashSet<String> set = words("x", "y");
+        HashSet<String> set_copy = set.clone();
+        set.erase(String.from_str("x"));
+        assert_true(set_copy.contains(String.from_str("x")), "a HashSet clone has its own keys");
+
+        Optional<Counted> some = Some(counted(6));
+        Optional<Counted> none = None;
+        assert_eq_i32(some.clone().unwrap().id, 6, "Some clones its value");
+        assert_true(none.clone().is_none() && some.is_some(), "None clones to None");
+        Result<Counted, String> bad = Err(String.from_str("bad"));
+        Result<Counted, String> bad_copy = bad.clone();
+        assert_true(bad_copy.is_err() && bad.is_err(), "Err clones its error");
+
+        Box<Counted> boxed = Box<Counted>.new(counted(7));
+        Box<Counted> boxed_copy = boxed.clone();
+        assert_true(boxed.get() != boxed_copy.get(), "a Box clone has its own allocation");
+        assert_eq_i32(boxed_copy.get().id, 7, "a Box clones its value");
+
+        Rc<Counted> shared_value = Rc<Counted>.new(counted(8));
+        Rc<Counted> handle = shared_value.clone();
+        assert_true(handle.get() == shared_value.get(), "an Rc clone shares the value");
+        Arc<Counted> atomic = Arc<Counted>.new(counted(9));
+        Arc<Counted> atomic_handle = clone_twice(&atomic);
+        assert_true(atomic_handle.get() == atomic.get(), "a generic clone of an Arc shares the value");
+        i64 number = 10;
+        assert_eq_i64(clone_twice(&number), 10, "a scalar has a clone");
+    }
+    assert_eq_i32(counted_live, 0, "every clone is dropped once");
+}
 
 i32 main() {
     STDOUT.write_str("=== HashSet Tests ===\n\n");
+    test_owned_set_algebra();
+    test_clone();
 
     // --- new ---
     STDOUT.write_str("--- new ---\n");

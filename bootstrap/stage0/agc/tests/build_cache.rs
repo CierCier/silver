@@ -370,17 +370,17 @@ impl Counted[2] {
 i32 moved_receiver(i32 n) {
     Counted c[2] = { { .v = 1 }, { .v = 2 } };
     Counted d[2] = { { .v = 3 }, { .v = 4 } };
-    return (n > 100 ? c : d).head();
+    return (n > 100 ? move c : move d).head();
 }
 i32 moved_raw_receiver(i32 n) {
     Counted c[2] = { { .v = 1 }, { .v = 2 } };
     Counted d[2] = { { .v = 3 }, { .v = 4 } };
-    return (n > 100 ? c : d).raw();
+    return (n > 100 ? move c : move d).raw();
 }
 i32 moved_value_receiver(i32 n) {
     Counted c[2] = { { .v = 1 }, { .v = 2 } };
     Counted d[2] = { { .v = 3 }, { .v = 4 } };
-    return (n > 100 ? c : d).take();
+    return (n > 100 ? move c : move d).take();
 }
 // A returned array is a temporary that owns its elements as well.
 Counted[2] make_counted() { Counted c[2] = { { .v = 5 }, { .v = 6 } }; return c; }
@@ -782,12 +782,12 @@ fn imported_destructors_run_from_source_and_the_module_artifact() {
          log = 0;\n    \
          {\n        \
          Loud a = loud(&log, 1);\n        \
-         eat(a);\n        \
+         eat(move a);\n        \
          Loud b = loud(&log, 2);\n        \
          b.done();\n        \
          Loud c = loud(&log, 3);\n        \
          Loud d = loud(&log, 4);\n        \
-         c.take(d);\n    \
+         c.take(move d);\n    \
          }\n    \
          if (log != 1243) { return 2; }\n    \
          return 0;\n}\n",
