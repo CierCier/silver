@@ -178,27 +178,27 @@ fn update_shared<K: Eq + std::hash::Hash, T: Clone>(
 }
 
 /// The generic declarations of the imported modules, and the signature of the
-/// function that each call in them means, by the call's place.
+/// function that each call in them means.
 #[derive(Default)]
 pub struct ImportedTemplates {
     pub items: Vec<ast::Item>,
-    pub calls: HashMap<(u32, usize, usize), (Vec<Type>, Type)>,
+    pub calls: HashMap<CallSiteKey, (Vec<Type>, Type)>,
 }
 
 impl ImportedTemplates {
     pub fn chosen(&self, call: Span) -> Option<&(Vec<Type>, Type)> {
-        self.calls.get(&(call.file, call.start, call.end))
+        self.calls.get(&(call.file, call.start, call.end, call.expansion))
     }
 }
 
 /// Writes the type arguments of calls out: nothing infers them in the importer.
-struct WriteTypeArguments<'a>(HashMap<(u32, usize, usize), &'a [String]>);
+struct WriteTypeArguments<'a>(HashMap<CallSiteKey, &'a [String]>);
 
 impl VisitMut for WriteTypeArguments<'_> {
     fn expression(&mut self, expr: &mut ast::Expression) {
         if let ast::ExpressionKind::Call { function, .. } = expr.kind.as_mut()
             && let ast::ExpressionKind::Identifier(name) = function.kind.as_ref()
-            && let Some(arguments) = self.0.get(&(expr.span.file, expr.span.start, expr.span.end))
+            && let Some(arguments) = self.0.get(&(expr.span.file, expr.span.start, expr.span.end, expr.span.expansion))
         {
             let generics = arguments.iter().filter_map(|key| ast_type_from_canonical_key(key).ok()).collect();
             let named = ast::NamedType { path: vec![name.clone()], generics: Some(generics) };
@@ -220,15 +220,14 @@ pub fn imported_templates(imported_modules: &[ModuleArtifact]) -> ImportedTempla
             span: Span::default(),
         };
         let mut arguments = HashMap::default();
-        for (file, call) in module.placed_template_calls() {
-            let place = (file, call.start, call.end);
+        for (site, call) in module.chosen_calls(&templates.items) {
             let types: Option<Vec<Type>> =
                 call.parameters.iter().map(|key| Type::from_canonical_key(key).ok()).collect();
             if let (Some(parameters), Ok(return_type)) = (types, Type::from_canonical_key(&call.return_type)) {
-                imported.calls.insert(place, (parameters, return_type));
+                imported.calls.insert(site, (parameters, return_type));
             }
             if !call.type_arguments.is_empty() {
-                arguments.insert(place, &call.type_arguments[..]);
+                arguments.insert(site, &call.type_arguments[..]);
             }
         }
         let mut write = WriteTypeArguments(arguments);

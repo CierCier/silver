@@ -1,12 +1,12 @@
 # AGM module artifact format
 
-The compiler reads and writes **v20**. Rebuild modules and their compiled
+The compiler reads and writes **v21**. Rebuild modules and their compiled
 objects with the consuming compiler: any other version is rejected with
 `invalid module interface header`.
 
 ## Layout
 
-1. Six bytes `41 47 4d 00 00 14` in hex. The last one is the version.
+1. Six bytes `41 47 4d 00 00 15` in hex. The last one is the version.
 2. One JSON object, UTF-8, up to the end of the file. Bytes after it are an error.
 
 The object is the `ModuleArtifact` struct in the
@@ -25,6 +25,7 @@ Rust name, such as `"Function"`.
 | `exports` | Every exported declaration, in source order |
 | `native_libs`, `native_lib_paths` | Libraries to link and where to look for them |
 | `generic_templates`, `const_templates` | Source text of declarations that importers specialize |
+| `template_calls` | Overload and type arguments of each function call in `generic_templates` |
 | `unsafe_to_call` | Link name and reason for each function that is unsafe to call |
 
 Change the version byte with any change to these types or to what their strings mean.
@@ -36,6 +37,11 @@ all trait implementations. Complete implementation declarations preserve trait
 arguments, owner parameters, and bounds, including implementations with no methods.
 Bound checking uses these templates rather than inferring an implementation from
 the optional trait name on a method export.
+
+An importer does not check the bodies of `generic_templates`. `template_calls`
+tells it which function each call means and with which type arguments. An entry
+names the template, the place where the call is written, and how many calls from
+that place come before it, since each use of a macro makes one.
 
 `const_templates` holds the const generic declarations. Each retains its
 parameter kinds, declared types, dependent expressions and body. A consumer

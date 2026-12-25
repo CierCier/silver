@@ -999,18 +999,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             // the value-arity count comes a single underscore, then the
             // sanitized param types.
             let param_prefix = format!("{base_prefix}{}_", arity);
-            let chosen = self.imported_templates.chosen(call).and_then(|chosen| {
-                let templates = self.generic_function_templates.get(&fn_name)?;
-                let (template, _) = templates.iter().find(|(template, _)| signature(template) == *chosen)?;
-                let params = template_type_params(template);
-                let mapping = params.into_iter().zip(rhs_args.iter().cloned()).collect();
-                let instance = mangle_function_instance(template, &rhs_args, &mapping);
-                self.function_name_to_symbol.contains_key(&instance).then_some(instance)
-            });
-            let found = chosen.or_else(|| {
+            let found = if let Some(chosen) = self.imported_templates.chosen(call) {
+                // Until the chosen instance is declared the call stays as it is.
+                let templates = self.generic_function_templates.get(&fn_name).into_iter().flatten();
+                let template = templates.map(|(template, _)| template).find(|template| signature(template) == *chosen);
+                let instance = template.map(|template| {
+                    let params = template_type_params(template);
+                    let mapping = params.into_iter().zip(rhs_args.iter().cloned()).collect();
+                    mangle_function_instance(template, &rhs_args, &mapping)
+                });
+                instance.filter(|instance| self.function_name_to_symbol.contains_key(instance))
+            } else {
                 let names = self.function_name_to_symbol.keys();
                 names.filter(|name| name.starts_with(&param_prefix)).min_by_key(|name| name.len()).cloned()
-            });
+            };
             if let Some(mangled) = found {
                 *function = ast::Expression {
                     kind: Box::new(ast::ExpressionKind::Identifier(ast::Identifier {

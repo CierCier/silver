@@ -1053,6 +1053,9 @@ fn an_imported_generic_body_calls_what_the_checker_chose() {
     project.write(
         "helper.ag",
         r#"import std.io;
+import std.mem.vec;
+import std.ops;
+macro choose(v, tag) { return pick(v, tag); }
 i64 pick<T>(T _v, bool _b) { return 200; }
 i64 pick<T>(T _v, i64 n) { return 100 + n; }
 i64 pick(bool _v, str _s) { return 500; }
@@ -1068,6 +1071,25 @@ i64 arguments<T>(T v, i32 n, &i32 r, i32* p) {
 }
 i64 closest<T>(T v, i32 a, i64 b) { return 10 * near(v, a) + near(v, b); }
 i64 literals<T>(T v, i32 n) { return 10 * size(5, 6) + size(1, n) + pick(true, "x"); }
+// Each use of the macro means its own overload.
+i64 expanded<T>(T v) { return 1000 * @choose(v, true) + @choose(@choose(v, 1), @choose(v, three()) > 0); }
+struct Value { i64 n; }
+impl Add<Value> for Value {
+    Value __add(self, Value other) { Value sum = { .n = self.n + other.n }; return sum; }
+}
+T twice<T>(T v, i32 _n) { return v + v; }
+T twice<T>(T v, bool _b) { return v; }
+Vec<T> filled<T>(T v, i32 n) {
+    Vec<T> all = Vec<T>.new();
+    for i in 0..n { all.push(v); }
+    return move all;
+}
+Vec<T> filled<T>(T _v, bool _b) { return Vec<T>.new(); }
+// `+` and the index resolve methods at the place of the calls.
+i64 operators<T>(T _v, Value value) {
+    Value sum = twice(value, (i32)1);
+    return 10 * sum.n + filled((i64)7, three())[2];
+}
 struct Box<T> { T v; }
 impl<T> Box<T> {
     &Box<T> me(&self) { return self; }
@@ -1092,8 +1114,12 @@ i32 main() {
     i32 n = 7;
     Box<u8> box = { .v = 1 };
     @println("{} {}", arguments<u8>(1, 7, &n, &n), closest<u8>(1, 1, 1));
+    // Declares an instance that `lazy` must not take for its own.
+    i64 other = pick<u8>(1, true);
     i64 lazy = box.lazy();
-    @println("{} {} {}", literals<u8>(1, 1), lazy, box.result());
+    @println("{} {} {} {}", literals<u8>(1, 1), other, lazy, box.result());
+    Value value = { .n = 4 };
+    @println("{} {}", expanded<u8>(1), operators<u8>(1, value));
     return 0;
 }
 "#,
@@ -1103,7 +1129,7 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 107 7\n", "{cache:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "419629 21\n103\n544 200 107 7\n200200 87\n", "{cache:?}");
     }
 }
 
