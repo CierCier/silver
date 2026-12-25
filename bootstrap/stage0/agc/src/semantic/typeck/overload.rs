@@ -180,9 +180,15 @@ impl TypeChecker {
         mapping: &HashMap<String, Type>,
         return_type: &Type,
     ) {
+        let site = (span.file, span.start, span.end, span.expansion);
+        // The method that a loop, an index or a slice calls on the result of a
+        // function call has that call's place.
+        if is_method && self.resolved_callables.get(&site).is_some_and(|call| !call.identity.is_method) {
+            return;
+        }
         let carriers = self.lambda_carrier_parameters(params, mapping, return_type);
         self.resolved_callables.insert(
-            (span.file, span.start, span.end, span.expansion),
+            site,
             ResolvedCallable {
                 identity: CallableIdentity::from_decl_span(declaration, is_method),
                 returns_reference: matches!(return_type, Type::Reference { .. }) || carriers.is_some(),

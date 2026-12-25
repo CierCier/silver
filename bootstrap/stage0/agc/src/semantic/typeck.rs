@@ -5204,30 +5204,23 @@ impl TypeChecker {
                 req.origin_span.end,
                 req.origin_span.expansion,
             );
-            let saved_callable = self.resolved_callables.get(&site).cloned();
             let saved_consuming: Vec<_> = self
                 .consuming_method_calls
                 .iter()
                 .filter(|(key, _)| key.0 == site)
                 .map(|(key, value)| (key.clone(), *value))
                 .collect();
-            let resolved = self.resolve_method_overload_types(
-                &receiver,
-                &req.name,
-                &args,
-                None,
-                req.style,
-                None,
-                req.origin_span,
-            );
-            match saved_callable {
-                Some(value) => {
-                    self.resolved_callables.insert(site, value);
-                }
-                None => {
-                    self.resolved_callables.remove(&site);
-                }
-            }
+            let (resolved, _) = self.probing_at(req.origin_span, |checker| {
+                checker.resolve_method_overload_types(
+                    &receiver,
+                    &req.name,
+                    &args,
+                    None,
+                    req.style,
+                    None,
+                    req.origin_span,
+                )
+            });
             self.consuming_method_calls.retain(|key, _| key.0 != site);
             for (key, value) in saved_consuming {
                 self.consuming_method_calls.insert(key, value);
