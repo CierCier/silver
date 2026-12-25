@@ -218,3 +218,20 @@ String b = a;
 
 **`D21`** `own.clone`: there is no `Clone` trait. A few types, such as `String` and `Arc`,
 have a method called `clone`, and `Vec` has none.
+
+**`D22`** `own.path`: after a function empties a place through a `&mut` reference with
+`move *r`, its caller can still use the place. A value that was moved on this way is
+then used, or destroyed, a second time.
+
+```silver accepted
+struct D { i32 n; }
+impl Drop for D { void drop(*self) { } }
+void eat(D d) { }
+void take(&mut D r) { eat(move *r); }
+i32 main() {
+    D d = { .n = 1 };
+    take(&mut d);
+    @println("{}", d.n);
+    return 0;
+}
+```
