@@ -1,0 +1,32 @@
+// safety: compile-fail
+// error: use of moved value 'first'
+// error: use of moved value 'second'
+// error: use of moved value 'third'
+// A method takes a by-value argument whatever its receiver is.
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) {} }
+
+struct Sink { i64 id; }
+impl Sink {
+    void accept(&self, Owner _value) {}
+    void make(Owner _value) {}
+}
+
+Sink sink() { return { .id = 0 }; }
+
+void borrowed(&Sink sink, Owner first) {
+    sink.accept(first);
+    sink.accept(first);
+}
+
+void temporary(Owner second) {
+    sink().accept(second);
+    sink().accept(second);
+}
+
+void named(Owner third) {
+    Sink.make(third);
+    Sink.make(third);
+}
+
+i32 main() { return 0; }

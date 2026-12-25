@@ -10,9 +10,13 @@
 // error: cannot take a 'Fallback' out of a shared reference
 // error: cannot take a 'Chosen' out of a shared reference
 // error: cannot take a 'Nested' out of a shared reference
+// error: cannot take a 'Passed' out of a shared reference
+// error: cannot take a 'Made' out of a shared reference
+// error: cannot move an element out of 'Vec<Indexed>' by indexing
 // error: cannot take a 'Optional<Matched>' out of a shared reference
 // A reference does not own its value, so taking the value by copying its bytes
 // would drop it twice.
+import std.mem.vec;
 import std.optional;
 
 struct Argument { i64 id; }
@@ -39,8 +43,19 @@ struct Nested { i64 id; }
 impl Drop for Nested { void drop(*self) {} }
 struct Matched { i64 id; }
 impl Drop for Matched { void drop(*self) {} }
+struct Passed { i64 id; }
+impl Drop for Passed { void drop(*self) {} }
+struct Made { i64 id; }
+impl Drop for Made { void drop(*self) {} }
+struct Indexed { i64 id; }
+impl Drop for Indexed { void drop(*self) {} }
 struct Holder { Field value; }
 struct Outer { Nested inner; }
+struct Sink { i64 id; }
+impl Sink {
+    void accept(&self, Passed _value) {}
+    void make(Made _value) {}
+}
 impl Receiver { void consume(self) {} }
 
 void take<T>(T _value) {}
@@ -56,6 +71,9 @@ void receiver(&Receiver view) { (*view).consume(); }
 void fallback(Optional<Fallback> value, &Fallback view) { Fallback _taken = (move value) ? *view; }
 void chosen(&Chosen view, bool first) { take(first ? *view : *view); }
 void nested(&Outer view) { take(view.inner); }
+void passed(&Sink sink, &Passed view) { sink.accept(*view); }
+void made(&Made view) { Sink.make(*view); }
+void indexed(&Vec<Indexed> view) { take(view[0]); }
 void matched(&Optional<Matched> view) {
     match *view {
         Some(move value) : { take(move value); }

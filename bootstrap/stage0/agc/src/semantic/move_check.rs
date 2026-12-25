@@ -1086,13 +1086,27 @@ impl MoveChecker {
         index: usize,
         var_types: &FxHashMap<String, ast::Type>,
     ) -> bool {
-        self.receiver_type(receiver, var_types).is_some_and(|ty| {
-            self.facts.value_method_args.contains(&(
-                Facts::owner_key(&ty),
-                method.to_string(),
-                index,
-            ))
-        })
+        let owner = match receiver.kind.as_ref() {
+            ast::ExpressionKind::TypeName(ty) => Facts::owner_key(ty),
+            _ => match self.receiver_type(receiver, var_types).or_else(|| receiver.ty.get()) {
+                Some(ty) => Facts::owner_key(Self::strip_view(&ty)),
+                None => match receiver.kind.as_ref() {
+                    // `Sink.make(value)`: the receiver names the type.
+                    ast::ExpressionKind::Identifier(name) => name.name.clone(),
+                    _ => return false,
+                },
+            },
+        };
+        self.facts.value_method_args.contains(&(owner, method.to_string(), index))
+    }
+
+    /// The type `ty` refers or points to, or `ty` itself.
+    fn strip_view(ty: &ast::Type) -> &ast::Type {
+        match ty.kind.as_ref() {
+            ast::TypeKind::Reference(reference) => Self::strip_view(&reference.inner),
+            ast::TypeKind::Pointer(pointer) => Self::strip_view(&pointer.inner),
+            _ => ty,
+        }
     }
 
     fn receiver_type(
@@ -1231,9 +1245,14 @@ impl MoveChecker {
         let ast::ExpressionKind::Index { object, index } = element.kind.as_ref() else {
             return false;
         };
-        let Some(container) = self.receiver_type(object, var_types) else {
+        let Some(mut container) = self.receiver_type(object, var_types).or_else(|| object.ty.get()) else {
             return false;
         };
+        // Indexing a reference reaches the container, while indexing a raw
+        // pointer reaches the values it points to.
+        while let ast::TypeKind::Reference(reference) = container.kind.as_ref() {
+            container = reference.inner.as_ref().clone();
+        }
         if !matches!(container.kind.as_ref(), ast::TypeKind::Named(_)) {
             return false;
         }
