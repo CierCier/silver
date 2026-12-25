@@ -1140,6 +1140,7 @@ fn an_imported_generic_body_means_what_its_module_checked() {
     project.write(
         "helper.ag",
         r#"import std.mem.vec;
+import std.slice;
 import std.string;
 macro doubled(v) { let twice = v + v; return twice; }
 i64 looped<T>(&Vec<T> v) {
@@ -1179,6 +1180,13 @@ i64 matched<T>(T v) {
     i64 some = match wrap(v, true) { Some(_x) : 1, None : 0, } + match wrap(v, false) { Some(_x) : 0, None : 2, };
     return some * 10 + match check(v, false) { Ok(_x) : 0, Err(e) : e.code, };
 }
+i64 views<T>(T _v) {
+    i32[2] a = {1, 2};
+    Slice<i32> s = a[:];
+    Optional<&Slice<i32>> none = None;
+    Optional<&Slice<i32>> some = Some(&s);
+    return match none { Some(_x) : 0, None : 10, } + match some { Some(x) : (i64)x.len(), None : 0, };
+}
 i64 inferred<T>(T v) {
     let big = 4294967296;
     let some = wrap(v, true);
@@ -1207,7 +1215,7 @@ i32 main() {
     bytes.push(2);
     Trip<u8> trip = { .id = 1, .length = { .n = 4 } };
     @println("{} {}", looped(&bytes), strings<u8>(1));
-    @println("{} {} {}", matched<u8>(1), inferred<u8>(1), trip.far());
+    @println("{} {} {} {}", matched<u8>(1), views<u8>(1), inferred<u8>(1), trip.far());
     return 0;
 }
 "#,
@@ -1217,7 +1225,7 @@ i32 main() {
         assert_success(&build, &format!("{cache:?}"));
         let run = Command::new(&program).output().expect("run program");
         assert_success(&run, &format!("{cache:?}"));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n33 8589934595 44\n", "{cache:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "22000000006 42\n33 12 8589934595 44\n", "{cache:?}");
     }
 }
 
