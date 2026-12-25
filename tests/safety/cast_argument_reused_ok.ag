@@ -1,0 +1,37 @@
+// safety: run-pass
+// A user-defined cast of an argument only reads the value, so it can be passed
+// again. A cast between two instances of one generic type is one as well.
+i64 drops;
+
+struct Owner { i64 id; }
+impl Drop for Owner { void drop(*self) { drops += 1; } }
+impl Owner { cast i64(Owner self) { return self.id; } }
+
+struct Tagged<T> { T value; }
+impl Tagged<i64> {
+    cast Tagged<u64>(Tagged<i64> self) { return { .value = (u64)self.value + 1 }; }
+}
+u64 read(Tagged<u64> tagged) { return tagged.value; }
+
+i64 number(i64 n) { return n; }
+struct Sink { i64 base; }
+impl Sink {
+    i64 make(i64 n) { return n; }
+    i64 add(&self, i64 n) { return self.base + n; }
+    i64 take(&self, Owner owner) { return owner.id; }
+}
+
+i64 total(&Sink sink, Owner owner) {
+    i64 sum = number(owner) + number(owner);
+    sum += Sink.make(owner) + Sink.make(owner);
+    sum += sink.add(owner) + sink.add(owner);
+    return sum + owner.id + sink.take(owner);
+}
+
+i32 main() {
+    Tagged<i64> tagged = { .value = 4 };
+    if (read(tagged) != 5 || read(tagged) != 5) { return 1; }
+    Sink sink = { .base = 1 };
+    if (total(&sink, { .id = 2 }) != 18) { return 2; }
+    return drops == 1 ? 0 : 3;
+}
