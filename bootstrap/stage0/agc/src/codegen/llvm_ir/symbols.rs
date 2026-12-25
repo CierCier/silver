@@ -1450,8 +1450,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         template: &ast::ImplItem,
         args: &[ast::Type],
     ) -> Option<HashMap<String, ast::Type>> {
-        let args: Vec<Type> = args.iter().map(Type::from_ast).collect();
-        let mapping = impl_arguments(template, &args, Default::default())?;
+        // The type can be a pointer to the one that has the parameters.
+        let named = Self::extract_named_type_owned(&template.self_type)?;
+        let types = |types: &[ast::Type]| types.iter().map(Type::from_ast).collect::<Vec<_>>();
+        let mapping = impl_arguments(template, &types(named.generics.as_ref()?), &types(args), Default::default())?;
         (self.impl_applies)(template, &mapping)
             .then(|| mapping.into_iter().map(|(param, arg)| (param, arg.to_ast())).collect())
     }

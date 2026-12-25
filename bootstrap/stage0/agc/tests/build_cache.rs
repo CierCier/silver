@@ -932,6 +932,9 @@ impl<T{Named}> Drop for Box<T> { void drop(*self) { dropped = dropped + self.val
 impl<T{Named}> Display for Box<T> { void fmt(&self, &mut BufWriter out) { out.write_str("named"); } }
 struct Pair<T> { T a; }
 impl<T> Display for Box<Pair<T>> { void fmt(&self, &mut BufWriter out) { out.write_str("pair"); } }
+trait Peek { i64 peek(*self); }
+impl<T> Peek for Box<T>* { i64 peek(*self) { return 7; } }
+i64 look<T>(Box<T>* target) { return target.peek(); }
 // Only for `Box<Item>`: `Item` is no type parameter.
 impl Box<Item> { i64 pick(&self, i64 _n) { return self.value.n; } }
 impl<T> Box<T> {
@@ -961,6 +964,7 @@ i32 main() {
         Box<Plain> plain = { .value = { .a = 1 } };
         Box<Pair<i32>> pair = { .value = { .a = 1 } };
         @println("{} {} {}", item, number, pair);
+        if (look<i32>(&number) != 7) { return 5; }
         if (item.direct() != 5 || item.pick((i64)1) != 3) { return 4; }
         if (plain.direct() != 5 || plain.chained() != 5 || plain.stored() != 5) { return 1; }
         if (plain.widened(4) != 34) { return 2; }

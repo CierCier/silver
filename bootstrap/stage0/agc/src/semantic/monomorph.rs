@@ -1911,13 +1911,15 @@ fn build_mapping_from_generics(
 /// What the type parameters of `impl_item` stand for in `inst`, by the impl's
 /// own names for them, or `None` if it is not an impl of that instance.
 fn impl_mapping(impl_item: &ast::ImplItem, inst: &TypeInstance) -> Option<HashMap<String, Type>> {
-    impl_arguments(impl_item, &inst.args, inst.mapping.keys().cloned().collect())
+    let (_, args) = impl_self_owner(&impl_item.self_type);
+    impl_arguments(impl_item, &args, &inst.args, inst.mapping.keys().cloned().collect())
 }
 
-/// As `impl_mapping`, for the arguments `found` of the impl's type. `declared`
-/// are the type parameters of an impl that lists none.
+/// As `impl_mapping`, for `found` in place of the arguments `args` of the
+/// impl's type. `declared` are the type parameters of an impl that lists none.
 pub(crate) fn impl_arguments(
     impl_item: &ast::ImplItem,
+    args: &[Type],
     found: &[Type],
     declared: HashSet<String>,
 ) -> Option<HashMap<String, Type>> {
@@ -1925,7 +1927,6 @@ pub(crate) fn impl_arguments(
     if params.is_empty() {
         params = declared;
     }
-    let (_, args) = impl_self_owner(&impl_item.self_type);
     let mut mapping = HashMap::default();
     let applies = args.len() == found.len()
         && args.iter().zip(found).all(|(arg, found)| unify_call_arg(arg, found, &params, &mut mapping));
@@ -2553,7 +2554,8 @@ impl<'a> BareCallDiscoverer<'a> {
             .filter(|(_, method)| method.parameters.len() == arguments.len() + 1)
             .filter_map(|(item, method)| {
                 // An impl for one concrete type is no instance of a template.
-                let mapping = impl_arguments(item, args, HashSet::default())?;
+                let (_, params) = impl_self_owner(&item.self_type);
+                let mapping = impl_arguments(item, &params, args, HashSet::default())?;
                 (!mapping.is_empty() && (self.bounds_hold)(item, &mapping)).then_some((item, method, mapping))
             })
             .collect();
