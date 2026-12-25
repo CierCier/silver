@@ -81,15 +81,21 @@ pub struct Document {
     pub file: Arc<SourceFile>,
 }
 
-/// What an analysis read: the content of open files, the timestamp of others.
-#[derive(PartialEq, Clone)]
-enum Stamp {
-    Open(Arc<SourceFile>),
-    Disk(Option<SystemTime>),
+/// How long after its timestamp a file may change again without getting a new
+/// one. File systems keep time in steps, some of them of two seconds.
+const TIMESTAMP_STEP: Duration = Duration::from_secs(2);
+
+/// A file as it was read from the disk.
+struct DiskFile {
+    modified: Option<SystemTime>,
+    /// Whether a later change is sure to change `modified`.
+    is_settled: bool,
+    file: Arc<SourceFile>,
 }
 
 struct CachedAnalysis {
-    stamps: Vec<(PathBuf, Stamp)>,
+    /// The files the analysis read.
+    files: Vec<(PathBuf, Option<Arc<SourceFile>>)>,
     /// Paths of the open files: opening a file can change what an import finds.
     open: FxHashSet<PathBuf>,
     /// The generation of the search paths and of files that came or went.
@@ -103,7 +109,7 @@ struct Caches {
     /// One lock per file, so that requests for a file share one analysis and
     /// other files do not wait for it.
     analyses: Mutex<FxHashMap<PathBuf, Arc<Mutex<Option<CachedAnalysis>>>>>,
-    disk: Mutex<FxHashMap<PathBuf, (Option<SystemTime>, Arc<SourceFile>)>>,
+    disk: Mutex<FxHashMap<PathBuf, DiskFile>>,
     /// The link the workspace reaches a file by, for each linked file.
     links: Mutex<FxHashMap<PathBuf, PathBuf>>,
     /// Resolved packages by manifest. A Git dependency makes resolving slow.
@@ -191,11 +197,13 @@ impl Snapshot {
         if let Some(document) = self.documents.get(path) {
             return Some(document.file.clone());
         }
-        let modified = modified(path);
-        if let Some((cached, file)) = self.caches.disk.lock().get(path)
-            && (*cached == modified || modified.is_none())
+        // Taken before the content, so that a change in between is noticed.
+        let now = SystemTime::now();
+        let modified = std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok();
+        if let Some(cached) = self.caches.disk.lock().get(path)
+            && (modified.is_none() || cached.is_settled && cached.modified == modified)
         {
-            return Some(file.clone());
+            return Some(cached.file.clone());
         }
         let content = std::fs::read_to_string(path).ok().filter(|content| !content.contains('\0'))?;
         if let Ok(target) = std::fs::canonicalize(path)
@@ -203,8 +211,16 @@ impl Snapshot {
         {
             self.caches.links.lock().insert(target, path.to_path_buf());
         }
-        let file = SourceFile::new(path.to_path_buf(), Text::new(content));
-        self.caches.disk.lock().insert(path.to_path_buf(), (modified, file.clone()));
+        let is_settled = modified.is_some_and(|modified| {
+            now.duration_since(modified).is_ok_and(|age| age > TIMESTAMP_STEP)
+        });
+        let mut disk = self.caches.disk.lock();
+        // The same content keeps its index.
+        let known = disk.get(path).filter(|cached| cached.file.text.content == content);
+        let file = known
+            .map(|cached| cached.file.clone())
+            .unwrap_or_else(|| SourceFile::new(path.to_path_buf(), Text::new(content)));
+        disk.insert(path.to_path_buf(), DiskFile { modified, is_settled, file: file.clone() });
         Some(file)
     }
 
@@ -220,20 +236,12 @@ impl Snapshot {
         }
     }
 
-    fn stamp(&self, path: &Path) -> Stamp {
-        match self.documents.get(path) {
-            Some(document) => Stamp::Open(document.file.clone()),
-            // A file that vanished counts as unchanged until the client says so.
-            None => Stamp::Disk(modified(path).or_else(|| self.caches.disk.lock().get(path)?.0)),
-        }
-    }
-
     /// Text the compiler reads instead of the disk: open files, and files that
     /// vanished without the client saying so.
     fn overlay(&self) -> FxHashMap<PathBuf, String> {
         let disk = self.caches.disk.lock();
         let vanished = disk.iter().filter(|(path, _)| !path.exists());
-        let vanished = vanished.map(|(path, (_, file))| (path.clone(), file.text.content.clone()));
+        let vanished = vanished.map(|(path, cached)| (path.clone(), cached.file.text.content.clone()));
         let open = self
             .documents
             .iter()
@@ -245,7 +253,7 @@ impl Snapshot {
         cached.layout == self.layout
             && cached.open.len() == self.documents.len()
             && cached.open.iter().all(|path| self.documents.contains_key(path))
-            && cached.stamps.iter().all(|(path, stamp)| self.stamp(path) == *stamp)
+            && cached.files.iter().all(|(path, file)| self.file(path) == *file)
     }
 
     /// The checker's view of `path`, computed when a file it read has changed.
@@ -262,7 +270,7 @@ impl Snapshot {
         };
         let analysis = Arc::new(self.analyze_text(path, &file.text.content, Tooling::Diagnostics));
         *slot = Some(CachedAnalysis {
-            stamps: analysis.files.iter().map(|path| (path.clone(), self.stamp(path))).collect(),
+            files: analysis.files.iter().map(|path| (path.clone(), self.file(path))).collect(),
             open: self.documents.keys().cloned().collect(),
             layout: self.layout,
             analysis: analysis.clone(),
@@ -459,8 +467,4 @@ pub fn path_of(url: &Url) -> PathBuf {
         Ok(path) => canonical(&path),
         Err(()) => PathBuf::from(url.as_str()),
     }
-}
-
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|metadata| metadata.modified()).ok()
 }

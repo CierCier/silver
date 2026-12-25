@@ -4186,6 +4186,25 @@ class NativeLsp(unittest.TestCase):
             self.assertEqual({entry["uri"] for entry in references}, {
                 uri, helper.as_uri(), self.uri("other.ag")})
 
+    def test_closed_file_changed_without_a_new_timestamp_is_read_again(self):
+        # A file system may give two writes in a row the same timestamp.
+        late = self.root / "late.ag"
+        main = self.root / "uses_late.ag"
+        main.write_text("import late;\ni32 main() { return late_answer(1); }\n")
+        late.write_text("")
+        stamp = late.stat()
+        self.assertEqual(self.session.result("workspace/symbol", {"query": "late_answer"}), [])
+        uri = self.open(main.read_text(), "uses_late.ag")
+        self.assertTrue(self.session.published(uri, 1)["diagnostics"])
+        text = "i32 late_answer(i32 value) { return value; }\n"
+        late.write_text(text)
+        os.utime(late, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        references = self.session.result("textDocument/references", {
+            **self.at(late.as_uri(), text, "late_answer"), "context": {"includeDeclaration": True}})
+        self.assertEqual({entry["uri"] for entry in references}, {late.as_uri(), uri})
+        hover = self.session.query("hover", uri, position=position(main.read_text(), main.read_text().index("late_answer")))
+        self.assertIn("late_answer(i32 value)", hover["contents"]["value"])
+
     @unittest.skipUnless(Path("/proc/self/status").is_file(), "RSS regression requires Linux /proc")
     def test_repeated_closed_workspace_analysis_releases_discarded_snapshots(self):
         for file in range(20):
