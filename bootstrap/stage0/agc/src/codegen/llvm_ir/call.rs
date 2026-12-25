@@ -455,10 +455,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         value: BasicValueEnum<'ctx>,
         argument: &ast::Expression,
     ) -> CodegenResult<()> {
-        use ast::ExpressionKind::{FieldAccess, Identifier, Index};
+        use ast::ExpressionKind::{FieldAccess, Identifier, Index, Unary};
         if matches!(
             argument.kind.as_ref(),
-            Identifier(_) | FieldAccess { .. } | Index { .. }
+            Identifier(_)
+                | FieldAccess { .. }
+                | Index { .. }
+                | Unary { operator: ast::UnaryOperator::Dereference, .. }
         ) {
             return Ok(());
         }

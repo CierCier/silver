@@ -331,6 +331,11 @@ void test_owners_and_temporaries() {
     { void(i64) run = number; Plain value = plain(4); run(value); }
     expect(4, "an indirect call keeps the owner as well");
 
+    { Plain value = plain(5); &Plain view = &value; number(*view); expect(0, "a view keeps its referent"); }
+    expect(5, "a value converted through a reference is dropped by its owner");
+    { Plain value = plain(6); Plain* pointer = &value; number(*pointer); }
+    expect(6, "a value converted through a pointer is dropped by its owner");
+
     test_start("drop() called by hand does all that the end of the scope would");
     {
         Outer value = outer(1);
