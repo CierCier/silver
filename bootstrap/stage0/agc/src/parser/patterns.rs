@@ -7,7 +7,8 @@ use super::ast::{self, Block, ExpressionKind, Pattern, PatternKind, Statement, S
 use super::cursor::{Parser, expr, ident, type_name};
 use crate::lexer::Token;
 
-const HIDDEN_PREFIX: &str = ".agc.match_tuple.";
+/// Starts the name of the local that a `[a, b]` payload pattern is read through.
+pub const HIDDEN_PREFIX: &str = ".agc.match_tuple.";
 static HIDDEN_COUNT: AtomicUsize = AtomicUsize::new(0);
 
 pub(super) const MOVE_TUPLE: &str = "`move [...]` only applies to an enum payload, as in `Some(move [a, b])`";

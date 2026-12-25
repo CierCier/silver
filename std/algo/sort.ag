@@ -30,8 +30,8 @@ void sort<T>(Vec<T>* v) {
             if (!(data[root] < data[child])) {
                 break;
             }
-            T tmp_root = data[root];
-            T tmp_child = data[child];
+            T tmp_root = move data[root];
+            T tmp_child = move data[child];
             data[root] = move tmp_child;
             data[child] = move tmp_root;
             root = child;
@@ -43,8 +43,8 @@ void sort<T>(Vec<T>* v) {
     i64 end = len;
     while (end > 1) {
         end = end - 1;
-        T tmp_root = data[0];
-        T tmp_end = data[end];
+        T tmp_root = move data[0];
+        T tmp_end = move data[end];
         data[0] = move tmp_end;
         data[end] = move tmp_root;
 
@@ -61,8 +61,8 @@ void sort<T>(Vec<T>* v) {
             if (!(data[root] < data[child])) {
                 break;
             }
-            T tmp_root2 = data[root];
-            T tmp_child2 = data[child];
+            T tmp_root2 = move data[root];
+            T tmp_child2 = move data[child];
             data[root] = move tmp_child2;
             data[child] = move tmp_root2;
             root = child;
@@ -91,8 +91,8 @@ void sort_slice<T>(T* data, i64 len) {
             if (!(data[root] < data[child])) {
                 break;
             }
-            T tmp_root = data[root];
-            T tmp_child = data[child];
+            T tmp_root = move data[root];
+            T tmp_child = move data[child];
             data[root] = move tmp_child;
             data[child] = move tmp_root;
             root = child;
@@ -104,8 +104,8 @@ void sort_slice<T>(T* data, i64 len) {
     i64 end = len;
     while (end > 1) {
         end = end - 1;
-        T tmp_root = data[0];
-        T tmp_end = data[end];
+        T tmp_root = move data[0];
+        T tmp_end = move data[end];
         data[0] = move tmp_end;
         data[end] = move tmp_root;
 
@@ -121,8 +121,8 @@ void sort_slice<T>(T* data, i64 len) {
             if (!(data[root] < data[child])) {
                 break;
             }
-            T tmp_root2 = data[root];
-            T tmp_child2 = data[child];
+            T tmp_root2 = move data[root];
+            T tmp_child2 = move data[child];
             data[root] = move tmp_child2;
             data[child] = move tmp_root2;
             root = child;
@@ -175,8 +175,8 @@ void sort_slice_by<T>(T* data, i64 len, i32 (T*, T*) cmp) {
             if (!(cmp(&data[root], &data[child]) < 0)) {
                 break;
             }
-            T tmp_root = data[root];
-            T tmp_child = data[child];
+            T tmp_root = move data[root];
+            T tmp_child = move data[child];
             data[root] = move tmp_child;
             data[child] = move tmp_root;
             root = child;
@@ -188,8 +188,8 @@ void sort_slice_by<T>(T* data, i64 len, i32 (T*, T*) cmp) {
     i64 end = len;
     while (end > 1) {
         end = end - 1;
-        T tmp_root = data[0];
-        T tmp_end = data[end];
+        T tmp_root = move data[0];
+        T tmp_end = move data[end];
         data[0] = move tmp_end;
         data[end] = move tmp_root;
 
@@ -205,8 +205,8 @@ void sort_slice_by<T>(T* data, i64 len, i32 (T*, T*) cmp) {
             if (!(cmp(&data[root], &data[child]) < 0)) {
                 break;
             }
-            T tmp_root2 = data[root];
-            T tmp_child2 = data[child];
+            T tmp_root2 = move data[root];
+            T tmp_child2 = move data[child];
             data[root] = move tmp_child2;
             data[child] = move tmp_root2;
             root = child;
@@ -258,11 +258,11 @@ void stable_sort_by<T>(Vec<T>* v, i32 (T*, T*) cmp) {
     }
     i64 i = 1;
     while (i < v.len) {
-        T source = v.data[i];
+        T source = move v.data[i];
         T value = move source;
         i64 hole = i;
         while (hole > 0 && cmp(&value, &v.data[hole - 1]) < 0) {
-            T moved = v.data[hole - 1];
+            T moved = move v.data[hole - 1];
             v.data[hole] = move moved;
             hole -= 1;
         }
@@ -278,11 +278,11 @@ void stable_sort<T>(Vec<T>* v) {
     }
     i64 i = 1;
     while (i < v.len) {
-        T source = v.data[i];
+        T source = move v.data[i];
         T value = move source;
         i64 hole = i;
         while (hole > 0 && value < v.data[hole - 1]) {
-            T moved = v.data[hole - 1];
+            T moved = move v.data[hole - 1];
             v.data[hole] = move moved;
             hole -= 1;
         }

@@ -97,15 +97,15 @@ enum SignedPayload { Low(DropSpy) = -32768; High(DropSpy) = 32767; }
 
 DropSpy unwrap_boundary_payload(BoundaryPayload<DropSpy> payload) {
     return match payload {
-        Empty: { DropSpy empty; empty.val = -1; empty; },
-        Value(move spy): spy,
+        Empty: { DropSpy empty; empty.val = -1; move empty; },
+        Value(move spy): move spy,
     };
 }
 
 Vec<DropSpy> unwrap_vec(WrappedVec wrapped) {
     return match wrapped {
         Payload(move payload): match payload {
-            Values(move values): { values; },
+            Values(move values): { move values; },
         },
     };
 }
@@ -114,7 +114,7 @@ Vec<DropSpy> unwrap_vec(WrappedVec wrapped) {
     return match wrapped {
         Payload(move envelope): match envelope {
             Value(move payload): match payload {
-                Values(move values): [values, 7],
+                Values(move values): [move values, 7],
             },
         },
     };
@@ -187,7 +187,7 @@ DropSpy pick_arm_spy(bool first) {
         true: {
             DropSpy kept = new_drop_spy(1);
             DropSpy discarded = new_drop_spy(2);
-            kept
+            move kept
         },
         false: new_drop_spy(3),
     };
@@ -200,7 +200,7 @@ Vec<DropSpy> build_arm_vec(bool filled) {
             values.push(new_drop_spy(4));
             Vec<DropSpy> scratch = Vec<DropSpy>.new();
             scratch.push(new_drop_spy(5));
-            values
+            move values
         },
         false: Vec<DropSpy>.new(),
     };
@@ -251,9 +251,9 @@ struct Stepped { i64 n; }
 impl Stepped { cast Stepped(Stepped self) { return { .n = self.n + 1 }; } }
 struct Tagged<T> { T value; i64 n; }
 impl Tagged<i64> { cast Tagged<i64>(Tagged<i64> self) { return { .value = self.value, .n = self.n + 1 }; } }
-T recast<T>(T value) { T result = (T)value; return result; }
+T recast<T>(T value) { T result = (T)move value; return result; }
 U pass<U>(U value) { return value; }
-T pass_recast<T>(T value) { return pass((T)value); }
+T pass_recast<T>(T value) { return pass((T)move value); }
 
 struct Handler { void(Inner) run; }
 
@@ -282,7 +282,7 @@ void drop_borrowed(&mut Outer value) { value.drop(); }
 i64 length(String text) { return text.len(); }
 void call<F{void(Inner)}>(F run, i64 id) {
     Inner value = { .id = id };
-    run(value);
+    run(move value);
 }
 
 void expect(i64 log, str what) {
@@ -322,13 +322,13 @@ void test_owners_and_temporaries() {
     {
         void(Inner) run = consume;
         Inner value = { .id = 1 };
-        run(value);
+        run(move value);
     }
     expect(1, "a function pointer call drops its argument once");
     {
         Handler handler = { .run = consume };
         Inner value = { .id = 2 };
-        (handler.run)(value);
+        (handler.run)(move value);
     }
     expect(2, "a function field call drops its argument once");
     call(consume, 3);
@@ -336,7 +336,7 @@ void test_owners_and_temporaries() {
     {
         i64(String) run = length;
         String text = String.from_str("heap text that is freed once");
-        assert_eq_i64(28, run(text), "an owned string through a function pointer");
+        assert_eq_i64(28, run(move text), "an owned string through a function pointer");
     }
 
     test_start("an argument converted by a cast keeps its owner");
@@ -355,7 +355,7 @@ void test_owners_and_temporaries() {
     expect(4, "a cast to the same type makes no second owner");
     { Plain value = plain(5); assert_true(((Plain)value).ok_ref(), "a receiver cast to its own type"); }
     expect(5, "it is dropped once");
-    { Plain value = plain(6); Plain other = (Plain)value; assert_true(other.ok(), "a value cast to its own type"); }
+    { Plain value = plain(6); Plain other = (Plain)move value; assert_true(other.ok(), "a value cast to its own type"); }
     expect(6, "the cast moves its operand");
     { number((Plain)plain(3)); }
     expect(3, "a temporary cast to its own type is dropped once");
@@ -455,6 +455,26 @@ void test_owners_and_temporaries() {
 
 // `Vec.sort_by_keys` has a type parameter with this name.
 struct G<T> { T value; i64 n; }
+
+i64 first_id(Inner[2] pair) { return pair[0].id; }
+i64 second_count() { Inner item = { .id = 5 }; [Inner, i64] pair = [move item, 6]; return pair[1]; }
+Inner[2] make_pair() { Inner pair[2] = { { .id = 1 }, { .id = 2 } }; return move pair; }
+Inner first_of(bool flip) {
+    Inner left[2] = { { .id = 1 }, { .id = 2 } };
+    Inner right[2] = { { .id = 3 }, { .id = 4 } };
+    Inner pair[2] = flip ? move right : move left;
+    return pair[0];
+}
+
+void test_moved_arrays() {
+    test_start("a fixed array of owned values moves as a whole");
+    { Inner pair[2] = make_pair(); assert_eq_i64(1, first_id(move pair), "an array passes by value"); }
+    expect(12, "a function that returns a number out of an array drops every element");
+    assert_eq_i64(6, second_count(), "a number leaves a tuple");
+    expect(5, "a function that returns a number out of a tuple drops the rest");
+    { Inner kept = first_of(true); assert_eq_i64(3, kept.id, "an element leaves its array"); }
+    expect(4123, "a function that returns an element drops only the others");
+}
 
 void test_fields_of_elements() {
     test_start("a container drops the fields of its elements");
@@ -815,9 +835,9 @@ i32 main() {
                 DropSpy element;
                 element.val = 7;
                 values.push(move element);
-                values;
+                move values;
             },
-            false: { Vec<DropSpy> values = Vec<DropSpy>.new(); values; },
+            false: { Vec<DropSpy> values = Vec<DropSpy>.new(); move values; },
         };
         Vec<DropSpy> first = build(true);
         Vec<DropSpy> second = build(false);
@@ -1254,6 +1274,7 @@ i32 main() {
 
     test_owners_and_temporaries();
     test_fields_of_elements();
+    test_moved_arrays();
 
     return done();
 }

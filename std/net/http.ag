@@ -256,10 +256,10 @@ impl Drop for ConnectionPool {
 /// entry fills the hole and len shrinks (O(1), unlike Vec.take's shift).
 PoolEntry http_pool_remove_at(Vec<PoolEntry>* entries, i64 index) {
     i64 last = entries.len - 1;
-    PoolEntry entry = entries.data[index];
+    PoolEntry entry = move entries.data[index];
     entries.data[index].conn.read_buf = (u8*)0;
     if (index != last) {
-        entries.data[index] = entries.data[last];
+        entries.data[index] = move entries.data[last];
         entries.data[last].conn.read_buf = (u8*)0;
     }
     entries.len = last;
@@ -1504,7 +1504,7 @@ impl HttpStream {
         if (self.body_finished && !self.head.close_delimited
             && self.pool_owner != (HttpClient*)0 && self.pool_owner.use_pool) {
             self.conn.clear_timeout();
-            HttpConnection pooled = self.conn;
+            HttpConnection pooled = move self.conn;
             // Invalidate our copy so the compiler's field drop cannot close
             // the now-pooled fd or free the pooled connection's buffer.
             self.conn.stream.sock.fd = -1;

@@ -1708,7 +1708,7 @@ fn kernel_attribute_rejects_invalid_definitions() {
         ),
         // Device is move-only (implements Drop) and cannot be used after move.
         (
-            "void bad() { Device a = Device.cpu(); Device b = a; Device c = a; }",
+            "void bad() { Device a = Device.cpu(); Device b = move a; Device c = move a; }",
             "moved",
         ),
         // Index sugar safety checks: read-only Input, non-k Output write, address-of element, postfix++.

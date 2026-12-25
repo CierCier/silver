@@ -1,4 +1,5 @@
 // Stable string interning for compiler data structures.
+import std.clone;
 import std.map;
 import std.mem.vec;
 import std.optional;
@@ -18,20 +19,6 @@ impl Interner {
         interner.values = Vec<String>.new();
         interner.ids = HashMap<String, u32>.new();
         return interner;
-    }
-
-    /// Returns a deep copy with the same id assignments.
-    Interner clone(&self) {
-        Interner copy = Interner.new();
-        i64 i = 0;
-        while (i < self.values.len()) {
-            u32 id = (u32)i;
-            str value = self.values.get_ptr(i).to_str();
-            copy.values.push(String.from_str(value));
-            copy.ids.insert(String.from_str(value), id);
-            i += 1;
-        }
-        return move copy;
     }
 
     /// Returns the id for `text`, copying it in with the next id when it is new.
@@ -64,5 +51,21 @@ impl Interner {
     /// Returns true when `text` has already been interned.
     bool contains(Interner* self, str text) {
         return map_contains_key_str_u32(&self.ids, text);
+    }
+}
+
+impl Clone for Interner {
+    /// Returns a deep copy with the same id assignments.
+    Interner clone(&self) {
+        Interner copy = Interner.new();
+        i64 i = 0;
+        while (i < self.values.len()) {
+            u32 id = (u32)i;
+            str value = self.values.get_ptr(i).to_str();
+            copy.values.push(String.from_str(value));
+            copy.ids.insert(String.from_str(value), id);
+            i += 1;
+        }
+        return move copy;
     }
 }

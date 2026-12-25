@@ -105,7 +105,7 @@ i32 main() {
         v.push(30);
         v.push(20);
         v.push(40);
-        BinaryHeap<i64> h = BinaryHeap<i64>.from_vec(v);
+        BinaryHeap<i64> h = BinaryHeap<i64>.from_vec(move v);
         assert_eq_i64(5, h.len(), "heap has 5 elements from vec");
         i64 prev = 999;
         i64 count = 0;

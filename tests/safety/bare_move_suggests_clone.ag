@@ -1,0 +1,50 @@
+// safety: compile-fail
+// error: 'later' owns its value, which is not copied implicitly, and 'later' is used again; write `later.clone()` to keep it
+// error: 'turn' owns its value, which is not copied implicitly, and 'turn' is used again; write `turn.clone()`
+// error: 'pair.left' owns its value, which is not copied implicitly, and 'pair.left' is used again; write `pair.left.clone()`
+// error: 'list' owns its value, which is not copied implicitly, and 'list' is used again; write `list.clone()`
+// error: 'numbers' owns its value, which is not copied implicitly, and 'numbers' is used again; write `numbers.clone()`
+// error: 'shared_text' owns its value, which is not copied implicitly, and a global keeps its value; write `shared_text.clone()`
+// error: 'returned' owns its value, which is not copied implicitly, and a global keeps its value
+// error: 'moved' owns its value, which is not copied implicitly, and a global keeps its value
+// error: 'received' owns its value, which is not copied implicitly, and a global keeps its value
+// The place is used again: later, or in the next turn of the loop. A global is
+// always in use, so not even `return`, `move` or a method can take it. A
+// `Vec` has a `clone` because its elements have one, scalars included.
+import std.mem.vec;
+import std.optional;
+import std.string;
+
+struct Pair { String left; String right; }
+
+String shared_text;
+String returned;
+String moved;
+Optional<String> received;
+
+String give() { return returned; }
+
+void take(String _value) {}
+void take_all(Vec<String> _values) {}
+void take_numbers(Vec<i64> _values) {}
+
+i32 main() {
+    String later = String.from_str("a");
+    take(later);
+    i64 length = later.len();
+    String turn = String.from_str("b");
+    for _i in 0..2 { take(turn); }
+    Pair pair = { .left = String.from_str("c"), .right = String.from_str("d") };
+    take(pair.left);
+    length += pair.left.len();
+    Vec<String> list = Vec<String>.new();
+    take_all(list);
+    length += list.len();
+    Vec<i64> numbers = Vec<i64>.new();
+    take_numbers(numbers);
+    length += numbers.len();
+    take(shared_text);
+    take(move moved);
+    take(received.unwrap());
+    return (i32)length;
+}

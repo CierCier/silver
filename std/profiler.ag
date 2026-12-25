@@ -3,6 +3,7 @@
 // Provides hierarchical phase timing and resident set size (RSS) memory
 // profiling with 1:1 parity to stage0's profiler report.
 
+import std.clone;
 import std.cli;
 import std.fmt;
 import std.io;
@@ -27,9 +28,11 @@ impl PhaseRecord {
     i64 memory_delta_kb(*self) {
         return self.memory_after_kb - self.memory_before_kb;
     }
+}
 
+impl Clone for PhaseRecord {
     /// Returns a deep copy.
-    PhaseRecord clone(*self) {
+    PhaseRecord clone(&self) {
         PhaseRecord r;
         r.name = self.name.clone();
         r.elapsed_ms = self.elapsed_ms;
@@ -54,9 +57,9 @@ struct TreeNode {
     Vec<TreeNode> children;
 }
 
-impl TreeNode {
+impl Clone for TreeNode {
     /// Returns a deep copy of this node and its children.
-    TreeNode clone(*self) {
+    TreeNode clone(&self) {
         TreeNode n;
         n.record = self.record.clone();
         n.children = Vec<TreeNode>.with_capacity(self.children.len());

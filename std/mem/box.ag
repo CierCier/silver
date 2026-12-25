@@ -5,6 +5,7 @@
 ///
 /// Box uses move-into-deref (`*p = move val`) to transfer ownership of `val` into the heap.
 
+import std.clone;
 import std.mem;
 import std.mem.drop;
 
@@ -38,5 +39,12 @@ impl<T> Drop for Box<T> {
             free(self.ptr);
             self.ptr = (T*)0;
         }
+    }
+}
+
+impl<T{Clone}> Clone for Box<T> {
+    /// Returns a box with its own clone of the value.
+    Box<T> clone(&self) {
+        return Box<T>.new(self.ptr.clone());
     }
 }

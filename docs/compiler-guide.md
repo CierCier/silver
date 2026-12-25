@@ -19,7 +19,7 @@ in Silver (stage1) and a language server written in Silver are archived in
 Silver is a statically typed, LLVM-backed systems programming language exploring a design space between raw C-level control and modern ergonomics.
 
 ### Core Architecture Goals
-- **Ownership**: Use `move expr` for explicit ownership transfers. The compiler also analyzes implicit move/copy sites; consult `SYNTAX.md` and ownership tests for the rules. Prefer borrow receivers for caller-owned state and raw pointers for FFI or manual memory access.
+- **Ownership**: Use `move expr` for explicit ownership transfers. A bare value is copied, or is an error if its type cannot copy; [the spec](spec/ownership.md) lists the few places that move without the word. Prefer borrow receivers for caller-owned state and raw pointers for FFI or manual memory access.
 - **Deterministic Resource Management (RAII)**: Scoped cleanup through the `Drop` trait and compiler-generated drop flags, allowing deterministic object destruction on block exit.
 - **Zero-Cost Abstractions**: Generics monomorphize at compile-time to concrete struct/enum layout configurations and mangled function symbols.
 - **Packaged Module Resolution**: Packages can be imported as source files (which are inlined) or loaded as binary metadata modules (`.agm` artifacts).
@@ -285,7 +285,7 @@ for overwrite and scope-exit cleanup.
    inside Silver, with thin callback pointers at the C boundary. Cache identities
    include the internal ABI revision. C variadic arguments also unwrap reference and callback carriers
    before applying the platform's ordinary argument promotions.
-7. **Enum Payload Ownership**: constructing a variant with an owned payload requires `move` (`Res.Ok(move i)` — a bare `Res.Ok(i)` is a compile error, except in the short form of a generic enum's variant, such as `Some(i)`, which moves `i`). Enums WITHOUT a Drop impl of their own get a tag-aware payload cascade: the active variant's Drop-typed payload is dropped at scope exit (so a never-unwrapped `Result<Owned, E>` does not leak). Extract owned payloads with a `move` binding — `match r { Ok(move v) : v, ... }` — which transfers ownership and zeroes the enum's slot (freeing via a plain binding copy now double-frees, since the cascade still runs). Enums WITH a Drop impl manage their payloads in the drop body and get no cascade.
+7. **Enum Payload Ownership**: constructing a variant with an owned payload requires `move` (`Res.Ok(move i)` — a bare `Res.Ok(i)` is a compile error). Enums WITHOUT a Drop impl of their own get a tag-aware payload cascade: the active variant's Drop-typed payload is dropped at scope exit (so a never-unwrapped `Result<Owned, E>` does not leak). Extract owned payloads with a `move` binding — `match r { Ok(move v) : v, ... }` — which transfers ownership and zeroes the enum's slot (freeing via a plain binding copy now double-frees, since the cascade still runs). Enums WITH a Drop impl manage their payloads in the drop body and get no cascade.
 8. **Place & Overlap**: `Place {local, projections=[Field/Index/Deref]}` with `is_prefix_of` (x is prefix of x.a) and `overlaps` (x overlaps x.a, x.a vs x.b disjoint, `v` overlaps `v[i]`, `v[i]` vs `v[j]` conservative). Borrow/move/init/drop all share this.
 9. **Copy vs Move**: `TypeProperties {is_copy, needs_drop}` distinguishes reads
    that preserve a source from transfers that invalidate it. Copy classification

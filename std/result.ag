@@ -5,6 +5,7 @@
 // wrong variant: `unwrap()` on an err value and `get_error()` on an ok
 // value.  Use `success`/`failed` to test first, or `unwrap_or` for a
 // non-aborting fallback.
+import std.clone;
 import std.display;
 import std.io.file;
 
@@ -70,7 +71,7 @@ impl Result<T, E> {
     /// Consumes the result and returns its value, or `fallback` on `Err`. The
     /// error payload is dropped. `fallback` is evaluated even on `Ok`.
     T unwrap_or(self, T fallback) {
-        return match self { Ok(move v) : v, Err(e) : fallback };
+        return match self { Ok(move v) : move v, Err(e) : move fallback };
     }
 
     /// Consume this result, transforming only its success payload.
@@ -114,6 +115,13 @@ impl Result<T, E> {
     /// Same as `unwrap_err`: consumes the result and aborts when it is `Ok`.
     E get_error(self) {
         return self.unwrap_err();
+    }
+}
+
+impl<T{Clone}, E{Clone}> Clone for Result<T, E> {
+    /// Returns a clone of the value or of the error.
+    Result<T, E> clone(&self) {
+        return match *self { Ok(value) : Result<T, E>.ok(value.clone()), Err(error) : Result<T, E>.err(error.clone()) };
     }
 }
 

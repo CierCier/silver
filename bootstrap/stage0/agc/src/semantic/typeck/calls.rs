@@ -412,34 +412,16 @@ impl TypeChecker {
         Type::Named { path: path.clone(), generics }
     }
 
-    /// Move-in enforcement: an owned payload (a Drop type, or a type parameter
-    /// that may instantiate to one) passed as a named lvalue must be `move`d,
-    /// or the source keeps its drop flag and the enum's copy shares the same
-    /// buffers.
+    /// Rejects building a variant from a value that a lock block's Mutex owns.
+    /// The move checker asks for the `move` of every other place.
     fn check_payload_moved(&mut self, arg: &ast::Expression, arg_ty: &Type) {
         // A lock block's value is `(*__lock_N__name)`.
-        let locked = match arg.kind.as_ref() {
-            ast::ExpressionKind::Identifier(_) | ast::ExpressionKind::FieldAccess { .. } => None,
-            ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } => {
-                let ast::ExpressionKind::Identifier(pointer) = operand.kind.as_ref() else {
-                    return;
-                };
-                let Some(name) = crate::sync_sugar::locked_name(&pointer.name) else {
-                    return;
-                };
-                Some(name)
-            }
-            _ => return,
-        };
-        // The concrete argument type, resolved through the expected payload
-        // type: in a concrete enum impl the arg is i64 even though the enum
-        // definition still shows T.
-        if self.type_has_drop_impl(&arg_ty.to_ast()) {
-            let message = match locked {
-                Some(name) => msg::move_out_of_lock(name),
-                None => msg::payload_must_be_moved(arg_ty),
-            };
-            self.error(message, arg.span);
+        if let ast::ExpressionKind::Unary { operator: ast::UnaryOperator::Dereference, operand } = arg.kind.as_ref()
+            && let ast::ExpressionKind::Identifier(pointer) = operand.kind.as_ref()
+            && let Some(name) = crate::sync_sugar::locked_name(&pointer.name)
+            && self.type_has_drop_impl(&arg_ty.to_ast())
+        {
+            self.error(msg::move_out_of_lock(name), arg.span);
         }
     }
 

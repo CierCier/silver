@@ -204,7 +204,7 @@ pub struct LexToken {
     pub text: String,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub struct Span {
     pub start: usize,
     pub end: usize,
