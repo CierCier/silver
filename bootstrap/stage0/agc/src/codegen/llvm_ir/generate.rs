@@ -770,6 +770,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         self.context.create_enum_attribute(kind, 0)
     }
 
+    fn add_impl_template(&mut self, impl_item: &ast::ImplItem) {
+        if let Some(named) = Self::extract_named_type_owned(&impl_item.self_type) {
+            let of_type = self.generic_impl_templates.entry(Self::named_type_name(&named)).or_default();
+            of_type.push(std::rc::Rc::new(impl_item.clone()));
+        }
+    }
+
     /// Keeps a generic function for the bodies that this pass instantiates.
     fn add_function_template(&mut self, item: &ast::Item) {
         let ast::ItemKind::Function(func) = &item.kind else { return };
@@ -1220,8 +1227,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
                 ast::ItemKind::Impl(impl_item) => {
                     if self.has_generic_placeholder_type(&impl_item.self_type) {
-                        self.generic_impl_templates
-                            .push(std::rc::Rc::new(impl_item.clone()));
+                        self.add_impl_template(impl_item);
                     }
                     self.collect_impl_method_signatures(impl_item, &item.visibility)?;
                     if impl_item.generics.is_none()
@@ -1244,7 +1250,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         for item in imported_templates {
             match &item.kind {
                 ast::ItemKind::Impl(impl_item) if self.has_generic_placeholder_type(&impl_item.self_type) => {
-                    self.generic_impl_templates.push(std::rc::Rc::new(impl_item.clone()));
+                    self.add_impl_template(impl_item);
                 }
                 _ => self.add_function_template(item),
             }

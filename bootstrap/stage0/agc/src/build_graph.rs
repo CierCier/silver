@@ -893,6 +893,7 @@ fn compile_module(
         program: &unit.program,
         imported_modules: &unit.imported_modules,
         imported_templates: &unit.imported_templates,
+        impl_applies: &|impl_item, mapping| unit.checker.impl_applies(impl_item, mapping),
         ownership: &unit.init_plan,
         source: (path, &src),
         options: CodegenOptions {

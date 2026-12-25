@@ -916,6 +916,69 @@ i32 main() {
 }
 
 #[test]
+fn an_imported_generic_type_gets_only_the_methods_that_apply_and_are_called() {
+    let project = Project::new("imported-methods");
+    project.write(
+        "helper.ag",
+        r#"import std.io;
+i64 dropped;
+i64 log() { return dropped; }
+trait Named { i64 name(&self); }
+struct Item { i64 n; }
+impl Named for Item { i64 name(&self) { return self.n; } }
+struct Plain { i32 a; }
+struct Box<T> { T value; }
+impl<T{Named}> Drop for Box<T> { void drop(*self) { dropped = dropped + self.value.name(); } }
+impl<T{Named}> Display for Box<T> { void fmt(&self, &mut BufWriter out) { out.write_str("named"); } }
+struct Pair<T> { T a; }
+impl<T> Display for Box<Pair<T>> { void fmt(&self, &mut BufWriter out) { out.write_str("pair"); } }
+// Only for `Box<Item>`: `Item` is no type parameter.
+impl Box<Item> { i64 pick(&self, i64 _n) { return self.value.n; } }
+impl<T> Box<T> {
+    i64 direct(&self) { return self.pick(true); }
+    i64 chained(&self) { return self.me().pick(true); }
+    i64 stored(&self) { let me = self.me(); return me.pick(true); }
+    i64 widened(&self, i32 n) { return self.wide(n) + 10 * self.wide(true); }
+}
+impl<T> Box<T> {
+    &Box<T> me(&self) { return self; }
+    // Has no instance for a type without `+`.
+    T pick(&self, i32 _n) { return self.value + self.value; }
+    i64 pick(&self, bool _b) { return 5; }
+    i64 wide(&self, i64 n) { return n; }
+    i64 wide(&self, bool _b) { return 3; }
+}
+"#,
+    );
+    project.write(
+        "main.ag",
+        r#"import std.io;
+import helper;
+i32 main() {
+    {
+        Box<Item> item = { .value = { .n = 3 } };
+        Box<i32> number = { .value = 1 };
+        Box<Plain> plain = { .value = { .a = 1 } };
+        Box<Pair<i32>> pair = { .value = { .a = 1 } };
+        @println("{} {} {}", item, number, pair);
+        if (item.direct() != 5 || item.pick((i64)1) != 3) { return 4; }
+        if (plain.direct() != 5 || plain.chained() != 5 || plain.stored() != 5) { return 1; }
+        if (plain.widened(4) != 34) { return 2; }
+    }
+    return log() == 3 ? 0 : 3;
+}
+"#,
+    );
+    for cache in [&["--cache-dir", "cache"][..], &["--no-cache"]] {
+        let (build, program) = project.link(&[&["--no-progress"], cache].concat(), "program");
+        assert_success(&build, &format!("{cache:?}"));
+        let run = Command::new(&program).output().expect("run program");
+        assert_success(&run, &format!("{cache:?}"));
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "named Box { value: 1 } pair\n", "{cache:?}");
+    }
+}
+
+#[test]
 fn a_generic_body_calls_the_chosen_overload_of_an_imported_function() {
     let project = Project::new("imported-overload");
     project.write(
@@ -927,6 +990,7 @@ i64 aliased<T>(T _v, Number* _n) { return 300 + (i64)@size(T); }
 i64 aliased<T>(T _v, Number _n) { return 400 + (i64)@size(T); }
 i64 count<T>(T _v) { return 1; }
 i32 count<T, U>(T _v) { return 2; }
+i64 counted<T>(T v) { return 10 * count<T>(v) + count<T, bool>(v); }
 struct Far<T> { T v; }
 impl<T> Far<T> {
     i64 both(&self) { return 1000 * pick(self.v, true) + pick<T>(self.v, 1); }
@@ -944,6 +1008,7 @@ i32 main() {
     if (aliased<i32>(1, &wide.v) != 304 || aliased(small.v, wide.v) != 404) { return 2; }
     Far<i32> far = { .v = 1 };
     if (far.both() != 204104 || count<i32, bool>(1) != 2 || count<i32>(1) != 1) { return 3; }
+    if (counted<u8>(1) != 12) { return 4; }
     return small.both() == 204104 && wide.both() == 208108 && pick(small.v, 1) == 104 ? 0 : 1;
 }
 "#,

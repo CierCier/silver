@@ -223,9 +223,16 @@ pub fn append_monomorphs(
     }
 
     let mut generic_impls = collect_generic_impls(program);
+    // Imported impls for one instance, such as `impl Box<Item>`. Neither the
+    // module's object nor a request holds their methods.
+    let mut instance_impls = Vec::new();
     for item in imported_generic_items {
         if let ast::ItemKind::Impl(impl_item) = &item.kind {
-            if impl_item.generics.is_some() || is_generic_self_type(&impl_item.self_type) {
+            if impl_item.generics.is_none() && impl_item.implicit_type_params.is_empty() {
+                if is_generic_self_type(&impl_item.self_type) {
+                    instance_impls.push(impl_item.clone());
+                }
+            } else if impl_item.generics.is_some() || is_generic_self_type(&impl_item.self_type) {
                 generic_impls.push(impl_item.clone());
             }
         }
@@ -264,7 +271,8 @@ pub fn append_monomorphs(
     }
     // Nothing requests a cast, so each instance of its type
     // gets them, also one that only a generic body below brings up.
-    let casts_of_types = cast_impls(&generic_impls);
+    let mut whole_impls = cast_impls(&generic_impls);
+    whole_impls.append(&mut instance_impls);
     for item in &mut generic_impls {
         item.items.retain(|member| !matches!(member, ast::ImplItemKind::Cast(_)));
     }
@@ -286,8 +294,8 @@ pub fn append_monomorphs(
     normalize_requests_defaults(&mut current_requests, &defaults);
     let mut generation = 0usize;
     loop {
-        let casts = instantiate_impls(&casts_of_types, &instantiations, &mut generated, true, bounds_hold);
-        if current_requests.is_empty() && casts.is_empty() {
+        let whole = instantiate_impls(&whole_impls, &instantiations, &mut generated, true, bounds_hold);
+        if current_requests.is_empty() && whole.is_empty() {
             break;
         }
         generation += 1;
@@ -302,7 +310,7 @@ pub fn append_monomorphs(
             &mut generated,
             &imported_fn_templates,
         );
-        new_items.extend(casts);
+        new_items.extend(whole);
         // Bare-Identifier calls to generic functions carry no explicit type
         // arguments, so the span-based passes below cannot see them. Resolve
         // them against the substituted instance bodies here, rewriting each
@@ -331,7 +339,7 @@ pub fn append_monomorphs(
             &generated,
         );
         current_requests.append(&mut bare_requests);
-        if !casts_of_types.is_empty() {
+        if !whole_impls.is_empty() {
             collect_struct_instantiations(program, &generic_types, &mut instantiations);
         }
     }
@@ -743,7 +751,7 @@ fn instantiate_impls(
         for inst in instantiations.values().filter(|inst| inst.base == base) {
             let mut key = format!("impl::{base}::{}", inst.mangled);
             if every_impl {
-                key.push_str(&format!("::cast{index}"));
+                key.push_str(&format!("::{index}"));
             }
             if generated.contains(&key) {
                 continue;
@@ -1094,7 +1102,9 @@ fn instantiate_requests(
                 // their owner is instantiated; an identity mapping can look
                 // concrete when a global type shares the parameter's name.
                 let binding = MethodBinding::new(method, mapping);
-                if !is_unresolved_template_call {
+                // Any other call has its name and its receiver's type already.
+                let names_instance = has_method_generics || method.method_kind == ast::MethodKind::Static;
+                if !is_unresolved_template_call && names_instance {
                     method_rewrites.push(MethodRewrite {
                         base: base.clone(),
                         method: method.name.name.clone(),
@@ -1906,7 +1916,7 @@ fn impl_mapping(impl_item: &ast::ImplItem, inst: &TypeInstance) -> Option<HashMa
 
 /// As `impl_mapping`, for the arguments `found` of the impl's type. `declared`
 /// are the type parameters of an impl that lists none.
-fn impl_arguments(
+pub(crate) fn impl_arguments(
     impl_item: &ast::ImplItem,
     found: &[Type],
     declared: HashSet<String>,
@@ -2041,17 +2051,21 @@ fn collect_generic_fns(program: &ast::Program) -> HashSet<String> {
     fns
 }
 
-/// The generic function that a name and a parameter count stand for. Of several
-/// overloads, any one would be a guess.
+/// The generic function that a name, a number of type arguments and a parameter
+/// count stand for. Of several overloads, any one would be a guess.
 fn find_generic_fn<'a>(
     program: &'a ast::Program,
     imported_items: &'a [ast::Item],
     name: &str,
+    type_arg_count: usize,
     param_count: usize,
 ) -> Option<&'a ast::FunctionItem> {
     let mut found = program.items.iter().chain(imported_items).filter_map(|item| match &item.kind {
         ast::ItemKind::Function(func)
-            if func.name.name == name && func.generics.is_some() && func.parameters.len() == param_count =>
+            if func.name.name == name
+                && func.generics.is_some()
+                && func.parameters.len() == param_count
+                && template_type_params(func).len() == type_arg_count =>
         {
             Some(func)
         }
@@ -2125,7 +2139,7 @@ fn collect_remaining_function_requests(
     let mut calls = RemainingCalls { generic_fns, found: Vec::new() };
     items.iter().for_each(|item| calls.item(item));
     for (fn_name, concrete_args, call_span, param_count) in calls.found {
-        if let Some(source) = find_generic_fn(program, imported_items, &fn_name, param_count) {
+        if let Some(source) = find_generic_fn(program, imported_items, &fn_name, concrete_args.len(), param_count) {
             let mapping = build_mapping_from_generics(source.generics.as_ref(), &concrete_args);
             let full_mangled = mangle_function_instance(source, &concrete_args, &mapping);
             let key = format!("fn::{full_mangled}");
@@ -2415,10 +2429,26 @@ fn collect_generic_methods(impls: &[ast::ImplItem]) -> GenericMethods {
     methods
 }
 
+/// Whether parameters take arguments of these types, binding `vars` on the way.
+/// None stands for a number that is written out.
+fn takes_arguments(
+    parameters: &[Type],
+    arguments: &[Option<Type>],
+    vars: &HashSet<String>,
+    mapping: &mut HashMap<String, Type>,
+) -> bool {
+    parameters.iter().zip(arguments).all(|(param, found)| match found {
+        Some(found) => unify_call_arg(param, found, vars, mapping),
+        None => is_numeric(param) || type_mentions_vars(param, vars),
+    })
+}
+
 struct BareCallDiscoverer<'a> {
     methods: &'a GenericMethods,
     bounds_hold: BoundsHold<'a>,
-    program: &'a ast::Program,
+    /// The program's generic functions and its structs, by name.
+    functions: HashMap<&'a str, Vec<&'a ast::FunctionItem>>,
+    structs: HashMap<&'a str, &'a ast::StructItem>,
     resolved: &'a HashMap<CallSiteKey, ResolvedCallable>,
     imported: &'a ImportedFunctions,
     generated: &'a HashSet<String>,
@@ -2431,51 +2461,47 @@ impl<'a> BareCallDiscoverer<'a> {
     /// The generic function that the call at `span` names, and whether it is
     /// imported. The checker's choice tells overloads apart. An imported body
     /// has none, so there the argument types have to match one alone.
-    fn template(&self, name: &str, arguments: &[ast::Expression], span: Span) -> Option<(&ast::FunctionItem, bool)> {
+    fn template(&self, name: &str, explicit: &[Type], arguments: &[ast::Expression], span: Span) -> Option<(&ast::FunctionItem, bool)> {
         let chosen = self.resolved.get(&(span.file, span.start, span.end, span.expansion));
         let fits = |func: &ast::FunctionItem| {
-            func.name.name == name
-                && func.generics.is_some()
-                && func.parameters.len() == arguments.len()
+            func.parameters.len() == arguments.len()
+                && template_type_params(func).len() >= explicit.len()
                 && chosen.is_none_or(|chosen| {
                     let (parameters, return_type) = signature(func);
                     chosen.identity == CallableIdentity::from_decl_span(func.name.span, false)
                         || (parameters == chosen.parameters && return_type == chosen.return_type)
                 })
         };
-        let local = self.program.items.iter().filter_map(|item| match &item.kind {
-            ast::ItemKind::Function(func) if fits(func) => Some(func),
-            _ => None,
-        });
-        let mut found: Vec<&ast::FunctionItem> = local.collect();
+        let local = self.functions.get(name).into_iter().flatten().copied();
+        let mut found: Vec<&ast::FunctionItem> = local.filter(|func| fits(func)).collect();
         let is_imported = found.is_empty();
         if is_imported {
             let imported = self.imported.get(name).into_iter().flatten().map(|(func, _)| func);
             found.extend(imported.filter(|func| fits(func)));
         }
         if chosen.is_none() && found.len() > 1 {
-            // A number that is written out has the type of its parameter.
-            let number = |argument: &ast::Expression| TypeChecker::literal_integer_value(argument).is_some();
-            let types: Vec<Option<Type>> = arguments.iter().map(|argument| self.argument_type(argument)).collect();
-            if arguments.iter().zip(&types).any(|(argument, ty)| ty.is_none() && !number(argument)) {
-                return None;
-            }
+            let types = self.argument_types(arguments)?;
             found.retain(|func| {
-                let vars = template_type_params(func).into_iter().collect();
-                let mut mapping = HashMap::default();
-                parameter_types(func).iter().zip(&types).all(|(param, found)| match found {
-                    Some(found) if type_mentions_vars(param, &vars) => {
-                        unify_call_arg(param, found, &vars, &mut mapping)
-                    }
-                    Some(found) => param == found,
-                    None => is_numeric(param) || type_mentions_vars(param, &vars),
-                })
+                let vars = template_type_params(func);
+                let mut mapping = vars.iter().cloned().zip(explicit.iter().cloned()).collect();
+                takes_arguments(&parameter_types(func), &types, &vars.iter().cloned().collect(), &mut mapping)
+                    && vars.iter().all(|var| mapping.contains_key(var))
             });
             if found.len() > 1 {
                 return None;
             }
         }
         found.first().map(|func| (*func, is_imported))
+    }
+
+    /// The types of a call's arguments, with None for a number that is written
+    /// out: it has the type of its parameter. None when one is not known.
+    fn argument_types(&self, arguments: &[ast::Expression]) -> Option<Vec<Option<Type>>> {
+        let known = |argument| {
+            let ty = self.argument_type(argument);
+            (ty.is_some() || TypeChecker::literal_integer_value(argument).is_some()).then_some(ty)
+        };
+        arguments.iter().map(known).collect()
     }
 
     /// The type of an argument, also of a field of a struct the program holds.
@@ -2500,18 +2526,21 @@ impl<'a> BareCallDiscoverer<'a> {
             return None;
         };
         let name = mangle_name(path.last()?, &generics);
-        self.program.items.iter().find_map(|item| match &item.kind {
-            ast::ItemKind::Struct(item) if item.name.name == name => {
-                let field = item.fields.iter().find(|candidate| candidate.name.name == field.name)?;
-                Some(Type::from_ast(&field.field_type))
-            }
-            _ => None,
-        })
+        let fields = &self.structs.get(name.as_str())?.fields;
+        let field = fields.iter().find(|candidate| candidate.name.name == field.name)?;
+        Some(Type::from_ast(&field.field_type))
     }
 
-    /// Requests the methods that a call on a generic type may mean, which
-    /// nothing has checked for this instance.
-    fn visit_method_call(&mut self, receiver: &ast::Expression, name: &str, span: Span) {
+    /// Requests the method that a call on a generic type means, which nothing
+    /// has checked for this instance. Where the types known here do not tell
+    /// the overloads apart, code generation instantiates the one it calls.
+    fn visit_method_call(
+        &mut self,
+        receiver: &ast::Expression,
+        name: &str,
+        arguments: &[ast::Expression],
+        span: Span,
+    ) {
         let Some(mut owner) = self.argument_type(receiver) else { return };
         while let Type::Reference { inner, .. } | Type::Pointer { inner, .. } = owner {
             owner = *inner;
@@ -2519,13 +2548,41 @@ impl<'a> BareCallDiscoverer<'a> {
         let Type::Named { path, generics: args } = &owner else { return };
         let Some(base) = path.last().filter(|_| !args.is_empty() && is_concrete(&owner)) else { return };
         let methods = self.methods;
-        for (item, method) in methods.get(&(base.clone(), name.to_string())).into_iter().flatten() {
-            let mut params = HashSet::default();
-            collect_implicit_type_params(&item.self_type, &mut params);
-            let Some(mapping) = impl_arguments(item, args, params).filter(|mapping| (self.bounds_hold)(item, mapping))
-            else {
-                continue;
+        let overloads = methods.get(&(base.clone(), name.to_string())).into_iter().flatten();
+        let mut found: Vec<_> = overloads
+            .filter(|(_, method)| method.parameters.len() == arguments.len() + 1)
+            .filter_map(|(item, method)| {
+                // An impl for one concrete type is no instance of a template.
+                let mapping = impl_arguments(item, args, HashSet::default())?;
+                (!mapping.is_empty() && (self.bounds_hold)(item, &mapping)).then_some((item, method, mapping))
+            })
+            .collect();
+        if found.len() > 1 {
+            let chosen = self.resolved.get(&(span.file, span.start, span.end, span.expansion));
+            let is_chosen = |method: &ast::ImplFunction| {
+                chosen.is_some_and(|chosen| {
+                    chosen.identity == CallableIdentity::from_decl_span(method.name.span, true)
+                })
             };
+            let types = self.argument_types(arguments);
+            let fits = |method: &ast::ImplFunction, mapping: &HashMap<String, Type>| {
+                types.as_ref().is_some_and(|types| {
+                    let parameters: Vec<Type> = method.parameters[1..]
+                        .iter()
+                        .map(|param| Type::from_ast(&param.param_type).substitute(mapping))
+                        .collect();
+                    takes_arguments(&parameters, types, &HashSet::default(), &mut HashMap::default())
+                })
+            };
+            if found.iter().any(|(_, method, _)| is_chosen(method)) {
+                found.retain(|(_, method, _)| is_chosen(method));
+            } else {
+                found.retain(|(_, method, mapping)| fits(method, mapping));
+            }
+        }
+        if found.len() == 1
+            && let Some((item, method, mapping)) = found.pop()
+        {
             let mut type_params: Vec<String> = mapping.keys().cloned().collect();
             type_params.sort();
             if self.seen.insert(format!("{:p}::{}", Arc::as_ptr(method), owner.canonical_key())) {
@@ -2561,7 +2618,7 @@ impl<'a> BareCallDiscoverer<'a> {
             HashSet<String>,
             Vec<String>,
         )> = (|| {
-            let (template, is_imported) = self.template(name, arguments, span)?;
+            let (template, is_imported) = self.template(name, &explicit, arguments, span)?;
             if template.is_variadic {
                 return None;
             }
@@ -2663,8 +2720,8 @@ impl VisitMut for BareCallDiscoverer<'_> {
         {
             self.visit_bare_call(function, &name, explicit, arguments, expr.span);
         }
-        if let ast::ExpressionKind::MethodCall { receiver, method, .. } = expr.kind.as_ref() {
-            self.visit_method_call(receiver, &method.name, expr.span);
+        if let ast::ExpressionKind::MethodCall { receiver, method, arguments, .. } = expr.kind.as_ref() {
+            self.visit_method_call(receiver, &method.name, arguments, expr.span);
         }
         // The loop variable lives as long as the loop.
         let saved = matches!(expr.kind.as_ref(), ast::ExpressionKind::For { .. })
@@ -2689,10 +2746,24 @@ fn discover_bare_generic_calls(
     bounds_hold: BoundsHold,
     generated: &HashSet<String>,
 ) -> Vec<MonomorphRequest> {
+    let mut functions: HashMap<&str, Vec<&ast::FunctionItem>> = HashMap::default();
+    let mut structs = HashMap::default();
+    for item in &program.items {
+        match &item.kind {
+            ast::ItemKind::Function(func) if func.generics.is_some() => {
+                functions.entry(func.name.name.as_str()).or_default().push(func);
+            }
+            ast::ItemKind::Struct(item) => {
+                structs.entry(item.name.name.as_str()).or_insert(item);
+            }
+            _ => {}
+        }
+    }
     let mut discoverer = BareCallDiscoverer {
         methods,
         bounds_hold,
-        program,
+        functions,
+        structs,
         resolved,
         imported: imported_fn_templates,
         generated,

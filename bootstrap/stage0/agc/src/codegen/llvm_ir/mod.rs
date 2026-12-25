@@ -146,12 +146,31 @@ impl SanitizeConfig {
     }
 }
 
+/// Whether the bounds of an impl hold for its type parameters.
+pub type ImplApplies<'a> = &'a dyn Fn(&ast::ImplItem, &HashMap<String, crate::types::Type>) -> bool;
+
+/// A method of a generic impl for the type of one receiver.
+#[derive(Clone)]
+pub(crate) struct GenericMethod {
+    template: std::rc::Rc<ast::ImplItem>,
+    /// The method among the items of `template`.
+    index: usize,
+    base: String,
+    owner: String,
+    mapping: HashMap<String, ast::Type>,
+    parameters: Vec<ast::Parameter>,
+    return_type: Option<ast::Type>,
+    is_variadic: bool,
+    symbol: String,
+}
+
 /// A checked and monomorphized program to generate code for.
 pub struct CodegenInput<'a> {
     pub program: &'a ast::Program,
     pub imported_modules: &'a [ModuleArtifact],
     /// The generic declarations of `imported_modules`.
     pub imported_templates: &'a [ast::Item],
+    pub impl_applies: ImplApplies<'a>,
     pub ownership: &'a crate::semantic::init_plan::ProgramInitPlan,
     /// The path and text of the main source file.
     pub source: (&'a Path, &'a str),
@@ -253,7 +272,9 @@ pub struct LlvmIrGenerator<'ctx> {
     pub(crate) struct_generics: HashMap<String, Vec<String>>,
     /// Shared so per-call scans (every drop-glue lookup walks them) copy
     /// pointers, not impl bodies.
-    pub(crate) generic_impl_templates: Vec<std::rc::Rc<ast::ImplItem>>,
+    /// By the name of the type.
+    pub(crate) generic_impl_templates: HashMap<String, Vec<std::rc::Rc<ast::ImplItem>>>,
+    pub(crate) impl_applies: ImplApplies<'ctx>,
     /// Generic free-function templates (functions with `generics`), keyed by
     /// name. The lazy generic-impl instantiation path emits nested instances
     /// (e.g. `realloc<i64>` inside `Vec<i64>.push`) that the semantic

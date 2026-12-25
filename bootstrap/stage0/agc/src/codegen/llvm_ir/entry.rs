@@ -114,7 +114,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
     /// Generates the module of `input` up to its function bodies.
     fn begin(
         context: &'ctx Context,
-        input: &CodegenInput<'_>,
+        input: &CodegenInput<'ctx>,
     ) -> CodegenResult<(Self, TargetMachine, String)> {
         let options = &input.options;
         let module = context.create_module("silver");
@@ -175,7 +175,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             struct_generics: HashMap::default(),
             free_function_sigs: HashMap::default(),
             source_function_symbols: HashMap::default(),
-            generic_impl_templates: Vec::new(),
+            generic_impl_templates: HashMap::default(),
+            impl_applies: input.impl_applies,
             generic_function_templates: HashMap::default(),
             kernel_entries: Vec::new(),
             kernel_ptx_placeholder: None,

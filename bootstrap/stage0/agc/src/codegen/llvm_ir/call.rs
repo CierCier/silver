@@ -7,7 +7,7 @@ use inkwell::values::{
 use inkwell::{AtomicOrdering, AtomicRMWBinOp};
 
 use crate::codegen::abi::AbiSlot;
-use crate::codegen::llvm_ir::LlvmIrGenerator;
+use crate::codegen::llvm_ir::{GenericMethod, LlvmIrGenerator};
 use crate::codegen::llvm_ir::aggregate::Operand;
 use crate::codegen::llvm_ir::function_abi::Callee;
 use crate::codegen::llvm_ir::operators::built;
@@ -20,6 +20,9 @@ use crate::types::Type;
 /// See `overload_rank`. Ordered best first: `misfit` outweighs `conversions`.
 #[derive(Default, PartialEq, Eq, PartialOrd, Ord)]
 struct OverloadRank {
+    /// A method called through a value that it does not take, as in
+    /// `rc.get(&rc)`. One that takes the value comes first.
+    ignores_receiver: bool,
     misfit: bool,
     conversions: usize,
 }
@@ -35,15 +38,15 @@ struct CalleeShape<'s> {
 
 impl<'s> CalleeShape<'s> {
     /// The signature decides; a function without one is taken as declared.
-    fn new(signature: Option<&'s FunctionSig>, function: FunctionValue<'_>) -> Self {
-        let declared_type = function.get_type();
+    fn new(signature: Option<&'s FunctionSig>, function: Option<FunctionValue<'_>>) -> Self {
+        let declared_type = function.map(|function| function.get_type());
         Self {
             signature,
             declared: signature.map_or_else(
-                || declared_type.get_param_types().len(),
+                || declared_type.map_or(0, |ty| ty.get_param_types().len()),
                 |sig| sig.params.len(),
             ),
-            variadic: signature.map_or_else(|| declared_type.is_var_arg(), |sig| sig.is_variadic),
+            variadic: signature.map_or_else(|| declared_type.is_some_and(|ty| ty.is_var_arg()), |sig| sig.is_variadic),
             slice_variadic: signature.is_some_and(|sig| sig.is_slice_variadic),
             internal: signature
                 .is_some_and(|sig| LlvmIrGenerator::internal_abi(sig.linkage.as_ref())),
@@ -387,7 +390,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         let signature = self
             .signature_for_name(&fn_name)
             .or_else(|| self.signature_for_name(&llvm_name));
-        let shape = CalleeShape::new(signature.as_ref(), function);
+        let shape = CalleeShape::new(signature.as_ref(), Some(function));
         let fixed_count = if shape.slice_variadic {
             shape.declared.saturating_sub(1)
         } else {
@@ -985,23 +988,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
 
     /// The method overload a call `receiver.method(arguments)` resolves to,
     /// declaring it in the module if needed, or `None` when no candidate
-    /// is known (generic impl methods are instantiated by the caller).
+    /// is known.
     pub(crate) fn select_method_overload(
         &mut self,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
     ) -> CodegenResult<Option<(String, FunctionValue<'ctx>)>> {
-        let owners = self.receiver_owner_candidates(receiver);
-        self.select_method_overload_among(&owners, receiver, method, arguments)
+        let (owners, receiver_type) = self.receiver_owner(receiver);
+        let generic = receiver_type.map_or_else(Vec::new, |ty| self.generic_methods(&ty, &method.name, None));
+        self.select_method_overload_among(&owners, generic, receiver, method, arguments)
     }
 
-    /// `select_method_overload` for a receiver whose owner candidates are
-    /// already known, so callers that resolved them do not resolve the
+    /// `select_method_overload` for a receiver whose owner candidates and
+    /// methods of generic impls are already known, so callers that resolved them do not resolve the
     /// receiver again.
     pub(crate) fn select_method_overload_among(
         &mut self,
         owners: &[String],
+        mut generic: Vec<GenericMethod>,
         receiver: &ast::Expression,
         method: &ast::Identifier,
         arguments: &[ast::Expression],
@@ -1024,6 +1029,13 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 }
             }
         }
+        // A method that nothing asked for yet is instantiated if the call
+        // takes it, not a declared overload that fits less well.
+        for method in &generic {
+            if !candidates.contains(&method.symbol) {
+                candidates.push(method.symbol.clone());
+            }
+        }
         candidates.push(method.name.clone());
 
         // Overload resolution: filter candidates by arity (instance methods
@@ -1038,15 +1050,20 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         // receiver_owner_candidates); imported/unknown types stay static.
         let receiver_is_type = self.receiver_names_type(receiver);
         let argument_types = self.overload_argument_types(arguments);
-        let mut best: Option<(OverloadRank, (String, FunctionValue<'ctx>))> = None;
+        let mut best: Option<(OverloadRank, (String, Option<FunctionValue<'ctx>>))> = None;
         for name in &candidates {
             // The bare name can be an unrelated function, such as C `send`.
             if best.is_some() && *name == method.name {
                 continue;
             }
+            let mut signature = self.signature_for_name(name);
             let function = if let Some(function) = self.module.get_function(name) {
-                function
-            } else if let Some(sig) = self.signature_for_name(name) {
+                Some(function)
+            } else if let Some(method) = generic.iter().find(|method| method.symbol == *name) {
+                let GenericMethod { parameters, return_type, is_variadic, .. } = method;
+                signature = Some(Self::declared_signature(parameters, return_type.as_ref(), *is_variadic));
+                None
+            } else if let Some(sig) = &signature {
                 let fn_ty = self.lower_function_type(
                     &sig.params,
                     sig.return_type.as_ref(),
@@ -1055,11 +1072,10 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 )?;
                 let function = self.module.add_function(name, fn_ty, None);
                 self.apply_function_linkage(function, &ast::Visibility::Public, &[]);
-                function
+                Some(function)
             } else {
                 continue;
             };
-            let signature = self.signature_for_name(name);
             let CalleeShape {
                 declared,
                 variadic,
@@ -1077,16 +1093,33 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                 (receiver_is_type && declared == arguments.len())
                     || (!receiver_is_type && declared == arguments.len() + 1)
             };
-            if variadic || arity_matches {
-                let offset = if receiver_is_type { 0 } else { 1 };
-                let rank =
-                    Self::overload_rank(signature.as_ref(), arguments, &argument_types, offset);
+            let ignores_receiver = !receiver_is_type
+                && !variadic
+                && !arity_matches
+                && !slice_variadic
+                && declared == arguments.len()
+                && *name != method.name;
+            if variadic || arity_matches || ignores_receiver {
+                let offset = if receiver_is_type || ignores_receiver { 0 } else { 1 };
+                let rank = OverloadRank {
+                    ignores_receiver,
+                    ..Self::overload_rank(signature.as_ref(), arguments, &argument_types, offset)
+                };
                 if best.as_ref().is_none_or(|(known, _)| rank < *known) {
                     best = Some((rank, (name.clone(), function)));
                 }
             }
         }
-        Ok(best.map(|(_, selected)| selected))
+        let Some((_, (name, function))) = best.filter(|(rank, _)| !rank.misfit) else {
+            return Ok(None);
+        };
+        if let Some(function) = function {
+            return Ok(Some((name, function)));
+        }
+        if let Some(index) = generic.iter().position(|method| method.symbol == name) {
+            self.instantiate_generic_method(generic.swap_remove(index))?;
+        }
+        Ok(self.module.get_function(&name).map(|function| (name, function)))
     }
 
     pub(crate) fn emit_method_call_expression(
@@ -1232,38 +1265,11 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
             return self
                 .emit_method_call_with_values(&view, method, arguments, allow_void, span, None);
         }
-        let (function, call_name) =
-            match self.select_method_overload(receiver, method, arguments)? {
-                Some((name, function)) => (function, name),
-                None => {
-                    let unknown = || {
-                        CodegenError::with_span(
-                            format!("unknown method `{}`", method.name),
-                            method.span,
-                        )
-                    };
-                    let receiver_ty = self.resolve_receiver_type(receiver).ok_or_else(unknown)?;
-                    let name = self
-                        .try_instantiate_generic_impl_method_for_type(&receiver_ty, &method.name)?
-                        .ok_or_else(unknown)?;
-                    let function = self.module.get_function(&name).ok_or_else(|| {
-                        CodegenError::with_span(
-                            format!("failed to materialize method `{}`", method.name),
-                            method.span,
-                        )
-                    })?;
-                    (function, name)
-                }
-            };
-
-        // The lazy path materializes (and registers) the mangled instance
-        // after selection ran: resolve the signature against the MATERIALIZED
-        // name. Otherwise conversion, drop-flag clearing, user casts, and ABI
-        // coercion are silently skipped for lazily-instantiated generic
-        // methods (native targets tolerate the resulting int-width
-        // mismatches; wasm validation rejects them).
+        let (call_name, function) = self
+            .select_method_overload(receiver, method, arguments)?
+            .ok_or_else(|| CodegenError::with_span(format!("unknown method `{}`", method.name), method.span))?;
         let signature = self.signature_for_name(&call_name);
-        let shape = CalleeShape::new(signature.as_ref(), function);
+        let shape = CalleeShape::new(signature.as_ref(), Some(function));
 
         let inferred_param_count = function.get_type().get_param_types().len();
         let inject_receiver = if shape.slice_variadic {

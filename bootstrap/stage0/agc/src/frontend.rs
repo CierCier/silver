@@ -120,6 +120,7 @@ pub struct Frontend {
     pub file: u32,
     pub imported_modules: Vec<ModuleArtifact>,
     pub imported_templates: Vec<ast::Item>,
+    pub checker: TypeChecker,
     pub module_dependencies: Vec<String>,
     pub transitive_module_deps: Vec<String>,
     /// Files inlined by import lowering, including implicit imports.
@@ -228,6 +229,7 @@ pub fn analyze(
         file,
         imported_modules: Vec::new(),
         imported_templates: Vec::new(),
+        checker: TypeChecker::new(),
         module_dependencies: Vec::new(),
         transitive_module_deps: Vec::new(),
         source_files: Vec::new(),
@@ -387,6 +389,7 @@ impl Frontend {
         if options.warnings.unsafe_operations {
             self.report_unsafety(&options.warnings);
         }
+        self.checker = checker;
         profiler::end_phase("safety");
         Ok(())
     }
