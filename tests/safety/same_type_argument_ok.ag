@@ -1,0 +1,14 @@
+// safety: run-pass
+// A cast of a type to itself runs where it is written, not when a value is
+// passed to a parameter of its own type.
+struct Count { i64 n; }
+impl Count { cast Count(Count self) { return { .n = self.n + 1 }; } }
+
+i64 read(Count count) { return count.n; }
+
+i32 main() {
+    Count count = { .n = 1 };
+    Count next = (Count)count;
+    if (read(count) != 1) { return 1; }
+    return read(next) == 2 ? 0 : 2;
+}

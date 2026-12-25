@@ -435,17 +435,25 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         parameter: &ast::Type,
         linkage: Option<&ast::ExternLinkage>,
     ) -> CodegenResult<BasicValueEnum<'ctx>> {
-        if self.user_cast(argument, parameter).is_some() {
+        let value = if self.is_cast_to_parameter(argument, parameter) {
             self.own_cast_temporary(value, argument)?;
-        }
-        let value = match self.try_apply_user_cast(value, argument, parameter, &argument.span)? {
-            Some(casted) => casted,
-            None => self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?,
+            self.try_apply_user_cast(value, argument, parameter, &argument.span)?.unwrap_or(value)
+        } else {
+            self.cast_expr_to_ast_type(value, Some(argument), parameter, &argument.span)?
         };
         match linkage {
             Some(linkage) => self.coerce_value_to_abi(value, parameter, linkage, AbiSlot::Argument),
             None => Ok(value),
         }
+    }
+
+    /// Whether a user-defined cast converts `argument` to type `parameter`. A
+    /// cast of a type to itself runs only where it is written.
+    fn is_cast_to_parameter(&mut self, argument: &ast::Expression, parameter: &ast::Type) -> bool {
+        self.user_cast(argument, parameter).is_some()
+            && self
+                .resolve_argument_type(argument)
+                .is_none_or(|ty| Self::cast_method_name(&ty) != Self::cast_method_name(parameter))
     }
 
     /// Keeps a temporary `argument` that a user-defined cast only borrows until
@@ -704,7 +712,7 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
         if param.is_some_and(|param| match param.kind.as_ref() {
             ast::TypeKind::Named(named) => named.path.last().is_some_and(|seg| seg.name == "Slice"),
             _ => false,
-        }) || param.is_some_and(|param| self.user_cast(argument, param).is_some())
+        }) || param.is_some_and(|param| self.is_cast_to_parameter(argument, param))
         {
             return false;
         }

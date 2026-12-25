@@ -1102,8 +1102,9 @@ there is none (`i32 + u32`, `i64 * f64`, `i32 < u32`) the expression is an
 error until one operand is cast, so `-1 < 1u` never becomes an unsigned
 comparison. A shift has its left operand's type and signedness, whatever the
 amount's type: `i8 x >> u16 n` is an arithmetic `i8` shift.
-A user `cast` block also converts implicitly, in one step: conversions never
-chain.
+A user `cast` block also converts an argument implicitly, in one step:
+conversions never chain. A value that has the parameter's type already is
+passed as it is: a cast of a type to itself runs only where it is written.
 
 ### Compile-Time (`comptime`) Expressions
 
