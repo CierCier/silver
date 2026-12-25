@@ -26,8 +26,9 @@ does not exempt the resulting code from type, ownership, or borrow checks.
 Non-variadic macros require exactly the declared argument count. A variadic
 macro requires all fixed arguments and accepts zero or more trailing arguments.
 The compiler rejects extra and missing arguments at the call site. It may
-constant-fold supported pure expressions; this does not change runtime
-side-effect counts.
+compute the value of an expansion that only works on constants, so such a call
+can initialize a global. The value and its type are the ones that the running
+program would get.
 
 ## Variadics
 
@@ -40,17 +41,40 @@ Only the final parameter may be variadic, written `T... values`.
 | `for value in values { ... }` | Unroll the body in source argument order |
 
 An empty variadic loop emits no iterations. This is not runtime iteration or
-general argument splicing. Out-of-range indexing is unsupported.
+general argument splicing: `break` and `continue` are errors in the loop's
+body, which is a scope of its own for each argument. Out-of-range indexing is
+unsupported.
+
+## Returning a value
+
+`return` gives the macro call its value; it never leaves the calling function.
+Every path must end in one, and a `return` stands at the end of the body or in
+an `if`:
+
+```silver
+macro i64 clamp(i64 value) {
+    if (value > 100) { return 100; }
+    i64 doubled = value * 2;
+    return doubled;
+}
+```
+
+The compiler rejects a `return` in a loop, one without a value, and a path that
+ends without one. When code follows an `if` that has a `return`, one of its
+branches must return on every path. Statement macros contain no `return`.
+
+## Names
+
+Expansion renames the locals of the body: variables, loop variables and lambda
+parameters. They neither meet the caller's names nor capture a name in an
+argument. Names bound by a `match` pattern keep their name, so an argument that
+uses the same name in that arm means the pattern's. There is no definition-site
+name resolution: free names resolve in the expanded context.
 
 ## Compiler limits
 
-Expression macros support a direct return expression, a final return after supported statements, or an `if`/`else` with returning branches.
-Statement macros contain no `return`. Nested macro calls work, with an expansion
-depth limit of 128. Recursion is bounded compilation,
-not a runtime call mechanism.
-
-Expansion renames local bindings, but there is no definition-site name
-resolution: free names resolve in the expanded context.
+Nested macro calls work, with an expansion depth limit of 128. Recursion is
+bounded compilation, not a runtime call mechanism.
 
 An importer can call the macros of a module it imports. The compiler stores each
 macro's source in the module's `.agm` file, so this also works when only the

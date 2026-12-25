@@ -662,7 +662,7 @@ therefore tests whether specialization accounts for `N` in the body.
 2. **Check and infer values.** Extend
    [type checking](../bootstrap/stage0/agc/src/semantic/typeck.rs) to request
    a typed compile-time value. The [integer folder](../bootstrap/stage0/agc/src/const_fold.rs)
-   and [comptime evaluator](../bootstrap/stage0/agc/src/semantic/macro_expand.rs)
+   and [comptime evaluator](../bootstrap/stage0/agc/src/semantic/macro_fold.rs)
    currently cover different expressions. Share evaluation with ordinary
    constants and check integer arithmetic before wrapping. Keep typed
    values separate from type substitutions. Check candidate bindings before

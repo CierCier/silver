@@ -1,0 +1,10 @@
+// safety: compile-fail
+// error: macro '@first' must return a value on every path
+//
+// The `return` would leave `main` instead of giving the macro its value.
+macro first(k) { while (k > 2) { return 1; } return 2; }
+
+i32 main() {
+    i32 n = 4;
+    return @first(n);
+}

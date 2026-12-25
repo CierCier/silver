@@ -6,25 +6,28 @@
 //! and invoked with `@id(args...)`.
 //!
 //! Supports:
-//! - Comptime evaluation / constant folding for literals and pure computations.
+//! - Comptime evaluation of literals and pure computations (`macro_fold`).
 //! - AST expansion and inlining for expressions and statements.
 //! - Typed variadics `T... args` with `.len` introspection, indexing, and `for (x in args)` loop unrolling.
-//! - Macro hygiene for local variables declared with `let`.
+//! - Macro hygiene for the locals of a macro body.
 //! - Nested / recursive macro expansion to fixpoint.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use rustc_hash::FxHashMap as HashMap;
 
 use crate::lexer::Span;
 use crate::diagnostics::messages as msg;
 use crate::semantic::analyzer::SemanticError;
+use crate::semantic::macro_fold;
 use crate::parser::visit::{
-    self, VisitMut, walk_expression_mut, walk_item_mut, walk_statement_mut, walk_type_mut,
+    self, Visit, VisitMut, walk_expression, walk_expression_mut, walk_item_mut, walk_local_mut,
+    walk_statement, walk_statement_mut, walk_type_mut,
 };
 use crate::parser::ast::{
     self, BinaryOperator, Block, Expression, ExpressionKind, Identifier, InitializerItem, Item,
     ItemKind, Literal, MacroArg, MacroDef, PatternKind, Statement, StatementKind,
-    UnaryOperator,
 };
 
 static MACRO_COUNTER: AtomicUsize = AtomicUsize::new(1);
@@ -40,6 +43,10 @@ struct MacroContext<'a> {
     fn_signatures: HashMap<String, Vec<ast::Type>>,
     /// The type wanted of the next expression walked.
     expected: Option<ast::Type>,
+    /// Whether nothing uses the value of the next expression walked.
+    discarded: bool,
+    /// Whether the next block walked has the value of its last expression.
+    has_value: bool,
     depth: usize,
     errors: Vec<SemanticError>,
 }
@@ -85,6 +92,8 @@ pub fn expand_macros_in_program(program: &mut ast::Program) -> Vec<SemanticError
         ret_type: None,
         scope_types: HashMap::default(),
         expected: None,
+        discarded: false,
+        has_value: false,
         depth: 0,
         fn_signatures,
         errors: Vec::new(),
@@ -175,7 +184,7 @@ impl MacroContext<'_> {
     }
 
     /// Replaces a call of a user macro with its expansion.
-    fn invoke(&mut self, expr: &mut Expression, expected: Option<ast::Type>) {
+    fn invoke(&mut self, expr: &mut Expression, expected: Option<ast::Type>, discarded: bool) {
         let ExpressionKind::MacroCall { name, args } = expr.kind.as_ref() else {
             return;
         };
@@ -206,9 +215,16 @@ impl MacroContext<'_> {
             return;
         }
 
-        *expr = expand_macro_invocation(def, &type_args, &call_args, expected.as_ref(), expr.span);
+        match expand_macro_invocation(def, &type_args, &call_args, expected.as_ref(), discarded, expr.span) {
+            Ok(expansion) => *expr = expansion,
+            Err(error) => {
+                self.errors.push(error);
+                return;
+            }
+        }
         // Re-expand in case the macro returned another macro call
         self.depth += 1;
+        self.discarded = discarded;
         self.expect(expr, expected);
         self.depth -= 1;
     }
@@ -248,8 +264,12 @@ impl VisitMut for MacroContext<'_> {
         if self.depth >= MAX_EXPANSION_DEPTH {
             return;
         }
-        let mut statements = Vec::with_capacity(block.statements.len());
-        for mut statement in block.statements.drain(..) {
+        let has_value = std::mem::take(&mut self.has_value);
+        let count = block.statements.len();
+        let mut statements = Vec::with_capacity(count);
+        for (index, mut statement) in block.statements.drain(..).enumerate() {
+            self.discarded = matches!(statement.kind, StatementKind::Expression(_))
+                && !(has_value && index + 1 == count);
             self.statement(&mut statement);
             // A macro call that expanded into a block is spliced into the
             // enclosing block.
@@ -296,6 +316,7 @@ impl VisitMut for MacroContext<'_> {
 
     fn expression(&mut self, expr: &mut Expression) {
         let expected = self.expected.take();
+        let discarded = std::mem::take(&mut self.discarded);
         if self.depth >= MAX_EXPANSION_DEPTH {
             return;
         }
@@ -398,7 +419,11 @@ impl VisitMut for MacroContext<'_> {
             }
             ExpressionKind::MacroCall { .. } => {
                 walk_expression_mut(self, expr);
-                self.invoke(expr, expected);
+                self.invoke(expr, expected, discarded);
+            }
+            ExpressionKind::Block(block) => {
+                self.has_value = !discarded;
+                self.block(block);
             }
             _ => walk_expression_mut(self, expr),
         }
@@ -430,8 +455,9 @@ fn expand_macro_invocation(
     type_args: &[ast::Type],
     args: &[Expression],
     expected: Option<&ast::Type>,
+    discarded: bool,
     call_span: Span,
-) -> Expression {
+) -> Result<Expression, SemanticError> {
     // Generic type substitution:
     let mut type_subst: HashMap<String, ast::Type> = HashMap::default();
     if let Some(generics) = &def.generics {
@@ -459,180 +485,277 @@ fn expand_macro_invocation(
         }
     }
 
-    // Parameter matching:
-    let mut param_subst: HashMap<String, Expression> = HashMap::default();
-    let mut vararg_subst: Option<(String, Vec<Expression>)> = None;
-
+    let mut names: HashMap<String, Named> = HashMap::default();
     for (i, param) in def.parameters.iter().enumerate() {
-        if param.is_variadic {
-            let varargs = if i < args.len() {
-                args[i..].to_vec()
-            } else {
-                Vec::new()
-            };
-            vararg_subst = Some((param.name.name.clone(), varargs));
-            break;
-        } else if i < args.len() {
-            param_subst.insert(param.name.name.clone(), args[i].clone());
-        }
+        let value = if param.is_variadic {
+            Named::Variadic(args.get(i..).unwrap_or_default().into())
+        } else {
+            Named::Argument(Rc::new(args[i].clone()))
+        };
+        names.insert(param.name.name.clone(), value);
     }
 
-    // Macro hygiene: rename local `let` variables in the body to prevent collisions
     let macro_id = MACRO_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let mut hygiene_map: HashMap<String, String> = HashMap::default();
-    collect_local_bindings_in_block(&def.body, &mut hygiene_map, macro_id);
-
     let mut body = def.body.clone();
     tag_expansion_in_block(&mut body, expansion_id(macro_id));
-    Substitution { hygiene: hygiene_map, params: param_subst.clone(), varargs: vararg_subst.clone() }
-        .block(&mut body);
+    let errors = RefCell::new(Vec::new());
+    Substitution { names, macro_id, errors: &errors }.block(&mut body);
+    if let Some(error) = errors.into_inner().into_iter().next() {
+        return Err(error);
+    }
     if !type_subst.is_empty() {
         SubstituteTypes(&type_subst).block(&mut body);
     }
 
-    // Try compile-time evaluation if all arguments are constant
-    let mut const_env: HashMap<String, ConstVal> = HashMap::default();
-    for (param_name, expr) in &param_subst {
-        if let Some(cval) = expr_to_const_val(expr) {
-            const_env.insert(param_name.clone(), cval);
-        }
+    if let Some(span) = returns_in(&body) {
+        body = returned_value(body).ok_or_else(|| SemanticError {
+            message: msg::macro_return_not_final(&def.name.name),
+            span,
+        })?;
+    } else if !discarded {
+        choose_value(&mut body);
     }
-    if let Some(folded) = try_eval_const_block(&body, &const_env) {
-        let expression = |kind| Expression { kind: Box::new(kind), span: call_span, ty: Default::default() };
-        let literal = match folded {
-            ConstVal::Negative(magnitude) => {
-                return expression(ExpressionKind::Unary {
-                    operator: UnaryOperator::Minus,
-                    operand: Box::new(expression(ExpressionKind::Literal(Literal::Integer(magnitude as i128)))),
-                });
-            }
-            ConstVal::Magnitude(m) => Literal::Integer(m as i128),
-            ConstVal::Float(f) => Literal::Float(f),
-            ConstVal::Complex(re, im) => Literal::Complex(re, im),
-            ConstVal::Bool(b) => Literal::Bool(b),
-            ConstVal::String(s) => Literal::String(s),
-            ConstVal::Char(c) => Literal::Char(c),
-        };
-        return expression(ExpressionKind::Literal(literal));
-    }
-
-    // Convert if-else ending with returns to ternary if applicable, or return expr to expression stmt:
-    if let Some(last) = body.statements.last_mut() {
-        if let Some(ternary) = try_convert_if_to_ternary(last) {
-            *last = Statement {
-                kind: StatementKind::Expression(ternary),
-                span: last.span,
-            };
-        } else if let StatementKind::Return(Some(ret_expr)) = &mut last.kind {
-            *last = Statement {
-                kind: StatementKind::Expression(ret_expr.clone()),
-                span: ret_expr.span,
-            };
-        }
-    }
-
-    // Check if the body is a single expression:
-    if body.statements.len() == 1 {
-        if let StatementKind::Expression(expr) = &body.statements[0].kind {
-            return expr.clone();
-        }
-    }
-
-    Expression {
-        kind: Box::new(ExpressionKind::Block(body)),
-        span: call_span,
-        ty: Default::default(),
-    }
+    let value = block_value(body, call_span);
+    Ok(macro_fold::fold(&value, expected).unwrap_or(value))
 }
 
-fn try_convert_if_to_ternary(stmt: &Statement) -> Option<Expression> {
-    if let StatementKind::Expression(expr) = &stmt.kind {
-        if let ExpressionKind::If {
-            condition,
-            then_branch,
-            else_branch: Some(else_branch),
-        } = expr.kind.as_ref()
-        {
-            let value = |block: &Block| match &block.statements.last()?.kind {
-                StatementKind::Return(Some(r)) => Some(r.clone()),
-                StatementKind::Expression(e) => Some(e.clone()),
-                _ => None,
+/// The expression that has the value of `block`.
+fn block_value(mut block: Block, span: Span) -> Expression {
+    if let [Statement { kind: StatementKind::Expression(_), .. }] = block.statements.as_slice()
+        && let Some(Statement { kind: StatementKind::Expression(value), .. }) = block.statements.pop()
+    {
+        return value;
+    }
+    Expression { kind: Box::new(ExpressionKind::Block(block)), span, ty: Default::default() }
+}
+
+/// Rewrites a body that returns a value into a block that ends in that value:
+/// a `return` in the program's own code would leave the calling function.
+/// `None` when a path has no value, or a `return` is somewhere it cannot
+/// become one, such as a loop.
+fn returned_value(mut block: Block) -> Option<Block> {
+    let position = block.statements.iter().position(|statement| statement_returns(statement).is_some())?;
+    let mut rest = block.statements.split_off(position + 1);
+    let Statement { kind, span } = block.statements.pop()?;
+    let value = match kind {
+        StatementKind::Return(value) => value?,
+        StatementKind::Expression(expression) => {
+            let span = expression.span;
+            let (condition, mut then_branch, else_branch) = match *expression.kind {
+                ExpressionKind::If { condition, then_branch, else_branch } => (condition, then_branch, else_branch),
+                // What is left of an `if` on `@cfg`.
+                ExpressionKind::Block(inner) if always_returns(&inner) => {
+                    let value = block_value(returned_value(inner)?, span);
+                    block.statements.push(Statement { kind: StatementKind::Expression(value), span });
+                    return Some(block);
+                }
+                _ => return None,
             };
-            let then_ret = value(then_branch)?;
-            let else_ret = value(else_branch)?;
-            return Some(Expression {
+            let empty = || Block { statements: Vec::new(), span };
+            let mut else_branch = else_branch.unwrap_or_else(empty);
+            // What follows belongs to the branch that does not return.
+            if !rest.is_empty() {
+                let open = match (always_returns(&then_branch), always_returns(&else_branch)) {
+                    (true, true) => None,
+                    (true, false) => Some(&mut else_branch),
+                    (false, true) => Some(&mut then_branch),
+                    (false, false) => return None,
+                };
+                if let Some(open) = open {
+                    let scoped = |s: &Statement| matches!(s.kind, StatementKind::Let(_) | StatementKind::Defer(_));
+                    if open.statements.iter().any(scoped) {
+                        // The branch's locals and defers end before what follows.
+                        let scope = std::mem::replace(open, empty());
+                        open.statements.push(Statement { kind: StatementKind::Block(scope), span });
+                    }
+                    open.statements.append(&mut rest);
+                }
+            }
+            Expression {
                 kind: Box::new(ExpressionKind::Ternary {
-                    condition: condition.clone(),
-                    then_expr: Box::new(then_ret),
-                    else_expr: Box::new(else_ret),
+                    condition,
+                    then_expr: Box::new(block_value(returned_value(then_branch)?, span)),
+                    else_expr: Box::new(block_value(returned_value(else_branch)?, span)),
                 }),
-                span: expr.span,
+                span,
                 ty: Default::default(),
-            });
+            }
         }
-    }
-    None
+        StatementKind::Block(inner) if always_returns(&inner) => block_value(returned_value(inner)?, span),
+        _ => return None,
+    };
+    block.statements.push(Statement { span: value.span, kind: StatementKind::Expression(value) });
+    Some(block)
 }
 
-/// Collects local variable names from `let` statements in a block and maps them to unique hygienic names.
-fn collect_local_bindings_in_block(
-    block: &Block,
-    hygiene_map: &mut HashMap<String, String>,
-    macro_id: usize,
-) {
-    let rename = |map: &mut HashMap<String, String>, name: &str| {
-        map.insert(name.to_string(), format!("{name}_m{macro_id}"));
+/// Makes an `if` at the end of `block` whose branches both end in an
+/// expression give the value of the branch taken.
+fn choose_value(block: &mut Block) {
+    let Some(Statement { kind: StatementKind::Expression(expression), .. }) = block.statements.last_mut() else {
+        return;
     };
-    for stmt in &block.statements {
-        match &stmt.kind {
-            StatementKind::Let(let_stmt) => {
-                if let PatternKind::Identifier(id) = &let_stmt.pattern.kind {
-                    rename(hygiene_map, &id.name);
-                }
+    let span = expression.span;
+    let ExpressionKind::If { condition, then_branch, else_branch: Some(else_branch) } = expression.kind.as_mut()
+    else {
+        return;
+    };
+    choose_value(then_branch);
+    choose_value(else_branch);
+    let ends_in_value = |block: &Block| {
+        matches!(block.statements.last(), Some(Statement { kind: StatementKind::Expression(_), .. }))
+    };
+    if ends_in_value(then_branch) && ends_in_value(else_branch) {
+        *expression.kind = ExpressionKind::Ternary {
+            condition: condition.clone(),
+            then_expr: Box::new(block_value(then_branch.clone(), span)),
+            else_expr: Box::new(block_value(else_branch.clone(), span)),
+        };
+    }
+}
+
+fn always_returns(block: &Block) -> bool {
+    block.statements.iter().any(|statement| match &statement.kind {
+        StatementKind::Return(_) => true,
+        StatementKind::Block(inner) => always_returns(inner),
+        StatementKind::Expression(expression) => match expression.kind.as_ref() {
+            ExpressionKind::If { then_branch, else_branch: Some(else_branch), .. } => {
+                always_returns(then_branch) && always_returns(else_branch)
             }
-            StatementKind::Block(inner) => {
-                collect_local_bindings_in_block(inner, hygiene_map, macro_id);
-            }
-            StatementKind::Expression(expr) => {
-                if let ExpressionKind::ForIn { binding, body, .. } = expr.kind.as_ref() {
-                    rename(hygiene_map, &binding.name);
-                    collect_local_bindings_in_block(body, hygiene_map, macro_id);
-                }
+            ExpressionKind::Block(inner) => always_returns(inner),
+            _ => false,
+        },
+        _ => false,
+    })
+}
+
+/// Finds a statement that leaves the code it is in: a `return`, or a `break`
+/// or `continue` of a loop around that code.
+#[derive(Default)]
+struct Exits {
+    returns: Option<Span>,
+    leaves_loop: Option<Span>,
+}
+
+impl<'a> Visit<'a> for Exits {
+    fn statement(&mut self, statement: &'a Statement) {
+        match &statement.kind {
+            StatementKind::Return(_) => self.returns = self.returns.or(Some(statement.span)),
+            StatementKind::Break(_) | StatementKind::Continue => {
+                self.leaves_loop = self.leaves_loop.or(Some(statement.span));
             }
             _ => {}
         }
+        walk_statement(self, statement);
     }
+
+    fn expression(&mut self, expression: &'a Expression) {
+        match expression.kind.as_ref() {
+            ExpressionKind::Lambda { .. } => {}
+            ExpressionKind::While { .. } | ExpressionKind::For { .. } | ExpressionKind::ForIn { .. } => {
+                let outer = self.leaves_loop;
+                walk_expression(self, expression);
+                self.leaves_loop = outer;
+            }
+            _ => walk_expression(self, expression),
+        }
+    }
+}
+
+fn statement_returns(statement: &Statement) -> Option<Span> {
+    let mut exits = Exits::default();
+    exits.statement(statement);
+    exits.returns
+}
+
+fn returns_in(block: &Block) -> Option<Span> {
+    block.statements.iter().find_map(statement_returns)
+}
+
+/// What a name in a macro body stands for.
+#[derive(Clone)]
+enum Named {
+    Argument(Rc<Expression>),
+    Variadic(Rc<[Expression]>),
+    /// A local of the body, under a name that no caller uses.
+    Local(String),
 }
 
 /// Applies hygiene renaming, parameter substitution, variadic unrolling, and
 /// `.len` replacement to a macro body.
 #[derive(Clone)]
-struct Substitution {
-    hygiene: HashMap<String, String>,
-    params: HashMap<String, Expression>,
-    varargs: Option<(String, Vec<Expression>)>,
+struct Substitution<'a> {
+    names: HashMap<String, Named>,
+    macro_id: usize,
+    errors: &'a RefCell<Vec<SemanticError>>,
 }
 
-impl Substitution {
+impl Substitution<'_> {
+    /// Renames a local from its declaration on.
+    fn declare(&mut self, name: &mut Identifier) {
+        let renamed = format!("{}_m{}", name.name, self.macro_id);
+        let original = std::mem::replace(&mut name.name, renamed.clone());
+        self.names.insert(original, Named::Local(renamed));
+    }
+
+    /// Renames the locals a `let` declares.
+    fn declare_pattern(&mut self, pattern: &mut ast::Pattern) {
+        match &mut pattern.kind {
+            PatternKind::Identifier(name) | PatternKind::Move(name) => self.declare(name),
+            PatternKind::Tuple(items) => items.iter_mut().for_each(|item| self.declare_pattern(item)),
+            _ => self.bind_pattern(pattern),
+        }
+    }
+
+    /// Leaves the names a pattern binds alone. They cannot be renamed: a name
+    /// in a pattern may also be a variant.
+    fn bind_pattern(&mut self, pattern: &ast::Pattern) {
+        match &pattern.kind {
+            PatternKind::Identifier(name) | PatternKind::Move(name) => {
+                self.names.remove(&name.name);
+            }
+            PatternKind::Tuple(items) => items.iter().for_each(|item| self.bind_pattern(item)),
+            PatternKind::Struct { fields, .. } => {
+                for field in fields {
+                    match &field.pattern {
+                        Some(pattern) => self.bind_pattern(pattern),
+                        None => {
+                            self.names.remove(&field.name.name);
+                        }
+                    }
+                }
+            }
+            PatternKind::Enum { data, .. } => {
+                data.iter().for_each(|data| self.bind_pattern(data));
+            }
+            PatternKind::Literal(_) | PatternKind::Wildcard | PatternKind::Range { .. } => {}
+        }
+    }
+
     /// The variadic arguments, when `expression` names them.
-    fn varargs_named(&self, expression: &Expression) -> Option<&[Expression]> {
-        let (name, values) = self.varargs.as_ref()?;
-        match expression.kind.as_ref() {
-            ExpressionKind::Identifier(id) if &id.name == name => Some(values),
+    fn varargs_named(&self, expression: &Expression) -> Option<Rc<[Expression]>> {
+        let ExpressionKind::Identifier(id) = expression.kind.as_ref() else {
+            return None;
+        };
+        match self.names.get(&id.name)? {
+            Named::Variadic(values) => Some(values.clone()),
             _ => None,
         }
     }
 
-    /// What a use of a parameter, a hygienic local or the variadics becomes.
+    /// What a use of a hygienic local or the variadics becomes.
     fn replacement(&self, expr: &Expression) -> Option<Expression> {
         let rewritten = |kind| Expression { kind: Box::new(kind), span: expr.span, ty: Default::default() };
-        let count = |values: &[Expression]| {
+        let count = |values: Rc<[Expression]>| {
             rewritten(ExpressionKind::Literal(Literal::Integer(values.len() as i128)))
         };
         match expr.kind.as_ref() {
-            ExpressionKind::Identifier(id) => self.hygiene.get(&id.name).map(|name| {
-                rewritten(ExpressionKind::Identifier(Identifier { name: name.clone(), span: id.span }))
-            }),
+            ExpressionKind::Identifier(id) => match self.names.get(&id.name)? {
+                Named::Local(name) => Some(rewritten(ExpressionKind::Identifier(Identifier {
+                    name: name.clone(),
+                    span: id.span,
+                }))),
+                _ => None,
+            },
             ExpressionKind::FieldAccess { object, field } if field.name == "len" => {
                 self.varargs_named(object).map(count)
             }
@@ -652,48 +775,48 @@ impl Substitution {
     }
 }
 
-impl VisitMut for Substitution {
+impl VisitMut for Substitution<'_> {
     fn block(&mut self, block: &mut Block) {
+        let mut scope = self.clone();
         let mut statements = Vec::with_capacity(block.statements.len());
         for mut statement in block.statements.drain(..) {
             // `for (x in args)` over the variadics is unrolled.
             if let StatementKind::Expression(expr) = &statement.kind
                 && let ExpressionKind::ForIn { binding, iterable, body, .. } = expr.kind.as_ref()
-                && let Some(varargs) = self.varargs_named(iterable)
+                && let Some(varargs) = scope.varargs_named(iterable)
             {
-                for argument in varargs {
+                let mut exits = Exits::default();
+                body.statements.iter().for_each(|statement| exits.statement(statement));
+                if let Some(span) = exits.leaves_loop {
+                    let message = msg::MACRO_VARIADIC_LOOP_EXIT.to_string();
+                    self.errors.borrow_mut().push(SemanticError { message, span });
+                }
+                for argument in varargs.iter() {
                     let mut unrolled = body.clone();
-                    let mut iteration = self.clone();
-                    iteration.params.insert(binding.name.clone(), argument.clone());
-                    if let Some(renamed) = self.hygiene.get(&binding.name) {
-                        iteration.params.insert(renamed.clone(), argument.clone());
-                    }
+                    let mut iteration = scope.clone();
+                    let argument = Named::Argument(Rc::new(argument.clone()));
+                    iteration.names.insert(binding.name.clone(), argument);
                     iteration.block(&mut unrolled);
-                    statements.extend(unrolled.statements);
+                    statements.push(Statement { kind: StatementKind::Block(unrolled), span: statement.span });
                 }
                 continue;
             }
-            self.statement(&mut statement);
+            scope.statement(&mut statement);
             statements.push(statement);
         }
         block.statements = statements;
     }
 
-    fn statement(&mut self, statement: &mut Statement) {
-        if let StatementKind::Let(binding) = &mut statement.kind
-            && let PatternKind::Identifier(id) = &mut binding.pattern.kind
-            && let Some(renamed) = self.hygiene.get(&id.name)
-        {
-            id.name = renamed.clone();
-        }
-        walk_statement_mut(self, statement);
+    fn local(&mut self, local: &mut ast::LetStatement) {
+        walk_local_mut(self, local);
+        self.declare_pattern(&mut local.pattern);
     }
 
     fn expression(&mut self, expr: &mut Expression) {
         if let ExpressionKind::Identifier(id) = expr.kind.as_ref()
-            && let Some(argument) = self.params.get(&id.name)
+            && let Some(Named::Argument(argument)) = self.names.get(&id.name)
         {
-            *expr = argument.clone();
+            *expr = (**argument).clone();
             // Each copy of an argument may resolve in a different scope (for
             // example inside and outside a lambda), so give it its own identity.
             // Remap per distinct id so nested expansions inside the argument
@@ -712,322 +835,29 @@ impl VisitMut for Substitution {
             return;
         }
         match expr.kind.as_mut() {
-            ExpressionKind::Lambda { parameters, body } => {
-                let mut scoped = self.clone();
-                for parameter in parameters {
-                    let name = &parameter.name.name;
-                    scoped.hygiene.remove(name);
-                    scoped.params.remove(name);
-                    if scoped.varargs.as_ref().is_some_and(|(varargs, _)| varargs == name) {
-                        scoped.varargs = None;
-                    }
-                }
-                scoped.block(body);
+            ExpressionKind::Lambda { parameters, .. } => {
+                let mut scope = self.clone();
+                parameters.iter_mut().for_each(|parameter| scope.declare(&mut parameter.name));
+                walk_expression_mut(&mut scope, expr);
             }
-            // Parameters are not substituted inside these.
-            ExpressionKind::Match { .. }
-            | ExpressionKind::Initializer { .. }
-            | ExpressionKind::StructLiteral { .. }
-            | ExpressionKind::EnumVariant { .. }
-            | ExpressionKind::Asm { .. } => {}
+            ExpressionKind::For { .. } => walk_expression_mut(&mut self.clone(), expr),
+            ExpressionKind::ForIn { binding, iterable, body, .. } => {
+                self.expression(iterable);
+                let mut scope = self.clone();
+                scope.declare(binding);
+                scope.block(body);
+            }
+            ExpressionKind::Match { expression, arms } => {
+                self.expression(expression);
+                for arm in arms {
+                    let mut scope = self.clone();
+                    scope.bind_pattern(&arm.pattern);
+                    arm.guard.iter_mut().for_each(|guard| scope.expression(guard));
+                    scope.expression(&mut arm.body);
+                }
+            }
             _ => walk_expression_mut(self, expr),
         }
-    }
-}
-
-// ----------------------------------------------------------------------------
-// Compile-Time Constant Evaluator
-// ----------------------------------------------------------------------------
-
-#[derive(Clone, Debug, PartialEq)]
-pub(super) enum ConstVal {
-    Magnitude(u128),
-    Negative(u128),
-    Float(f64),
-    Complex(f64, f64),
-    Bool(bool),
-    String(String),
-    Char(char),
-}
-
-impl ConstVal {
-    pub(super) fn from_literal(lit: &Literal) -> Self {
-        match lit {
-            Literal::Integer(n) => ConstVal::Magnitude(*n as u128),
-            Literal::Float(f) => ConstVal::Float(*f),
-            Literal::Complex(re, im) => ConstVal::Complex(*re, *im),
-            Literal::Bool(b) => ConstVal::Bool(*b),
-            Literal::String(s) => ConstVal::String(s.clone()),
-            Literal::Char(c) => ConstVal::Char(*c),
-        }
-    }
-}
-
-fn expr_to_const_val(expr: &Expression) -> Option<ConstVal> {
-    match expr.kind.as_ref() {
-        ExpressionKind::Literal(lit) => Some(ConstVal::from_literal(lit)),
-        ExpressionKind::Unary {
-            operator: UnaryOperator::Minus,
-            operand,
-        } => eval_unary_op(&UnaryOperator::Minus, &expr_to_const_val(operand)?),
-        _ => None,
-    }
-}
-
-fn try_eval_const_block(block: &Block, env: &HashMap<String, ConstVal>) -> Option<ConstVal> {
-    let mut local_env = env.clone();
-    for stmt in &block.statements {
-        match &stmt.kind {
-            StatementKind::Let(let_stmt) => {
-                if let PatternKind::Identifier(id) = &let_stmt.pattern.kind {
-                    if let Some(init) = &let_stmt.initializer {
-                        let val = try_eval_const_expr(init, &local_env)?;
-                        local_env.insert(id.name.clone(), val);
-                    }
-                } else {
-                    return None;
-                }
-            }
-            StatementKind::Expression(expr) => {
-                if let ExpressionKind::Binary { left, operator, right } = expr.kind.as_ref() {
-                    let ExpressionKind::Identifier(id) = left.kind.as_ref() else {
-                        return None;
-                    };
-                    let mut value = try_eval_const_expr(right, &local_env)?;
-                    if *operator != BinaryOperator::Assign {
-                        let current = local_env.get(&id.name)?;
-                        value = eval_binary_op(current, &operator.compound_base()?, &value)?;
-                    }
-                    local_env.insert(id.name.clone(), value);
-                } else if let ExpressionKind::If { condition, then_branch, else_branch } = expr.kind.as_ref() {
-                    let cond_val = try_eval_const_expr(condition, &local_env)?;
-                    if let ConstVal::Bool(b) = cond_val {
-                        if b {
-                            if let Some(ret) = try_eval_const_block(then_branch, &local_env) {
-                                return Some(ret);
-                            }
-                        } else if let Some(else_b) = else_branch {
-                            if let Some(ret) = try_eval_const_block(else_b, &local_env) {
-                                return Some(ret);
-                            }
-                        }
-                    } else {
-                        return None;
-                    }
-                }
-            }
-            StatementKind::Return(Some(ret_expr)) => {
-                return try_eval_const_expr(ret_expr, &local_env);
-            }
-            _ => return None,
-        }
-    }
-
-    if let Some(last) = block.statements.last() {
-        if let StatementKind::Expression(expr) = &last.kind {
-            return try_eval_const_expr(expr, &local_env);
-        }
-    }
-
-    None
-}
-
-fn try_eval_const_expr(expr: &Expression, env: &HashMap<String, ConstVal>) -> Option<ConstVal> {
-    match expr.kind.as_ref() {
-        ExpressionKind::Literal(lit) => Some(ConstVal::from_literal(lit)),
-        ExpressionKind::Identifier(id) => env.get(&id.name).cloned(),
-        ExpressionKind::Binary { left, operator, right } => {
-            let l = try_eval_const_expr(left, env)?;
-            let r = try_eval_const_expr(right, env)?;
-            eval_binary_op(&l, operator, &r)
-        }
-        ExpressionKind::Unary { operator, operand } => {
-            let val = try_eval_const_expr(operand, env)?;
-            eval_unary_op(operator, &val)
-        }
-        ExpressionKind::If { condition, then_branch, else_branch } => {
-            let cond_val = try_eval_const_expr(condition, env)?;
-            if let ConstVal::Bool(b) = cond_val {
-                if b {
-                    try_eval_const_block(then_branch, env)
-                } else if let Some(else_b) = else_branch {
-                    try_eval_const_block(else_b, env)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        }
-        ExpressionKind::Block(block) => try_eval_const_block(block, env),
-        _ => None,
-    }
-}
-
-pub(super) fn eval_binary_op(left: &ConstVal, op: &BinaryOperator, right: &ConstVal) -> Option<ConstVal> {
-    match (left, right) {
-        (ConstVal::Float(l), ConstVal::Float(r)) => match op {
-            BinaryOperator::Add => Some(ConstVal::Float(l + r)),
-            BinaryOperator::Subtract => Some(ConstVal::Float(l - r)),
-            BinaryOperator::Multiply => Some(ConstVal::Float(l * r)),
-            BinaryOperator::Divide => Some(ConstVal::Float(l / r)),
-            BinaryOperator::Equal => Some(ConstVal::Bool((l - r).abs() < f64::EPSILON)),
-            BinaryOperator::NotEqual => Some(ConstVal::Bool((l - r).abs() >= f64::EPSILON)),
-            BinaryOperator::Less => Some(ConstVal::Bool(l < r)),
-            BinaryOperator::LessEqual => Some(ConstVal::Bool(l <= r)),
-            BinaryOperator::Greater => Some(ConstVal::Bool(l > r)),
-            BinaryOperator::GreaterEqual => Some(ConstVal::Bool(l >= r)),
-            _ => None,
-        },
-        (ConstVal::Complex(r1, i1), ConstVal::Complex(r2, i2)) => match op {
-            BinaryOperator::Add => Some(ConstVal::Complex(r1 + r2, i1 + i2)),
-            BinaryOperator::Subtract => Some(ConstVal::Complex(r1 - r2, i1 - i2)),
-            BinaryOperator::Multiply => Some(ConstVal::Complex(
-                r1 * r2 - i1 * i2,
-                r1 * i2 + i1 * r2,
-            )),
-            BinaryOperator::Equal => Some(ConstVal::Bool(
-                (r1 - r2).abs() < f64::EPSILON && (i1 - i2).abs() < f64::EPSILON,
-            )),
-            BinaryOperator::NotEqual => Some(ConstVal::Bool(
-                (r1 - r2).abs() >= f64::EPSILON || (i1 - i2).abs() >= f64::EPSILON,
-            )),
-            _ => None,
-        },
-        (ConstVal::Bool(l), ConstVal::Bool(r)) => match op {
-            BinaryOperator::LogicalAnd => Some(ConstVal::Bool(*l && *r)),
-            BinaryOperator::LogicalOr => Some(ConstVal::Bool(*l || *r)),
-            _ => eval_equality(l == r, op),
-        },
-        (ConstVal::String(l), ConstVal::String(r)) => match op {
-            BinaryOperator::Add => Some(ConstVal::String(format!("{l}{r}"))),
-            _ => eval_equality(l == r, op),
-        },
-        (ConstVal::Char(l), ConstVal::Char(r)) => eval_equality(l == r, op),
-        (l, r) => {
-            let (l_neg, l_val) = const_val_as_int(l)?;
-            let (r_neg, r_val) = const_val_as_int(r)?;
-            eval_int_binary_op(l_neg, l_val, op, r_neg, r_val)
-        }
-    }
-}
-
-/// `==` and `!=` of two values that are `equal` or not.
-fn eval_equality(equal: bool, op: &BinaryOperator) -> Option<ConstVal> {
-    match op {
-        BinaryOperator::Equal => Some(ConstVal::Bool(equal)),
-        BinaryOperator::NotEqual => Some(ConstVal::Bool(!equal)),
-        _ => None,
-    }
-}
-
-fn const_val_as_int(val: &ConstVal) -> Option<(bool, u128)> {
-    match val {
-        ConstVal::Magnitude(m) => Some((false, *m)),
-        ConstVal::Negative(m) => Some((true, *m)),
-        _ => None,
-    }
-}
-
-fn eval_int_binary_op(
-    l_neg: bool,
-    l: u128,
-    op: &BinaryOperator,
-    r_neg: bool,
-    r: u128,
-) -> Option<ConstVal> {
-    let bits = |op: fn(u128, u128) -> u128| {
-        Some(ConstVal::Magnitude(op(to_bits(l_neg, l), to_bits(r_neg, r))))
-    };
-    let shift = |op: fn(u128, u32) -> u128| {
-        Some(ConstVal::Magnitude(op(to_bits(l_neg, l), r as u32)))
-    };
-    let compare = |result: bool| Some(ConstVal::Bool(result));
-    match op {
-        BinaryOperator::Add => Some(add_int(l_neg, l, r_neg, r)),
-        BinaryOperator::Subtract => Some(add_int(l_neg, l, !r_neg && r != 0, r)),
-        BinaryOperator::Multiply => Some(signed_int(l_neg != r_neg, l.wrapping_mul(r))),
-        BinaryOperator::Divide => Some(signed_int(l_neg != r_neg, l.checked_div(r)?)),
-        BinaryOperator::Modulo => Some(signed_int(l_neg, l.checked_rem(r)?)),
-        BinaryOperator::BitwiseAnd => bits(|a, b| a & b),
-        BinaryOperator::BitwiseOr => bits(|a, b| a | b),
-        BinaryOperator::BitwiseXor => bits(|a, b| a ^ b),
-        BinaryOperator::LeftShift => shift(u128::wrapping_shl),
-        BinaryOperator::RightShift => shift(u128::wrapping_shr),
-        BinaryOperator::Equal | BinaryOperator::NotEqual => {
-            eval_equality(int_equal(l_neg, l, r_neg, r), op)
-        }
-        BinaryOperator::Less => compare(int_less(l_neg, l, r_neg, r)),
-        BinaryOperator::LessEqual => {
-            compare(int_less(l_neg, l, r_neg, r) || int_equal(l_neg, l, r_neg, r))
-        }
-        BinaryOperator::Greater => {
-            compare(!int_less(l_neg, l, r_neg, r) && !int_equal(l_neg, l, r_neg, r))
-        }
-        BinaryOperator::GreaterEqual => compare(!int_less(l_neg, l, r_neg, r)),
-        _ => None,
-    }
-}
-
-/// `magnitude` with a sign; zero has none.
-fn signed_int(negative: bool, magnitude: u128) -> ConstVal {
-    if negative && magnitude != 0 {
-        ConstVal::Negative(magnitude)
-    } else {
-        ConstVal::Magnitude(magnitude)
-    }
-}
-
-fn add_int(l_neg: bool, l: u128, r_neg: bool, r: u128) -> ConstVal {
-    match (l_neg, r_neg) {
-        (false, false) => ConstVal::Magnitude(l.wrapping_add(r)),
-        (true, true) => signed_int(true, l.wrapping_add(r)),
-        (false, true) => signed_int(l < r, l.abs_diff(r)),
-        (true, false) => signed_int(r < l, l.abs_diff(r)),
-    }
-}
-
-fn to_bits(is_neg: bool, mag: u128) -> u128 {
-    if is_neg {
-        (!mag).wrapping_add(1)
-    } else {
-        mag
-    }
-}
-
-fn int_equal(l_neg: bool, l: u128, r_neg: bool, r: u128) -> bool {
-    if l == 0 && r == 0 {
-        true
-    } else {
-        l_neg == r_neg && l == r
-    }
-}
-
-fn int_less(l_neg: bool, l: u128, r_neg: bool, r: u128) -> bool {
-    if l == 0 && r == 0 {
-        return false;
-    }
-    match (l_neg, r_neg) {
-        (true, false) => r > 0 || l > 0,
-        (false, true) => false,
-        (false, false) => l < r,
-        (true, true) => l > r,
-    }
-}
-
-fn eval_unary_op(op: &UnaryOperator, val: &ConstVal) -> Option<ConstVal> {
-    match (op, val) {
-        (UnaryOperator::Minus, ConstVal::Magnitude(0)) => Some(ConstVal::Magnitude(0)),
-        (UnaryOperator::Minus, ConstVal::Magnitude(m)) => Some(ConstVal::Negative(*m)),
-        (UnaryOperator::Minus, ConstVal::Negative(m)) => Some(ConstVal::Magnitude(*m)),
-        (UnaryOperator::Minus, ConstVal::Float(f)) => Some(ConstVal::Float(-f)),
-        (UnaryOperator::Minus, ConstVal::Complex(re, im)) => Some(ConstVal::Complex(-re, -im)),
-        (UnaryOperator::Not, ConstVal::Bool(b)) => Some(ConstVal::Bool(!b)),
-        (UnaryOperator::BitwiseNot, ConstVal::Magnitude(m)) => Some(ConstVal::Magnitude(!m)),
-        (UnaryOperator::BitwiseNot, ConstVal::Negative(m)) => {
-            Some(ConstVal::Magnitude(m.wrapping_sub(1)))
-        }
-        _ => None,
     }
 }
 
