@@ -1194,7 +1194,7 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        self.reject_reference_move(value, None, false);
+        self.reject_reference_move(value, false);
         self.transfer_place(value, state, scopes, var_types, true);
     }
 
@@ -1300,13 +1300,12 @@ impl MoveChecker {
     /// Rejects taking an owned value out of a reference: the bytes would be
     /// copied while the referenced owner keeps the value, and both would drop
     /// it. An `explicit` move through `&mut` is allowed, since it empties the
-    /// owner. Raw pointers are not checked. An argument that a user-defined
-    /// cast turns into `parameter` is only read.
-    fn reject_reference_move(&mut self, value: &ast::Expression, parameter: Option<&ast::Type>, explicit: bool) {
+    /// owner. Raw pointers are not checked.
+    fn reject_reference_move(&mut self, value: &ast::Expression, explicit: bool) {
         // Either result of a conditional is the value taken.
         if let ast::ExpressionKind::Ternary { then_expr, else_expr, .. } = value.kind.as_ref() {
-            self.reject_reference_move(then_expr, parameter, explicit);
-            self.reject_reference_move(else_expr, parameter, explicit);
+            self.reject_reference_move(then_expr, explicit);
+            self.reject_reference_move(else_expr, explicit);
             return;
         }
         let Some(ty) = value.ty.get().filter(|ty| self.facts.is_tracked(ty)) else {
@@ -1315,8 +1314,7 @@ impl MoveChecker {
         let Some(exclusive) = borrowed_exclusively(value) else {
             return;
         };
-        let converted = parameter.is_some_and(|parameter| self.facts.casts(&ty, parameter));
-        if !converted && !(explicit && exclusive) {
+        if !(explicit && exclusive) {
             let name = crate::types::Type::from_ast(&ty).to_string();
             self.error(msg::cannot_move_out_of_reference(&name, exclusive), value.span);
         }
@@ -2426,7 +2424,7 @@ impl MoveChecker {
         // dead afterwards. A heap container keeps its elements.
         self.reject_locked_move(expr, var_types);
         self.reject_borrowed_payload_consume(expr, var_types);
-        self.reject_reference_move(expr, None, false);
+        self.reject_reference_move(expr, false);
         if self.reject_container_element_move(expr, var_types) {
             return;
         }
@@ -2604,7 +2602,7 @@ impl MoveChecker {
             ast::ExpressionKind::Move(inner) => {
                 self.reject_locked_move(inner, var_types);
                 self.reject_borrowed_payload_consume(inner, var_types);
-                self.reject_reference_move(inner, None, true);
+                self.reject_reference_move(inner, true);
                 if self.reject_container_element_move(inner, var_types)
                     || self.reject_rvalue_drop_field_move(inner)
                 {
@@ -2673,7 +2671,7 @@ impl MoveChecker {
                 if is_consuming {
                     // `drop` called by hand empties the place it names.
                     if method.name != "drop" {
-                        self.reject_reference_move(receiver, None, false);
+                        self.reject_reference_move(receiver, false);
                     }
                     self.move_value_argument(
                         receiver,
@@ -2738,7 +2736,7 @@ impl MoveChecker {
                         for arg in arguments {
                             self.reject_locked_move(arg, var_types);
                             self.reject_borrowed_payload_consume(arg, var_types);
-                            self.reject_reference_move(arg, None, false);
+                            self.reject_reference_move(arg, false);
                             if self.reject_rvalue_drop_field_move_in(arg) {
                                 self.check_expr(arg, state, scopes, var_types);
                                 continue;
@@ -2897,8 +2895,8 @@ impl MoveChecker {
             // The fallback runs, and moves into the result, only when the
             // value is absent.
             ast::ExpressionKind::UnwrapOr { value, fallback } => {
-                self.reject_reference_move(value, None, false);
-                self.reject_reference_move(fallback, None, false);
+                self.reject_reference_move(value, false);
+                self.reject_reference_move(fallback, false);
                 self.transfer_place(value, state, scopes, var_types, false);
                 let mut absent = state.clone();
                 self.transfer_place(fallback, &mut absent, scopes, var_types, false);
@@ -2998,7 +2996,7 @@ impl MoveChecker {
                 let container_move = moves && self.reject_container_element_move(expression, var_types);
                 if moves && !container_move {
                     self.reject_borrowed_scrutinee_move(expression);
-                    self.reject_reference_move(expression, None, true);
+                    self.reject_reference_move(expression, true);
                     // A field whose holder has its own destructor stays whole.
                     if let Some((root, path)) = expr_root_and_path(expression)
                         && !path.is_empty()
@@ -3103,7 +3101,7 @@ impl MoveChecker {
                     // The arm's result is consumed even when the match is a
                     // statement: codegen moves it out, as it does a block's
                     // result, and it cannot hold the arm's locked payloads.
-                    self.reject_reference_move(&arm.body, None, false);
+                    self.reject_reference_move(&arm.body, false);
                     self.transfer_place(&arm.body, &mut arm_state, &mut arm_scopes, var_types, false);
                     self.pop_scope(&mut arm_state, &mut arm_scopes, var_types);
                     self.reject_locked_move(&arm.body, var_types);
@@ -3164,7 +3162,7 @@ impl MoveChecker {
             ast::ExpressionKind::EnumVariant { fields: values, .. }
             | ast::ExpressionKind::Asm { inputs: values, .. } => {
                 for value in values {
-                    self.reject_reference_move(value, None, false);
+                    self.reject_reference_move(value, false);
                     self.check_expr(value, state, scopes, var_types);
                 }
             }
@@ -3191,6 +3189,7 @@ impl MoveChecker {
     }
 
     /// Checks a call argument, moving it when the parameter takes it by value.
+    /// A user-defined cast to the parameter's type only reads it.
     fn check_argument(
         &mut self,
         arg: &ast::Expression,
@@ -3200,8 +3199,11 @@ impl MoveChecker {
         scopes: &mut Vec<Vec<ScopeEntry>>,
         var_types: &mut FxHashMap<String, ast::Type>,
     ) {
-        if by_value {
-            self.reject_reference_move(arg, target, false);
+        let converted = target
+            .zip(arg.ty.get())
+            .is_some_and(|(target, ty)| self.facts.casts(&ty, target));
+        if by_value && !converted {
+            self.reject_reference_move(arg, false);
             let note = msg::NOTE_VALUE_MOVED_INTO_PARAM;
             self.move_value_argument(arg, note, state, scopes, var_types);
         } else {
