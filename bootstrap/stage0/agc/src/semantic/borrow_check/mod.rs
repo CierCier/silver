@@ -69,24 +69,24 @@ pub fn check_program(
     let index = Index::new(program, imported_modules, resolved, consuming);
     let mut errors = Vec::new();
     type Generics<'a> = [Option<&'a ast::Generics>];
-    let mut check = |generics: &Generics, parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block| {
+    let mut check = |generics: &Generics, parameters: &[ast::Parameter], returns: Option<&ast::Type>, body: &ast::Block, is_cast: bool| {
         index.enter_body(generics);
-        errors.extend(Walker::new(&index, returns).check_body(parameters, body));
+        errors.extend(Walker::new(&index, returns).check_body(parameters, body, is_cast));
     };
     for item in program.items.iter().take(items) {
         match &item.kind {
             ast::ItemKind::Function(function) => {
-                check(&[function.generics.as_ref()], &function.parameters, function.return_type.as_ref(), &function.body);
+                check(&[function.generics.as_ref()], &function.parameters, function.return_type.as_ref(), &function.body, false);
             }
             ast::ItemKind::Impl(implementation) => {
                 let generics = implementation.generics.as_ref();
                 for member in &implementation.items {
                     match member {
                         ast::ImplItemKind::Function(method) => {
-                            check(&[generics, method.generics.as_ref()], &method.parameters, method.return_type.as_ref(), &method.body);
+                            check(&[generics, method.generics.as_ref()], &method.parameters, method.return_type.as_ref(), &method.body, false);
                         }
                         ast::ImplItemKind::Cast(cast) => {
-                            check(&[generics], &cast.parameters, Some(&cast.target_type), &cast.body);
+                            check(&[generics], &cast.parameters, Some(&cast.target_type), &cast.body, true);
                         }
                         ast::ImplItemKind::AssociatedType(_) => {}
                     }
@@ -106,6 +106,8 @@ struct Slot {
     name: String,
     ty: Rc<Type>,
     is_const: bool,
+    /// What a user-defined cast converts: the caller keeps the value.
+    is_cast_operand: bool,
     /// A `static` local outlives the body like a global does.
     is_static: bool,
     /// The slot this is a field of, and the field's name.
@@ -122,6 +124,7 @@ impl Slot {
             name: name.to_string(),
             ty,
             is_const: false,
+            is_cast_operand: false,
             is_static: false,
             parent: None,
             temporary: false,
@@ -302,13 +305,19 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn check_body(mut self, parameters: &'a [ast::Parameter], body: &'a ast::Block) -> Vec<BorrowError> {
+    fn check_body(
+        mut self,
+        parameters: &'a [ast::Parameter],
+        body: &'a ast::Block,
+        is_cast: bool,
+    ) -> Vec<BorrowError> {
         let mut state = State { reachable: true, ..State::default() };
         self.push_scope();
         for parameter in parameters {
             let ty = Rc::new(Type::from_ast(&parameter.param_type));
             let lends = self.index.carries(&ty);
             let slot = self.declare(&mut state, node(parameter), &parameter.name.name, ty.clone());
+            self.slots[slot as usize].is_cast_operand = is_cast && self.index.is_owned(&ty);
             // A parameter's views point into storage the caller lends.
             if lends {
                 state.add(slot, &[Root::marker(CALLER)]);
@@ -506,15 +515,19 @@ impl<'a> Walker<'a> {
         Some(CONST_GLOBAL + position as SlotId)
     }
 
-    /// The name of the `const` whose storage root `slot` is, or is part of.
-    fn const_name(&self, slot: SlotId) -> Option<String> {
+    /// The error for a write to root `slot`, if that is, or is part of, a
+    /// `const`, which `message` gets the name of, or the operand of a cast.
+    fn unwritable(&self, slot: SlotId, message: impl Fn(&str) -> String) -> Option<String> {
         if is_marker(slot) {
             let position = (slot - CONST_GLOBAL) as usize;
-            return self.index.const_globals.get(position).map(|name| name.to_string());
+            return self.index.const_globals.get(position).map(|name| message(name));
+        }
+        if let Some(operand) = self.enclosing(slot).find(|slot| self.slot(*slot).is_cast_operand) {
+            return Some(msg::cannot_write_cast_operand(&self.slot(operand).name));
         }
         self.enclosing(slot)
             .any(|slot| self.slot(slot).is_const)
-            .then(|| self.slot(slot).name.clone())
+            .then(|| message(&self.slot(slot).name))
     }
 
     // ---- Storage ----------------------------------------------------------
@@ -798,8 +811,10 @@ impl<'a> Walker<'a> {
         let place = self.place(state, expr);
         if place.readonly {
             self.report(span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
-        } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
-            self.report(span, msg::cannot_write_const_through_view(&name));
+        } else if let Some(message) =
+            place.roots.iter().find_map(|root| self.unwritable(*root, msg::cannot_write_const_through_view))
+        {
+            self.report(span, message);
         }
     }
 
@@ -848,12 +863,15 @@ impl<'a> Walker<'a> {
             let place = self.place(state, owner);
             if place.readonly {
                 self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
-            } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
-                let message = if place.indirect {
-                    msg::cannot_write_const_through_view(&name)
-                } else {
-                    msg::cannot_mutate_const_receiver(method, &name)
-                };
+            } else if let Some(message) = place.roots.iter().find_map(|root| {
+                self.unwritable(*root, |name| {
+                    if place.indirect {
+                        msg::cannot_write_const_through_view(name)
+                    } else {
+                        msg::cannot_mutate_const_receiver(method, name)
+                    }
+                })
+            }) {
                 self.report(receiver.span, message);
             }
             return;
@@ -868,8 +886,8 @@ impl<'a> Walker<'a> {
             if root.slot == READONLY {
                 return self.report(receiver.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
             }
-            if let Some(name) = self.const_name(root.slot) {
-                return self.report(receiver.span, msg::cannot_write_const_through_view(&name));
+            if let Some(message) = self.unwritable(root.slot, msg::cannot_write_const_through_view) {
+                return self.report(receiver.span, message);
             }
         }
     }
@@ -2148,10 +2166,10 @@ impl<'a> Walker<'a> {
         let mut place = self.place(state, target);
         if place.readonly {
             self.report(target.span, msg::CANNOT_WRITE_THROUGH_SHARED.to_string());
-        } else if let Some(name) = place.roots.iter().find_map(|root| self.const_name(*root)) {
+        } else if let Some(message) = place.roots.iter().find_map(|root| {
             let direct = !place.indirect && !place.external;
-            let message =
-                if direct { msg::cannot_assign_const(&name) } else { msg::cannot_write_const_through_view(&name) };
+            self.unwritable(*root, if direct { msg::cannot_assign_const } else { msg::cannot_write_const_through_view })
+        }) {
             self.report(target.span, message);
         }
         self.access(state, target, target.span, Access::Assign);

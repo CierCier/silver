@@ -1,0 +1,15 @@
+// safety: compile-fail
+// error: cannot change 'self': a cast borrows its operand, which its owner still uses
+// A user-defined cast reads a value that its owner keeps, so writing to it, or
+// growing a buffer it holds, would leave the owner with freed memory.
+import std.string;
+
+struct Text { i64 size; String text; }
+
+impl Text {
+    cast i64(Text self) { self.text.push_str("more"); return self.size; }
+    cast i32(Text self) { self.text = String.from_str("other"); return 1; }
+    cast bool(Text self) { &mut String text = &mut self.text; return text.len() == 0; }
+}
+
+i32 main() { return 0; }
