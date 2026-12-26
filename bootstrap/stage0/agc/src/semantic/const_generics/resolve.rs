@@ -230,10 +230,11 @@ impl Engine {
             return false;
         };
         n.path.len() == 1
-            && self
-                .shapes
-                .get(&n.path[0].name)
-                .is_some_and(|ps| ps.iter().any(|p| matches!(p, G::Const { .. })))
+            && (self.const_data_names.contains(&n.path[0].name)
+                || self
+                    .shapes
+                    .get(&n.path[0].name)
+                    .is_some_and(|ps| ps.iter().any(|p| matches!(p, G::Const { .. }))))
     }
     pub(super) fn expand_parameters(
         &self,

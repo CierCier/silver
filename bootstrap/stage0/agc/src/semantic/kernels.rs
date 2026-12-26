@@ -124,22 +124,6 @@ fn validate_kernel(
     if func.is_variadic {
         return Err(err(func.name.span, "#[kernel] functions cannot be variadic"));
     }
-    if let Some(g) = &func.generics {
-        let has_type = g
-            .params
-            .iter()
-            .any(|p| matches!(p, GenericParam::Type(_)));
-        let has_const = g
-            .params
-            .iter()
-            .any(|p| matches!(p, GenericParam::Const { .. }));
-        if has_type && !has_const {
-            return Err(err(
-                func.name.span,
-                "#[kernel] with type parameters requires a const rank parameter (e.g. <T{Copy}, const i64 D>) in stage0",
-            ));
-        }
-    }
     let returns = func
         .return_type
         .take()

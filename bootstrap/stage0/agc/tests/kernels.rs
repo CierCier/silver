@@ -1514,6 +1514,25 @@ T mod_axpy<T{Copy}, const i64 D>(Kernel<D> k, T a, Input<T, D> x, Input<T, D> y)
 f32 mod_square(Kernel<1> k, Input<f32, 1> x) {
     return x[k] * x[k];
 }
+
+#[kernel]
+T mod_scale1d<T{Copy}>(Kernel<1> k, Input<T, 1> src, T gain) {
+    return src[k] * gain;
+}
+
+#[kernel]
+void mod_fill1d<T{Copy}>(Kernel<1> k, Output<T, 1> dst, T value) {
+    dst[k] = value;
+}
+
+#[kernel]
+void mod_tag1d<T{Copy}>(Kernel<1> k, Output<i32, 1> dst, T _tag) {
+    dst[k] = 9;
+}
+
+T first_elem<T{Copy}>(&Tensor<T, 1> x) {
+    return x[0];
+}
 "#,
     );
     project.write(
@@ -1545,6 +1564,19 @@ i32 main() {
     if (sum.get({ 2, 3 }) != 25.0) { return 6; }
     let again = mod_square(&dev, &mod_square(&dev, &v));
     if (again[{ 1 }] != 28561.0) { return 7; }
+
+    // `kernel.generic` (D27): type-only generic kernels and generic helpers over fixed-rank tensors.
+    let f_scaled = mod_scale1d(&dev, &v, 2.0);
+    if (f_scaled[1] != 26.0) { return 8; }
+    let i_in = Tensor<i64, 1>.full({ 4 }, 7);
+    let i_scaled = mod_scale1d<i64>(&dev, &i_in, 3);
+    if (first_elem(&i_scaled) != 21) { return 9; }
+    let filled = Tensor<i64, 1>.zeros({ 4 });
+    mod_fill1d(&dev, &mut filled, 42);
+    if (filled[3] != 42) { return 10; }
+    let tagged = Tensor<i32, 1>.zeros({ 4 });
+    mod_tag1d(&dev, &mut tagged, 1.5);
+    if (tagged[2] != 9) { return 11; }
     return 0;
 }
 "#,
@@ -1693,10 +1725,6 @@ fn kernel_attribute_rejects_invalid_definitions() {
         (
             "#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o) { o.shape[0] = 99; o.set(k, 1.0); }",
             "cannot be modified",
-        ),
-        (
-            "#[kernel]\nvoid bad<T{Copy}>(Kernel<1> k, Output<f32, 1> o, T tag) { o.set(k, 1.0); }",
-            "requires a const rank parameter",
         ),
         (
             "import std.string;\n#[kernel]\nvoid bad(Kernel<1> k, Output<f32, 1> o, String s) { o.set(k, 1.0); }",
