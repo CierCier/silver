@@ -52,8 +52,8 @@ untracked values.
 - With effects, two computations may run in parallel when whatever both can reach is only read
   (section 5.3).
 - Section 4.4 shows a trap: a function that kills a local and then returns it. The caller sees a
-  fresh value. The paper lists fixes and does not build one in. Silver's nearest case is `D22`,
-  where a callee empties a caller's place and the caller is not told.
+  fresh value. The paper lists fixes and does not build one in. Silver's nearest
+  case is `move *r` through a `&mut`. `own.refill` settles it: the function has to put a value back.
 
 ## Limits
 

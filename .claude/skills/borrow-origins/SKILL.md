@@ -233,8 +233,8 @@ that is the maintainer's choice.
 - **Annotations.** The calculus writes every region, but that is not a cost of the
   idea. See the correction in the reference.
 - **Moving only out of places.** Oxide cannot move through a reference at all.
-  Silver allows `move *r` (`own.move-reference`), so the caller has to learn that its
-  place is empty. That is `D22` in the open questions, and Oxide has no answer to it.
+  Silver allows `move *r` (`own.move-reference`), and `own.refill` makes the function
+  put a value back on every path. So the caller never sees an empty place.
 - **Leaving out two-phase borrows.** Silver accepts `v.push(v.len())`. Keep it.
 - **The soundness claim.** Oxide's proof covers Oxide. It says nothing about Silver.
 
