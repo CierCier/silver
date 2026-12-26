@@ -1,0 +1,25 @@
+// safety: run-pass
+//
+// A `static` local without an initializer is zero-initialized and preserves
+// its value across calls.
+i32 next_counter() {
+    static i32 n;
+    n += 1;
+    return n;
+}
+
+i64 bump_slot(i64 idx) {
+    static i64[2] slots;
+    slots[idx] += 10;
+    return slots[idx];
+}
+
+i32 main() {
+    if (next_counter() != 1 || next_counter() != 2 || next_counter() != 3) {
+        return 1;
+    }
+    if (bump_slot(0) != 10 || bump_slot(1) != 10 || bump_slot(0) != 20) {
+        return 2;
+    }
+    return 0;
+}

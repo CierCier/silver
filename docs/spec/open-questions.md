@@ -221,10 +221,3 @@ i32 main() {
     return a[i].n;
 }
 ```
-
-**`D25`** `decl.static`: a `static` local without an initializer does not compile.
-
-```silver rejected="invalid LLVM IR"
-i32 next() { static i32 n; n += 1; return n; }
-i32 main() { return next() - 1; }
-```

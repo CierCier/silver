@@ -825,6 +825,8 @@ impl<'ctx> LlvmIrGenerator<'ctx> {
                                     }
                                 })?;
                         global.set_initializer(&const_val);
+                    } else {
+                        global.set_initializer(&storage_ty.const_zero());
                     }
                     self.declare_local(
                         &identifier.name,
